@@ -7,7 +7,7 @@
 //!   writers; the view pages hashed per edit, its mean flat in the text's size and its max at
 //!   most h + 2, and none on a device's write.
 
-use sequence::v2::{Hashes, Lazy, Memory, Mint, Placing, Tag, Text, TextEdit, TextOp, FOLD};
+use sequence::v2::{Hashes, Lazy, Mint, Placing, Tag, Text, TextEdit, TextOp, FOLD};
 use sequence::{Change, Id, Writer};
 use std::fmt::Write as _;
 
@@ -31,27 +31,17 @@ fn writer(index: u64) -> Writer {
 }
 
 fn order_height(text: &Text) -> u64 {
-    text.order
-        .top
-        .as_ref()
-        .map_or(0, |top| u64::from(top.key.position.level) + 1)
-}
-
-/// Nodes a call walked (read).
-fn counted(store: &Memory, before: (u64, u64)) -> u64 {
-    store.counts().0 - before.0
+    u64::from(text.order.height())
 }
 
 /// G9 for one chain length: the walks, and the order tree's height.
 fn chain(len: u64) -> Result<(u64, u64, u64), String> {
-    let mut store = Memory::new();
     let mut text = Text::new(0);
     let base = writer(0);
     let mut seq = 0u64;
-    let mut apply = |text: &mut Text, store: &mut Memory, op: TextOp| -> Result<(), String> {
+    let mut apply = |text: &mut Text, op: TextOp| -> Result<(), String> {
         seq += 1;
-        store.stamp(seq);
-        text.apply(store, &op, Tag::new(seq, 0), None)
+        text.apply(&op, Tag::new(seq, 0), None)
             .map_err(|error| error.to_string())
     };
     let first = Id {
@@ -60,7 +50,6 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
     };
     apply(
         &mut text,
-        &mut store,
         TextOp::Insert {
             left: None,
             first,
@@ -77,7 +66,6 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
         };
         apply(
             &mut text,
-            &mut store,
             TextOp::Insert {
                 left: Some(anchor),
                 first: id,
@@ -89,7 +77,6 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
     for id in &chained {
         apply(
             &mut text,
-            &mut store,
             TextOp::Delete(sequence::v2::Interval {
                 first: *id,
                 last: *id,
@@ -97,36 +84,33 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
         )?;
     }
     seq += 1;
-    store.stamp(seq);
     for id in &chained {
         text.order
-            .drop_run(&mut store, id, 1, seq)
+            .drop_run(id, 1, seq)
             .map_err(|error| error.to_string())?;
     }
     let spot = text
         .order
-        .locate(&store, &anchor)
+        .locate(&anchor)
         .map_err(|error| error.to_string())?
         .ok_or("no anchor")?;
     let from = spot.total + 1;
-    let before = store.counts();
+    let before = text.order.reads();
     let through = text
         .order
-        .undropped(&store, from)
+        .undropped(from)
         .map_err(|error| error.to_string())?;
-    let read = counted(&store, before);
+    let read = text.order.reads() - before;
     if through != from + len {
         return Err(format!(
             "read-through landed at {through}, not {}",
             from + len
         ));
     }
-    let before = store.counts();
+    let before = text.order.reads();
     seq += 1;
-    store.stamp(seq);
     text.order
         .tag(
-            &mut store,
             from,
             from + len.max(1),
             Lazy {
@@ -135,7 +119,7 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
             },
         )
         .map_err(|error| error.to_string())?;
-    let raise = counted(&store, before);
+    let raise = text.order.reads() - before;
     Ok((read, raise, order_height(&text)))
 }
 
@@ -148,19 +132,23 @@ pub(crate) fn chains() -> Result<Vec<String>, String> {
     for len in [100u64, 1_000, 10_000] {
         let (read, raise, h) = chain(len)?;
         let slack = 2 * h.saturating_sub(h0);
+        // A walk reads at most two nodes a level: the spec's length-0 walk plus 2·Δh, and a chain
+        // that straddles a leaf boundary at the same height reads the leaf after it too.
         out.push(format!(
-            "g9 chain={len} read-through={read} (bound {}) named-raise={raise} (bound {}) order-height={h} pass={}",
+            "g9 chain={len} read-through={read} (spec bound {}, two a level {}) named-raise={raise} (spec bound {}, two a level {}) order-height={h} spec-pass={} two-a-level-pass={}",
             read0 + slack,
+            2 * h,
             raise0 + slack,
-            read <= read0 + slack && raise <= raise0 + slack
+            2 * h,
+            read <= read0 + slack && raise <= raise0 + slack,
+            read <= 2 * h && raise <= 2 * h
         ));
     }
     Ok(out)
 }
 
 /// A text of `size` characters typed in runs of 1–400 by ten writers, placed as canonical ops.
-fn typed(size: u64, random: &mut Random) -> Result<(Memory, Text, u64), String> {
-    let mut store = Memory::new();
+fn typed(size: u64, random: &mut Random) -> Result<(Text, u64), String> {
     let mut text = Text::new(0);
     let mut clocks = [0u64; 10];
     let mut seq = 0u64;
@@ -175,31 +163,29 @@ fn typed(size: u64, random: &mut Random) -> Result<(Memory, Text, u64), String> 
         };
         clocks[usize::try_from(who).unwrap_or(0)] += run;
         seq += 1;
-        store.stamp(seq);
         let op = TextOp::Insert {
             left: last,
             first,
             text: "a".repeat(usize::try_from(run).unwrap_or(0)),
         };
-        text.apply(&mut store, &op, Tag::new(seq, 0), None)
+        text.apply(&op, Tag::new(seq, 0), None)
             .map_err(|error| error.to_string())?;
         last = Some(first.add(u32::try_from(run - 1).unwrap_or(0)));
         placed += run;
     }
-    text.root(&mut store, &mut Hashes::default())
+    text.root(&mut Hashes::default())
         .map_err(|error| error.to_string())?;
-    Ok((store, text, seq))
+    Ok((text, seq))
 }
 
-/// Pages a delete of `len` characters touches (read and written) on a typed text of `size`,
-/// and the view pages its root then hashes.
+/// Order nodes a delete of `len` characters reads on a typed text of `size`, resolved on a
+/// device's copy and placed at the head, and the view pages its root then hashes.
 fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
     let mut random = Random(9);
-    let (mut store, mut text, seq) = typed(size, &mut random)?;
+    let (mut text, seq) = typed(size, &mut random)?;
     let at = size / 2 - len / 2;
-    let before = store.counts();
-    let mut overlay = sequence::v2::Layer::new(&store, FOLD);
     let mut view = text.clone();
+    let device = view.order.reads();
     let editor = writer(98);
     let placing = Placing {
         writer: editor,
@@ -214,14 +200,13 @@ fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
     };
     let resolved = view
         .resolve(
-            &mut overlay,
             std::slice::from_ref(&change),
             &placing,
             &mut Mint::new(editor, 0),
         )
         .map_err(|error| error.to_string())?;
-    drop(overlay);
-    store.stamp(seq + 1);
+    let device = view.order.reads() - device;
+    let before = text.order.reads();
     let placing = Placing {
         writer: editor,
         base: seq,
@@ -231,14 +216,13 @@ fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
     };
     let mut op = 0;
     for edit in &resolved {
-        text.place(&mut store, edit, &placing, &mut op)
+        text.place(edit, &placing, &mut op)
             .map_err(|error| error.to_string())?;
     }
-    let (reads, writes) = store.counts();
+    let read = device + text.order.reads() - before;
     let mut hashes = Hashes::default();
-    text.root(&mut store, &mut hashes)
-        .map_err(|error| error.to_string())?;
-    Ok((reads - before.0 + writes - before.1, hashes.pages))
+    text.root(&mut hashes).map_err(|error| error.to_string())?;
+    Ok((read, hashes.pages))
 }
 
 /// D12: a range delete costs O(h), whatever the range holds.
@@ -248,8 +232,11 @@ pub(crate) fn ranges() -> Result<Vec<String>, String> {
         let mut line = format!("range-delete chars={size}:");
         for len in [10u64, 1_000, 10_000, 50_000] {
             let (touched, hashed) = deleted(size, len)?;
-            write!(line, " {len} chars touch {touched} pages, hash {hashed};")
-                .map_err(|error| error.to_string())?;
+            write!(
+                line,
+                " {len} chars read {touched} order nodes, hash {hashed} view pages;"
+            )
+            .map_err(|error| error.to_string())?;
         }
         out.push(line);
     }
@@ -260,7 +247,7 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for size in [1_000u64, 100_000, 1_000_000] {
         let mut random = Random(5);
-        let (mut store, mut text, mut seq) = typed(size, &mut random)?;
+        let (mut text, mut seq) = typed(size, &mut random)?;
         let height = u64::from(text.view.height());
         let editor = writer(99);
         let mut clock = 0u64;
@@ -289,7 +276,6 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                     },
                 };
                 // The device's write: resolved on its overlay, which hashes nothing.
-                let mut overlay = sequence::v2::Layer::new(&store, FOLD);
                 let mut view = text.clone();
                 let placing = Placing {
                     writer: editor,
@@ -300,16 +286,10 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                 };
                 let mut mint = Mint::new(editor, clock);
                 let resolved: Vec<TextEdit> = view
-                    .resolve(
-                        &mut overlay,
-                        std::slice::from_ref(&change),
-                        &placing,
-                        &mut mint,
-                    )
+                    .resolve(std::slice::from_ref(&change), &placing, &mut mint)
                     .map_err(|error| error.to_string())?;
                 clock = mint.clock;
                 seq += 1;
-                store.stamp(seq);
                 let mut hashes = Hashes::default();
                 let placing = Placing {
                     writer: editor,
@@ -320,11 +300,10 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                 };
                 let mut op = 0;
                 for edit in &resolved {
-                    text.place(&mut store, edit, &placing, &mut op)
+                    text.place(edit, &placing, &mut op)
                         .map_err(|error| error.to_string())?;
                 }
-                text.root(&mut store, &mut hashes)
-                    .map_err(|error| error.to_string())?;
+                text.root(&mut hashes).map_err(|error| error.to_string())?;
                 pages.push(hashes.pages);
             }
             let mean = pages.iter().sum::<u64>() as f64 / pages.len().max(1) as f64;
@@ -343,7 +322,6 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
 /// item after its left that it holds, which a drop at its base has taken out, and its placement
 /// reads its right through drops either way.
 pub(crate) fn dropcase() -> Result<Vec<String>, String> {
-    let mut store = Memory::new();
     let mut text = Text::new(0);
     let typist = writer(0);
     let first = Id {
@@ -351,9 +329,7 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
         clock: 0,
     };
     let fail = |error: sequence::Error| error.to_string();
-    store.stamp(1);
     text.apply(
-        &mut store,
         &TextOp::Insert {
             left: None,
             first,
@@ -363,17 +339,14 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
         None,
     )
     .map_err(fail)?;
-    store.stamp(2);
     let b = first.add(1);
     text.apply(
-        &mut store,
         &TextOp::Delete(sequence::v2::Interval { first: b, last: b }),
         Tag::new(2, 0),
         None,
     )
     .map_err(fail)?;
-    store.stamp(3);
-    text.order.drop_run(&mut store, &b, 1, 3).map_err(fail)?;
+    text.order.drop_run(&b, 1, 3).map_err(fail)?;
     let author = writer(1);
     let placing = Placing {
         writer: author,
@@ -385,7 +358,6 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
     let mut mint = Mint::new(author, 0);
     let edits = text
         .resolve(
-            &mut store,
             &[Change::Insert {
                 rank: 1,
                 text: "X".to_owned(),
@@ -403,7 +375,7 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
             short(left),
             short(right),
             sequence::v2::absent(Some(3), 3),
-            text.render(&store).map_err(fail)?
+            text.render().map_err(fail)?
         ));
     }
     Ok(out)

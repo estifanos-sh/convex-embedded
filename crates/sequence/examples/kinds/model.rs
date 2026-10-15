@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use sequence::v2::{Hashes, Layer, Memory, Mint, Placing, Text, TextEdit, TextOp, FOLD};
+use sequence::v2::{Hashes, Mint, Placing, Text, TextEdit, TextOp, FOLD};
 use sequence::{Diff, Writer};
 use value::Value;
 
@@ -53,7 +53,6 @@ fn diff(base: &Value, written: &Value) -> Vec<sequence::Change> {
 }
 
 pub(crate) struct Deployment {
-    store: Memory,
     text: Text,
     versions: BTreeMap<u64, Text>,
     folded: BTreeMap<(Writer, u64), (u64, u64, Vec<TextEdit>)>,
@@ -70,7 +69,6 @@ impl Deployment {
         let mut versions = BTreeMap::new();
         versions.insert(0, Text::new(0));
         Self {
-            store: Memory::new(),
             text: Text::new(0),
             versions,
             folded: BTreeMap::new(),
@@ -83,27 +81,21 @@ impl Deployment {
     }
 
     pub(crate) fn root(&mut self) -> [u8; 32] {
-        self.text
-            .root(&mut self.store, &mut self.hashes)
-            .unwrap_or([0; 32])
+        self.text.root(&mut self.hashes).unwrap_or([0; 32])
     }
 
     /// `B` for `writer`'s record: its version root and the writer's records past it, each as it
     /// settled: merged as authored, Head'ed as the deployment wrote it.
-    fn base(&self, writer: Writer, record: &Record) -> Result<(Memory, Text), String> {
+    fn base(&self, writer: Writer, record: &Record) -> Result<Text, String> {
         let (_, version) = self
             .versions
             .range(..=record.base)
             .next_back()
             .ok_or("no version")?;
-        let loaded = version
-            .load(&self.store)
-            .map_err(|error| error.to_string())?;
         let mut text = version.clone();
         let live: HashSet<sequence::Id> =
             self.text.overrides.iter().map(|held| held.first).collect();
         text.overrides.retain(|held| live.contains(&held.first));
-        let mut nodes = Layer::new(&loaded, FOLD);
         for (&(held, counter), (base, seq, edits)) in
             self.folded.range((writer, 0)..(writer, record.counter))
         {
@@ -119,12 +111,11 @@ impl Deployment {
             };
             let mut op = 0;
             for edit in edits {
-                text.place(&mut nodes, edit, &placing, &mut op)
+                text.place(edit, &placing, &mut op)
                     .map_err(|error| format!("fold: {error}"))?;
             }
         }
-        let out = text.load(&nodes).map_err(|error| error.to_string())?;
-        Ok((out, text))
+        Ok(text)
     }
 
     fn compile(
@@ -134,8 +125,7 @@ impl Deployment {
         mint: Mint,
         changes: &[sequence::Change],
     ) -> Result<Vec<TextEdit>, String> {
-        let (loaded, mut text) = self.base(writer, record)?;
-        let mut nodes = Layer::new(&loaded, FOLD);
+        let mut text = self.base(writer, record)?;
         let placing = Placing {
             writer,
             base: record.base,
@@ -144,7 +134,7 @@ impl Deployment {
             names: false,
         };
         let mut mint = mint;
-        text.resolve(&mut nodes, changes, &placing, &mut mint)
+        text.resolve(changes, &placing, &mut mint)
             .map_err(|error| format!("resolve: {error}"))
     }
 
@@ -155,10 +145,10 @@ impl Deployment {
         run: &dyn Fn(&Value) -> Value,
     ) -> Result<(Outcome, Option<Entry>), String> {
         self.text
-            .expire(&mut self.store, writer, record.pin)
+            .expire(writer, record.pin)
             .map_err(|error| error.to_string())?;
-        let (loaded, mut text) = self.base(writer, record)?;
-        let shown = text.render(&loaded).map_err(|error| error.to_string())?;
+        let mut text = self.base(writer, record)?;
+        let shown = text.render().map_err(|error| error.to_string())?;
         let base = Value::String(shown);
         let written = run(&base);
         let changes = diff(&base, &written);
@@ -168,11 +158,8 @@ impl Deployment {
         let compiled = self.compile(writer, record, Mint::new(writer, record.clock), &changes)?;
         let same = compiled == record.edits;
         let rooted = {
-            let mut nodes = Layer::new(&loaded, FOLD);
             let mut hashes = Hashes::default();
-            text.root(&mut nodes, &mut hashes)
-                .map_err(|error| error.to_string())?
-                == record.view
+            text.root(&mut hashes).map_err(|error| error.to_string())? == record.view
         };
         if same && !rooted {
             self.root_heads += 1;
@@ -191,7 +178,6 @@ impl Deployment {
             )?
         };
         let seq = self.seq + 1;
-        self.store.stamp(seq);
         let placing = Placing {
             writer,
             base: record.base,
@@ -204,7 +190,7 @@ impl Deployment {
         for edit in &edits {
             let placed = self
                 .text
-                .place(&mut self.store, edit, &placing, &mut op)
+                .place(edit, &placing, &mut op)
                 .map_err(|error| format!("place: {error}"))?;
             ops.extend(placed.into_iter().map(|placed| placed.op));
         }
@@ -240,7 +226,6 @@ struct Pending {
 
 pub(crate) struct Device {
     pub(crate) writer: Writer,
-    store: Memory,
     text: Text,
     pub(crate) seq: u64,
     pending: Vec<Pending>,
@@ -256,7 +241,6 @@ impl Device {
     pub(crate) fn new(writer: Writer) -> Self {
         Self {
             writer,
-            store: Memory::exclusive(),
             text: Text::new(0),
             seq: 0,
             pending: Vec::new(),
@@ -274,9 +258,7 @@ impl Device {
     }
 
     pub(crate) fn root(&mut self) -> [u8; 32] {
-        self.text
-            .root(&mut self.store, &mut self.hashes)
-            .unwrap_or([0; 32])
+        self.text.root(&mut self.hashes).unwrap_or([0; 32])
     }
 
     /// The pending records the overlay folds: all but those authored on a refused record's
@@ -315,7 +297,6 @@ impl Device {
         &mut self,
         run: &dyn Fn(&Value) -> Value,
     ) -> Result<Option<Record>, String> {
-        let mut nodes = Layer::new(&self.store, FOLD);
         let mut text = self.text.clone();
         let live: Vec<(Record, Vec<u64>)> = self
             .live()
@@ -332,11 +313,11 @@ impl Device {
             };
             let mut op = 0;
             for edit in &record.edits {
-                text.place(&mut nodes, edit, &placing, &mut op)
+                text.place(edit, &placing, &mut op)
                     .map_err(|error| format!("overlay: {error}"))?;
             }
         }
-        let shown = Value::String(text.render(&nodes).map_err(|error| error.to_string())?);
+        let shown = Value::String(text.render().map_err(|error| error.to_string())?);
         let written = run(&shown);
         let changes = diff(&shown, &written);
         if changes.is_empty() {
@@ -344,8 +325,7 @@ impl Device {
         }
         let view = {
             let mut hashes = Hashes::default();
-            text.root(&mut nodes, &mut hashes)
-                .map_err(|error| error.to_string())?
+            text.root(&mut hashes).map_err(|error| error.to_string())?
         };
         self.counter += 1;
         let placing = Placing {
@@ -357,7 +337,7 @@ impl Device {
         };
         let mut mint = Mint::new(self.writer, self.clock);
         let edits = text
-            .resolve(&mut nodes, &changes, &placing, &mut mint)
+            .resolve(&changes, &placing, &mut mint)
             .map_err(|error| format!("author: {error}"))?;
         let pin = self.pin().min(self.seq);
         let record = Record {
@@ -381,7 +361,6 @@ impl Device {
         if entry.seq != self.seq + 1 {
             return Err(format!("entry {} after {}", entry.seq, self.seq));
         }
-        self.store.stamp(entry.seq);
         if entry.writer == self.writer {
             let at = self
                 .pending
@@ -402,7 +381,7 @@ impl Device {
             for edit in &entry.edits {
                 let placed = self
                     .text
-                    .place(&mut self.store, edit, &placing, &mut op)
+                    .place(edit, &placing, &mut op)
                     .map_err(|error| format!("own entry: {error}"))?;
                 ops.extend(placed.into_iter().map(|placed| placed.op));
             }
@@ -425,7 +404,6 @@ impl Device {
             for (index, op) in (0u32..).zip(&entry.ops) {
                 self.text
                     .apply(
-                        &mut self.store,
                         op,
                         sequence::v2::Tag::new(entry.seq, index),
                         (!entry.merged).then_some(entry.writer),
@@ -439,7 +417,7 @@ impl Device {
         }
         let expiry = self.expiry();
         self.text
-            .expire(&mut self.store, self.writer, expiry)
+            .expire(self.writer, expiry)
             .map_err(|error| error.to_string())?;
         Ok(())
     }
@@ -457,7 +435,7 @@ impl Device {
             }
             let expiry = self.expiry();
             self.text
-                .expire(&mut self.store, self.writer, expiry)
+                .expire(self.writer, expiry)
                 .map_err(|error| error.to_string())?;
         }
         Ok(())

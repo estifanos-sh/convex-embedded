@@ -17,7 +17,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sequence::v2::{
-    Hashes, Layer, Memory, Mint, Placed, Placing, Text, TextEdit, TextOp, Under, FOLD,
+    Hashes, Memory, Mint, Nodes, Page, Placed, Placing, Roots, Text, TextEdit, TextOp, Under, FOLD,
 };
 use sequence::{Canon, Change, Id, Op, Own, Writer};
 use value::Value;
@@ -441,21 +441,12 @@ impl Candidate {
     /// `B` for `writer`'s record at `base`: the version root there, loaded, and the writer's
     /// merged records placed past it folded on, in counter order. `devices` keeps only the
     /// overrides the writer's device holds.
-    fn base(
-        &self,
-        writer: Writer,
-        base: u64,
-        counter: u64,
-        device: bool,
-    ) -> Result<(Memory, Text), String> {
+    fn base(&self, writer: Writer, base: u64, counter: u64, device: bool) -> Result<Text, String> {
         let (_, version) = self
             .versions
             .range(..=base)
             .next_back()
             .ok_or("no version at or below the base")?;
-        let loaded = version
-            .load(&self.store)
-            .map_err(|error| error.to_string())?;
         let mut text = version.clone();
         // An override its writer's pin has passed since the version stands nowhere: the
         // deployment expires it on the pin its push carries, as the device did on its own.
@@ -466,7 +457,6 @@ impl Candidate {
             text.overrides
                 .retain(|held_one| held_one.writer != writer || held.contains(&held_one.first));
         }
-        let mut nodes = Layer::new(&loaded, FOLD);
         for (&(held, held_counter), folded) in self.folded.range((writer, 0)..(writer, counter)) {
             if held != writer || folded.seq <= base {
                 continue;
@@ -480,12 +470,11 @@ impl Candidate {
             };
             let mut op = 0;
             for edit in &folded.edits {
-                text.place(&mut nodes, edit, &placing, &mut op)
+                text.place(edit, &placing, &mut op)
                     .map_err(|error| format!("fold: {error}"))?;
             }
         }
-        let out = text.load(&nodes).map_err(|error| error.to_string())?;
-        Ok((out, text))
+        Ok(text)
     }
 
     fn full_base(&self, writer: Writer, base: u64, counter: u64) -> Full {
@@ -532,9 +521,8 @@ impl Candidate {
         }
         let changes: Vec<Change> = own.edits.iter().map(|edit| edit.change.clone()).collect();
         let resolved = (|| -> Result<Vec<TextEdit>, String> {
-            let (loaded, mut text) = self.base(writer, base, counter, false)?;
-            let mut nodes = Layer::new(&loaded, FOLD);
-            let rendered = text.render(&nodes).map_err(|error| error.to_string())?;
+            let mut text = self.base(writer, base, counter, false)?;
+            let rendered = text.render().map_err(|error| error.to_string())?;
             self.gates.b_checked += 1;
             if Value::String(rendered.clone()) != *b {
                 self.gates.b_mismatches += 1;
@@ -552,7 +540,7 @@ impl Candidate {
                 names: false,
             };
             let edits = text
-                .resolve(&mut nodes, &changes, &placing, &mut mint)
+                .resolve(&changes, &placing, &mut mint)
                 .map_err(|error| format!("resolve: {error}"))?;
             let mut full = self.full_base(writer, base, counter);
             let events = full.resolve(&changes, own.clock, own.writer, FOLD + counter, base);
@@ -574,11 +562,10 @@ impl Candidate {
                     .collect();
                 *held != deployment
             }) {
-                let (loaded, mut text) = self.base(writer, base, counter, true)?;
-                let mut nodes = Layer::new(&loaded, FOLD);
+                let mut text = self.base(writer, base, counter, true)?;
                 let mut mint = Mint::new(own.writer, own.clock);
                 let device = text
-                    .resolve(&mut nodes, &changes, &placing, &mut mint)
+                    .resolve(&changes, &placing, &mut mint)
                     .map_err(|error| format!("device resolve: {error}"))?;
                 if device != edits {
                     self.gates.dev_differ += 1;
@@ -604,7 +591,6 @@ impl Candidate {
                 Vec::new()
             }
         };
-        self.store.stamp(seq);
         let placing = Placing {
             writer,
             base,
@@ -615,7 +601,7 @@ impl Candidate {
         let mut placed: Vec<Placed> = Vec::new();
         let mut op = 0;
         for edit in &edits {
-            match self.text.place(&mut self.store, edit, &placing, &mut op) {
+            match self.text.place(edit, &placing, &mut op) {
                 Ok(out) => placed.extend(out),
                 Err(error) => {
                     self.gates.errors += 1;
@@ -636,7 +622,7 @@ impl Candidate {
                 ),
             );
         }
-        match self.text.root(&mut self.store, &mut self.hashes) {
+        match self.text.root(&mut self.hashes) {
             Ok(mine) if mine == root => {}
             _ => {
                 self.gates.roots += 1;
@@ -673,7 +659,7 @@ impl Candidate {
 
     /// Every writer's branch from the shared order and its overrides, against its full branch.
     fn check(&mut self, when: &str) {
-        let Ok(shared) = self.text.order.runs(&self.store) else {
+        let Ok(shared) = self.text.order.runs() else {
             self.gates.errors += 1;
             return;
         };
@@ -691,12 +677,9 @@ impl Candidate {
         }
         let writers: Vec<Writer> = self.fulls.keys().copied().collect();
         for writer in writers {
-            let Ok(frame) = sequence::v2::Frame::new(
-                &self.text.order,
-                &self.store,
-                writer,
-                &self.text.overrides,
-            ) else {
+            let Ok(frame) =
+                sequence::v2::Frame::new(&self.text.order, writer, &self.text.overrides)
+            else {
                 self.gates.errors += 1;
                 continue;
             };
@@ -757,7 +740,7 @@ impl Candidate {
                 .filter(|held| held.writer == *writer && held.placed.seq <= *pin)
                 .map(|held| held.placed.seq)
                 .max();
-            match self.text.expire(&mut self.store, *writer, *pin) {
+            match self.text.expire(*writer, *pin) {
                 Ok(gone) => {
                     self.gates.expired += gone as u64;
                     self.gates.marks_expired += marks as u64;
@@ -788,15 +771,14 @@ impl Candidate {
     }
 
     fn resync(&mut self, writer: Writer) {
-        let Ok(shared) = self.text.order.runs(&self.store) else {
+        let Ok(shared) = self.text.order.runs() else {
             return;
         };
         let order: Vec<Id> = shared
             .iter()
             .flat_map(|run| (0..run.len).map(move |offset| run.first.add(offset)))
             .collect();
-        if let Ok(frame) =
-            sequence::v2::Frame::new(&self.text.order, &self.store, writer, &self.text.overrides)
+        if let Ok(frame) = sequence::v2::Frame::new(&self.text.order, writer, &self.text.overrides)
         {
             let mut out = Vec::with_capacity(order.len());
             for segment in frame.segments() {
@@ -834,7 +816,7 @@ impl Candidate {
                 }
             }
         }
-        let Ok(runs) = self.text.order.runs(&self.store) else {
+        let Ok(runs) = self.text.order.runs() else {
             self.gates.errors += 1;
             return;
         };
@@ -857,9 +839,8 @@ impl Candidate {
                 }
             }
         }
-        self.store.stamp(head);
         for (first, len) in &drops {
-            if let Err(error) = self.text.order.drop_run(&mut self.store, first, *len, head) {
+            if let Err(error) = self.text.order.drop_run(first, *len, head) {
                 self.gates.errors += 1;
                 self.gates.fail("error", format!("drop: {error}"));
             }
@@ -874,7 +855,7 @@ impl Candidate {
             self.gates.drops += u64::from(*len);
             self.drops.insert(head);
         }
-        let Ok(runs) = self.text.order.runs(&self.store) else {
+        let Ok(runs) = self.text.order.runs() else {
             self.gates.errors += 1;
             return;
         };
@@ -899,7 +880,7 @@ impl Candidate {
                 self.gates.kept += 1;
                 continue;
             }
-            match self.text.order.purge(&mut self.store, &run.first, run.len) {
+            match self.text.order.purge(&run.first, run.len) {
                 Ok(()) => {
                     self.gates.purges += 1;
                     purged.extend((0..run.len).map(|offset| run.first.add(offset)));
@@ -945,7 +926,7 @@ impl Candidate {
                 if let Some(held) = self.devices.get_mut(&writer) {
                     held.clear();
                 }
-                if self.text.expire(&mut self.store, writer, u64::MAX).is_err() {
+                if self.text.expire(writer, u64::MAX).is_err() {
                     self.gates.errors += 1;
                 }
                 self.resync(writer);
@@ -954,45 +935,47 @@ impl Candidate {
         }
     }
 
-    /// Every page of the head written through the page codec and read back, as a reopened store
-    /// reads its pages: each must decode to a page that encodes to the same bytes, and the field
-    /// read from the decoded pages must render as it did.
+    /// The head persisted (the pages changed since the last reopen, at the head's seq), every
+    /// page it reaches written through the page codec and read back, as a reopened store reads
+    /// its pages: each must decode to a page that encodes to the same bytes, and the field opened
+    /// from the pages must render and root as the head does.
     fn reopen(&mut self) {
-        let mut pages = Vec::new();
-        if self.text.order.nodes(&self.store, &mut pages).is_err()
-            || self.text.view.nodes(&self.store, &mut pages).is_err()
-        {
+        self.store.stamp(self.seq);
+        let mut hashes = Hashes::default();
+        let Ok(roots) = self.text.persist(&mut self.store, &mut hashes) else {
             self.gates.errors += 1;
             return;
-        }
-        let mut read = Memory::new();
-        for (key, page) in pages {
+        };
+        let Ok(pages) = pages(&self.store, &roots) else {
+            self.gates.errors += 1;
+            return;
+        };
+        for page in pages {
             self.gates.codec_pages += 1;
-            let (bytes, back) = match &*page {
-                sequence::v2::Page::Order(page) => {
-                    let bytes = page.encode();
-                    let back = sequence::v2::OrderPage::decode(&bytes).map(|page| {
-                        let again = page.encode();
-                        (again, sequence::v2::Page::Order(page))
-                    });
-                    (bytes, back)
-                }
-                sequence::v2::Page::View(page) => {
-                    let bytes = page.encode();
-                    let back = sequence::v2::ViewPage::decode(&bytes).map(|page| {
-                        let again = page.encode();
-                        (again, sequence::v2::Page::View(page))
-                    });
-                    (bytes, back)
-                }
+            let bytes = page.encode();
+            let again = match &*page {
+                Page::Order(_) => sequence::v2::OrderPage::decode(&bytes).map(|page| page.encode()),
+                Page::View(_) => sequence::v2::ViewPage::decode(&bytes).map(|page| page.encode()),
             };
-            match back {
-                Ok((again, page)) if again == bytes => read.adopt(key, std::rc::Rc::new(page)),
-                _ => self.gates.codec_differ += 1,
+            if again.ok().as_ref() != Some(&bytes) {
+                self.gates.codec_differ += 1;
             }
         }
-        let shown = self.text.render(&self.store).ok();
-        if self.text.render(&read).ok() != shown {
+        let opened = Text::open(
+            0,
+            &self.store,
+            &roots,
+            self.text.overrides.clone(),
+            self.text.marks.clone(),
+        );
+        let Ok(mut opened) = opened else {
+            self.gates.codec_differ += 1;
+            return;
+        };
+        if opened.render().ok() != self.text.render().ok()
+            || opened.root(&mut hashes).ok() != self.text.root(&mut self.hashes).ok()
+            || opened.order.runs().ok() != self.text.order.runs().ok()
+        {
             self.gates.codec_differ += 1;
         }
     }
@@ -1005,6 +988,39 @@ impl Candidate {
             .filter(|held| held.writer == *writer && held.placed.seq > pin)
             .count()
     }
+}
+
+/// Every page the roots reach, read from `store`.
+pub(crate) fn pages(store: &dyn Nodes, roots: &Roots) -> Result<Vec<std::rc::Rc<Page>>, String> {
+    let mut out = Vec::new();
+    let mut stack: Vec<sequence::v2::Key> = Vec::new();
+    stack.extend(roots.order.iter().map(|top| top.key.clone()));
+    if let Some(sequence::v2::Item {
+        node: sequence::v2::Node::Page(key),
+        ..
+    }) = &roots.view
+    {
+        stack.push(key.clone());
+    }
+    while let Some(key) = stack.pop() {
+        let page = store.read(&key).map_err(|error| error.to_string())?;
+        match &*page {
+            Page::Order(order) => {
+                if let sequence::v2::Body::Branch(children) = &order.body {
+                    stack.extend(children.iter().map(|child| child.key.clone()));
+                }
+            }
+            Page::View(view) => {
+                for item in &view.items {
+                    if let sequence::v2::Node::Page(child) = &item.node {
+                        stack.push(child.clone());
+                    }
+                }
+            }
+        }
+        out.push(page);
+    }
+    Ok(out)
 }
 
 /// The candidate's resolution against the full branch's: inserts by origins, deletes by their

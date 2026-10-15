@@ -15,17 +15,16 @@ use crate::id::Id;
 
 use super::frame::Frame;
 use super::order::{Order, Spot};
-use super::store::Nodes;
 
-/// Where an insert lands: the shared position it goes to (right after its visible left), the
-/// visible items before it, its visible left (`canon`, its shared parent) and the item before it
-/// in its author's branch (`pred`, an override's target when it is not `canon`).
+/// Where an insert lands: right after its visible left (`cursor`, its shared parent, where the
+/// order inserts it; the container's start when none), the visible items before it, its depth,
+/// and the item before it in its author's branch (`pred`, an override's target when it is not
+/// the visible left).
 #[derive(Clone, Debug)]
 pub struct Placement {
-    pub at: u64,
+    pub cursor: Option<Spot>,
     pub rank: u64,
     pub depth: u32,
-    pub canon: Option<Id>,
     pub pred: Option<Id>,
     /// Items the scan compared with.
     pub scanned: u64,
@@ -33,7 +32,6 @@ pub struct Placement {
 
 pub struct Integrate<'a> {
     pub order: &'a Order,
-    pub nodes: &'a dyn Nodes,
     pub frame: &'a Frame,
     pub base: u64,
 }
@@ -54,7 +52,7 @@ impl Integrate<'_> {
 
     fn spot(&self, id: &Id) -> Result<Spot, Error> {
         self.order
-            .locate(self.nodes, id)?
+            .locate(id)?
             .ok_or_else(|| Error::mismatch("an origin the order does not hold"))
     }
 
@@ -66,35 +64,30 @@ impl Integrate<'_> {
     /// placed before it that follows its subtree, read through drops.
     fn right(&self, at: u64, spot: &Spot) -> Result<u64, Error> {
         let total = self.frame.total();
-        let mut end = self.frame.end(self.order, self.nodes, at, spot.depth())?;
+        let mut end = self.frame.end(self.order, at, spot.depth())?;
         while end < total {
             let next = self
                 .frame
-                .seek(self.order, self.nodes, end)?
+                .seek(self.order, end)?
                 .ok_or_else(|| Error::mismatch("a branch position past the order"))?;
             if next.tag() <= spot.tag() {
                 break;
             }
-            end = self.frame.end(self.order, self.nodes, end, next.depth())?;
+            end = self.frame.end(self.order, end, next.depth())?;
         }
-        self.frame.undropped(self.order, self.nodes, end)
+        self.frame.undropped(self.order, end)
     }
 
-    /// Integrate an insert whose record resolved `left` and `right`.
-    pub fn place(&self, left: Option<Id>, right: Option<Id>) -> Result<Placement, Error> {
+    /// Integrate an insert whose record resolved origins stand at `left` and `right`.
+    pub fn place(&self, left: Option<&Spot>, right: Option<&Spot>) -> Result<Placement, Error> {
         let total = self.frame.total();
-        let left_spot = match &left {
-            Some(id) => Some(self.spot(id)?),
-            None => None,
-        };
-        let my_left = left_spot.as_ref().map(|spot| self.frame.branch(spot.total));
+        let my_left = left.map(|spot| self.frame.branch(spot.total));
         let start = my_left.map_or(0, |at| at + 1);
-        let right_at = match &right {
-            Some(id) => {
-                let spot = self.spot(id)?;
+        let right_at = match right {
+            Some(spot) => {
                 let raw = self.frame.branch(spot.total);
                 if spot.run.dropped.is_some() {
-                    self.frame.undropped(self.order, self.nodes, raw)?
+                    self.frame.undropped(self.order, raw)?
                 } else {
                     raw
                 }
@@ -116,12 +109,12 @@ impl Integrate<'_> {
             }
             let spot = self
                 .frame
-                .seek(self.order, self.nodes, at)?
+                .seek(self.order, at)?
                 .ok_or_else(|| Error::mismatch("a branch position past the order"))?;
             if self.absent(&spot) {
                 at = self
                     .frame
-                    .present(self.order, self.nodes, at, self.base)?
+                    .present(self.order, at, self.base)?
                     .min(right_at.max(at + 1));
                 continue;
             }
@@ -150,33 +143,31 @@ impl Integrate<'_> {
         }
         // The item before the destination in the branch, as a shared spot: the left origin
         // when nothing was passed.
-        let pred = match (dest, left_spot) {
+        let pred = match (dest, left) {
             (0, _) => None,
-            (at, Some(spot)) if at == start => Some(spot),
-            (at, _) => self.order.seek(self.nodes, self.frame.unbranch(at - 1))?,
+            (at, Some(spot)) if at == start => Some(spot.clone()),
+            (at, _) => self.order.seek(self.frame.unbranch(at - 1))?,
         };
         let (rank, canon) = if let Some(spot) = pred.as_ref().filter(|spot| spot.run.visible()) {
             (spot.visible + 1, Some(spot.clone()))
         } else {
-            let rank = self.frame.visible_before(self.order, self.nodes, dest)?;
+            let rank = self.frame.visible_before(self.order, dest)?;
             let canon = if rank == 0 {
                 None
             } else {
                 Some(
                     self.order
-                        .seek_visible(self.nodes, rank - 1)?
+                        .seek_visible(rank - 1)?
                         .ok_or_else(|| Error::mismatch("a visible rank past the order"))?,
                 )
             };
             (rank, canon)
         };
-        let pred = pred.map(|spot| spot.id());
         Ok(Placement {
-            at: canon.as_ref().map_or(0, |spot| spot.total + 1),
             rank,
             depth: canon.as_ref().map_or(0, |spot| spot.depth() + 1),
-            canon: canon.as_ref().map(Spot::id),
-            pred,
+            pred: pred.map(|spot| spot.id()),
+            cursor: canon,
             scanned,
         })
     }

@@ -11,7 +11,6 @@ use crate::id::{Id, Writer};
 
 use super::integrate::absent;
 use super::order::{Order, Spot};
-use super::store::Nodes;
 use super::tag::{Tag, Under};
 
 /// A descent over one segment's shared interval at its depth shift.
@@ -62,24 +61,19 @@ pub struct Frame {
 
 impl Frame {
     /// `writer`'s branch of `order`, from the container's overrides.
-    pub fn new(
-        order: &Order,
-        nodes: &dyn Nodes,
-        writer: Writer,
-        overrides: &[Override],
-    ) -> Result<Self, Error> {
+    pub fn new(order: &Order, writer: Writer, overrides: &[Override]) -> Result<Self, Error> {
         let total = order.total();
         let mut blocks = Vec::new();
         let mut unders: Vec<(i64, i64, usize)> = Vec::new();
         for held in overrides.iter().filter(|held| held.writer == writer) {
             let spot = order
-                .locate(nodes, &held.first)?
+                .locate(&held.first)?
                 .ok_or_else(|| Error::mismatch("an override of a run the order does not hold"))?;
-            let end = order.end(nodes, &spot)?;
+            let end = order.end(&spot)?;
             let (at, depth) = match held.under {
                 Under::Start => (-1, -1),
                 Under::After(id) => {
-                    let under = order.locate(nodes, &id)?.ok_or_else(|| {
+                    let under = order.locate(&id)?.ok_or_else(|| {
                         Error::mismatch("an override under a placement the order does not hold")
                     })?;
                     (signed(under.total), i64::from(under.depth()))
@@ -149,6 +143,20 @@ impl Frame {
         }
     }
 
+    /// Whether the branch is the shared order itself: no override of its writer stands.
+    #[must_use]
+    pub fn identity(&self) -> bool {
+        matches!(
+            self.segments.as_slice(),
+            [Segment {
+                from: 0,
+                at: 0,
+                shift: 0,
+                ..
+            }]
+        )
+    }
+
     #[must_use]
     pub const fn total(&self) -> u64 {
         self.total
@@ -193,17 +201,12 @@ impl Frame {
     }
 
     /// The item at branch position `position`, its depth that of the branch.
-    pub fn seek(
-        &self,
-        order: &Order,
-        nodes: &dyn Nodes,
-        position: u64,
-    ) -> Result<Option<Spot>, Error> {
+    pub fn seek(&self, order: &Order, position: u64) -> Result<Option<Spot>, Error> {
         let Some(index) = self.by_branch(position) else {
             return Ok(None);
         };
         let segment = self.segments[index];
-        let mut spot = order.seek(nodes, segment.from + position - segment.at)?;
+        let mut spot = order.seek(segment.from + position - segment.at)?;
         if let Some(spot) = &mut spot {
             spot.run.depth = shifted(spot.run.depth, segment.shift);
         }
@@ -243,10 +246,9 @@ impl Frame {
     }
 
     /// FIX 2's read-through, in branch order.
-    pub fn undropped(&self, order: &Order, nodes: &dyn Nodes, from: u64) -> Result<u64, Error> {
+    pub fn undropped(&self, order: &Order, from: u64) -> Result<u64, Error> {
         self.first(order, from, &mut |order, start, end, _| {
             order.find(
-                nodes,
                 start,
                 end,
                 &|summary| summary.undropped > 0,
@@ -258,16 +260,9 @@ impl Frame {
 
     /// The first branch position at or after `from` that a record at `base` holds: one no drop at
     /// or before `base` took out.
-    pub fn present(
-        &self,
-        order: &Order,
-        nodes: &dyn Nodes,
-        from: u64,
-        base: u64,
-    ) -> Result<u64, Error> {
+    pub fn present(&self, order: &Order, from: u64, base: u64) -> Result<u64, Error> {
         self.first(order, from, &mut |order, start, end, _| {
             order.find(
-                nodes,
                 start,
                 end,
                 &|summary| summary.undropped > 0 || !absent(Some(summary.dropped), base),
@@ -277,15 +272,50 @@ impl Frame {
         })
     }
 
-    /// The end of the branch subtree of the item at branch position `from`, at branch depth
-    /// `depth`: the first item after it no deeper.
-    pub fn end(
+    /// `present` from the item after `left` in the branch: the search starts at `left`'s cursor
+    /// where the branch continues it in the shared order.
+    pub fn present_after(&self, order: &Order, left: &Spot, base: u64) -> Result<u64, Error> {
+        let test = |summary: &super::summary::Summary| {
+            summary.undropped > 0 || !absent(Some(summary.dropped), base)
+        };
+        let hit = |run: &super::run::Run| !absent(run.dropped, base);
+        let mut cursor = Some(left);
+        self.first(
+            order,
+            self.branch(left.total) + 1,
+            &mut |order, start, end, _| match cursor.take() {
+                Some(left) if left.total + 1 == start => order.find_from(left, end, &test, &hit),
+                _ => order.find(start, end, &test, &hit, false),
+            },
+        )
+    }
+
+    /// `seek` of a branch position past `left`, read off `left`'s cursor where it can be.
+    pub fn seek_after(
         &self,
         order: &Order,
-        nodes: &dyn Nodes,
-        from: u64,
-        depth: u32,
-    ) -> Result<u64, Error> {
+        position: u64,
+        left: &Spot,
+    ) -> Result<Option<Spot>, Error> {
+        let Some(index) = self.by_branch(position) else {
+            return Ok(None);
+        };
+        let segment = self.segments[index];
+        let shared = segment.from + position - segment.at;
+        let mut spot = if shared > left.total {
+            order.seek_from(left, shared)?
+        } else {
+            order.seek(shared)?
+        };
+        if let Some(spot) = &mut spot {
+            spot.run.depth = shifted(spot.run.depth, segment.shift);
+        }
+        Ok(spot)
+    }
+
+    /// The end of the branch subtree of the item at branch position `from`, at branch depth
+    /// `depth`: the first item after it no deeper.
+    pub fn end(&self, order: &Order, from: u64, depth: u32) -> Result<u64, Error> {
         if from + 1 >= self.total {
             return Ok(self.total);
         }
@@ -294,13 +324,12 @@ impl Frame {
             let Ok(limit) = u32::try_from(depth - shift) else {
                 return Ok(None);
             };
-            if let Some(spot) = order.seek(nodes, start)? {
+            if let Some(spot) = order.seek(start)? {
                 if spot.offset > 0 {
                     if spot.depth() <= limit {
                         return Ok(Some(start));
                     }
                     return order.find(
-                        nodes,
                         start + 1,
                         end,
                         &|summary| summary.depth <= limit,
@@ -310,7 +339,6 @@ impl Frame {
                 }
             }
             order.find(
-                nodes,
                 start,
                 end,
                 &|summary| summary.depth <= limit,
@@ -320,14 +348,10 @@ impl Frame {
         })
     }
 
-    /// Visible items before branch position `position`. The branches show one visible order, so
-    /// this is also the shared visible rank of the first visible item at or after it.
-    pub fn visible_before(
-        &self,
-        order: &Order,
-        nodes: &dyn Nodes,
-        position: u64,
-    ) -> Result<u64, Error> {
+    /// Visible items before branch position `position`: those of the segments laid out before
+    /// it. An override moves its run's items, visible ones included, so a branch's count can
+    /// part from the shared order's.
+    pub fn visible_before(&self, order: &Order, position: u64) -> Result<u64, Error> {
         let mut out = 0u64;
         for segment in &self.segments {
             let len = segment.to - segment.from;
@@ -338,9 +362,9 @@ impl Frame {
             let from = if segment.from == 0 {
                 0
             } else {
-                order.visible_before(nodes, segment.from)?
+                order.visible_before(segment.from)?
             };
-            out += order.visible_before(nodes, to)? - from;
+            out += order.visible_before(to)? - from;
         }
         Ok(out)
     }

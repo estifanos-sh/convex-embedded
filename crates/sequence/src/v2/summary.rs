@@ -177,3 +177,33 @@ impl Lazy {
         })
     }
 }
+
+impl crate::tree::Total for Summary {
+    const ZERO: Self = Self::EMPTY;
+
+    fn add(&mut self, other: &Self) {
+        Self::add(self, other);
+    }
+
+    fn items(&self) -> u64 {
+        self.total
+    }
+}
+
+impl crate::tree::Tag<Run> for Lazy {
+    fn empty(&self) -> bool {
+        Self::empty(self)
+    }
+
+    fn absorb(&mut self, outer: &Self) {
+        Self::absorb(self, outer);
+    }
+
+    fn apply(&self, unit: &mut Run) {
+        Self::apply(self, unit);
+    }
+
+    fn under(&self, sum: Summary) -> Summary {
+        sum.under(self)
+    }
+}

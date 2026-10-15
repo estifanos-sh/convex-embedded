@@ -8,7 +8,7 @@
 mod wasm;
 
 use jumprope::JumpRope;
-use sequence::v2::{Memory, Mint, Placing, Text, TextEdit};
+use sequence::v2::{Mint, Placing, Text, TextEdit};
 use sequence::{Branch, Change, Event, Log, Lv, Writer};
 
 /// One text field: its log and the branch its merges keep.
@@ -122,7 +122,6 @@ impl Ours {
 /// writer resolved at the head (its `B`) and placed there, as the sequencer places a record whose
 /// base is the head. Its update is the record's resolved edits.
 pub struct V2 {
-    store: Memory,
     text: Text,
     mint: Mint,
     seq: u64,
@@ -139,7 +138,6 @@ impl V2 {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            store: Memory::exclusive(),
             text: Text::new(0),
             mint: Mint::new(Writer::replica("race"), 0),
             seq: 0,
@@ -165,7 +163,6 @@ impl V2 {
             });
         }
         self.seq += 1;
-        self.store.stamp(self.seq);
         let placing = Placing {
             writer: self.mint.writer,
             base: self.seq - 1,
@@ -173,10 +170,7 @@ impl V2 {
             own: true,
             names: false,
         };
-        let edits = match self
-            .text
-            .resolve(&mut self.store, &changes, &placing, &mut self.mint)
-        {
+        let edits = match self.text.resolve(&changes, &placing, &mut self.mint) {
             Ok(edits) => edits,
             Err(error) => panic!("the v2 engine refused a patch: {error}"),
         };
@@ -192,7 +186,7 @@ impl V2 {
     /// The text the field renders.
     #[must_use]
     pub fn text(&self) -> String {
-        match self.text.render(&self.store) {
+        match self.text.render() {
             Ok(text) => text,
             Err(error) => panic!("the v2 engine cannot render its field: {error}"),
         }

@@ -309,3 +309,42 @@ impl Run {
         Ok(run)
     }
 }
+
+impl crate::tree::Unit for Run {
+    type Key = Id;
+    type Sum = super::summary::Summary;
+    type Tag = super::summary::Lazy;
+    const CAP: usize = 64;
+
+    fn key(&self) -> Id {
+        self.first
+    }
+
+    fn last(&self) -> Id {
+        Self::last(self)
+    }
+
+    fn len(&self) -> u32 {
+        self.len
+    }
+
+    fn offset(&self, key: &Id) -> Option<u32> {
+        Self::offset(self, key)
+    }
+
+    fn split(&mut self, at: u32) -> Self {
+        Self::split(self, at)
+    }
+
+    fn continues(&self, next: &Self) -> bool {
+        self.joins(next)
+    }
+
+    fn absorb(&mut self, next: &Self) {
+        Self::absorb(self, next);
+    }
+
+    fn sum(&self) -> super::summary::Summary {
+        super::summary::Summary::of(self)
+    }
+}

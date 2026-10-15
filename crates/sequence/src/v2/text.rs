@@ -7,11 +7,18 @@
 //!   its visible left, with an override when its author's branch holds it after a tombstone the
 //!   shared order puts after it; a delete becomes one op per head interval.
 //! - Every other replica applies an insert right after its left, as the left's newest child, and
-//!   a delete interval as one lazy tag and one view splice.
+//!   a delete interval as one lazy tag.
 //! - A record's `B` folds its writer's in-flight records by the same placement, and a record
-//!   resolves on it, applying each edit as it goes.
+//!   resolves on it, applying each edit as it goes: the cursor its rank read is the one its
+//!   placement inserts at.
+//!
+//! Placement changes the order and the visible text (the walker's rope) and marks the stretch of
+//! visible text it changed; the view is that text projected into canonical leaves, regenerated
+//! over the marked stretches when a root is read or the trees persist.
 
 use std::rc::Rc;
+
+use jumprope::JumpRope;
 
 use crate::digest::{Digest, Grammar, TEXT};
 use crate::error::Error;
@@ -22,16 +29,21 @@ use super::codec;
 use super::frame::{Frame, Override};
 use super::integrate::Integrate;
 use super::mint::Mint;
-use super::order::Order;
+use super::order::{Child, Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::run::Run;
-use super::store::{Memory, Nodes};
+use super::store::Nodes;
 use super::summary::Lazy;
 use super::tag::{Tag, Under};
-use super::view::{Hashes, Leaf, View};
+use super::view::{Hashes, Item, Leaf, View};
 
 /// A scalar run a leaf holds at most, and the clocks leaves are cut at.
 const LEAF: u64 = 256;
+
+/// Stretches closer than this are projected as one: a projection reads the leaf before a
+/// stretch's and the one after, at most two leaves each side, so two stretches this far apart
+/// never read each other's leaves.
+const NEAR: u64 = 2 * LEAF + 1;
 
 /// A text edit as a record carries it.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -86,15 +98,35 @@ pub struct Mark {
     pub last: Id,
 }
 
+/// A stretch of visible text the order changed since the view was last projected: ranks
+/// `lo..hi` now, which held `hi - lo - delta` scalars in the view.
+#[derive(Clone, Copy, Debug)]
+struct Stretch {
+    lo: u64,
+    hi: u64,
+    delta: i64,
+}
+
+/// A version's tops as persisted: the order's and the view's.
+#[derive(Clone, Debug, Default)]
+pub struct Roots {
+    pub order: Option<Child>,
+    pub view: Option<Item>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Text {
     pub order: Order,
     pub view: View,
     pub overrides: Vec<Override>,
     pub marks: Vec<Mark>,
+    /// The visible text, by visible rank.
+    content: JumpRope,
+    /// Ordered and apart by more than `NEAR`.
+    stretches: Vec<Stretch>,
 }
 
-/// Id-consecutive scalars, borrowed from the leaf or the edit that holds them.
+/// Id-consecutive scalars, borrowed from the order or the leaf that holds them.
 #[derive(Clone, Copy)]
 struct Piece<'a> {
     first: Id,
@@ -102,10 +134,6 @@ struct Piece<'a> {
 }
 
 impl<'a> Piece<'a> {
-    fn len(&self) -> u64 {
-        self.text.chars().count() as u64
-    }
-
     fn decode(leaf: &'a Leaf) -> Result<Self, Error> {
         let bytes = &leaf.bytes;
         let first = bytes
@@ -177,49 +205,12 @@ impl<'a> Piece<'a> {
     }
 }
 
-/// The byte offset of scalar `at` in `text`.
-fn byte(text: &str, at: u64) -> usize {
-    usize::try_from(at)
-        .ok()
-        .and_then(|at| text.char_indices().nth(at))
-        .map_or(text.len(), |(byte, _)| byte)
+fn signed(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// `pieces` with `remove` scalars at `at` taken out and `insert` put there.
-fn edit<'a>(
-    pieces: &[Piece<'a>],
-    at: u64,
-    remove: u64,
-    insert: Option<(Id, &'a str)>,
-) -> Vec<Piece<'a>> {
-    let end = at + remove;
-    let mut out = Vec::with_capacity(pieces.len() + 2);
-    let mut seen = 0u64;
-    let mut insert = insert.map(|(first, text)| Piece { first, text });
-    for piece in pieces {
-        let len = piece.len();
-        let low = at.clamp(seen, seen + len) - seen;
-        let high = end.clamp(seen, seen + len) - seen;
-        let (cut, resume) = (byte(piece.text, low), byte(piece.text, high));
-        if low > 0 {
-            out.push(Piece {
-                first: piece.first,
-                text: &piece.text[..cut],
-            });
-        }
-        if at < seen + len {
-            out.extend(insert.take());
-        }
-        if high < len {
-            out.push(Piece {
-                first: piece.first.add(u32::try_from(high).unwrap_or(u32::MAX)),
-                text: &piece.text[resume..],
-            });
-        }
-        seen += len;
-    }
-    out.extend(insert);
-    out
+fn unsigned(value: i64) -> u64 {
+    u64::try_from(value).unwrap_or(0)
 }
 
 impl Text {
@@ -230,85 +221,143 @@ impl Text {
             view: View::new(container),
             overrides: Vec::new(),
             marks: Vec::new(),
+            content: JumpRope::new(),
+            stretches: Vec::new(),
         }
     }
 
-    /// The text it renders: a whole-value read of the view.
-    pub fn render(&self, nodes: &dyn Nodes) -> Result<String, Error> {
-        let mut out = String::new();
-        for leaf in self.view.all(nodes)? {
-            out.push_str(Piece::decode(&leaf)?.text);
-        }
-        Ok(out)
+    /// The text it renders: a whole-value read.
+    pub fn render(&self) -> Result<String, Error> {
+        Ok(self.content.to_string())
     }
 
     /// The text's view root, `H(root, 0x01 ‖ tree(L))`.
-    pub fn root(&mut self, nodes: &mut dyn Nodes, hashes: &mut Hashes) -> Result<[u8; 32], Error> {
-        let tree = self.view.digest(nodes, hashes)?;
+    pub fn root(&mut self, hashes: &mut Hashes) -> Result<[u8; 32], Error> {
+        self.project()?;
+        let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
         parts.byte(TEXT).raw(&tree);
         Ok(Digest::root(&parts.0))
     }
 
-    /// Splice the view at visible scalar `at`: `remove` scalars out, then `insert` in.
-    fn splice(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        at: u64,
-        remove: u64,
-        insert: Option<(Id, &str)>,
-    ) -> Result<(), Error> {
+    /// Mark visible ranks `at..at + removed` replaced by `inserted` scalars.
+    fn touch(&mut self, at: u64, removed: u64, inserted: u64) {
+        let end = at + removed;
+        let shift = signed(inserted) - signed(removed);
+        let first = self
+            .stretches
+            .partition_point(|stretch| stretch.hi + NEAR < at);
+        let mut last = first;
+        let mut joined = Stretch {
+            lo: at,
+            hi: end,
+            delta: 0,
+        };
+        while let Some(stretch) = self.stretches.get(last) {
+            if stretch.lo > end + NEAR {
+                break;
+            }
+            joined.lo = joined.lo.min(stretch.lo);
+            joined.hi = joined.hi.max(stretch.hi);
+            joined.delta += stretch.delta;
+            last += 1;
+        }
+        joined.hi = unsigned(signed(joined.hi) + shift);
+        joined.delta += shift;
+        for stretch in &mut self.stretches[last..] {
+            stretch.lo = unsigned(signed(stretch.lo) + shift);
+            stretch.hi = unsigned(signed(stretch.hi) + shift);
+        }
+        self.stretches.splice(first..last, std::iter::once(joined));
+    }
+
+    /// Regenerate the view over every stretch the order changed since: its canonical leaves,
+    /// from the order's text, and the pages over them.
+    pub fn project(&mut self) -> Result<(), Error> {
+        if self.stretches.is_empty() {
+            return Ok(());
+        }
+        let stretches = std::mem::take(&mut self.stretches);
+        let mut left: i64 = stretches.iter().map(|stretch| stretch.delta).sum();
+        for stretch in stretches.iter().rev() {
+            left -= stretch.delta;
+            let low = unsigned(signed(stretch.lo) - left);
+            let high = unsigned(signed(stretch.hi - stretch.lo) - stretch.delta) + low;
+            self.reproject((low, high), left, stretch.delta)?;
+        }
+        Ok(())
+    }
+
+    /// Replace the view's leaves around its ranks `low..high`, which the order now holds
+    /// `delta` scalars more of, by the order's text there; `left` is what the stretches before
+    /// it shifted the view by.
+    fn reproject(&mut self, (low, high): (u64, u64), left: i64, delta: i64) -> Result<(), Error> {
         let total = self.view.weight();
         let count = self.view.leaves();
-        let (low, high) = if count == 0 {
+        let (first, last) = if count == 0 {
             (0, 0)
         } else {
-            let low = if at > 0 {
-                self.view
-                    .locate(nodes, at - 1)?
-                    .map_or(0, |(index, _, _)| index)
+            let first = if low > 0 {
+                self.view.locate(low - 1)?.map_or(0, |(index, _, _)| index)
             } else {
                 0
             };
-            let high = if at + remove < total {
+            let last = if high < total {
                 self.view
-                    .locate(nodes, at + remove)?
+                    .locate(high)?
                     .map_or(count - 1, |(index, _, _)| index)
             } else {
                 count - 1
             };
-            (low, high)
+            (first, last)
         };
         let (from, to) = if count == 0 {
             (0, 0)
         } else {
-            (low.saturating_sub(1), (high + 2).min(count))
+            (first.saturating_sub(1), (last + 2).min(count))
         };
-        // The leaves strictly between the one before the edit and the one at its end hold only
-        // scalars it removes: they leave whole, read for their weight alone.
-        let skips = high > low + 1;
-        let (before, mut held) = self
-            .view
-            .span(nodes, from, if skips { low + 1 } else { to })?;
-        let (left, mut skipped) = (held.len(), 0);
+        // The leaves strictly between the one before the stretch and the one at its end hold
+        // only what it replaced: they leave whole, never read.
+        let skips = last > first + 1;
+        let (before, mut held) = self.view.span(from, if skips { first + 1 } else { to })?;
+        let kept = held.len();
+        let mut end = before + held.iter().map(|leaf| leaf.weight).sum::<u64>();
         if skips {
-            let (after, right) = self.view.span(nodes, high, to)?;
-            let kept: u64 = held.iter().map(|leaf| leaf.weight).sum();
-            skipped = after - before - kept;
+            let (after, right) = self.view.span(last, to)?;
+            end = after + right.iter().map(|leaf| leaf.weight).sum::<u64>();
             held.extend(right);
         }
-        let mut pieces = Vec::with_capacity(held.len());
-        for leaf in &held {
-            pieces.push(Piece::decode(leaf)?);
+        let start = unsigned(signed(before) + left);
+        let stop = unsigned(signed(end) + left + delta);
+        let mut text = String::new();
+        let range = usize::try_from(start).unwrap_or(usize::MAX)
+            ..usize::try_from(stop).unwrap_or(usize::MAX);
+        for chunk in self.content.slice_substrings(range) {
+            text.push_str(chunk);
         }
-        let mut leaves = Piece::leaves(&edit(&pieces, at - before, remove - skipped, insert));
-        // Leaves the edit left as they were keep their place: only the changed ones are replaced.
+        let mut pieces = Vec::new();
+        let mut rest = text.as_str();
+        self.order.pieces(start, stop, &mut |first, len| {
+            let cut = rest
+                .char_indices()
+                .nth(len as usize)
+                .map_or(rest.len(), |(byte, _)| byte);
+            pieces.push(Piece {
+                first,
+                text: &rest[..cut],
+            });
+            rest = &rest[cut..];
+        });
+        let mut leaves = Piece::leaves(&pieces);
+        drop(pieces);
+        // Leaves the stretch left as they were keep their place: only the changed ones are
+        // replaced.
         let same = |held: &Leaf, made: &Leaf| held.key == made.key && held.bytes == made.bytes;
-        let right = held.len() - left;
+        let right = held.len() - kept;
         let before_edit = held
             .iter()
             .zip(&leaves)
-            .take(if skips { left } else { held.len() })
+            .take(if skips { kept } else { held.len() })
             .take_while(|(held, made)| same(held, made))
             .count();
         let after_edit = held[before_edit..]
@@ -321,23 +370,52 @@ impl Text {
         leaves.truncate(leaves.len() - after_edit);
         leaves.drain(..before_edit);
         let (from, to) = (from + before_edit as u64, to - after_edit as u64);
-        self.view.replace(nodes, from, to, leaves)
+        self.view.replace(from, to, leaves)
+    }
+
+    /// Write the order's and the view's nodes changed since as pages: the version's tops.
+    pub fn persist(&mut self, nodes: &mut dyn Nodes, hashes: &mut Hashes) -> Result<Roots, Error> {
+        self.project()?;
+        Ok(Roots {
+            order: self.order.persist(nodes)?,
+            view: self.view.persist(nodes, hashes)?,
+        })
+    }
+
+    /// The text a version's tops name, read whole from its pages, with the container's
+    /// overrides and marks.
+    pub fn open(
+        container: u32,
+        nodes: &dyn Nodes,
+        roots: &Roots,
+        overrides: Vec<Override>,
+        marks: Vec<Mark>,
+    ) -> Result<Self, Error> {
+        let order = Order::open(container, nodes, roots.order.as_ref())?;
+        let view = View::open(container, nodes, roots.view.as_ref())?;
+        let mut content = JumpRope::new();
+        for leaf in view.all() {
+            let text = Piece::decode(&leaf)?.text;
+            content.insert(content.len_chars(), text);
+        }
+        Ok(Self {
+            order,
+            view,
+            overrides,
+            marks,
+            content,
+            stretches: Vec::new(),
+        })
     }
 
     /// Apply another writer's canonical op: an insert right after its left, a delete interval.
     /// `owner` is the writer a Head entry was written for, whose own its items are.
-    pub fn apply(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        op: &TextOp,
-        tag: Tag,
-        owner: Option<Writer>,
-    ) -> Result<(), Error> {
+    pub fn apply(&mut self, op: &TextOp, tag: Tag, owner: Option<Writer>) -> Result<(), Error> {
         match op {
             TextOp::Insert { left, first, text } => {
-                let (at, depth, rank) = match left {
+                let spot = match left {
                     Some(id) => {
-                        let spot = self.order.locate(nodes, id)?.ok_or_else(|| {
+                        let spot = self.order.locate(id)?.ok_or_else(|| {
                             Error::mismatch("an insert after an id the text does not hold")
                         })?;
                         if !spot.run.visible() {
@@ -345,45 +423,53 @@ impl Text {
                                 "an insert after a scalar that does not render",
                             ));
                         }
-                        (spot.total + 1, spot.depth() + 1, spot.visible + 1)
+                        Some(spot)
                     }
-                    None => (0, 0, 0),
+                    None => None,
                 };
+                let (depth, rank) = spot
+                    .as_ref()
+                    .map_or((0, 0), |spot| (spot.depth() + 1, spot.visible + 1));
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
                 let mut run = Run::new(*first, len, *left, depth, tag);
                 if let Some(owner) = owner.filter(|owner| *owner != first.writer) {
                     run.extra().owner = Some(owner);
                 }
-                self.order.insert(nodes, at, vec![run])?;
-                self.splice(nodes, rank, 0, Some((*first, text)))
+                self.order.insert_after(spot.as_ref(), run)?;
+                self.content
+                    .insert(usize::try_from(rank).unwrap_or(usize::MAX), text);
+                self.touch(rank, 0, u64::from(len));
+                Ok(())
             }
-            TextOp::Delete(interval) => self.delete(nodes, interval, tag).map(|_| ()),
+            TextOp::Delete(interval) => {
+                let (low, high) = self.ends(&interval.first, &interval.last)?;
+                self.delete(&low, &high, tag).map(|_| ())
+            }
         }
     }
 
-    fn delete(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        interval: &Interval,
-        tag: Tag,
-    ) -> Result<(u64, u64), Error> {
+    fn ends(&self, first: &Id, last: &Id) -> Result<(Spot, Spot), Error> {
         let low = self
             .order
-            .locate(nodes, &interval.first)?
+            .locate(first)?
             .ok_or_else(|| Error::mismatch("a delete of an id the text does not hold"))?;
         let high = self
             .order
-            .locate(nodes, &interval.last)?
+            .locate(last)?
             .ok_or_else(|| Error::mismatch("a delete of an id the text does not hold"))?;
+        Ok((low, high))
+    }
+
+    /// Take out the items from `low` through `high`, two reads of this version.
+    fn delete(&mut self, low: &Spot, high: &Spot, tag: Tag) -> Result<(u64, u64), Error> {
         let from = low.visible;
-        let to = self.order.visible_before(nodes, high.total + 1)?;
+        let to = high.visible + u64::from(high.run.visible());
         if !low.run.visible() || !high.run.visible() || to <= from {
             return Err(Error::mismatch(
                 "a delete interval whose ends do not render",
             ));
         }
         self.order.tag(
-            nodes,
             low.total,
             high.total + 1,
             Lazy {
@@ -391,7 +477,10 @@ impl Text {
                 ..Lazy::default()
             },
         )?;
-        self.splice(nodes, from, to - from, None)?;
+        self.content.remove(
+            usize::try_from(from).unwrap_or(usize::MAX)..usize::try_from(to).unwrap_or(usize::MAX),
+        );
+        self.touch(from, to - from, 0);
         Ok((from, to - from))
     }
 
@@ -399,7 +488,6 @@ impl Text {
     /// the canonical ops it becomes, numbered on from `op`.
     pub fn place(
         &mut self,
-        nodes: &mut dyn Nodes,
         edit: &TextEdit,
         placing: &Placing,
         op: &mut u32,
@@ -410,36 +498,53 @@ impl Text {
                 right,
                 first,
                 text,
-            } => self.insert(nodes, (*left, *right), *first, text, placing, op),
-            TextEdit::Delete(range) => self.select(nodes, range, placing, op),
+            } => {
+                let frame = Frame::new(&self.order, placing.writer, &self.overrides)?;
+                let spot =
+                    |id: &Option<Id>| -> Result<Option<Spot>, Error> {
+                        match id {
+                            Some(id) => self.order.locate(id)?.map(Some).ok_or_else(|| {
+                                Error::mismatch("an origin the order does not hold")
+                            }),
+                            None => Ok(None),
+                        }
+                    };
+                let ends = (spot(left)?, spot(right)?);
+                self.insert(&frame, ends, *first, text, placing, op)
+            }
+            TextEdit::Delete(range) => {
+                let ends = self.ends(&range.first, &range.last)?;
+                self.select(range, ends, placing, op)
+            }
         }
     }
 
+    /// Place an insert whose origins stand at `left` and `right`: the cursors a read of this
+    /// version took, which integration and the insert both work from.
     fn insert(
         &mut self,
-        nodes: &mut dyn Nodes,
-        (left, right): (Option<Id>, Option<Id>),
+        frame: &Frame,
+        (left, right): (Option<Spot>, Option<Spot>),
         first: Id,
         text: &str,
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
-        let frame = Frame::new(&self.order, nodes, placing.writer, &self.overrides)?;
         let placement = Integrate {
             order: &self.order,
-            nodes,
-            frame: &frame,
+            frame,
             base: placing.base,
         }
-        .place(left, right)?;
+        .place(left.as_ref(), right.as_ref())?;
         let tag = Tag::new(placing.seq, *op);
         *op += 1;
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-        let mut run = Run::new(first, len, placement.canon, placement.depth, tag);
+        let canon = placement.cursor.as_ref().map(Spot::id);
+        let mut run = Run::new(first, len, canon, placement.depth, tag);
         if placing.own && first.writer != placing.writer {
             run.extra().owner = Some(placing.writer);
         }
-        if placing.own && placement.pred != placement.canon {
+        if placing.own && placement.pred != canon {
             let under = placement.pred.map_or(Under::Start, Under::After);
             run.extra().under = Some(under);
             self.overrides.push(Override {
@@ -450,22 +555,25 @@ impl Text {
             });
         }
         let under = run.under();
-        self.order.insert(nodes, placement.at, vec![run])?;
-        self.splice(nodes, placement.rank, 0, Some((first, text)))?;
+        let at = placement.cursor.as_ref().map_or(0, |spot| spot.total + 1);
+        self.order.insert_after(placement.cursor.as_ref(), run)?;
+        self.content
+            .insert(usize::try_from(placement.rank).unwrap_or(usize::MAX), text);
+        self.touch(placement.rank, 0, u64::from(len));
         if placing.names {
+            let origins = [left.map(|spot| spot.id()), right.map(|spot| spot.id())];
             self.name(
-                nodes,
-                placement.at,
+                at,
                 u64::from(len),
                 placement.rank,
-                &[left, right],
+                &origins,
                 under,
                 placing.seq,
             )?;
         }
         Ok(vec![Placed {
             op: TextOp::Insert {
-                left: placement.canon,
+                left: canon,
                 first,
                 text: text.to_owned(),
             },
@@ -474,32 +582,32 @@ impl Text {
         }])
     }
 
-    /// A delete's range, expanded into the intervals it takes out here.
+    /// A delete's range, its ends standing at `ends`, expanded into the intervals it takes out
+    /// here.
     fn select(
         &mut self,
-        nodes: &mut dyn Nodes,
         range: &Range,
+        ends: (Spot, Spot),
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
-        let frame = Frame::new(&self.order, nodes, placing.writer, &self.overrides)?;
+        let frame = Frame::new(&self.order, placing.writer, &self.overrides)?;
         let resolve = Resolve {
             order: &self.order,
-            nodes,
             writer: placing.writer,
             base: placing.base,
         };
         let passed = if placing.own {
-            resolve.passed(&frame, &range.first, &range.last)?
+            resolve.passed(&frame, &ends.0, &ends.1)?
         } else {
             Vec::new()
         };
-        let intervals = resolve.intervals(&frame, &range.first, &range.last)?;
+        let intervals = resolve.intervals(&frame, &ends.0, &ends.1)?;
         if !passed.is_empty() {
             let writer = placing.writer;
             let seq = placing.seq;
             for (from, to) in &passed {
-                self.order.update(nodes, *from, *to, &mut |run| {
+                self.order.update(*from, *to, &mut |run| {
                     run.extra().authored.push((writer, seq));
                 })?;
             }
@@ -511,10 +619,18 @@ impl Text {
             });
         }
         let mut out = Vec::with_capacity(intervals.len());
+        let mut held = (passed.is_empty() && intervals.len() == 1).then_some(ends);
         for interval in intervals {
             let tag = Tag::new(placing.seq, *op);
             *op += 1;
-            let (rank, len) = self.delete(nodes, &interval, tag)?;
+            // The range's own ends stand where the read found them until a write moves them.
+            let (low, high) = match held.take() {
+                Some((low, high)) if low.id() == interval.first && high.id() == interval.last => {
+                    (low, high)
+                }
+                _ => self.ends(&interval.first, &interval.last)?,
+            };
+            let (rank, len) = self.delete(&low, &high, tag)?;
             out.push(Placed {
                 op: TextOp::Delete(interval),
                 rank,
@@ -527,10 +643,8 @@ impl Text {
     /// Raise `named` to `seq` (§8.3) on what the placement at `at` can be read through: its
     /// resolved origins, the tombstones between it and the next visible item, and its override's
     /// target. Each is one lazy raise.
-    #[expect(clippy::too_many_arguments, reason = "the placement's parts")]
     fn name(
         &mut self,
-        nodes: &mut dyn Nodes,
         at: u64,
         len: u64,
         rank: u64,
@@ -545,18 +659,18 @@ impl Text {
         let gap = at + len;
         let next = self
             .order
-            .seek_visible(nodes, rank + len)?
+            .seek_visible(rank + len)?
             .map_or_else(|| self.order.total(), |spot| spot.total);
         if next > gap {
-            self.order.tag(nodes, gap, next, raise)?;
+            self.order.tag(gap, next, raise)?;
         }
         let target = match under {
             Some(Under::After(id)) => Some(id),
             _ => None,
         };
         for id in origins.iter().flatten().chain(target.iter()) {
-            if let Some(spot) = self.order.locate(nodes, id)? {
-                self.order.tag(nodes, spot.total, spot.total + 1, raise)?;
+            if let Some(spot) = self.order.locate(id)? {
+                self.order.tag(spot.total, spot.total + 1, raise)?;
             }
         }
         Ok(())
@@ -566,75 +680,57 @@ impl Text {
     /// in-flight records folded), applying each as it goes: the record's edits.
     pub fn resolve(
         &mut self,
-        nodes: &mut dyn Nodes,
         changes: &[Change],
         placing: &Placing,
         mint: &mut Mint,
     ) -> Result<Vec<TextEdit>, Error> {
         let mut out = Vec::with_capacity(changes.len());
         let mut op = 0u32;
-        for (frame, change) in changes.iter().enumerate() {
-            let edit = match change {
+        for (index, change) in changes.iter().enumerate() {
+            match change {
                 Change::Insert { rank, text } => {
                     if text.is_empty() {
                         continue;
                     }
-                    let branch = Frame::new(&self.order, nodes, placing.writer, &self.overrides)?;
-                    let (left, right) = Resolve {
+                    let frame = Frame::new(&self.order, placing.writer, &self.overrides)?;
+                    let ends = Resolve {
                         order: &self.order,
-                        nodes,
                         writer: placing.writer,
                         base: placing.base,
                     }
-                    .gap(&branch, u64::from(*rank))?;
+                    .gap(&frame, u64::from(*rank))?;
                     let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-                    TextEdit::Insert {
+                    let first = mint.take(len);
+                    let (left, right) =
+                        (ends.0.as_ref().map(Spot::id), ends.1.as_ref().map(Spot::id));
+                    self.insert(&frame, ends, first, text, placing, &mut op)?;
+                    out.push(TextEdit::Insert {
                         left,
                         right,
-                        first: mint.take(len),
+                        first,
                         text: text.clone(),
-                    }
+                    });
                 }
                 Change::Delete { rank, len } => {
                     if *len == 0 {
                         continue;
                     }
-                    let (first, last) = Resolve {
+                    let ends = Resolve {
                         order: &self.order,
-                        nodes,
                         writer: placing.writer,
                         base: placing.base,
                     }
                     .range(u64::from(*rank), u64::from(*len))?;
-                    TextEdit::Delete(Range {
-                        first,
-                        last,
-                        frame: u32::try_from(frame).unwrap_or(u32::MAX),
-                    })
+                    let range = Range {
+                        first: ends.0.id(),
+                        last: ends.1.id(),
+                        frame: u32::try_from(index).unwrap_or(u32::MAX),
+                    };
+                    self.select(&range, ends, placing, &mut op)?;
+                    out.push(TextEdit::Delete(range));
                 }
                 _ => return Err(Error::invalid("a change a text does not take")),
-            };
-            self.place(nodes, &edit, placing, &mut op)?;
-            out.push(edit);
-        }
-        Ok(out)
-    }
-
-    /// This version whole, in a store of its own: what a push reads as `B`'s start.
-    pub fn load(&self, nodes: &dyn Nodes) -> Result<Memory, Error> {
-        let mut out = Memory::new();
-        let mut pages = Vec::new();
-        self.order.nodes(nodes, &mut pages)?;
-        self.view.nodes(nodes, &mut pages)?;
-        for (key, page) in pages {
-            if let Ok(order) = page.order() {
-                if let super::order::Body::Leaf(runs) = &order.body {
-                    for run in runs {
-                        out.index(self.order.container, run.first, run.len, &key.position)?;
-                    }
-                }
             }
-            out.adopt(key, page);
         }
         Ok(out)
     }

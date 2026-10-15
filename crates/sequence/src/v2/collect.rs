@@ -7,27 +7,20 @@ use crate::error::Error;
 use crate::id::{Id, Writer};
 
 use super::order::Order;
-use super::store::Nodes;
 use super::summary::Lazy;
 use super::text::Text;
 
 impl Order {
     /// Drop ids `first..first + len` at head seq `seq`: absent from every view standing past it.
-    pub fn drop_run(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        first: &Id,
-        len: u32,
-        seq: u64,
-    ) -> Result<(), Error> {
+    pub fn drop_run(&mut self, first: &Id, len: u32, seq: u64) -> Result<(), Error> {
         let spot = self
-            .locate(nodes, first)?
+            .locate(first)?
             .ok_or_else(|| Error::mismatch("a drop of an id the order does not hold"))?;
         let mut left = u64::from(len);
         let mut at = spot.total;
         while left > 0 {
             let held = self
-                .seek(nodes, at)?
+                .seek(at)?
                 .ok_or_else(|| Error::mismatch("a drop past the order"))?;
             if held.id() != first.add(u32::try_from(u64::from(len) - left).unwrap_or(u32::MAX)) {
                 return Err(Error::mismatch(
@@ -35,7 +28,7 @@ impl Order {
                 ));
             }
             let count = u64::from(held.run.len - held.offset).min(left);
-            self.update(nodes, at, at + count, &mut |run| run.dropped = Some(seq))?;
+            self.update(at, at + count, &mut |run| run.dropped = Some(seq))?;
             at += count;
             left -= count;
         }
@@ -45,9 +38,9 @@ impl Order {
     /// Purge the dropped items `first..first + len`, consecutive in one run, by contraction
     /// (§8.3): the items they parent take their place under their parent, their subtree rises by
     /// as many levels, and they leave. Origins naming them stay as they were.
-    pub fn purge(&mut self, nodes: &mut dyn Nodes, first: &Id, len: u32) -> Result<(), Error> {
+    pub fn purge(&mut self, first: &Id, len: u32) -> Result<(), Error> {
         let spot = self
-            .locate(nodes, first)?
+            .locate(first)?
             .ok_or_else(|| Error::mismatch("a purge of an id the order does not hold"))?;
         if spot.run.len - spot.offset < len || spot.run.dropped.is_none() {
             return Err(Error::mismatch(
@@ -56,12 +49,11 @@ impl Order {
         }
         let start = spot.total;
         let count = u64::from(len);
-        let end = self.end(nodes, &spot)?;
+        let end = self.end(&spot)?;
         let parent = spot.parent();
         let depth = spot.depth();
         if start + count < end {
             self.tag(
-                nodes,
                 start + count,
                 end,
                 Lazy {
@@ -70,12 +62,11 @@ impl Order {
                 },
             )?;
         }
-        self.remove(nodes, start, start + count)?;
+        self.remove(start, start + count)?;
         let end = end - count;
         let mut at = start;
         while at < end {
             let Some(found) = self.find(
-                nodes,
                 at,
                 end,
                 &|summary| summary.depth <= depth,
@@ -85,11 +76,11 @@ impl Order {
             else {
                 break;
             };
-            self.update(nodes, found, found + 1, &mut |run| run.parent = parent)?;
+            self.update(found, found + 1, &mut |run| run.parent = parent)?;
             let child = self
-                .seek(nodes, found)?
+                .seek(found)?
                 .ok_or_else(|| Error::mismatch("a purged run's child past the order"))?;
-            at = self.end(nodes, &child)?;
+            at = self.end(&child)?;
         }
         Ok(())
     }
@@ -97,24 +88,18 @@ impl Order {
 
 impl Text {
     /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5).
-    pub fn expire(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        writer: Writer,
-        pin: u64,
-    ) -> Result<usize, Error> {
+    pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let mut gone = 0;
         let mut kept = Vec::with_capacity(self.overrides.len());
         for held in std::mem::take(&mut self.overrides) {
             if held.writer == writer && held.placed.seq <= pin {
-                if let Some(spot) = self.order.locate(nodes, &held.first)? {
-                    self.order
-                        .update(nodes, spot.total, spot.total + 1, &mut |run| {
-                            if let Some(extra) = &mut run.extra {
-                                extra.under = None;
-                            }
-                            run.settle();
-                        })?;
+                if let Some(spot) = self.order.locate(&held.first)? {
+                    self.order.update(spot.total, spot.total + 1, &mut |run| {
+                        if let Some(extra) = &mut run.extra {
+                            extra.under = None;
+                        }
+                        run.settle();
+                    })?;
                 }
                 gone += 1;
             } else {
@@ -125,17 +110,16 @@ impl Text {
         let mut marks = Vec::with_capacity(self.marks.len());
         for mark in std::mem::take(&mut self.marks) {
             if mark.writer == writer && mark.seq <= pin {
-                let low = self.order.locate(nodes, &mark.first)?;
-                let high = self.order.locate(nodes, &mark.last)?;
+                let low = self.order.locate(&mark.first)?;
+                let high = self.order.locate(&mark.last)?;
                 if let (Some(low), Some(high)) = (low, high) {
                     let held = (mark.writer, mark.seq);
-                    self.order
-                        .update(nodes, low.total, high.total + 1, &mut |run| {
-                            if let Some(extra) = &mut run.extra {
-                                extra.authored.retain(|mark| *mark != held);
-                            }
-                            run.settle();
-                        })?;
+                    self.order.update(low.total, high.total + 1, &mut |run| {
+                        if let Some(extra) = &mut run.extra {
+                            extra.authored.retain(|mark| *mark != held);
+                        }
+                        run.settle();
+                    })?;
                 }
             } else {
                 marks.push(mark);

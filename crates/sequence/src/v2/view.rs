@@ -1,13 +1,15 @@
 //! A container's view tree (architecture v2 §3.2): its visible leaves in order, with their content,
 //! in the content-defined pages of protocol §2.5. A level-`j` page closes after an item whose
 //! key's level exceeds `j`, pages of pages up to the first level that closes none, so the shape is
-//! a function of the leaves alone and the top digest is the old grammar's tree digest. A page is a
-//! row at its position (level and first leaf key) and names its children's exact keys and
-//! digests. An edit re-chunks, level by level, only the pages whose items it changed and a page
-//! after them whose closing item it removed, and writes them; an unchanged page keeps its row.
-//! Digests are taken when a writer asks for them: a canonical step hashes the pages it wrote, and a
-//! fold that only reads values hashes nothing.
+//! a function of the leaves alone and the top digest is the old grammar's tree digest.
+//!
+//! The tree lives in memory, a page holding its children by pointer, shared with every retained
+//! version that holds it. An edit re-chunks, level by level, only the pages whose items it changed
+//! and a page after them whose closing item it removed; every other page stays as it was. Digests
+//! are taken when a root is read, each new page hashed once, and `persist` writes the pages made
+//! since as rows.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::digest::Digest;
@@ -24,13 +26,14 @@ pub struct Leaf {
     pub bytes: Rc<[u8]>,
 }
 
+/// An item as a page's row holds it: a leaf, or a child page's key.
 #[derive(Clone, Debug)]
 pub enum Node {
     Leaf(Leaf),
     Page(Key),
 }
 
-/// One item of a page: a leaf, or a child page with what its parent knows of it.
+/// One item of a page's row, with what its parent knows of it.
 #[derive(Clone, Debug)]
 pub struct Item {
     pub node: Node,
@@ -40,6 +43,7 @@ pub struct Item {
     pub leaves: u64,
 }
 
+/// A page as its row holds it.
 #[derive(Clone)]
 pub struct ViewPage {
     pub position: Position,
@@ -53,35 +57,64 @@ pub struct Hashes {
     pub pages: u64,
 }
 
+#[derive(Clone, Debug)]
+enum Held {
+    Leaf(Leaf),
+    Page(Rc<Block>),
+}
+
+/// One item of a page in memory.
+#[derive(Clone, Debug)]
+struct Slot {
+    held: Held,
+    digest: Option<[u8; 32]>,
+    lvl: u8,
+    weight: u64,
+    leaves: u64,
+}
+
+/// A page in memory: its level, the key of its first leaf (its position's anchor), its items,
+/// and the version its row was written at, none before it is.
+#[derive(Clone, Debug)]
+struct Block {
+    level: u8,
+    anchor: Rc<[u8]>,
+    slots: Vec<Slot>,
+    written: Cell<Option<u64>>,
+}
+
 /// One container's view tree, by the item naming its top page.
 #[derive(Clone, Debug, Default)]
 pub struct View {
     pub container: u32,
-    pub top: Option<Item>,
+    top: Option<Slot>,
+    /// Keys of rows the tree stopped holding, retired at the next persist.
+    gone: Vec<Key>,
 }
 
-impl Item {
-    fn leaf(leaf: Leaf, hash: Option<&mut Hashes>) -> Self {
-        let digest = hash.map(|hashes| {
-            hashes.leaves += 1;
-            Digest::leaf(&leaf.bytes)
-        });
+impl Slot {
+    fn leaf(leaf: Leaf) -> Self {
         Self {
             lvl: Digest::level(&leaf.key),
             weight: leaf.weight,
             leaves: 1,
-            digest,
-            node: Node::Leaf(leaf),
+            digest: None,
+            held: Held::Leaf(leaf),
         }
     }
 
     /// The key of the first leaf under the item.
     fn first(&self) -> Rc<[u8]> {
-        match &self.node {
-            Node::Leaf(leaf) => Rc::clone(&leaf.key),
-            Node::Page(key) => Rc::clone(&key.position.anchor),
+        match &self.held {
+            Held::Leaf(leaf) => Rc::clone(&leaf.key),
+            Held::Page(block) => Rc::clone(&block.anchor),
         }
     }
+}
+
+/// A page's identity while it stands in the tree.
+fn identity(block: &Rc<Block>) -> usize {
+    Rc::as_ptr(block) as usize
 }
 
 impl View {
@@ -90,6 +123,7 @@ impl View {
         Self {
             container,
             top: None,
+            gone: Vec::new(),
         }
     }
 
@@ -107,44 +141,48 @@ impl View {
     #[must_use]
     pub fn height(&self) -> u8 {
         match &self.top {
-            Some(Item {
-                node: Node::Page(key),
+            Some(Slot {
+                held: Held::Page(block),
                 ..
-            }) => key.position.level + 1,
+            }) => block.level + 1,
             _ => 0,
         }
     }
 
-    fn page(nodes: &dyn Nodes, key: &Key) -> Result<Rc<Page>, Error> {
-        nodes.read(key)
+    fn position(&self, level: u8, anchor: &Rc<[u8]>) -> Position {
+        Position {
+            tree: Tree::View,
+            container: self.container,
+            level,
+            anchor: Rc::clone(anchor),
+        }
     }
 
     /// The leaf holding weight `at`: its index, the weight before it, and the leaf.
-    pub fn locate(&self, nodes: &dyn Nodes, at: u64) -> Result<Option<(u64, u64, Leaf)>, Error> {
+    pub fn locate(&self, at: u64) -> Result<Option<(u64, u64, Leaf)>, Error> {
         let Some(top) = &self.top else {
             return Ok(None);
         };
         if at >= top.weight {
             return Ok(None);
         }
-        let mut item = top.clone();
+        let mut slot = top;
         let mut index = 0u64;
         let mut before = 0u64;
         loop {
-            match &item.node {
-                Node::Leaf(leaf) => return Ok(Some((index, before, leaf.clone()))),
-                Node::Page(key) => {
-                    let page = Self::page(nodes, key)?;
+            match &slot.held {
+                Held::Leaf(leaf) => return Ok(Some((index, before, leaf.clone()))),
+                Held::Page(block) => {
                     let mut next = None;
-                    for child in &page.view()?.items {
+                    for child in &block.slots {
                         if at < before + child.weight {
-                            next = Some(child.clone());
+                            next = Some(child);
                             break;
                         }
                         before += child.weight;
                         index += child.leaves;
                     }
-                    item =
+                    slot =
                         next.ok_or_else(|| Error::mismatch("a view page short of its weight"))?;
                 }
             }
@@ -152,92 +190,88 @@ impl View {
     }
 
     /// The leaf at `index`, and the weight before it.
-    pub fn leaf(&self, nodes: &dyn Nodes, index: u64) -> Result<Option<(u64, Leaf)>, Error> {
+    pub fn leaf(&self, index: u64) -> Result<Option<(u64, Leaf)>, Error> {
         let Some(top) = &self.top else {
             return Ok(None);
         };
         if index >= top.leaves {
             return Ok(None);
         }
-        let mut item = top.clone();
+        let mut slot = top;
         let mut left = index;
         let mut before = 0u64;
         loop {
-            match &item.node {
-                Node::Leaf(leaf) => return Ok(Some((before, leaf.clone()))),
-                Node::Page(key) => {
-                    let page = Self::page(nodes, key)?;
+            match &slot.held {
+                Held::Leaf(leaf) => return Ok(Some((before, leaf.clone()))),
+                Held::Page(block) => {
                     let mut next = None;
-                    for child in &page.view()?.items {
+                    for child in &block.slots {
                         if left < child.leaves {
-                            next = Some(child.clone());
+                            next = Some(child);
                             break;
                         }
                         left -= child.leaves;
                         before += child.weight;
                     }
-                    item =
+                    slot =
                         next.ok_or_else(|| Error::mismatch("a view page short of its leaves"))?;
                 }
             }
         }
     }
 
-    /// Leaves `from..to`, and the weight before them: one descent, then the pages that follow.
-    pub fn span(&self, nodes: &dyn Nodes, from: u64, to: u64) -> Result<(u64, Vec<Leaf>), Error> {
+    /// Leaves `from..to`, and the weight before them.
+    pub fn span(&self, from: u64, to: u64) -> Result<(u64, Vec<Leaf>), Error> {
         let mut out = Vec::new();
         if from >= to {
             return Ok((0, out));
         }
-        let (key, mut at, mut weight) = self.page_at(nodes, 0, from)?;
-        let mut page = Self::page(nodes, &key)?;
+        let (mut block, mut at, mut weight) = self.page_at(0, from)?;
         let mut before = None;
         loop {
-            for item in &page.view()?.items {
+            for slot in &block.slots {
                 if at >= from && at < to {
-                    if let Node::Leaf(leaf) = &item.node {
+                    if let Held::Leaf(leaf) = &slot.held {
                         before.get_or_insert(weight);
                         out.push(leaf.clone());
                     }
                 }
-                at += item.leaves;
-                weight += item.weight;
+                at += slot.leaves;
+                weight += slot.weight;
             }
             if at >= to || at >= self.leaves() {
                 break;
             }
-            let (next, start, held) = self.page_at(nodes, 0, at)?;
+            let (next, start, held) = self.page_at(0, at)?;
             if start != at {
                 return Err(Error::mismatch("view pages that do not tile their level"));
             }
-            page = Self::page(nodes, &next)?;
+            block = next;
             weight = held;
         }
         Ok((before.unwrap_or(weight), out))
     }
 
-    /// The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), and
-    /// the index of its first leaf.
-    fn page_at(&self, nodes: &dyn Nodes, level: u8, leaf: u64) -> Result<(Key, u64, u64), Error> {
-        let Some(Item {
-            node: Node::Page(top),
+    /// The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), the
+    /// index of its first leaf and the weight before it.
+    fn page_at(&self, level: u8, leaf: u64) -> Result<(Rc<Block>, u64, u64), Error> {
+        let Some(Slot {
+            held: Held::Page(top),
             ..
         }) = &self.top
         else {
             return Err(Error::mismatch("a view with no page"));
         };
-        let mut key = top.clone();
+        let mut block = Rc::clone(top);
         let mut start = 0u64;
         let mut weight = 0u64;
         loop {
-            let page = Self::page(nodes, &key)?;
-            if key.position.level == level {
-                return Ok((key, start, weight));
+            if block.level == level {
+                return Ok((block, start, weight));
             }
-            let items = &page.view()?.items;
+            let count = block.slots.len();
             let mut next = None;
-            let count = items.len();
-            for (index, child) in items.iter().enumerate() {
+            for (index, child) in block.slots.iter().enumerate() {
                 if leaf < start + child.leaves || index + 1 == count {
                     next = Some(child);
                     break;
@@ -245,62 +279,100 @@ impl View {
                 start += child.leaves;
                 weight += child.weight;
             }
-            match next.map(|child| &child.node) {
-                Some(Node::Page(child)) => key = child.clone(),
+            block = match next.map(|child| &child.held) {
+                Some(Held::Page(child)) => Rc::clone(child),
                 _ => return Err(Error::mismatch("a view page level out of order")),
-            }
+            };
         }
     }
 
-    /// Replace leaves `from..to` by `leaves`. Nothing is hashed here: the pages it writes carry
+    /// The index of the first leaf of the level-`level` page holding leaf `leaf`, and the weight
+    /// before it.
+    fn locate_page(&self, level: u8, leaf: u64) -> Result<(u64, u64), Error> {
+        let (_, start, weight) = self.page_at(level, leaf)?;
+        Ok((start, weight))
+    }
+
+    /// The items of the level-`level` page holding leaf `leaf`, moved out of the tree (its row
+    /// retired), and the page's identity. The pages above it stay as they are, to be replaced by
+    /// the level above.
+    fn take(&mut self, level: u8, leaf: u64) -> Result<(Vec<Slot>, usize), Error> {
+        let Some(Slot {
+            held: Held::Page(top),
+            ..
+        }) = &mut self.top
+        else {
+            return Err(Error::mismatch("a view with no page"));
+        };
+        let mut block = Rc::make_mut(top);
+        let mut start = 0u64;
+        while block.level != level {
+            let count = block.slots.len();
+            let mut index = count.saturating_sub(1);
+            for (at, child) in block.slots.iter().enumerate() {
+                if leaf < start + child.leaves || at + 1 == count {
+                    index = at;
+                    break;
+                }
+                start += child.leaves;
+            }
+            block = match &mut block.slots[index].held {
+                Held::Page(child) => Rc::make_mut(child),
+                Held::Leaf(_) => return Err(Error::mismatch("a view page level out of order")),
+            };
+        }
+        let id = std::ptr::from_ref::<Block>(block) as usize;
+        let gone = block
+            .written
+            .get()
+            .map(|version| (version, Rc::clone(&block.anchor)));
+        let slots = std::mem::take(&mut block.slots);
+        if let Some((version, anchor)) = gone {
+            let position = self.position(level, &anchor);
+            self.gone.push(Key { position, version });
+        }
+        Ok((slots, id))
+    }
+
+    /// Replace leaves `from..to` by `leaves`. Nothing is hashed here: the pages it makes carry
     /// no digest until a root is read (`digest`), which hashes each of them once.
-    pub fn replace(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        from: u64,
-        to: u64,
-        leaves: Vec<Leaf>,
-    ) -> Result<(), Error> {
+    pub fn replace(&mut self, from: u64, to: u64, leaves: Vec<Leaf>) -> Result<(), Error> {
         let old = match &self.top {
-            Some(Item {
-                node: Node::Page(key),
+            Some(Slot {
+                held: Held::Page(block),
                 ..
-            }) => Some(key.position.level),
+            }) => Some(block.level),
             _ => None,
         };
         let total = self.leaves();
-        let mut items: Vec<Item> = leaves
-            .into_iter()
-            .map(|leaf| Item::leaf(leaf, None))
-            .collect();
+        let mut slots: Vec<Slot> = leaves.into_iter().map(Slot::leaf).collect();
         let (mut low, mut high) = (from, to);
         let mut level = 0u8;
-        let mut below: Vec<Key> = Vec::new();
+        let mut below: Vec<usize> = Vec::new();
         loop {
             let mut taken = Vec::new();
             let (region, start, end) = if old.is_some_and(|top| level <= top) {
                 self.region(
-                    nodes,
                     level,
                     (low, high),
-                    std::mem::take(&mut items),
+                    std::mem::take(&mut slots),
                     &below,
                     &mut taken,
                 )?
             } else {
-                (std::mem::take(&mut items), 0, total)
+                (std::mem::take(&mut slots), 0, total)
             };
             let whole = start == 0 && end >= total;
             if region.is_empty() && whole {
-                self.abandon(nodes, level, &taken)?;
+                self.abandon(level, &taken);
                 self.top = None;
                 return Ok(());
             }
             let mut sizes = Vec::new();
             let mut open = 0;
-            for item in &region {
+            for slot in &region {
                 open += 1;
-                if item.lvl > level {
+                if slot.lvl > level {
                     sizes.push(open);
                     open = 0;
                 }
@@ -317,15 +389,14 @@ impl View {
                 } else {
                     Vec::new()
                 };
-                let part = std::mem::replace(&mut rest, tail);
-                pages.push(self.write(nodes, level, part, None)?);
+                pages.push(Self::page(level, std::mem::replace(&mut rest, tail)));
             }
             if whole && closed == 0 {
-                self.abandon(nodes, level, &taken)?;
+                self.abandon(level, &taken);
                 self.top = pages.pop();
                 return Ok(());
             }
-            items = pages;
+            slots = pages;
             low = start;
             high = end;
             below = taken;
@@ -333,64 +404,85 @@ impl View {
         }
     }
 
-    /// The old tree's pages above `level`, which a tree that now tops out at `level` drops: each
-    /// taken, and each page of `level` under them that the edit did not take retired whole.
-    fn abandon(&self, nodes: &mut dyn Nodes, level: u8, taken: &[Key]) -> Result<(), Error> {
-        let Some(Item {
-            node: Node::Page(top),
+    /// The old tree's pages above `level`, which a tree that now tops out at `level` drops, and
+    /// each page of `level` under them that the edit did not take, whole.
+    fn abandon(&mut self, level: u8, taken: &[usize]) {
+        let Some(Slot {
+            held: Held::Page(top),
             ..
         }) = &self.top
         else {
-            return Ok(());
+            return;
         };
-        if top.position.level <= level {
-            return Ok(());
+        if top.level <= level {
+            return;
         }
-        let mut stack = vec![top.clone()];
-        while let Some(key) = stack.pop() {
-            if key.position.level == level {
-                if !taken.contains(&key) {
-                    nodes.retire(&key)?;
+        let mut stack = vec![Rc::clone(top)];
+        while let Some(block) = stack.pop() {
+            if block.level == level {
+                if !taken.contains(&identity(&block)) {
+                    self.drop_tree(&block);
                 }
                 continue;
             }
-            if let Page::View(page) = &*nodes.take(&key)? {
-                for item in &page.items {
-                    if let Node::Page(child) = &item.node {
-                        stack.push(child.clone());
-                    }
+            self.leave(&block);
+            for slot in &block.slots {
+                if let Held::Page(child) = &slot.held {
+                    stack.push(Rc::clone(child));
                 }
             }
         }
-        Ok(())
+    }
+
+    /// A page the tree stops holding: its row is retired once written.
+    fn leave(&mut self, block: &Block) {
+        if let Some(version) = block.written.get() {
+            self.gone.push(Key {
+                position: self.position(block.level, &block.anchor),
+                version,
+            });
+        }
+    }
+
+    /// A subtree the tree stops holding, every row of it retired.
+    fn drop_tree(&mut self, block: &Rc<Block>) {
+        let mut stack = vec![Rc::clone(block)];
+        while let Some(block) = stack.pop() {
+            if block.written.get().is_none() {
+                continue;
+            }
+            self.leave(&block);
+            for slot in &block.slots {
+                if let Held::Page(child) = &slot.held {
+                    stack.push(Rc::clone(child));
+                }
+            }
+        }
     }
 
     fn region(
-        &self,
-        nodes: &mut dyn Nodes,
+        &mut self,
         level: u8,
         (low, high): (u64, u64),
-        mut items: Vec<Item>,
-        below: &[Key],
-        taken: &mut Vec<Key>,
-    ) -> Result<(Vec<Item>, u64, u64), Error> {
+        mut slots: Vec<Slot>,
+        below: &[usize],
+        taken: &mut Vec<usize>,
+    ) -> Result<(Vec<Slot>, u64, u64), Error> {
         let total = self.leaves();
-        let (mut key, start, _) = self.page_at(nodes, level, low)?;
-        let mut region: Vec<Item> = Vec::new();
+        let (start, _) = self.locate_page(level, low)?;
+        let mut region: Vec<Slot> = Vec::new();
         let mut at = start;
         let mut placed = false;
+        let mut next = low;
         loop {
-            let mut held = match Page::owned(nodes.take(&key)?) {
-                Page::View(page) => page.items,
-                Page::Order(_) => return Err(Error::mismatch("a view key names an order page")),
-            };
-            taken.push(key);
+            let (mut held, id) = self.take(level, next)?;
+            taken.push(id);
             // The items of this page that fall in the replaced leaves, and where the new go.
             let mut cut = (held.len(), held.len());
             let mut put = held.len();
             let mut offset = at;
-            for (index, item) in held.iter().enumerate() {
-                let end = offset + item.leaves;
+            for (index, slot) in held.iter().enumerate() {
+                let end = offset + slot.leaves;
                 if offset >= low && put == held.len() {
                     put = index;
                 }
@@ -405,15 +497,15 @@ impl View {
                 Vec::new()
             } else {
                 placed = true;
-                std::mem::take(&mut items)
+                std::mem::take(&mut slots)
             };
             let gone = cut.1.saturating_sub(cut.0);
             let put = if gone > 0 { cut.0 } else { put };
             // A child page the level below did not take was skipped whole: its subtree leaves.
-            for item in held.splice(put..put + gone, new) {
-                if let Node::Page(child) = &item.node {
-                    if !below.contains(child) {
-                        nodes.retire(child)?;
+            for slot in held.splice(put..put + gone, new) {
+                if let Held::Page(child) = &slot.held {
+                    if !below.contains(&identity(child)) {
+                        self.drop_tree(child);
                     }
                 }
             }
@@ -423,139 +515,177 @@ impl View {
                 region.append(&mut held);
             }
             if !placed && at >= low {
-                region.append(&mut items);
+                region.append(&mut slots);
                 placed = true;
             }
-            let closes = region.last().is_some_and(|item| item.lvl > level);
+            let closes = region.last().is_some_and(|slot| slot.lvl > level);
             if at >= total || (at >= high && closes) {
                 break;
             }
             // Pages wholly inside the replaced leaves leave whole: the walk goes on from the one
             // holding the last of them, and the level above retires the rest.
             let target = if at < high { (high - 1).max(at) } else { at };
-            let (next, next_start, _) = self.page_at(nodes, level, target)?;
+            let (next_start, _) = self.locate_page(level, target)?;
             if next_start < at || (target == at && next_start != at) {
                 return Err(Error::mismatch("view pages that do not tile their level"));
             }
             at = next_start;
-            key = next;
+            next = target;
         }
         Ok((region, start, at))
     }
 
-    fn write(
-        &self,
-        nodes: &mut dyn Nodes,
-        level: u8,
-        mut items: Vec<Item>,
-        hashes: Option<&mut Hashes>,
-    ) -> Result<Item, Error> {
-        let digest = match hashes {
-            Some(hashes) => {
-                for item in &mut items {
-                    if item.digest.is_none() {
-                        *item = self.fill(nodes, item, hashes)?;
-                    }
-                }
-                hashes.pages += 1;
-                let digests: Vec<[u8; 32]> = items.iter().filter_map(|item| item.digest).collect();
-                Some(Digest::page(level, &digests))
-            }
-            None => None,
-        };
-        let lvl = items.last().map_or(0, |item| item.lvl);
-        let weight = items.iter().map(|item| item.weight).sum();
-        let leaves = items.iter().map(|item| item.leaves).sum();
-        let position = Position {
-            tree: Tree::View,
-            container: self.container,
-            level,
-            anchor: items[0].first(),
-        };
-        let key = nodes.write(Page::View(ViewPage { position, items }))?;
-        Ok(Item {
-            node: Node::Page(key),
-            digest,
+    fn page(level: u8, slots: Vec<Slot>) -> Slot {
+        let lvl = slots.last().map_or(0, |slot| slot.lvl);
+        let weight = slots.iter().map(|slot| slot.weight).sum();
+        let leaves = slots.iter().map(|slot| slot.leaves).sum();
+        let anchor = slots.first().map_or_else(|| Rc::from(&[][..]), Slot::first);
+        Slot {
+            held: Held::Page(Rc::new(Block {
+                level,
+                anchor,
+                slots,
+                written: Cell::new(None),
+            })),
+            digest: None,
             lvl,
             weight,
             leaves,
-        })
+        }
     }
 
-    /// `item` with its digest, hashing the leaves and rewriting the pages under it that lack
-    /// theirs.
-    fn fill(&self, nodes: &mut dyn Nodes, item: &Item, hashes: &mut Hashes) -> Result<Item, Error> {
-        if item.digest.is_some() {
-            return Ok(item.clone());
+    /// `slot`'s digest, hashing the leaves and pages under it that lack theirs.
+    fn fill(slot: &mut Slot, hashes: &mut Hashes) -> [u8; 32] {
+        if let Some(digest) = slot.digest {
+            return digest;
         }
-        match &item.node {
-            Node::Leaf(leaf) => Ok(Item::leaf(leaf.clone(), Some(hashes))),
-            Node::Page(key) => {
-                let items = match Page::owned(nodes.take(key)?) {
-                    Page::View(page) => page.items,
-                    Page::Order(_) => {
-                        return Err(Error::mismatch("a view key names an order page"));
-                    }
-                };
-                self.write(nodes, key.position.level, items, Some(hashes))
+        let digest = match &mut slot.held {
+            Held::Leaf(leaf) => {
+                hashes.leaves += 1;
+                Digest::leaf(&leaf.bytes)
             }
-        }
+            Held::Page(block) => {
+                let block = Rc::make_mut(block);
+                let mut digests = Vec::with_capacity(block.slots.len());
+                for child in &mut block.slots {
+                    digests.push(Self::fill(child, hashes));
+                }
+                hashes.pages += 1;
+                Digest::page(block.level, &digests)
+            }
+        };
+        slot.digest = Some(digest);
+        digest
     }
 
     /// The tree digest, `tree(L)` of protocol §2.5, hashing whatever is not yet hashed.
-    pub fn digest(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        hashes: &mut Hashes,
-    ) -> Result<[u8; 32], Error> {
-        let Some(top) = &self.top else {
-            return Ok(Digest::tree(None));
+    pub fn digest(&mut self, hashes: &mut Hashes) -> [u8; 32] {
+        let Some(top) = &mut self.top else {
+            return Digest::tree(None);
         };
-        let top = self.fill(nodes, top, hashes)?;
-        let level = match &top.node {
-            Node::Page(key) => key.position.level,
-            Node::Leaf(_) => 0,
+        let digest = Self::fill(top, hashes);
+        let level = match &top.held {
+            Held::Page(block) => block.level,
+            Held::Leaf(_) => 0,
         };
-        let digest = top.digest.unwrap_or([0; 32]);
-        self.top = Some(top);
-        Ok(Digest::tree(Some((digest, level))))
+        Digest::tree(Some((digest, level)))
     }
 
     /// Every leaf in order: a whole-value read.
-    pub fn all(&self, nodes: &dyn Nodes) -> Result<Vec<Leaf>, Error> {
+    #[must_use]
+    pub fn all(&self) -> Vec<Leaf> {
         let mut out = Vec::new();
-        let mut stack: Vec<Item> = self.top.iter().cloned().collect();
-        while let Some(item) = stack.pop() {
-            match item.node {
-                Node::Leaf(leaf) => out.push(leaf),
-                Node::Page(key) => {
-                    let page = Self::page(nodes, &key)?;
-                    stack.extend(page.view()?.items.iter().rev().cloned());
-                }
+        let mut stack: Vec<&Slot> = self.top.iter().collect();
+        while let Some(slot) = stack.pop() {
+            match &slot.held {
+                Held::Leaf(leaf) => out.push(leaf.clone()),
+                Held::Page(block) => stack.extend(block.slots.iter().rev()),
             }
         }
-        Ok(out)
+        out
     }
 
-    /// Every page of this version with its key, top first.
-    pub fn nodes(&self, nodes: &dyn Nodes, out: &mut Vec<(Key, Rc<Page>)>) -> Result<(), Error> {
-        let mut stack: Vec<Key> = match &self.top {
-            Some(Item {
-                node: Node::Page(key),
-                ..
-            }) => vec![key.clone()],
-            _ => Vec::new(),
-        };
-        while let Some(key) = stack.pop() {
-            let page = Self::page(nodes, &key)?;
-            for item in &page.view()?.items {
-                if let Node::Page(child) = &item.node {
-                    stack.push(child.clone());
-                }
-            }
-            out.push((key, page));
+    /// Write every page made since the last persist as a row at the store's version (each
+    /// hashed first), and retire the rows the tree stopped holding: the top item as a parent
+    /// would name it.
+    pub fn persist(
+        &mut self,
+        nodes: &mut dyn Nodes,
+        hashes: &mut Hashes,
+    ) -> Result<Option<Item>, Error> {
+        for key in std::mem::take(&mut self.gone) {
+            nodes.retire(&key)?;
         }
-        Ok(())
+        self.digest(hashes);
+        match &self.top {
+            Some(top) => Ok(Some(self.store(nodes, top)?)),
+            None => Ok(None),
+        }
+    }
+
+    fn store(&self, nodes: &mut dyn Nodes, slot: &Slot) -> Result<Item, Error> {
+        let node = match &slot.held {
+            Held::Leaf(leaf) => Node::Leaf(leaf.clone()),
+            Held::Page(block) => {
+                let position = self.position(block.level, &block.anchor);
+                let key = if let Some(version) = block.written.get() {
+                    Key { position, version }
+                } else {
+                    let mut items = Vec::with_capacity(block.slots.len());
+                    for child in &block.slots {
+                        items.push(self.store(nodes, child)?);
+                    }
+                    let key = nodes.write(Page::View(ViewPage { position, items }))?;
+                    block.written.set(Some(key.version));
+                    key
+                };
+                Node::Page(key)
+            }
+        };
+        Ok(Item {
+            node,
+            digest: slot.digest,
+            lvl: slot.lvl,
+            weight: slot.weight,
+            leaves: slot.leaves,
+        })
+    }
+
+    /// The tree a version's top item names, read whole from its rows.
+    pub fn open(container: u32, nodes: &dyn Nodes, top: Option<&Item>) -> Result<Self, Error> {
+        let mut view = Self::new(container);
+        view.top = match top {
+            Some(item) => Some(Self::load(nodes, item)?),
+            None => None,
+        };
+        Ok(view)
+    }
+
+    fn load(nodes: &dyn Nodes, item: &Item) -> Result<Slot, Error> {
+        let held = match &item.node {
+            Node::Leaf(leaf) => Held::Leaf(leaf.clone()),
+            Node::Page(key) => {
+                let page = nodes.read(key)?;
+                let page = page.view()?;
+                let mut slots = Vec::with_capacity(page.items.len());
+                for child in &page.items {
+                    slots.push(Self::load(nodes, child)?);
+                }
+                Held::Page(Rc::new(Block {
+                    level: key.position.level,
+                    anchor: Rc::clone(&key.position.anchor),
+                    slots,
+                    written: Cell::new(Some(key.version)),
+                }))
+            }
+        };
+        Ok(Slot {
+            held,
+            digest: item.digest,
+            lvl: item.lvl,
+            weight: item.weight,
+            leaves: item.leaves,
+        })
     }
 }
 

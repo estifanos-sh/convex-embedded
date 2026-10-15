@@ -2,25 +2,31 @@
 //! tombstoned, in the shared order, held as a counted B-tree of runs in pre-order of the origin
 //! tree. Sibling order is the sequence itself: a canonical insert goes right after its visible
 //! left, which is where a newest child sits, and a purge removes a run in place, so its children
-//! keep the slot inherited keys kept for them. Every node is a versioned row at its position; a
-//! write path-copies the nodes it changes and pushes a lazy tag down only along that path.
+//! keep the slot inherited keys kept for them.
+//!
+//! The tree is the walker's run tree (`crate::tree`) over v2's runs: the run-start index to the
+//! leaf, the parent-pointer walk for an id's place, run joining, and the lazy delete, retract and
+//! `named` tags a range write leaves on the nodes covering it. It lives in memory; `persist` writes
+//! the nodes changed since as pages, the page codec being only the persistence boundary.
 
 use std::rc::Rc;
 
 use crate::error::Error;
 use crate::id::Id;
+use crate::tree::{At, Laid, Slot, Tree, Write};
 
 use super::run::Run;
-use super::store::{Key, Nodes, Page, Position, Tree};
+use super::store::{Key, Nodes, Page, Position};
 use super::summary::{Lazy, Summary};
 
-/// Runs a leaf holds, and entries a branch holds, before it splits.
-pub const CAP: usize = 32;
+/// Children a page names at most, as the tree's leaves and nodes hold them.
+pub const CAP: usize = 64;
 
+/// A node as its page holds it.
 #[derive(Clone)]
 pub struct OrderPage {
     pub position: Position,
-    /// The parent node's position, which the head's upward walks follow.
+    /// The parent node's position.
     pub parent: Option<Position>,
     pub body: Body,
 }
@@ -31,7 +37,8 @@ pub enum Body {
     Branch(Vec<Child>),
 }
 
-/// A child as its parent names it: its exact key, its summary and the tags pending over it.
+/// A child as its parent's page names it: its exact key, its summary and the tags pending over
+/// it.
 #[derive(Clone, Debug)]
 pub struct Child {
     pub key: Key,
@@ -40,13 +47,17 @@ pub struct Child {
 }
 
 /// One item where it stands: the items and visible items before it, its run with every tag over
-/// it applied, and its offset in the run.
+/// it applied, its offset in the run, and its place in the tree (a cursor, good until the next
+/// write).
 #[derive(Clone, Debug)]
 pub struct Spot {
     pub total: u64,
     pub visible: u64,
     pub run: Run,
     pub offset: u32,
+    pub at: At,
+    /// The tags over its leaf.
+    pub lazy: Lazy,
 }
 
 impl Spot {
@@ -77,354 +88,204 @@ impl Spot {
     }
 }
 
-/// What a write does over a range of positions.
-pub enum Act<'f> {
-    /// Place runs before the position.
-    Insert(Vec<Run>),
-    /// Leave a tag over the range: on the covering nodes, materialized only at its ends.
-    Lazy(Lazy),
-    /// Change every run of the range, its ends split off.
-    Update(&'f mut dyn FnMut(&mut Run)),
-    Remove,
+/// A slot's last page: its key, the item its position is anchored on, and the parent position
+/// it named.
+#[derive(Clone, Debug)]
+struct Stored {
+    key: Key,
+    anchor: Id,
+    under: Option<(u8, Id)>,
 }
 
-/// One container's order tree, by its top.
-#[derive(Clone, Debug, Default)]
+/// One container's order tree.
+#[derive(Clone)]
 pub struct Order {
     pub container: u32,
-    pub top: Option<Child>,
+    tree: Tree<Run>,
+    leaves: Vec<Option<Stored>>,
+    nodes: Vec<Option<Stored>>,
 }
 
-fn anchor(id: &Id) -> Rc<[u8]> {
-    Rc::from(&id.bytes()[..])
-}
-
-fn read(nodes: &dyn Nodes, key: &Key) -> Result<Rc<Page>, Error> {
-    nodes.read(key)
-}
-
-/// Push `lazy` one level down into a page's body.
-fn push(body: &mut Body, lazy: &Lazy) {
-    if lazy.empty() {
-        return;
-    }
-    match body {
-        Body::Leaf(runs) => {
-            for run in runs {
-                lazy.apply(run);
-            }
-        }
-        Body::Branch(children) => {
-            for child in children {
-                child.lazy.absorb(lazy);
-                child.summary = child.summary.under(lazy);
-            }
-        }
+impl Default for Order {
+    fn default() -> Self {
+        Self::new(0)
     }
 }
 
-/// The order page at `key`, owned by a writer about to replace it.
-fn owned(nodes: &mut dyn Nodes, key: &Key) -> Result<OrderPage, Error> {
-    match Page::owned(nodes.take(key)?) {
-        Page::Order(page) => Ok(page),
-        Page::View(_) => Err(Error::mismatch("an order key names a view page")),
+impl std::fmt::Debug for Order {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("Order")
+            .field("container", &self.container)
+            .field("total", &self.total())
+            .field("visible", &self.visible())
+            .finish_non_exhaustive()
     }
 }
 
-/// `items` cut into the balanced chunks `chunks` names, moved.
-fn parts<T>(items: Vec<T>) -> Vec<Vec<T>> {
-    let bounds = chunks(items.len());
-    if bounds.len() == 1 {
-        return vec![items];
-    }
-    let mut rest = items;
-    let mut out = Vec::with_capacity(bounds.len());
-    for &(start, _) in bounds.iter().rev() {
-        out.push(rest.split_off(start));
-    }
-    out.reverse();
-    out
-}
-
-fn hides(lazy: &Lazy) -> bool {
-    lazy.delete.is_some() || lazy.retract.is_some()
-}
-
-/// Ensure a run starts at `at` (relative to the leaf); answers that run's index.
-fn cut(runs: &mut Vec<Run>, at: u64) -> usize {
-    let mut start = 0u64;
-    for index in 0..runs.len() {
-        let len = u64::from(runs[index].len);
-        if at == start {
-            return index;
-        }
-        if at < start + len {
-            let offset = u32::try_from(at - start).unwrap_or(u32::MAX);
-            let tail = runs[index].split(offset);
-            runs.insert(index + 1, tail);
-            return index + 1;
-        }
-        start += len;
-    }
-    runs.len()
-}
-
-fn join(runs: &mut Vec<Run>) {
-    let mut index = 0;
-    while index + 1 < runs.len() {
-        if runs[index].joins(&runs[index + 1]) {
-            let next = runs.remove(index + 1);
-            runs[index].absorb(&next);
-        } else {
-            index += 1;
-        }
-    }
-}
-
-/// Balanced chunks of at most `CAP` (one chunk when it fits).
-fn chunks(len: usize) -> Vec<(usize, usize)> {
-    let count = len.div_ceil(CAP).max(1);
-    let mut out = Vec::with_capacity(count);
-    let mut start = 0;
-    for chunk in 0..count {
-        let end = len * (chunk + 1) / count;
-        out.push((start, end));
-        start = end;
-    }
-    out
+fn wide(value: u32) -> usize {
+    value as usize
 }
 
 impl Order {
     #[must_use]
-    pub const fn new(container: u32) -> Self {
+    pub fn new(container: u32) -> Self {
         Self {
             container,
-            top: None,
+            tree: Tree::new(),
+            leaves: Vec::new(),
+            nodes: Vec::new(),
         }
     }
 
     #[must_use]
     pub fn total(&self) -> u64 {
-        self.top.as_ref().map_or(0, |top| top.summary.total)
+        self.tree.total().total
     }
 
     #[must_use]
     pub fn visible(&self) -> u64 {
-        self.top.as_ref().map_or(0, |top| top.summary.visible)
+        self.tree.total().visible
     }
 
-    fn position(&self, level: u8, anchor: Rc<[u8]>) -> Position {
-        Position {
-            tree: Tree::Order,
-            container: self.container,
-            level,
-            anchor,
+    /// Nodes walks stepped onto so far.
+    #[must_use]
+    pub fn reads(&self) -> u64 {
+        self.tree.steps()
+    }
+
+    /// The tree's height in levels, its leaves one.
+    #[must_use]
+    pub fn height(&self) -> u8 {
+        self.tree.height()
+    }
+
+    /// The item at `at` with every tag over it applied, given the sum before its run and the
+    /// tags over its leaf.
+    fn spot(&self, at: At, before: &Summary, lazy: &Lazy) -> Spot {
+        let mut run = self.tree.span(at).clone();
+        lazy.apply(&mut run);
+        let offset = u64::from(at.item);
+        Spot {
+            total: before.total + offset,
+            visible: before.visible + if run.visible() { offset } else { 0 },
+            run,
+            offset: at.item,
+            at,
+            lazy: *lazy,
         }
+    }
+
+    /// The first position in `cursor.total + 1..to` whose run `hit` accepts: a scan of the
+    /// cursor's leaf, then a descent from where it ends.
+    pub fn find_from(
+        &self,
+        cursor: &Spot,
+        to: u64,
+        test: &dyn Fn(&Summary) -> bool,
+        hit: &dyn Fn(&Run) -> bool,
+    ) -> Result<Option<u64>, Error> {
+        let units = self.tree.leaf(cursor.at.leaf);
+        let mut position = cursor.total + 1;
+        let mut first = cursor.offset + 1;
+        for unit in &units[cursor.at.span as usize..] {
+            if position >= to {
+                return Ok(None);
+            }
+            if first < unit.len {
+                let found = if cursor.lazy.empty() {
+                    hit(unit)
+                } else {
+                    let mut run = unit.clone();
+                    cursor.lazy.apply(&mut run);
+                    hit(&run)
+                };
+                if found {
+                    return Ok(Some(position));
+                }
+                position += u64::from(unit.len - first);
+            }
+            first = 0;
+        }
+        self.find(position, to, test, hit, false)
+    }
+
+    /// The item at `total`, past the cursor: read off the cursor's leaf when it holds it.
+    pub fn seek_from(&self, cursor: &Spot, total: u64) -> Result<Option<Spot>, Error> {
+        let units = self.tree.leaf(cursor.at.leaf);
+        let mut position = cursor.total - u64::from(cursor.offset);
+        let mut visible = cursor.visible
+            - if cursor.run.visible() {
+                u64::from(cursor.offset)
+            } else {
+                0
+            };
+        for (index, unit) in units.iter().enumerate().skip(cursor.at.span as usize) {
+            let len = u64::from(unit.len);
+            if total < position + len {
+                if total <= cursor.total {
+                    break;
+                }
+                let mut run = unit.clone();
+                cursor.lazy.apply(&mut run);
+                let offset = total - position;
+                let shown = run.visible();
+                return Ok(Some(Spot {
+                    total,
+                    visible: visible + if shown { offset } else { 0 },
+                    run,
+                    offset: u32::try_from(offset).unwrap_or(u32::MAX),
+                    at: At {
+                        leaf: cursor.at.leaf,
+                        span: u32::try_from(index).unwrap_or(u32::MAX),
+                        item: u32::try_from(offset).unwrap_or(u32::MAX),
+                    },
+                    lazy: cursor.lazy,
+                }));
+            }
+            let shown = if cursor.lazy.empty() {
+                unit.visible()
+            } else {
+                let mut run = unit.clone();
+                cursor.lazy.apply(&mut run);
+                run.visible()
+            };
+            if shown {
+                visible += len;
+            }
+            position += len;
+        }
+        self.seek(total)
     }
 
     /// The item at `total`.
-    pub fn seek(&self, nodes: &dyn Nodes, total: u64) -> Result<Option<Spot>, Error> {
-        let Some(top) = &self.top else {
-            return Ok(None);
-        };
-        if total >= top.summary.total {
-            return Ok(None);
-        }
-        let mut lazy = top.lazy;
-        let mut key = top.key.clone();
-        let mut left = total;
-        let mut visible = 0u64;
-        loop {
-            let page = read(nodes, &key)?;
-            match &page.order()?.body {
-                Body::Branch(children) => {
-                    let mut found = None;
-                    for child in children {
-                        if left < child.summary.total {
-                            found = Some(child);
-                            break;
-                        }
-                        left -= child.summary.total;
-                        if !hides(&lazy) {
-                            visible += child.summary.under(&lazy).visible;
-                        }
-                    }
-                    let child = found
-                        .ok_or_else(|| Error::mismatch("an order branch short of its count"))?;
-                    lazy.absorb(&child.lazy);
-                    key = child.key.clone();
-                }
-                Body::Leaf(runs) => {
-                    for run in runs {
-                        let len = u64::from(run.len);
-                        if left < len {
-                            let mut run = run.clone();
-                            lazy.apply(&mut run);
-                            if run.visible() {
-                                visible += left;
-                            }
-                            return Ok(Some(Spot {
-                                total,
-                                visible,
-                                run,
-                                offset: u32::try_from(left).unwrap_or(u32::MAX),
-                            }));
-                        }
-                        left -= len;
-                        if run.visible() && !hides(&lazy) {
-                            visible += len;
-                        }
-                    }
-                    return Err(Error::mismatch("an order leaf short of its count"));
-                }
-            }
-        }
+    pub fn seek(&self, total: u64) -> Result<Option<Spot>, Error> {
+        Ok(self
+            .tree
+            .seek(&|sum| sum.total, total)
+            .map(|found| self.spot(found.at, &found.before, &found.tag)))
     }
 
     /// The `rank`-th visible item.
-    pub fn seek_visible(&self, nodes: &dyn Nodes, rank: u64) -> Result<Option<Spot>, Error> {
-        let Some(top) = &self.top else {
-            return Ok(None);
-        };
-        if rank >= top.summary.visible {
-            return Ok(None);
-        }
-        let mut lazy = top.lazy;
-        let mut key = top.key.clone();
-        let mut left = rank;
-        let mut total = 0u64;
-        loop {
-            let page = read(nodes, &key)?;
-            match &page.order()?.body {
-                Body::Branch(children) => {
-                    let mut found = None;
-                    for child in children {
-                        let visible = child.summary.under(&lazy).visible;
-                        if left < visible {
-                            found = Some(child);
-                            break;
-                        }
-                        left -= visible;
-                        total += child.summary.total;
-                    }
-                    let child = found.ok_or_else(|| {
-                        Error::mismatch("an order branch short of its visible count")
-                    })?;
-                    lazy.absorb(&child.lazy);
-                    key = child.key.clone();
-                }
-                Body::Leaf(runs) => {
-                    for run in runs {
-                        let len = u64::from(run.len);
-                        if run.visible() && !hides(&lazy) {
-                            if left < len {
-                                let mut run = run.clone();
-                                lazy.apply(&mut run);
-                                return Ok(Some(Spot {
-                                    total: total + left,
-                                    visible: rank,
-                                    run,
-                                    offset: u32::try_from(left).unwrap_or(u32::MAX),
-                                }));
-                            }
-                            left -= len;
-                        }
-                        total += len;
-                    }
-                    return Err(Error::mismatch("an order leaf short of its visible count"));
-                }
-            }
-        }
+    pub fn seek_visible(&self, rank: u64) -> Result<Option<Spot>, Error> {
+        Ok(self
+            .tree
+            .seek(&|sum| sum.visible, rank)
+            .map(|found| self.spot(found.at, &found.before, &found.tag)))
     }
 
     /// Visible items before position `total`.
-    pub fn visible_before(&self, nodes: &dyn Nodes, total: u64) -> Result<u64, Error> {
-        Ok(match self.seek(nodes, total)? {
+    pub fn visible_before(&self, total: u64) -> Result<u64, Error> {
+        Ok(match self.seek(total)? {
             Some(spot) => spot.visible,
             None => self.visible(),
         })
     }
 
-    /// Where `id` stands, through the id index and the head's upward walk.
-    pub fn locate(&self, nodes: &dyn Nodes, id: &Id) -> Result<Option<Spot>, Error> {
-        let Some(top) = &self.top else {
-            return Ok(None);
-        };
-        let Some(leaf) = nodes.piece(self.container, id)? else {
-            return Ok(None);
-        };
-        let key = nodes
-            .current(&leaf)?
-            .ok_or_else(|| Error::mismatch("an indexed order leaf the store does not hold"))?;
-        let page = read(nodes, &key)?;
-        let page = page.order()?;
-        let Body::Leaf(runs) = &page.body else {
-            return Err(Error::mismatch("the id index names an order branch"));
-        };
-        let mut total = 0u64;
-        let mut visible = 0u64;
-        let mut found = None;
-        for run in runs {
-            if let Some(offset) = run.offset(id) {
-                found = Some((run.clone(), offset));
-                break;
-            }
-            total += u64::from(run.len);
-            if run.visible() {
-                visible += u64::from(run.len);
-            }
-        }
-        let (mut run, offset) =
-            found.ok_or_else(|| Error::mismatch("an indexed id its order leaf does not hold"))?;
-        total += u64::from(offset);
-        if run.visible() {
-            visible += u64::from(offset);
-        }
-        let mut lazy = Lazy::default();
-        let mut position = page.position.clone();
-        let mut parent = page.parent.clone();
-        while let Some(at) = &parent {
-            let key = nodes
-                .current(at)?
-                .ok_or_else(|| Error::mismatch("an order parent the store does not hold"))?;
-            let page = read(nodes, &key)?;
-            let page = page.order()?;
-            let Body::Branch(children) = &page.body else {
-                return Err(Error::mismatch("an order parent that is a leaf"));
-            };
-            let mut before = Summary::EMPTY;
-            let mut entry = None;
-            for child in children {
-                if child.key.position == position {
-                    entry = Some(child);
-                    break;
-                }
-                before.add(&child.summary);
-            }
-            let entry = entry
-                .ok_or_else(|| Error::mismatch("an order parent that does not name its child"))?;
-            if hides(&entry.lazy) {
-                visible = 0;
-            }
-            lazy.absorb(&entry.lazy);
-            total += before.total;
-            visible += before.visible;
-            position = page.position.clone();
-            parent.clone_from(&page.parent);
-        }
-        if position != top.key.position {
-            return Err(Error::mismatch("an upward walk that ends off the top"));
-        }
-        if hides(&top.lazy) {
-            visible = 0;
-        }
-        lazy.absorb(&top.lazy);
-        lazy.apply(&mut run);
-        Ok(Some(Spot {
-            total,
-            visible,
-            run,
-            offset,
+    /// Where `id` stands, through the run-start index and the walk up the parents.
+    pub fn locate(&self, id: &Id) -> Result<Option<Spot>, Error> {
+        Ok(self.tree.find(*id).map(|at| {
+            let (before, lazy) = self.tree.prefix(at);
+            self.spot(at, &before, &lazy)
         }))
     }
 
@@ -433,88 +294,21 @@ impl Order {
     /// passed over.
     pub fn find(
         &self,
-        nodes: &dyn Nodes,
         from: u64,
         to: u64,
         test: &dyn Fn(&Summary) -> bool,
         hit: &dyn Fn(&Run) -> bool,
         starts: bool,
     ) -> Result<Option<u64>, Error> {
-        let Some(top) = &self.top else {
-            return Ok(None);
-        };
-        let to = to.min(top.summary.total);
-        if from >= to || !test(&top.summary) {
-            return Ok(None);
-        }
-        Self::search(nodes, top, &Lazy::default(), 0, from, to, test, hit, starts)
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "one recursive descent")]
-    fn search(
-        nodes: &dyn Nodes,
-        child: &Child,
-        outer: &Lazy,
-        start: u64,
-        from: u64,
-        to: u64,
-        test: &dyn Fn(&Summary) -> bool,
-        hit: &dyn Fn(&Run) -> bool,
-        starts: bool,
-    ) -> Result<Option<u64>, Error> {
-        let mut lazy = child.lazy;
-        lazy.absorb(outer);
-        let page = read(nodes, &child.key)?;
-        let mut at = start;
-        match &page.order()?.body {
-            Body::Branch(children) => {
-                for entry in children {
-                    let end = at + entry.summary.total;
-                    if end > from && at < to && test(&entry.summary.under(&lazy)) {
-                        if let Some(found) =
-                            Self::search(nodes, entry, &lazy, at, from, to, test, hit, starts)?
-                        {
-                            return Ok(Some(found));
-                        }
-                    }
-                    at = end;
-                    if at >= to {
-                        break;
-                    }
-                }
-            }
-            Body::Leaf(runs) => {
-                for run in runs {
-                    let end = at + u64::from(run.len);
-                    if end > from && at < to && !(starts && at < from) {
-                        let found = if lazy.empty() {
-                            hit(run)
-                        } else {
-                            let mut run = run.clone();
-                            lazy.apply(&mut run);
-                            hit(&run)
-                        };
-                        if found {
-                            return Ok(Some(at.max(from)));
-                        }
-                    }
-                    at = end;
-                    if at >= to {
-                        break;
-                    }
-                }
-            }
-        }
-        Ok(None)
+        Ok(self.tree.search((from, to), test, hit, starts))
     }
 
     /// The end of the subtree of the item at `spot`: the first run that starts after it no
     /// deeper than it.
-    pub fn end(&self, nodes: &dyn Nodes, spot: &Spot) -> Result<u64, Error> {
+    pub fn end(&self, spot: &Spot) -> Result<u64, Error> {
         let depth = spot.depth();
         Ok(self
             .find(
-                nodes,
                 spot.total + 1,
                 self.total(),
                 &|summary| summary.depth <= depth,
@@ -525,10 +319,9 @@ impl Order {
     }
 
     /// The first position at or after `from` that no drop took out (FIX 2's read-through).
-    pub fn undropped(&self, nodes: &dyn Nodes, from: u64) -> Result<u64, Error> {
+    pub fn undropped(&self, from: u64) -> Result<u64, Error> {
         Ok(self
             .find(
-                nodes,
                 from,
                 self.total(),
                 &|summary| summary.undropped > 0,
@@ -538,339 +331,289 @@ impl Order {
             .unwrap_or_else(|| self.total()))
     }
 
-    pub fn insert(&mut self, nodes: &mut dyn Nodes, at: u64, runs: Vec<Run>) -> Result<(), Error> {
-        self.act(nodes, at, at, &mut Act::Insert(runs))
+    /// Insert `run` right after the item `after` names (the container's start when none): a
+    /// cursor a read of this version made.
+    pub fn insert_after(&mut self, after: Option<&Spot>, run: Run) -> Result<(), Error> {
+        let at = match after {
+            Some(spot) => self.tree.after(spot.at),
+            None => self.tree.start(),
+        };
+        self.tree.insert(at, run);
+        Ok(())
     }
 
-    pub fn tag(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        from: u64,
-        to: u64,
-        lazy: Lazy,
-    ) -> Result<(), Error> {
-        self.act(nodes, from, to, &mut Act::Lazy(lazy))
+    pub fn tag(&mut self, from: u64, to: u64, lazy: Lazy) -> Result<(), Error> {
+        self.tree.write(from, to, &mut Write::Tag(lazy));
+        Ok(())
     }
 
     pub fn update(
         &mut self,
-        nodes: &mut dyn Nodes,
         from: u64,
         to: u64,
         change: &mut dyn FnMut(&mut Run),
     ) -> Result<(), Error> {
-        self.act(nodes, from, to, &mut Act::Update(change))
-    }
-
-    pub fn remove(&mut self, nodes: &mut dyn Nodes, from: u64, to: u64) -> Result<(), Error> {
-        self.act(nodes, from, to, &mut Act::Remove)
-    }
-
-    fn act(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        from: u64,
-        to: u64,
-        act: &mut Act<'_>,
-    ) -> Result<(), Error> {
-        let Some(top) = self.top.clone() else {
-            if let Act::Insert(runs) = act {
-                let runs = std::mem::take(runs);
-                if !runs.is_empty() {
-                    let out = self.leaves(nodes, None, None, runs, &[])?;
-                    self.grow(nodes, out)?;
-                }
-            }
-            return Ok(());
-        };
-        if let Act::Lazy(lazy) = act {
-            if from == 0 && to >= top.summary.total {
-                let mut top = top;
-                top.lazy.absorb(lazy);
-                top.summary = top.summary.under(lazy);
-                self.top = Some(top);
-                return Ok(());
-            }
-        }
-        if from >= to && !matches!(act, Act::Insert(_)) {
-            return Ok(());
-        }
-        let out = self.visit(nodes, &top, from, to, act, None)?;
-        self.grow(nodes, out)
-    }
-
-    /// Make `out`, what replaced the top, the tree's top: a new branch over several, and the
-    /// lone child of a branch top in its place.
-    fn grow(&mut self, nodes: &mut dyn Nodes, mut out: Vec<Child>) -> Result<(), Error> {
-        loop {
-            match out.len() {
-                0 => {
-                    self.top = None;
-                    return Ok(());
-                }
-                1 => break,
-                _ => out = self.branches(nodes, None, None, out)?,
-            }
-        }
-        let mut top = out.remove(0);
-        loop {
-            let page = read(nodes, &top.key)?;
-            let page = page.order()?;
-            match &page.body {
-                Body::Branch(children) if children.len() == 1 => {
-                    let mut child = children[0].clone();
-                    child.lazy.absorb(&top.lazy);
-                    child.summary = child.summary.under(&top.lazy);
-                    nodes.take(&top.key)?;
-                    child.key = Self::reparent(nodes, &child.key, None)?;
-                    top = child;
-                }
-                _ => break,
-            }
-        }
-        if read(nodes, &top.key)?.order()?.parent.is_some() {
-            top.key = Self::reparent(nodes, &top.key, None)?;
-        }
-        self.top = Some(top);
+        self.tree.write(from, to, &mut Write::Change(change));
         Ok(())
     }
 
-    fn reparent(nodes: &mut dyn Nodes, key: &Key, parent: Option<&Position>) -> Result<Key, Error> {
-        if read(nodes, key)?.order()?.parent.as_ref() == parent {
-            return Ok(key.clone());
-        }
-        let mut page = owned(nodes, key)?;
-        page.parent = parent.cloned();
-        nodes.write(Page::Order(page))
-    }
-
-    fn visit(
-        &self,
-        nodes: &mut dyn Nodes,
-        child: &Child,
-        from: u64,
-        to: u64,
-        act: &mut Act<'_>,
-        parent: Option<&Position>,
-    ) -> Result<Vec<Child>, Error> {
-        let OrderPage {
-            position, mut body, ..
-        } = owned(nodes, &child.key)?;
-        push(&mut body, &child.lazy);
-        match body {
-            Body::Leaf(mut runs) => {
-                let mut inserted: Vec<(Id, u32)> = Vec::new();
-                let mut removed: Vec<(Id, u32)> = Vec::new();
-                match act {
-                    Act::Insert(new) => {
-                        let at = cut(&mut runs, from);
-                        inserted.extend(new.iter().map(|run| (run.first, run.len)));
-                        let new = std::mem::take(new);
-                        runs.splice(at..at, new);
-                    }
-                    Act::Lazy(lazy) => {
-                        let start = cut(&mut runs, from);
-                        let end = cut(&mut runs, to);
-                        for run in &mut runs[start..end] {
-                            lazy.apply(run);
-                        }
-                    }
-                    Act::Update(change) => {
-                        let start = cut(&mut runs, from);
-                        let end = cut(&mut runs, to);
-                        for run in &mut runs[start..end] {
-                            change(run);
-                        }
-                    }
-                    Act::Remove => {
-                        let start = cut(&mut runs, from);
-                        let end = cut(&mut runs, to);
-                        removed.extend(runs.drain(start..end).map(|run| (run.first, run.len)));
-                    }
-                }
-                join(&mut runs);
-                for (first, len) in removed {
-                    nodes.unindex(self.container, first, len)?;
-                }
-                self.leaves(nodes, Some(&position), parent, runs, &inserted)
-            }
-            Body::Branch(mut children) => {
-                let total: u64 = children.iter().map(|child| child.summary.total).sum();
-                let last = children.len().saturating_sub(1);
-                let mut at = 0u64;
-                let mut index = 0;
-                while index < children.len() {
-                    let end = at + children[index].summary.total;
-                    let inside = match act {
-                        Act::Insert(_) => {
-                            (from >= at && from < end) || (from == total && index == last)
-                        }
-                        _ => end > from && at < to,
-                    };
-                    if !inside {
-                        index += 1;
-                    } else if let (Act::Lazy(lazy), true) = (&*act, from <= at && end <= to) {
-                        let entry = &mut children[index];
-                        entry.lazy.absorb(lazy);
-                        entry.summary = entry.summary.under(lazy);
-                        index += 1;
-                    } else {
-                        let low = from.max(at) - at;
-                        let high = to.min(end).max(from.max(at)) - at;
-                        let out =
-                            self.visit(nodes, &children[index], low, high, act, Some(&position))?;
-                        let count = out.len();
-                        children.splice(index..=index, out);
-                        index += count;
-                    }
-                    at = end;
-                    if matches!(act, Act::Insert(_)) && at > from {
-                        break;
-                    }
-                }
-                self.branches(nodes, Some(&position), parent, children)
-            }
-        }
-    }
-
-    /// Write `runs` as one leaf, or as several when they outgrow one, keeping `position` on the
-    /// one that still holds its anchor.
-    fn leaves(
-        &self,
-        nodes: &mut dyn Nodes,
-        position: Option<&Position>,
-        parent: Option<&Position>,
-        runs: Vec<Run>,
-        inserted: &[(Id, u32)],
-    ) -> Result<Vec<Child>, Error> {
-        if runs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let anchor_id = position.and_then(|position| Id::decode(&position.anchor));
-        let mut out = Vec::new();
-        for part in parts(runs) {
-            let keeps = anchor_id
-                .is_some_and(|anchor_id| part.iter().any(|run| run.offset(&anchor_id).is_some()));
-            let at = match (keeps, position) {
-                (true, Some(position)) => position.clone(),
-                _ => self.position(0, anchor(&part[0].first)),
-            };
-            let mut summary = Summary::EMPTY;
-            for run in &part {
-                summary.add(&Summary::of(run));
-                let fresh = inserted.iter().any(|(first, len)| {
-                    run.first.writer == first.writer
-                        && run.first.clock < first.clock + u64::from(*len)
-                        && first.clock < run.first.clock + u64::from(run.len)
-                });
-                if !keeps || fresh {
-                    nodes.index(self.container, run.first, run.len, &at)?;
-                }
-            }
-            let key = nodes.write(Page::Order(OrderPage {
-                position: at,
-                parent: parent.cloned(),
-                body: Body::Leaf(part),
-            }))?;
-            out.push(Child {
-                key,
-                summary,
-                lazy: Lazy::default(),
-            });
-        }
-        Ok(out)
-    }
-
-    /// Write `children` as one branch, or several, keeping `position` on the one that still
-    /// names its anchor's child; a branch at a new position takes its children as its own.
-    fn branches(
-        &self,
-        nodes: &mut dyn Nodes,
-        position: Option<&Position>,
-        parent: Option<&Position>,
-        children: Vec<Child>,
-    ) -> Result<Vec<Child>, Error> {
-        if children.is_empty() {
-            return Ok(Vec::new());
-        }
-        let level = children[0].key.position.level + 1;
-        let mut out = Vec::new();
-        for mut part in parts(children) {
-            let keeps = position.is_some_and(|position| {
-                part.iter()
-                    .any(|child| child.key.position.anchor == position.anchor)
-            });
-            let at = match (keeps, position) {
-                (true, Some(position)) => position.clone(),
-                _ => self.position(level, Rc::clone(&part[0].key.position.anchor)),
-            };
-            if !keeps {
-                for child in &mut part {
-                    child.key = Self::reparent(nodes, &child.key, Some(&at))?;
-                }
-            }
-            let summary = Summary::sum(part.iter().map(|child| &child.summary));
-            let key = nodes.write(Page::Order(OrderPage {
-                position: at,
-                parent: parent.cloned(),
-                body: Body::Branch(part),
-            }))?;
-            out.push(Child {
-                key,
-                summary,
-                lazy: Lazy::default(),
-            });
-        }
-        Ok(out)
+    pub fn remove(&mut self, from: u64, to: u64) -> Result<(), Error> {
+        self.tree.write(from, to, &mut Write::Remove);
+        Ok(())
     }
 
     /// Every run in order, each with the tags over it applied: a whole-tree walk, for a
-    /// snapshot, a reload or a harness's check.
-    pub fn runs(&self, nodes: &dyn Nodes) -> Result<Vec<Run>, Error> {
-        let mut out = Vec::new();
-        if let Some(top) = &self.top {
-            Self::collect(nodes, top, &Lazy::default(), &mut out)?;
-        }
-        Ok(out)
+    /// snapshot or a harness's check.
+    pub fn runs(&self) -> Result<Vec<Run>, Error> {
+        Ok(self.tree.runs())
     }
 
-    fn collect(
+    /// The visible items `from..to`, as id-consecutive pieces in order: each one's first id
+    /// and length.
+    pub fn pieces(&self, from: u64, to: u64, out: &mut dyn FnMut(Id, u32)) {
+        self.tree.each(
+            &|sum| sum.visible,
+            (from, to),
+            &mut |run, _, offset, count| {
+                out(run.first.add(offset), count);
+            },
+        );
+    }
+
+    fn position(&self, level: u8, anchor: &Id) -> Position {
+        Position {
+            tree: super::store::Tree::Order,
+            container: self.container,
+            level,
+            anchor: Rc::from(&anchor.bytes()[..]),
+        }
+    }
+
+    fn stored(&self, slot: Slot) -> Option<&Stored> {
+        match slot {
+            Slot::Leaf(leaf) => self.leaves.get(wide(leaf)),
+            Slot::Node(node) => self.nodes.get(wide(node)),
+        }
+        .and_then(Option::as_ref)
+    }
+
+    fn keep(&mut self, slot: Slot, stored: Option<Stored>) {
+        let (table, handle) = match slot {
+            Slot::Leaf(leaf) => (&mut self.leaves, leaf),
+            Slot::Node(node) => (&mut self.nodes, node),
+        };
+        if table.len() <= wide(handle) {
+            table.resize(wide(handle) + 1, None);
+        }
+        table[wide(handle)] = stored;
+    }
+
+    /// The item a slot's position is anchored on: the one its last page was, while it still
+    /// holds it, else its first item.
+    fn anchor(&self, slot: Slot) -> Option<Id> {
+        let held = self.stored(slot).map(|stored| stored.anchor);
+        if let (false, Some(anchor)) = (self.tree.dirty(slot), held) {
+            return Some(anchor);
+        }
+        match slot {
+            Slot::Leaf(leaf) => {
+                let units = self.tree.leaf(leaf);
+                if let Some(anchor) =
+                    held.filter(|anchor| units.iter().any(|run| run.offset(anchor).is_some()))
+                {
+                    return Some(anchor);
+                }
+                units.first().map(|run| run.first)
+            }
+            Slot::Node(node) => {
+                let branch = self.tree.node(node);
+                let leaves = branch.leaves;
+                let mut first = None;
+                for child in branch.children {
+                    let child = if leaves {
+                        Slot::Leaf(*child)
+                    } else {
+                        Slot::Node(*child)
+                    };
+                    let anchor = self.anchor(child);
+                    if anchor.is_some() && anchor == held {
+                        return held;
+                    }
+                    first = first.or(anchor);
+                }
+                first
+            }
+        }
+    }
+
+    /// Write every node changed since the last persist as a page at the store's version, and
+    /// retire the pages the tree stopped holding: the tree's top as its parent would name it.
+    pub fn persist(&mut self, nodes: &mut dyn Nodes) -> Result<Option<Child>, Error> {
+        for slot in self.tree.freed() {
+            if let Some(stored) = self.stored(slot).cloned() {
+                nodes.retire(&stored.key)?;
+                self.keep(slot, None);
+            }
+        }
+        let total = self.tree.total();
+        if total.total == 0 {
+            return Ok(None);
+        }
+        let root = self.tree.root();
+        let level = self.tree.height() - 1;
+        let key = self.store(nodes, Slot::Node(root), level, None)?;
+        Ok(Some(Child {
+            key,
+            summary: total,
+            lazy: self.tree.tag(),
+        }))
+    }
+
+    fn store(
+        &mut self,
+        nodes: &mut dyn Nodes,
+        slot: Slot,
+        level: u8,
+        parent: Option<(u8, Id)>,
+    ) -> Result<Key, Error> {
+        let anchor = self
+            .anchor(slot)
+            .ok_or_else(|| Error::mismatch("an order node with no item to anchor on"))?;
+        if let Some(stored) = self.stored(slot) {
+            if !self.tree.dirty(slot) && stored.anchor == anchor && stored.under == parent {
+                return Ok(stored.key.clone());
+            }
+        }
+        let body = match slot {
+            Slot::Leaf(leaf) => Body::Leaf(self.tree.leaf(leaf).to_vec()),
+            Slot::Node(node) => {
+                let branch = self.tree.node(node);
+                let leaves = branch.leaves;
+                let held: Vec<(u32, Summary, Lazy)> = branch
+                    .children
+                    .iter()
+                    .zip(branch.sums)
+                    .zip(branch.tags)
+                    .map(|((child, sum), tag)| (*child, *sum, *tag))
+                    .collect();
+                let mut out = Vec::with_capacity(held.len());
+                for (child, summary, lazy) in held {
+                    let child = if leaves {
+                        Slot::Leaf(child)
+                    } else {
+                        Slot::Node(child)
+                    };
+                    let key = self.store(nodes, child, level - 1, Some((level, anchor)))?;
+                    out.push(Child { key, summary, lazy });
+                }
+                Body::Branch(out)
+            }
+        };
+        let page = OrderPage {
+            position: self.position(level, &anchor),
+            parent: parent.map(|(level, anchor)| self.position(level, &anchor)),
+            body,
+        };
+        let key = nodes.write(Page::Order(page))?;
+        if let Some(old) = self.stored(slot).map(|stored| stored.key.clone()) {
+            if old != key {
+                nodes.retire(&old)?;
+            }
+        }
+        self.keep(
+            slot,
+            Some(Stored {
+                key: key.clone(),
+                anchor,
+                under: parent,
+            }),
+        );
+        self.tree.clean(slot);
+        Ok(key)
+    }
+
+    /// The tree a version's top names, read whole from its pages.
+    pub fn open(container: u32, nodes: &dyn Nodes, top: Option<&Child>) -> Result<Self, Error> {
+        let mut order = Self::new(container);
+        let Some(top) = top else {
+            return Ok(order);
+        };
+        let mut shape = Shape::default();
+        let root = shape.load(nodes, &top.key, None)?;
+        let Slot::Node(root) = root else {
+            return Err(Error::mismatch("an order top that is a leaf"));
+        };
+        order.tree = Tree::assemble(shape.leaves, shape.nodes, root, top.lazy);
+        order.leaves = shape.stored_leaves;
+        order.nodes = shape.stored_nodes;
+        Ok(order)
+    }
+}
+
+/// A tree's shape as its pages hold it, read top down.
+#[derive(Default)]
+struct Shape {
+    leaves: Vec<Vec<Run>>,
+    nodes: Vec<Laid<Run>>,
+    stored_leaves: Vec<Option<Stored>>,
+    stored_nodes: Vec<Option<Stored>>,
+}
+
+impl Shape {
+    fn load(
+        &mut self,
         nodes: &dyn Nodes,
-        child: &Child,
-        outer: &Lazy,
-        out: &mut Vec<Run>,
-    ) -> Result<(), Error> {
-        let mut lazy = child.lazy;
-        lazy.absorb(outer);
-        let page = read(nodes, &child.key)?;
-        match &page.order()?.body {
-            Body::Branch(children) => {
-                for entry in children {
-                    Self::collect(nodes, entry, &lazy, out)?;
-                }
-            }
+        key: &Key,
+        under: Option<(u8, Id)>,
+    ) -> Result<Slot, Error> {
+        let page = nodes.read(key)?;
+        let page = page.order()?;
+        let anchor = Id::decode(&page.position.anchor)
+            .ok_or_else(|| Error::mismatch("an order page anchored on no id"))?;
+        let stored = Some(Stored {
+            key: key.clone(),
+            anchor,
+            under,
+        });
+        match &page.body {
             Body::Leaf(runs) => {
-                for run in runs {
-                    let mut run = run.clone();
-                    lazy.apply(&mut run);
-                    out.push(run);
+                self.leaves.push(runs.clone());
+                self.stored_leaves.push(stored);
+                Ok(Slot::Leaf(
+                    u32::try_from(self.leaves.len() - 1).unwrap_or(u32::MAX),
+                ))
+            }
+            Body::Branch(children) => {
+                let handle = self.nodes.len();
+                self.nodes.push(Laid {
+                    children: Vec::new(),
+                    sums: Vec::new(),
+                    tags: Vec::new(),
+                    leaves: false,
+                });
+                self.stored_nodes.push(stored);
+                let mut held = Vec::with_capacity(children.len());
+                let mut leaves = false;
+                for child in children {
+                    let slot = self.load(nodes, &child.key, Some((page.position.level, anchor)))?;
+                    let child_handle = match slot {
+                        Slot::Leaf(leaf) => {
+                            leaves = true;
+                            leaf
+                        }
+                        Slot::Node(node) => node,
+                    };
+                    held.push((child_handle, child.summary, child.lazy));
                 }
+                self.nodes[handle] = Laid {
+                    children: held.iter().map(|child| child.0).collect(),
+                    sums: held.iter().map(|child| child.1).collect(),
+                    tags: held.iter().map(|child| child.2).collect(),
+                    leaves,
+                };
+                Ok(Slot::Node(u32::try_from(handle).unwrap_or(u32::MAX)))
             }
         }
-        Ok(())
-    }
-
-    /// Every node of this version with its key, top first: what a whole-version read loads.
-    pub fn nodes(&self, nodes: &dyn Nodes, out: &mut Vec<(Key, Rc<Page>)>) -> Result<(), Error> {
-        let mut stack: Vec<Key> = self.top.iter().map(|top| top.key.clone()).collect();
-        while let Some(key) = stack.pop() {
-            let page = read(nodes, &key)?;
-            if let Body::Branch(children) = &page.order()?.body {
-                stack.extend(children.iter().map(|child| child.key.clone()));
-            }
-            out.push((key, page));
-        }
-        Ok(())
     }
 }
 

@@ -9,8 +9,8 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 use sequence::v2::{
-    Edit, EditForm, Hashes, Layer, Memory, Mint, Op, OpForm, Page, Placing, Tag, Text, TextEdit,
-    TextOp, FOLD,
+    Edit, EditForm, Hashes, Item, Key, Memory, Mint, Node, Nodes, Op, OpForm, Page, Placing, Tag,
+    Text, TextEdit, TextOp, FOLD,
 };
 use sequence::{Change, Writer};
 use serde_json::{json, Value as Json};
@@ -41,7 +41,6 @@ struct Entry {
 
 /// One device: its canonical copy of the field, the head seq it holds, and its records in flight.
 struct Device {
-    nodes: Memory,
     text: Text,
     mint: Mint,
     writer: Writer,
@@ -59,12 +58,23 @@ impl Device {
 }
 
 struct Race {
-    nodes: Memory,
     text: Text,
     entries: Vec<Entry>,
     devices: Vec<Device>,
     k: usize,
     parted: u64,
+    /// When to read the head's root: after every placement, at batch ends drawn from a seed, or
+    /// only at the end; and the roots read, by seq.
+    roots: Roots,
+    read: Vec<(u64, [u8; 32])>,
+}
+
+/// When a replay reads the head's root.
+#[derive(Clone, Copy)]
+enum Roots {
+    Every,
+    Batches(u64),
+    End,
 }
 
 fn encode(op: &TextOp) -> Vec<u8> {
@@ -86,16 +96,16 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 impl Race {
-    fn new(writers: usize, k: usize) -> Self {
+    fn new(writers: usize, k: usize, roots: Roots) -> Self {
         Self {
-            nodes: Memory::new(),
+            roots,
+            read: Vec::new(),
             text: Text::new(0),
             entries: Vec::new(),
             devices: (0..writers)
                 .map(|at| {
                     let writer = Writer::replica(&format!("w{at}"));
                     Device {
-                        nodes: Memory::new(),
                         text: Text::new(0),
                         mint: Mint::new(writer, 0),
                         writer,
@@ -112,7 +122,6 @@ impl Race {
     /// Device `w` types `patches` as one record.
     fn author(&mut self, w: usize, patches: &[Json]) -> Result<(), String> {
         let device = &mut self.devices[w];
-        let mut nodes = Layer::new(&device.nodes, FOLD);
         let mut text = device.text.clone();
         for (at, rec) in device.inflight.iter().enumerate() {
             let mut op = 0u32;
@@ -124,11 +133,11 @@ impl Race {
                     own: true,
                     names: false,
                 };
-                text.place(&mut nodes, edit, &placing, &mut op)
+                text.place(edit, &placing, &mut op)
                     .map_err(|error| error.to_string())?;
             }
         }
-        let mut len = text.view.weight();
+        let mut len = text.order.visible();
         let mut changes = Vec::new();
         for patch in patches {
             let index = patch[0].as_u64().ok_or("a patch index")?;
@@ -162,7 +171,7 @@ impl Race {
             names: false,
         };
         let edits = text
-            .resolve(&mut nodes, &changes, &placing, &mut device.mint)
+            .resolve(&changes, &placing, &mut device.mint)
             .map_err(|error| error.to_string())?;
         if edits.is_empty() {
             return Ok(());
@@ -181,7 +190,6 @@ impl Race {
             return Ok(());
         };
         let seq = self.entries.len() as u64 + 1;
-        self.nodes.stamp(seq);
         let writer = self.devices[w].writer;
         let mut op = 0u32;
         let mut ops = Vec::new();
@@ -195,11 +203,27 @@ impl Race {
             };
             for placed in self
                 .text
-                .place(&mut self.nodes, edit, &placing, &mut op)
+                .place(edit, &placing, &mut op)
                 .map_err(|error| error.to_string())?
             {
                 ops.push(placed.op);
             }
+        }
+        let read = match self.roots {
+            Roots::Every => true,
+            Roots::Batches(seed) => {
+                let mut mixed = (seed ^ seq).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                mixed ^= mixed >> 29;
+                mixed.is_multiple_of(7)
+            }
+            Roots::End => false,
+        };
+        if read {
+            let root = self
+                .text
+                .root(&mut Hashes::default())
+                .map_err(|error| error.to_string())?;
+            self.read.push((seq, root));
         }
         self.entries.push(Entry {
             writer: w,
@@ -209,9 +233,8 @@ impl Race {
         self.learn(w)?;
         let pin = self.devices[w].pin();
         self.text
-            .expire(&mut self.nodes, writer, pin)
+            .expire(writer, pin)
             .map_err(|error| error.to_string())?;
-        self.nodes.collect(seq);
         Ok(())
     }
 
@@ -222,7 +245,6 @@ impl Race {
             let seq = device.known + 1;
             let entry =
                 &self.entries[usize::try_from(seq - 1).map_err(|error| error.to_string())?];
-            device.nodes.stamp(seq);
             if entry.writer == w {
                 let mut op = 0u32;
                 let mut ops = Vec::new();
@@ -236,7 +258,7 @@ impl Race {
                     };
                     for placed in device
                         .text
-                        .place(&mut device.nodes, edit, &placing, &mut op)
+                        .place(edit, &placing, &mut op)
                         .map_err(|error| error.to_string())?
                     {
                         ops.push(placed.op);
@@ -253,7 +275,7 @@ impl Race {
                     );
                     device
                         .text
-                        .apply(&mut device.nodes, op, tag, None)
+                        .apply(op, tag, None)
                         .map_err(|error| error.to_string())?;
                 }
             }
@@ -262,9 +284,8 @@ impl Race {
         let pin = device.pin();
         device
             .text
-            .expire(&mut device.nodes, device.writer, pin)
+            .expire(device.writer, pin)
             .map_err(|error| error.to_string())?;
-        device.nodes.collect(device.known);
         Ok(())
     }
 
@@ -289,19 +310,66 @@ impl Race {
     }
 }
 
-/// Replay the trace at `path` and answer its line.
-pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, String> {
+/// Every page the tops reach, from `store`, top first, each tree's subtrees last child first.
+fn pages(store: &dyn Nodes, tops: &[Key]) -> Result<Vec<std::rc::Rc<Page>>, String> {
+    let mut out = Vec::new();
+    for top in tops {
+        let mut stack = vec![top.clone()];
+        while let Some(key) = stack.pop() {
+            let page = store.read(&key).map_err(|error| error.to_string())?;
+            match &*page {
+                Page::Order(order) => {
+                    if let sequence::v2::Body::Branch(children) = &order.body {
+                        stack.extend(children.iter().map(|child| child.key.clone()));
+                    }
+                }
+                Page::View(view) => {
+                    for item in &view.items {
+                        if let Node::Page(child) = &item.node {
+                            stack.push(child.clone());
+                        }
+                    }
+                }
+            }
+            out.push(page);
+        }
+    }
+    Ok(out)
+}
+
+/// Replay the trace at `path` with the head's root read as `roots` says.
+fn run(path: &str, writers: usize, k: usize, roots: Roots) -> Result<Race, String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let loaded: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
     let txns = loaded["txns"].as_array().ok_or("a trace's transactions")?;
-    let started = Instant::now();
-    let mut race = Race::new(writers, k);
+    let mut race = Race::new(writers, k, roots);
     for (at, txn) in txns.iter().enumerate() {
         let patches = txn["patches"].as_array().ok_or("a transaction's patches")?;
         race.author(at % writers, patches)?;
     }
     race.drain()?;
+    Ok(race)
+}
+
+/// Replay the trace at `path` and answer its line.
+pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, String> {
+    let started = Instant::now();
+    let mut race = run(path, writers, k, Roots::End)?;
     let ms = started.elapsed().as_secs_f64() * 1e3;
+    // A root read after every placement, at batch ends, or once at the end is one root: the view
+    // projected over whatever changed since the last read.
+    let every = run(path, writers, k, Roots::Every)?;
+    let batches = run(path, writers, k, Roots::Batches(0x5eed))?;
+    let mut roots = Fnv(0x811c_9dc5);
+    for (_, root) in &every.read {
+        roots.bytes(root);
+    }
+    let sampled: std::collections::HashMap<u64, [u8; 32]> = every.read.iter().copied().collect();
+    let parted_roots = batches
+        .read
+        .iter()
+        .filter(|(seq, root)| sampled.get(seq) != Some(root))
+        .count();
     let mut digest = Fnv(0x811c_9dc5);
     let mut edits = Fnv(0x811c_9dc5);
     let mut ops = 0u64;
@@ -322,39 +390,39 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
         }
         edits.bytes(&[0xff]);
     }
-    let head = race
+    let head = race.text.render().map_err(|error| error.to_string())?;
+    let last = race
         .text
-        .render(&race.nodes)
+        .root(&mut Hashes::default())
         .map_err(|error| error.to_string())?;
-    let root = hex(&race
+    let parted_roots =
+        parted_roots + usize::from(every.read.last().map(|(_, root)| *root) != Some(last));
+    let root = hex(&last);
+    // The head's pages, persisted once at its seq.
+    let mut store = Memory::new();
+    store.stamp(race.entries.len() as u64);
+    let tops = race
         .text
-        .root(&mut race.nodes, &mut Hashes::default())
-        .map_err(|error| error.to_string())?);
-    let mut pages = Fnv(0x811c_9dc5);
-    let mut listed = Vec::new();
-    race.text
-        .order
-        .nodes(&race.nodes, &mut listed)
+        .persist(&mut store, &mut Hashes::default())
         .map_err(|error| error.to_string())?;
-    race.text
-        .view
-        .nodes(&race.nodes, &mut listed)
-        .map_err(|error| error.to_string())?;
-    for (_, page) in &listed {
-        pages.bytes(&match &**page {
-            Page::Order(page) => page.encode(),
-            Page::View(page) => page.encode(),
-        });
+    let mut keys: Vec<Key> = tops.order.iter().map(|top| top.key.clone()).collect();
+    if let Some(Item {
+        node: Node::Page(key),
+        ..
+    }) = &tops.view
+    {
+        keys.push(key.clone());
+    }
+    let mut pages_digest = Fnv(0x811c_9dc5);
+    for page in pages(&store, &keys)? {
+        pages_digest.bytes(&page.encode());
     }
     let mut converged = 0;
     for device in &mut race.devices {
-        let rendered = device
-            .text
-            .render(&device.nodes)
-            .map_err(|error| error.to_string())?;
+        let rendered = device.text.render().map_err(|error| error.to_string())?;
         let reached = hex(&device
             .text
-            .root(&mut device.nodes, &mut Hashes::default())
+            .root(&mut Hashes::default())
             .map_err(|error| error.to_string())?);
         if rendered == head && reached == root {
             converged += 1;
@@ -372,7 +440,10 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
         "edits": edits.0,
         "text": rendered.0,
         "root": root,
-        "pages": pages.0,
+        "roots": roots.0,
+        "rootsRead": every.read.len() + batches.read.len(),
+        "rootsParted": parted_roots,
+        "pages": pages_digest.0,
         "parted": race.parted,
         "converged": format!("{converged}/{writers}"),
         "ms": ms,
