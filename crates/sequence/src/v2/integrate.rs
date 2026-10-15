@@ -42,7 +42,7 @@ impl Integrate<'_> {
     fn known(&self, spot: &Spot) -> bool {
         known(
             spot.tag().seq,
-            spot.run.writer(),
+            spot.run.author(),
             self.base,
             self.frame.writer,
         )

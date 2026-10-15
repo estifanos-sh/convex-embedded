@@ -325,7 +325,14 @@ impl Text {
     }
 
     /// Apply another writer's canonical op: an insert right after its left, a delete interval.
-    pub fn apply(&mut self, nodes: &mut dyn Nodes, op: &TextOp, tag: Tag) -> Result<(), Error> {
+    /// `owner` is the writer a Head entry was written for, whose own its items are.
+    pub fn apply(
+        &mut self,
+        nodes: &mut dyn Nodes,
+        op: &TextOp,
+        tag: Tag,
+        owner: Option<Writer>,
+    ) -> Result<(), Error> {
         match op {
             TextOp::Insert { left, first, text } => {
                 let (at, depth, rank) = match left {
@@ -343,7 +350,10 @@ impl Text {
                     None => (0, 0, 0),
                 };
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-                let run = Run::new(*first, len, *left, depth, tag);
+                let mut run = Run::new(*first, len, *left, depth, tag);
+                if let Some(owner) = owner.filter(|owner| *owner != first.writer) {
+                    run.extra().owner = Some(owner);
+                }
                 self.order.insert(nodes, at, vec![run])?;
                 self.splice(nodes, rank, 0, Some((*first, text)))
             }
@@ -426,6 +436,9 @@ impl Text {
         *op += 1;
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
         let mut run = Run::new(first, len, placement.canon, placement.depth, tag);
+        if placing.own && first.writer != placing.writer {
+            run.extra().owner = Some(placing.writer);
+        }
         if placing.own && placement.pred != placement.canon {
             let under = placement.pred.map_or(Under::Start, Under::After);
             run.extra().under = Some(under);

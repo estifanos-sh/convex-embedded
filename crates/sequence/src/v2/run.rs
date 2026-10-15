@@ -22,6 +22,9 @@ pub struct Extra {
     pub retracted: Option<Tag>,
     /// Per writer, the seq of a placed record of that writer that deleted the run (FIX 4).
     pub authored: Vec<(Writer, u64)>,
+    /// The writer whose branch placed the run as its own when its items are another writer's:
+    /// a Head written for that writer's record, minted under the record's Head writer.
+    pub owner: Option<Writer>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +108,15 @@ impl Run {
         self.first.writer
     }
 
+    /// The writer whose own the run is: its owner's for a Head's items, else its items' writer.
+    #[must_use]
+    pub fn author(&self) -> Writer {
+        self.extra
+            .as_ref()
+            .and_then(|extra| extra.owner)
+            .unwrap_or(self.first.writer)
+    }
+
     #[must_use]
     pub fn under(&self) -> Option<Under> {
         self.extra.as_ref().and_then(|extra| extra.under)
@@ -161,6 +173,7 @@ impl Run {
                 under: None,
                 retracted: extra.retracted,
                 authored: extra.authored.clone(),
+                owner: extra.owner,
             }));
             tail.settle();
         }
@@ -204,13 +217,14 @@ impl Run {
                 .is_none_or(|extra| extra.item.is_none() && extra.under.is_none())
             && next.retracted() == self.retracted()
             && next.authored() == self.authored()
+            && next.author() == self.author()
     }
 }
 
 impl Run {
     /// `first u32(len) u32(depth) opt(parent) tag(placed) opt(tag(deleted)) opt(u64(dropped))
     /// u64(named) opt(extra)`, `extra := opt(item) opt(under) opt(tag(retracted))
-    /// count (writer u64(seq))*`, `under := 0x00 | 0x01 id`.
+    /// count (writer u64(seq))* opt(writer)`, `under := 0x00 | 0x01 id`.
     pub fn write(&self, out: &mut value::Writer) {
         codec::id(out, &self.first);
         out.u32(self.len);
@@ -236,6 +250,7 @@ impl Run {
                 out.raw(&writer.0);
                 out.u64(*seq);
             }
+            out.option(extra.owner.as_ref(), &mut |out, owner| out.raw(&owner.0));
         });
     }
 
@@ -274,11 +289,20 @@ impl Run {
                         .map_err(|_| reader.refusal_at(at, "a writer"))?;
                     authored.push((crate::id::Writer(writer), reader.u64()?));
                 }
+                let owner = reader.option(&mut |reader| {
+                    let at = reader.at();
+                    let bytes = reader.take(crate::id::WRITER)?;
+                    let writer: [u8; crate::id::WRITER] = bytes
+                        .try_into()
+                        .map_err(|_| reader.refusal_at(at, "a writer"))?;
+                    Ok(crate::id::Writer(writer))
+                })?;
                 Ok(Extra {
                     item,
                     under,
                     retracted,
                     authored,
+                    owner,
                 })
             })?
             .map(Box::new);

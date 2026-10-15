@@ -116,7 +116,7 @@ impl Resolve<'_> {
             &|summary| summary.newest > base,
             &|run| {
                 run.visible()
-                    && run.writer() != writer
+                    && run.author() != writer
                     && run.placed.seq < FOLD
                     && run.after(base).is_some()
             },
@@ -174,7 +174,7 @@ impl Resolve<'_> {
                 &|summary| summary.removed > base,
                 &|run| {
                     run.deleted.is_some_and(|tag| tag.seq > base)
-                        && (run.writer() == writer
+                        && (run.author() == writer
                             || run.placed.seq <= base
                             || run.placed.seq >= FOLD)
                 },
@@ -185,7 +185,7 @@ impl Resolve<'_> {
                     .seek(self.nodes, found)?
                     .ok_or_else(|| Error::mismatch("a found item past the order"))?;
                 let rest = u64::from(spot.run.len - spot.offset);
-                let known = if spot.run.writer() == writer || spot.run.placed.seq >= FOLD {
+                let known = if spot.run.author() == writer || spot.run.placed.seq >= FOLD {
                     rest
                 } else {
                     u64::from(
