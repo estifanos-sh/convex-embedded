@@ -22,7 +22,10 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 mod apps;
+mod gates;
+mod model;
 mod sim;
+mod v2;
 
 use apps::{diverge, mutate};
 use sequence::{Entry, Kind, Pager, Record, Values, Writer};
@@ -119,6 +122,8 @@ struct Run {
     inbox: Vec<VecDeque<Message>>,
     lines: Vec<String>,
     tally: BTreeMap<&'static str, u64>,
+    /// The v2 engine held to the oracle record for record (`pipe`, gate G1).
+    candidate: Option<v2::Candidate>,
 }
 
 fn writer(index: usize) -> Writer {
@@ -138,6 +143,7 @@ impl Run {
             inbox: (0..writers).map(|_| VecDeque::new()).collect(),
             lines: Vec::new(),
             tally: BTreeMap::new(),
+            candidate: None,
         })
     }
 
@@ -171,6 +177,21 @@ impl Run {
                     mutate(&kind, value, params)
                 })?;
         *self.tally.entry(outcome.name()).or_default() += 1;
+        if let (Some(candidate), Some(entry), Some((own, merged, b))) =
+            (&mut self.candidate, &entry, &self.deployment.last)
+        {
+            candidate.push(
+                self.devices[device].writer,
+                record.counter,
+                field(&record).base,
+                own,
+                *merged,
+                b,
+                entry.seq,
+                &entry.ops,
+                entry.root,
+            );
+        }
         match &entry {
             Some(entry) => {
                 self.lines.push(format!(
@@ -866,6 +887,7 @@ fn marks() -> Result<String, Fail> {
     ))
 }
 
+#[expect(clippy::too_many_lines, reason = "one arm a command")]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let number = |at: usize| {
@@ -925,6 +947,62 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("pipe") if args.len() == 6 => {
+            match pipe(&args[1], number(2), number(3), number(4), number(5)) {
+                Ok(lines) => {
+                    for line in lines {
+                        println!("{} k={} {line}", args[1], number(5));
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("chains") => match gates::chains() {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("hashes") => match gates::hashes(
+            args.get(1)
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(300),
+        ) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("noroot") if args.len() == 6 => {
+            match noroot(&args[1], number(2), number(3), number(4), number(5)) {
+                Ok(lines) => {
+                    for line in lines {
+                        println!("{} k={} {line}", args[1], number(5));
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some("pipeline") if args.len() == 6 => {
             let size = usize::try_from(number(2)).unwrap_or(0);
             let lag = usize::try_from(number(4)).unwrap_or(1);
@@ -963,4 +1041,328 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Gate G1: `writers` writers each with `k` records in flight, every record pushed as it is
+/// authored and its device hearing the feed once `k` of its pushes are unanswered; one push in
+/// twenty run by a handler that writes otherwise (Head). The v2 candidate is held to the oracle
+/// and to full branches at every placement, and every 16 steps the deployment expires overrides
+/// by pin and collects. With `EVENT` (`snapshot`, `reclaim`, `reopen`, `switch`), every ten steps
+/// each device holding an override above its pin meets that event, as the design carries it
+/// (`CARRY`) or not.
+#[expect(clippy::too_many_lines, reason = "the driver and its report")]
+fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<String>, Fail> {
+    let mut run = Run::new(kind, usize::try_from(writers)?).ok_or("no schema")?;
+    let all: Vec<Writer> = run.devices.iter().map(|device| device.writer).collect();
+    run.candidate = Some(v2::Candidate::new(&all));
+    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let event = std::env::var("EVENT").ok();
+    let carry = std::env::var("CARRY").is_ok();
+    let mut away: Option<(usize, u64)> = None;
+    let mut unanswered = vec![0u64; run.devices.len()];
+    let mut fired = 0u64;
+    let started = Instant::now();
+    for step in 0..steps {
+        let d = usize::try_from(random.below(writers))?;
+        if let Some(kind) = &event {
+            if step % 10 == 5 {
+                for who in 0..run.devices.len() {
+                    let device = &run.devices[who];
+                    let (writer, pin) = (device.writer, device.pin());
+                    if let Some(candidate) = &mut run.candidate {
+                        if candidate.live(&writer, pin) > 0 {
+                            candidate.event(writer, kind, carry);
+                            fired += 1;
+                            if kind == "switch" && away.is_none() {
+                                away = Some((who, step + 100));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((who, until)) = away {
+            if step >= until {
+                away = None;
+            } else if d == who {
+                continue;
+            }
+        }
+        let params = random.params();
+        let divergent = random.below(20) == 0;
+        run.edit(d, params, divergent)?;
+        if !run.outbox[d].is_empty() {
+            run.push(d)?;
+            unanswered[d] += 1;
+        }
+        if unanswered[d] >= k {
+            let count = run.inbox[d].len();
+            run.deliver(d, count)?;
+            unanswered[d] = 0;
+        }
+        if step % 16 == 0 && std::env::var("NOCOLLECT").is_err() {
+            let pins: std::collections::HashMap<Writer, u64> = run
+                .devices
+                .iter()
+                .map(|device| (device.writer, device.pin()))
+                .collect();
+            let floor = pins.values().copied().min().unwrap_or(0);
+            if let Some(candidate) = &mut run.candidate {
+                candidate.expire(&pins);
+                candidate.collect(floor);
+            }
+        }
+        if step % 100 == 0 {
+            if let Some(candidate) = &mut run.candidate {
+                candidate.sample(k);
+            }
+        }
+        run.lines.clear();
+    }
+    run.finish()?;
+    let mut out: Vec<String> = run
+        .lines
+        .iter()
+        .filter(|line| line.starts_with("end"))
+        .cloned()
+        .collect();
+    let g = run
+        .candidate
+        .as_ref()
+        .map_or_else(v2::Gates::default, |candidate| candidate.gates.clone());
+    let hashes = run
+        .candidate
+        .as_ref()
+        .map_or_else(sequence::v2::Hashes::default, v2::Candidate::hashes);
+    out.push(format!(
+        "g1 placements={} oracle-mismatches={} root-mismatches={} b={}/{} errors={} rebuild-checks={} rebuild-mismatches={} resolutions={} differing={} device-frames={} differing={} events={fired} overrides-held-max={} bound(2k+10)-breaks={} expired={} marks-expired={} expired-read={} drops={} purges={} kept-fix3={} waited-named={} hashes(leaves/pages)={}/{} ({:.1} s)",
+        g.placements,
+        g.mismatches,
+        g.roots,
+        g.b_checked - g.b_mismatches,
+        g.b_checked,
+        g.errors,
+        g.rebuild_checks,
+        g.rebuild_mismatches,
+        g.resolve_checked,
+        g.resolve_differ,
+        g.dev_checked,
+        g.dev_differ,
+        g.held_max,
+        g.held_bound_breaks,
+        g.expired,
+        g.marks_expired,
+        g.expired_read,
+        g.drops,
+        g.purges,
+        g.kept,
+        g.waited_named,
+        hashes.leaves,
+        hashes.pages,
+        started.elapsed().as_secs_f64()
+    ));
+    for (kind, first) in &g.firsts {
+        out.push(format!(
+            "g1 first {kind}: {}",
+            first.chars().take(1500).collect::<String>()
+        ));
+    }
+    Ok(out)
+}
+
+enum Delivery {
+    Entry(model::Entry),
+    Settled(u64, model::Outcome),
+}
+
+/// What one model-A run on the v2 engine came to, for G3's comparison.
+#[derive(Default)]
+struct Outcomes {
+    /// Each entry's seq, its record and its ops' bytes.
+    entries: Vec<(u64, u64, String)>,
+    /// Each record's settlement, by device and counter.
+    settled: BTreeMap<(usize, u64), &'static str>,
+    roots: Vec<[u8; 32]>,
+    authored: u64,
+    merged: u64,
+    archived: u64,
+    pending: u64,
+    parted: u64,
+    root_heads: u64,
+    rooted: Vec<(usize, u64)>,
+}
+
+/// One model-A run on the v2 engine: the `pipe` driver's schedule.
+fn modeled(
+    kind: &str,
+    seed: u64,
+    steps: u64,
+    writers: u64,
+    k: u64,
+    root: bool,
+) -> Result<Outcomes, Fail> {
+    if kind != "text" {
+        return Err("the v2 engine places text alone in this wave".into());
+    }
+    let count = usize::try_from(writers)?;
+    let mut deployment = model::Deployment::new(root);
+    let mut devices: Vec<model::Device> = (0..count)
+        .map(|at| model::Device::new(writer(at)))
+        .collect();
+    let mut inbox: Vec<VecDeque<Delivery>> = (0..count).map(|_| VecDeque::new()).collect();
+    let mut unanswered = vec![0u64; count];
+    let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let mut out = Outcomes::default();
+    let deliver = |devices: &mut Vec<model::Device>,
+                   inbox: &mut Vec<VecDeque<Delivery>>,
+                   d: usize|
+     -> Result<(), Fail> {
+        while let Some(message) = inbox[d].pop_front() {
+            match message {
+                Delivery::Entry(entry) => devices[d].receive(&entry)?,
+                Delivery::Settled(counter, outcome) => devices[d].settle(counter, outcome)?,
+            }
+        }
+        Ok(())
+    };
+    for _ in 0..steps {
+        let d = usize::try_from(random.below(writers))?;
+        let params = random.params();
+        let divergent = random.below(20) == 0;
+        let made = devices[d].author(&|value: &Value| mutate(kind, value, params))?;
+        if let Some(record) = made {
+            out.authored += 1;
+            let used = if divergent { diverge(params) } else { params };
+            let (outcome, entry) =
+                deployment.push(devices[d].writer, &record, &|value: &Value| {
+                    mutate(kind, value, used)
+                })?;
+            out.settled.insert(
+                (d, record.counter),
+                match outcome {
+                    model::Outcome::Merge => "merge",
+                    model::Outcome::Head => "head",
+                    model::Outcome::None => "none",
+                },
+            );
+            if let Some(entry) = entry {
+                let mut bytes = Vec::new();
+                for op in &entry.ops {
+                    let mut out = value::Writer::new();
+                    op.write(&mut out);
+                    bytes.extend(out.finish());
+                }
+                out.entries.push((entry.seq, record.counter, short(&bytes)));
+                for held in &mut inbox {
+                    held.push_back(Delivery::Entry(entry.clone()));
+                }
+            }
+            inbox[d].push_back(Delivery::Settled(record.counter, outcome));
+            unanswered[d] += 1;
+        }
+        if unanswered[d] >= k {
+            deliver(&mut devices, &mut inbox, d)?;
+            unanswered[d] = 0;
+        }
+    }
+    for d in 0..count {
+        deliver(&mut devices, &mut inbox, d)?;
+    }
+    let root_of = deployment.root();
+    let head = out.entries.last().map_or(0, |entry| entry.0);
+    out.roots.push(root_of);
+    for device in &mut devices {
+        let root = device.root();
+        out.roots.push(root);
+        out.parted += u64::from(root != root_of || device.seq != head);
+        out.merged += device.merged;
+        out.archived += device.archived;
+        out.pending += device.pending() as u64;
+    }
+    out.root_heads = deployment.root_heads;
+    out.rooted = deployment
+        .rooted
+        .iter()
+        .filter_map(|(held, counter)| {
+            devices
+                .iter()
+                .position(|device| device.writer == *held)
+                .map(|d| (d, *counter))
+        })
+        .collect();
+    Ok(out)
+}
+
+/// Gate G3: the v2 engine's model A run with the view-root check and without it, compared by
+/// identity: every entry's op bytes, every settlement, every replica's final root, and the
+/// no-write-lost accounting.
+fn noroot(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<String>, Fail> {
+    let started = Instant::now();
+    let with = modeled(kind, seed, steps, writers, k, true)?;
+    let without = modeled(kind, seed, steps, writers, k, false)?;
+    let prefix = with
+        .entries
+        .iter()
+        .zip(&without.entries)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let first = with
+        .rooted
+        .iter()
+        .map(|(d, counter)| {
+            with.settled
+                .keys()
+                .position(|key| *key == (*d, *counter))
+                .unwrap_or(0)
+        })
+        .min();
+    let mut explained = 0u64;
+    let mut unexplained = 0u64;
+    let mut root_after: BTreeMap<usize, u64> = BTreeMap::new();
+    for (d, counter) in &with.rooted {
+        let held = root_after.entry(*d).or_insert(*counter);
+        *held = (*held).min(*counter);
+    }
+    for (key, outcome) in &with.settled {
+        let theirs = without.settled.get(key).copied();
+        if theirs == Some(*outcome) {
+            continue;
+        }
+        // A root Head, or a later record of its writer whose view folded it as merged.
+        if *outcome == "head"
+            && theirs == Some("merge")
+            && root_after.get(&key.0).is_some_and(|from| key.1 >= *from)
+        {
+            explained += 1;
+        } else {
+            unexplained += 1;
+        }
+    }
+    let identical = with.entries == without.entries
+        && with.settled == without.settled
+        && with.roots == without.roots;
+    let lost = |out: &Outcomes| out.authored - out.merged - out.archived - out.pending;
+    let heads = |out: &Outcomes| {
+        out.settled
+            .values()
+            .filter(|outcome| **outcome == "head")
+            .count()
+    };
+    let _ = first;
+    Ok(vec![format!(
+        "g3 records={} entries={} identical={identical} equal-entries-before-first-root-head={prefix} root-heads(with)={} merged-past-a-differing-root(without)={} settlements-differing-after-divergence: explained={explained} other={unexplained} lost={}/{} parted={}/{} pending={}/{} heads={}/{} ({:.1} s)",
+        with.authored,
+        with.entries.len(),
+        with.root_heads,
+        without.root_heads,
+        lost(&with),
+        lost(&without),
+        with.parted,
+        without.parted,
+        with.pending,
+        without.pending,
+        heads(&with),
+        heads(&without),
+        started.elapsed().as_secs_f64()
+    )])
 }

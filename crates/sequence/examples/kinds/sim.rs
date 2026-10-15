@@ -58,6 +58,9 @@ pub(crate) struct Deployment {
     clock: u64,
     pub(crate) work: Work,
     pub(crate) tally: Tally,
+    /// The last push's settled record, whether it merged, and the text of the `B` it ran on:
+    /// what the v2 candidate is held to.
+    pub(crate) last: Option<(Own, bool, Value)>,
 }
 
 const CHECKPOINT: u64 = 64;
@@ -75,6 +78,7 @@ impl Deployment {
             clock: 0,
             work: Work::default(),
             tally: Tally::default(),
+            last: None,
         }
     }
 
@@ -171,8 +175,10 @@ impl Deployment {
             rebuilt = state;
             &rebuilt
         };
-        let written = run(&view.render(&[]));
+        let rendered = view.render(&[]);
+        let written = run(&rendered);
         let compiled = Diff::edits(view, &written, writer, record.clock)?;
+        self.last = None;
         if compiled.is_empty() {
             return Ok((Outcome::None, None));
         }
@@ -200,6 +206,7 @@ impl Deployment {
                 fixes,
             }
         };
+        self.last = Some((own.clone(), merged, rendered));
         let mut ops: Vec<Canon> = Vec::new();
         if let Some(start) = pinned {
             let mut lanes = Lanes::new(&start, writer);
@@ -483,6 +490,17 @@ impl Device {
             Some(floor) => self.bases.retain(|base, _| *base >= floor),
             None => self.bases.clear(),
         }
+    }
+
+    /// The device's pin: the lowest base among its unresolved records, or the seq it holds.
+    #[must_use]
+    pub(crate) fn pin(&self) -> u64 {
+        self.pending
+            .iter()
+            .map(|held| field(&held.record).base)
+            .min()
+            .unwrap_or(self.seq)
+            .min(self.seq)
     }
 
     /// How far back the device's branch reaches: the entries it replays.
