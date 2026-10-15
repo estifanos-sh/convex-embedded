@@ -1,6 +1,6 @@
 # Linear store benchmark specification
 
-Version: `linear-bench/2` (2026-10-11). A change to anything below that changes what a number means
+Version: `linear-bench/3` (2026-10-15). A change to anything below that changes what a number means
 bumps the version, and a report states the version it was measured under.
 
 The benchmark compares browser stores on the same Linear-shaped data, doing the same work under the
@@ -39,9 +39,10 @@ store's hosts do.
 ## Build mode
 
 Every ranked subject and the oracle is one entry of one production Vite build (`vite build`,
-minified, `linear/entries/*`), served as built files under the test page's origin. The harness
-imports a subject's entry only when its startup is timed. `embedded-dev` is the dev server's graph
-and is a diagnostic. The embedded entry's worker carries the IO probe (`linear/worker/store.ts`),
+minified, `linear/entries/*`), served as built files under the test page's origin with the headers
+a host gives a build's hashed files (`Cache-Control: public, max-age=31536000, immutable`). The
+harness imports a subject's entry only when its startup is timed. `embedded-dev` is the dev
+server's graph and is a diagnostic. The embedded entry's worker carries the IO probe (`linear/worker/store.ts`),
 which counts calls and so costs the embedded subject, never the others.
 
 ## Result content and order
@@ -110,7 +111,9 @@ taken at its word (an IndexedDB `strict` transaction, an OPFS `flush()`).
   compile and worker spawn are in it (Turso compiles its module and starts its worker on import).
 - `storage-cold`: a store the subject holds nothing of in memory. For a startup, a new browser
   process on the profile a run left (the browser's caches as it left them, as a returning visitor
-  has them; the operating system's page cache is not dropped). For a read workload, its first pass
+  has them; the operating system's page cache is not dropped): its files come from the HTTP cache,
+  and with them whatever code the browser cached for them. Before `linear-bench/3` the files were
+  served with no caching headers, so a restart fetched and compiled every one of them again. For a read workload, its first pass
   after the subject opened the store in a running page, its code already compiled.
 - `warm`: the same pass again in the same open.
 
