@@ -1,0 +1,135 @@
+//! What an order-tree node knows of its subtree (architecture v2 §3.1): counts and maxima that a
+//! descent prunes by, and the lazy tags a range write leaves on the O(log n) nodes covering it.
+//! A child's lazy tags live on its entry in its parent page, so pushing them one level down
+//! rewrites only the page a path already rewrites.
+
+use super::run::Run;
+use super::tag::Tag;
+
+/// A subtree's annotations, with every lazy tag on its own entry and below applied.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Summary {
+    pub total: u64,
+    pub visible: u64,
+    pub undropped: u64,
+    /// The newest placement seq among the visible items, 0 when none.
+    pub newest: u64,
+    /// The least depth of a run's first item, `u32::MAX` when empty.
+    pub depth: u32,
+    /// The newest drop seq among the dropped items, 0 when none.
+    pub dropped: u64,
+    /// The newest seq that took an item out, 0 when none.
+    pub removed: u64,
+}
+
+/// Tags pending over a whole subtree.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Lazy {
+    /// A delete covering the subtree; combined by the oldest, which is the one that took each
+    /// covered item out.
+    pub delete: Option<Tag>,
+    /// A retraction covering the subtree; combined by the newest (FIX 1).
+    pub retract: Option<Tag>,
+    pub named: u64,
+    pub shift: i64,
+}
+
+impl Summary {
+    pub const EMPTY: Self = Self {
+        total: 0,
+        visible: 0,
+        undropped: 0,
+        newest: 0,
+        depth: u32::MAX,
+        dropped: 0,
+        removed: 0,
+    };
+
+    #[must_use]
+    pub fn of(run: &Run) -> Self {
+        let len = u64::from(run.len);
+        let visible = run.visible();
+        Self {
+            total: len,
+            visible: if visible { len } else { 0 },
+            undropped: if run.dropped.is_some() { 0 } else { len },
+            newest: if visible { run.placed.seq } else { 0 },
+            depth: run.depth,
+            dropped: run.dropped.unwrap_or(0),
+            removed: run.deleted.map_or(0, |tag| tag.seq),
+        }
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.total += other.total;
+        self.visible += other.visible;
+        self.undropped += other.undropped;
+        self.newest = self.newest.max(other.newest);
+        self.depth = self.depth.min(other.depth);
+        self.dropped = self.dropped.max(other.dropped);
+        self.removed = self.removed.max(other.removed);
+    }
+
+    #[must_use]
+    pub fn sum<'a>(parts: impl Iterator<Item = &'a Self>) -> Self {
+        let mut out = Self::EMPTY;
+        for part in parts {
+            out.add(part);
+        }
+        out
+    }
+
+    /// The summary once `lazy` covers the subtree.
+    #[must_use]
+    pub fn under(mut self, lazy: &Lazy) -> Self {
+        if let Some(tag) = lazy.delete {
+            self.removed = if self.visible > 0 || (self.removed == 0 && self.total > 0) {
+                tag.seq
+            } else {
+                self.removed.min(tag.seq)
+            };
+        }
+        if lazy.delete.is_some() || lazy.retract.is_some() {
+            self.visible = 0;
+            self.newest = 0;
+        }
+        if self.depth != u32::MAX {
+            self.depth = shifted(self.depth, lazy.shift);
+        }
+        self
+    }
+}
+
+fn shifted(depth: u32, shift: i64) -> u32 {
+    u32::try_from(i64::from(depth) + shift).unwrap_or(0)
+}
+
+impl Lazy {
+    #[must_use]
+    pub fn empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `outer` applied over this one: the two as one pending tag.
+    pub fn absorb(&mut self, outer: &Self) {
+        self.delete = oldest(self.delete, outer.delete);
+        self.retract = self.retract.max(outer.retract);
+        self.named = self.named.max(outer.named);
+        self.shift += outer.shift;
+    }
+
+    pub fn apply(&self, run: &mut Run) {
+        run.deleted = oldest(run.deleted, self.delete);
+        run.retracted = run.retracted.max(self.retract);
+        run.named = run.named.max(self.named);
+        run.depth = shifted(run.depth, self.shift);
+    }
+}
+
+fn oldest(a: Option<Tag>, b: Option<Tag>) -> Option<Tag> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}

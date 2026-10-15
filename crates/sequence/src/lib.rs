@@ -27,6 +27,7 @@ mod state;
 mod store;
 pub mod text;
 mod tree;
+pub mod v2;
 mod values;
 mod walker;
 

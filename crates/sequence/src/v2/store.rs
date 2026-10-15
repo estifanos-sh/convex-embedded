@@ -1,0 +1,284 @@
+//! The page store's port (architecture v2 D13, §8.4): every node of a container's order and view
+//! trees is a row at its tree position, one version a write. A parent names its children's exact
+//! keys, so a reader follows keys and a version is a root; `current` answers the newest row of a
+//! position, which only the head's upward walks read; the id index (`ids`) maps each
+//! id-contiguous piece to the order leaf holding it, at the head only. `Memory` is the in-memory
+//! adapter the harnesses and the race run on, and `Layer` a writer's fold space over another
+//! store, read through where it wrote nothing.
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use rustc_hash::FxHashMap;
+
+use crate::error::Error;
+use crate::id::{Id, Writer};
+
+use super::order::OrderPage;
+use super::view::ViewPage;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Tree {
+    Order,
+    View,
+}
+
+/// A node's place: its tree, its container (a handle the field numbers its containers by), its
+/// level, and its anchor, an item (order) or a leaf key (view) its subtree holds and no other
+/// node of its level does.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Position {
+    pub tree: Tree,
+    pub container: u32,
+    pub level: u8,
+    pub anchor: Rc<[u8]>,
+}
+
+/// One version of a node: its position and the version that wrote it.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct Key {
+    pub position: Position,
+    pub version: u64,
+}
+
+pub enum Page {
+    Order(OrderPage),
+    View(ViewPage),
+}
+
+impl Page {
+    pub fn order(&self) -> Result<&OrderPage, Error> {
+        match self {
+            Self::Order(page) => Ok(page),
+            Self::View(_) => Err(Error::mismatch("an order key names a view page")),
+        }
+    }
+
+    pub fn view(&self) -> Result<&ViewPage, Error> {
+        match self {
+            Self::View(page) => Ok(page),
+            Self::Order(_) => Err(Error::mismatch("a view key names an order page")),
+        }
+    }
+
+    fn position(&self) -> &Position {
+        match self {
+            Self::Order(page) => &page.position,
+            Self::View(page) => &page.position,
+        }
+    }
+}
+
+pub trait Nodes {
+    fn read(&self, key: &Key) -> Result<Rc<Page>, Error>;
+    /// Write a new version of the page's position.
+    fn write(&mut self, page: Page) -> Result<Key, Error>;
+    fn current(&self, position: &Position) -> Result<Option<Key>, Error>;
+    /// The order leaf holding `id`.
+    fn piece(&self, container: u32, id: &Id) -> Result<Option<Position>, Error>;
+    /// File ids `first..first + len` under `leaf`.
+    fn index(&mut self, container: u32, first: Id, len: u32, leaf: &Position) -> Result<(), Error>;
+    fn unindex(&mut self, container: u32, first: Id, len: u32) -> Result<(), Error>;
+}
+
+/// Where the index files a piece: under a leaf, or gone (a purge in a fold's space).
+#[derive(Clone)]
+enum Filed {
+    Leaf(Position),
+    Gone,
+}
+
+type Pieces = BTreeMap<(u32, Writer, u64), (u32, Filed)>;
+
+/// Nodes held in memory, every version kept.
+#[derive(Default)]
+pub struct Memory {
+    rows: FxHashMap<Key, Rc<Page>>,
+    current: FxHashMap<Position, u64>,
+    pieces: Pieces,
+    version: u64,
+    reads: Cell<u64>,
+    writes: u64,
+}
+
+impl Memory {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The version every later write is stamped with.
+    pub fn stamp(&mut self, version: u64) {
+        self.version = version;
+    }
+
+    /// Nodes read and written so far.
+    #[must_use]
+    pub fn counts(&self) -> (u64, u64) {
+        (self.reads.get(), self.writes)
+    }
+
+    /// Take a node another store holds as this one's row for its position.
+    pub fn adopt(&mut self, key: Key, page: Rc<Page>) {
+        self.current.insert(key.position.clone(), key.version);
+        self.rows.insert(key, page);
+    }
+
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn covering(pieces: &Pieces, container: u32, id: &Id) -> Option<Filed> {
+        let (&(held, writer, first), (len, leaf)) = pieces
+            .range(..=(container, id.writer, id.clock))
+            .next_back()?;
+        (held == container && writer == id.writer && id.clock < first + u64::from(*len))
+            .then(|| leaf.clone())
+    }
+
+    /// Set ids `first..first + len` to `leaf`, cutting whatever pieces they overlap.
+    fn file(pieces: &mut Pieces, container: u32, first: Id, len: u32, leaf: Filed) {
+        let start = first.clock;
+        let end = start + u64::from(len);
+        let mut cut = Vec::new();
+        if let Some((&key, &(held, ref at))) =
+            pieces.range(..(container, first.writer, start)).next_back()
+        {
+            if key.0 == container && key.1 == first.writer && key.2 + u64::from(held) > start {
+                cut.push((key, held, at.clone()));
+            }
+        }
+        for (&key, &(held, ref at)) in
+            pieces.range((container, first.writer, start)..(container, first.writer, end))
+        {
+            cut.push((key, held, at.clone()));
+        }
+        for (key, held, at) in cut {
+            pieces.remove(&key);
+            let piece_end = key.2 + u64::from(held);
+            if key.2 < start {
+                pieces.insert(
+                    key,
+                    (u32::try_from(start - key.2).unwrap_or(u32::MAX), at.clone()),
+                );
+            }
+            if piece_end > end {
+                pieces.insert(
+                    (container, first.writer, end),
+                    (u32::try_from(piece_end - end).unwrap_or(u32::MAX), at),
+                );
+            }
+        }
+        pieces.insert((container, first.writer, start), (len, leaf));
+    }
+}
+
+impl Nodes for Memory {
+    fn read(&self, key: &Key) -> Result<Rc<Page>, Error> {
+        self.reads.set(self.reads.get() + 1);
+        self.rows
+            .get(key)
+            .cloned()
+            .ok_or_else(|| Error::Store(format!("no node at {key:?}")))
+    }
+
+    fn write(&mut self, page: Page) -> Result<Key, Error> {
+        let key = Key {
+            position: page.position().clone(),
+            version: self.version,
+        };
+        self.writes += 1;
+        self.current.insert(key.position.clone(), self.version);
+        self.rows.insert(key.clone(), Rc::new(page));
+        Ok(key)
+    }
+
+    fn current(&self, position: &Position) -> Result<Option<Key>, Error> {
+        Ok(self.current.get(position).map(|version| Key {
+            position: position.clone(),
+            version: *version,
+        }))
+    }
+
+    fn piece(&self, container: u32, id: &Id) -> Result<Option<Position>, Error> {
+        Ok(match Self::covering(&self.pieces, container, id) {
+            Some(Filed::Leaf(leaf)) => Some(leaf),
+            _ => None,
+        })
+    }
+
+    fn index(&mut self, container: u32, first: Id, len: u32, leaf: &Position) -> Result<(), Error> {
+        Self::file(
+            &mut self.pieces,
+            container,
+            first,
+            len,
+            Filed::Leaf(leaf.clone()),
+        );
+        Ok(())
+    }
+
+    fn unindex(&mut self, container: u32, first: Id, len: u32) -> Result<(), Error> {
+        Self::file(&mut self.pieces, container, first, len, Filed::Gone);
+        Ok(())
+    }
+}
+
+/// A fold's space over a base store: what it writes stays in its own rows and index.
+pub struct Layer<'a> {
+    base: &'a dyn Nodes,
+    top: Memory,
+}
+
+impl<'a> Layer<'a> {
+    #[must_use]
+    pub fn new(base: &'a dyn Nodes, version: u64) -> Self {
+        let mut top = Memory::new();
+        top.stamp(version);
+        Self { base, top }
+    }
+
+    /// The nodes the fold wrote.
+    #[must_use]
+    pub fn written(&self) -> u64 {
+        self.top.writes
+    }
+}
+
+impl Nodes for Layer<'_> {
+    fn read(&self, key: &Key) -> Result<Rc<Page>, Error> {
+        match self.top.rows.get(key) {
+            Some(page) => Ok(Rc::clone(page)),
+            None => self.base.read(key),
+        }
+    }
+
+    fn write(&mut self, page: Page) -> Result<Key, Error> {
+        self.top.write(page)
+    }
+
+    fn current(&self, position: &Position) -> Result<Option<Key>, Error> {
+        match self.top.current(position)? {
+            Some(key) => Ok(Some(key)),
+            None => self.base.current(position),
+        }
+    }
+
+    fn piece(&self, container: u32, id: &Id) -> Result<Option<Position>, Error> {
+        match Memory::covering(&self.top.pieces, container, id) {
+            Some(Filed::Leaf(leaf)) => Ok(Some(leaf)),
+            Some(Filed::Gone) => Ok(None),
+            None => self.base.piece(container, id),
+        }
+    }
+
+    fn index(&mut self, container: u32, first: Id, len: u32, leaf: &Position) -> Result<(), Error> {
+        self.top.index(container, first, len, leaf)
+    }
+
+    fn unindex(&mut self, container: u32, first: Id, len: u32) -> Result<(), Error> {
+        self.top.unindex(container, first, len)
+    }
+}
