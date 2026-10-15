@@ -12,9 +12,9 @@
 //! out.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
 
 use crate::graph::Lv;
+use crate::shared::{Layout, Map, Plain, Slab};
 
 /// The id `NONE` stands for the start (as a left origin) or the end (as a right parent).
 pub const NONE: Lv = Lv::MAX;
@@ -33,10 +33,14 @@ pub trait Unit: Clone {
     type Key: Ord + Copy;
     type Sum: Total;
     type Tag: Tag<Self>;
+    /// Where the tree keeps its slots and index: shared by its clones or not.
+    type Layout: Layout;
     /// Runs a leaf holds before it splits.
     const CAP: usize;
     /// Whether its tags can be pending at all.
     const TAGGED: bool = true;
+    /// Whether the tree keeps an index of its runs by key.
+    const INDEXED: bool = true;
     fn key(&self) -> Self::Key;
     /// The key of its last item.
     fn last(&self) -> Self::Key;
@@ -110,6 +114,7 @@ impl Unit for Span {
     type Key = Lv;
     type Sum = Sum;
     type Tag = ();
+    type Layout = Plain;
     const CAP: usize = 64;
     const TAGGED: bool = false;
 
@@ -291,15 +296,17 @@ pub enum Write<'f, U: Unit> {
     Remove,
 }
 
+type Slots<U, T> = <<U as Unit>::Layout as Layout>::Slab<T>;
+
 #[derive(Clone)]
 pub struct Tree<U: Unit = Span> {
-    leaves: Vec<Leaf<U>>,
-    nodes: Vec<Node<U>>,
+    leaves: Slots<U, Leaf<U>>,
+    nodes: Slots<U, Node<U>>,
     root: u32,
     first: u32,
     /// The tag pending over the whole tree.
     tag: U::Tag,
-    index: BTreeMap<U::Key, u32>,
+    index: <U::Layout as Layout>::Map<U::Key, u32>,
     free_leaves: Vec<u32>,
     free_nodes: Vec<u32>,
     /// Slots emptied since their owner last took them.
@@ -329,25 +336,25 @@ impl<U: Unit> Tree<U> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            leaves: vec![Leaf {
+            leaves: Slots::<U, Leaf<U>>::one(Leaf {
                 units: Vec::new(),
                 parent: 0,
                 prev: NIL,
                 next: NIL,
                 dirty: true,
-            }],
-            nodes: vec![Node {
+            }),
+            nodes: Slots::<U, Node<U>>::one(Node {
                 children: vec![0],
                 sums: vec![U::Sum::ZERO],
                 tags: vec![U::Tag::default()],
                 parent: NIL,
                 leaves: true,
                 dirty: true,
-            }],
+            }),
             root: 0,
             first: 0,
             tag: U::Tag::default(),
-            index: BTreeMap::new(),
+            index: Default::default(),
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
@@ -593,14 +600,14 @@ impl<U: Unit> Tree<U> {
     /// The item `key`, when the tree holds it.
     #[must_use]
     pub fn find(&self, key: U::Key) -> Option<At> {
-        let (_, leaf) = self.index.range(..=key).next_back()?;
-        let units = &self.leaves[wide(*leaf)].units;
+        let (_, leaf) = self.index.below(&key)?;
+        let units = &self.leaves[wide(leaf)].units;
         let (span, offset) = units
             .iter()
             .enumerate()
             .find_map(|(span, unit)| unit.offset(&key).map(|offset| (span, offset)))?;
         Some(At {
-            leaf: *leaf,
+            leaf,
             span: narrow(span),
             item: offset,
         })
@@ -608,20 +615,15 @@ impl<U: Unit> Tree<U> {
 
     /// File every key of the run `key..=last` under `leaf`.
     fn refile(&mut self, key: U::Key, last: U::Key, leaf: u32) {
-        for (_, held) in self.index.range_mut(key..=last) {
-            *held = leaf;
+        if U::INDEXED {
+            self.index.assign(&key, &last, leaf);
+            self.index.insert(key, leaf);
         }
-        self.index.insert(key, leaf);
     }
 
     fn unfile(&mut self, unit: &U) {
-        let gone: Vec<U::Key> = self
-            .index
-            .range(unit.key()..=unit.last())
-            .map(|(key, _)| *key)
-            .collect();
-        for key in gone {
-            self.index.remove(&key);
+        if U::INDEXED {
+            self.index.remove(&unit.key(), &unit.last());
         }
     }
 
@@ -745,6 +747,20 @@ impl<U: Unit> Tree<U> {
         }
     }
 
+    /// Change the run at `at` in place with `change`, which adds `delta` to the tree's sums.
+    pub fn widen(&mut self, at: At, change: &mut dyn FnMut(&mut U), delta: U::Sum) {
+        self.unfold(at.leaf);
+        change(&mut self.leaves[wide(at.leaf)].units[wide(at.span)]);
+        self.bump(at.leaf, delta);
+    }
+
+    /// Change the run at `at` in place with `change`, its sums read again.
+    pub fn reshape(&mut self, at: At, change: &mut dyn FnMut(&mut U)) {
+        self.unfold(at.leaf);
+        change(&mut self.leaves[wide(at.leaf)].units[wide(at.span)]);
+        self.refresh(at.leaf);
+    }
+
     /// Place `unit` just before `at`, joined onto the run before it when it continues that run
     /// and with the run after it when that continues it; answers where its first item landed.
     pub fn insert(&mut self, at: At, unit: U) -> At {
@@ -779,7 +795,9 @@ impl<U: Unit> Tree<U> {
         } else {
             leaf.units.insert(index, unit);
             let key = leaf.units[index].key();
-            self.index.insert(key, at.leaf);
+            if U::INDEXED {
+                self.index.insert(key, at.leaf);
+            }
             (at, index)
         };
         let leaf = &mut self.leaves[wide(at.leaf)];
@@ -797,21 +815,19 @@ impl<U: Unit> Tree<U> {
 
     fn alloc_leaf(&mut self, leaf: Leaf<U>) -> u32 {
         if let Some(handle) = self.free_leaves.pop() {
-            self.leaves[wide(handle)] = leaf;
+            self.leaves.set(wide(handle), leaf);
             handle
         } else {
-            self.leaves.push(leaf);
-            narrow(self.leaves.len() - 1)
+            narrow(self.leaves.push(leaf))
         }
     }
 
     fn alloc_node(&mut self, node: Node<U>) -> u32 {
         if let Some(handle) = self.free_nodes.pop() {
-            self.nodes[wide(handle)] = node;
+            self.nodes.set(wide(handle), node);
             handle
         } else {
-            self.nodes.push(node);
-            narrow(self.nodes.len() - 1)
+            narrow(self.nodes.push(node))
         }
     }
 
@@ -963,7 +979,7 @@ impl<U: Unit> Tree<U> {
     /// How many runs and leaves the tree holds.
     #[must_use]
     pub fn size(&self) -> (usize, usize) {
-        let units = self.leaves.iter().map(|leaf| leaf.units.len()).sum();
+        let units = self.leaves.all().map(|leaf| leaf.units.len()).sum();
         (units, self.leaves.len() - self.free_leaves.len())
     }
 
@@ -1267,7 +1283,9 @@ impl<U: Unit> Tree<U> {
                 .map(Unit::key)
                 .collect();
             for key in starts {
-                self.index.insert(key, leaf);
+                if U::INDEXED {
+                    self.index.insert(key, leaf);
+                }
             }
         }
         if empty {
@@ -1413,36 +1431,36 @@ impl<U: Unit> Tree<U> {
     #[must_use]
     pub fn assemble(leaves: Vec<Vec<U>>, nodes: Vec<Laid<U>>, root: u32, tag: U::Tag) -> Self {
         let mut tree = Self {
-            leaves: leaves
-                .into_iter()
-                .map(|units| Leaf {
-                    units,
-                    parent: NIL,
-                    prev: NIL,
-                    next: NIL,
-                    dirty: false,
-                })
-                .collect(),
-            nodes: nodes
-                .into_iter()
-                .map(|laid| Node {
-                    children: laid.children,
-                    sums: laid.sums,
-                    tags: laid.tags,
-                    parent: NIL,
-                    leaves: laid.leaves,
-                    dirty: false,
-                })
-                .collect(),
+            leaves: Slots::<U, Leaf<U>>::default(),
+            nodes: Slots::<U, Node<U>>::default(),
             root,
             first: 0,
             tag,
-            index: BTreeMap::new(),
+            index: Default::default(),
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
             steps: Cell::new(0),
         };
+        for units in leaves {
+            tree.leaves.push(Leaf {
+                units,
+                parent: NIL,
+                prev: NIL,
+                next: NIL,
+                dirty: false,
+            });
+        }
+        for laid in nodes {
+            tree.nodes.push(Node {
+                children: laid.children,
+                sums: laid.sums,
+                tags: laid.tags,
+                parent: NIL,
+                leaves: laid.leaves,
+                dirty: false,
+            });
+        }
         let mut order = Vec::new();
         tree.link(root, &mut order);
         tree.first = order.first().copied().unwrap_or(0);
@@ -1453,7 +1471,9 @@ impl<U: Unit> Tree<U> {
         for leaf in order {
             let units = tree.leaves[wide(leaf)].units.clone();
             for unit in &units {
-                tree.index.insert(unit.key(), leaf);
+                if U::INDEXED {
+                    tree.index.insert(unit.key(), leaf);
+                }
             }
         }
         tree

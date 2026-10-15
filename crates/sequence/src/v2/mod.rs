@@ -28,6 +28,7 @@ pub mod mint;
 pub mod ops;
 pub mod order;
 pub mod resolve;
+pub mod rope;
 pub mod run;
 pub mod store;
 pub mod summary;

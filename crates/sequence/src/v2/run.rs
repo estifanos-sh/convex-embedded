@@ -397,7 +397,8 @@ impl crate::tree::Unit for Run {
     type Key = Id;
     type Sum = super::summary::Summary;
     type Tag = super::summary::Lazy;
-    const CAP: usize = 64;
+    type Layout = crate::shared::Shared;
+    const CAP: usize = 32;
 
     fn key(&self) -> Id {
         self.first

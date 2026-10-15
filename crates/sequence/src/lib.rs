@@ -21,6 +21,7 @@ mod lanes;
 mod log;
 mod op;
 mod schema;
+pub mod shared;
 mod siblings;
 mod source;
 mod state;

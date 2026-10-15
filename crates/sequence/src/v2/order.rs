@@ -102,8 +102,16 @@ struct Stored {
 pub struct Order {
     pub container: u32,
     tree: Tree<Run>,
-    leaves: Vec<Option<Stored>>,
-    nodes: Vec<Option<Stored>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "a persist grows the records in place, and a clone shares them"
+    )]
+    leaves: Rc<Vec<Option<Stored>>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "a persist grows the records in place, and a clone shares them"
+    )]
+    nodes: Rc<Vec<Option<Stored>>>,
 }
 
 impl Default for Order {
@@ -132,8 +140,8 @@ impl Order {
         Self {
             container,
             tree: Tree::new(),
-            leaves: Vec::new(),
-            nodes: Vec::new(),
+            leaves: Rc::new(Vec::new()),
+            nodes: Rc::new(Vec::new()),
         }
     }
 
@@ -399,8 +407,8 @@ impl Order {
 
     fn keep(&mut self, slot: Slot, stored: Option<Stored>) {
         let (table, handle) = match slot {
-            Slot::Leaf(leaf) => (&mut self.leaves, leaf),
-            Slot::Node(node) => (&mut self.nodes, node),
+            Slot::Leaf(leaf) => (Rc::make_mut(&mut self.leaves), leaf),
+            Slot::Node(node) => (Rc::make_mut(&mut self.nodes), node),
         };
         if table.len() <= wide(handle) {
             table.resize(wide(handle) + 1, None);
@@ -544,8 +552,8 @@ impl Order {
             return Err(Error::mismatch("an order top that is a leaf"));
         };
         order.tree = Tree::assemble(shape.leaves, shape.nodes, root, top.lazy);
-        order.leaves = shape.stored_leaves;
-        order.nodes = shape.stored_nodes;
+        order.leaves = Rc::new(shape.stored_leaves);
+        order.nodes = Rc::new(shape.stored_nodes);
         Ok(order)
     }
 }

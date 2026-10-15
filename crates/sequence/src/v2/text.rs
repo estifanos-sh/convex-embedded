@@ -18,8 +18,6 @@
 
 use std::rc::Rc;
 
-use jumprope::JumpRope;
-
 use crate::digest::{Digest, Grammar, TEXT};
 use crate::error::Error;
 use crate::id::{Id, Writer, ID};
@@ -31,6 +29,7 @@ use super::integrate::Integrate;
 use super::mint::Mint;
 use super::order::{Child, Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
+use super::rope::Rope;
 use super::run::Run;
 use super::store::Nodes;
 use super::summary::Lazy;
@@ -121,7 +120,7 @@ pub struct Text {
     pub overrides: Vec<Override>,
     pub marks: Vec<Mark>,
     /// The visible text, by visible rank.
-    content: JumpRope,
+    content: Rope,
     /// Ordered and apart by more than `NEAR`.
     stretches: Vec<Stretch>,
 }
@@ -221,14 +220,14 @@ impl Text {
             view: View::new(container),
             overrides: Vec::new(),
             marks: Vec::new(),
-            content: JumpRope::new(),
+            content: Rope::default(),
             stretches: Vec::new(),
         }
     }
 
     /// The text it renders: a whole-value read.
     pub fn render(&self) -> Result<String, Error> {
-        Ok(self.content.to_string())
+        Ok(self.content.text())
     }
 
     /// The text's view root, `H(root, 0x01 ‖ tree(L))`.
@@ -330,11 +329,7 @@ impl Text {
         let start = unsigned(signed(before) + left);
         let stop = unsigned(signed(end) + left + delta);
         let mut text = String::new();
-        let range = usize::try_from(start).unwrap_or(usize::MAX)
-            ..usize::try_from(stop).unwrap_or(usize::MAX);
-        for chunk in self.content.slice_substrings(range) {
-            text.push_str(chunk);
-        }
+        self.content.slice(start, stop, &mut text);
         let mut pieces = Vec::new();
         let mut rest = text.as_str();
         self.order.pieces(start, stop, &mut |first, len| {
@@ -393,10 +388,10 @@ impl Text {
     ) -> Result<Self, Error> {
         let order = Order::open(container, nodes, roots.order.as_ref())?;
         let view = View::open(container, nodes, roots.view.as_ref())?;
-        let mut content = JumpRope::new();
+        let mut content = Rope::default();
         for leaf in view.all() {
             let text = Piece::decode(&leaf)?.text;
-            content.insert(content.len_chars(), text);
+            content.insert(content.len(), text);
         }
         Ok(Self {
             order,
@@ -436,8 +431,7 @@ impl Text {
                     run.extra().owner = Some(owner);
                 }
                 self.order.insert_after(spot.as_ref(), run)?;
-                self.content
-                    .insert(usize::try_from(rank).unwrap_or(usize::MAX), text);
+                self.content.insert(rank, text);
                 self.touch(rank, 0, u64::from(len));
                 Ok(())
             }
@@ -477,9 +471,7 @@ impl Text {
                 ..Lazy::default()
             },
         )?;
-        self.content.remove(
-            usize::try_from(from).unwrap_or(usize::MAX)..usize::try_from(to).unwrap_or(usize::MAX),
-        );
+        self.content.remove(from, to);
         self.touch(from, to - from, 0);
         Ok((from, to - from))
     }
@@ -557,8 +549,7 @@ impl Text {
         let under = run.under();
         let at = placement.cursor.as_ref().map_or(0, |spot| spot.total + 1);
         self.order.insert_after(placement.cursor.as_ref(), run)?;
-        self.content
-            .insert(usize::try_from(placement.rank).unwrap_or(usize::MAX), text);
+        self.content.insert(placement.rank, text);
         self.touch(placement.rank, 0, u64::from(len));
         if placing.names {
             let origins = [left.map(|spot| spot.id()), right.map(|spot| spot.id())];
