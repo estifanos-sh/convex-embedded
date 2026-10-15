@@ -36,6 +36,7 @@ class Rust:
         "value": "Value",
         "document": "&'a [u8]",
         "bytes": "Vec<u8>",
+        "records": "Parts",
     }
     WRITE: ClassVar[dict[str, str]] = {
         "bool": "out.bool(*{0})",
@@ -48,6 +49,7 @@ class Rust:
         "value": "Value::write({0}, out)",
         "document": "out.raw({0})",
         "bytes": "out.bytes({0})",
+        "records": "Parts::encode({0}, out)",
     }
     READ: ClassVar[dict[str, str]] = {
         "bool": "input.bool()",
@@ -60,6 +62,7 @@ class Rust:
         "value": "Value::read(input)",
         "document": "Value::span(input)",
         "bytes": "input.bytes()",
+        "records": "Parts::decode(input)",
     }
     # A store operation borrows its bytes from the call they arrived in rather than copying them.
     BORROWED: ClassVar[dict[str, tuple[str, str]]] = {"bytes": ("&[u8]", "input.slice()?")}
@@ -560,7 +563,7 @@ class Rust:
         return (
             f"{self.HEADER}"
             "use std::collections::BTreeMap;\nuse std::future::Future;\n\n"
-            "use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};\n"
+            "use crate::{Failure, HostPort, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n"
             "use crate::FRAME;\n\n"
             f"{shapes}\n"
             f"{self.store(store)}\n{self.remote(remote)}\n{self.host(list(binding.host))}"

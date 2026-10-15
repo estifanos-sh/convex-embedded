@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use value::{Entries, Reader, Refusal, Shape, Tag, Value, Writer};
+use value::{Entries, Parts, Reader, Refusal, Shape, Tag, Value, Writer};
 
 use crate::keyspace::documents::Doc;
 use crate::types::{ColValue, TableDef};
@@ -445,15 +445,16 @@ impl Records {
         self.rows.is_empty()
     }
 
-    /// The page's rows: the text, length first, then the rows.
-    pub(crate) fn finish(self) -> Vec<u8> {
+    /// The page's rows: the text, length first, then the rows, each in the buffer it was built
+    /// in, which the answer writes as one field.
+    pub(crate) fn finish(self) -> Parts {
         let Self { mut text, rows, .. } = self;
         let length = u32::try_from(text.len() - TEXT_LENGTH).unwrap_or(u32::MAX);
         text[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
-        // The page is final: it grows to hold the rows and no more.
-        text.reserve_exact(rows.len());
-        text.extend_from_slice(&rows);
-        text
+        Parts {
+            head: text,
+            tail: rows,
+        }
     }
 
     /// Copies one value from `input` to `out`, each string's text moved to `text`: every other

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use crate::FRAME;
-use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};
+use crate::{Failure, HostPort, Mode, Parts, Reader, Refusal, Reply, Value, Writer};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scalar {
@@ -848,7 +848,7 @@ impl CommitResult {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub shape: u32,
-    pub records: Vec<u8>,
+    pub records: Parts,
     pub next: Option<Vec<Scalar>>,
     pub versions: BTreeMap<String, i64>,
 }
@@ -856,7 +856,7 @@ pub struct Page {
 impl Page {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.shape);
-        out.bytes(&self.records);
+        Parts::encode(&self.records, out);
         out.option(self.next.as_ref(), &mut |out, v0| {
             out.list(v0, &mut |out, v1| {
                 v1.encode(out);
@@ -871,13 +871,13 @@ impl Page {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub shape: u32,
-    pub records: Vec<u8>,
+    pub records: Parts,
 }
 
 impl Row {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.shape);
-        out.bytes(&self.records);
+        Parts::encode(&self.records, out);
     }
 }
 

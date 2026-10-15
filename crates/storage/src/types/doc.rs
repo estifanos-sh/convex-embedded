@@ -233,7 +233,7 @@ pub enum DocAnswer {
 pub struct Page {
     /// The id of the shape the rows are written under, whose names `Doc::names` answers.
     pub shape: u32,
-    pub rows: Vec<u8>,
+    pub rows: value::Parts,
     /// The key past which the next page starts, one value per physical order column (`index
     /// columns…, creation_time_ms, id`), when more rows follow.
     pub next: Option<Vec<ColValue>>,
@@ -248,7 +248,7 @@ impl Page {}
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Row {
     pub shape: u32,
-    pub row: Vec<u8>,
+    pub row: value::Parts,
 }
 
 /// A `doc_write`. Mirrors the TS `DocWrite`.
