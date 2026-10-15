@@ -19,6 +19,8 @@ const MIN_INT64 = -(1n << 63n);
 const MAX_INT64 = (1n << 63n) - 1n;
 const MAX_VALUE_FOR_ERROR_LENGTH = 16384;
 const SYSTEM_FIELDS = 2;
+/** A high surrogate no low one follows, or a low one no high one precedes, as code units. */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 /**
  * A document's data as a write stages it: checked and copied, whether it holds a pending commit
@@ -87,15 +89,7 @@ export class Value {
    * Hermes has no `String.prototype.isWellFormed`, and the device refuses what the deployment does.
    */
   static wellFormed(text: string): boolean {
-    for (let at = 0; at < text.length; at += 1) {
-      const unit = text.charCodeAt(at);
-      if (unit >= 0xdc00 && unit <= 0xdfff) return false;
-      if (unit < 0xd800 || unit > 0xdbff) continue;
-      const next = text.charCodeAt(at + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
-      at += 1;
-    }
-    return true;
+    return !LONE_SURROGATE.test(text);
   }
 
   static readonly view = Symbol("value.view");
