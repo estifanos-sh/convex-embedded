@@ -1,6 +1,5 @@
-import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
+import { encodeRoots } from "../../sequence/v2/roots";
 import { decodeResolved, encodeEntry } from "../../sequence/op";
-import { EmbeddedInvariantError } from "../../lib/error";
 import { type Id as Ident, Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
@@ -8,13 +7,12 @@ import { Collect } from "../../sequence/v2/collect";
 import { Hashes } from "../../sequence/v2/view";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
-import { Branch } from "./branch";
 import { Bytes } from "./bytes";
 import type { Head, Placing, Row } from "./fields";
 import { Retention } from "./retention";
 import { Drops } from "./drops";
 import { Search } from "./search";
-import { Store } from "./store";
+import { Descent } from "./descent";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
 
@@ -34,45 +32,48 @@ interface Placed {
 export class Place {
   constructor(private readonly ctx: MutationCtx) {}
 
-  /** The head's text, and the store its version's rows are read and written through. */
-  async #open(doc: Head): Promise<{ text: Text; store: Store<MutationCtx["db"]> }> {
-    if (doc.roots === undefined)
-      throw new EmbeddedInvariantError("sequencer: a text with no roots");
-    const store = new Store(this.ctx.db, doc.field, "", doc.seq);
-    const text = await Branch.open(
-      store,
-      decodeRoots(Bytes.of(doc.roots)),
-      Tracks.decode(doc.tracks),
-    );
-    return { text, store };
-  }
-
   /** One batch of queued records `waiting`, at most what the meter leaves room for. */
   async batch(
     doc: Head,
     waiting: readonly { readonly record: Doc<"records">; readonly entry: Id<"queue"> }[],
   ): Promise<void> {
-    const { text, store } = await this.#open(doc);
+    const head = Descent.open(this.ctx.db, doc);
     const meter = new Meter(this.ctx);
     const rows: Row[] = [];
     let seq = doc.seq;
     for (const [at, { record, entry }] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       seq += 1;
-      rows.push(Place.#place(text, record, seq));
+      const placed = seq;
+      rows.push(await head.run((text) => Place.#place(text, record, placed)));
       await this.ctx.db.delete(entry);
     }
     if (rows.length === 0) return;
     const retention = new Retention(this.ctx);
     const floor = await retention.floor(doc, seq);
-    const dropped = Drops.drop(text, floor, seq + 1);
+    const dropped = await head.run((text) => {
+      Place.#expire(text, floor);
+      return Drops.drop(text, floor, seq + 1);
+    });
     if (dropped.length > 0) {
       seq += 1;
-      rows.push(Place.#drop(text, seq, dropped));
+      const at = seq;
+      rows.push(await head.run((text) => Place.#drop(text, at, dropped)));
     }
-    Drops.purge(text, floor);
-    await this.#publish(doc, text, store, { seq, rows }, floor);
+    await head.run((text) => Drops.purge(text, floor));
+    await this.#publish(doc, head, { seq, rows }, floor);
     await retention.collect(doc.field, floor, meter);
+  }
+
+  /**
+   * Take every writer's overrides and FIX 4 marks placed at or below `floor` out of the head
+   * (§3.5): no record still to be placed has its floor below it, so none frames them.
+   */
+  static #expire(this: void, text: Text, floor: number): void {
+    const writers = new Map<string, Writer>();
+    for (const held of [...text.overrides, ...text.marks])
+      writers.set(held.writer.hex, held.writer);
+    for (const writer of writers.values()) Collect.expire(text, writer, floor);
   }
 
   /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
@@ -98,29 +99,23 @@ export class Place {
 
   /** A hosted write's record, placed at the head in its mutation's own transaction. */
   async hosted(doc: Head, record: Placing): Promise<void> {
-    const { text, store } = await this.#open(doc);
+    const head = Descent.open(this.ctx.db, doc);
     const seq = doc.seq + 1;
-    await this.#publish(
-      doc,
-      text,
-      store,
-      { seq, rows: [Place.#place(text, record, seq)] },
-      doc.floor,
-    );
+    const row = await head.run((text) => Place.#place(text, record, seq));
+    await this.#publish(doc, head, { seq, rows: [row] }, doc.floor);
   }
 
   /** Place `record` at `seq`: its entry as the log keeps it. */
   static #place(this: void, text: Text, record: Placing, seq: number): Row {
     const writer = new Writer(Bytes.of(record.writer));
-    // Its writer's overrides its pin reached were expired in its `B`, so they are here (§3.5).
-    if (record.pin !== undefined) Collect.expire(text, writer, record.pin);
+    const pin = record.pin ?? record.base;
     const op = { next: 0 };
     const ops: Op[] = [];
     for (const edit of decodeResolved(Bytes.of(record.changes)))
       if (edit.form.kind === "text")
         for (const placed of text.place(
           edit.form.edit,
-          { writer, base: record.base, seq, own: true, names: true },
+          { writer, base: record.base, pin, seq, own: true, names: true },
           op,
         ))
           ops.push(new Op(edit.container, { kind: "text", op: placed.op }));
@@ -145,23 +140,20 @@ export class Place {
         ? {}
         : { head: { writer: Bytes.buffer(writer.bytes), counter: record.counter } }),
       changes: record.changes,
+      pin,
       entry: Bytes.buffer(entry),
     };
   }
 
   /** Write the version the placements reached: its rows, its root, its log page and the head. */
-  async #publish(
-    doc: Head,
-    text: Text,
-    store: Store<MutationCtx["db"]>,
-    { seq, rows }: Placed,
-    floor: number,
-  ): Promise<void> {
+  async #publish(doc: Head, head: Descent, { seq, rows }: Placed, floor: number): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
+    const store = head.store;
     store.stamp(seq);
-    const roots = text.persist(store, new Hashes());
+    const roots = await head.run((text) => text.persist(store, new Hashes()));
     await store.flush();
+    const text = head.text;
     const held = { overrides: text.overrides, marks: text.marks };
     await Tops.write(db, doc.field, seq, roots, held);
     await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
@@ -171,6 +163,7 @@ export class Place {
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
     });
-    if (doc.search !== undefined) await new Search(this.ctx).write(doc.search, text.render());
+    if (doc.search !== undefined)
+      await new Search(this.ctx).write(doc.search, await head.run((read) => read.render()));
   }
 }

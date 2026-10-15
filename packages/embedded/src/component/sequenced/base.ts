@@ -11,7 +11,7 @@ import { Order } from "../../sequence/v2/order";
 import type { Doc, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Branch, type Folded } from "./branch";
-import { Folds } from "./folds";
+import { Folds, type Span } from "./folds";
 import { Bytes } from "./bytes";
 import { Owns } from "./owns";
 import { Secret } from "./secret";
@@ -135,9 +135,10 @@ export class Base {
     pending: readonly number[],
     batch: ReadonlyMap<string, Batched>,
     rooted = false,
+    span?: Span,
   ): Promise<Based> {
     if (kind === undefined || kind.kind === "text") {
-      const unsealed = await this.#text(field, writer, base, pending, batch);
+      const unsealed = await this.#text(field, writer, base, span, batch);
       return { ...unsealed, token: this.seal(writer, field, unsealed) };
     }
     const fold =
@@ -157,7 +158,7 @@ export class Base {
     field: string,
     writer: Uint8Array,
     base: number,
-    pending: readonly number[],
+    span: Span | undefined,
     batch: ReadonlyMap<string, Batched>,
   ): Promise<Omit<Based, "token">> {
     const author = new Writer(writer);
@@ -165,18 +166,18 @@ export class Base {
     this.#branches.set(field, branch);
     const cursors = this.#cursors.get(field) ?? new Folds(this.db, field);
     this.#cursors.set(field, cursors);
-    const { cursor, folds, pin } = await cursors.resume(author, base, pending, (counter) => {
+    const { cursor, folds, pin } = await cursors.resume(author, base, span, (counter) => {
       const mate = batch.get(batchedKey(counter, field));
       return mate?.kind === "text" ? mate.folded : undefined;
     });
-    const read = await branch.read(author, base, pin, folds, cursor);
+    const read = await branch.read(author, base, folds, cursor);
     return {
       base,
       text: read.text,
       frame: Bytes.buffer(read.frame),
       folded: (cursor?.folded ?? 0) + folds.length,
       pin,
-      needs: base,
+      needs: pin,
     };
   }
 

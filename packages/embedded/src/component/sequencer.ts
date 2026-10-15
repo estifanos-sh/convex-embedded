@@ -29,6 +29,7 @@ import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
+import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
 import { Release } from "./sequenced/release";
 import { Render } from "./sequenced/render";
@@ -120,7 +121,10 @@ export const prepare = query({
       if (answers[at] !== null || record === undefined) break;
       if (at > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, costliest)))) break;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
-      const reader = new Reads(ctx.db, base, author, bound, pending, batch, lineages, heads);
+      const reader = new Reads(ctx.db, base, author, bound, pending, batch, lineages, heads, {
+        since: record.since,
+        counter: record.counter,
+      });
       const before = await meter.used();
       const read = await reader.read(rows);
       costliest = Meter.most(costliest, before, await meter.used());
@@ -138,20 +142,28 @@ export const ahead = query({
     writer: v.bytes(),
     rows: rowsValidator,
     bases: basesValidator,
-    /** The batch's pending records, its first record's counter, and this record's. */
+    /** The batch's pending records, its first record's counter, and this record's `since` and own. */
     pending: v.array(v.number()),
     first: v.number(),
+    since: v.number(),
     counter: v.number(),
   },
   returns: readValidator,
-  handler: async (ctx, { writer, rows, bases, pending, first, counter }) => {
+  handler: async (ctx, { writer, rows, bases, pending, first, since, counter }) => {
     const bound = new Map(bases.map(({ ref, base }) => [ref, base]));
     const author = new Writer(Bytes.of(writer));
     const mates = Array.from({ length: Math.max(0, counter - first) }, (_, at) => first + at);
-    return await new Reads(ctx.db, await Base.open(ctx.db), author, bound, [
-      ...pending,
-      ...mates,
-    ]).read(rows);
+    return await new Reads(
+      ctx.db,
+      await Base.open(ctx.db),
+      author,
+      bound,
+      [...pending, ...mates],
+      new Map(),
+      new Map(),
+      new Map(),
+      { since, counter },
+    ).read(rows);
   },
 });
 
@@ -305,15 +317,15 @@ export const pin = mutation({
 
 /**
  * A push call its meter cut hands its fold on (architecture v2 §2.5): for each text field the call's
- * records `counters` wrote, the writer's cursor at the base its last record stands on, through the
- * last of `pending` (the replica's pending counters, the call's own among them), so the next call
- * folds only its own records. It reads the call's record rows and the cursor it continues, and
+ * records `counters` wrote, the writer's cursor at the base its last record stands on, folding its
+ * records from `since` (its last record's) through the last of `counters`, so the next call folds
+ * only its own records. It reads the call's record rows and the cursor it continues, and
  * writes the pages the fold changed.
  */
 export const fold = mutation({
-  args: { writer: v.bytes(), pending: v.array(v.number()), counters: v.array(v.number()) },
+  args: { writer: v.bytes(), since: v.number(), counters: v.array(v.number()) },
   returns: v.null(),
-  handler: async (ctx, { writer, pending, counters }) => {
+  handler: async (ctx, { writer, since, counters }) => {
     const author = new Writer(Bytes.of(writer));
     const bases = new Map<string, number>();
     for (const counter of counters)
@@ -323,10 +335,11 @@ export const fold = mutation({
           q.eq("hex", author.hex).eq("counter", counter),
         ))
         bases.set(row.field, row.base);
+    const through = Math.max(...counters);
     for (const [field, base] of bases) {
       const head = await new Fields(ctx.db).row(field);
       if (head !== null && (head.kind === undefined || head.kind.kind === "text"))
-        await Folds.write(ctx, field, author, base, pending);
+        await Folds.write(ctx, field, author, base, since, through);
     }
     return null;
   },
@@ -691,8 +704,8 @@ export const feed = query({
         const own = encodeHead({
           base: row.base,
           clock: 0,
-          edits: new Uint8Array(0),
-          fixes: new Uint8Array(0),
+          edits: [],
+          fixes: Owns.fixes([]),
           resolved: decodeResolved(Bytes.of(row.changes)),
         });
         return [{ seq: row.seq, own: Bytes.buffer(own) }];

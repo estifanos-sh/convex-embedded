@@ -50,6 +50,10 @@ interface Drain {
 interface Rec {
   readonly counter: number;
   readonly base: number;
+  /** The oldest of its device's records in flight when it was authored, or its own counter. */
+  readonly since: number;
+  /** Its floor: the lowest base among it and the records in flight when it was authored. */
+  readonly pin: number;
   readonly clock: number;
   readonly edits: readonly Edit[];
   readonly written: string;
@@ -93,6 +97,7 @@ class Device {
             {
               writer: this.writer,
               base: rec.base,
+              pin: rec.pin,
               seq: FOLD + overlay.folded,
               own: true,
               names: false,
@@ -176,6 +181,7 @@ export class Simulation {
         {
           writer: device.writer,
           base: device.known,
+          pin: device.pin,
           seq: FOLD + device.inflight.length,
           own: true,
           names: false,
@@ -185,8 +191,10 @@ export class Simulation {
       .map((edit) => new Edit(0, { kind: "text", edit }));
     if (edits.length === 0) return undefined;
     return {
+      since: device.inflight[0]?.counter ?? device.next,
       counter: device.next++,
       base: device.known,
+      pin: device.pin,
       clock,
       edits,
       written: overlay.render(),
@@ -225,9 +233,9 @@ export class Simulation {
         drain.calls.push(spent);
         if (at + call >= recs.length) break;
         counting = "folded";
-        const pending = recs.slice(0, at + call).map((rec) => rec.counter);
+        const last = slice.at(-1) as Rec;
         const folded = await this.deployment.run("fold", async (ctx: MutationCtx) =>
-          Folds.write(ctx, FIELD, device.writer, (slice.at(-1) as Rec).base, pending),
+          Folds.write(ctx, FIELD, device.writer, last.base, last.since, last.counter),
         );
         drain.folds.push(folded.spent);
       }
@@ -240,20 +248,20 @@ export class Simulation {
 
   /** One record's push: `B` read, compiled and queued. */
   async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
-    const pending = device.inflight
-      .filter((held) => held.counter < rec.counter)
-      .map((held) => held.counter);
     const read = await base.read(
       FIELD,
       undefined,
       device.writer.bytes,
       rec.base,
-      pending,
+      [],
       new Map(),
+      false,
+      { since: rec.since, counter: rec.counter },
     );
     const record: Pushed = {
       counter: rec.counter,
       clock: rec.clock,
+      since: rec.since,
       fields: [
         {
           field: new TextEncoder().encode(FIELD),
@@ -326,11 +334,13 @@ export class Simulation {
       const owner = entry.headOf?.writer ?? entry.writer;
       if (owner.equals(device.writer)) {
         const op = { next: 0 };
+        // Its own entry is placed at the floor its record was authored at, as the sequencer did.
+        const pin = device.inflight[0]?.pin ?? row.base;
         for (const edit of decodeResolved(Bytes.of(row.changes ?? new ArrayBuffer(0))))
           if (edit.form.kind === "text")
             device.text.place(
               edit.form.edit,
-              { writer: device.writer, base: row.base, seq: row.seq, own: true, names: true },
+              { writer: device.writer, base: row.base, pin, seq: row.seq, own: true, names: true },
               op,
             );
         device.inflight.shift();

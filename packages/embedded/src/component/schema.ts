@@ -93,6 +93,21 @@ export default defineSchema({
     .index("by_table_and_rowid_and_field_and_part", ["table", "rowId", "field", "part"])
     .index("by_ref_and_part", ["ref", "part"]),
   /**
+   * The head's id index of a text (architecture v2 §3.4, D13): one row per run of each of the
+   * head's order leaf pages, its writer, first clock and length, filed under the leaf's position,
+   * so a batch finds the leaf holding an id by one range read and descends to it from its parents.
+   * A leaf written refiles its position's rows; a leaf the head stops holding unfiles them.
+   */
+  ids: defineTable({
+    field: v.string(),
+    writer: v.string(),
+    clock: v.number(),
+    len: v.number(),
+    position: v.bytes(),
+  })
+    .index("by_field_and_writer_and_clock", ["field", "writer", "clock"])
+    .index("by_field_and_position", ["field", "position"]),
+  /**
    * A text's pages (architecture v2 §3, D13): every version of a node of its order tree
    * (`orderPages`) or view tree (`viewPages`) is a row at its tree position, written once at the
    * seq `from` of the version that made it and stamped `until` by the version that replaced it.
@@ -248,6 +263,8 @@ export default defineSchema({
         /** A Head entry's: the record it was written for, which its writer's branch holds as its own. */
         head: v.optional(v.object({ writer: v.bytes(), counter: v.number() })),
         changes: v.optional(v.bytes()),
+        /** A text record's floor, at which its writer's branch places it as its own. */
+        pin: v.optional(v.number()),
         removed: v.optional(v.string()),
         entry: v.bytes(),
         /** An old-engine text's: what the entry erased and the text's length after it. */

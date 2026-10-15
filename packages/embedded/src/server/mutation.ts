@@ -163,6 +163,7 @@ export class Mutation {
           bases: pushed.bases,
           pending: replay.pending,
           first: replay.first,
+          since: record.since,
           counter: Number(counter),
         }),
       replay.ahead,

@@ -355,6 +355,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rowId: string;
             table: string;
           }>;
+          since: number;
           writer: ArrayBuffer;
         },
         Array<{
@@ -521,11 +522,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       fold: FunctionReference<
         "mutation",
         "internal",
-        {
-          counters: Array<number>;
-          pending: Array<number>;
-          writer: ArrayBuffer;
-        },
+        { counters: Array<number>; since: number; writer: ArrayBuffer },
         null,
         Name
       >;

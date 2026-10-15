@@ -5,6 +5,7 @@ import { positionalEdits, type Record, writeMinted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
 import { type Based, baseValidator } from "./answers";
+import type { Span } from "./folds";
 import { Base, type Batched, batchedKey } from "./base";
 import { Bytes } from "./bytes";
 import { Fields } from "./fields";
@@ -56,6 +57,8 @@ export class Reads {
     private readonly lineages: Map<string, string> = new Map(),
     /** The head's seq of each field the batch read at its head, by `fieldRef`. */
     private readonly heads: Map<string, number | null> = new Map(),
+    /** The record's `since` and counter: the writer's records a text's `B` folds. */
+    private readonly span?: Span,
   ) {}
 
   /** The `B` of each field of `rows`. */
@@ -103,7 +106,16 @@ export class Reads {
       if (head === null) return Base.empty(kind);
       base = head;
     }
-    return await this.base.read(ref, kind, this.writer.bytes, base, this.pending, this.batch, true);
+    return await this.base.read(
+      ref,
+      kind,
+      this.writer.bytes,
+      base,
+      this.pending,
+      this.batch,
+      true,
+      this.span,
+    );
   }
 
   /**
@@ -123,7 +135,12 @@ export class Reads {
         if (write.edits.kind === "resolved")
           this.batch.set(key, {
             kind: "text",
-            folded: { counter: record.counter, base: write.base, edits: write.edits.edits },
+            folded: {
+              counter: record.counter,
+              base: write.base,
+              pin: held.pin ?? write.base,
+              edits: write.edits.edits,
+            },
           });
       } else if (held !== undefined)
         this.batch.set(key, {

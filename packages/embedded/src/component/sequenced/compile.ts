@@ -200,7 +200,14 @@ export class Compile {
     const { overrides, marks } = Branch.tracks(resolved.order);
     resolved.overrides = overrides;
     resolved.marks = marks;
-    const placing = { writer, base, seq: FOLD + (folded ?? 0), own: true, names: false };
+    const placing = {
+      writer,
+      base,
+      pin: write.base.pin ?? base,
+      seq: FOLD + (folded ?? 0),
+      own: true,
+      names: false,
+    };
     return resolved
       .resolve(changes, placing, mint)
       .map((edit) => new Edit2(0, { kind: "text", edit }));

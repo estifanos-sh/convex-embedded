@@ -348,11 +348,14 @@ export class Push {
     from: number,
     to: number,
   ): Promise<number> {
-    const counters = envelopes.slice(0, to).map((envelope) => envelope.mutationId);
+    const last = request.records[to - 1];
+    if (last === undefined) return from;
+    const counters = envelopes.slice(from, to).map((envelope) => envelope.mutationId);
+    const { since } = decodeRecord(new Uint8Array(last.record));
     try {
       await ctx.runMutation(
         this.installation.component.sequencer.fold,
-        { writer, pending: [...request.pending, ...counters], counters: counters.slice(from) },
+        { writer, since, counters },
         { transactionLimits: await meter.residual(Meter.SETTLE) },
       );
       return to;

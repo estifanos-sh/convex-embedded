@@ -23,6 +23,8 @@ import type { Held } from "./tracks";
 export interface Folded {
   readonly counter: number;
   readonly base: number;
+  /** Its floor: its own overrides at or below it stand out of its frame. */
+  readonly pin: number;
   readonly edits: readonly Edit[];
 }
 
@@ -46,7 +48,6 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   #held:
     | {
         base: number;
-        pin: number;
         cursor: string | undefined;
         folded: number;
         text: Text;
@@ -63,28 +64,26 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * `B` at `base` with `folds`, the writer's records the branch lacks, in counter order: its text
-   * and its frame. The writer's overrides its `pin` reached are expired first, as its device did. A read at the base the last read stood on, folding on from it, folds only the
+   * and its frame. A read at the base the last read stood on, folding on from it, folds only the
    * records past those it folded.
    */
   async read(
     writer: Writer,
     base: number,
-    pin: number,
     folds: readonly Folded[],
     cursor?: Cursor<D>,
   ): Promise<{ readonly text: string; readonly frame: Uint8Array }> {
-    const { text } = await this.branch(writer, base, pin, folds, cursor);
+    const { text } = await this.branch(writer, base, folds, cursor);
     return { text: text.render(), frame: Branch.frame(text.order) };
   }
 
   /**
    * The branch `read` answers: from `cursor` when given (the writer's records it folded first),
-   * else canonical at `base` expired at `pin`, then `folds` folded on.
+   * else canonical at `base`, then `folds` folded on, each at its own floor.
    */
   async branch(
     writer: Writer,
     base: number,
-    pin: number,
     folds: readonly Folded[],
     cursor?: Cursor<D>,
   ): Promise<{ readonly text: Text; readonly store: Store<D> }> {
@@ -93,17 +92,12 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     if (
       held === undefined ||
       held.base !== base ||
-      held.pin !== pin ||
       held.cursor !== cursor?.key ||
       held.folded > start + folds.length
     ) {
-      let opened: { text: Text; store: Store<D> };
-      if (cursor === undefined) {
-        opened = await this.canonical(writer, base, this.space);
-        // The device expired its overrides at the pin it stood at when it authored the record.
-        Collect.expire(opened.text, writer, pin);
-      } else opened = await cursor.open();
-      held = { base, pin, cursor: cursor?.key, folded: start, ...opened };
+      const opened =
+        cursor === undefined ? await this.canonical(writer, base, this.space) : await cursor.open();
+      held = { base, cursor: cursor?.key, folded: start, ...opened };
       this.#held = held;
     }
     for (; held.folded < start + folds.length; held.folded++)
@@ -129,6 +123,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
           out.push({
             counter: row.counter,
             base: row.base,
+            pin: row.pin ?? row.base,
             edits: decodeResolved(Buffers.of(row.changes)),
           });
     }
@@ -155,8 +150,14 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /** The text whose version is `roots`, its pages read through `store`, with its overrides and marks. */
   static async open(this: void, store: Store, roots: Tops2, held: Held): Promise<Text> {
-    await store.load(Store.tops(roots));
-    return Text.open(0, store, roots, [...held.overrides], [...held.marks]);
+    const text = Text.open(0, roots, [...held.overrides], [...held.marks]);
+    let level = Store.tops(roots);
+    while (level.length > 0) {
+      const pages = await Promise.all(level.map((key) => store.fetch(key)));
+      pages.forEach((page, at) => text.load(page, level[at] as Key));
+      level = pages.flatMap(Store.children);
+    }
+    return text;
   }
 
   /**
@@ -189,7 +190,14 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         if (edit.form.kind === "text")
           text.place(
             edit.form.edit,
-            { writer, base: row.base, seq: entry.seq, own: true, names: false },
+            {
+              writer,
+              base: row.base,
+              pin: row.pin ?? row.base,
+              seq: entry.seq,
+              own: true,
+              names: false,
+            },
             op,
           );
       return;
@@ -209,7 +217,14 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       if (edit.form.kind === "text")
         text.place(
           edit.form.edit,
-          { writer, base: folded.base, seq: FOLD + at, own: true, names: false },
+          {
+            writer,
+            base: folded.base,
+            pin: folded.pin,
+            seq: FOLD + at,
+            own: true,
+            names: false,
+          },
           op,
         );
   }
@@ -277,10 +292,14 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       reader.tag(2) === 0
         ? undefined
         : new Child(Key.read(reader), Summary.read(reader), Lazy.read(reader));
-    const memory = new Memory();
+    const order = Order.open(0, top);
+    // The frame holds its pages parent first, each at its position as `frame` wrote it.
     const count = reader.count();
-    for (let at = 0; at < count; at++) memory.write(OrderPage.decode(reader.bytes().slice()));
+    for (let at = 0; at < count; at++) {
+      const page = OrderPage.decode(reader.bytes().slice());
+      order.load(page, new Key(page.position, 0));
+    }
     reader.finish();
-    return Order.open(0, memory, top);
+    return order;
   }
 }

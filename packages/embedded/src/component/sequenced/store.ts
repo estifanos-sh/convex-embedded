@@ -2,6 +2,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { Writer as Bytes } from "../../lib/writer";
 import { FOLD } from "../../sequence/v2/integrate";
 import { OrderPage } from "../../sequence/v2/order";
+import type { Run } from "../../sequence/v2/run";
 import { Key, type Nodes, type Page, type Position } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { ViewPage } from "../../sequence/v2/view";
@@ -39,9 +40,9 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   /** Pages this version wrote, by key, until `flush` inserts them. */
   readonly #written = new Map<string, Page>();
   /** Rows a write of this version replaced, by key, until `flush` stamps them. */
-  readonly #retired = new Map<string, Id<Table>>();
-  /** A fold's own rows a write replaced, which no reader keeps: `flush` deletes them. */
-  readonly #dropped = new Map<string, Id<Table>>();
+  readonly #retired = new Map<string, Key>();
+  /** Subtrees this version dropped unloaded, until `flush` stamps every row in them. */
+  readonly #drops: Key[] = [];
   /** Documents read and written, and bytes read. */
   reads = 0;
   bytes = 0;
@@ -99,6 +100,10 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const row = await this.#find(under ?? this.space, key);
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no page row at ${key.key} of ${this.field}`);
+    return this.#hold(key, row, own);
+  }
+
+  #hold(key: Key, row: { _id: Id<Table>; data: ArrayBuffer }, own: boolean): Page {
     this.reads += 1;
     this.bytes += row.data.byteLength;
     const data = Buffers.of(row.data);
@@ -107,13 +112,22 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     return page;
   }
 
-  /** Fetch every node the tops reach: a whole version, a level of the tree at a time. */
-  async load(tops: readonly Key[]): Promise<void> {
-    let level = [...tops];
-    while (level.length > 0) {
-      const pages = await Promise.all(level.map((key) => this.fetch(key)));
-      level = pages.flatMap(Store.children);
-    }
+  /** The head's row at `position`: the newest there, which no version has replaced. */
+  async head(position: Position): Promise<{ readonly page: Page; readonly key: Key }> {
+    const row = await this.db
+      .query(Store.#table(position))
+      .withIndex("by_field_and_space_and_position_and_from", (q) =>
+        q.eq("field", this.field).eq("space", this.space).eq("position", Store.#position(position)),
+      )
+      .order("desc")
+      .first();
+    if (row === null || row.until !== undefined)
+      throw new EmbeddedInvariantError(
+        `sequencer: no head row at ${position.key} of ${this.field}`,
+      );
+    const key = new Key(position, row.from);
+    const held = this.#rows.get(key.key)?.page;
+    return { page: held ?? this.#hold(key, row, true), key };
   }
 
   /** The keys of the nodes a version's tops name. */
@@ -145,17 +159,81 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
 
   retire(key: Key): void {
     if (key.version === this.version && this.#written.delete(key.key)) return;
-    const held = this.#rows.get(key.key);
-    if (held === undefined) throw new Missing(key);
-    // A fold reads the shared tree it stands on and never changes it; its own rows are its
-    // cursor's alone, read by nothing once replaced.
-    if (this.under === undefined) this.#retired.set(key.key, held.id);
-    else if (held.own) this.#dropped.set(key.key, held.id);
+    this.#retired.set(key.key, key);
   }
 
-  /** Insert the rows this version wrote and stamp the rows it replaced. */
+  drop(key: Key): void {
+    this.#drops.push(key);
+  }
+
+  /** The row `key` names: the one read, or found by its key. */
+  async #row(key: Key): Promise<{ id: Id<Table>; own: boolean }> {
+    const held = this.#rows.get(key.key);
+    if (held !== undefined) return held;
+    const under = key.version < FOLD ? this.under : undefined;
+    const row = await this.#find(under ?? this.space, key);
+    if (row === null)
+      throw new EmbeddedInvariantError(`sequencer: no page row at ${key.key} of ${this.field}`);
+    return { id: row._id, own: under === undefined };
+  }
+
+  /**
+   * Stamp a row this version no longer reaches. A fold reads the shared tree it stands on and never
+   * changes it; its own rows are its cursor's alone, read by nothing once replaced, so they go.
+   */
+  async #retire(this: Store<MutationCtx["db"]>, key: Key): Promise<void> {
+    const { id, own } = await this.#row(key);
+    if (this.under !== undefined && !own) return;
+    this.writes += 1;
+    if (this.under === undefined) await this.db.patch(id, { until: this.version });
+    else await this.db.delete(id);
+  }
+
+  /** Retire the subtree at `key`, which the trees dropped without loading. */
+  async #drop(this: Store<MutationCtx["db"]>, key: Key, filed: ReadonlySet<string>): Promise<void> {
+    if (this.under !== undefined && key.version < FOLD) return;
+    const page = await this.fetch(key);
+    for (const child of Store.children(page)) await this.#drop(child, filed);
+    await this.#retire(key);
+    if (!filed.has(key.position.key)) await this.#file(key.position, []);
+  }
+
+  /**
+   * File the head's order leaf at `position` in `ids` (D13): its rows replaced by one a run of
+   * `runs`, none once the head holds no leaf there. Only the shared tree is the head's.
+   */
+  async #file(
+    this: Store<MutationCtx["db"]>,
+    position: Position,
+    runs: readonly Run[],
+  ): Promise<void> {
+    if (this.space !== "" || position.tree !== "order" || position.level !== 0) return;
+    const db = this.db;
+    const bytes = Store.#position(position);
+    const wanted = new Map(
+      runs.map((run) => [`${run.first.writer.hex}:${run.first.clock}:${run.len}`, run]),
+    );
+    for await (const row of db
+      .query("ids")
+      .withIndex("by_field_and_position", (q) => q.eq("field", this.field).eq("position", bytes))) {
+      const key = `${row.writer}:${row.clock}:${row.len}`;
+      if (wanted.has(key)) wanted.delete(key);
+      else await db.delete(row._id);
+    }
+    for (const run of wanted.values())
+      await db.insert("ids", {
+        field: this.field,
+        writer: run.first.writer.hex,
+        clock: run.first.clock,
+        len: run.len,
+        position: bytes,
+      });
+  }
+
+  /** Insert the rows this version wrote and stamp the rows it replaced or dropped. */
   async flush(this: Store<MutationCtx["db"]>): Promise<void> {
     const db = this.db;
+    const filed = new Set<string>();
     for (const page of this.#written.values()) {
       const data = page.encode();
       this.writes += 1;
@@ -166,17 +244,18 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
         from: this.version,
         data: Buffers.buffer(data),
       });
+      if (this.space === "" && page.tree === "order" && page.body.kind === "leaf") {
+        filed.add(page.position.key);
+        await this.#file(page.position, page.body.runs);
+      }
     }
-    for (const id of this.#retired.values()) {
-      this.writes += 1;
-      await db.patch(id, { until: this.version });
+    for (const key of this.#retired.values()) {
+      await this.#retire(key);
+      if (!filed.has(key.position.key)) await this.#file(key.position, []);
     }
-    for (const id of this.#dropped.values()) {
-      this.writes += 1;
-      await db.delete(id);
-    }
+    for (const key of this.#drops) await this.#drop(key, filed);
     this.#written.clear();
     this.#retired.clear();
-    this.#dropped.clear();
+    this.#drops.length = 0;
   }
 }

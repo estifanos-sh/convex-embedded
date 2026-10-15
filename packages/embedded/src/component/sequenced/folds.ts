@@ -9,6 +9,12 @@ import { Bytes } from "./bytes";
 import { Store } from "./store";
 import { Tracks } from "./tracks";
 
+/** A record's place among its writer's: the oldest it may fold (`since`) and its own counter. */
+export interface Span {
+  readonly since: number;
+  readonly counter: number;
+}
+
 /** A writer's `O` as a read takes it: the cursor it resumes from, the records past it, and its pin. */
 export interface Resumed<D extends QueryCtx["db"]> {
   readonly cursor: Cursor<D> | undefined;
@@ -47,64 +53,56 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * The writer's `O` at `base` for the records `pending` names (its counters in order), each a
-   * batch-mate `mates` holds or a row read, once a `Folds`: past its cursor when the cursor stands
-   * at `base` and `pin` and folded exactly the pending counters up to its own (`since..through`),
-   * else whole.
+   * The writer's `O` at `base` for a record with `span`: its records from `since` up to its own
+   * counter, each a batch-mate `mates` holds or a row read (a record that wrote the field and
+   * merged or was Head'ed; any other has none), once a `Folds`. Past its cursor when the cursor
+   * stands at `base` from the same `since` and folded records before this one only, else whole.
+   * Its pin is the record's floor, `min(base, bases of O)`. A write no record carries (a hosted
+   * one) folds nothing.
    */
   async resume(
     writer: Writer,
     base: number,
-    pending: readonly number[],
+    span: Span | undefined,
     mates: (counter: number) => Folded | undefined,
   ): Promise<Resumed<D>> {
+    if (span === undefined) return { cursor: undefined, folds: [], pin: base };
     const row = await this.#row(writer);
-    const through = row !== null && Folds.#continues(row, base, pending) ? row.through : undefined;
-    if (row !== null && through !== undefined) {
-      const folds = await this.#folds(writer, pending, mates, through);
-      const pin = Math.min(base, row.pin, ...folds.map((folded) => folded.base));
-      if (pin === row.pin) return { cursor: this.#cursor(writer, row), folds, pin };
-    }
-    const folds = await this.#folds(writer, pending, mates, Number.NEGATIVE_INFINITY);
-    return { cursor: undefined, folds, pin: Math.min(base, ...folds.map((folded) => folded.base)) };
+    const cursor =
+      row !== null && row.base === base && row.since === span.since && row.through < span.counter
+        ? row
+        : undefined;
+    const folds = await this.#folds(
+      writer,
+      cursor === undefined ? span.since : cursor.through + 1,
+      span.counter,
+      mates,
+    );
+    const pin = Math.min(cursor?.pin ?? base, ...folds.map((folded) => folded.base));
+    return { cursor: cursor === undefined ? undefined : this.#cursor(writer, cursor), folds, pin };
   }
 
-  /** The records of `pending` past `past`, in order: a batch-mate as it will merge, else its row. */
+  /** The records `from..to` (exclusive), in order: a batch-mate as it will merge, else its row. */
   async #folds(
     writer: Writer,
-    pending: readonly number[],
+    from: number,
+    to: number,
     mates: (counter: number) => Folded | undefined,
-    past: number,
   ): Promise<Folded[]> {
-    const later = pending.filter((counter) => counter > past);
-    const unread = later.filter(
-      (counter) => mates(counter) === undefined && !this.#read.has(counter),
-    );
-    for (const counter of unread) this.#read.set(counter, null);
+    const unread: number[] = [];
+    for (let counter = from; counter < to; counter++)
+      if (mates(counter) === undefined && !this.#read.has(counter)) {
+        unread.push(counter);
+        this.#read.set(counter, null);
+      }
     for (const folded of await new Branch(this.db, this.field).folds(writer, unread))
       this.#read.set(folded.counter, folded);
-    return later.flatMap((counter) => {
+    const out: Folded[] = [];
+    for (let counter = from; counter < to; counter++) {
       const folded = mates(counter) ?? this.#read.get(counter);
-      return folded === undefined || folded === null ? [] : [folded];
-    });
-  }
-
-  /** Whether `row` folded exactly the counters `pending` names up to its own, at `base`. */
-  static #continues(
-    this: void,
-    row: Doc<"folds">,
-    base: number,
-    pending: readonly number[],
-  ): boolean {
-    if (row.base !== base) return false;
-    let low = Number.POSITIVE_INFINITY;
-    let count = 0;
-    for (const counter of pending)
-      if (counter <= row.through) {
-        low = Math.min(low, counter);
-        count += 1;
-      }
-    return low === row.since && count === row.through - row.since + 1;
+      if (folded !== undefined && folded !== null) out.push(folded);
+    }
+    return out;
   }
 
   #cursor(writer: Writer, row: Doc<"folds">): Cursor<D> {
@@ -124,9 +122,9 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * Write the writer's cursor at `base` through the last of `pending` (`sequencer.fold`): from its
-   * cursor when it continues, folding only the records past it, else from canonical at `base`, its
-   * old cursor's rows deleted first. Only the pages the fold changed are written.
+   * Write the writer's cursor at `base` for the records `since..through` (`sequencer.fold`): from
+   * its cursor when it continues, folding only the records past it, else from canonical at
+   * `base`, its old cursor's rows deleted first. Only the pages the fold changed are written.
    */
   static async write(
     this: void,
@@ -134,18 +132,22 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     field: string,
     writer: Writer,
     base: number,
-    pending: readonly number[],
+    since: number,
+    through: number,
   ): Promise<void> {
-    if (pending.length === 0) return;
+    if (through < since) return;
     const db = ctx.db;
     const fold = new Folds(db, field);
     const old = await fold.#row(writer);
-    const { cursor, folds, pin } = await fold.resume(writer, base, pending, () => undefined);
+    const { cursor, folds, pin } = await fold.resume(
+      writer,
+      base,
+      { since, counter: through + 1 },
+      () => undefined,
+    );
     if (cursor === undefined && old !== null) await Folds.#delete(db, field, old);
     const branch = new Branch(db, field, Folds.space(writer));
-    const { text, store } = await branch.branch(writer, base, pin, folds, cursor);
-    const through = Math.max(...pending);
-    const since = Math.min(...pending);
+    const { text, store } = await branch.branch(writer, base, folds, cursor);
     store.stamp(FOLD + through);
     const roots = text.persist(store, new Hashes());
     await store.flush();
