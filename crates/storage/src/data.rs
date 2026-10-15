@@ -450,6 +450,8 @@ impl Records {
         let Self { mut text, rows, .. } = self;
         let length = u32::try_from(text.len() - TEXT_LENGTH).unwrap_or(u32::MAX);
         text[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
+        // The page is final: it grows to hold the rows and no more.
+        text.reserve_exact(rows.len());
         text.extend_from_slice(&rows);
         text
     }
