@@ -334,7 +334,12 @@ impl Frame {
                 break;
             }
             let to = segment.from + (position - segment.at).min(len);
-            out += order.visible_before(nodes, to)? - order.visible_before(nodes, segment.from)?;
+            let from = if segment.from == 0 {
+                0
+            } else {
+                order.visible_before(nodes, segment.from)?
+            };
+            out += order.visible_before(nodes, to)? - from;
         }
         Ok(out)
     }

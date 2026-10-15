@@ -33,6 +33,9 @@ pub struct Run {
     /// contracted onto a purged parent's parent.
     pub parent: Option<Id>,
     pub placed: Tag,
+    /// Item `i` was placed by the entry `i` after the first's (one item an entry, as a writer
+    /// types), each at the first's op; otherwise every item was placed by the first's.
+    pub stride: bool,
     /// The first entry that took the placement out.
     pub deleted: Option<Tag>,
     /// The head seq the drop that took the run out of every view was appended at.
@@ -51,6 +54,7 @@ impl Run {
             depth,
             parent,
             placed,
+            stride: false,
             deleted: None,
             dropped: None,
             named: 0,
@@ -72,6 +76,28 @@ impl Run {
         u32::try_from(id.clock - self.first.clock)
             .ok()
             .filter(|offset| *offset < self.len)
+    }
+
+    /// The tag that placed the item at `offset`.
+    #[must_use]
+    pub const fn tag(&self, offset: u32) -> Tag {
+        if self.stride {
+            Tag::new(self.placed.seq + offset as u64, self.placed.op)
+        } else {
+            self.placed
+        }
+    }
+
+    /// The first offset placed after `base`, when there is one.
+    #[must_use]
+    pub fn after(&self, base: u64) -> Option<u32> {
+        if self.placed.seq > base {
+            Some(0)
+        } else if self.stride && self.tag(self.len - 1).seq > base {
+            u32::try_from(base + 1 - self.placed.seq).ok()
+        } else {
+            None
+        }
     }
 
     #[must_use]
@@ -123,8 +149,9 @@ impl Run {
             self.len - at,
             Some(self.first.add(at - 1)),
             self.depth + at,
-            self.placed,
+            self.tag(at),
         );
+        tail.stride = self.stride;
         tail.deleted = self.deleted;
         tail.dropped = self.dropped;
         tail.named = self.named;
@@ -141,6 +168,24 @@ impl Run {
         tail
     }
 
+    /// Whether `next`'s placements continue this run's: one entry placed both, or each item was
+    /// the next entry's.
+    fn continues(&self, next: &Self) -> bool {
+        if !self.stride && !next.stride && next.placed == self.placed {
+            return true;
+        }
+        (self.stride || self.len == 1)
+            && (next.stride || next.len == 1)
+            && next.placed.op == self.placed.op
+            && next.placed.seq == self.placed.seq + u64::from(self.len)
+    }
+
+    /// The run `next` joined onto this one.
+    pub fn absorb(&mut self, next: &Self) {
+        self.stride = self.stride || next.stride || next.placed != self.placed;
+        self.len += next.len;
+    }
+
     /// Whether `next`, right after this run in the order, continues it.
     #[must_use]
     pub fn joins(&self, next: &Self) -> bool {
@@ -148,7 +193,7 @@ impl Run {
         last.precedes(&next.first)
             && next.parent == Some(last)
             && next.depth == self.depth + self.len
-            && next.placed == self.placed
+            && self.continues(next)
             && next.deleted == self.deleted
             && next.dropped == self.dropped
             && next.named == self.named
@@ -172,6 +217,7 @@ impl Run {
         out.u32(self.depth);
         codec::opt_id(out, self.parent.as_ref());
         self.placed.write(out);
+        out.bool(self.stride);
         out.option(self.deleted.as_ref(), &mut |out, held| held.write(out));
         out.option(self.dropped.as_ref(), &mut |out, held| out.u64(*held));
         out.u64(self.named);
@@ -204,6 +250,7 @@ impl Run {
         run.depth = reader.u32()?;
         run.parent = codec::read_opt_id(reader)?;
         run.placed = Tag::read(reader)?;
+        run.stride = reader.bool()?;
         run.deleted = reader.option(&mut |reader| Tag::read(reader))?;
         run.dropped = reader.option(&mut |reader| reader.u64())?;
         run.named = reader.u64()?;

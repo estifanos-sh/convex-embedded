@@ -293,7 +293,23 @@ impl Text {
         for leaf in &held {
             pieces.push(Piece::decode(leaf)?);
         }
-        let leaves = Piece::leaves(edit(pieces, at - before, remove, insert));
+        let mut leaves = Piece::leaves(edit(pieces, at - before, remove, insert));
+        // Leaves the edit left as they were keep their place: only the changed ones are replaced.
+        let same = |held: &Leaf, made: &Leaf| held.key == made.key && held.bytes == made.bytes;
+        let before_edit = held
+            .iter()
+            .zip(&leaves)
+            .take_while(|(held, made)| same(held, made))
+            .count();
+        let after_edit = held[before_edit..]
+            .iter()
+            .rev()
+            .zip(leaves[before_edit..].iter().rev())
+            .take_while(|(held, made)| same(held, made))
+            .count();
+        leaves.truncate(leaves.len() - after_edit);
+        leaves.drain(..before_edit);
+        let (from, to) = (from + before_edit as u64, to - after_edit as u64);
         self.view.replace(nodes, from, to, leaves, hashes)
     }
 

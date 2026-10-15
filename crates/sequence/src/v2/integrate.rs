@@ -41,7 +41,7 @@ pub struct Integrate<'a> {
 impl Integrate<'_> {
     fn known(&self, spot: &Spot) -> bool {
         known(
-            spot.run.placed.seq,
+            spot.tag().seq,
             spot.run.writer(),
             self.base,
             self.frame.writer,
@@ -52,12 +52,14 @@ impl Integrate<'_> {
         spot.run.dropped.is_some_and(|dropped| dropped < self.base)
     }
 
-    fn position(&self, id: &Id) -> Result<u64, Error> {
-        let spot = self
-            .order
+    fn spot(&self, id: &Id) -> Result<Spot, Error> {
+        self.order
             .locate(self.nodes, id)?
-            .ok_or_else(|| Error::mismatch("an origin the order does not hold"))?;
-        Ok(self.frame.branch(spot.total))
+            .ok_or_else(|| Error::mismatch("an origin the order does not hold"))
+    }
+
+    fn position(&self, id: &Id) -> Result<u64, Error> {
+        Ok(self.frame.branch(self.spot(id)?.total))
     }
 
     /// The right origin, in the branch, of the item at branch position `at`: the first item
@@ -70,7 +72,7 @@ impl Integrate<'_> {
                 .frame
                 .seek(self.order, self.nodes, end)?
                 .ok_or_else(|| Error::mismatch("a branch position past the order"))?;
-            if next.run.placed <= spot.run.placed {
+            if next.tag() <= spot.tag() {
                 break;
             }
             end = self.frame.end(self.order, self.nodes, end, next.depth())?;
@@ -81,16 +83,24 @@ impl Integrate<'_> {
     /// Integrate an insert whose record resolved `left` and `right`.
     pub fn place(&self, left: Option<Id>, right: Option<Id>) -> Result<Placement, Error> {
         let total = self.frame.total();
-        let my_left = match &left {
-            Some(id) => Some(self.position(id)?),
+        let left_spot = match &left {
+            Some(id) => Some(self.spot(id)?),
             None => None,
         };
+        let my_left = left_spot.as_ref().map(|spot| self.frame.branch(spot.total));
         let start = my_left.map_or(0, |at| at + 1);
-        let raw = match &right {
-            Some(id) => self.position(id)?,
+        let right_at = match &right {
+            Some(id) => {
+                let spot = self.spot(id)?;
+                let raw = self.frame.branch(spot.total);
+                if spot.run.dropped.is_some() {
+                    self.frame.undropped(self.order, self.nodes, raw)?
+                } else {
+                    raw
+                }
+            }
             None => total,
         };
-        let right_at = self.frame.undropped(self.order, self.nodes, raw)?;
         let mine = my_left.map_or(-1, signed);
         let mut dest = start;
         let mut passed = start;
@@ -138,23 +148,29 @@ impl Integrate<'_> {
             at = next;
             passed = at;
         }
-        let pred = if dest == 0 {
-            None
-        } else {
-            self.frame
-                .seek(self.order, self.nodes, dest - 1)?
-                .map(|spot| spot.id())
+        // The item before the destination in the branch, as a shared spot: the left origin
+        // when nothing was passed.
+        let pred = match (dest, left_spot) {
+            (0, _) => None,
+            (at, Some(spot)) if at == start => Some(spot),
+            (at, _) => self.order.seek(self.nodes, self.frame.unbranch(at - 1))?,
         };
-        let rank = self.frame.visible_before(self.order, self.nodes, dest)?;
-        let canon = if rank == 0 {
-            None
+        let (rank, canon) = if let Some(spot) = pred.as_ref().filter(|spot| spot.run.visible()) {
+            (spot.visible + 1, Some(spot.clone()))
         } else {
-            Some(
-                self.order
-                    .seek_visible(self.nodes, rank - 1)?
-                    .ok_or_else(|| Error::mismatch("a visible rank past the order"))?,
-            )
+            let rank = self.frame.visible_before(self.order, self.nodes, dest)?;
+            let canon = if rank == 0 {
+                None
+            } else {
+                Some(
+                    self.order
+                        .seek_visible(self.nodes, rank - 1)?
+                        .ok_or_else(|| Error::mismatch("a visible rank past the order"))?,
+                )
+            };
+            (rank, canon)
         };
+        let pred = pred.map(|spot| spot.id());
         Ok(Placement {
             at: canon.as_ref().map_or(0, |spot| spot.total + 1),
             rank,

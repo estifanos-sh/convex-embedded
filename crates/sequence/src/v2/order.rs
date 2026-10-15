@@ -17,6 +17,7 @@ use super::summary::{Lazy, Summary};
 /// Runs a leaf holds, and entries a branch holds, before it splits.
 pub const CAP: usize = 32;
 
+#[derive(Clone)]
 pub struct OrderPage {
     pub position: Position,
     /// The parent node's position, which the head's upward walks follow.
@@ -59,6 +60,12 @@ impl Spot {
         self.run.depth + self.offset
     }
 
+    /// The tag that placed the item.
+    #[must_use]
+    pub const fn tag(&self) -> super::tag::Tag {
+        self.run.tag(self.offset)
+    }
+
     /// The item's parent: its run's parent for the first item, the item before it otherwise.
     #[must_use]
     pub fn parent(&self) -> Option<Id> {
@@ -96,13 +103,12 @@ fn read(nodes: &dyn Nodes, key: &Key) -> Result<Rc<Page>, Error> {
     nodes.read(key)
 }
 
-/// A page's body with `lazy` pushed one level down.
-fn pushed(body: &Body, lazy: &Lazy) -> Body {
-    let mut body = body.clone();
+/// Push `lazy` one level down into a page's body.
+fn push(body: &mut Body, lazy: &Lazy) {
     if lazy.empty() {
-        return body;
+        return;
     }
-    match &mut body {
+    match body {
         Body::Leaf(runs) => {
             for run in runs {
                 lazy.apply(run);
@@ -115,7 +121,29 @@ fn pushed(body: &Body, lazy: &Lazy) -> Body {
             }
         }
     }
-    body
+}
+
+/// The order page at `key`, owned by a writer about to replace it.
+fn owned(nodes: &mut dyn Nodes, key: &Key) -> Result<OrderPage, Error> {
+    match Page::owned(nodes.take(key)?) {
+        Page::Order(page) => Ok(page),
+        Page::View(_) => Err(Error::mismatch("an order key names a view page")),
+    }
+}
+
+/// `items` cut into the balanced chunks `chunks` names, moved.
+fn parts<T>(items: Vec<T>) -> Vec<Vec<T>> {
+    let bounds = chunks(items.len());
+    if bounds.len() == 1 {
+        return vec![items];
+    }
+    let mut rest = items;
+    let mut out = Vec::with_capacity(bounds.len());
+    for &(start, _) in bounds.iter().rev() {
+        out.push(rest.split_off(start));
+    }
+    out.reverse();
+    out
 }
 
 fn hides(lazy: &Lazy) -> bool {
@@ -146,7 +174,7 @@ fn join(runs: &mut Vec<Run>) {
     while index + 1 < runs.len() {
         if runs[index].joins(&runs[index + 1]) {
             let next = runs.remove(index + 1);
-            runs[index].len += next.len;
+            runs[index].absorb(&next);
         } else {
             index += 1;
         }
@@ -549,7 +577,7 @@ impl Order {
             if let Act::Insert(runs) = act {
                 let runs = std::mem::take(runs);
                 if !runs.is_empty() {
-                    let out = self.leaves(nodes, None, None, &runs, &[])?;
+                    let out = self.leaves(nodes, None, None, runs, &[])?;
                     self.grow(nodes, out)?;
                 }
             }
@@ -581,7 +609,7 @@ impl Order {
                     return Ok(());
                 }
                 1 => break,
-                _ => out = self.branches(nodes, None, None, &out)?,
+                _ => out = self.branches(nodes, None, None, out)?,
             }
         }
         let mut top = out.remove(0);
@@ -607,16 +635,12 @@ impl Order {
     }
 
     fn reparent(nodes: &mut dyn Nodes, key: &Key, parent: Option<&Position>) -> Result<Key, Error> {
-        let page = read(nodes, key)?;
-        let page = page.order()?;
-        if page.parent.as_ref() == parent {
+        if read(nodes, key)?.order()?.parent.as_ref() == parent {
             return Ok(key.clone());
         }
-        nodes.write(Page::Order(OrderPage {
-            position: page.position.clone(),
-            parent: parent.cloned(),
-            body: page.body.clone(),
-        }))
+        let mut page = owned(nodes, key)?;
+        page.parent = parent.cloned();
+        nodes.write(Page::Order(page))
     }
 
     fn visit(
@@ -628,10 +652,10 @@ impl Order {
         act: &mut Act<'_>,
         parent: Option<&Position>,
     ) -> Result<Vec<Child>, Error> {
-        let page = read(nodes, &child.key)?;
-        let page = page.order()?;
-        let body = pushed(&page.body, &child.lazy);
-        let position = page.position.clone();
+        let OrderPage {
+            position, mut body, ..
+        } = owned(nodes, &child.key)?;
+        push(&mut body, &child.lazy);
         match body {
             Body::Leaf(mut runs) => {
                 let mut inserted: Vec<(Id, u32)> = Vec::new();
@@ -667,15 +691,15 @@ impl Order {
                 for (first, len) in removed {
                     nodes.unindex(self.container, first, len)?;
                 }
-                self.leaves(nodes, Some(&position), parent, &runs, &inserted)
+                self.leaves(nodes, Some(&position), parent, runs, &inserted)
             }
-            Body::Branch(children) => {
-                let mut out: Vec<Child> = Vec::with_capacity(children.len() + 1);
+            Body::Branch(mut children) => {
                 let total: u64 = children.iter().map(|child| child.summary.total).sum();
-                let mut at = 0u64;
                 let last = children.len().saturating_sub(1);
-                for (index, entry) in children.into_iter().enumerate() {
-                    let end = at + entry.summary.total;
+                let mut at = 0u64;
+                let mut index = 0;
+                while index < children.len() {
+                    let end = at + children[index].summary.total;
                     let inside = match act {
                         Act::Insert(_) => {
                             (from >= at && from < end) || (from == total && index == last)
@@ -683,20 +707,27 @@ impl Order {
                         _ => end > from && at < to,
                     };
                     if !inside {
-                        out.push(entry);
+                        index += 1;
                     } else if let (Act::Lazy(lazy), true) = (&*act, from <= at && end <= to) {
-                        let mut entry = entry;
+                        let entry = &mut children[index];
                         entry.lazy.absorb(lazy);
                         entry.summary = entry.summary.under(lazy);
-                        out.push(entry);
+                        index += 1;
                     } else {
                         let low = from.max(at) - at;
                         let high = to.min(end).max(from.max(at)) - at;
-                        out.extend(self.visit(nodes, &entry, low, high, act, Some(&position))?);
+                        let out =
+                            self.visit(nodes, &children[index], low, high, act, Some(&position))?;
+                        let count = out.len();
+                        children.splice(index..=index, out);
+                        index += count;
                     }
                     at = end;
+                    if matches!(act, Act::Insert(_)) && at > from {
+                        break;
+                    }
                 }
-                self.branches(nodes, Some(&position), parent, &out)
+                self.branches(nodes, Some(&position), parent, children)
             }
         }
     }
@@ -708,31 +739,24 @@ impl Order {
         nodes: &mut dyn Nodes,
         position: Option<&Position>,
         parent: Option<&Position>,
-        runs: &[Run],
+        runs: Vec<Run>,
         inserted: &[(Id, u32)],
     ) -> Result<Vec<Child>, Error> {
         if runs.is_empty() {
             return Ok(Vec::new());
         }
-        let held = position.and_then(|position| {
-            let anchor = Id::decode(&position.anchor)?;
-            runs.iter().position(|run| run.offset(&anchor).is_some())
-        });
+        let anchor_id = position.and_then(|position| Id::decode(&position.anchor));
         let mut out = Vec::new();
-        for (start, end) in chunks(runs.len()) {
-            let part = &runs[start..end];
-            let keeps = held.is_some_and(|at| at >= start && at < end);
+        for part in parts(runs) {
+            let keeps = anchor_id
+                .is_some_and(|anchor_id| part.iter().any(|run| run.offset(&anchor_id).is_some()));
             let at = match (keeps, position) {
                 (true, Some(position)) => position.clone(),
                 _ => self.position(0, anchor(&part[0].first)),
             };
-            let summary = Summary::sum(part.iter().map(Summary::of).collect::<Vec<_>>().iter());
-            let key = nodes.write(Page::Order(OrderPage {
-                position: at.clone(),
-                parent: parent.cloned(),
-                body: Body::Leaf(part.to_vec()),
-            }))?;
-            for run in part {
+            let mut summary = Summary::EMPTY;
+            for run in &part {
+                summary.add(&Summary::of(run));
                 let fresh = inserted.iter().any(|(first, len)| {
                     run.first.writer == first.writer
                         && run.first.clock < first.clock + u64::from(*len)
@@ -742,6 +766,11 @@ impl Order {
                     nodes.index(self.container, run.first, run.len, &at)?;
                 }
             }
+            let key = nodes.write(Page::Order(OrderPage {
+                position: at,
+                parent: parent.cloned(),
+                body: Body::Leaf(part),
+            }))?;
             out.push(Child {
                 key,
                 summary,
@@ -758,25 +787,22 @@ impl Order {
         nodes: &mut dyn Nodes,
         position: Option<&Position>,
         parent: Option<&Position>,
-        children: &[Child],
+        children: Vec<Child>,
     ) -> Result<Vec<Child>, Error> {
         if children.is_empty() {
             return Ok(Vec::new());
         }
         let level = children[0].key.position.level + 1;
-        let held = position.and_then(|position| {
-            children
-                .iter()
-                .position(|child| child.key.position.anchor == position.anchor)
-        });
         let mut out = Vec::new();
-        for (start, end) in chunks(children.len()) {
-            let keeps = held.is_some_and(|at| at >= start && at < end);
+        for mut part in parts(children) {
+            let keeps = position.is_some_and(|position| {
+                part.iter()
+                    .any(|child| child.key.position.anchor == position.anchor)
+            });
             let at = match (keeps, position) {
                 (true, Some(position)) => position.clone(),
-                _ => self.position(level, Rc::clone(&children[start].key.position.anchor)),
+                _ => self.position(level, Rc::clone(&part[0].key.position.anchor)),
             };
-            let mut part = children[start..end].to_vec();
             if !keeps {
                 for child in &mut part {
                     child.key = Self::reparent(nodes, &child.key, Some(&at))?;

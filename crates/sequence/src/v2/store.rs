@@ -27,7 +27,7 @@ pub enum Tree {
 /// A node's place: its tree, its container (a handle the field numbers its containers by), its
 /// level, and its anchor, an item (order) or a leaf key (view) its subtree holds and no other
 /// node of its level does.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialOrd)]
 pub struct Position {
     pub tree: Tree,
     pub container: u32,
@@ -40,6 +40,25 @@ pub struct Position {
 pub struct Key {
     pub position: Position,
     pub version: u64,
+}
+
+impl PartialEq for Position {
+    fn eq(&self, other: &Self) -> bool {
+        self.tree == other.tree
+            && self.container == other.container
+            && self.level == other.level
+            && (Rc::ptr_eq(&self.anchor, &other.anchor) || self.anchor == other.anchor)
+    }
+}
+
+impl std::hash::Hash for Position {
+    /// An anchor's last eight bytes, an id's clock, tell positions apart; equality decides.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u8(self.level);
+        state.write_u32(self.container);
+        let tail = self.anchor.len().saturating_sub(8);
+        state.write(&self.anchor[tail..]);
+    }
 }
 
 impl Position {
@@ -83,12 +102,19 @@ impl Key {
     }
 }
 
+#[derive(Clone)]
 pub enum Page {
     Order(OrderPage),
     View(ViewPage),
 }
 
 impl Page {
+    /// The page owned: moved out when this was its last handle, copied otherwise.
+    #[must_use]
+    pub fn owned(page: Rc<Self>) -> Self {
+        Rc::try_unwrap(page).unwrap_or_else(|shared| (*shared).clone())
+    }
+
     pub fn order(&self) -> Result<&OrderPage, Error> {
         match self {
             Self::Order(page) => Ok(page),
@@ -113,6 +139,10 @@ impl Page {
 
 pub trait Nodes {
     fn read(&self, key: &Key) -> Result<Rc<Page>, Error>;
+    /// The node at `key` for a writer that will replace it: the store's own row, taken out, when
+    /// no root but the one being rewritten reads it, so the writer changes it in place; shared
+    /// otherwise, and the writer copies it.
+    fn take(&mut self, key: &Key) -> Result<Rc<Page>, Error>;
     /// Write a new version of the page's position.
     fn write(&mut self, page: Page) -> Result<Key, Error>;
     fn current(&self, position: &Position) -> Result<Option<Key>, Error>;
@@ -142,6 +172,9 @@ pub struct Memory {
     /// Rows a newer version of their position replaced, with the version that replaced them
     /// (their `until`).
     superseded: Vec<(Key, u64)>,
+    /// Whether the head is the only root anything reads (a device's canonical state, a fold's
+    /// space): then a writer changes a row in place, and no version is kept.
+    exclusive: bool,
     reads: Cell<u64>,
     writes: u64,
 }
@@ -150,6 +183,15 @@ impl Memory {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A store whose head is the only root: rows a write replaces are not kept.
+    #[must_use]
+    pub fn exclusive() -> Self {
+        Self {
+            exclusive: true,
+            ..Self::default()
+        }
     }
 
     /// The version every later write is stamped with.
@@ -242,6 +284,16 @@ impl Nodes for Memory {
             .ok_or_else(|| Error::Store(format!("no node at {key:?}")))
     }
 
+    fn take(&mut self, key: &Key) -> Result<Rc<Page>, Error> {
+        if !self.exclusive {
+            return self.read(key);
+        }
+        self.reads.set(self.reads.get() + 1);
+        self.rows
+            .remove(key)
+            .ok_or_else(|| Error::Store(format!("no node at {key:?}")))
+    }
+
     fn write(&mut self, page: Page) -> Result<Key, Error> {
         let key = Key {
             position: page.position().clone(),
@@ -249,7 +301,7 @@ impl Nodes for Memory {
         };
         self.writes += 1;
         if let Some(held) = self.current.insert(key.position.clone(), self.version) {
-            if held != self.version {
+            if held != self.version && !self.exclusive {
                 self.superseded.push((
                     Key {
                         position: key.position.clone(),
@@ -303,7 +355,7 @@ pub struct Layer<'a> {
 impl<'a> Layer<'a> {
     #[must_use]
     pub fn new(base: &'a dyn Nodes, version: u64) -> Self {
-        let mut top = Memory::new();
+        let mut top = Memory::exclusive();
         top.stamp(version);
         Self { base, top }
     }
@@ -320,6 +372,14 @@ impl Nodes for Layer<'_> {
         match self.top.rows.get(key) {
             Some(page) => Ok(Rc::clone(page)),
             None => self.base.read(key),
+        }
+    }
+
+    fn take(&mut self, key: &Key) -> Result<Rc<Page>, Error> {
+        if self.top.rows.contains_key(key) {
+            self.top.take(key)
+        } else {
+            self.base.read(key)
         }
     }
 

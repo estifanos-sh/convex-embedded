@@ -9,7 +9,7 @@ use crate::error::Error;
 use crate::id::{Id, Writer};
 
 use super::frame::Frame;
-use super::integrate::known;
+use super::integrate::FOLD;
 use super::order::{Order, Spot};
 use super::store::Nodes;
 
@@ -114,16 +114,26 @@ impl Resolve<'_> {
             at,
             end,
             &|summary| summary.newest > base,
-            &|run| run.visible() && !known(run.placed.seq, run.writer(), base, writer),
+            &|run| {
+                run.visible()
+                    && run.writer() != writer
+                    && run.placed.seq < FOLD
+                    && run.after(base).is_some()
+            },
             false,
         )? {
             let spot = self
                 .order
                 .seek(self.nodes, found)?
                 .ok_or_else(|| Error::mismatch("a found item past the order"))?;
-            let count = (u64::from(spot.run.len - spot.offset)).min(end - found);
-            cuts.push((spot.visible, spot.visible + count));
-            at = found + count;
+            let first = spot.run.after(base).unwrap_or(0).max(spot.offset);
+            let start = found + u64::from(first - spot.offset);
+            let stop = (found + u64::from(spot.run.len - spot.offset)).min(end);
+            if start < stop {
+                let visible = spot.visible + u64::from(first - spot.offset);
+                cuts.push((visible, visible + stop - start));
+            }
+            at = stop;
         }
         let mut out = Vec::new();
         let mut open = from;
@@ -164,7 +174,9 @@ impl Resolve<'_> {
                 &|summary| summary.removed > base,
                 &|run| {
                     run.deleted.is_some_and(|tag| tag.seq > base)
-                        && known(run.placed.seq, run.writer(), base, writer)
+                        && (run.writer() == writer
+                            || run.placed.seq <= base
+                            || run.placed.seq >= FOLD)
                 },
                 false,
             )? {
@@ -172,9 +184,22 @@ impl Resolve<'_> {
                     .order
                     .seek(self.nodes, found)?
                     .ok_or_else(|| Error::mismatch("a found item past the order"))?;
-                let count = (u64::from(spot.run.len - spot.offset)).min(end - found);
-                out.push((found, found + count));
-                at = found + count;
+                let rest = u64::from(spot.run.len - spot.offset);
+                let known = if spot.run.writer() == writer || spot.run.placed.seq >= FOLD {
+                    rest
+                } else {
+                    u64::from(
+                        spot.run
+                            .after(base)
+                            .unwrap_or(spot.run.len)
+                            .saturating_sub(spot.offset),
+                    )
+                };
+                let count = known.min(end - found);
+                if count > 0 {
+                    out.push((found, found + count));
+                }
+                at = found + rest.min(end - found);
             }
         }
         Ok(out)

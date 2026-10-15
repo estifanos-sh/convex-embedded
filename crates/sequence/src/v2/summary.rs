@@ -53,7 +53,7 @@ impl Summary {
             total: len,
             visible: if visible { len } else { 0 },
             undropped: if run.dropped.is_some() { 0 } else { len },
-            newest: if visible { run.placed.seq } else { 0 },
+            newest: if visible { run.tag(run.len - 1).seq } else { 0 },
             depth: run.depth,
             dropped: run.dropped.unwrap_or(0),
             removed: run.deleted.map_or(0, |tag| tag.seq),

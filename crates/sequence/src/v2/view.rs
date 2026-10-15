@@ -40,6 +40,7 @@ pub struct Item {
     pub leaves: u64,
 }
 
+#[derive(Clone)]
 pub struct ViewPage {
     pub position: Position,
     pub items: Vec<Item>,
@@ -188,7 +189,8 @@ impl View {
         if from >= to {
             return Ok((0, out));
         }
-        let (mut page, mut at, mut weight) = self.page_at(nodes, 0, from)?;
+        let (key, mut at, mut weight) = self.page_at(nodes, 0, from)?;
+        let mut page = Self::page(nodes, &key)?;
         let mut before = None;
         loop {
             for item in &page.view()?.items {
@@ -208,7 +210,7 @@ impl View {
             if start != at {
                 return Err(Error::mismatch("view pages that do not tile their level"));
             }
-            page = next;
+            page = Self::page(nodes, &next)?;
             weight = held;
         }
         Ok((before.unwrap_or(weight), out))
@@ -216,12 +218,7 @@ impl View {
 
     /// The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), and
     /// the index of its first leaf.
-    fn page_at(
-        &self,
-        nodes: &dyn Nodes,
-        level: u8,
-        leaf: u64,
-    ) -> Result<(Rc<Page>, u64, u64), Error> {
+    fn page_at(&self, nodes: &dyn Nodes, level: u8, leaf: u64) -> Result<(Key, u64, u64), Error> {
         let Some(Item {
             node: Node::Page(top),
             ..
@@ -235,7 +232,7 @@ impl View {
         loop {
             let page = Self::page(nodes, &key)?;
             if key.position.level == level {
-                return Ok((page, start, weight));
+                return Ok((key, start, weight));
             }
             let items = &page.view()?.items;
             let mut next = None;
@@ -289,24 +286,29 @@ impl View {
                 self.top = None;
                 return Ok(());
             }
-            let mut pages = Vec::new();
-            let mut open = Vec::new();
-            for item in region {
-                let closes = item.lvl > level;
-                open.push(item);
-                if closes {
-                    let page = self.write(
-                        nodes,
-                        level,
-                        std::mem::take(&mut open),
-                        hashes.as_deref_mut(),
-                    )?;
-                    pages.push(page);
+            let mut sizes = Vec::new();
+            let mut open = 0;
+            for item in &region {
+                open += 1;
+                if item.lvl > level {
+                    sizes.push(open);
+                    open = 0;
                 }
             }
-            let closed = pages.len();
-            if !open.is_empty() {
-                pages.push(self.write(nodes, level, open, hashes.as_deref_mut())?);
+            let closed = sizes.len();
+            if open > 0 {
+                sizes.push(open);
+            }
+            let mut pages = Vec::with_capacity(sizes.len());
+            let mut rest = region;
+            for size in sizes {
+                let tail = if size < rest.len() {
+                    rest.split_off(size)
+                } else {
+                    Vec::new()
+                };
+                let part = std::mem::replace(&mut rest, tail);
+                pages.push(self.write(nodes, level, part, hashes.as_deref_mut())?);
             }
             if whole && closed == 0 {
                 self.top = pages.pop();
@@ -324,28 +326,51 @@ impl View {
     /// region to chunk again, and the leaves its old pages covered.
     fn region(
         &self,
-        nodes: &dyn Nodes,
+        nodes: &mut dyn Nodes,
         level: u8,
         low: u64,
         high: u64,
         mut items: Vec<Item>,
     ) -> Result<(Vec<Item>, u64, u64), Error> {
         let total = self.leaves();
-        let (mut page, start, _) = self.page_at(nodes, level, low)?;
-        let mut region = Vec::new();
+        let (mut key, start, _) = self.page_at(nodes, level, low)?;
+        let mut region: Vec<Item> = Vec::new();
         let mut at = start;
         let mut placed = false;
         loop {
-            for item in &page.view()?.items {
-                let end = at + item.leaves;
-                if !placed && at >= low {
-                    region.append(&mut items);
-                    placed = true;
+            let mut held = match Page::owned(nodes.take(&key)?) {
+                Page::View(page) => page.items,
+                Page::Order(_) => return Err(Error::mismatch("a view key names an order page")),
+            };
+            // The items of this page that fall in the replaced leaves, and where the new go.
+            let mut cut = (held.len(), held.len());
+            let mut put = held.len();
+            let mut offset = at;
+            for (index, item) in held.iter().enumerate() {
+                let end = offset + item.leaves;
+                if offset >= low && put == held.len() {
+                    put = index;
                 }
-                if !(at >= low && end <= high && at < high) {
-                    region.push(item.clone());
+                if offset >= low && end <= high && offset < high {
+                    cut.0 = cut.0.min(index);
+                    cut.1 = index + 1;
                 }
-                at = end;
+                offset = end;
+            }
+            at = offset;
+            let new = if placed || (put == held.len() && at < low) {
+                Vec::new()
+            } else {
+                placed = true;
+                std::mem::take(&mut items)
+            };
+            let gone = cut.1.saturating_sub(cut.0);
+            let put = if gone > 0 { cut.0 } else { put };
+            held.splice(put..put + gone, new);
+            if region.is_empty() {
+                region = held;
+            } else {
+                region.append(&mut held);
             }
             if !placed && at >= low {
                 region.append(&mut items);
@@ -359,7 +384,7 @@ impl View {
             if next_start != at {
                 return Err(Error::mismatch("view pages that do not tile their level"));
             }
-            page = next;
+            key = next;
         }
         Ok((region, start, at))
     }
