@@ -37,10 +37,31 @@ impl Values {
         }
     }
 
-    /// Whether two values are one value as Convex holds them.
+    /// Whether two values are one value as Convex holds them: equal encodings, compared in place.
     #[must_use]
     pub fn same(left: &Value, right: &Value) -> bool {
-        left.encode() == right.encode()
+        match (left, right) {
+            (Value::Float64(left), Value::Float64(right)) => {
+                (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
+            }
+            (Value::Array(left), Value::Array(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right)
+                        .all(|(left, right)| Self::same(left, right))
+            }
+            (Value::Object(left), Value::Object(right)) => {
+                left.len() == right.len()
+                    && left
+                        .iter()
+                        .zip(right.iter())
+                        .all(|(left, right)| left.0 == right.0 && Self::same(left.1, right.1))
+            }
+            (Value::Array(_) | Value::Object(_) | Value::Float64(_), _)
+            | (_, Value::Array(_) | Value::Object(_) | Value::Float64(_)) => false,
+            (left, right) => left == right,
+        }
     }
 
     /// `val(v) = H(value, encode(v))`.

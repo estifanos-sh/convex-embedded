@@ -103,6 +103,21 @@ impl Held {
         }
     }
 
+    /// Pending record `counter`'s after-image, as the device rendered the field once it wrote it:
+    /// `None` when the field holds no such pending record.
+    pub(crate) fn image(
+        &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        writer: Option<Writer>,
+        counter: u64,
+    ) -> Result<Option<Value>, StorageError> {
+        match self {
+            Self::Text(text) => Ok(text.image(keys, prefix, counter)?.map(Value::String)),
+            Self::Whole(whole) => whole.image(writer, counter),
+        }
+    }
+
     /// The root of the view a record authored now stands on, which it carries (§4.4).
     pub(crate) fn view(
         &mut self,

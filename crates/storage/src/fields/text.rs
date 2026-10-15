@@ -13,8 +13,8 @@ use sequence::text::pages::{Builder, Id as PageId, Items, Page, Tree};
 use sequence::text::pieces::Pieces;
 use sequence::text::visible::Run;
 use sequence::{
-    Branch, Canon, Change, Diff, Digest, Edit, Entries, Entry, Event, GraphEntry, History, Id, Lv,
-    Op, Pages, Run as LogRun, Scope, Sequence, Source, StoreKey, Writer,
+    Branch, Canon, Change, Diff, Digest, Edit, Entries, Entry, Event, GraphEntry, History, Id,
+    Length, Lv, Op, Pages, Run as LogRun, Scope, Sequence, Source, StoreKey, Walker, Writer,
 };
 use value::{Reader, Refusal, Writer as Bytes};
 
@@ -233,7 +233,6 @@ pub(crate) struct Prefix {
     pub(crate) pages: Vec<u8>,
     pub(crate) copy: Vec<u8>,
     pub(crate) events: Vec<u8>,
-    pub(crate) state: Vec<u8>,
     pub(crate) rows: Vec<u8>,
     pub(crate) bases: Vec<u8>,
     pub(crate) pending: Vec<u8>,
@@ -678,6 +677,36 @@ impl Text {
             return Ok([0; 32]);
         }
         Ok(branch.content.pieces.root(&canonical))
+    }
+
+    /// Pending record `counter`'s after-image (§2.7): the text at its last event, which stands on
+    /// the overlay it was authored on, rendered back from the overlay through the events since
+    /// their common version. `None` when the field holds no such pending record.
+    pub(crate) fn image(
+        &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        counter: u64,
+    ) -> Result<Option<String>, StorageError> {
+        let Some(record) = self.records.pending(counter) else {
+            return Ok(None);
+        };
+        let content: Vec<char> = self.view.content.text.chars().collect();
+        let ranked = self.ranked(keys, prefix);
+        let image = Walker::render(
+            &ranked,
+            &self.view.version,
+            &content,
+            Length::Rooted {
+                shown: content.len(),
+                root: self.meta.root,
+            },
+            &[record.last],
+        );
+        ranked.check()?;
+        image
+            .map(|chars| Some(chars.into_iter().collect()))
+            .ok_or_else(|| broken("an after-image whose deletion kept no text"))
     }
 
     /// The ids the records whose events stand minted, by event: each insertion's events and the

@@ -8,11 +8,11 @@
 //! a text field's store keeps its tree paged (`text::pages`), hashed by the same primitives.
 //! `packages/embedded/src/sequence/digest.ts` computes the same bytes.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use value::{Domain, Value};
 
-use crate::id::Id;
+use crate::id::{Id, ID};
 use crate::op::{Path, Step};
 use crate::schema::Kind;
 use crate::state::{mark_runs, Char, Container, State};
@@ -151,11 +151,11 @@ pub struct Pager {
     /// Every page built, when the caller counts them: its digest and the bytes a store would
     /// keep for it.
     pub pages: Option<Vec<([u8; 32], usize)>>,
-    memory: Option<HashMap<Vec<u8>, Memo>>,
+    memory: Option<FxHashMap<Vec<u8>, Memo>>,
     /// Each container's root as last hashed, by its path's bytes, when remembering.
-    roots: HashMap<Vec<u8>, [u8; 32]>,
+    roots: FxHashMap<Vec<u8>, [u8; 32]>,
     /// The containers to walk again: every one, or those on the paths changed since the last root.
-    dirty: Option<HashSet<Vec<u8>>>,
+    dirty: Option<FxHashSet<Vec<u8>>>,
 }
 
 /// One item of a page under construction: its digest, the level that closes a page after it,
@@ -168,7 +168,7 @@ struct Item {
 }
 
 /// One level's pages by their first child's digest: their children's digests, and the page.
-type Level = HashMap<[u8; 32], (Vec<[u8; 32]>, Item)>;
+type Level = FxHashMap<[u8; 32], (Vec<[u8; 32]>, Item)>;
 
 /// What a leaf's bytes are a function of, as a tree's memory holds it: its framing, and its values
 /// unhashed.
@@ -182,7 +182,7 @@ enum Held {
 /// walk that last saw it, and each level's pages.
 #[derive(Default)]
 struct Memo {
-    leaves: HashMap<Vec<u8>, (Vec<Held>, Item, u64)>,
+    leaves: FxHashMap<Vec<u8>, (Vec<Held>, Item, u64)>,
     pages: Vec<Level>,
     walk: u64,
 }
@@ -279,7 +279,7 @@ impl Pager {
     #[must_use]
     pub fn remembering() -> Self {
         Self {
-            memory: Some(HashMap::new()),
+            memory: Some(FxHashMap::default()),
             ..Self::default()
         }
     }
@@ -298,7 +298,7 @@ impl Pager {
         if self.memory.is_none() || self.roots.is_empty() {
             return self.root(state);
         }
-        let mut dirty = HashSet::new();
+        let mut dirty = FxHashSet::default();
         for path in touched {
             for end in 0..=path.len() {
                 dirty.insert(Step::bytes(&path[..end]));
@@ -377,7 +377,7 @@ impl Pager {
         if leaves.is_empty() {
             if remembers {
                 self.memory
-                    .get_or_insert_with(HashMap::new)
+                    .get_or_insert_with(FxHashMap::default)
                     .insert(scope, Memo::default());
             }
             return Digest::tree(None);
@@ -410,7 +410,7 @@ impl Pager {
         let mut pages = Vec::new();
         let mut at = 0u8;
         let root = loop {
-            let mut next = HashMap::new();
+            let mut next = FxHashMap::default();
             let mut made = Vec::new();
             let mut open = Vec::new();
             let mut closed = 0;
@@ -481,7 +481,9 @@ impl Pager {
             (Kind::List(_), Some(Container::Seq(seq))) => {
                 let mut leaves = Vec::new();
                 for atom in seq.list(None) {
-                    let mut head = vec![0x03];
+                    // Room for the slot's tag, kind and root, which `Slot::parts` appends.
+                    let mut head = Vec::with_capacity(1 + ID + 2 + 32);
+                    head.push(0x03);
                     head.extend_from_slice(&atom.id.bytes());
                     let slot = self.slot(state, &Step::child(path, Step::Item(atom.id)));
                     leaves.push(Leaf {
@@ -495,7 +497,7 @@ impl Pager {
             (Kind::Tree(_), Some(Container::Seq(seq))) => {
                 let mut leaves = Vec::new();
                 let mut stack: Vec<(Option<Id>, usize)> = vec![(None, 0)];
-                let mut seen = HashSet::new();
+                let mut seen = FxHashSet::default();
                 while let Some((parent, index)) = stack.pop() {
                     let Some(atom) = seq.list(parent.as_ref()).get(index) else {
                         continue;

@@ -76,7 +76,7 @@ impl Samples {
             Table::FieldPages | Table::FieldCopy => Self::pages(keys, table),
             Table::FieldRecords => Self::record(keys),
             Table::FieldPending => Self::pending(keys),
-            Table::FieldState | Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
+            Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
             Table::FieldPins => keys.field_pin_write(IDENTITY, "body", Some(7)),
             Table::FieldReplica => {
                 for (writer, reclaimed) in
@@ -232,7 +232,6 @@ impl Samples {
         direct(&mut state, &own, 1, &mut ops).map_err(engine)?;
         let prefix = Self::prefix(keys, "doc")?;
         match table {
-            Table::FieldState => keys.write(prefix.state, Codec::state(&state)),
             Table::FieldBases => keys.write(Prefix::at(&prefix.bases, 1), Codec::state(&state)),
             _ => {
                 for (seq, own) in [(1, Some(own)), (2, None)] {

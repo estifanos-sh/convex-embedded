@@ -4,9 +4,9 @@
 //! - pages: `[FieldPages]…[generation][page id]` → a visible tree page;
 //! - copy: `[FieldCopy]…[generation][chunk key]` → a chunk of the canonical text;
 //! - events: `[FieldEvents]…[event]` → a walker run, keyed by its first event;
-//! - state, rows and bases (every kind but a plain text): `[FieldState]…` → the canonical state
-//!   whole, `[FieldRows]…[seq]` → each canonical entry since the oldest base a pending record
-//!   stands on, `[FieldBases]…[seq]` → the canonical state at each such base;
+//! - rows and checkpoint (every kind but a plain text): `[FieldBases]…[seq]` → the canonical
+//!   state at the field's checkpoint, never above the oldest base a pending record stands on, and
+//!   `[FieldRows]…[seq]` → each canonical entry past it;
 //! - records: `[FieldPending]…[counter]` → one of this replica's records as the field keeps it;
 //!
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, the
@@ -58,7 +58,6 @@ impl Keys<'_> {
             pages: at(Table::FieldPages)?,
             copy: at(Table::FieldCopy)?,
             events: at(Table::FieldEvents)?,
-            state: at(Table::FieldState)?,
             rows: at(Table::FieldRows)?,
             bases: at(Table::FieldBases)?,
             pending: at(Table::FieldPending)?,

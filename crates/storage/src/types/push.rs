@@ -92,7 +92,7 @@ pub enum Image {
         table: String,
         row_id: String,
         value: Value,
-        collaborative: Option<Value>,
+        collaborative: Vec<String>,
         creation_time: f64,
     },
     Deleted {
@@ -115,8 +115,8 @@ impl Image {
                 out.str(table);
                 out.str(row_id);
                 Value::write(value, out);
-                out.option(collaborative.as_ref(), &mut |out, v0| {
-                    Value::write(v0, out);
+                out.list(collaborative, &mut |out, v0| {
+                    out.str(v0);
                 });
                 out.f64(*creation_time);
             }
@@ -134,7 +134,7 @@ impl Image {
                 table: input.str()?,
                 row_id: input.str()?,
                 value: Value::read(input)?,
-                collaborative: input.option(&mut |input| Value::read(input))?,
+                collaborative: input.list(&mut |input| input.str())?,
                 creation_time: input.f64()?,
             },
             _ => Self::Deleted {

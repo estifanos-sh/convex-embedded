@@ -15,13 +15,14 @@ const SETTLED: i64 = 0;
 impl Txn<'_> {
     /// Lists every revision a push that did not merge retained (refused, or applied as a Head or
     /// `none`) in the component's revisions table, in the settlement's own transaction: the row's
-    /// after-image from the push, under its archive id. A store without that table (one no runtime
-    /// set up) keeps the archive alone.
+    /// after-image from the push and the field store's record `counter`, under its archive id. A
+    /// store without that table (one no runtime set up) keeps the archive alone.
     #[cold]
     #[inline(never)]
     pub(super) fn rev_list_retained(
         &self,
         mutation_id: &str,
+        counter: Option<u64>,
         retained: &[crate::types::RetainedRevision],
         now_ms: i64,
     ) -> Result<Option<CommitResult>, StorageError> {
@@ -37,7 +38,8 @@ impl Txn<'_> {
         let mut doc_writes = Vec::with_capacity(retained.len());
         for revision in retained {
             let rev_id = revision.archived_rev_id.as_str();
-            let row = self.rev_listing(&push, revision, rev_id, mutation_id, "rejected")?;
+            let row =
+                self.rev_listing(&push, counter, revision, rev_id, mutation_id, "rejected")?;
             let id = self.rev_local_id(rev_id)?;
             doc_writes.push(DocWrite::listed(&def, &id, row, now_ms)?);
         }
@@ -262,6 +264,7 @@ impl Txn<'_> {
     fn rev_listing(
         &self,
         push: &Push,
+        counter: Option<u64>,
         revision: &crate::types::RetainedRevision,
         rev_id: &str,
         mutation_id: &str,
@@ -303,15 +306,22 @@ impl Txn<'_> {
             ..
         }) = image
         {
-            // The write's collaborative values ride beside its plain ones, and the push carries
-            // only those it wrote: the revision holds the whole row, so each field the write left
-            // is rendered as the device holds it.
+            // The push names the collaborative fields its write wrote, whose values the field
+            // store renders at the write's record while it is pending (§2.7); every other field
+            // the row holds is rendered as the device holds it now.
             let mut value = value.clone();
             if let value::Value::Object(fields) = &mut value {
-                if let Some(value::Value::Object(collaborative)) = collaborative {
-                    fields.extend(collaborative.clone());
-                }
                 let def = self.store().def(table)?;
+                for field in collaborative {
+                    let image = match counter {
+                        Some(counter) => self.fields_image((table, local_id, field), counter)?,
+                        None => None,
+                    };
+                    if let Some(mut image) = image {
+                        self.localize_ids(&def, field, &mut image)?;
+                        fields.insert(field.clone(), image);
+                    }
+                }
                 let left: Vec<_> = def
                     .merge_fields
                     .iter()

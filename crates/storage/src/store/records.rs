@@ -826,7 +826,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::FieldEvents
         | Table::FieldRecords
         | Table::FieldReplica
-        | Table::FieldState
         | Table::FieldRows
         | Table::FieldBases
         | Table::FieldPending

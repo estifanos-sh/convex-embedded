@@ -273,7 +273,14 @@ impl Step {
     /// A path's bytes: the key every container and lane is held under.
     #[must_use]
     pub fn bytes(path: &[Self]) -> Vec<u8> {
-        let mut out = Bytes::new();
+        let size = path
+            .iter()
+            .map(|step| match step {
+                Self::Key(key) => 6 + key.len(),
+                Self::Item(_) => 1 + ID,
+            })
+            .sum::<usize>();
+        let mut out = Bytes::with_capacity(5 + size);
         Self::write(path, &mut out);
         out.finish()
     }
@@ -281,7 +288,8 @@ impl Step {
     /// `path` and then `step`.
     #[must_use]
     pub fn child(path: &[Self], step: Self) -> Path {
-        let mut out = path.to_vec();
+        let mut out = Vec::with_capacity(path.len() + 1);
+        out.extend_from_slice(path);
         out.push(step);
         out
     }

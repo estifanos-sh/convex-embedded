@@ -20,7 +20,9 @@
 //! `recordCommands` edits, is refused `limitExceeded` (`Fits`). `packages/embedded/src/sequence/
 //! diff.ts` is the same law, step for step.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use value::{Limits, Object, Value};
 
@@ -74,10 +76,10 @@ impl Fenwick {
 struct Layout {
     slots: Fenwick,
     /// Each base child's slot.
-    old: HashMap<Id, usize>,
+    old: FxHashMap<Id, usize>,
     /// Each written child's slot, by its index among the written nodes.
-    new: HashMap<usize, usize>,
-    anchors: BTreeSet<Id>,
+    new: FxHashMap<usize, usize>,
+    anchors: FxHashSet<Id>,
 }
 
 /// The longest strictly increasing run of `keys`, as indices into it (patience sorting, the
@@ -107,9 +109,9 @@ fn lis(keys: &[usize]) -> Vec<usize> {
 /// The written value's shape a list's layout reads: each node's children, the node each kept id
 /// is, and each base node's parent.
 struct Shape<'s> {
-    written: &'s HashMap<Option<usize>, Vec<usize>>,
-    kept: &'s HashMap<Id, usize>,
-    base_parent: &'s HashMap<Id, Option<Id>>,
+    written: &'s FxHashMap<Option<usize>, Vec<usize>>,
+    kept: &'s FxHashMap<Id, usize>,
+    base_parent: &'s FxHashMap<Id, Option<Id>>,
 }
 
 /// A written node: its id when it names one, its parent among the written nodes, and its value.
@@ -524,14 +526,14 @@ impl<'a> Diff<'a> {
         kind: &Kind,
         seq: &Seq,
         written: &'v Value,
-        base_parent: &HashMap<Id, Option<Id>>,
+        base_parent: &FxHashMap<Id, Option<Id>>,
     ) -> Result<Vec<Node<'v>>, Error> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a list's value is an array"));
         };
         let mut nodes: Vec<Node<'v>> = Vec::new();
         if kind.plain() {
-            let mut held: HashMap<Vec<u8>, VecDeque<Id>> = HashMap::new();
+            let mut held: FxHashMap<Vec<u8>, VecDeque<Id>> = FxHashMap::default();
             for atom in seq.list(None) {
                 let value = seq.values.get(&atom.id).unwrap_or(&Value::Null);
                 held.entry(Key::of(value)).or_default().push_back(atom.id);
@@ -586,7 +588,7 @@ impl<'a> Diff<'a> {
         // The base's nodes as the application read them: those its render reaches.
         let mut reach: Vec<(Option<Id>, Id)> = Vec::new();
         let mut walk: Vec<(Option<Id>, usize)> = vec![(None, 0)];
-        let mut seen = BTreeSet::new();
+        let mut seen = FxHashSet::default();
         while let Some((parent, at)) = walk.pop() {
             let Some(atom) = seq.list(parent.as_ref()).get(at) else {
                 continue;
@@ -599,10 +601,10 @@ impl<'a> Diff<'a> {
                 }
             }
         }
-        let base_parent: HashMap<Id, Option<Id>> =
+        let base_parent: FxHashMap<Id, Option<Id>> =
             reach.iter().map(|(parent, id)| (*id, *parent)).collect();
         let nodes = Self::nodes(kind, seq, written, &base_parent)?;
-        let mut kept: HashMap<Id, usize> = HashMap::new();
+        let mut kept: FxHashMap<Id, usize> = FxHashMap::default();
         for (index, node) in nodes.iter().enumerate() {
             if let Some(id) = node.id {
                 if kept.insert(id, index).is_some() {
@@ -614,7 +616,7 @@ impl<'a> Diff<'a> {
             }
         }
         // Each written node's children, by its index (the root's under `None`).
-        let mut written: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+        let mut written: FxHashMap<Option<usize>, Vec<usize>> = FxHashMap::default();
         for (index, node) in nodes.iter().enumerate() {
             written.entry(node.parent).or_default().push(index);
         }
@@ -630,9 +632,9 @@ impl<'a> Diff<'a> {
                 plain(item, node.value)
             }
         };
-        let mut layouts: HashMap<Option<Id>, Layout> = HashMap::new();
-        let mut minted: HashMap<usize, Id> = HashMap::new();
-        let mut placed_under: HashMap<usize, u32> = HashMap::new();
+        let mut layouts: FxHashMap<Option<Id>, Layout> = FxHashMap::default();
+        let mut minted: FxHashMap<usize, Id> = FxHashMap::default();
+        let mut placed_under: FxHashMap<usize, u32> = FxHashMap::default();
         let writer = self.writer;
         // Parents in pre-order: the root, then each written node.
         let parents: Vec<Option<usize>> = std::iter::once(None)
@@ -809,7 +811,7 @@ impl<'a> Diff<'a> {
         parent: Option<Id>,
         nodes: &[Node<'_>],
         shape: &Shape<'_>,
-        layouts: &'l mut HashMap<Option<Id>, Layout>,
+        layouts: &'l mut FxHashMap<Option<Id>, Layout>,
     ) -> &'l mut Layout {
         layouts.entry(parent).or_insert_with(|| {
             let old: Vec<Id> = seq
@@ -817,7 +819,7 @@ impl<'a> Diff<'a> {
                 .iter()
                 .map(|atom| atom.id)
                 .collect();
-            let held: HashMap<Id, usize> =
+            let held: FxHashMap<Id, usize> =
                 old.iter().enumerate().map(|(at, id)| (*id, at)).collect();
             let index = match parent {
                 None => Some(None),
@@ -841,7 +843,7 @@ impl<'a> Diff<'a> {
                 .iter()
                 .map(|at| nodes[*at].id.map_or(0, |id| held[&id]))
                 .collect();
-            let anchors: BTreeSet<Id> = lis(&keys)
+            let anchors: FxHashSet<Id> = lis(&keys)
                 .into_iter()
                 .filter_map(|at| nodes[staying[at]].id)
                 .collect();
@@ -866,8 +868,8 @@ impl<'a> Diff<'a> {
                 }
             }
             let mut slots = 0;
-            let mut old_slot = HashMap::new();
-            let mut new_slot = HashMap::new();
+            let mut old_slot = FxHashMap::default();
+            let mut new_slot = FxHashMap::default();
             for gap in 0..=gaps {
                 for at in &by_gap_new[gap] {
                     new_slot.insert(*at, slots);

@@ -27,7 +27,7 @@ export type Image =
       table: string;
       rowId: string;
       value: ConvexValue;
-      collaborative?: ConvexValue;
+      collaborative: string[];
       creationTime: number;
     }
   | { content: "deleted"; table: string; rowId: string };
@@ -112,10 +112,9 @@ function writeImage(out: Writer, value: Image): void {
       out.str(value.table);
       out.str(value.rowId);
       out.value(value.value);
-      if (value.collaborative === undefined) out.byte(0);
-      else {
-        out.byte(1);
-        out.value(value.collaborative);
+      out.count(value.collaborative.length);
+      for (const v0 of value.collaborative) {
+        out.str(v0);
       }
       out.f64(value.creationTime);
       return;
@@ -132,16 +131,16 @@ function readImage(input: Reader): Image {
       const $table = input.str();
       const $rowId = input.str();
       const $value = input.value();
-      const $collaborative = input.bool() ? input.value() : undefined;
+      const $collaborative = input.list(() => input.str());
       const $creationTime = input.f64();
       const result: Extract<Image, { content: "value" }> = {
         content: "value",
         table: $table,
         rowId: $rowId,
         value: $value,
+        collaborative: $collaborative,
         creationTime: $creationTime,
       };
-      if ($collaborative !== undefined) result.collaborative = $collaborative;
       return result;
     }
     default: {

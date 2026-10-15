@@ -5,6 +5,12 @@
 //! record authored on a refused one's prediction is doomed and leaves the overlay, though it
 //! stays pending until it settles and its base stays pinned. Each answer page applies its ops by
 //! visible rank, every expected id checked, and checks the field's root once.
+//!
+//! The store keeps one checkpoint of the canonical state (`[FieldBases]…[seq]`), never above the
+//! oldest base a record stands on, and every canonical entry past it; an open replays them to
+//! the canonical state and the bases. A new checkpoint is written once the entries logged since
+//! the last weigh as much as it, as the deployment writes its states, so an entry costs its own
+//! bytes and the checkpoints at most as many again, never the field's whole state an entry.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -44,6 +50,11 @@ pub(crate) struct Whole {
     rows: Vec<Row>,
     /// The canonical state at each base a record it keeps stands on.
     bases: BTreeMap<u64, State>,
+    /// The stored checkpoint's seq and size, each entry stored past it by seq and size, and
+    /// their sizes' sum.
+    checkpoint: (u64, usize),
+    logged: Vec<(u64, usize)>,
+    weight: usize,
     pub(crate) records: Records,
     view: State,
     /// Remembers what the overlay's root hashed, so each record's view root rehashes only what
@@ -65,36 +76,35 @@ struct Stage {
 }
 
 impl Whole {
-    /// The field `meta` describes, read from the store.
+    /// The field `meta` describes, read from the store: its checkpoint, with every entry stored
+    /// past it applied in order, the bases its records stand on kept as the replay passes them.
     pub(crate) fn open(
         keys: &Keys<'_>,
         prefix: &Prefix,
         meta: Meta,
         writer: Option<Writer>,
     ) -> Result<Self, StorageError> {
-        let canonical = match keys.read(&prefix.state)? {
-            Some(bytes) => {
-                Codec::read_state(&meta.kind, &bytes).map_err(|error| refused(&error))?
-            }
-            None => State::new(meta.kind.clone()),
-        };
-        let mut rows = Vec::new();
         let mut failed = None;
+        let mut checkpoint = None;
+        Self::scan(keys, &prefix.bases, &mut |seq, bytes| {
+            if checkpoint.is_some() {
+                failed = Some(broken("a second checkpoint"));
+                return;
+            }
+            match Codec::read_state(&meta.kind, bytes) {
+                Ok(state) => checkpoint = Some((seq, bytes.len(), state)),
+                Err(error) => failed = Some(refused(&error)),
+            }
+        })?;
+        let mut rows = Vec::new();
+        let mut logged = Vec::new();
         Self::scan(
             keys,
             &prefix.rows,
-            &mut |_, bytes| match Codec::read_row(bytes) {
-                Ok(row) => rows.push(row),
-                Err(error) => failed = Some(refused(&error)),
-            },
-        )?;
-        let mut bases = BTreeMap::new();
-        Self::scan(
-            keys,
-            &prefix.bases,
-            &mut |seq, bytes| match Codec::read_state(&meta.kind, bytes) {
-                Ok(state) => {
-                    bases.insert(seq, state);
+            &mut |seq, bytes| match Codec::read_row(bytes) {
+                Ok(row) => {
+                    logged.push((seq, bytes.len()));
+                    rows.push(row);
                 }
                 Err(error) => failed = Some(refused(&error)),
             },
@@ -102,19 +112,56 @@ impl Whole {
         if let Some(failed) = failed {
             return Err(failed);
         }
-        let view = canonical.clone();
+        let (at, size, mut canonical) =
+            checkpoint.unwrap_or_else(|| (0, 0, State::new(meta.kind.clone())));
         let mut field = Self {
             meta,
-            canonical,
+            canonical: State::new(canonical.kind.clone()),
             rows,
-            bases,
+            bases: BTreeMap::new(),
+            checkpoint: (at, size),
+            weight: logged.iter().map(|(_, bytes)| bytes).sum(),
+            logged,
             records: Records::open(keys, prefix)?,
-            view,
+            view: State::new(canonical.kind.clone()),
             pager: Pager::remembering(),
             touched: None,
             fixes: Vec::new(),
             stage: None,
         };
+        let mut wanted: BTreeSet<u64> = field.records.all().map(|(_, held)| held.base).collect();
+        wanted.extend(
+            field
+                .rows
+                .iter()
+                .filter_map(|row| row.own.as_ref().map(|own| own.base)),
+        );
+        wanted.extend(field.chain(field.records.all().map(|(_, held)| held)));
+        if wanted.contains(&at) {
+            field.bases.insert(at, canonical.clone());
+        }
+        let mut seq = at;
+        for row in &field.rows {
+            if row.seq != seq + 1 {
+                return Err(broken("an entry past the checkpoint missing"));
+            }
+            for (index, canon) in (0u32..).zip(&row.ops) {
+                canonical.apply(canon, (row.seq, index)).map_err(engine)?;
+            }
+            seq = row.seq;
+            if wanted.contains(&seq) {
+                field.bases.insert(seq, canonical.clone());
+            }
+        }
+        if seq != field.meta.seq {
+            return Err(broken("the stored entries short of the field's seq"));
+        }
+        let floor = field
+            .chain(field.records.all().map(|(_, held)| held))
+            .unwrap_or(seq);
+        let kept = field.rows.partition_point(|row| row.seq <= floor);
+        field.rows.drain(..kept);
+        field.canonical = canonical;
         field.refresh(writer)?;
         Ok(field)
     }
@@ -293,6 +340,33 @@ impl Whole {
         Ok(Ok((state, fixes)))
     }
 
+    /// Pending record `counter`'s after-image (§2.7): the overlay it was authored on with it
+    /// folded in, rendered again from the canonical state at its base and the records that overlay
+    /// held (those authored before it and neither settled nor doomed by then), which `forget`
+    /// keeps while it is pending. `None` when the field holds no such pending record.
+    pub(crate) fn image(
+        &self,
+        writer: Option<Writer>,
+        counter: u64,
+    ) -> Result<Option<Value>, StorageError> {
+        let Some(record) = self.records.pending(counter) else {
+            return Ok(None);
+        };
+        let authored = record.authored;
+        let stood: Vec<(u64, &Pending)> = self
+            .records
+            .all()
+            .filter(|(held, pending)| {
+                *held == counter
+                    || (pending.authored < authored
+                        && pending.settled.is_none_or(|tick| tick > authored)
+                        && pending.doomed.is_none_or(|tick| tick > authored))
+            })
+            .collect();
+        let (state, _) = self.fold(writer, Some(record.base), &stood)?;
+        Ok(Some(state.render(&[])))
+    }
+
     /// The handler's write on the device: the edits from the overlay to `written`, minting
     /// `writer`'s clock from `clock`, kept as pending record `counter`. Answers them, none when
     /// `written` is the overlay. The record stands on the whole overlay, so it folds onto the
@@ -313,10 +387,6 @@ impl Whole {
         }
         let seq = self.meta.seq;
         if !self.bases.contains_key(&seq) {
-            staged.put(
-                Prefix::at(&prefix.bases, seq),
-                Codec::state(&self.canonical),
-            );
             self.bases.insert(seq, self.canonical.clone());
         }
         let authored = self.tick();
@@ -433,19 +503,37 @@ impl Whole {
         let floor = self
             .chain(self.records.all().map(|(_, held)| held))
             .unwrap_or(self.meta.seq);
-        let below: Vec<u64> = self.bases.range(..floor).map(|(seq, _)| *seq).collect();
-        for seq in below {
-            self.bases.remove(&seq);
-            staged.delete(Prefix::at(&prefix.bases, seq));
-        }
+        self.bases = self.bases.split_off(&floor);
         if self.records.all().next().is_none() {
-            for seq in std::mem::take(&mut self.bases).into_keys() {
-                staged.delete(Prefix::at(&prefix.bases, seq));
-            }
+            self.bases.clear();
         }
         let kept = self.rows.partition_point(|row| row.seq <= floor);
-        for row in self.rows.drain(..kept) {
-            staged.delete(Prefix::at(&prefix.rows, row.seq));
+        self.rows.drain(..kept);
+        self.store(prefix, staged, floor);
+    }
+
+    /// A new checkpoint at `floor`, once the entries stored past the last weigh as much as it:
+    /// the entries at or below it leave with the old one.
+    fn store(&mut self, prefix: &Prefix, staged: &mut Writes, floor: u64) {
+        let (at, size) = self.checkpoint;
+        if floor <= at || self.weight < size {
+            return;
+        }
+        let state = if floor == self.meta.seq {
+            &self.canonical
+        } else if let Some(base) = self.bases.get(&floor) {
+            base
+        } else {
+            return;
+        };
+        let bytes = Codec::state(state);
+        self.checkpoint = (floor, bytes.len());
+        staged.delete(Prefix::at(&prefix.bases, at));
+        staged.put(Prefix::at(&prefix.bases, floor), bytes);
+        staged.range(prefix.rows.clone(), Prefix::at(&prefix.rows, floor + 1));
+        let kept = self.logged.partition_point(|(seq, _)| *seq <= floor);
+        for (_, bytes) in self.logged.drain(..kept) {
+            self.weight -= bytes;
         }
     }
 
@@ -500,9 +588,13 @@ impl Whole {
         if Pager::default().root(&state) != root {
             return Ok(Err("the snapshot's root".to_owned()));
         }
-        staged.put(prefix.state.clone(), Codec::state(&state));
         staged.range(prefix.rows.clone(), Prefix::end(&prefix.rows));
         staged.range(prefix.bases.clone(), Prefix::end(&prefix.bases));
+        let bytes = Codec::state(&state);
+        self.checkpoint = (seq, bytes.len());
+        staged.put(Prefix::at(&prefix.bases, seq), bytes);
+        self.logged.clear();
+        self.weight = 0;
         self.rows.clear();
         self.bases.clear();
         self.canonical = state;
@@ -537,10 +629,6 @@ impl Whole {
             );
         }
         if self.records.count() > 0 {
-            staged.put(
-                Prefix::at(&prefix.bases, seq),
-                Codec::state(&self.canonical),
-            );
             self.bases.insert(seq, self.canonical.clone());
         }
         self.refresh(writer)?;
@@ -637,9 +725,11 @@ impl Whole {
         if Pager::default().root(&self.canonical) != root {
             return Ok(Fed::Mismatch("the visible root".to_owned()));
         }
-        staged.put(prefix.state.clone(), Codec::state(&self.canonical));
         for row in rows {
-            staged.put(Prefix::at(&prefix.rows, row.seq), Codec::row(&row));
+            let bytes = Codec::row(&row);
+            self.logged.push((row.seq, bytes.len()));
+            self.weight += bytes.len();
+            staged.put(Prefix::at(&prefix.rows, row.seq), bytes);
             self.rows.push(row);
         }
         self.forget(prefix, staged);

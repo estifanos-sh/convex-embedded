@@ -446,6 +446,7 @@ impl Txn<'_> {
             let retained = self.remote_push_archive(settlement)?;
             projection.committed.extend(self.rev_list_retained(
                 &settlement.mutation_id,
+                settlement.record.as_ref().map(sequence::Answer::counter),
                 &retained,
                 settlement.now_ms,
             )?);
@@ -508,10 +509,13 @@ impl Txn<'_> {
             if let Image::Value {
                 table,
                 row_id,
-                collaborative: Some(_),
+                collaborative,
                 ..
             } = image
             {
+                if collaborative.is_empty() {
+                    continue;
+                }
                 retained.extend(self.archive_after_image(
                     &settlement.mutation_id,
                     table,
@@ -552,6 +556,7 @@ impl Txn<'_> {
         }
         committed.extend(self.rev_list_retained(
             &settlement.mutation_id,
+            settlement.record.as_ref().map(sequence::Answer::counter),
             &reroots,
             settlement.now_ms,
         )?);

@@ -12,30 +12,30 @@ function wireAfterImage(table: TableDef | undefined, data: Record<string, unknow
 }
 
 /**
- * Each row the batch writes as the write left it: its plain fields, and apart from them the
- * collaborative values the mutation wrote, which a refused write's revision restores.
+ * Each row the batch writes as the write left it: its plain fields, and the names of the
+ * collaborative fields the mutation wrote, whose after-image the store renders at the write's
+ * record when a refused write's revision restores it.
  */
 export function afterImages(
   batch: WriteBatch,
   tables: ReadonlyMap<string, TableDef>,
-  written: Iterable<{ table: string; id: string; field: string; value: ConvexValue }> = [],
+  written: Iterable<{ table: string; id: string; field: string }> = [],
 ): Image[] {
   const key = (table: string, id: string) => `${table}\u0000${id}`;
-  const collaborative = new Map<string, Record<string, ConvexValue>>();
-  for (const { table, id, field, value } of written) {
-    const fields = collaborative.get(key(table, id)) ?? {};
-    fields[field] = value;
+  const collaborative = new Map<string, string[]>();
+  for (const { table, id, field } of written) {
+    const fields = collaborative.get(key(table, id)) ?? [];
+    fields.push(field);
     collaborative.set(key(table, id), fields);
   }
   const candidates = new Map<string, Image>();
   for (const docWrite of batch.docWrites) {
-    const fields = collaborative.get(key(docWrite.table, docWrite.id));
     candidates.set(key(docWrite.table, docWrite.id), {
       content: "value",
       table: docWrite.table,
       rowId: docWrite.id,
       value: wireAfterImage(tables.get(docWrite.table), docWrite.data),
-      ...(fields === undefined ? {} : { collaborative: fields }),
+      collaborative: collaborative.get(key(docWrite.table, docWrite.id)) ?? [],
       creationTime: docWrite.creationTime,
     });
   }

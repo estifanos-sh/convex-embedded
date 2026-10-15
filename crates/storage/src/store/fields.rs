@@ -365,6 +365,24 @@ impl Txn<'_> {
         })
     }
 
+    /// Record `counter`'s after-image of the field at `place` (§2.7), rendered by the field store
+    /// while the record is pending there: `None` when it is not.
+    pub(crate) fn fields_image(
+        &self,
+        place: (&str, &str, &str),
+        counter: u64,
+    ) -> Result<Option<Value>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |txn, keys, touched| {
+            let writer = keys.field_replica_read(&identity)?.writer;
+            let prefix = Self::prefix(keys, &identity, place)?;
+            match txn.take(keys, touched, &identity, place, &prefix)? {
+                Some(held) => held.image(keys, &prefix, writer, counter),
+                None => Ok(None),
+            }
+        })
+    }
+
     pub(crate) fn fields_seq(&self, field: &Field<'_>) -> Result<u64, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
@@ -620,7 +638,6 @@ impl Txn<'_> {
                 &prefix.pages,
                 &prefix.copy,
                 &prefix.events,
-                &prefix.state,
                 &prefix.rows,
                 &prefix.bases,
                 &prefix.pending,
