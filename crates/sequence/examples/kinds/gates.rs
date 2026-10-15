@@ -51,7 +51,7 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
     let mut apply = |text: &mut Text, store: &mut Memory, op: TextOp| -> Result<(), String> {
         seq += 1;
         store.stamp(seq);
-        text.apply(store, &op, Tag::new(seq, 0))
+        text.apply(store, &op, Tag::new(seq, 0), None)
             .map_err(|error| error.to_string())
     };
     let first = Id {
@@ -181,7 +181,7 @@ fn typed(size: u64, random: &mut Random) -> Result<(Memory, Text, u64), String> 
             first,
             text: "a".repeat(usize::try_from(run).unwrap_or(0)),
         };
-        text.apply(&mut store, &op, Tag::new(seq, 0))
+        text.apply(&mut store, &op, Tag::new(seq, 0), None)
             .map_err(|error| error.to_string())?;
         last = Some(first.add(u32::try_from(run - 1).unwrap_or(0)));
         placed += run;
@@ -360,6 +360,7 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
             text: "abc".to_owned(),
         },
         Tag::new(1, 0),
+        None,
     )
     .map_err(fail)?;
     store.stamp(2);
@@ -368,6 +369,7 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
         &mut store,
         &TextOp::Delete(sequence::v2::Interval { first: b, last: b }),
         Tag::new(2, 0),
+        None,
     )
     .map_err(fail)?;
     store.stamp(3);

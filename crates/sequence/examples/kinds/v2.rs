@@ -585,17 +585,15 @@ impl Candidate {
                 }
             }
             self.gates.dev_checked += 1;
-            if merged {
-                self.folded.insert(
-                    (writer, counter),
-                    Folded {
-                        base,
-                        seq,
-                        edits: edits.clone(),
-                        events,
-                    },
-                );
-            }
+            self.folded.insert(
+                (writer, counter),
+                Folded {
+                    base,
+                    seq,
+                    edits: edits.clone(),
+                    events,
+                },
+            );
             Ok(edits)
         })();
         let edits = match resolved {
@@ -611,7 +609,7 @@ impl Candidate {
             writer,
             base,
             seq,
-            own: merged,
+            own: true,
             names: true,
         };
         let mut placed: Vec<Placed> = Vec::new();
@@ -645,23 +643,21 @@ impl Candidate {
                 self.gates.fail("root", format!("root after {seq}"));
             }
         }
-        if merged {
-            let held = self.devices.entry(writer).or_default();
-            for held_one in &self.text.overrides {
-                if held_one.writer == writer && held_one.placed.seq == seq {
-                    held.insert(held_one.first);
-                }
-            }
-            let events = self
-                .folded
-                .get(&(writer, counter))
-                .map_or_else(Vec::new, |folded| folded.events.clone());
-            if let Some(full) = self.fulls.get_mut(&writer) {
-                full.apply(&events, seq, base);
+        let held = self.devices.entry(writer).or_default();
+        for held_one in &self.text.overrides {
+            if held_one.writer == writer && held_one.placed.seq == seq {
+                held.insert(held_one.first);
             }
         }
+        let events = self
+            .folded
+            .get(&(writer, counter))
+            .map_or_else(Vec::new, |folded| folded.events.clone());
+        if let Some(full) = self.fulls.get_mut(&writer) {
+            full.apply(&events, seq, base);
+        }
         for (held, full) in &mut self.fulls {
-            if *held != writer || !merged {
+            if *held != writer {
                 full.chain(ops, seq);
             }
         }

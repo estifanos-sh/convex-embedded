@@ -31,6 +31,10 @@ pub(crate) struct Entry {
     pub(crate) merged: bool,
     pub(crate) root: [u8; 32],
     pub(crate) ops: Vec<TextOp>,
+    /// The base and edits the entry was placed from on its writer's branch: what that writer's
+    /// device places as its own, a Head's included.
+    pub(crate) base: u64,
+    pub(crate) edits: Vec<TextEdit>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,7 +88,8 @@ impl Deployment {
             .unwrap_or([0; 32])
     }
 
-    /// `B` for `writer`'s record: its version root and the writer's merged records past it.
+    /// `B` for `writer`'s record: its version root and the writer's records past it, each as it
+    /// settled: merged as authored, Head'ed as the deployment wrote it.
     fn base(&self, writer: Writer, record: &Record) -> Result<(Memory, Text), String> {
         let (_, version) = self
             .versions
@@ -191,7 +196,7 @@ impl Deployment {
             writer,
             base: record.base,
             seq,
-            own: merged,
+            own: true,
             names: true,
         };
         let mut ops = Vec::new();
@@ -206,10 +211,8 @@ impl Deployment {
         self.seq = seq;
         let root = self.root();
         self.versions.insert(seq, self.text.clone());
-        if merged {
-            self.folded
-                .insert((writer, record.counter), (record.base, seq, edits));
-        }
+        self.folded
+            .insert((writer, record.counter), (record.base, seq, edits.clone()));
         Ok((
             if merged {
                 Outcome::Merge
@@ -223,6 +226,8 @@ impl Deployment {
                 merged,
                 root,
                 ops,
+                base: record.base,
+                edits,
             }),
         ))
     }
@@ -377,23 +382,24 @@ impl Device {
             return Err(format!("entry {} after {}", entry.seq, self.seq));
         }
         self.store.stamp(entry.seq);
-        if entry.writer == self.writer && entry.merged {
+        if entry.writer == self.writer {
             let at = self
                 .pending
                 .iter()
-                .position(|pending| pending.record.counter == entry.counter)
-                .ok_or("an own entry no record is pending for")?;
-            let record = self.pending[at].record.clone();
+                .position(|pending| pending.record.counter == entry.counter);
+            if entry.merged && at.is_none() {
+                return Err("an own entry no record is pending for".into());
+            }
             let placing = Placing {
                 writer: self.writer,
-                base: record.base,
+                base: entry.base,
                 seq: entry.seq,
                 own: true,
                 names: false,
             };
             let mut op = 0;
             let mut ops = Vec::new();
-            for edit in &record.edits {
+            for edit in &entry.edits {
                 let placed = self
                     .text
                     .place(&mut self.store, edit, &placing, &mut op)
@@ -406,8 +412,15 @@ impl Device {
                     entry.seq, entry.ops
                 ));
             }
-            self.pending.remove(at);
-            self.merged += 1;
+            if let Some(at) = at {
+                self.pending.remove(at);
+                if entry.merged {
+                    self.merged += 1;
+                } else {
+                    self.refused.insert(entry.counter);
+                    self.archived += 1;
+                }
+            }
         } else {
             for (index, op) in (0u32..).zip(&entry.ops) {
                 self.text
@@ -415,6 +428,7 @@ impl Device {
                         &mut self.store,
                         op,
                         sequence::v2::Tag::new(entry.seq, index),
+                        (!entry.merged).then_some(entry.writer),
                     )
                     .map_err(|error| format!("entry {}: {error}", entry.seq))?;
             }

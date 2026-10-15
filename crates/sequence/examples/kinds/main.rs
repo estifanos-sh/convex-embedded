@@ -28,7 +28,7 @@ mod sim;
 mod v2;
 
 use apps::{diverge, mutate};
-use sequence::{Entry, Kind, Pager, Record, Values, Writer};
+use sequence::{Entry, Kind, Own, Pager, Record, Values, Writer};
 use serde_json::{json, Value as Json};
 use sim::{field, short, Deployment, Device, Outcome};
 use value::{Object, Value};
@@ -110,7 +110,7 @@ fn script(kind: &str, seed: u64, steps: u64, writers: u64) -> Json {
 }
 
 enum Message {
-    Entry(Entry),
+    Entry(Box<(Entry, Option<Own>)>),
     Settled(u64, Outcome),
 }
 
@@ -124,6 +124,9 @@ struct Run {
     tally: BTreeMap<&'static str, u64>,
     /// The v2 engine held to the oracle record for record (`pipe`, gate G1).
     candidate: Option<v2::Candidate>,
+    /// Each push as the deployment's log and `B` hold it, for a cross-check against
+    /// `component/sequenced/base.ts` (`DUMP`).
+    dump: Option<Vec<Json>>,
 }
 
 fn writer(index: usize) -> Writer {
@@ -144,6 +147,7 @@ impl Run {
             lines: Vec::new(),
             tally: BTreeMap::new(),
             candidate: None,
+            dump: None,
         })
     }
 
@@ -171,12 +175,27 @@ impl Run {
         };
         let kind = self.kind.clone();
         let params = if divergent { diverge(params) } else { params };
+        let before = self.deployment.head.render(&[]);
         let (outcome, entry) =
             self.deployment
                 .push(self.devices[device].writer, &record, &|value: &Value| {
                     mutate(&kind, value, params)
                 })?;
         *self.tally.entry(outcome.name()).or_default() += 1;
+        if let (Some(dump), Some(entry), Some((own, merged, b))) =
+            (&mut self.dump, &entry, &self.deployment.last)
+        {
+            dump.push(logged(
+                self.devices[device].writer,
+                &record,
+                own,
+                *merged,
+                b,
+                entry,
+                &before,
+                &self.deployment.head.render(&[]),
+            ));
+        }
         if let (Some(candidate), Some(entry), Some((own, merged, b))) =
             (&mut self.candidate, &entry, &self.deployment.last)
         {
@@ -202,8 +221,9 @@ impl Run {
                     short(&entry.encode()),
                     short(&entry.root)
                 ));
+                let written = self.deployment.written(entry.seq).cloned();
                 for inbox in &mut self.inbox {
-                    inbox.push_back(Message::Entry(entry.clone()));
+                    inbox.push_back(Message::Entry(Box::new((entry.clone(), written.clone()))));
                 }
             }
             None => self.lines.push(format!(
@@ -222,7 +242,10 @@ impl Run {
                 break;
             };
             match message {
-                Message::Entry(entry) => self.devices[device].receive(&entry)?,
+                Message::Entry(held) => {
+                    let (entry, written) = *held;
+                    self.devices[device].receive(&entry, written.as_ref())?;
+                }
                 Message::Settled(counter, outcome) => {
                     self.devices[device].settle(counter, outcome);
                 }
@@ -480,8 +503,8 @@ fn cost(kind: &str, size: usize, edits: u64, seed: u64) -> Result<Vec<Json>, Fai
     let record = a.author(&|_| value.clone())?.ok_or("an empty seed")?;
     let (_, entry) = deployment.push(a.writer, &record, &|_| value.clone())?;
     let entry = entry.ok_or("the seed wrote nothing")?;
-    a.receive(&entry)?;
-    b.receive(&entry)?;
+    a.receive(&entry, deployment.written(entry.seq))?;
+    b.receive(&entry, deployment.written(entry.seq))?;
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut samples: BTreeMap<(String, &str), Sample> = BTreeMap::new();
     for _ in 0..edits {
@@ -546,9 +569,9 @@ fn cost(kind: &str, size: usize, edits: u64, seed: u64) -> Result<Vec<Json>, Fai
         }
         for (entry, outcome, counter, writer, name, mode) in entries {
             let start = Instant::now();
-            a.receive(&entry)?;
+            a.receive(&entry, deployment.written(entry.seq))?;
             let receive_us = micros(start);
-            b.receive(&entry)?;
+            b.receive(&entry, deployment.written(entry.seq))?;
             if writer == a.writer {
                 a.settle(counter, outcome);
             } else {
@@ -602,8 +625,8 @@ fn pipeline(
     let record = a.author(&|_| value.clone())?.ok_or("an empty seed")?;
     let (_, entry) = deployment.push(a.writer, &record, &|_| value.clone())?;
     let entry = entry.ok_or("the seed wrote nothing")?;
-    a.receive(&entry)?;
-    b.receive(&entry)?;
+    a.receive(&entry, deployment.written(entry.seq))?;
+    b.receive(&entry, deployment.written(entry.seq))?;
     let mut random = Random(11);
     let mut late: VecDeque<(Entry, u64, Outcome)> = VecDeque::new();
     let mut queued: Vec<[u32; 4]> = Vec::new();
@@ -636,7 +659,7 @@ fn pipeline(
                 }
                 match entry {
                     Some(entry) => {
-                        b.receive(&entry)?;
+                        b.receive(&entry, deployment.written(entry.seq))?;
                         late.push_back((entry, record.counter, outcome));
                     }
                     None => a.settle(record.counter, outcome),
@@ -649,7 +672,7 @@ fn pipeline(
                 mutate(kind, value, params)
             })?;
             if let Some(entry) = entry {
-                b.receive(&entry)?;
+                b.receive(&entry, deployment.written(entry.seq))?;
                 late.push_back((entry, 0, outcome));
             } else {
                 b.settle(record.counter, outcome);
@@ -659,7 +682,7 @@ fn pipeline(
             let Some((entry, counter, outcome)) = late.pop_front() else {
                 break;
             };
-            a.receive(&entry)?;
+            a.receive(&entry, deployment.written(entry.seq))?;
             if counter > 0 {
                 a.settle(counter, outcome);
             }
@@ -694,7 +717,7 @@ fn probe_edit(
     let push_us = micros(start);
     let after = pages(deployment);
     let entry = entry.ok_or("the probe settled nothing")?;
-    device.receive(&entry)?;
+    device.receive(&entry, deployment.written(entry.seq))?;
     let written: Vec<usize> = after
         .iter()
         .filter(|(id, _)| !before.contains_key(*id))
@@ -864,8 +887,8 @@ fn marks() -> Result<String, Fail> {
     let record = a.author(&|_| seed.clone())?.ok_or("no seed")?;
     let (_, entry) = deployment.push(a.writer, &record, &|_| seed.clone())?;
     let entry = entry.ok_or("no entry")?;
-    a.receive(&entry)?;
-    b.receive(&entry)?;
+    a.receive(&entry, deployment.written(entry.seq))?;
+    b.receive(&entry, deployment.written(entry.seq))?;
     let marked = text("abcdefgh", vec![bold(0.0, 6.0)]);
     let inserted = text("abcXdefgh", Vec::new());
     let mark = a.author(&|_| marked.clone())?.ok_or("no mark")?;
@@ -876,8 +899,8 @@ fn marks() -> Result<String, Fail> {
     let (outcome, entry) = deployment.push(a.writer, &mark, &|_| marked.clone())?;
     entries.extend(entry);
     for entry in &entries {
-        a.receive(entry)?;
-        b.receive(entry)?;
+        a.receive(entry, deployment.written(entry.seq))?;
+        b.receive(entry, deployment.written(entry.seq))?;
     }
     let same = Pager::default().root(&a.canonical) == Pager::default().root(&b.canonical);
     Ok(format!(
@@ -1074,11 +1097,101 @@ fn main() -> ExitCode {
 /// by pin and collects. With `EVENT` (`snapshot`, `reclaim`, `reopen`, `switch`), every ten steps
 /// each device holding an override above its pin meets that event, as the design carries it
 /// (`CARRY`) or not.
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        for nibble in [byte >> 4, byte & 0xf] {
+            out.push(char::from(b"0123456789abcdef"[usize::from(nibble)]));
+        }
+    }
+    out
+}
+
+fn chars(value: &Value) -> Vec<char> {
+    match value {
+        Value::String(text) => text.chars().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// One push as `Logged` holds it, beside its writer's `B` and the canonical text after it.
+#[expect(clippy::too_many_arguments, reason = "one push, whole")]
+fn logged(
+    writer: Writer,
+    record: &Record,
+    own: &Own,
+    merged: bool,
+    b: &Value,
+    entry: &Entry,
+    before: &Value,
+    after: &Value,
+) -> Json {
+    let mut text = chars(b);
+    let mut removed = String::new();
+    for edit in &own.edits {
+        match &edit.change {
+            sequence::Change::Insert { rank, text: put } => {
+                let at = usize::try_from(*rank).unwrap_or(0);
+                text.splice(at..at, put.chars());
+            }
+            sequence::Change::Delete { rank, len } => {
+                let at = usize::try_from(*rank).unwrap_or(0);
+                let end = at + usize::try_from(*len).unwrap_or(0);
+                removed.extend(text.drain(at..end));
+            }
+            _ => {}
+        }
+    }
+    let mut canonical = chars(before);
+    let mut erased = String::new();
+    for canon in &entry.ops {
+        match &canon.op {
+            sequence::Op::Insert {
+                rank, text: put, ..
+            } => {
+                let at = usize::try_from(*rank).unwrap_or(0);
+                canonical.splice(at..at, put.chars());
+            }
+            sequence::Op::Delete { rank, len, .. } => {
+                let at = usize::try_from(*rank).unwrap_or(0);
+                let end = at + usize::try_from(*len).unwrap_or(0);
+                erased.extend(canonical.drain(at..end));
+            }
+            _ => {}
+        }
+    }
+    json!({
+        "writer": hex(&writer.0),
+        "counter": record.counter,
+        "base": field(record).base,
+        "b": chars(b).into_iter().collect::<String>(),
+        "merged": merged,
+        "seq": entry.seq,
+        "row": {
+            "seq": entry.seq,
+            "base": own.base,
+            "writer": hex(&entry.writer.0),
+            "counter": entry.counter,
+            "head": entry.head_of.map(|(of, counter)| json!({"writer": hex(&of.0), "counter": counter})),
+            "changes": hex(&sequence::Edit::bytes(&own.edits)),
+            "removed": removed,
+            "entry": hex(&entry.encode()),
+            "erased": erased,
+            "length": chars(after).len(),
+        },
+        "text": chars(after).into_iter().collect::<String>(),
+    })
+}
+
 #[expect(clippy::too_many_lines, reason = "the driver and its report")]
 fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<String>, Fail> {
     let mut run = Run::new(kind, usize::try_from(writers)?).ok_or("no schema")?;
     let all: Vec<Writer> = run.devices.iter().map(|device| device.writer).collect();
     run.candidate = Some(v2::Candidate::new(&all));
+    let dump = std::env::var("DUMP").ok();
+    if dump.is_some() {
+        run.dump = Some(Vec::new());
+    }
     let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let event = std::env::var("EVENT").ok();
     let carry = std::env::var("CARRY").is_ok();
@@ -1144,6 +1257,9 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         run.lines.clear();
     }
     run.finish()?;
+    if let (Some(path), Some(pushes)) = (&dump, &run.dump) {
+        std::fs::write(path, Json::Array(pushes.clone()).to_string())?;
+    }
     let mut out: Vec<String> = run
         .lines
         .iter()

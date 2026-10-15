@@ -11,7 +11,9 @@ use sequence::{
 use value::{Domain, Value};
 
 /// How a push settled: its record's ops entered the log as authored, the run's own compile did
-/// (the device archives a `rejected` revision), or the run wrote nothing.
+/// (the device archives a `rejected` revision), or the run wrote nothing. A Head is its writer's
+/// own on its branch, as a merged record is: a later record's `B` folds it as the deployment
+/// wrote it (protocol §4.4, `component/sequenced/base.ts`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Outcome {
     Merge,
@@ -54,8 +56,6 @@ pub(crate) struct Deployment {
     pub(crate) rows: Vec<Row>,
     pub(crate) head: State,
     checkpoints: BTreeMap<u64, State>,
-    /// The deployment writer's next clock, which a Head outcome mints from.
-    clock: u64,
     pub(crate) work: Work,
     pub(crate) tally: Tally,
     /// The last push's settled record, whether it merged, and the text of the `B` it ran on:
@@ -75,7 +75,6 @@ impl Deployment {
             rows: Vec::new(),
             head,
             checkpoints,
-            clock: 0,
             work: Work::default(),
             tally: Tally::default(),
             last: None,
@@ -106,6 +105,13 @@ impl Deployment {
         Ok(state)
     }
 
+    /// The deployment's write a Head entry at `seq` carries, as its writer's branch replays it.
+    #[must_use]
+    pub(crate) fn written(&self, seq: u64) -> Option<&Own> {
+        let row = self.rows.get(index(seq.checked_sub(1)?))?;
+        row.head_of.and(row.own.as_ref())
+    }
+
     /// Sequence `record` from replica `writer`, whose handler `run` writes a value from the `B`
     /// it reads.
     #[expect(clippy::too_many_lines, reason = "a push, end to end")]
@@ -119,7 +125,7 @@ impl Deployment {
         let head = self.seq();
         let past: Vec<Own> = self.rows[index(base)..]
             .iter()
-            .filter(|row| row.writer == writer)
+            .filter(|row| row.of(writer))
             .filter_map(|row| row.own.clone())
             .collect();
         // The floor stands below every base an own entry the branch replays as authored stood on:
@@ -130,14 +136,14 @@ impl Deployment {
             if row.seq <= chain {
                 break;
             }
-            if let (true, Some(own)) = (row.writer == writer, &row.own) {
+            if let (true, Some(own)) = (row.of(writer), &row.own) {
                 chain = chain.min(own.base);
             }
         }
         let floor = chain + 1;
         let alone = self.rows[index(base)..]
             .iter()
-            .all(|row| row.writer == writer && row.ops.iter().all(|canon| !canon.fixup));
+            .all(|row| row.of(writer) && row.ops.iter().all(|canon| !canon.fixup));
         self.work = Work::default();
         // `B`: the head itself when nothing but this writer's own entries stand past its base;
         // otherwise canonical(S) and its own records past S, folded as its device folded them.
@@ -197,12 +203,13 @@ impl Deployment {
                 fixes,
             }
         } else {
+            let author = Writer::head(writer, record.counter);
             Own {
-                counter: head + 1,
+                counter: record.counter,
                 base,
-                clock: self.clock,
-                writer: Writer::deployment(),
-                edits: Diff::edits(view, &written, Writer::deployment(), self.clock)?,
+                clock: 0,
+                writer: author,
+                edits: Diff::edits(view, &written, author, 0)?,
                 fixes,
             }
         };
@@ -220,7 +227,7 @@ impl Deployment {
                 &own,
                 head + 1,
                 false,
-                merged.then_some(Some(head + 1)),
+                Some(Some(head + 1)),
                 &mut ops,
                 &mut scratch,
             )?;
@@ -245,16 +252,13 @@ impl Deployment {
             root: Pager::default().root(&self.head),
             ops: ops.clone(),
         };
-        if !merged {
-            self.clock += own.edits.iter().map(Edit::minted).sum::<u64>();
-        }
         self.rows.push(Row {
             seq,
             writer: own.writer,
             counter: own.counter,
             head_of: entry.head_of,
             ops,
-            own: merged.then_some(own),
+            own: Some(own),
         });
         if seq.is_multiple_of(CHECKPOINT) {
             self.checkpoints.insert(seq, self.head.clone());
@@ -291,6 +295,9 @@ pub(crate) struct Device {
     clock: u64,
     /// Records that settled without merging.
     refused: BTreeSet<u64>,
+    /// Records answered Head whose entry has not landed, by counter: their bases stay pinned, as
+    /// the entry replays on the branch at its base.
+    awaiting: BTreeMap<u64, u64>,
     pub(crate) archived: u64,
 }
 
@@ -307,6 +314,7 @@ impl Device {
             counter: 0,
             clock: 0,
             refused: BTreeSet::new(),
+            awaiting: BTreeMap::new(),
             archived: 0,
         }
     }
@@ -347,7 +355,11 @@ impl Device {
     }
 
     fn chain(&self, pending: &[&Pending]) -> Option<u64> {
-        let mut chain = pending.iter().map(|held| field(&held.record).base).min()?;
+        Some(self.reach(pending.iter().map(|held| field(&held.record).base).min()?))
+    }
+
+    fn reach(&self, from: u64) -> u64 {
+        let mut chain = from;
         for row in self.rows.iter().rev() {
             if row.seq <= chain {
                 break;
@@ -356,7 +368,7 @@ impl Device {
                 chain = chain.min(own.base);
             }
         }
-        Some(chain)
+        chain
     }
 
     pub(crate) fn view(&self) -> Result<(State, Vec<Fix>), Error> {
@@ -425,8 +437,10 @@ impl Device {
         Ok(Some(record))
     }
 
-    /// Apply a canonical entry by visible rank, its ids checked, and check its root.
-    pub(crate) fn receive(&mut self, entry: &Entry) -> Result<(), Error> {
+    /// Apply a canonical entry by visible rank, its ids checked, and check its root. `head` is
+    /// the deployment's write a Head entry of this device's record carries, which the device's
+    /// branch replays as its own.
+    pub(crate) fn receive(&mut self, entry: &Entry, head: Option<&Own>) -> Result<(), Error> {
         if entry.seq != self.seq + 1 {
             return Err(Error::mismatch(format!(
                 "entry {} after {}",
@@ -450,6 +464,13 @@ impl Device {
                 .ok_or_else(|| Error::mismatch("an own entry no record is pending for"))?;
             let pending = self.pending.remove(at);
             Some(self.own(&pending))
+        } else if let Some((_, counter)) = entry.head_of.filter(|(of, _)| *of == self.writer) {
+            self.awaiting.remove(&counter);
+            self.refuse(counter);
+            Some(
+                head.cloned()
+                    .ok_or_else(|| Error::mismatch("an own Head entry without its write"))?,
+            )
         } else {
             None
         };
@@ -469,16 +490,29 @@ impl Device {
     /// A settlement: a record that did not merge leaves the pending set, archived.
     pub(crate) fn settle(&mut self, counter: u64, outcome: Outcome) {
         if outcome != Outcome::Merge {
-            if let Some(at) = self
-                .pending
-                .iter()
-                .position(|held| held.record.counter == counter)
-            {
-                self.pending.remove(at);
-                self.refused.insert(counter);
-                self.archived += 1;
+            if outcome == Outcome::Head {
+                if let Some(held) = self
+                    .pending
+                    .iter()
+                    .find(|held| held.record.counter == counter)
+                {
+                    self.awaiting.insert(counter, field(&held.record).base);
+                }
             }
+            self.refuse(counter);
             self.forget();
+        }
+    }
+
+    fn refuse(&mut self, counter: u64) {
+        if let Some(at) = self
+            .pending
+            .iter()
+            .position(|held| held.record.counter == counter)
+        {
+            self.pending.remove(at);
+            self.refused.insert(counter);
+            self.archived += 1;
         }
     }
 
@@ -486,7 +520,12 @@ impl Device {
     fn forget(&mut self) {
         // A doomed record can still merge, and its own row is then replayed at its base.
         let pending: Vec<&Pending> = self.pending.iter().collect();
-        match self.chain(&pending) {
+        let low = pending
+            .iter()
+            .map(|held| field(&held.record).base)
+            .chain(self.awaiting.values().copied())
+            .min();
+        match low.map(|low| self.reach(low)) {
             Some(floor) => self.bases.retain(|base, _| *base >= floor),
             None => self.bases.clear(),
         }

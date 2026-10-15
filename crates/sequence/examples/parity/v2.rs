@@ -253,7 +253,7 @@ impl Race {
                     );
                     device
                         .text
-                        .apply(&mut device.nodes, op, tag)
+                        .apply(&mut device.nodes, op, tag, None)
                         .map_err(|error| error.to_string())?;
                 }
             }
