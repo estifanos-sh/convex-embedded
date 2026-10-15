@@ -63,15 +63,18 @@ impl File<'_> {
         })
     }
 
-    /// Chunk `index` of `content`, or `None` once the bytes are gone: a body read across calls
-    /// whose file was deleted between them reads as absent.
-    pub fn chunk(&self, content: u64, index: u32) -> Result<Option<Vec<u8>>, StorageError> {
+    /// Hands chunk `index` of `content` to `visit`, borrowed where the engine keeps it; `false`
+    /// once the bytes are gone: a body read across calls whose file was deleted between them reads
+    /// as absent.
+    pub fn chunk(
+        &self,
+        content: u64,
+        index: u32,
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<bool, StorageError> {
         self.store.read(|txn| {
-            let mut out = None;
-            txn.driver.keys(&mut |keys| {
-                keys.chunk_read(content, index, &mut |bytes| out = Some(bytes.to_vec()))
-            })?;
-            Ok(out)
+            txn.driver
+                .keys(&mut |keys| keys.chunk_read(content, index, visit))
         })
     }
 

@@ -114,6 +114,23 @@ impl Reply {
         out
     }
 
+    /// The reply that answers `bytes`, written once.
+    #[must_use]
+    pub fn some(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Self::ok(1 + Writer::width(bytes.len() as u64) + bytes.len());
+        out.byte(1);
+        out.bytes(bytes);
+        out.finish()
+    }
+
+    /// The reply that answers no bytes.
+    #[must_use]
+    pub fn none() -> Vec<u8> {
+        let mut out = Self::ok(1);
+        out.byte(0);
+        out.finish()
+    }
+
     /// The reply to a call that answers nothing.
     #[must_use]
     pub fn done(result: Result<(), Failure>) -> Vec<u8> {

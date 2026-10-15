@@ -181,7 +181,11 @@ impl StoreHost {
     /// transfer the module streams; `None` past its last.
     pub(crate) fn chunk(&self, content: u64, index: u32) -> BridgeResult<Option<Vec<u8>>> {
         self.run(Box::new(move |store| {
-            Ok(store.file().chunk(content, index)?)
+            let mut out = None;
+            store
+                .file()
+                .chunk(content, index, &mut |bytes| out = Some(bytes.to_vec()))?;
+            Ok(out)
         }))
     }
 
@@ -227,8 +231,11 @@ impl StoreHost {
             |error: std::io::Error| BridgeError::Host(format!("file export failed: {error}"));
         let mut file = std::fs::File::create(&partial).map_err(failed)?;
         let mut index = 0u32;
-        while let Some(chunk) = store.file().chunk(body.content, index)? {
-            std::io::Write::write_all(&mut file, &chunk).map_err(failed)?;
+        let mut written = Ok(());
+        while store.file().chunk(body.content, index, &mut |chunk| {
+            written = std::io::Write::write_all(&mut file, chunk);
+        })? {
+            std::mem::replace(&mut written, Ok(())).map_err(failed)?;
             index += 1;
         }
         drop(file);

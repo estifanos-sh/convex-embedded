@@ -353,12 +353,32 @@ class Rust:
             case _:
                 return self.enum(shape, writes=writes, reads=reads)
 
+    @staticmethod
+    def streamed(operation: Operation) -> bool:
+        """Whether a store operation answers bytes or nothing.
+
+        Its handler hands them to a sink that writes them straight into the reply, so they are
+        copied once, from where the store reads them.
+        """
+        returns = operation.returns
+        return (
+            returns is not None
+            and returns.kind == "option"
+            and returns.wrapped.kind == "scalar"
+            and returns.wrapped.name == "bytes"
+        )
+
     def signature(self, operation: Operation, *, awaited: bool = False) -> str:
         args = "".join(
             f", {self.field(n)}: "
             + (self.type(e, chr(39) + "_") if awaited else self.parameter(e)[0])
             for n, e in operation.args
         )
+        if not awaited and self.streamed(operation):
+            return (
+                f"fn {self.snake(operation.path)}(&self{args}, bytes: &mut dyn FnMut(&[u8])) "
+                "-> Result<(), Failure>"
+            )
         returns = "()" if operation.returns is None else self.type(operation.returns)
         result = f"Result<{returns}, Failure>"
         if awaited:
@@ -388,13 +408,23 @@ class Rust:
             f"    let {self.local(n)} = {self.parameter(e)[1]};\n" for n, e in operation.args
         )
         names = ", ".join(self.local(name) for name, _ in operation.args)
-        call = f"handler.{self.snake(operation.path)}({names})"
-        return (
+        head = (
             "#[inline(never)]\n"
             f"fn answer_{self.snake(operation.path)}<H: Handler>(\n"
             "    handler: &H,\n    input: &mut Reader<'_>,\n) -> Result<Vec<u8>, Refusal> {\n"
-            f"{reads}    input.finish()?;\n    Ok({self.reply(operation, call)})\n}}\n\n"
+            f"{reads}    input.finish()?;\n"
         )
+        if self.streamed(operation):
+            sink = "&mut |bytes| {\n        reply = Some(Reply::some(bytes));\n    }"
+            return (
+                f"{head}    let mut reply = None;\n"
+                f"    let answered = handler.{self.snake(operation.path)}({names}, {sink});\n"
+                "    Ok(match answered {\n"
+                "        Ok(()) => reply.unwrap_or_else(Reply::none),\n"
+                "        Err(failure) => Reply::failed(failure),\n    })\n}\n\n"
+            )
+        call = f"handler.{self.snake(operation.path)}({names})"
+        return f"{head}    Ok({self.reply(operation, call)})\n}}\n\n"
 
     @staticmethod
     def numbers(numbers: list[int]) -> str:

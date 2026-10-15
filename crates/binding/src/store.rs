@@ -1270,8 +1270,14 @@ impl Handler for EmbeddedStore {
         }))
     }
 
-    fn file_chunk(&self, content_id: i64, index: u32) -> Result<Option<Vec<u8>>, Failure> {
-        Ok(self.file().chunk(content(content_id)?, index)?)
+    fn file_chunk(
+        &self,
+        content_id: i64,
+        index: u32,
+        bytes: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), Failure> {
+        self.file().chunk(content(content_id)?, index, bytes)?;
+        Ok(())
     }
 
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure> {

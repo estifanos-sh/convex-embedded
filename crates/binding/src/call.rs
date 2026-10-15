@@ -2141,7 +2141,12 @@ pub trait Handler {
     fn file_discard(&self, stage: i64) -> Result<(), Failure>;
     fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure>;
     fn file_body(&self, sha256: String) -> Result<Option<FileBody>, Failure>;
-    fn file_chunk(&self, content: i64, index: u32) -> Result<Option<Vec<u8>>, Failure>;
+    fn file_chunk(
+        &self,
+        content: i64,
+        index: u32,
+        bytes: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), Failure>;
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure>;
     fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
     fn file_list(&self, walk: Walk) -> Result<Vec<FileMetadata>, Failure>;
@@ -3347,19 +3352,12 @@ fn answer_file_chunk<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
     let content = input.i64()?;
     let index = input.u32()?;
     input.finish()?;
-    Ok(match handler.file_chunk(content, index) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.bytes(v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::ok(size.size());
-            encode(&mut reply);
-            reply.finish()
-        }
+    let mut reply = None;
+    let answered = handler.file_chunk(content, index, &mut |bytes| {
+        reply = Some(Reply::some(bytes));
+    });
+    Ok(match answered {
+        Ok(()) => reply.unwrap_or_else(Reply::none),
         Err(failure) => Reply::failed(failure),
     })
 }
