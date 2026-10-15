@@ -101,7 +101,7 @@ enum Roots {
 
 fn encode(op: &OpForm) -> Vec<u8> {
     Op {
-        container: 0,
+        path: Vec::new(),
         form: op.clone(),
     }
     .encode()
@@ -635,7 +635,7 @@ pub(super) fn replay(path: &str, writers: usize, k: usize, rich: bool) -> Result
         for edit in &entry.rec.edits {
             let mut out = value::Writer::new();
             Edit {
-                container: 0,
+                path: Vec::new(),
                 form: edit.clone(),
             }
             .write(&mut out);

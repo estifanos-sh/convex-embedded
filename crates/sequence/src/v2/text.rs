@@ -27,7 +27,7 @@ use crate::op::Change;
 
 use super::codec;
 use super::frame::{Frame, Override};
-use super::integrate::Integrate;
+use super::lane::Lane;
 use super::marks::{MarkEdit, MarkOp, Marks};
 use super::mint::Mint;
 use super::ops::{EditForm, OpForm};
@@ -37,7 +37,7 @@ use super::rope::Rope;
 use super::run::Run;
 use super::store::{Nodes, Tree};
 use super::summary::Lazy;
-use super::tag::{Tag, Under};
+use super::tag::Tag;
 use super::view::{Hashes, Item, Leaf, View};
 
 /// A scalar run a leaf holds at most, and the clocks leaves are cut at.
@@ -582,37 +582,16 @@ impl Text {
     }
 
     fn ends(&self, first: &Id, last: &Id) -> Result<(Spot, Spot), Error> {
-        let low = self
-            .order
-            .locate(first)?
-            .ok_or_else(|| Error::mismatch("a delete of an id the text does not hold"))?;
-        let high = self
-            .order
-            .locate(last)?
-            .ok_or_else(|| Error::mismatch("a delete of an id the text does not hold"))?;
-        Ok((low, high))
+        Lane::ends(&self.order, first, last)
     }
 
     /// Take out the items from `low` through `high`, two reads of this version.
     fn delete(&mut self, low: &Spot, high: &Spot, tag: Tag) -> Result<(u64, u64), Error> {
-        let from = low.visible;
-        let to = high.visible + u64::from(high.run.visible());
-        if !low.run.visible() || !high.run.visible() || to <= from {
-            return Err(Error::mismatch(
-                "a delete interval whose ends do not render",
-            ));
-        }
+        let (from, to) = Lane::ranks(low, high)?;
         if let Some(rich) = &mut self.rich {
             rich.removing(&self.order, from, to)?;
         }
-        self.order.tag(
-            low.total,
-            high.total + 1,
-            Lazy {
-                delete: Some(tag),
-                ..Lazy::default()
-            },
-        )?;
+        self.lane().take(low, high, tag, false)?;
         if let Some(rich) = &mut self.rich {
             rich.removed(&self.order, from, to)?;
         }
@@ -677,8 +656,7 @@ impl Text {
                 first,
                 text,
             } => {
-                let frame =
-                    Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
+                let frame = self.lane().frame(placing)?;
                 let spot =
                     |id: &Option<Id>| -> Result<Option<Spot>, Error> {
                         match id {
@@ -698,6 +676,14 @@ impl Text {
         }
     }
 
+    fn lane(&mut self) -> Lane<'_> {
+        Lane {
+            order: &mut self.order,
+            overrides: &mut self.overrides,
+            marks: &mut self.marks,
+        }
+    }
+
     /// Place an insert whose origins stand at `left` and `right`: the cursors a read of this
     /// version took, which integration and the insert both work from.
     fn insert(
@@ -709,53 +695,25 @@ impl Text {
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
-        let placement = Integrate {
-            order: &self.order,
-            frame,
-            base: placing.base,
-        }
-        .place(left.as_ref(), right.as_ref())?;
+        let placement = self
+            .lane()
+            .integrate(frame, (left.as_ref(), right.as_ref()), placing)?;
         let tag = Tag::new(placing.seq, *op);
         *op += 1;
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
         let canon = placement.cursor.as_ref().map(Spot::id);
-        let mut run = Run::new(first, len, canon, placement.depth, tag);
-        if placing.own && first.writer != placing.writer {
-            run.extra().owner = Some(placing.writer);
-        }
-        if placing.own && placement.pred != canon {
-            let under = placement.pred.map_or(Under::Start, Under::After);
-            run.extra().under = Some(under);
-            self.overrides.push(Override {
-                writer: placing.writer,
-                first,
-                under,
-                placed: tag,
-            });
-        }
-        let under = run.under();
-        let at = placement.cursor.as_ref().map_or(0, |spot| spot.total + 1);
+        let run = Run::new(first, len, canon, placement.depth, tag);
         let cut = match &mut self.rich {
             Some(rich) => rich.inserting(&self.order, placement.rank)?,
             None => Vec::new(),
         };
-        self.order.insert_after(placement.cursor.as_ref(), run)?;
+        let origins = [left.map(|spot| spot.id()), right.map(|spot| spot.id())];
+        self.lane().insert(&placement, run, origins, placing)?;
         if let Some(rich) = &mut self.rich {
             rich.inserted(&self.order, placement.rank, u64::from(len), &cut)?;
         }
         self.content.insert(placement.rank, text);
         self.touch(placement.rank, 0, u64::from(len));
-        if placing.names {
-            let origins = [left.map(|spot| spot.id()), right.map(|spot| spot.id())];
-            self.name(
-                at,
-                u64::from(len),
-                placement.rank,
-                &origins,
-                under,
-                placing.seq,
-            )?;
-        }
         Ok(vec![Placed {
             op: OpForm::Text(TextOp::Insert {
                 left: canon,
@@ -776,7 +734,7 @@ impl Text {
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
-        let frame = Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
+        let frame = self.lane().frame(placing)?;
         let intervals = Resolve {
             order: &self.order,
             writer: placing.writer,
@@ -819,33 +777,7 @@ impl Text {
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
-        let frame = Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
-        let resolve = Resolve {
-            order: &self.order,
-            writer: placing.writer,
-            base: placing.base,
-        };
-        let passed = if placing.own {
-            resolve.passed(&frame, &ends.0, &ends.1)?
-        } else {
-            Vec::new()
-        };
-        let intervals = resolve.intervals(&frame, &ends.0, &ends.1)?;
-        if !passed.is_empty() {
-            let writer = placing.writer;
-            let seq = placing.seq;
-            for (from, to) in &passed {
-                self.order.update(*from, *to, &mut |run| {
-                    run.extra().authored.push((writer, seq));
-                })?;
-            }
-            self.marks.push(Mark {
-                writer,
-                seq,
-                first: range.first,
-                last: range.last,
-            });
-        }
+        let (intervals, passed) = self.lane().select(range, &ends, placing)?;
         let mut out = Vec::with_capacity(intervals.len());
         let mut held = (passed.is_empty() && intervals.len() == 1).then_some(ends);
         for interval in intervals {
@@ -868,42 +800,6 @@ impl Text {
         Ok(out)
     }
 
-    /// Raise `named` to `seq` (§8.3) on what the placement at `at` can be read through: its
-    /// resolved origins, the tombstones between it and the next visible item, and its override's
-    /// target. Each is one lazy raise.
-    fn name(
-        &mut self,
-        at: u64,
-        len: u64,
-        rank: u64,
-        origins: &[Option<Id>],
-        under: Option<Under>,
-        seq: u64,
-    ) -> Result<(), Error> {
-        let raise = Lazy {
-            named: seq,
-            ..Lazy::default()
-        };
-        let gap = at + len;
-        let next = self
-            .order
-            .seek_visible(rank + len)?
-            .map_or_else(|| self.order.total(), |spot| spot.total);
-        if next > gap {
-            self.order.tag(gap, next, raise)?;
-        }
-        let target = match under {
-            Some(Under::After(id)) => Some(id),
-            _ => None,
-        };
-        for id in origins.iter().flatten().chain(target.iter()) {
-            if let Some(spot) = self.order.locate(id)? {
-                self.order.tag(spot.total, spot.total + 1, raise)?;
-            }
-        }
-        Ok(())
-    }
-
     /// Resolve a record's positional changes on this `B` (its writer's branch at `base`, its
     /// in-flight records folded), applying each as it goes: the record's edits.
     pub fn resolve(
@@ -914,82 +810,92 @@ impl Text {
     ) -> Result<Vec<EditForm>, Error> {
         let mut out = Vec::with_capacity(changes.len());
         let mut op = 0u32;
-        for (index, change) in changes.iter().enumerate() {
-            match change {
-                Change::Insert { rank, text } => {
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let frame =
-                        Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
-                    let ends = Resolve {
-                        order: &self.order,
-                        writer: placing.writer,
-                        base: placing.base,
-                    }
-                    .gap(&frame, u64::from(*rank))?;
-                    let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-                    let first = mint.take(len);
-                    let (left, right) =
-                        (ends.0.as_ref().map(Spot::id), ends.1.as_ref().map(Spot::id));
-                    self.insert(&frame, ends, first, text, placing, &mut op)?;
-                    out.push(EditForm::Text(TextEdit::Insert {
-                        left,
-                        right,
-                        first,
-                        text: text.clone(),
-                    }));
-                }
-                Change::Delete { rank, len } => {
-                    if *len == 0 {
-                        continue;
-                    }
-                    let ends = Resolve {
-                        order: &self.order,
-                        writer: placing.writer,
-                        base: placing.base,
-                    }
-                    .range(u64::from(*rank), u64::from(*len))?;
-                    let range = Range {
-                        first: ends.0.id(),
-                        last: ends.1.id(),
-                        frame: u32::try_from(index).unwrap_or(u32::MAX),
-                    };
-                    self.select(&range, ends, placing, &mut op)?;
-                    out.push(EditForm::Text(TextEdit::Delete(range)));
-                }
-                Change::Mark {
-                    from,
-                    to,
-                    key,
-                    value,
-                    ..
-                } if self.rich.is_some() => {
-                    if to <= from {
-                        continue;
-                    }
-                    let ends = Resolve {
-                        order: &self.order,
-                        writer: placing.writer,
-                        base: placing.base,
-                    }
-                    .range(u64::from(*from), u64::from(to - from))?;
-                    let edit = MarkEdit {
-                        range: Range {
-                            first: ends.0.id(),
-                            last: ends.1.id(),
-                            frame: u32::try_from(index).unwrap_or(u32::MAX),
-                        },
-                        key: key.clone(),
-                        value: value.clone(),
-                    };
-                    self.marking(&edit, &ends, placing, &mut op)?;
-                    out.push(EditForm::Mark(edit));
-                }
-                _ => return Err(Error::invalid("a change a text does not take")),
-            }
+        for (index, change) in (0u32..).zip(changes) {
+            out.extend(self.resolve_one(index, change, placing, mint, &mut op)?);
         }
         Ok(out)
+    }
+
+    /// Resolve the record's `index`-th change, numbering its ops on from `op`.
+    pub fn resolve_one(
+        &mut self,
+        index: u32,
+        change: &Change,
+        placing: &Placing,
+        mint: &mut Mint,
+        op: &mut u32,
+    ) -> Result<Option<EditForm>, Error> {
+        match change {
+            Change::Insert { rank, text } => {
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                let frame = self.lane().frame(placing)?;
+                let ends = Resolve {
+                    order: &self.order,
+                    writer: placing.writer,
+                    base: placing.base,
+                }
+                .gap(&frame, u64::from(*rank))?;
+                let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
+                let first = mint.take(len);
+                let (left, right) = (ends.0.as_ref().map(Spot::id), ends.1.as_ref().map(Spot::id));
+                self.insert(&frame, ends, first, text, placing, op)?;
+                Ok(Some(EditForm::Text(TextEdit::Insert {
+                    left,
+                    right,
+                    first,
+                    text: text.clone(),
+                })))
+            }
+            Change::Delete { rank, len } => {
+                if *len == 0 {
+                    return Ok(None);
+                }
+                let ends = Resolve {
+                    order: &self.order,
+                    writer: placing.writer,
+                    base: placing.base,
+                }
+                .range(u64::from(*rank), u64::from(*len))?;
+                let range = Range {
+                    first: ends.0.id(),
+                    last: ends.1.id(),
+                    frame: index,
+                };
+                self.select(&range, ends, placing, op)?;
+                Ok(Some(EditForm::Text(TextEdit::Delete(range))))
+            }
+            Change::Mark {
+                from,
+                to,
+                key,
+                value,
+                ..
+            } if self.rich.is_some() => {
+                if to <= from {
+                    return Ok(None);
+                }
+                let ends = Resolve {
+                    order: &self.order,
+                    writer: placing.writer,
+                    base: placing.base,
+                }
+                .range(u64::from(*from), u64::from(to - from))?;
+                let edit = MarkEdit {
+                    range: Range {
+                        first: ends.0.id(),
+                        last: ends.1.id(),
+                        frame: index,
+                    },
+                    key: key.clone(),
+                    value: value.clone(),
+                };
+                self.marking(&edit, &ends, placing, op)?;
+                Ok(Some(EditForm::Mark(edit)))
+            }
+            _ => Err(Error::invalid("a change a text does not take")),
+        }
     }
 }
 

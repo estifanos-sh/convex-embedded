@@ -56,6 +56,20 @@ impl Writer {
         bytes[1..].copy_from_slice(&digest[..16]);
         Self(bytes)
     }
+
+    /// The writer a tree move's placement `key` is put back under when the cycle law reverts it,
+    /// at clock 0: `0x02 ‖ H(author, lp("revert") ‖ lp(key))[..16]`. A placement is reverted at
+    /// most once, so the key it puts back is fresh.
+    #[must_use]
+    pub fn revert(key: &Id) -> Self {
+        let mut hasher = Hasher::new(Domain::AUTHOR);
+        hasher.bytes(b"revert").bytes(&key.bytes());
+        let digest = hasher.finish();
+        let mut bytes = [0u8; WRITER];
+        bytes[0] = 0x02;
+        bytes[1..].copy_from_slice(&digest[..16]);
+        Self(bytes)
+    }
 }
 
 /// `writer ‖ u64be(clock)`: an element named by its writer's clock, which the writer's replica

@@ -294,7 +294,7 @@ impl Deployment {
         for edit in &placed_edits {
             match self.head.place(edit, &placing, &mut op) {
                 Ok(placed) => ops.extend(placed.into_iter().map(|placed| v2::Op {
-                    container: 0,
+                    path: Vec::new(),
                     form: placed.op,
                 })),
                 Err(error) => self.counts.fail(format!("place {counter}: {error}")),
@@ -328,7 +328,7 @@ impl Deployment {
                     resolved: placed_edits
                         .iter()
                         .map(|edit| v2::Edit {
-                            container: 0,
+                            path: Vec::new(),
                             form: edit.clone(),
                         })
                         .collect(),
@@ -520,7 +520,7 @@ impl Deployment {
                 root,
                 ops: Vec::new(),
                 resolved: vec![v2::Op {
-                    container: 0,
+                    path: Vec::new(),
                     form: OpForm::Drop(drops),
                 }],
             };

@@ -326,7 +326,7 @@ impl Shared {
         let resolved: Vec<v2::Edit> = edits
             .into_iter()
             .map(|form| v2::Edit {
-                container: CONTAINER,
+                path: Vec::new(),
                 form,
             })
             .collect();

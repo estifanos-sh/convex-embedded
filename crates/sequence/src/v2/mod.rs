@@ -19,9 +19,11 @@
 
 pub mod codec;
 pub mod collect;
+pub mod field;
 pub mod frame;
 pub mod integrate;
 pub mod keyed;
+pub mod lane;
 pub mod list;
 pub mod marks;
 pub mod mint;
@@ -37,10 +39,11 @@ pub mod text;
 pub mod tree;
 pub mod view;
 
+pub use field::{Container, Field};
 pub use frame::{Frame, Override, Segment};
 pub use integrate::{absent, known, Integrate, Placement, FOLD};
-pub use keyed::KeyedEdit;
-pub use list::{ListEdit, ListOp};
+pub use keyed::{KeyedEdit, Map, Set};
+pub use list::{Content, List, ListEdit, ListOp, Settle, Sibling};
 pub use marks::{MarkEdit, MarkOp};
 pub use mint::Mint;
 pub use ops::{Edit, EditForm, Op, OpForm};

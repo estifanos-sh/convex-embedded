@@ -332,7 +332,7 @@ impl Samples {
     fn resolved() -> Vec<v2::Edit> {
         vec![
             v2::Edit {
-                container: 0,
+                path: Vec::new(),
                 form: EditForm::Text(TextEdit::Insert {
                     left: Some(Self::id(1)),
                     right: None,
@@ -341,7 +341,7 @@ impl Samples {
                 }),
             },
             v2::Edit {
-                container: 0,
+                path: Vec::new(),
                 form: EditForm::Text(TextEdit::Delete(Range {
                     first: Self::id(1),
                     last: Self::id(2),

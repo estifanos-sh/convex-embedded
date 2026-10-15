@@ -1,13 +1,15 @@
 //! One order-tree entry (architecture v2 §3.1): a run of key-consecutive placements with one
 //! parent and one placing entry. Item `i` of a run is a child of item `i - 1`, so a run is a
 //! chain in the origin tree and its items' depths rise by one. What few runs carry (a move's
-//! item, an override, a retraction, FIX 4 marks) is boxed apart, so a page of runs stays small to
-//! copy along a write's path.
+//! item, an override, a retraction, FIX 4 marks) is held apart behind a count, so a page of runs
+//! stays small to copy along a write's path and a copy shares it.
 //!
 //! A run keeps no origins: an author's own items are known to every record of its writer, so its
 //! resolved origins are never read, and every other branch derives them from the tree. What drop
 //! rule 3 asks of them, whether a placement above the floor names a tombstone, is the `named`
 //! watermark its placement raised.
+
+use std::sync::Arc;
 
 use crate::id::{Id, Writer};
 
@@ -25,6 +27,10 @@ pub struct Extra {
     /// The writer whose branch placed the run as its own when its items are another writer's:
     /// a Head written for that writer's record, minted under the record's Head writer.
     pub owner: Option<Writer>,
+    /// A list or tree placement's successor: the item's next placement, in placement order.
+    pub next: Option<Id>,
+    /// On an item's first placement, once it has others: its newest placement.
+    pub latest: Option<Id>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,7 +54,7 @@ pub struct Run {
     pub dropped: Option<u64>,
     /// The newest seq a placement made the run readable at (§8.3).
     pub named: u64,
-    pub extra: Option<Box<Extra>>,
+    pub extra: Option<Arc<Extra>>,
 }
 
 impl Run {
@@ -141,9 +147,10 @@ impl Run {
         self.deleted.is_none() && self.retracted().is_none()
     }
 
-    /// The boxed fields, made when first written.
+    /// The shared fields, made when first written, and copied when a clone of the run shares
+    /// them: a run's clone, as every read of one takes, copies no extra.
     pub fn extra(&mut self) -> &mut Extra {
-        self.extra.get_or_insert_with(Box::default)
+        Arc::make_mut(self.extra.get_or_insert_with(Arc::default))
     }
 
     /// Drop the box once it holds nothing.
@@ -173,12 +180,14 @@ impl Run {
         tail.dropped = self.dropped;
         tail.named = self.named;
         if let Some(extra) = &self.extra {
-            tail.extra = Some(Box::new(Extra {
+            tail.extra = Some(Arc::new(Extra {
                 item: extra.item.map(|item| item.add(at)),
                 under: None,
                 retracted: extra.retracted,
                 authored: extra.authored.clone(),
                 owner: extra.owner,
+                next: None,
+                latest: None,
             }));
             tail.settle();
         }
@@ -282,11 +291,15 @@ impl Run {
             && self.sloped(next).is_some()
             && next.dropped == self.dropped
             && next.named == self.named
-            && self.extra.as_ref().is_none_or(|extra| extra.item.is_none())
-            && next
-                .extra
-                .as_ref()
-                .is_none_or(|extra| extra.item.is_none() && extra.under.is_none())
+            && self.extra.as_ref().is_none_or(|extra| {
+                extra.item.is_none() && extra.next.is_none() && extra.latest.is_none()
+            })
+            && next.extra.as_ref().is_none_or(|extra| {
+                extra.item.is_none()
+                    && extra.under.is_none()
+                    && extra.next.is_none()
+                    && extra.latest.is_none()
+            })
             && next.retracted() == self.retracted()
             && next.authored() == self.authored()
             && next.author() == self.author()
@@ -296,7 +309,7 @@ impl Run {
 impl Run {
     /// `first u32(len) u32(depth) opt(parent) tag(placed) opt(tag(deleted)) opt(u64(dropped))
     /// u64(named) opt(extra)`, `extra := opt(item) opt(under) opt(tag(retracted))
-    /// count (writer u64(seq))* opt(writer)`, `under := 0x00 | 0x01 id`.
+    /// count (writer u64(seq))* opt(writer) opt(next) opt(latest)`, `under := 0x00 | 0x01 id`.
     pub fn write(&self, out: &mut value::Writer) {
         codec::id(out, &self.first);
         out.u32(self.len);
@@ -330,6 +343,8 @@ impl Run {
                 out.u64(*seq);
             }
             out.option(extra.owner.as_ref(), &mut |out, owner| out.raw(&owner.0));
+            codec::opt_id(out, extra.next.as_ref());
+            codec::opt_id(out, extra.latest.as_ref());
         });
     }
 
@@ -392,9 +407,11 @@ impl Run {
                     retracted,
                     authored,
                     owner,
+                    next: codec::read_opt_id(reader)?,
+                    latest: codec::read_opt_id(reader)?,
                 })
             })?
-            .map(Box::new);
+            .map(Arc::new);
         Ok(run)
     }
 }

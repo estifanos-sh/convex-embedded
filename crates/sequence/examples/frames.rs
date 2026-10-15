@@ -7,8 +7,8 @@ use sequence::text::pages::Tree;
 use sequence::text::pieces::Pieces;
 use sequence::text::visible::Run;
 use sequence::v2::{
-    self, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm, Range,
-    TextEdit, TextOp,
+    self, Content, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm,
+    Range, TextEdit, TextOp,
 };
 use sequence::{
     Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Memory, Op, Own,
@@ -135,7 +135,7 @@ fn main() {
     // A text's edits in the v2 record form: an insert by its origins, a framed range.
     let resolved = vec![
         v2::Edit {
-            container: 0,
+            path: Vec::new(),
             form: EditForm::Text(TextEdit::Insert {
                 left: Some(id(1)),
                 right: Some(id(4)),
@@ -144,7 +144,7 @@ fn main() {
             }),
         },
         v2::Edit {
-            container: 0,
+            path: Vec::new(),
             form: EditForm::Text(TextEdit::Delete(Range {
                 first: id(1),
                 last: id(3),
@@ -268,7 +268,7 @@ fn main() {
         ops: Vec::new(),
         resolved: vec![
             v2::Op {
-                container: 0,
+                path: Vec::new(),
                 form: OpForm::Text(TextOp::Insert {
                     left: None,
                     first: id(1),
@@ -276,14 +276,14 @@ fn main() {
                 }),
             },
             v2::Op {
-                container: 0,
+                path: Vec::new(),
                 form: OpForm::Text(TextOp::Delete(Interval {
                     first: id(2),
                     last: id(2),
                 })),
             },
             v2::Op {
-                container: 0,
+                path: Vec::new(),
                 form: OpForm::Drop(vec![(id(9), 3)]),
             },
         ],
@@ -310,8 +310,20 @@ fn main() {
         Ok(own) => line("head.resolved", &Edits::resolved_bytes(&own.resolved)),
         Err(_) => println!("head.resolved refused"),
     }
-    // Every other kind's v2 forms, each in a container of its own: what a record and an entry
-    // carry once every kind is resolved (wave 3).
+    // Every other kind's v2 forms, each in a container of its own, named by its path: a map's
+    // key, or a key under a tree node, what a record and an entry carry once every kind is
+    // resolved (wave 3).
+    let path = |at: u32| -> sequence::Path {
+        if at % 2 == 1 {
+            vec![Step::Key(format!("c{at}"))]
+        } else {
+            vec![
+                Step::Key("blocks".to_owned()),
+                Step::Item(id(u64::from(at))),
+                Step::Key("content".to_owned()),
+            ]
+        }
+    };
     let kinds = vec![
         EditForm::Mark(MarkEdit {
             range: Range {
@@ -364,7 +376,10 @@ fn main() {
     ];
     let kinds: Vec<v2::Edit> = (1u32..)
         .zip(kinds)
-        .map(|(container, form)| v2::Edit { container, form })
+        .map(|(at, form)| v2::Edit {
+            path: path(at),
+            form,
+        })
         .collect();
     match Edits::decode_resolved(&Edits::resolved_bytes(&kinds)) {
         Ok(read) => {
@@ -388,7 +403,10 @@ fn main() {
         OpForm::List(ListOp::Place {
             parent: Some(item),
             left: Some(id(5)),
-            items: vec![(id(20), Some(Value::Int64(2))), (id(5), None)],
+            items: vec![
+                (id(20), Content::Value(Value::Int64(2))),
+                (id(5), Content::Item(id(4))),
+            ],
         }),
         OpForm::List(ListOp::Retract(Interval {
             first: id(5),
@@ -416,7 +434,10 @@ fn main() {
         ops: Vec::new(),
         resolved: (1u32..)
             .zip(forms)
-            .map(|(container, form)| v2::Op { container, form })
+            .map(|(at, form)| v2::Op {
+                path: path(at),
+                form,
+            })
             .collect(),
     };
     match Entry::decode(&every.encode()) {

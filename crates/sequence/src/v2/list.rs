@@ -1,16 +1,41 @@
-//! Lists and their moves (architecture v2 §4.3, §4.4): an order tree of placements, each keyed by
-//! its item's id (a first placement) or by the id its move minted (D11), and a view tree of items
-//! by id. A retraction is a framed range, lazily tagged (`retractTag`) and materialized onto an
-//! item's first placement as its `retracted` flag (§8.6). Wave 3 (`lists`) builds placement,
-//! retraction, moves, fixups and view repairs; this module holds the forms and their bytes, which a
-//! tree's sibling lists share (§4.5).
+//! Lists, trees and their moves (architecture v2 §4.3–§4.5): each sibling list (a list's one, a
+//! tree's one per parent node) is an order tree of placements and a view tree of the items they
+//! render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)` for
+//! a tree node. A placement is keyed by its item's id (a first placement) or by the id its move
+//! minted (D11), a moved item's placements chained in placement order (`next`) from its first,
+//! which names its newest (`latest`). A retraction tags its placements lazily (`retractTag`); a
+//! tree node's flag is its newest placement's, and a descendant is retracted only when a law reads
+//! it (FIX 1).
+//!
+//! The sequencer's laws run once a record's edits have placed: an item placed again after it was
+//! retracted is taken out, an item a retraction named that a concurrent move placed elsewhere is
+//! taken out there, and a moved item keeps its newest placement alone. At the head alone a tree
+//! move that closes a cycle is put back where it stood (the cycle law); a `B`'s fold is a view,
+//! placed at seqs past `FOLD`, which makes the same repairs and keeps any cycle.
+
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
-use crate::id::Id;
+use crate::digest::{Digest, Grammar};
+use crate::error::Error;
+use crate::id::{Id, Writer};
+use crate::op::Change;
+use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 
 use super::codec;
-use super::resolve::{Interval, Range};
+use super::frame::Override;
+use super::integrate::FOLD;
+use super::lane::Lane;
+use super::mint::Mint;
+use super::ops::OpForm;
+use super::order::{Order, Spot};
+use super::resolve::{Interval, Range, Resolve};
+use super::run::Run;
+use super::tag::Tag;
+use super::text::{Mark, Placed, Placing};
+use super::view::{Hashes, Leaf, View};
 
 /// A list or tree edit as a record carries it.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,15 +60,23 @@ pub enum ListEdit {
     },
 }
 
+/// What a placement places: a fresh item and its value (a plain value, or a map item's plain
+/// fields), or an existing item, which a move or the cycle law places again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Content {
+    Value(Value),
+    Item(Id),
+}
+
 /// A list or tree op as a canonical entry carries it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ListOp {
-    /// `0x04 opt(parent) opt(left) count (key opt(value))*`: right after `left`; an existing
-    /// item's placement carries its key and no value, its run naming the item.
+    /// `0x04 opt(parent) opt(left) count (key (0x00 value | 0x01 item))*`: right after `left`,
+    /// each placement keyed by its own key.
     Place {
         parent: Option<Id>,
         left: Option<Id>,
-        items: Vec<(Id, Option<Value>)>,
+        items: Vec<(Id, Content)>,
     },
     /// `0x05 interval`: one head interval of a retraction.
     Retract(Interval),
@@ -151,9 +184,18 @@ impl ListOp {
                 codec::opt_id(out, parent.as_ref());
                 codec::opt_id(out, left.as_ref());
                 out.count(items.len());
-                for (key, value) in items {
+                for (key, content) in items {
                     codec::id(out, key);
-                    codec::opt_value(out, value.as_ref());
+                    match content {
+                        Content::Value(value) => {
+                            out.byte(0);
+                            value.write(out);
+                        }
+                        Content::Item(item) => {
+                            out.byte(1);
+                            codec::id(out, item);
+                        }
+                    }
                 }
             }
             Self::Retract(interval) => {
@@ -180,7 +222,12 @@ impl ListOp {
                 let count = reader.count()?;
                 let mut items = Vec::with_capacity(count.min(256));
                 for _ in 0..count {
-                    items.push((codec::read_id(reader)?, codec::read_opt_value(reader)?));
+                    let key = codec::read_id(reader)?;
+                    let content = match reader.tag(2)? {
+                        0 => Content::Value(Value::read(reader)?),
+                        _ => Content::Item(codec::read_id(reader)?),
+                    };
+                    items.push((key, content));
                 }
                 Ok(Self::Place {
                     parent,
@@ -204,4 +251,1174 @@ impl ListOp {
             }
         }
     }
+}
+
+/// One sibling list: its placements' order tree with its writers' overrides and FIX 4 marks, and
+/// the view tree of the items they render.
+#[derive(Clone, Debug)]
+pub struct Sibling {
+    pub order: Order,
+    pub view: View,
+    pub overrides: Vec<Override>,
+    pub marks: Vec<Mark>,
+}
+
+impl Sibling {
+    fn new(container: u32) -> Self {
+        Self {
+            order: Order::new(container),
+            view: View::new(container),
+            overrides: Vec::new(),
+            marks: Vec::new(),
+        }
+    }
+
+    fn lane(&mut self) -> Lane<'_> {
+        Lane {
+            order: &mut self.order,
+            overrides: &mut self.overrides,
+            marks: &mut self.marks,
+        }
+    }
+}
+
+/// Where a moved item stood at the head before its move: its list and the item before it there.
+pub type Left = Option<(Option<Id>, Option<Id>)>;
+
+/// Fresh items a placement made, with their values.
+pub type Fresh = Vec<(Id, Value)>;
+
+/// What a record's edits leave for the laws: the items it placed (fresh and moved), those a
+/// retraction named that render elsewhere, the items it moved with where each stood, the
+/// placements a move found live beside the one it left, and the items it moved that were
+/// retracted already.
+#[derive(Clone, Debug, Default)]
+pub struct Settle {
+    placed: Vec<Id>,
+    retracted: Vec<Id>,
+    moved: Vec<(Id, Left)>,
+    older: Vec<(Id, Id)>,
+    /// Moved items that were retracted before the move placed them again.
+    prior: Vec<Id>,
+}
+
+/// One placement as the laws read it: its list, its visible rank there, its key and its tag.
+#[derive(Clone, Copy, Debug)]
+struct Live {
+    parent: Option<Id>,
+    rank: u64,
+    key: Id,
+    tag: Tag,
+}
+
+/// A list or a tree. Every table it keeps is one a clone shares (`Slots`, `Sorted`), so a
+/// version or a `B` costs a count, not the list.
+#[derive(Clone, Debug)]
+pub struct List {
+    pub container: u32,
+    pub tree: bool,
+    /// Items are plain values, each its own identity, rather than maps.
+    pub plain: bool,
+    /// Sibling lists, and each one's slot by parent node: a list's one is `None`, a tree's root
+    /// list too.
+    lists: Slots<Sibling>,
+    siblings: Sorted<Option<Id>, u32>,
+    /// Each run of placement keys, by its first: its length and the list holding it.
+    keys: Sorted<Id, (u32, Option<Id>)>,
+    /// A plain list's values, each item's slot by item, kept for the item's life.
+    values: Slots<Value>,
+    slots: Sorted<Id, u32>,
+    /// Items whose leaf must be rebuilt before a root is read.
+    stale: BTreeSet<Id>,
+}
+
+/// An item's leaf before its slot is known: rebuilt, as every stale leaf, when a root is read.
+fn pending(item: &Id) -> Leaf {
+    Leaf {
+        key: Arc::from(&item.bytes()[..]),
+        weight: 1,
+        bytes: Arc::from(&[][..]),
+        data: None,
+    }
+}
+
+impl List {
+    #[must_use]
+    pub fn new(container: u32, tree: bool, plain: bool) -> Self {
+        let mut list = Self {
+            container,
+            tree,
+            plain,
+            lists: Slots::default(),
+            siblings: Sorted::default(),
+            keys: Sorted::default(),
+            values: Slots::default(),
+            slots: Sorted::default(),
+            stale: BTreeSet::new(),
+        };
+        list.sibling(None);
+        list
+    }
+
+    /// The list holding placement `key`.
+    pub fn holder(&self, key: &Id) -> Result<Option<Id>, Error> {
+        self.keys
+            .below(key)
+            .filter(|(first, (len, _))| {
+                first.writer == key.writer && key.clock < first.clock + u64::from(*len)
+            })
+            .map(|(_, (_, parent))| parent)
+            .ok_or_else(|| Error::mismatch("a placement the list does not hold"))
+    }
+
+    fn slot(&self, parent: Option<Id>) -> Option<usize> {
+        self.siblings
+            .below(&parent)
+            .filter(|(held, _)| *held == parent)
+            .map(|(_, slot)| slot as usize)
+    }
+
+    fn sibling(&mut self, parent: Option<Id>) -> &mut Sibling {
+        let slot = if let Some(slot) = self.slot(parent) {
+            slot
+        } else {
+            let slot = self.lists.push(Sibling::new(self.container));
+            self.siblings
+                .insert(parent, u32::try_from(slot).unwrap_or(u32::MAX));
+            slot
+        };
+        &mut self.lists[slot]
+    }
+
+    fn held(&self, parent: Option<Id>) -> Result<&Sibling, Error> {
+        self.slot(parent)
+            .map(|slot| &self.lists[slot])
+            .ok_or_else(|| Error::mismatch("a list the tree does not hold"))
+    }
+
+    /// The sibling list under `parent` (the root list for none).
+    #[must_use]
+    pub fn list(&self, parent: Option<Id>) -> Option<&Sibling> {
+        self.held(parent).ok()
+    }
+
+    /// A plain list item's value.
+    #[must_use]
+    pub fn value(&self, item: &Id) -> Option<&Value> {
+        self.slots
+            .below(item)
+            .filter(|(held, _)| held == item)
+            .map(|(_, slot)| &self.values[slot as usize])
+    }
+
+    fn keep(&mut self, item: Id, value: &Value) {
+        let slot = self.values.push(value.clone());
+        self.slots
+            .insert(item, u32::try_from(slot).unwrap_or(u32::MAX));
+    }
+
+    /// Placement `key`, where it stands, and its list.
+    fn spot(&self, key: &Id) -> Result<(Option<Id>, Spot), Error> {
+        let parent = self.holder(key)?;
+        let spot = self
+            .held(parent)?
+            .order
+            .locate(key)?
+            .ok_or_else(|| Error::mismatch("a placement the list does not hold"))?;
+        Ok((parent, spot))
+    }
+
+    /// The item a placement places.
+    #[must_use]
+    pub fn item(spot: &Spot) -> Id {
+        spot.run
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.item)
+            .map_or_else(|| spot.id(), |item| item.add(spot.offset))
+    }
+
+    /// Whether the list holds `item`'s first placement.
+    #[must_use]
+    pub fn holds(&self, item: &Id) -> bool {
+        self.tail(item).is_ok()
+    }
+
+    /// Whether a node above `item` has been collected: a node retracted past every record's
+    /// reach takes every node under it out of reach with it (§8.6).
+    pub fn orphan(&self, item: &Id) -> Result<bool, Error> {
+        let mut seen = HashSet::new();
+        let mut at = *item;
+        while let (true, Ok((Some(node), _))) = (seen.insert(at), self.tail(&at)) {
+            if !self.holds(&node) {
+                return Ok(true);
+            }
+            at = node;
+        }
+        Ok(false)
+    }
+
+    /// `item`'s newest placement, where it stands, and its list.
+    fn tail(&self, item: &Id) -> Result<(Option<Id>, Spot), Error> {
+        let (parent, first) = self.spot(item)?;
+        match first.run.extra.as_ref().and_then(|extra| extra.latest) {
+            Some(latest) => self.spot(&latest),
+            None => Ok((parent, first)),
+        }
+    }
+
+    /// The node `item` renders under: its newest placement's list's, while that placement
+    /// renders; none at a root.
+    fn parent(&self, item: &Id) -> Result<Option<Id>, Error> {
+        if !self.holds(item) {
+            return Ok(None);
+        }
+        let (parent, spot) = self.tail(item)?;
+        Ok(parent.filter(|_| spot.run.visible()))
+    }
+
+    /// Whether `node` stands under `ancestor`, or on a cycle, through the placements that render.
+    fn under(&self, node: &Id, ancestor: &Id) -> Result<bool, Error> {
+        let mut seen = HashSet::new();
+        let mut at = Some(*node);
+        while let Some(here) = at {
+            if here == *ancestor || !seen.insert(here) {
+                return Ok(true);
+            }
+            at = self.parent(&here)?;
+        }
+        Ok(false)
+    }
+
+    /// Whether `item` is retracted, and by which flag: its newest placement's own, or (FIX 1) a
+    /// node's above it whose flag is newer than every placement on the way up to it.
+    pub fn retracted(&self, item: &Id) -> Result<Option<Tag>, Error> {
+        let (mut parent, spot) = self.tail(item)?;
+        if let Some(flag) = spot.run.retracted() {
+            return Ok(Some(flag));
+        }
+        if !self.tree || !spot.run.visible() {
+            return Ok(None);
+        }
+        let mut link = spot.tag();
+        let mut seen = HashSet::from([*item]);
+        while let Some(node) = parent {
+            if !seen.insert(node) {
+                break;
+            }
+            // A node collection took out was retracted past every record's reach (§8.6), and
+            // every node under it with it.
+            if !self.holds(&node) {
+                return Ok(Some(Tag::default()));
+            }
+            let (above, held) = self.tail(&node)?;
+            if let Some(flag) = held.run.retracted() {
+                return Ok((link < flag).then_some(flag));
+            }
+            if !held.run.visible() {
+                break;
+            }
+            link = link.max(held.tag());
+            parent = above;
+        }
+        Ok(None)
+    }
+
+    /// An item's map changed: its leaf names the map's root.
+    pub fn touch(&mut self, item: &Id) {
+        self.stale.insert(*item);
+    }
+
+    /// Whether `item`'s newest placement carries a retraction's flag of its own.
+    pub fn flagged(&self, item: &Id) -> Result<bool, Error> {
+        Ok(self.tail(item)?.1.run.retracted().is_some())
+    }
+
+    /// A list's view changed: its parent node's leaf holds the list's tree.
+    fn touched(&mut self, parent: Option<Id>) {
+        if let (true, Some(node)) = (self.tree, parent) {
+            self.stale.insert(node);
+        }
+    }
+
+    fn show(&mut self, parent: Option<Id>, rank: u64, items: &[Id]) -> Result<(), Error> {
+        let leaves = items.iter().map(pending).collect();
+        self.sibling(parent).view.replace(rank, rank, leaves)?;
+        self.stale.extend(items.iter().copied());
+        self.touched(parent);
+        Ok(())
+    }
+
+    fn hide(&mut self, parent: Option<Id>, from: u64, to: u64) -> Result<(), Error> {
+        self.sibling(parent).view.replace(from, to, Vec::new())?;
+        self.touched(parent);
+        Ok(())
+    }
+
+    /// Chain placement `key` onto `item`'s placements: its newest so far names it next, and its
+    /// first names it newest.
+    fn link(&mut self, item: &Id, key: &Id) -> Result<(), Error> {
+        let (parent, prev) = self.tail(item)?;
+        let order = &mut self.sibling(parent).order;
+        order.update(prev.total, prev.total + 1, &mut |run| {
+            run.extra().next = Some(*key);
+        })?;
+        let (parent, first) = self.spot(item)?;
+        let order = &mut self.sibling(parent).order;
+        order.update(first.total, first.total + 1, &mut |run| {
+            run.extra().latest = Some(*key);
+        })?;
+        Ok(())
+    }
+
+    fn origin(&self, parent: Option<Id>, id: Option<&Id>) -> Result<Option<Spot>, Error> {
+        match id {
+            Some(id) => {
+                let sibling = self.held(parent)?;
+                sibling
+                    .order
+                    .locate(id)?
+                    .map(Some)
+                    .ok_or_else(|| Error::mismatch("an origin the list does not hold"))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Place a run on `placing.writer`'s branch of list `parent` whose origins are `left` and
+    /// `right`: fresh items `first..` with `values`, or (`item`) one placement of an existing
+    /// item keyed `first`.
+    fn arrive(
+        &mut self,
+        parent: Option<Id>,
+        (left, right): (Option<Id>, Option<Id>),
+        first: Id,
+        content: Arrival<'_>,
+        placing: &Placing,
+        op: &mut u32,
+    ) -> Result<Placed, Error> {
+        self.sibling(parent);
+        let ends = (
+            self.origin(parent, left.as_ref())?,
+            self.origin(parent, right.as_ref())?,
+        );
+        let sibling = self.sibling(parent);
+        let frame = sibling.lane().frame(placing)?;
+        let placement =
+            sibling
+                .lane()
+                .integrate(&frame, (ends.0.as_ref(), ends.1.as_ref()), placing)?;
+        let tag = Tag::new(placing.seq, *op);
+        *op += 1;
+        let canon = placement.cursor.as_ref().map(Spot::id);
+        let len = match content {
+            Arrival::Values(values) => u32::try_from(values.len()).unwrap_or(u32::MAX),
+            Arrival::Item(_) => 1,
+        };
+        let mut run = Run::new(first, len, canon, placement.depth, tag);
+        if let Arrival::Item(item) = content {
+            run.extra().item = Some(item);
+        }
+        sibling
+            .lane()
+            .insert(&placement, run, [left, right], placing)?;
+        self.keys.insert(first, (len, parent));
+        let (items, op) = match content {
+            Arrival::Values(values) => {
+                let items: Vec<Id> = (0..len).map(|offset| first.add(offset)).collect();
+                if self.plain {
+                    for (item, value) in items.iter().zip(values) {
+                        self.keep(*item, value);
+                    }
+                }
+                let placed = items
+                    .iter()
+                    .zip(values)
+                    .map(|(item, value)| (*item, Content::Value(value.clone())))
+                    .collect();
+                (items, placed)
+            }
+            Arrival::Item(item) => {
+                self.link(&item, &first)?;
+                (vec![item], vec![(first, Content::Item(item))])
+            }
+        };
+        self.show(parent, placement.rank, &items)?;
+        Ok(Placed {
+            op: OpForm::List(ListOp::Place {
+                parent,
+                left: canon,
+                items: op,
+            }),
+            rank: placement.rank,
+            len: u64::from(len),
+        })
+    }
+
+    /// Take placement `key` out under `tag` when it renders: a move's source, a superseded
+    /// placement or a retracted item's.
+    fn unplace(
+        &mut self,
+        key: &Id,
+        (retract, fixup): (bool, bool),
+        tag: Tag,
+    ) -> Result<Option<Placed>, Error> {
+        let (parent, spot) = self.spot(key)?;
+        if !spot.run.visible() {
+            return Ok(None);
+        }
+        self.sibling(parent)
+            .lane()
+            .take(&spot, &spot, tag, retract)?;
+        self.hide(parent, spot.visible, spot.visible + 1)?;
+        Ok(Some(Placed {
+            op: OpForm::List(ListOp::Unplace {
+                target: *key,
+                retract,
+                fixup,
+            }),
+            rank: spot.visible,
+            len: 1,
+        }))
+    }
+
+    /// Where `item` stands before a move takes it (the cycle law puts it back there), and a live
+    /// placement of it other than `leaves`, which the move leaves to the laws.
+    fn standing(&self, item: &Id, leaves: &Id) -> Result<(Left, Option<Id>), Error> {
+        let (parent, spot) = self.spot(leaves)?;
+        let (parent, live, other) = if spot.run.visible() {
+            (parent, Some(spot), None)
+        } else {
+            let (parent, tail) = self.tail(item)?;
+            if tail.run.visible() {
+                let key = tail.id();
+                (parent, Some(tail), Some(key))
+            } else {
+                (parent, None, None)
+            }
+        };
+        let left = match live {
+            Some(spot) => {
+                let before = if spot.visible == 0 {
+                    None
+                } else {
+                    self.held(parent)?
+                        .order
+                        .seek_visible(spot.visible - 1)?
+                        .map(|spot| Self::item(&spot))
+                };
+                Some((parent, before))
+            }
+            None => None,
+        };
+        Ok((left, other))
+    }
+
+    /// The step of a move that takes `item` from `leaves`: its op, when `leaves` still renders.
+    fn leave(
+        &mut self,
+        item: &Id,
+        leaves: &Id,
+        placing: &Placing,
+        op: &mut u32,
+        settle: &mut Settle,
+    ) -> Result<Option<Placed>, Error> {
+        let (_, spot) = self.spot(leaves)?;
+        if Self::item(&spot) != *item {
+            return Err(Error::mismatch("a move from a placement of another item"));
+        }
+        if self.retracted(item)?.is_some() {
+            settle.prior.push(*item);
+        }
+        let (left, other) = self.standing(item, leaves)?;
+        settle.moved.push((*item, left));
+        if let Some(other) = other {
+            settle.older.push((*item, other));
+        }
+        if !spot.run.visible() {
+            return Ok(None);
+        }
+        let tag = Tag::new(placing.seq, *op);
+        *op += 1;
+        self.unplace(leaves, (false, false), tag)
+    }
+
+    /// A retraction's range, expanded at this list into its intervals, each taken out with its
+    /// subtree's flag; an item the range named that a concurrent move placed elsewhere is left to
+    /// the laws.
+    fn retract(
+        &mut self,
+        range: &Range,
+        placing: &Placing,
+        op: &mut u32,
+        settle: &mut Settle,
+    ) -> Result<Vec<Placed>, Error> {
+        let parent = self.holder(&range.first)?;
+        let sibling = self.sibling(parent);
+        let ends = Lane::ends(&sibling.order, &range.first, &range.last)?;
+        let (intervals, passed) = sibling.lane().select(range, &ends, placing)?;
+        let mut moved = Vec::new();
+        for (from, to) in passed {
+            for at in from..to {
+                let spot = self
+                    .held(parent)?
+                    .order
+                    .seek(at)?
+                    .ok_or_else(|| Error::mismatch("a passed placement past the order"))?;
+                moved.push((spot.id(), Self::item(&spot)));
+            }
+        }
+        let mut out = Vec::with_capacity(intervals.len());
+        for interval in intervals {
+            let tag = Tag::new(placing.seq, *op);
+            *op += 1;
+            let sibling = self.sibling(parent);
+            let (low, high) = Lane::ends(&sibling.order, &interval.first, &interval.last)?;
+            let (from, to) = Lane::ranks(&low, &high)?;
+            sibling.lane().take(&low, &high, tag, true)?;
+            self.hide(parent, from, to)?;
+            out.push(Placed {
+                op: OpForm::List(ListOp::Retract(interval)),
+                rank: from,
+                len: to - from,
+            });
+        }
+        for (key, item) in moved {
+            if self.renders_elsewhere(&key, placing.writer)? {
+                settle.retracted.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether the item placed at `key`, which the record's `B` rendered there and another
+    /// entry took out since, renders now at a placement no record of `writer` made: its
+    /// placements after `key` are the moves that took it, none of them the writer's own.
+    fn renders_elsewhere(&self, key: &Id, writer: Writer) -> Result<bool, Error> {
+        let (_, spot) = self.spot(key)?;
+        let mut next = spot.run.extra.as_ref().and_then(|extra| extra.next);
+        let mut last = spot;
+        while let Some(key) = next {
+            let (_, spot) = self.spot(&key)?;
+            if spot.run.author() == writer {
+                return Ok(false);
+            }
+            next = spot.run.extra.as_ref().and_then(|extra| extra.next);
+            last = spot;
+        }
+        Ok(last.run.visible())
+    }
+
+    /// Every placement of `item` that renders, ordered by list and rank: its newest, and the
+    /// live ones a move found beside the one it left.
+    fn live(&self, item: &Id, older: &[(Id, Id)]) -> Result<Vec<Live>, Error> {
+        let mut keys = vec![self.tail(item)?.1.id()];
+        for (held, key) in older {
+            if held == item && !keys.contains(key) {
+                keys.push(*key);
+            }
+        }
+        let mut out = Vec::new();
+        for key in keys {
+            let (parent, spot) = self.spot(&key)?;
+            if spot.run.visible() {
+                out.push(Live {
+                    parent,
+                    rank: spot.visible,
+                    key,
+                    tag: spot.tag(),
+                });
+            }
+        }
+        out.sort_by_key(|held| (held.parent, held.rank));
+        Ok(out)
+    }
+
+    /// The laws a record's placements leave (protocol §3.3): its placements of retracted items
+    /// and the other placements of the items it retracted taken out with their subtrees, its
+    /// moved items' superseded placements taken out, and at the head a tree move that closes a
+    /// cycle put back where it stood.
+    pub fn settle(
+        &mut self,
+        settle: &Settle,
+        placing: &Placing,
+        op: &mut u32,
+    ) -> Result<Vec<Placed>, Error> {
+        let mut wanted: Vec<(Id, bool, bool)> = Vec::new();
+        for item in &settle.placed {
+            if settle.prior.contains(item) || self.retracted(item)?.is_some() {
+                wanted.push((*item, true, false));
+            }
+        }
+        wanted.extend(settle.retracted.iter().map(|item| (*item, true, false)));
+        wanted.extend(settle.moved.iter().map(|(item, _)| (*item, false, true)));
+        let mut out = Vec::new();
+        for (item, retract, keep) in wanted {
+            loop {
+                let mut live = self.live(&item, &settle.older)?;
+                if keep {
+                    if let Some(newest) = live.iter().map(|held| held.tag).max() {
+                        live.retain(|held| held.tag != newest);
+                    }
+                }
+                let Some(first) = live.first() else { break };
+                let tag = Tag::new(placing.seq, *op);
+                *op += 1;
+                out.extend(self.unplace(&first.key, (retract, true), tag)?);
+            }
+        }
+        if self.tree && placing.seq < FOLD {
+            for (item, left) in &settle.moved {
+                out.extend(self.cycle(item, *left, placing, op)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// The cycle law (head only): a moved node whose new parent stands under it is taken out and
+    /// put back after the node it stood after, under its old parent (the root when that parent
+    /// now stands under it).
+    fn cycle(
+        &mut self,
+        item: &Id,
+        left: Left,
+        placing: &Placing,
+        op: &mut u32,
+    ) -> Result<Vec<Placed>, Error> {
+        let live = self.live(item, &[])?;
+        let [held] = live.as_slice() else {
+            return Ok(Vec::new());
+        };
+        let Some(parent) = held.parent else {
+            return Ok(Vec::new());
+        };
+        if parent != *item && !self.under(&parent, item)? {
+            return Ok(Vec::new());
+        }
+        let key = held.key;
+        let mut out = Vec::new();
+        let tag = Tag::new(placing.seq, *op);
+        *op += 1;
+        out.extend(self.unplace(&key, (false, true), tag)?);
+        let (mut back, before) = left.unwrap_or((None, None));
+        if let Some(node) = back {
+            if node == *item || self.under(&node, item)? {
+                back = None;
+            }
+        }
+        let cursor = match before {
+            Some(before) => {
+                let (parent, spot) = self.tail(&before)?;
+                (parent == back && spot.run.visible()).then_some(spot)
+            }
+            None => None,
+        };
+        let tag = Tag::new(placing.seq, *op);
+        *op += 1;
+        let revert = Id {
+            writer: Writer::revert(&key),
+            clock: 0,
+        };
+        let rank = cursor.as_ref().map_or(0, |spot| spot.visible + 1);
+        let canon = cursor.as_ref().map(Spot::id);
+        let depth = cursor.as_ref().map_or(0, |spot| spot.depth() + 1);
+        let mut run = Run::new(revert, 1, canon, depth, tag);
+        run.extra().item = Some(*item);
+        self.sibling(back)
+            .order
+            .insert_after(cursor.as_ref(), run)?;
+        self.keys.insert(revert, (1, back));
+        self.link(item, &revert)?;
+        self.show(back, rank, &[*item])?;
+        out.push(Placed {
+            op: OpForm::List(ListOp::Place {
+                parent: back,
+                left: canon,
+                items: vec![(revert, Content::Item(*item))],
+            }),
+            rank,
+            len: 1,
+        });
+        Ok(out)
+    }
+
+    /// Place a record's edit on `placing.writer`'s branch at the head (or on a `B` it folds
+    /// into), its ids minted from `mint`: the canonical ops it becomes, numbered on from `op`,
+    /// and the fresh items it placed with their values.
+    pub fn place(
+        &mut self,
+        edit: &ListEdit,
+        placing: &Placing,
+        (mint, op): (&mut Mint, &mut u32),
+        settle: &mut Settle,
+    ) -> Result<(Vec<Placed>, Fresh), Error> {
+        match edit {
+            ListEdit::Place {
+                parent,
+                left,
+                right,
+                values,
+            } => {
+                let first = mint.take(u32::try_from(values.len()).unwrap_or(u32::MAX));
+                let placed = self.arrive(
+                    *parent,
+                    (*left, *right),
+                    first,
+                    Arrival::Values(values),
+                    placing,
+                    op,
+                )?;
+                let fresh: Fresh = (0u32..)
+                    .zip(values)
+                    .map(|(offset, value)| (first.add(offset), value.clone()))
+                    .collect();
+                settle.placed.extend(fresh.iter().map(|(item, _)| *item));
+                Ok((vec![placed], fresh))
+            }
+            ListEdit::Retract(range) => Ok((self.retract(range, placing, op, settle)?, Vec::new())),
+            ListEdit::Move {
+                item,
+                leaves,
+                parent,
+                left,
+                right,
+            } => {
+                let key = mint.take(1);
+                let mut out: Vec<Placed> = self
+                    .leave(item, leaves, placing, op, settle)?
+                    .into_iter()
+                    .collect();
+                out.push(self.arrive(
+                    *parent,
+                    (*left, *right),
+                    key,
+                    Arrival::Item(*item),
+                    placing,
+                    op,
+                )?);
+                settle.placed.push(*item);
+                Ok((out, Vec::new()))
+            }
+        }
+    }
+
+    /// Resolve one positional change on this `B` (its writer's branch at `base`, its in-flight
+    /// records folded), applying it as it goes: its edit, and the fresh items it placed.
+    pub fn resolve(
+        &mut self,
+        index: u32,
+        change: &Change,
+        placing: &Placing,
+        (mint, op): (&mut Mint, &mut u32),
+        settle: &mut Settle,
+    ) -> Result<Option<(ListEdit, Fresh)>, Error> {
+        let edit = match change {
+            Change::Place {
+                parent,
+                rank,
+                values,
+            } => {
+                if values.is_empty() {
+                    return Ok(None);
+                }
+                let (left, right) = self.gap(*parent, u64::from(*rank), placing)?;
+                ListEdit::Place {
+                    parent: *parent,
+                    left,
+                    right,
+                    values: values.clone(),
+                }
+            }
+            Change::Retract { parent, rank, id } => {
+                let spot = self.at(*parent, u64::from(*rank))?;
+                if Self::item(&spot) != *id {
+                    return Err(Error::invalid("a retraction of an item not at its rank"));
+                }
+                ListEdit::Retract(Range {
+                    first: spot.id(),
+                    last: spot.id(),
+                    frame: index,
+                })
+            }
+            Change::Move {
+                from,
+                at,
+                to,
+                rank,
+                id,
+            } => {
+                let spot = self.at(*from, u64::from(*at))?;
+                if Self::item(&spot) != *id {
+                    return Err(Error::invalid("a move of an item not at its rank"));
+                }
+                let leaves = spot.id();
+                let key = mint.take(1);
+                self.leave(id, &leaves, placing, op, settle)?;
+                let (left, right) = self.gap(*to, u64::from(*rank), placing)?;
+                self.arrive(*to, (left, right), key, Arrival::Item(*id), placing, op)?;
+                settle.placed.push(*id);
+                return Ok(Some((
+                    ListEdit::Move {
+                        item: *id,
+                        leaves,
+                        parent: *to,
+                        left,
+                        right,
+                    },
+                    Vec::new(),
+                )));
+            }
+            _ => return Err(Error::invalid("a change a list does not take")),
+        };
+        let (_, fresh) = self.place(&edit, placing, (mint, op), settle)?;
+        Ok(Some((edit, fresh)))
+    }
+
+    /// The item at visible rank `rank` of list `parent`.
+    fn at(&self, parent: Option<Id>, rank: u64) -> Result<Spot, Error> {
+        self.held(parent)?
+            .order
+            .seek_visible(rank)?
+            .ok_or_else(|| Error::invalid("a rank past the list's end"))
+    }
+
+    /// The origins of a placement at visible rank `rank` of list `parent` on the writer's
+    /// branch.
+    fn gap(
+        &mut self,
+        parent: Option<Id>,
+        rank: u64,
+        placing: &Placing,
+    ) -> Result<(Option<Id>, Option<Id>), Error> {
+        let sibling = self.sibling(parent);
+        let frame = sibling.lane().frame(placing)?;
+        let ends = Resolve {
+            order: &sibling.order,
+            writer: placing.writer,
+            base: placing.base,
+        }
+        .gap(&frame, rank)?;
+        Ok((ends.0.map(|spot| spot.id()), ends.1.map(|spot| spot.id())))
+    }
+
+    /// Apply another writer's canonical op. `owner` is the writer a Head entry was written for,
+    /// whose own its placements are. Answers the fresh items it placed with their values.
+    pub fn apply(&mut self, op: &ListOp, tag: Tag, owner: Option<Writer>) -> Result<Fresh, Error> {
+        match op {
+            ListOp::Place {
+                parent,
+                left,
+                items,
+            } => self.put(*parent, *left, items, tag, owner),
+            ListOp::Retract(interval) => {
+                let parent = self.holder(&interval.first)?;
+                let sibling = self.sibling(parent);
+                let (low, high) = Lane::ends(&sibling.order, &interval.first, &interval.last)?;
+                let (from, to) = Lane::ranks(&low, &high)?;
+                sibling.lane().take(&low, &high, tag, true)?;
+                self.hide(parent, from, to)?;
+                Ok(Vec::new())
+            }
+            ListOp::Unplace {
+                target, retract, ..
+            } => match self.unplace(target, (*retract, false), tag)? {
+                Some(_) => Ok(Vec::new()),
+                None => Err(Error::mismatch(
+                    "an unplace of a placement that does not render",
+                )),
+            },
+        }
+    }
+
+    /// A canonical placement: right after `left`, as its newest child.
+    fn put(
+        &mut self,
+        parent: Option<Id>,
+        left: Option<Id>,
+        items: &[(Id, Content)],
+        tag: Tag,
+        owner: Option<Writer>,
+    ) -> Result<Fresh, Error> {
+        let mut cursor = match left {
+            Some(id) => {
+                let spot = self.sibling(parent).order.locate(&id)?.ok_or_else(|| {
+                    Error::mismatch("a placement after a key the list does not hold")
+                })?;
+                if !spot.run.visible() {
+                    return Err(Error::mismatch(
+                        "a placement after a key that does not render",
+                    ));
+                }
+                Some(spot)
+            }
+            None => None,
+        };
+        let mut fresh = Vec::new();
+        let mut at = 0;
+        while at < items.len() {
+            let (key, content) = &items[at];
+            let mut len = 1u32;
+            if let Content::Value(_) = content {
+                while let Some((next, Content::Value(_))) = items.get(at + len as usize) {
+                    if !key.add(len - 1).precedes(next) {
+                        break;
+                    }
+                    len += 1;
+                }
+            }
+            let rank = cursor.as_ref().map_or(0, |spot| spot.visible + 1);
+            let depth = cursor.as_ref().map_or(0, |spot| spot.depth() + 1);
+            let mut run = Run::new(*key, len, cursor.as_ref().map(Spot::id), depth, tag);
+            if let Some(owner) = owner.filter(|owner| *owner != key.writer) {
+                run.extra().owner = Some(owner);
+            }
+            if let Content::Item(item) = content {
+                run.extra().item = Some(*item);
+            }
+            let named = cursor.as_ref().map(|spot| spot.total);
+            let order = &mut self.sibling(parent).order;
+            order.insert_after(cursor.as_ref(), run)?;
+            // The left is the run's parent, which any branch reads as its left origin, so its
+            // `named` rises to the placement, as the sequencer's raise did (§8.3).
+            if let Some(total) = named {
+                order.tag(
+                    total,
+                    total + 1,
+                    super::summary::Lazy {
+                        named: tag.seq,
+                        ..super::summary::Lazy::default()
+                    },
+                )?;
+            }
+            self.keys.insert(*key, (len, parent));
+            let placed: Vec<Id> = match content {
+                Content::Item(item) => {
+                    self.link(item, key)?;
+                    vec![*item]
+                }
+                Content::Value(_) => {
+                    let placed: Vec<Id> = (0..len).map(|offset| key.add(offset)).collect();
+                    for (offset, (item, content)) in (0..len).zip(&items[at..]) {
+                        if let Content::Value(value) = content {
+                            if self.plain {
+                                self.keep(*item, value);
+                            }
+                            fresh.push((key.add(offset), value.clone()));
+                        }
+                    }
+                    placed
+                }
+            };
+            self.show(parent, rank, &placed)?;
+            let last = key.add(len - 1);
+            cursor = self.sibling(parent).order.locate(&last)?;
+            at += len as usize;
+        }
+        Ok(fresh)
+    }
+
+    /// Every item whose leaf a root rebuilds: the stale ones, and in a tree every node above
+    /// one, whose leaf holds its children's tree.
+    pub fn stale(&self) -> Result<Vec<Id>, Error> {
+        let mut out: Vec<Id> = self.stale.iter().copied().collect();
+        if self.tree {
+            let mut seen: HashSet<Id> = out.iter().copied().collect();
+            let mut at = 0;
+            while at < out.len() {
+                if let Some(parent) = self.parent(&out[at])? {
+                    if seen.insert(parent) {
+                        out.push(parent);
+                    }
+                }
+                at += 1;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The node depth of `item` in a tree: its ancestors through placements that render.
+    fn depth(&self, item: &Id) -> Result<u64, Error> {
+        let mut seen = HashSet::new();
+        let mut at = *item;
+        let mut depth = 0;
+        while let Some(parent) = self.parent(&at)? {
+            if !seen.insert(parent) {
+                break;
+            }
+            depth += 1;
+            at = parent;
+        }
+        Ok(depth)
+    }
+
+    /// Rebuild every stale leaf from its slot (`slots`: each item's slot bytes, `0x00 ‖ val(v)`
+    /// or `0x01 ‖ kind ‖ root`), a tree's deepest first, each node's leaf over its children's
+    /// tree; then the list's root, `H(root, tag ‖ tree(L))`.
+    pub fn root(
+        &mut self,
+        slots: &HashMap<Id, Vec<u8>>,
+        hashes: &mut Hashes,
+    ) -> Result<[u8; 32], Error> {
+        let mut heap = BinaryHeap::new();
+        for item in std::mem::take(&mut self.stale) {
+            let depth = if self.tree { self.depth(&item)? } else { 0 };
+            heap.push((depth, item));
+        }
+        let mut done = HashSet::new();
+        while let Some((depth, item)) = heap.pop() {
+            if !done.insert(item) || !self.holds(&item) {
+                continue;
+            }
+            let (parent, spot) = self.tail(&item)?;
+            if !spot.run.visible() {
+                continue;
+            }
+            let mut bytes = Grammar::default();
+            bytes.byte(if self.tree { 0x04 } else { 0x03 }).id(&item);
+            if let Some(slot) = slots.get(&item) {
+                bytes.raw(slot);
+            } else {
+                bytes
+                    .byte(0)
+                    .value(self.value(&item).unwrap_or(&Value::Null));
+            }
+            if self.tree {
+                let children = match self.slot(Some(item)) {
+                    Some(at) => self.lists[at].view.digest(hashes),
+                    None => Digest::tree(None),
+                };
+                bytes.raw(&children);
+            }
+            let leaf = Leaf {
+                key: Arc::from(&item.bytes()[..]),
+                weight: 1,
+                bytes: Arc::from(bytes.0),
+                data: None,
+            };
+            self.sibling(parent)
+                .view
+                .replace(spot.visible, spot.visible + 1, vec![leaf])?;
+            if let (true, Some(node)) = (self.tree, parent) {
+                if !done.contains(&node) {
+                    heap.push((depth.saturating_sub(1), node));
+                }
+            }
+        }
+        let tree = self.sibling(None).view.digest(hashes);
+        let mut parts = Grammar::default();
+        parts.byte(if self.tree { 0x04 } else { 0x03 }).raw(&tree);
+        Ok(Digest::root(&parts.0))
+    }
+
+    /// A reclaim (§3.5) of every sibling list: `Lane::reattribute`.
+    pub fn reattribute(&mut self, from: Writer, to: Writer) -> Result<(), Error> {
+        for slot in 0..self.lists.len() {
+            self.lists[slot].lane().reattribute(from, to)?;
+        }
+        Ok(())
+    }
+
+    /// Every sibling list.
+    pub fn siblings(&self) -> impl Iterator<Item = &Sibling> {
+        (0..self.lists.len()).map(|slot| &self.lists[slot])
+    }
+
+    /// Drop placements `first..first + len` at head seq `seq`, each stretch of them one sibling
+    /// list holds together on its own (§8.3).
+    pub fn drop_ids(&mut self, first: &Id, len: u32, seq: u64) -> Result<(), Error> {
+        let parent = self.holder(first)?;
+        let order = &mut self.sibling(parent).order;
+        let mut at = 0;
+        while at < len {
+            let id = first.add(at);
+            let spot = order
+                .locate(&id)?
+                .ok_or_else(|| Error::mismatch("a drop of a placement the list does not hold"))?;
+            let count = (spot.run.len - spot.offset).min(len - at);
+            order.drop_run(&id, count, seq)?;
+            at += count;
+        }
+        Ok(())
+    }
+
+    /// Purge dropped placements `first..first + len`, one run of one sibling list. An item's
+    /// first placement that names its newest is kept while that placement stands undropped: it
+    /// is how the item is found.
+    pub fn purge(&mut self, first: &Id, len: u32) -> Result<bool, Error> {
+        let (parent, spot) = self.spot(first)?;
+        if let Some(latest) = spot.run.extra.as_ref().and_then(|extra| extra.latest) {
+            if self
+                .spot(&latest)
+                .is_ok_and(|(_, tail)| tail.run.dropped.is_none())
+            {
+                return Ok(false);
+            }
+        }
+        self.sibling(parent).order.purge(first, len)?;
+        Ok(true)
+    }
+
+    /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every
+    /// sibling list holding any.
+    pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
+        let mut gone = 0;
+        for slot in 0..self.lists.len() {
+            let held = &self.lists[slot];
+            let reached = held
+                .overrides
+                .iter()
+                .any(|held| held.writer == writer && held.placed.seq <= pin)
+                || held
+                    .marks
+                    .iter()
+                    .any(|mark| mark.writer == writer && mark.seq <= pin);
+            if reached {
+                gone += self.lists[slot].lane().expire(writer, pin)?;
+            }
+        }
+        Ok(gone)
+    }
+
+    /// Write every sibling list's pages changed since as rows at the store's version. A tree's
+    /// lists other than its root take their page positions' container from `spare` when first
+    /// written.
+    pub fn persist(
+        &mut self,
+        nodes: &mut dyn super::store::Nodes,
+        hashes: &mut Hashes,
+        spare: &mut u32,
+    ) -> Result<(), Error> {
+        let container = self.container;
+        for slot in 0..self.lists.len() {
+            let sibling = &mut self.lists[slot];
+            if slot > 0 && sibling.order.container == container {
+                sibling.order.container = *spare;
+                sibling.view.container = *spare;
+                *spare += 1;
+            }
+            sibling.order.persist(nodes)?;
+            sibling.view.persist(nodes, hashes)?;
+        }
+        Ok(())
+    }
+
+    /// The items list `parent` renders, in order.
+    #[must_use]
+    pub fn items(&self, parent: Option<Id>) -> Vec<Id> {
+        self.held(parent).ok().map_or_else(Vec::new, |sibling| {
+            sibling
+                .view
+                .all()
+                .iter()
+                .filter_map(|leaf| Id::decode(&leaf.key))
+                .collect()
+        })
+    }
+}
+
+/// What a placement places: fresh items' values, or an existing item.
+#[derive(Clone, Copy)]
+enum Arrival<'a> {
+    Values(&'a [Value]),
+    Item(Id),
 }

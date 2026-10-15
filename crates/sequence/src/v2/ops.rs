@@ -1,11 +1,13 @@
 //! The record and canonical forms of every kind (architecture v2 §4, §7): an edit or op names its
-//! container by the field's handle for it, then its kind's form. A record's edits are resolved
+//! container by its path (`step*`, protocol §2.1; the field's root is the empty path, so a text's
+//! bytes are a container varint of 0, as before), then its kind's form. A record's edits are resolved
 //! identities; an entry's ops are id form, with ranks gone from the wire. A drop
 //! (`0x0F count (first u64(len))*`) takes id runs out of every view at its entry's seq (§8.3).
 
 use value::{Reader, Refusal, Writer as Bytes};
 
 use crate::id::Id;
+use crate::op::{Path, Step};
 
 use super::codec;
 use super::keyed::KeyedEdit;
@@ -23,7 +25,7 @@ pub enum EditForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
-    pub container: u32,
+    pub path: Path,
     pub form: EditForm,
 }
 
@@ -38,7 +40,7 @@ pub enum OpForm {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Op {
-    pub container: u32,
+    pub path: Path,
     pub form: OpForm,
 }
 
@@ -46,7 +48,7 @@ const DROP: u8 = 0x0F;
 
 impl Edit {
     pub fn write(&self, out: &mut Bytes) {
-        out.u64(u64::from(self.container));
+        Step::write(&self.path, out);
         match &self.form {
             EditForm::Text(edit) => edit.write(out),
             EditForm::Mark(edit) => edit.write(out),
@@ -56,7 +58,7 @@ impl Edit {
     }
 
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let container = container(reader)?;
+        let path = Step::read(reader)?;
         let at = reader.at();
         let tag = reader.byte()?;
         let form = match tag {
@@ -68,7 +70,7 @@ impl Edit {
             KeyedEdit::ASSIGN..=KeyedEdit::CLEAR => EditForm::Keyed(KeyedEdit::read(tag, reader)?),
             _ => return Err(reader.refusal_at(at, "an edit")),
         };
-        Ok(Self { container, form })
+        Ok(Self { path, form })
     }
 
     /// The ids it mints in the record's one walk (§7).
@@ -84,7 +86,7 @@ impl Edit {
 
 impl Op {
     pub fn write(&self, out: &mut Bytes) {
-        out.u64(u64::from(self.container));
+        Step::write(&self.path, out);
         match &self.form {
             OpForm::Text(op) => op.write(out),
             OpForm::Mark(op) => op.write(out),
@@ -102,7 +104,7 @@ impl Op {
     }
 
     pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let container = container(reader)?;
+        let path = Step::read(reader)?;
         let at = reader.at();
         let tag = reader.byte()?;
         let form = match tag {
@@ -126,7 +128,7 @@ impl Op {
             }
             _ => return Err(reader.refusal_at(at, "an op")),
         };
-        Ok(Self { container, form })
+        Ok(Self { path, form })
     }
 
     #[must_use]
@@ -135,9 +137,4 @@ impl Op {
         self.write(&mut out);
         out.finish()
     }
-}
-
-fn container(reader: &mut Reader<'_>) -> Result<u32, Refusal> {
-    let at = reader.at();
-    u32::try_from(reader.u64()?).map_err(|_| reader.refusal_at(at, "a container"))
 }
