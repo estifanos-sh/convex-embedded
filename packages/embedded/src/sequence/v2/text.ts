@@ -118,8 +118,7 @@ class Piece {
     return new Piece(first, decoder.decode(leaf.bytes.subarray(ID + 7)));
   }
 
-  static leaf(first: Id, text: string): Leaf {
-    const len = scalars(text);
+  static leaf(first: Id, text: string, len: number): Leaf {
     const bytes = new Grammar()
       .byte(TEXT)
       .id(first)
@@ -130,24 +129,35 @@ class Piece {
 
   /** The pieces joined where id-consecutive and cut into leaves at clocks that are multiples of 256. */
   static leaves(pieces: readonly Piece[]): Leaf[] {
-    const joined: Piece[] = [];
-    for (const piece of pieces) {
-      if (piece.text === "") continue;
-      const last = joined.at(-1);
-      if (last?.first.add(last.len - 1).precedes(piece.first)) last.text += piece.text;
-      else joined.push(piece);
-    }
     const out: Leaf[] = [];
-    for (const piece of joined) {
-      const chars = Array.from(piece.text);
-      let at = 0;
-      while (at < chars.length) {
-        const clock = piece.first.clock + at;
-        const take = Math.min(LEAF - (clock % LEAF), chars.length - at);
-        out.push(Piece.leaf(piece.first.add(at), chars.slice(at, at + take).join("")));
-        at += take;
+    let open: { start: Id; len: number } | undefined;
+    let text = "";
+    for (const piece of pieces) {
+      let first = piece.first;
+      let rest = piece.text;
+      while (rest !== "") {
+        const held = open;
+        const joins =
+          held !== undefined &&
+          first.clock % LEAF !== 0 &&
+          held.start.add(held.len - 1).precedes(first);
+        if (!joins) {
+          if (held !== undefined) {
+            out.push(Piece.leaf(held.start, text, held.len));
+            text = "";
+          }
+          open = { start: first, len: 0 };
+        }
+        const room = LEAF - (first.clock % LEAF);
+        const cut = unit(rest, room);
+        const taken = cut === rest.length ? scalars(rest) : room;
+        text += rest.slice(0, cut);
+        if (open !== undefined) open.len += taken;
+        first = first.add(taken);
+        rest = rest.slice(cut);
       }
     }
+    if (open !== undefined) out.push(Piece.leaf(open.start, text, open.len));
     return out;
   }
 }
@@ -233,29 +243,67 @@ export class Text {
     at: number,
     remove: number,
     insert: readonly [Id, string] | undefined,
-    hashes: Hashes | undefined,
   ): void {
     const total = this.view.weight;
     const count = this.view.leaves;
-    let from = 0;
-    let to = 0;
+    let low = 0;
+    let high = 0;
     if (count > 0) {
-      const low = at > 0 ? (this.view.locate(nodes, at - 1)?.[0] ?? 0) : 0;
-      const high =
+      low = at > 0 ? (this.view.locate(nodes, at - 1)?.[0] ?? 0) : 0;
+      high =
         at + remove < total ? (this.view.locate(nodes, at + remove)?.[0] ?? count - 1) : count - 1;
-      from = Math.max(low - 1, 0);
-      to = Math.min(high + 2, count);
     }
-    const [before, held] = this.view.span(nodes, from, to);
+    const from = count === 0 ? 0 : Math.max(low - 1, 0);
+    const to = count === 0 ? 0 : Math.min(high + 2, count);
+    // The leaves strictly between the one before the edit and the one at its end hold only scalars
+    // it removes: they leave whole, read for their weight alone.
+    const skips = high > low + 1;
+    const [before, held] = this.view.span(nodes, from, skips ? low + 1 : to);
+    const left = held.length;
+    let skipped = 0;
+    if (skips) {
+      const [after, right] = this.view.span(nodes, high, to);
+      let kept = 0;
+      for (const leaf of held) kept += leaf.weight;
+      skipped = after - before - kept;
+      held.push(...right);
+    }
     const pieces = held.map((leaf) => Piece.decode(leaf));
-    const leaves = Piece.leaves(edit(pieces, at - before, remove, insert));
-    this.view.replace(nodes, from, to, leaves, hashes);
+    const leaves = Piece.leaves(edit(pieces, at - before, remove - skipped, insert));
+    // Leaves the edit left as they were keep their place: only the changed ones are replaced.
+    const same = (kept: Leaf | undefined, made: Leaf | undefined): boolean =>
+      kept !== undefined &&
+      made !== undefined &&
+      Values.bytes(kept.key, made.key) === 0 &&
+      Values.bytes(kept.bytes, made.bytes) === 0;
+    const right = held.length - left;
+    const leading = Math.min(skips ? left : held.length, leaves.length);
+    let beforeEdit = 0;
+    while (beforeEdit < leading && same(held[beforeEdit], leaves[beforeEdit])) beforeEdit += 1;
+    const trailing = Math.min(
+      skips ? right : held.length,
+      held.length - beforeEdit,
+      leaves.length - beforeEdit,
+    );
+    let afterEdit = 0;
+    while (
+      afterEdit < trailing &&
+      same(held[held.length - 1 - afterEdit], leaves[leaves.length - 1 - afterEdit])
+    )
+      afterEdit += 1;
+    this.view.replace(
+      nodes,
+      from + beforeEdit,
+      to - afterEdit,
+      leaves.slice(beforeEdit, leaves.length - afterEdit),
+    );
   }
 
   /** Apply another writer's canonical op: an insert right after its left, a delete interval. */
-  apply(nodes: Nodes, op: TextOp, tag: Tag, hashes: Hashes | undefined): void {
+  /** `owner` is the writer a Head entry was written for, whose own its items are. */
+  apply(nodes: Nodes, op: TextOp, tag: Tag, owner: Writer | undefined): void {
     if (op.kind === "delete") {
-      this.#delete(nodes, op.interval, tag, hashes);
+      this.#delete(nodes, op.interval, tag);
       return;
     }
     let at = 0;
@@ -273,16 +321,12 @@ export class Text {
     }
     const len = scalars(op.text);
     const run = new Run(op.first, len, op.left, depth, tag);
+    if (owner !== undefined && !owner.equals(op.first.writer)) run.held().owner = owner;
     this.order.insert(nodes, at, [run]);
-    this.#splice(nodes, rank, 0, [op.first, op.text], hashes);
+    this.#splice(nodes, rank, 0, [op.first, op.text]);
   }
 
-  #delete(
-    nodes: Nodes,
-    interval: Interval,
-    tag: Tag,
-    hashes: Hashes | undefined,
-  ): readonly [number, number] {
+  #delete(nodes: Nodes, interval: Interval, tag: Tag): readonly [number, number] {
     const low = this.order.locate(nodes, interval.first);
     const high = this.order.locate(nodes, interval.last);
     if (low === undefined || high === undefined)
@@ -292,7 +336,7 @@ export class Text {
     if (!low.run.visible || !high.run.visible || to <= from)
       throw new EmbeddedInvariantError("sequence: a delete interval whose ends do not render");
     this.order.tag(nodes, low.total, high.total + 1, new Lazy(tag));
-    this.#splice(nodes, from, to - from, undefined, hashes);
+    this.#splice(nodes, from, to - from, undefined);
     return [from, to - from];
   }
 
@@ -300,16 +344,10 @@ export class Text {
    * Place a record's edit on `placing.writer`'s branch at the head (or on a `B` it folds into): the
    * canonical ops it becomes, numbered on from `op.next`.
    */
-  place(
-    nodes: Nodes,
-    edit: TextEdit,
-    placing: Placing,
-    op: { next: number },
-    hashes: Hashes | undefined,
-  ): Placed[] {
+  place(nodes: Nodes, edit: TextEdit, placing: Placing, op: { next: number }): Placed[] {
     return edit.kind === "insert"
-      ? this.#insert(nodes, edit.left, edit.right, edit.first, edit.text, placing, op, hashes)
-      : this.#select(nodes, edit.range, placing, op, hashes);
+      ? this.#insert(nodes, edit.left, edit.right, edit.first, edit.text, placing, op)
+      : this.#select(nodes, edit.range, placing, op);
   }
 
   #insert(
@@ -320,7 +358,6 @@ export class Text {
     text: string,
     placing: Placing,
     op: { next: number },
-    hashes: Hashes | undefined,
   ): Placed[] {
     const frame = Frame.of(this.order, nodes, placing.writer, this.overrides);
     const placement = new Integrate(this.order, nodes, frame, placing.base).place(left, right);
@@ -328,6 +365,7 @@ export class Text {
     op.next += 1;
     const len = scalars(text);
     const run = new Run(first, len, placement.canon, placement.depth, tag);
+    if (placing.own && !first.writer.equals(placing.writer)) run.held().owner = placing.writer;
     if (placing.own && !same(placement.pred, placement.canon)) {
       const under: Under =
         placement.pred === undefined ? { kind: "start" } : { kind: "after", id: placement.pred };
@@ -336,7 +374,7 @@ export class Text {
     }
     const under = run.under;
     this.order.insert(nodes, placement.at, [run]);
-    this.#splice(nodes, placement.rank, 0, [first, text], hashes);
+    this.#splice(nodes, placement.rank, 0, [first, text]);
     if (placing.names)
       this.#name(nodes, placement.at, len, placement.rank, [left, right], under, placing.seq);
     return [
@@ -349,13 +387,7 @@ export class Text {
   }
 
   /** A delete's range, expanded into the intervals it takes out here. */
-  #select(
-    nodes: Nodes,
-    range: Range,
-    placing: Placing,
-    op: { next: number },
-    hashes: Hashes | undefined,
-  ): Placed[] {
+  #select(nodes: Nodes, range: Range, placing: Placing, op: { next: number }): Placed[] {
     const frame = Frame.of(this.order, nodes, placing.writer, this.overrides);
     const resolve = new Resolve(this.order, nodes, placing.writer, placing.base);
     const passed = placing.own ? resolve.passed(frame, range.first, range.last) : [];
@@ -374,7 +406,7 @@ export class Text {
     for (const interval of intervals) {
       const tag = new Tag(placing.seq, op.next);
       op.next += 1;
-      const [rank, len] = this.#delete(nodes, interval, tag, hashes);
+      const [rank, len] = this.#delete(nodes, interval, tag);
       out.push({ op: { kind: "delete", interval }, rank, len });
     }
     return out;
@@ -433,7 +465,7 @@ export class Text {
         );
         made = { kind: "delete", range: { first, last, frame } };
       } else throw new EmbeddedInvalidArgumentError("a change a text does not take");
-      this.place(nodes, made, placing, op, undefined);
+      this.place(nodes, made, placing, op);
       out.push(made);
     });
     return out;

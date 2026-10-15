@@ -24,6 +24,11 @@ export class Extra {
     public retracted?: Tag,
     /** Per writer, the seq of a placed record of that writer that deleted the run (FIX 4). */
     public authored: readonly (readonly [Writer, number])[] = [],
+    /**
+     * The writer whose branch placed the run as its own when its items are another writer's: a
+     * Head written for that writer's record, minted under the record's Head writer.
+     */
+    public owner?: Writer,
   ) {}
 
   get empty(): boolean {
@@ -31,16 +36,22 @@ export class Extra {
       this.item === undefined &&
       this.under === undefined &&
       this.retracted === undefined &&
-      this.authored.length === 0
+      this.authored.length === 0 &&
+      this.owner === undefined
     );
   }
 
   clone(): Extra {
-    return new Extra(this.item, this.under, this.retracted, this.authored);
+    return new Extra(this.item, this.under, this.retracted, this.authored, this.owner);
   }
 }
 
 export class Run {
+  /**
+   * Item `i` was placed by the entry `i` after the first's (one item an entry, as a writer types),
+   * each at the first's op; otherwise every item was placed by the first's.
+   */
+  stride = false;
   /** The first entry that took the placement out. */
   deleted: Tag | undefined;
   /** The head seq the drop that took the run out of every view was appended at. */
@@ -63,6 +74,7 @@ export class Run {
 
   clone(): Run {
     const out = new Run(this.first, this.len, this.parent, this.depth, this.placed);
+    out.stride = this.stride;
     out.deleted = this.deleted;
     out.dropped = this.dropped;
     out.named = this.named;
@@ -81,8 +93,25 @@ export class Run {
     return offset < this.len ? offset : undefined;
   }
 
+  /** The tag that placed the item at `offset`. */
+  tag(offset: number): Tag {
+    return this.stride ? new Tag(this.placed.seq + offset, this.placed.op) : this.placed;
+  }
+
+  /** The first offset placed after `base`, when there is one. */
+  after(base: number): number | undefined {
+    if (this.placed.seq > base) return 0;
+    if (this.stride && this.tag(this.len - 1).seq > base) return base + 1 - this.placed.seq;
+    return undefined;
+  }
+
   get writer(): Writer {
     return this.first.writer;
+  }
+
+  /** The writer whose own the run is: its owner's for a Head's items, else its items' writer. */
+  get author(): Writer {
+    return this.extra?.owner ?? this.first.writer;
   }
 
   get under(): Under | undefined {
@@ -119,18 +148,42 @@ export class Run {
       this.len - at,
       this.first.add(at - 1),
       this.depth + at,
-      this.placed,
+      this.tag(at),
     );
+    tail.stride = this.stride;
     tail.deleted = this.deleted;
     tail.dropped = this.dropped;
     tail.named = this.named;
     const extra = this.extra;
     if (extra !== undefined) {
-      tail.extra = new Extra(extra.item?.add(at), undefined, extra.retracted, extra.authored);
+      tail.extra = new Extra(
+        extra.item?.add(at),
+        undefined,
+        extra.retracted,
+        extra.authored,
+        extra.owner,
+      );
       tail.settle();
     }
     this.len = at;
     return tail;
+  }
+
+  /** Whether `next`'s placements continue this run's: one entry placed both, or each item was the next entry's. */
+  #continues(next: Run): boolean {
+    if (!this.stride && !next.stride && next.placed.equals(this.placed)) return true;
+    return (
+      (this.stride || this.len === 1) &&
+      (next.stride || next.len === 1) &&
+      next.placed.op === this.placed.op &&
+      next.placed.seq === this.placed.seq + this.len
+    );
+  }
+
+  /** The run `next` joined onto this one. */
+  absorb(next: Run): void {
+    this.stride = this.stride || next.stride || !next.placed.equals(this.placed);
+    this.len += next.len;
   }
 
   /** Whether `next`, right after this run in the order, continues it. */
@@ -140,7 +193,7 @@ export class Run {
       last.precedes(next.first) &&
       last.equals(next.parent) &&
       next.depth === this.depth + this.len &&
-      next.placed.equals(this.placed) &&
+      this.#continues(next) &&
       same(next.deleted, this.deleted) &&
       next.dropped === this.dropped &&
       next.named === this.named &&
@@ -148,14 +201,15 @@ export class Run {
       next.extra?.item === undefined &&
       next.extra?.under === undefined &&
       same(next.retracted, this.retracted) &&
-      sameAuthored(next.authored, this.authored)
+      sameAuthored(next.authored, this.authored) &&
+      next.author.equals(this.author)
     );
   }
 
   /**
    * `first u32(len) u32(depth) opt(parent) tag(placed) opt(tag(deleted)) opt(u64(dropped))
    * u64(named) opt(extra)`, `extra := opt(item) opt(under) opt(tag(retracted))
-   * count (writer u64(seq))*`, `under := 0x00 | 0x01 id`.
+   * count (writer u64(seq))* opt(writer)`, `under := 0x00 | 0x01 id`.
    */
   write(out: Bytes): void {
     Codec.id(out, this.first);
@@ -163,6 +217,7 @@ export class Run {
     out.u32(this.depth);
     Codec.optId(out, this.parent);
     this.placed.write(out);
+    out.bool(this.stride);
     Codec.option(out, this.deleted, (held) => held.write(out));
     Codec.option(out, this.dropped, (held) => out.count(held));
     out.count(this.named);
@@ -181,6 +236,7 @@ export class Run {
         out.raw(writer.bytes);
         out.count(seq);
       }
+      Codec.option(out, extra.owner, (owner) => out.raw(owner.bytes));
     });
   }
 
@@ -190,6 +246,7 @@ export class Run {
     run.depth = reader.u32();
     run.parent = Codec.readOptId(reader);
     run.placed = Tag.read(reader);
+    run.stride = reader.bool();
     run.deleted = Codec.readOption(reader, () => Tag.read(reader));
     run.dropped = Codec.readOption(reader, () => Codec.number(reader, "a drop seq"));
     run.named = Codec.number(reader, "a named seq");
@@ -205,7 +262,8 @@ export class Run {
         const writer = new Writer(reader.take(WRITER).slice());
         authored.push([writer, Codec.number(reader, "an authored seq")]);
       }
-      return new Extra(item, under, retracted, authored);
+      const owner = Codec.readOption(reader, () => new Writer(reader.take(WRITER).slice()));
+      return new Extra(item, under, retracted, authored, owner);
     });
     return run;
   }

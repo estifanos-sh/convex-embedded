@@ -9,7 +9,7 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import type { Frame } from "./frame";
-import { Integrate } from "./integrate";
+import { FOLD } from "./integrate";
 import type { Order, Spot } from "./order";
 import type { Nodes } from "./store";
 
@@ -106,16 +106,25 @@ export class Resolve {
         at,
         end,
         (summary) => summary.newest > base,
-        (run) => run.visible && !Integrate.known(run.placed.seq, run.writer, base, writer),
+        (run) =>
+          run.visible &&
+          !run.author.equals(writer) &&
+          run.placed.seq < FOLD &&
+          run.after(base) !== undefined,
         false,
       );
       if (found === undefined) break;
       const spot = this.order.seek(this.nodes, found);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: a found item past the order");
-      const count = Math.min(spot.run.len - spot.offset, end - found);
-      cuts.push([spot.visible, spot.visible + count]);
-      at = found + count;
+      const first = Math.max(spot.run.after(base) ?? 0, spot.offset);
+      const begin = found + (first - spot.offset);
+      const stop = Math.min(found + (spot.run.len - spot.offset), end);
+      if (begin < stop) {
+        const visible = spot.visible + (first - spot.offset);
+        cuts.push([visible, visible + stop - begin]);
+      }
+      at = stop;
     }
     cuts.push([to, to]);
     const out: Interval[] = [];
@@ -158,16 +167,21 @@ export class Resolve {
           (run) =>
             run.deleted !== undefined &&
             run.deleted.seq > base &&
-            Integrate.known(run.placed.seq, run.writer, base, writer),
+            (run.author.equals(writer) || run.placed.seq <= base || run.placed.seq >= FOLD),
           false,
         );
         if (found === undefined) break;
         const spot = this.order.seek(this.nodes, found);
         if (spot === undefined)
           throw new EmbeddedInvariantError("sequence: a found item past the order");
-        const count = Math.min(spot.run.len - spot.offset, end - found);
-        out.push([found, found + count]);
-        at = found + count;
+        const rest = spot.run.len - spot.offset;
+        const known =
+          spot.run.author.equals(writer) || spot.run.placed.seq >= FOLD
+            ? rest
+            : Math.max((spot.run.after(base) ?? spot.run.len) - spot.offset, 0);
+        const count = Math.min(known, end - found);
+        if (count > 0) out.push([found, found + count]);
+        at = found + Math.min(rest, end - found);
       }
     }
     return out;

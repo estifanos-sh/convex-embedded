@@ -86,6 +86,11 @@ export class Pages {
     return page;
   }
 
+  /** A page a writer may change, its own runs and children: what Rust's `Page::owned` copies. */
+  static copy(this: void, page: Page): Page {
+    return page.clone();
+  }
+
   static view(this: void, page: Page): ViewPage {
     if (page.tree !== "view")
       throw new EmbeddedInvariantError("sequence: a view key names an order page");
@@ -95,6 +100,17 @@ export class Pages {
 
 export interface Nodes {
   read(key: Key): Page;
+  /**
+   * The node at `key` for a writer that will replace it, owned: the store's own row, taken out,
+   * when no root but the one being rewritten reads it, so the writer changes it in place; a copy
+   * otherwise.
+   */
+  take(key: Key): Page;
+  /**
+   * A subtree the head no longer reaches, its root at `key`: collected once no retained root reads
+   * it, walked then, a node at a time.
+   */
+  retire(key: Key): void;
   /** Write a new version of the page's position. */
   write(page: Page): Key;
   current(position: Position): Key | undefined;
@@ -120,11 +136,26 @@ export class Memory implements Nodes {
   readonly #rows = new Map<string, Page>();
   readonly #current = new Map<string, number>();
   readonly pieces: Pieces = new Map();
-  /** Rows a newer version of their position replaced, with the version that replaced them (their `until`). */
-  #superseded: (readonly [string, number])[] = [];
   #version = 0;
+  /** Rows a writer replaced, with the version that replaced them (their `until`). */
+  #superseded: (readonly [Key, number])[] = [];
+  /** Subtrees the head stopped reaching, with the version that dropped them. */
+  #orphans: (readonly [Key, number])[] = [];
   #reads = 0;
   writes = 0;
+
+  constructor(
+    /**
+     * Whether the head is the only root anything reads (a device's canonical state, a fold's
+     * space): then a writer changes a row in place, and no version is kept.
+     */
+    private readonly exclusive = false,
+  ) {}
+
+  /** A store whose head is the only root: rows a write replaces are not kept. */
+  static exclusive(): Memory {
+    return new Memory(true);
+  }
 
   /** The version every later write is stamped with. */
   stamp(version: number): void {
@@ -146,21 +177,46 @@ export class Memory implements Nodes {
     return this.#rows.size;
   }
 
+  /** The row at `key`, read without counting. */
+  row(key: Key): Page | undefined {
+    return this.#rows.get(key.key);
+  }
+
+  /** Whether the store holds a row at `key`. */
+  holds(key: Key): boolean {
+    return this.#rows.has(key.key);
+  }
+
   /**
-   * Delete the rows replaced at or below `floor`, which no version a reader may still hold reads
-   * (D13: collection below the oldest retained root).
+   * Delete the rows replaced at or below `floor`, and the subtrees dropped at or below it, which no
+   * version a reader may still hold reads (D13: collection below the oldest retained root). Every
+   * row left is a node some root at or past `floor` reaches.
    */
   collect(floor: number): void {
     this.#superseded = this.#superseded.filter(([key, until]) => {
       if (until > floor) return true;
-      this.#rows.delete(key);
+      this.#rows.delete(key.key);
       return false;
     });
-  }
-
-  /** The row at `key`, read without counting. */
-  row(key: Key): Page | undefined {
-    return this.#rows.get(key.key);
+    const dropped: Key[] = [];
+    this.#orphans = this.#orphans.filter(([key, until]) => {
+      if (until > floor) return true;
+      dropped.push(key);
+      return false;
+    });
+    for (;;) {
+      const key = dropped.pop();
+      if (key === undefined) return;
+      const page = this.#rows.get(key.key);
+      if (page === undefined) continue;
+      this.#rows.delete(key.key);
+      if (this.#current.get(key.position.key) === key.version)
+        this.#current.delete(key.position.key);
+      if (page.tree === "view") {
+        for (const item of page.items) if (item.node.kind === "page") dropped.push(item.node.key);
+      } else if (page.body.kind === "branch")
+        for (const child of page.body.children) dropped.push(child.key);
+    }
   }
 
   /** The leaf filed for `id` (`{ leaf: undefined }` once unindexed), or nothing filed. */
@@ -231,12 +287,28 @@ export class Memory implements Nodes {
     return page;
   }
 
+  take(key: Key): Page {
+    if (this.#current.get(key.position.key) === key.version) this.#current.delete(key.position.key);
+    // A row this version wrote is no retained root's, nor is any row of an exclusive store.
+    if (!this.exclusive && key.version !== this.#version) {
+      this.#superseded.push([key, this.#version]);
+      return Pages.copy(this.read(key));
+    }
+    this.#reads += 1;
+    const page = this.#rows.get(key.key);
+    if (page === undefined)
+      throw new EmbeddedInvariantError(`sequence: the page store failed: no node at ${key.key}`);
+    this.#rows.delete(key.key);
+    return page;
+  }
+
+  retire(key: Key): void {
+    this.#orphans.push([key, this.#version]);
+  }
+
   write(page: Page): Key {
     const key = new Key(page.position, this.#version);
     this.writes += 1;
-    const held = this.#current.get(key.position.key);
-    if (held !== undefined && held !== this.#version)
-      this.#superseded.push([new Key(key.position, held).key, this.#version]);
     this.#current.set(key.position.key, this.#version);
     this.#rows.set(key.key, page);
     return key;
@@ -262,7 +334,7 @@ export class Memory implements Nodes {
 
 /** A fold's space over a base store: what it writes stays in its own rows and index. */
 export class Layer implements Nodes {
-  readonly #top = new Memory();
+  readonly #top = Memory.exclusive();
 
   constructor(
     private readonly base: Nodes,
@@ -278,6 +350,14 @@ export class Layer implements Nodes {
 
   read(key: Key): Page {
     return this.#top.row(key) ?? this.base.read(key);
+  }
+
+  take(key: Key): Page {
+    return this.#top.holds(key) ? this.#top.take(key) : Pages.copy(this.base.read(key));
+  }
+
+  retire(key: Key): void {
+    if (this.#top.holds(key)) this.#top.retire(key);
   }
 
   write(page: Page): Key {

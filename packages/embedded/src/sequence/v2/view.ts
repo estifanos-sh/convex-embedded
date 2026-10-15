@@ -63,6 +63,10 @@ export class ViewPage {
     readonly items: readonly Item[],
   ) {}
 
+  clone(): ViewPage {
+    return new ViewPage(this.position, [...this.items]);
+  }
+
   /**
    * `position count item*`, `item := (0x00 lp(key) u64(weight) lp(bytes) | 0x01 key)
    * opt(digest) u8(lvl) u64(weight) u64(leaves)`.
@@ -197,7 +201,8 @@ export class View {
   span(nodes: Nodes, from: number, to: number): readonly [number, Leaf[]] {
     const out: Leaf[] = [];
     if (from >= to) return [0, out];
-    let [page, at, weight] = this.#pageAt(nodes, 0, from);
+    let [key, at, weight] = this.#pageAt(nodes, 0, from);
+    let page = View.#page(nodes, key);
     let before: number | undefined;
     for (;;) {
       for (const item of page.items) {
@@ -212,7 +217,7 @@ export class View {
       const [next, start, held] = this.#pageAt(nodes, 0, at);
       if (start !== at)
         throw new EmbeddedInvariantError("sequence: view pages that do not tile their level");
-      page = next;
+      page = View.#page(nodes, next);
       weight = held;
     }
     return [before ?? weight, out];
@@ -222,7 +227,7 @@ export class View {
    * The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), the index
    * of its first leaf, and the weight before it.
    */
-  #pageAt(nodes: Nodes, level: number, leaf: number): readonly [ViewPage, number, number] {
+  #pageAt(nodes: Nodes, level: number, leaf: number): readonly [Key, number, number] {
     const top = this.top;
     if (top?.node.kind !== "page")
       throw new EmbeddedInvariantError("sequence: a view with no page");
@@ -231,7 +236,7 @@ export class View {
     let weight = 0;
     for (;;) {
       const page = View.#page(nodes, key);
-      if (key.position.level === level) return [page, start, weight];
+      if (key.position.level === level) return [key, start, weight];
       const items = page.items;
       let next: Item | undefined;
       for (let index = 0; index < items.length; index++) {
@@ -250,49 +255,77 @@ export class View {
     }
   }
 
-  /** Replace leaves `from..to` by `leaves`, hashing what it writes when `hashes` is given. */
-  replace(
-    nodes: Nodes,
-    from: number,
-    to: number,
-    leaves: readonly Leaf[],
-    hashes: Hashes | undefined,
-  ): void {
+  /**
+   * Replace leaves `from..to` by `leaves`. Nothing is hashed here: the pages it writes carry no
+   * digest until a root is read (`digest`), which hashes each of them once.
+   */
+  replace(nodes: Nodes, from: number, to: number, leaves: readonly Leaf[]): void {
     const top = this.top;
     const old = top?.node.kind === "page" ? top.node.key.position.level : undefined;
     const total = this.leaves;
-    let items: Item[] = leaves.map((leaf) => Item.leaf(leaf, hashes));
+    let items: Item[] = leaves.map((leaf) => Item.leaf(leaf, undefined));
     let low = from;
     let high = to;
+    let below: Key[] = [];
     for (let level = 0; ; level++) {
+      const taken: Key[] = [];
       const [region, start, end] =
         old !== undefined && level <= old
-          ? this.#region(nodes, level, low, high, items)
+          ? this.#region(nodes, level, low, high, items, below, taken)
           : [items, 0, total];
       const whole = start === 0 && end >= total;
       if (region.length === 0 && whole) {
+        this.#abandon(nodes, level, taken);
         this.top = undefined;
         return;
       }
-      const pages: Item[] = [];
-      let open: Item[] = [];
+      const sizes: number[] = [];
+      let open = 0;
       for (const item of region) {
-        const closes = item.lvl > level;
-        open.push(item);
-        if (closes) {
-          pages.push(this.#write(nodes, level, open, hashes));
-          open = [];
+        open += 1;
+        if (item.lvl > level) {
+          sizes.push(open);
+          open = 0;
         }
       }
-      const closed = pages.length;
-      if (open.length > 0) pages.push(this.#write(nodes, level, open, hashes));
+      const closed = sizes.length;
+      if (open > 0) sizes.push(open);
+      const pages: Item[] = [];
+      let at = 0;
+      for (const size of sizes) {
+        pages.push(this.#write(nodes, level, region.slice(at, at + size), undefined));
+        at += size;
+      }
       if (whole && closed === 0) {
+        this.#abandon(nodes, level, taken);
         this.top = pages.pop();
         return;
       }
       items = pages;
       low = start;
       high = end;
+      below = taken;
+    }
+  }
+
+  /**
+   * The old tree's pages above `level`, which a tree that now tops out at `level` drops: each
+   * taken, and each page of `level` under them that the edit did not take retired whole.
+   */
+  #abandon(nodes: Nodes, level: number, taken: readonly Key[]): void {
+    const top = this.top;
+    if (top?.node.kind !== "page" || top.node.key.position.level <= level) return;
+    const stack: Key[] = [top.node.key];
+    for (;;) {
+      const key = stack.pop();
+      if (key === undefined) return;
+      if (key.position.level === level) {
+        if (!taken.some((held) => held.key === key.key)) nodes.retire(key);
+        continue;
+      }
+      const page = nodes.take(key);
+      if (page.tree === "view")
+        for (const item of page.items) if (item.node.kind === "page") stack.push(item.node.key);
     }
   }
 
@@ -306,34 +339,67 @@ export class View {
     level: number,
     low: number,
     high: number,
-    items: readonly Item[],
+    fresh: Item[],
+    below: readonly Key[],
+    taken: Key[],
   ): readonly [Item[], number, number] {
     const total = this.leaves;
-    let [page, start] = this.#pageAt(nodes, level, low);
+    let items = fresh;
+    let [key, start] = this.#pageAt(nodes, level, low);
     const begin = start;
-    const region: Item[] = [];
+    let region: Item[] = [];
     let at = start;
     let placed = false;
     for (;;) {
-      for (const item of page.items) {
-        const end = at + item.leaves;
-        if (!placed && at >= low) {
-          region.push(...items);
-          placed = true;
+      const held = [...Pages.view(nodes.take(key)).items];
+      taken.push(key);
+      // The items of this page that fall in the replaced leaves, and where the new go.
+      let cutFrom = held.length;
+      let cutTo = held.length;
+      let put = held.length;
+      let offset = at;
+      held.forEach((item, index) => {
+        const end = offset + item.leaves;
+        if (offset >= low && put === held.length) put = index;
+        if (offset >= low && end <= high && offset < high) {
+          cutFrom = Math.min(cutFrom, index);
+          cutTo = index + 1;
         }
-        if (!(at >= low && end <= high && at < high)) region.push(item);
-        at = end;
+        offset = end;
+      });
+      at = offset;
+      let added: Item[] = [];
+      if (!(placed || (put === held.length && at < low))) {
+        placed = true;
+        added = items;
+        items = [];
       }
+      const gone = Math.max(cutTo - cutFrom, 0);
+      const into = gone > 0 ? cutFrom : put;
+      // A child page the level below did not take was skipped whole: its subtree leaves.
+      for (const item of held.splice(into, gone, ...added))
+        if (item.node.kind === "page") {
+          const child = item.node.key;
+          if (!below.some((done) => done.key === child.key)) nodes.retire(child);
+        }
+      region = region.length === 0 ? held : [...region, ...held];
       if (!placed && at >= low) {
         region.push(...items);
+        items = [];
         placed = true;
       }
       const last = region.at(-1);
       const closes = last !== undefined && last.lvl > level;
       if (at >= total || (at >= high && closes)) break;
-      [page, start] = this.#pageAt(nodes, level, at);
-      if (start !== at)
+      // Pages wholly inside the replaced leaves leave whole: the walk goes on from the one
+      // holding the last of them, and the level above retires the rest.
+      const target = at < high ? Math.max(high - 1, at) : at;
+      let next: Key;
+      [next, start] = this.#pageAt(nodes, level, target);
+      if (start < at || (target === at && start !== at))
         throw new EmbeddedInvariantError("sequence: view pages that do not tile their level");
+      at = start;
+      key = next;
     }
     return [region, begin, at];
   }
@@ -371,8 +437,8 @@ export class View {
     if (item.digest !== undefined) return item;
     const node = item.node;
     if (node.kind === "leaf") return Item.leaf(node.leaf, hashes);
-    const page = View.#page(nodes, node.key);
-    return this.#write(nodes, node.key.position.level, page.items, hashes);
+    const items = Pages.view(nodes.take(node.key)).items;
+    return this.#write(nodes, node.key.position.level, items, hashes);
   }
 
   /** The tree digest, `tree(L)` of protocol §2.5, hashing whatever is not yet hashed. */

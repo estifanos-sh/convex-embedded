@@ -35,7 +35,7 @@ export class Summary {
       run.len,
       visible ? run.len : 0,
       run.dropped === undefined ? run.len : 0,
-      visible ? run.placed.seq : 0,
+      visible ? run.tag(run.len - 1).seq : 0,
       run.depth,
       run.dropped ?? 0,
       run.deleted?.seq ?? 0,

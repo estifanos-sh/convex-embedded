@@ -15,6 +15,7 @@ import { Codec } from "./codec";
 import { Run } from "./run";
 import { Key, type Nodes, type Page, Pages, Position } from "./store";
 import { Lazy, Summary } from "./summary";
+import type { Tag } from "./tag";
 
 /** Runs a leaf holds, and entries a branch holds, before it splits. */
 export const CAP = 32;
@@ -32,6 +33,10 @@ export class OrderPage {
     readonly parent: Position | undefined,
     readonly body: Body,
   ) {}
+
+  clone(): OrderPage {
+    return new OrderPage(this.position, this.parent, clone(this.body));
+  }
 
   /** `position opt(parent) (0x00 count run* | 0x01 count (key summary lazy)*)`. */
   encode(): Uint8Array {
@@ -113,6 +118,11 @@ export class Spot {
     return this.run.depth + this.offset;
   }
 
+  /** The tag that placed the item. */
+  get tag(): Tag {
+    return this.run.tag(this.offset);
+  }
+
   /** The item's parent: its run's parent for the first item, the item before it otherwise. */
   get parent(): Id | undefined {
     return this.offset === 0 ? this.run.parent : this.run.first.add(this.offset - 1);
@@ -139,17 +149,27 @@ function clone(body: Body): Body {
     : { kind: "branch", children: body.children.map((child) => child.clone()) };
 }
 
-/** A page's body with `lazy` pushed one level down. */
-function pushed(body: Body, lazy: Lazy): Body {
-  const out = clone(body);
-  if (lazy.empty) return out;
-  if (out.kind === "leaf") for (const run of out.runs) lazy.apply(run);
+/** Push `lazy` one level down into a page's body. */
+function push(body: Body, lazy: Lazy): void {
+  if (lazy.empty) return;
+  if (body.kind === "leaf") for (const run of body.runs) lazy.apply(run);
   else
-    for (const child of out.children) {
+    for (const child of body.children) {
       child.lazy.absorb(lazy);
       child.summary = child.summary.under(lazy);
     }
-  return out;
+}
+
+/** The order page at `key`, owned by a writer about to replace it. */
+function owned(nodes: Nodes, key: Key): OrderPage {
+  return Pages.order(nodes.take(key));
+}
+
+/** `items` cut into the balanced chunks `chunks` names. */
+function parts<T>(items: T[]): T[][] {
+  const bounds = chunks(items.length);
+  if (bounds.length === 1) return [items];
+  return bounds.map(([start, end]) => items.slice(start, end));
 }
 
 /** Ensure a run starts at `at` (relative to the leaf); answers that run's index. */
@@ -176,7 +196,7 @@ function join(runs: Run[]): void {
     if (run === undefined || next === undefined) return;
     if (run.joins(next)) {
       runs.splice(index + 1, 1);
-      run.len += next.len;
+      run.absorb(next);
     } else index += 1;
   }
 }
@@ -520,6 +540,7 @@ export class Order {
       const child = only.clone();
       child.lazy.absorb(top.lazy);
       child.summary = child.summary.under(top.lazy);
+      nodes.take(top.key);
       child.key = Order.#reparent(nodes, child.key, undefined);
       top = child;
     }
@@ -529,9 +550,10 @@ export class Order {
   }
 
   static #reparent(this: void, nodes: Nodes, key: Key, parent: Position | undefined): Key {
-    const page = read(nodes, key);
-    if (page.parent === undefined ? parent === undefined : page.parent.equals(parent)) return key;
-    return nodes.write(new OrderPage(page.position, parent, clone(page.body)));
+    const held = read(nodes, key).parent;
+    if (held === undefined ? parent === undefined : held.equals(parent)) return key;
+    const page = owned(nodes, key);
+    return nodes.write(new OrderPage(page.position, parent, page.body));
   }
 
   #visit(
@@ -542,9 +564,8 @@ export class Order {
     act: Act,
     parent: Position | undefined,
   ): Child[] {
-    const page = read(nodes, child.key);
-    const body = pushed(page.body, child.lazy);
-    const position = page.position;
+    const { position, body } = owned(nodes, child.key);
+    push(body, child.lazy);
     if (body.kind === "leaf") {
       const runs = body.runs;
       const inserted: (readonly [Id, number])[] = [];
@@ -566,30 +587,36 @@ export class Order {
       for (const [first, len] of removed) nodes.unindex(this.container, first, len);
       return this.#leaves(nodes, position, parent, runs, inserted);
     }
-    const out: Child[] = [];
+    const children = body.children;
     let total = 0;
-    for (const entry of body.children) total += entry.summary.total;
+    for (const entry of children) total += entry.summary.total;
+    const last = Math.max(children.length - 1, 0);
     let at = 0;
-    const last = Math.max(body.children.length - 1, 0);
-    body.children.forEach((entry, index) => {
+    let index = 0;
+    while (index < children.length) {
+      const entry = children[index];
+      if (entry === undefined) break;
       const end = at + entry.summary.total;
       const inside =
         act.kind === "insert"
           ? (from >= at && from < end) || (from === total && index === last)
           : end > from && at < to;
-      if (!inside) out.push(entry);
+      if (!inside) index += 1;
       else if (act.kind === "lazy" && from <= at && end <= to) {
         entry.lazy.absorb(act.lazy);
         entry.summary = entry.summary.under(act.lazy);
-        out.push(entry);
+        index += 1;
       } else {
         const low = Math.max(from, at) - at;
         const high = Math.max(Math.min(to, end), Math.max(from, at)) - at;
-        out.push(...this.#visit(nodes, entry, low, high, act, position));
+        const out = this.#visit(nodes, entry, low, high, act, position);
+        children.splice(index, 1, ...out);
+        index += out.length;
       }
       at = end;
-    });
-    return this.#branches(nodes, position, parent, out);
+      if (act.kind === "insert" && at > from) break;
+    }
+    return this.#branches(nodes, position, parent, children);
   }
 
   /**
@@ -600,23 +627,20 @@ export class Order {
     nodes: Nodes,
     position: Position | undefined,
     parent: Position | undefined,
-    runs: readonly Run[],
+    runs: Run[],
     inserted: readonly (readonly [Id, number])[],
   ): Child[] {
     if (runs.length === 0) return [];
     const anchor = position === undefined ? undefined : Id.decode(position.anchor);
-    const held =
-      anchor === undefined ? -1 : runs.findIndex((run) => run.offset(anchor) !== undefined);
     const out: Child[] = [];
-    for (const [start, end] of chunks(runs.length)) {
-      const part = runs.slice(start, end);
+    for (const part of parts(runs)) {
       const first = part[0];
       if (first === undefined) continue;
-      const keeps = held >= start && held < end;
+      const keeps = anchor !== undefined && part.some((run) => run.offset(anchor) !== undefined);
       const at = keeps && position !== undefined ? position : this.#position(0, first.first.bytes);
-      const summary = Summary.sum(part.map((run) => Summary.of(run)));
-      const key = nodes.write(new OrderPage(at, parent, { kind: "leaf", runs: part }));
+      const summary = new Summary();
       for (const run of part) {
+        summary.add(Summary.of(run));
         const fresh = inserted.some(
           ([id, len]) =>
             run.first.writer.equals(id.writer) &&
@@ -625,6 +649,7 @@ export class Order {
         );
         if (!keeps || fresh) nodes.index(this.container, run.first, run.len, at);
       }
+      const key = nodes.write(new OrderPage(at, parent, { kind: "leaf", runs: part }));
       out.push(new Child(key, summary, new Lazy()));
     }
     return out;
@@ -638,25 +663,22 @@ export class Order {
     nodes: Nodes,
     position: Position | undefined,
     parent: Position | undefined,
-    children: readonly Child[],
+    children: Child[],
   ): Child[] {
     const head = children[0];
     if (head === undefined) return [];
     const level = head.key.position.level + 1;
-    const held =
-      position === undefined
-        ? -1
-        : children.findIndex((child) => Order.#same(child.key.position.anchor, position.anchor));
     const out: Child[] = [];
-    for (const [start, end] of chunks(children.length)) {
-      const keeps = held >= start && held < end;
-      const first = children[start];
+    for (const part of parts(children)) {
+      const first = part[0];
       if (first === undefined) continue;
+      const keeps =
+        position !== undefined &&
+        part.some((child) => Order.#same(child.key.position.anchor, position.anchor));
       const at =
         keeps && position !== undefined
           ? position
           : this.#position(level, first.key.position.anchor);
-      const part = children.slice(start, end).map((child) => child.clone());
       if (!keeps) for (const child of part) child.key = Order.#reparent(nodes, child.key, at);
       const summary = Summary.sum(part.map((child) => child.summary));
       const key = nodes.write(new OrderPage(at, parent, { kind: "branch", children: part }));

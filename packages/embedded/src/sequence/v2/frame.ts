@@ -10,6 +10,7 @@
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
+import { Integrate } from "./integrate";
 import type { Order, Spot } from "./order";
 import type { Nodes } from "./store";
 import { DEEPEST } from "./summary";
@@ -224,8 +225,8 @@ export class Frame {
         nodes,
         start,
         end,
-        (summary) => summary.undropped > 0 || summary.dropped >= base,
-        (run) => run.dropped === undefined || run.dropped >= base,
+        (summary) => summary.undropped > 0 || !Integrate.absent(summary.dropped, base),
+        (run) => !Integrate.absent(run.dropped, base),
         false,
       ),
     );
@@ -273,7 +274,8 @@ export class Frame {
       const len = segment.to - segment.from;
       if (segment.at >= position) break;
       const to = segment.from + Math.min(position - segment.at, len);
-      out += order.visibleBefore(nodes, to) - order.visibleBefore(nodes, segment.from);
+      const from = segment.from === 0 ? 0 : order.visibleBefore(nodes, segment.from);
+      out += order.visibleBefore(nodes, to) - from;
     }
     return out;
   }

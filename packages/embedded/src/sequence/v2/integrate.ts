@@ -35,7 +35,8 @@ export interface Placement {
 
 /**
  * Placed seqs from here up are a `B`'s fold, past every entry: what a record folds there is its
- * own, and every later record of its writer knows it. 2^52 keeps `FOLD + n` exact as a number.
+ * own, and every later record of its writer knows it. `FOLD` and a counter past it stay exact as a
+ * JavaScript number.
  */
 export const FOLD = 2 ** 52;
 
@@ -43,6 +44,11 @@ export class Integrate {
   /** Whether a record of `writer` at `base` knew a placement of `runWriter` at `seq`. */
   static known(this: void, seq: number, runWriter: Writer, base: number, writer: Writer): boolean {
     return seq <= base || seq >= FOLD || runWriter.equals(writer);
+  }
+
+  /** Whether an item a drop took out is absent from a record at `base`. */
+  static absent(this: void, dropped: number | undefined, base: number): boolean {
+    return dropped !== undefined && dropped <= base;
   }
 
   constructor(
@@ -53,18 +59,22 @@ export class Integrate {
   ) {}
 
   #known(spot: Spot): boolean {
-    return Integrate.known(spot.run.placed.seq, spot.run.writer, this.base, this.frame.writer);
+    return Integrate.known(spot.tag.seq, spot.run.author, this.base, this.frame.writer);
   }
 
   #absent(spot: Spot): boolean {
-    return spot.run.dropped !== undefined && spot.run.dropped < this.base;
+    return Integrate.absent(spot.run.dropped, this.base);
   }
 
-  #position(id: Id): number {
+  #spot(id: Id): Spot {
     const spot = this.order.locate(this.nodes, id);
     if (spot === undefined)
       throw new EmbeddedInvariantError("sequence: an origin the order does not hold");
-    return this.frame.branch(spot.total);
+    return spot;
+  }
+
+  #position(id: Id): number {
+    return this.frame.branch(this.#spot(id).total);
   }
 
   /**
@@ -78,7 +88,7 @@ export class Integrate {
       const next = this.frame.seek(this.order, this.nodes, end);
       if (next === undefined)
         throw new EmbeddedInvariantError("sequence: a branch position past the order");
-      if (Tag.compare(next.run.placed, spot.run.placed) <= 0) break;
+      if (Tag.compare(next.tag, spot.tag) <= 0) break;
       end = this.frame.end(this.order, this.nodes, end, next.depth);
     }
     return this.frame.undropped(this.order, this.nodes, end);
@@ -87,10 +97,16 @@ export class Integrate {
   /** Integrate an insert whose record resolved `left` and `right`. */
   place(left: Id | undefined, right: Id | undefined): Placement {
     const total = this.frame.total;
-    const myLeft = left === undefined ? undefined : this.#position(left);
+    const leftSpot = left === undefined ? undefined : this.#spot(left);
+    const myLeft = leftSpot === undefined ? undefined : this.frame.branch(leftSpot.total);
     const start = myLeft === undefined ? 0 : myLeft + 1;
-    const raw = right === undefined ? total : this.#position(right);
-    const rightAt = this.frame.undropped(this.order, this.nodes, raw);
+    let rightAt = total;
+    if (right !== undefined) {
+      const spot = this.#spot(right);
+      const raw = this.frame.branch(spot.total);
+      rightAt =
+        spot.run.dropped === undefined ? raw : this.frame.undropped(this.order, this.nodes, raw);
+    }
     const mine = myLeft ?? -1;
     let dest = start;
     let passed = start;
@@ -122,20 +138,31 @@ export class Integrate {
       at = next;
       passed = at;
     }
-    const pred = dest === 0 ? undefined : this.frame.seek(this.order, this.nodes, dest - 1)?.id;
-    const rank = this.frame.visibleBefore(this.order, this.nodes, dest);
+    // The item before the destination in the branch, as a shared spot: the left origin when
+    // nothing was passed.
+    let pred: Spot | undefined;
+    if (dest === 0) pred = undefined;
+    else if (dest === start && leftSpot !== undefined) pred = leftSpot;
+    else pred = this.order.seek(this.nodes, this.frame.unbranch(dest - 1));
+    let rank: number;
     let canon: Spot | undefined;
-    if (rank > 0) {
-      canon = this.order.seekVisible(this.nodes, rank - 1);
-      if (canon === undefined)
-        throw new EmbeddedInvariantError("sequence: a visible rank past the order");
+    if (pred?.run.visible === true) {
+      rank = pred.visible + 1;
+      canon = pred;
+    } else {
+      rank = this.frame.visibleBefore(this.order, this.nodes, dest);
+      if (rank > 0) {
+        canon = this.order.seekVisible(this.nodes, rank - 1);
+        if (canon === undefined)
+          throw new EmbeddedInvariantError("sequence: a visible rank past the order");
+      }
     }
     return {
       at: canon === undefined ? 0 : canon.total + 1,
       rank,
       depth: canon === undefined ? 0 : canon.depth + 1,
       canon: canon?.id,
-      pred,
+      pred: pred?.id,
       scanned,
     };
   }

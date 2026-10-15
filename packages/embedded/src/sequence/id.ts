@@ -77,17 +77,22 @@ export class Id {
   get bytes(): Uint8Array {
     const out = new Uint8Array(ID);
     out.set(this.writer.bytes, 0);
-    new DataView(out.buffer).setBigUint64(WRITER, BigInt(this.clock));
+    const view = new DataView(out.buffer);
+    view.setUint32(WRITER, Math.floor(this.clock / 0x1_0000_0000));
+    view.setUint32(WRITER + 4, this.clock >>> 0);
     return out;
   }
 
   static decode(bytes: Uint8Array): Id | undefined {
     if (bytes.length !== ID) return undefined;
-    const clock = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(
-      WRITER,
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const high = view.getUint32(WRITER);
+    // A clock past 2^53 has a high word past 2^21.
+    if (high >= 0x20_0000) return undefined;
+    return new Id(
+      new Writer(bytes.slice(0, WRITER)),
+      high * 0x1_0000_0000 + view.getUint32(WRITER + 4),
     );
-    if (clock > BigInt(Number.MAX_SAFE_INTEGER)) return undefined;
-    return new Id(new Writer(bytes.slice(0, WRITER)), Number(clock));
   }
 
   /** The id as text: its writer's hex and its clock, a map key no two ids share. */
