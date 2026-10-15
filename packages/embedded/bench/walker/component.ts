@@ -27,6 +27,7 @@ import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Folds } from "../../src/component/sequenced/folds";
+import { Named } from "../../src/component/sequenced/named";
 import { Place } from "../../src/component/sequenced/place";
 import { Store } from "../../src/component/sequenced/store";
 import { Tracks } from "../../src/component/sequenced/tracks";
@@ -366,6 +367,8 @@ export class Simulation {
         changes: Bytes.buffer(write.changes),
         ...(write.pin === undefined ? {} : { pin: write.pin }),
       });
+      if (write.pin !== undefined)
+        await new Named(ctx.db).file(write.field, id, Bytes.buffer(write.changes));
       await ctx.db.insert("queue", { field: write.field, record: id, needs: write.needs });
     }
     this.pushes += 1;
@@ -628,6 +631,51 @@ export class Simulation {
     return out;
   }
 
+  /**
+   * G8 as revised (D12, no stages): device 1 selects all of a text of `size` characters offline
+   * while device 0 types `excluded` single characters inside it, each its own record and each
+   * between two characters the selection holds; then device 1's delete is pushed and placed, its
+   * range `excluded + 1` intervals at the head. Answers that one batch's cost against `LIMITS`.
+   */
+  static async select(size: number, excluded: number): Promise<Record<string, unknown>> {
+    const simulation = new Simulation(2, 1);
+    await simulation.start();
+    await simulation.author(0, [[0, 0, "a".repeat(size)]]);
+    await simulation.sequence(1);
+    const selector = simulation.devices[1] as Device;
+    const rec = Simulation.#record(selector, [[0, size, ""]]);
+    if (rec === undefined) throw new Error("g8: nothing selected");
+    selector.take(rec);
+    await simulation.pins();
+    const step = Math.floor(size / (excluded + 1));
+    for (let at = excluded; at >= 1; at--) await simulation.author(0, [[at * step, 0, "x"]]);
+    await simulation.deployment.run("push", async (ctx: MutationCtx) =>
+      simulation.#push(ctx, new Base(ctx.db, SECRET), selector, rec),
+    );
+    const before = simulation.batch.documentsRead;
+    const written = simulation.batch.documentsWritten;
+    const started = performance.now();
+    const batches = simulation.batches;
+    await simulation.sequence(1);
+    await simulation.drain();
+    const head = await simulation.head();
+    let converged = 0;
+    for (const device of simulation.devices) if (device.text.render() === head.text) converged += 1;
+    return {
+      size,
+      excluded,
+      outcome: simulation.outcomes,
+      batches: simulation.batches - batches,
+      read: simulation.batch.documentsRead - before,
+      written: simulation.batch.documentsWritten - written,
+      text: head.text.length,
+      expected: excluded,
+      converged: `${converged}/2`,
+      runs: head.runs,
+      ms: Math.round(performance.now() - started),
+    };
+  }
+
   static async replay(
     path: string,
     writers: number,
@@ -680,6 +728,7 @@ export class Simulation {
       k,
       ...simulation.outcomes,
       converged: `${converged}/${writers}`,
+      text: createHash("sha256").update(head.text).digest("hex").slice(0, 16),
       pushes: simulation.pushes,
       reclaimed: simulation.reclaimed,
       batches: simulation.batches,

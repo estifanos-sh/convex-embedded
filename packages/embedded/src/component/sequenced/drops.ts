@@ -5,7 +5,8 @@ import type { Text } from "../../sequence/v2/text";
 
 /**
  * Collection as a causal event (architecture v2 §8.2, §8.3), at a text's head. A tombstone whose
- * delete and `named` watermark the floor has passed is dropped: an entry of its own takes it out
+ * delete and `named` watermark the floor has passed, and that no queued record names (`Named`), is
+ * dropped: an entry of its own takes it out
  * of every view at its seq, and a record standing below reads through it (FIX 2). A dropped run is
  * purged once the floor has passed its drop and its `named` watermark, unless an override carries
  * it or names it (FIX 3): its children take its place, and it leaves. A run the floor has not
@@ -13,8 +14,8 @@ import type { Text } from "../../sequence/v2/text";
  * few (§8.2), bound the work.
  */
 export class Drops {
-  /** Drop at `seq` the tombstones the floor has passed; answers them. */
-  static drop(this: void, text: Text, floor: number, seq: number): [Id, number][] {
+  /** The tombstones the floor has passed, which a drop may take: each run's first id and length. */
+  static due(this: void, text: Text, floor: number): [Id, number][] {
     const order = text.order;
     const runs: [Id, number][] = [];
     let at = 0;
@@ -38,8 +39,12 @@ export class Drops {
       runs.push([spot.id, len]);
       at = found + len;
     }
-    for (const [first, len] of runs) Collect.drop(order, first, len, seq);
     return runs;
+  }
+
+  /** Drop `runs` at `seq`. */
+  static drop(this: void, text: Text, runs: readonly [Id, number][], seq: number): void {
+    for (const [first, len] of runs) Collect.drop(text.order, first, len, seq);
   }
 
   /** Purge the dropped runs the floor has passed that no override holds; answers how many. */

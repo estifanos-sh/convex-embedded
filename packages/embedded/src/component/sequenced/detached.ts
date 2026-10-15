@@ -21,6 +21,7 @@ type Held =
   | "versions"
   | "folds"
   | "ids"
+  | "named"
   | "orderPages"
   | "viewPages"
   | "rendered"
@@ -202,6 +203,14 @@ export class Detached {
           db
             .query("ids")
             .withIndex("by_field_and_position", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "named",
+        (take) =>
+          db
+            .query("named")
+            .withIndex("by_field_and_writer_and_clock", (q) => q.eq("field", field))
             .take(take),
       ],
       [

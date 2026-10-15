@@ -11,6 +11,7 @@ import { Bytes } from "./bytes";
 import type { Head, Placing, Row } from "./fields";
 import { Retention } from "./retention";
 import { Drops } from "./drops";
+import { Named } from "./named";
 import { Search } from "./search";
 import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
@@ -45,6 +46,7 @@ export class Place {
       doc,
       waiting.map(({ record }) => record.writer),
     );
+    const named = new Named(this.ctx.db);
     const rows: Row[] = [];
     let seq = doc.seq;
     for (const [at, { record, entry }] of waiting.entries()) {
@@ -53,14 +55,17 @@ export class Place {
       const placed = seq;
       rows.push(await head.run((text) => Place.#place(text, record, placed)));
       await this.ctx.db.delete(entry);
+      await named.unfile(record._id);
     }
     if (rows.length === 0) return;
     const retention = new Retention(this.ctx);
     const floor = await retention.floor(doc, seq);
-    const dropped = await head.run((text) => {
+    const due = await head.run((text) => {
       Place.#expire(text, floor);
-      return Drops.drop(text, floor, seq + 1);
+      return Drops.due(text, floor);
     });
+    const dropped = await named.free(doc.field, due);
+    if (dropped.length > 0) await head.run((text) => Drops.drop(text, dropped, seq + 1));
     if (dropped.length > 0) {
       seq += 1;
       const at = seq;

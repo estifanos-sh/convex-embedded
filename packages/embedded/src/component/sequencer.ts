@@ -30,6 +30,7 @@ import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
+import { Named } from "./sequenced/named";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
 import { Release } from "./sequenced/release";
@@ -251,6 +252,8 @@ export const enqueue = mutation({
         ...(queued.fixes === undefined ? {} : { fixes: queued.fixes }),
         ...(queued.pin === undefined ? {} : { pin: queued.pin }),
       });
+      if (queued.pin !== undefined)
+        await new Named(ctx.db).file(queued.field, record, Bytes.buffer(queued.changes));
       await ctx.db.insert("queue", { field: queued.field, record, needs: queued.needs });
     });
     // A moved release point hands the record rows below it to a job: the call's wake, when this
