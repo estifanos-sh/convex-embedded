@@ -371,14 +371,14 @@ export class Writer<DM extends GenericDataModel>
     const mergedData = data({ ...current, ...partial });
     this.written(def, current._id, written, mergedData.value);
     this.meter?.write(def, mergedData.bytes);
+    // A data-only write keeps the index columns the store holds for the row, so it is one only
+    // while the store holds the row and nothing staged before it moved them.
+    const previous = this.writes.docWrites.get(def.name)?.get(id);
+    const stored =
+      !this.writes.fresh(def.name, id) && (previous === undefined || previous.dataOnly);
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
-      const previous = this.writes.docWrites.get(def.name)?.get(id);
-      const fresh = this.writes.fresh(def.name, id);
-      this.stage(def, id, mergedData, current._creationTime, {
-        dataOnly: !fresh && (previous === undefined || previous.dataOnly),
-        mergeOnly,
-      });
+      this.stage(def, id, mergedData, current._creationTime, { dataOnly: stored, mergeOnly });
       return;
     }
     const mergedCols = extractColEntries(def, mergedData.value);
@@ -386,6 +386,7 @@ export class Writer<DM extends GenericDataModel>
     this.stage(def, id, mergedData, current._creationTime, {
       mergeOnly,
       dataOnly:
+        stored &&
         currentCols.length === mergedCols.length &&
         currentCols.every(([name, value], index) => {
           const other = mergedCols[index];
