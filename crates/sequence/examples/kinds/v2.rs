@@ -822,13 +822,16 @@ impl Candidate {
         };
         let mut drops: Vec<(Id, u32)> = Vec::new();
         for run in &runs {
-            let Some(deleted) = run.deleted else { continue };
-            if run.dropped.is_some() || deleted.seq > floor || deleted.seq > low {
+            if run.deleted.is_none() || run.dropped.is_some() {
                 continue;
             }
             let mut start: Option<u32> = None;
             for offset in 0..=run.len {
-                let take = offset < run.len && !named.contains(&run.first.add(offset));
+                let take = offset < run.len
+                    && run
+                        .deleted_at(offset)
+                        .is_some_and(|deleted| deleted.seq <= floor && deleted.seq <= low)
+                    && !named.contains(&run.first.add(offset));
                 match (take, start) {
                     (true, None) => start = Some(offset),
                     (false, Some(from)) => {

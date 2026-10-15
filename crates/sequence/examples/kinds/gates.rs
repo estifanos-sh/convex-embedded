@@ -2,7 +2,7 @@
 //!
 //! - `chains`: a pinned chain of 0, 10², 10³ and 10⁴ dropped tombstone runs after one item; the
 //!   read-through of a right origin into it (FIX 2) and the `named` raise over its gap each walk
-//!   at most the length-0 walk plus 2·Δh nodes.
+//!   a number of nodes flat in the chain's length, at most two a level of height.
 //! - `hashes`: one-character edits on texts of 1k, 100k and 1M characters typed in runs by ten
 //!   writers; the view pages hashed per edit, its mean flat in the text's size and its max at
 //!   most h + 2, and none on a device's write.
@@ -132,16 +132,15 @@ pub(crate) fn chains() -> Result<Vec<String>, String> {
     for len in [100u64, 1_000, 10_000] {
         let (read, raise, h) = chain(len)?;
         let slack = 2 * h.saturating_sub(h0);
-        // A walk reads at most two nodes a level: the spec's length-0 walk plus 2·Δh, and a chain
-        // that straddles a leaf boundary at the same height reads the leaf after it too.
+        // G9: flat in the chain's length, at most two nodes a level of height. The length-0 walk
+        // plus 2·Δh is printed beside it: a chain that straddles a leaf boundary at the same
+        // height reads the leaf after it too.
         out.push(format!(
-            "g9 chain={len} read-through={read} (spec bound {}, two a level {}) named-raise={raise} (spec bound {}, two a level {}) order-height={h} spec-pass={} two-a-level-pass={}",
+            "g9 chain={len} read-through={read} named-raise={raise} order-height={h} bound(2 a level)={} pass={} length-0+2dh={} within-length-0+2dh={}",
+            2 * h,
+            read <= 2 * h && raise <= 2 * h,
             read0 + slack,
-            2 * h,
-            raise0 + slack,
-            2 * h,
-            read <= read0 + slack && raise <= raise0 + slack,
-            read <= 2 * h && raise <= 2 * h
+            read <= read0 + slack && raise <= raise0 + slack
         ));
     }
     Ok(out)

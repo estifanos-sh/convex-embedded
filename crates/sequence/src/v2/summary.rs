@@ -56,7 +56,7 @@ impl Summary {
             newest: if visible { run.tag(run.len - 1).seq } else { 0 },
             depth: run.depth,
             dropped: run.dropped.unwrap_or(0),
-            removed: run.deleted.map_or(0, |tag| tag.seq),
+            removed: run.removed(),
         }
     }
 
@@ -119,7 +119,14 @@ impl Lazy {
     }
 
     pub fn apply(&self, run: &mut Run) {
-        run.deleted = oldest(run.deleted, self.delete);
+        // A tag pending over a run is older than no delete under it: a write below it pushes
+        // it down first. So it takes out only what nothing took out yet.
+        if run.deleted.is_none() {
+            run.deleted = self.delete;
+            run.slope = 0;
+        } else if run.slope == 0 {
+            run.deleted = oldest(run.deleted, self.delete);
+        }
         if self.retract.is_some() && run.retracted() < self.retract {
             run.extra().retracted = self.retract;
         }

@@ -39,8 +39,11 @@ pub struct Run {
     /// Item `i` was placed by the entry `i` after the first's (one item an entry, as a writer
     /// types), each at the first's op; otherwise every item was placed by the first's.
     pub stride: bool,
-    /// The first entry that took the placement out.
+    /// The first entry that took the first item out.
     pub deleted: Option<Tag>,
+    /// How each later item's delete seq steps from the one before (−1, 0 or 1), at the first's
+    /// op: a run deleted backwards or forwards a scalar an entry stays one run.
+    pub slope: i8,
     /// The head seq the drop that took the run out of every view was appended at.
     pub dropped: Option<u64>,
     /// The newest seq a placement made the run readable at (§8.3).
@@ -59,6 +62,7 @@ impl Run {
             placed,
             stride: false,
             deleted: None,
+            slope: 0,
             dropped: None,
             named: 0,
             extra: None,
@@ -164,7 +168,8 @@ impl Run {
             self.tag(at),
         );
         tail.stride = self.stride;
-        tail.deleted = self.deleted;
+        tail.deleted = self.deleted_at(at);
+        tail.slope = self.slope;
         tail.dropped = self.dropped;
         tail.named = self.named;
         if let Some(extra) = &self.extra {
@@ -193,9 +198,70 @@ impl Run {
             && next.placed.seq == self.placed.seq + u64::from(self.len)
     }
 
+    /// The tag that took the item at `offset` out.
+    #[must_use]
+    pub fn deleted_at(&self, offset: u32) -> Option<Tag> {
+        self.deleted.map(|tag| {
+            let seq = i64::try_from(tag.seq).unwrap_or(i64::MAX)
+                + i64::from(self.slope) * i64::from(offset);
+            Tag::new(u64::try_from(seq).unwrap_or(0), tag.op)
+        })
+    }
+
+    /// The newest seq that took an item out, 0 when none did.
+    #[must_use]
+    pub fn removed(&self) -> u64 {
+        let last = if self.slope > 0 { self.len - 1 } else { 0 };
+        self.deleted_at(last).map_or(0, |tag| tag.seq)
+    }
+
+    /// The offsets `from..to` of the items taken out after `base`.
+    #[must_use]
+    pub fn deleted_after(&self, base: u64) -> Option<(u32, u32)> {
+        let tag = self.deleted?;
+        let count = |seq: u64| u32::try_from(seq).unwrap_or(u32::MAX).min(self.len);
+        match self.slope {
+            0 => (tag.seq > base).then_some((0, self.len)),
+            1 => {
+                let from = count((base + 1).saturating_sub(tag.seq));
+                (from < self.len).then_some((from, self.len))
+            }
+            _ => {
+                let to = count(tag.seq.saturating_sub(base));
+                (to > 0).then_some((0, to))
+            }
+        }
+    }
+
+    /// The slope the deletes of this run and `next` share as one run, when they do.
+    fn sloped(&self, next: &Self) -> Option<i8> {
+        let (Some(first), Some(then)) = (self.deleted, next.deleted) else {
+            return (self.deleted.is_none() && next.deleted.is_none()).then_some(0);
+        };
+        let slope = if self.len > 1 {
+            self.slope
+        } else if next.len > 1 {
+            next.slope
+        } else {
+            i8::try_from(i64::try_from(then.seq).ok()? - i64::try_from(first.seq).ok()?).ok()?
+        };
+        let reach = self.deleted_at(0).map(|tag| {
+            i64::try_from(tag.seq).unwrap_or(i64::MAX) + i64::from(slope) * i64::from(self.len)
+        })?;
+        (slope.abs() <= 1
+            && then.op == first.op
+            && i64::try_from(then.seq).ok()? == reach
+            && (next.len == 1 || next.slope == slope)
+            && (self.len == 1 || self.slope == slope))
+            .then_some(slope)
+    }
+
     /// The run `next` joined onto this one.
     pub fn absorb(&mut self, next: &Self) {
         self.stride = self.stride || next.stride || next.placed != self.placed;
+        if let Some(slope) = self.sloped(next) {
+            self.slope = slope;
+        }
         self.len += next.len;
     }
 
@@ -207,7 +273,7 @@ impl Run {
             && next.parent == Some(last)
             && next.depth == self.depth + self.len
             && self.continues(next)
-            && next.deleted == self.deleted
+            && self.sloped(next).is_some()
             && next.dropped == self.dropped
             && next.named == self.named
             && self.extra.as_ref().is_none_or(|extra| extra.item.is_none())
@@ -232,7 +298,14 @@ impl Run {
         codec::opt_id(out, self.parent.as_ref());
         self.placed.write(out);
         out.bool(self.stride);
-        out.option(self.deleted.as_ref(), &mut |out, held| held.write(out));
+        out.option(self.deleted.as_ref(), &mut |out, held| {
+            held.write(out);
+            out.byte(match self.slope {
+                0 => 0,
+                1 => 1,
+                _ => 2,
+            });
+        });
         out.option(self.dropped.as_ref(), &mut |out, held| out.u64(*held));
         out.u64(self.named);
         out.option(self.extra.as_deref(), &mut |out, extra| {
@@ -266,7 +339,17 @@ impl Run {
         run.parent = codec::read_opt_id(reader)?;
         run.placed = Tag::read(reader)?;
         run.stride = reader.bool()?;
-        run.deleted = reader.option(&mut |reader| Tag::read(reader))?;
+        let mut slope = 0;
+        run.deleted = reader.option(&mut |reader| {
+            let tag = Tag::read(reader)?;
+            slope = match reader.tag(3)? {
+                0 => 0,
+                1 => 1,
+                _ => -1,
+            };
+            Ok(tag)
+        })?;
+        run.slope = slope;
         run.dropped = reader.option(&mut |reader| reader.u64())?;
         run.named = reader.u64()?;
         run.extra = reader

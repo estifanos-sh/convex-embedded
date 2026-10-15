@@ -197,7 +197,7 @@ impl Resolve<'_> {
                 end,
                 &|summary| summary.removed > base,
                 &|run| {
-                    run.deleted.is_some_and(|tag| tag.seq > base)
+                    run.removed() > base
                         && (run.author() == writer
                             || run.placed.seq <= base
                             || run.placed.seq >= FOLD)
@@ -210,18 +210,20 @@ impl Resolve<'_> {
                     .ok_or_else(|| Error::mismatch("a found item past the order"))?;
                 let rest = u64::from(spot.run.len - spot.offset);
                 let known = if spot.run.author() == writer || spot.run.placed.seq >= FOLD {
-                    rest
+                    spot.run.len
                 } else {
-                    u64::from(
-                        spot.run
-                            .after(base)
-                            .unwrap_or(spot.run.len)
-                            .saturating_sub(spot.offset),
-                    )
+                    spot.run.after(base).unwrap_or(spot.run.len)
                 };
-                let count = known.min(end - found);
-                if count > 0 {
-                    out.push((found, found + count));
+                // The run's items another entry took out since the base, of those it knew.
+                let (low, high) = spot.run.deleted_after(base).unwrap_or((0, 0));
+                let from = low.max(spot.offset);
+                let to = high.min(known);
+                if to > from {
+                    let start = found + u64::from(from - spot.offset);
+                    let stop = (found + u64::from(to - spot.offset)).min(end);
+                    if stop > start {
+                        out.push((start, stop));
+                    }
                 }
                 at = found + rest.min(end - found);
             }
