@@ -258,12 +258,13 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
       throw NativeStoreException("The download URL is invalid.")
     }
     return try transfers.run(URLRequest(url: target), piece: max(chunk, 1), sink: { piece in
-      try Self.append(handle, stage: Int64(stage), piece: piece)
+      try piece.withUnsafeBytes { try Self.append(handle, stage: Int64(stage), piece: $0) }
     }).status
   }
 
   /// Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's stage
-  /// `stage`, each piece of `chunk` bytes (the last one shorter) resolved from `blobs` alone.
+  /// `stage`, each piece of `chunk` bytes (the last one shorter) read in place from the bytes
+  /// `blobs` holds.
   func importBlob(_ blobs: NSObject, blobId: String, offset: Int, size: Int, stage: Int, chunk: Int) throws {
     let handle = try openHandle()
     let resolve = NSSelectorFromString("resolve:")
@@ -278,22 +279,27 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     {
       methods.sync {}
     }
-    var at = 0
-    while at < size {
-      let length = min(max(chunk, 1), size - at)
-      // `resolve:` answers an autoreleased copy of the piece, which a dispatch queue's pool would
-      // keep until the whole Blob is read.
-      try autoreleasepool {
-        let view: NSDictionary = ["blobId": blobId, "offset": offset + at, "size": length]
-        guard
-          let piece = blobs.perform(resolve, with: view)?.takeUnretainedValue() as? Data,
-          piece.count == length
-        else {
-          throw NativeStoreException("The Blob's bytes are no longer held.")
-        }
-        try Self.append(handle, stage: Int64(stage), piece: piece)
+    // The blob is resolved whole, which answers the module's own data: `createFromParts:` holds
+    // it as `NSMutableData`, whose every subrange Foundation takes from a copy of all of it.
+    try autoreleasepool {
+      let whole: NSDictionary = ["blobId": blobId]
+      guard
+        let data = blobs.perform(resolve, with: whole)?.takeUnretainedValue() as? NSData,
+        offset >= 0, size >= 0, offset + size <= data.length
+      else {
+        throw NativeStoreException("The Blob's bytes are no longer held.")
       }
-      at += length
+      try withExtendedLifetime(data) {
+        let bytes = UnsafeRawBufferPointer(start: data.bytes, count: data.length)
+        var at = offset
+        while at < offset + size {
+          let length = min(max(chunk, 1), offset + size - at)
+          try Self.append(
+            handle, stage: Int64(stage), piece: UnsafeRawBufferPointer(rebasing: bytes[at..<at + length])
+          )
+          at += length
+        }
+      }
     }
   }
 
@@ -339,10 +345,10 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     )
   }
 
-  private static func append(_ handle: UInt64, stage: Int64, piece: Data) throws {
-    var failure = piece.withUnsafeBytes { raw in
-      cem_file_append(handle, stage, raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count))
-    }
+  private static func append(_ handle: UInt64, stage: Int64, piece: UnsafeRawBufferPointer) throws {
+    var failure = cem_file_append(
+      handle, stage, piece.bindMemory(to: UInt8.self).baseAddress, UInt(piece.count)
+    )
     guard failure.len == 0 else {
       throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
         &failure,
