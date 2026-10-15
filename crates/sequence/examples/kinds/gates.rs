@@ -7,7 +7,9 @@
 //!   writers; the view pages hashed per edit, its mean flat in the text's size and its max at
 //!   most h + 2, and none on a device's write.
 
-use sequence::v2::{Hashes, Lazy, Mint, Placing, Tag, Text, TextEdit, TextOp, FOLD};
+use sequence::v2::{
+    EditForm, Hashes, Lazy, Mint, OpForm, Placing, Tag, Text, TextEdit, TextOp, FOLD,
+};
 use sequence::{Change, Id, Writer};
 use std::fmt::Write as _;
 
@@ -41,7 +43,7 @@ fn chain(len: u64) -> Result<(u64, u64, u64), String> {
     let mut seq = 0u64;
     let mut apply = |text: &mut Text, op: TextOp| -> Result<(), String> {
         seq += 1;
-        text.apply(&op, Tag::new(seq, 0), None)
+        text.apply(&OpForm::Text(op), Tag::new(seq, 0), None)
             .map_err(|error| error.to_string())
     };
     let first = Id {
@@ -167,7 +169,7 @@ fn typed(size: u64, random: &mut Random) -> Result<(Text, u64), String> {
             first,
             text: "a".repeat(usize::try_from(run).unwrap_or(0)),
         };
-        text.apply(&op, Tag::new(seq, 0), None)
+        text.apply(&OpForm::Text(op), Tag::new(seq, 0), None)
             .map_err(|error| error.to_string())?;
         last = Some(first.add(u32::try_from(run - 1).unwrap_or(0)));
         placed += run;
@@ -287,7 +289,7 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                     names: false,
                 };
                 let mut mint = Mint::new(editor, clock);
-                let resolved: Vec<TextEdit> = view
+                let resolved: Vec<EditForm> = view
                     .resolve(std::slice::from_ref(&change), &placing, &mut mint)
                     .map_err(|error| error.to_string())?;
                 clock = mint.clock;
@@ -333,18 +335,18 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
     };
     let fail = |error: sequence::Error| error.to_string();
     text.apply(
-        &TextOp::Insert {
+        &OpForm::Text(TextOp::Insert {
             left: None,
             first,
             text: "abc".to_owned(),
-        },
+        }),
         Tag::new(1, 0),
         None,
     )
     .map_err(fail)?;
     let b = first.add(1);
     text.apply(
-        &TextOp::Delete(sequence::v2::Interval { first: b, last: b }),
+        &OpForm::Text(TextOp::Delete(sequence::v2::Interval { first: b, last: b })),
         Tag::new(2, 0),
         None,
     )
@@ -373,7 +375,7 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
     let short =
         |id: &Option<Id>| id.map_or_else(|| "none".to_owned(), |id| format!("{}", id.clock));
     let mut out = Vec::new();
-    if let Some(TextEdit::Insert { left, right, .. }) = edits.first() {
+    if let Some(EditForm::Text(TextEdit::Insert { left, right, .. })) = edits.first() {
         out.push(format!(
             "drop at 3 of b (clock 1); record at base 3 inserts after a (clock 0): left {} right {} (absent at base = drop seq: {}); text now {:?}",
             short(left),

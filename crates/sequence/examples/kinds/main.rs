@@ -22,6 +22,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 mod apps;
+mod costs;
 mod gates;
 mod model;
 mod sim;
@@ -34,6 +35,30 @@ use sim::{field, short, Deployment, Device, Outcome};
 use value::{Object, Value};
 
 type Fail = Box<dyn std::error::Error>;
+
+#[global_allocator]
+pub(crate) static HEAP: heap::Heap = heap::Heap::new();
+
+/// Heap blocks and bytes a run's pushes allocated, and how many pushes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Spent {
+    pub(crate) blocks: u64,
+    pub(crate) bytes: u64,
+    pub(crate) count: u64,
+}
+
+impl Spent {
+    pub(crate) fn add(&mut self, usage: heap::Usage) {
+        self.blocks += usage.blocks;
+        self.bytes += usage.allocated;
+        self.count += 1;
+    }
+
+    pub(crate) fn mean(&self) -> (u64, u64) {
+        let count = self.count.max(1);
+        (self.blocks / count, self.bytes / count)
+    }
+}
 
 /// The schemas the harness drives, by name.
 fn named(name: &str) -> Option<Kind> {
@@ -122,6 +147,8 @@ struct Run {
     inbox: Vec<VecDeque<Message>>,
     lines: Vec<String>,
     tally: BTreeMap<&'static str, u64>,
+    /// What the old engine's pushes allocated.
+    spent: Spent,
     /// The v2 engine held to the oracle record for record (`pipe`, gate G1).
     candidate: Option<v2::Candidate>,
     /// Each push as the deployment's log and `B` hold it, for a cross-check against
@@ -146,6 +173,7 @@ impl Run {
             inbox: (0..writers).map(|_| VecDeque::new()).collect(),
             lines: Vec::new(),
             tally: BTreeMap::new(),
+            spent: Spent::default(),
             candidate: None,
             dump: None,
         })
@@ -176,11 +204,15 @@ impl Run {
         let kind = self.kind.clone();
         let params = if divergent { diverge(params) } else { params };
         let before = self.deployment.head.render(&[]);
-        let (outcome, entry) =
-            self.deployment
-                .push(self.devices[device].writer, &record, &|value: &Value| {
-                    mutate(&kind, value, params)
-                })?;
+        let writer = self.devices[device].writer;
+        let deployment = &mut self.deployment;
+        let (usage, pushed) = HEAP.measure(|| {
+            deployment.push(writer, &record, &|value: &Value| {
+                mutate(&kind, value, params)
+            })
+        });
+        self.spent.add(usage);
+        let (outcome, entry) = pushed?;
         *self.tally.entry(outcome.name()).or_default() += 1;
         if let (Some(dump), Some(entry), Some((own, merged, b))) =
             (&mut self.dump, &entry, &self.deployment.last)
@@ -1020,6 +1052,22 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("g18") => match costs::marks(
+            args.get(1)
+                .and_then(|text| text.parse().ok())
+                .unwrap_or(500),
+        ) {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
         Some("hashes") => match gates::hashes(
             args.get(1)
                 .and_then(|text| text.parse().ok())
@@ -1187,7 +1235,7 @@ fn logged(
 fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<String>, Fail> {
     let mut run = Run::new(kind, usize::try_from(writers)?).ok_or("no schema")?;
     let all: Vec<Writer> = run.devices.iter().map(|device| device.writer).collect();
-    run.candidate = Some(v2::Candidate::new(&all));
+    run.candidate = Some(v2::Candidate::new(&all, kind == "rich"));
     let dump = std::env::var("DUMP").ok();
     if dump.is_some() {
         run.dump = Some(Vec::new());
@@ -1305,6 +1353,13 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         hashes.pages,
         started.elapsed().as_secs_f64()
     ));
+    if let Some(candidate) = &run.candidate {
+        let (old_blocks, old_bytes) = run.spent.mean();
+        let (blocks, bytes) = candidate.spent.mean();
+        out.push(format!(
+            "bar heap a push: old engine {old_blocks} blocks / {old_bytes} bytes, v2 {blocks} blocks / {bytes} bytes"
+        ));
+    }
     for (kind, first) in &g.firsts {
         out.push(format!(
             "g1 first {kind}: {}",
@@ -1393,7 +1448,11 @@ fn modeled(
                 let mut bytes = Vec::new();
                 for op in &entry.ops {
                     let mut out = value::Writer::new();
-                    op.write(&mut out);
+                    sequence::v2::Op {
+                        container: 0,
+                        form: op.clone(),
+                    }
+                    .write(&mut out);
                     bytes.extend(out.finish());
                 }
                 out.entries.push((entry.seq, record.counter, short(&bytes)));

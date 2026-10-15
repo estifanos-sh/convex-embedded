@@ -17,7 +17,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use sequence::v2::{
-    Hashes, Memory, Mint, Nodes, Page, Placed, Placing, Roots, Text, TextEdit, TextOp, Under, FOLD,
+    EditForm, Hashes, Memory, Mint, Nodes, OpForm, Page, Placed, Placing, Roots, Text, TextEdit,
+    TextOp, Under, FOLD,
 };
 use sequence::{Canon, Change, Id, Op, Own, Writer};
 use value::Value;
@@ -354,7 +355,7 @@ struct Folded {
     /// overrides placed past it.
     pin: u64,
     seq: u64,
-    edits: Vec<TextEdit>,
+    edits: Vec<EditForm>,
     events: Vec<Event>,
 }
 
@@ -403,6 +404,8 @@ impl Gates {
 }
 
 pub(crate) struct Candidate {
+    /// Whether the field is a rich text.
+    rich: bool,
     store: Memory,
     text: Text,
     versions: BTreeMap<u64, Text>,
@@ -421,15 +424,19 @@ pub(crate) struct Candidate {
     /// The seqs drops took items out at.
     drops: BTreeSet<u64>,
     pub(crate) gates: Gates,
+    /// What the v2 engine's pushes allocated: `B`, the resolution and the placement.
+    pub(crate) spent: crate::Spent,
 }
 
 impl Candidate {
-    pub(crate) fn new(writers: &[Writer]) -> Self {
+    pub(crate) fn new(writers: &[Writer], rich: bool) -> Self {
+        let empty = if rich { Text::rich(0) } else { Text::new(0) };
         let mut versions = BTreeMap::new();
-        versions.insert(0, Text::new(0));
+        versions.insert(0, empty.clone());
         Self {
+            rich,
             store: Memory::new(),
-            text: Text::new(0),
+            text: empty,
             versions,
             folded: BTreeMap::new(),
             fulls: writers
@@ -448,6 +455,7 @@ impl Candidate {
             headed: HashMap::new(),
             drops: BTreeSet::new(),
             gates: Gates::default(),
+            spent: crate::Spent::default(),
         }
     }
 
@@ -547,11 +555,26 @@ impl Candidate {
         }
         let changes: Vec<Change> = own.edits.iter().map(|edit| edit.change.clone()).collect();
         let floor = self.floor(writer, base, counter);
-        let resolved = (|| -> Result<Vec<TextEdit>, String> {
+        let (mut usage, _) = crate::HEAP.measure(|| -> Result<(), String> {
+            let mut b = self.base(writer, base, counter, false)?;
+            let mut mint = Mint::new(own.writer, own.clock);
+            let placing = Placing {
+                writer,
+                base,
+                pin: floor,
+                seq: FOLD + counter,
+                own: true,
+                names: false,
+            };
+            b.resolve(&changes, &placing, &mut mint)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+        let resolved = (|| -> Result<Vec<EditForm>, String> {
             let mut text = self.base(writer, base, counter, false)?;
-            let rendered = text.render().map_err(|error| error.to_string())?;
+            let rendered = text.value().map_err(|error| error.to_string())?;
             self.gates.b_checked += 1;
-            if Value::String(rendered.clone()) != *b {
+            if rendered != *b {
                 self.gates.b_mismatches += 1;
                 self.gates.fail(
                     "b",
@@ -635,15 +658,23 @@ impl Candidate {
         };
         let mut placed: Vec<Placed> = Vec::new();
         let mut op = 0;
-        for edit in &edits {
-            match self.text.place(edit, &placing, &mut op) {
-                Ok(out) => placed.extend(out),
-                Err(error) => {
-                    self.gates.errors += 1;
-                    self.gates
-                        .fail("error", format!("place {counter}: {error}"));
+        let mut failed = Vec::new();
+        let text = &mut self.text;
+        let (placing_usage, ()) = crate::HEAP.measure(|| {
+            for edit in &edits {
+                match text.place(edit, &placing, &mut op) {
+                    Ok(out) => placed.extend(out),
+                    Err(error) => failed.push(error.to_string()),
                 }
             }
+        });
+        usage.blocks += placing_usage.blocks;
+        usage.allocated += placing_usage.allocated;
+        self.spent.add(usage);
+        for error in failed {
+            self.gates.errors += 1;
+            self.gates
+                .fail("error", format!("place {counter}: {error}"));
         }
         let mine = positional(&placed);
         let theirs = coalesce(ops);
@@ -1003,14 +1034,14 @@ impl Candidate {
             0,
             &self.store,
             &roots,
-            self.text.overrides.clone(),
-            self.text.marks.clone(),
+            (self.text.overrides.clone(), self.text.marks.clone()),
+            self.rich,
         );
         let Ok(mut opened) = opened else {
             self.gates.codec_differ += 1;
             return;
         };
-        if opened.render().ok() != self.text.render().ok()
+        if opened.value().ok() != self.text.value().ok()
             || opened.root(&mut hashes).ok() != self.text.root(&mut self.hashes).ok()
             || opened.order.runs().ok() != self.text.order.runs().ok()
         {
@@ -1053,12 +1084,14 @@ pub(crate) fn pages(store: &dyn Nodes, roots: &Roots) -> Result<Vec<std::sync::A
     let mut out = Vec::new();
     let mut stack: Vec<sequence::v2::Key> = Vec::new();
     stack.extend(roots.order.iter().map(|top| top.key.clone()));
-    if let Some(sequence::v2::Item {
-        node: sequence::v2::Node::Page(key),
-        ..
-    }) = &roots.view
-    {
-        stack.push(key.clone());
+    for top in [&roots.view, &roots.marks] {
+        if let Some(sequence::v2::Item {
+            node: sequence::v2::Node::Page(key),
+            ..
+        }) = top
+        {
+            stack.push(key.clone());
+        }
     }
     while let Some(key) = stack.pop() {
         let page = store.read(&key).map_err(|error| error.to_string())?;
@@ -1082,13 +1115,20 @@ pub(crate) fn pages(store: &dyn Nodes, roots: &Roots) -> Result<Vec<std::sync::A
 }
 
 /// The candidate's resolution against the full branch's: inserts by origins, deletes by their
-/// first and last targets.
-fn same(edits: &[TextEdit], events: &[Event]) -> bool {
+/// first and last targets. The full branch resolves no mark.
+fn same(edits: &[EditForm], events: &[Event]) -> bool {
+    let edits: Vec<&TextEdit> = edits
+        .iter()
+        .filter_map(|edit| match edit {
+            EditForm::Text(edit) => Some(edit),
+            _ => None,
+        })
+        .collect();
     edits.len() == events.len()
         && edits
             .iter()
             .zip(events)
-            .all(|(edit, event)| match (edit, event) {
+            .all(|(edit, event)| match (*edit, event) {
                 (
                     TextEdit::Insert { left, right, .. },
                     Event::Insert {
@@ -1114,25 +1154,38 @@ enum Ranked {
         rank: u64,
         len: u64,
     },
+    Mark {
+        rank: u64,
+        len: u64,
+        key: String,
+        value: Option<Value>,
+    },
 }
 
 fn positional(placed: &[Placed]) -> Vec<Ranked> {
     let mut out: Vec<Ranked> = Vec::new();
     for held in placed {
         match &held.op {
-            TextOp::Insert { left, first, text } => out.push(Ranked::Insert {
+            OpForm::Mark(op) => out.push(Ranked::Mark {
+                rank: held.rank,
+                len: held.len,
+                key: op.key.clone(),
+                value: op.value.clone(),
+            }),
+            OpForm::Text(TextOp::Insert { left, first, text }) => out.push(Ranked::Insert {
                 rank: held.rank,
                 left: *left,
                 first: *first,
                 text: text.clone(),
             }),
-            TextOp::Delete(_) => match out.last_mut() {
+            OpForm::Text(TextOp::Delete(_)) => match out.last_mut() {
                 Some(Ranked::Delete { rank, len }) if *rank == held.rank => *len += held.len,
                 _ => out.push(Ranked::Delete {
                     rank: held.rank,
                     len: held.len,
                 }),
             },
+            OpForm::List(_) | OpForm::Keyed(_) | OpForm::Drop(_) => {}
         }
     }
     out
@@ -1163,6 +1216,18 @@ fn coalesce(ops: &[Canon]) -> Vec<Ranked> {
                     len: u64::from(*len),
                 }),
             },
+            Op::Mark {
+                rank,
+                len,
+                key,
+                value,
+                ..
+            } => out.push(Ranked::Mark {
+                rank: u64::from(*rank),
+                len: u64::from(*len),
+                key: key.clone(),
+                value: value.clone(),
+            }),
             _ => {}
         }
     }

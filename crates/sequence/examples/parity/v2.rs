@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use sequence::v2::{
     Edit, EditForm, Hashes, Item, Key, Memory, Mint, Node, Nodes, Op, OpForm, Order, Page, Placing,
-    Tag, Text, TextEdit, TextOp, Under, FOLD,
+    Tag, Text, Under, FOLD,
 };
 use sequence::{Change, Id, Writer};
 use serde_json::{json, Value as Json};
@@ -34,14 +34,14 @@ impl Fnv {
 /// A record as its device pushed it.
 struct Rec {
     base: u64,
-    edits: Vec<TextEdit>,
+    edits: Vec<EditForm>,
 }
 
 /// A record's entry, or (writer `DROP`) a drop's: the stretches it took out of every view.
 struct Entry {
     writer: usize,
     rec: Rec,
-    ops: Vec<TextOp>,
+    ops: Vec<OpForm>,
     drops: Vec<(Id, u32)>,
 }
 
@@ -92,10 +92,10 @@ enum Roots {
     End,
 }
 
-fn encode(op: &TextOp) -> Vec<u8> {
+fn encode(op: &OpForm) -> Vec<u8> {
     Op {
         container: 0,
-        form: OpForm::Text(op.clone()),
+        form: op.clone(),
     }
     .encode()
 }
@@ -538,7 +538,7 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
             let mut out = value::Writer::new();
             Edit {
                 container: 0,
-                form: EditForm::Text(edit.clone()),
+                form: edit.clone(),
             }
             .write(&mut out);
             edits.bytes(&out.finish());

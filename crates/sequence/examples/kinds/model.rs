@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use sequence::v2::{Hashes, Mint, Placing, Text, TextEdit, TextOp, FOLD};
+use sequence::v2::{EditForm, Hashes, Mint, OpForm, Placing, Text, FOLD};
 use sequence::{Diff, Writer};
 use value::Value;
 
@@ -19,7 +19,7 @@ pub(crate) struct Record {
     pub(crate) clock: u64,
     /// The device's pin when it authored the record, which the push carries.
     pub(crate) pin: u64,
-    pub(crate) edits: Vec<TextEdit>,
+    pub(crate) edits: Vec<EditForm>,
     pub(crate) view: [u8; 32],
 }
 
@@ -30,11 +30,11 @@ pub(crate) struct Entry {
     pub(crate) counter: u64,
     pub(crate) merged: bool,
     pub(crate) root: [u8; 32],
-    pub(crate) ops: Vec<TextOp>,
+    pub(crate) ops: Vec<OpForm>,
     /// The base and edits the entry was placed from on its writer's branch: what that writer's
     /// device places as its own, a Head's included.
     pub(crate) base: u64,
-    pub(crate) edits: Vec<TextEdit>,
+    pub(crate) edits: Vec<EditForm>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,7 +55,7 @@ fn diff(base: &Value, written: &Value) -> Vec<sequence::Change> {
 pub(crate) struct Deployment {
     text: Text,
     versions: BTreeMap<u64, Text>,
-    folded: BTreeMap<(Writer, u64), (u64, u64, Vec<TextEdit>)>,
+    folded: BTreeMap<(Writer, u64), (u64, u64, Vec<EditForm>)>,
     seq: u64,
     root: bool,
     hashes: Hashes,
@@ -125,7 +125,7 @@ impl Deployment {
         record: &Record,
         mint: Mint,
         changes: &[sequence::Change],
-    ) -> Result<Vec<TextEdit>, String> {
+    ) -> Result<Vec<EditForm>, String> {
         let mut text = self.base(writer, record)?;
         let placing = Placing {
             writer,
