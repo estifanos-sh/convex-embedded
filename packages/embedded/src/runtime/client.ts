@@ -1,7 +1,6 @@
 import { Value as RuntimeValue } from "./value";
 import type { Value } from "convex/values";
 import { Reference } from "../lib/reference";
-import type { StoreBinding } from "../storage/binding";
 import type {
   FunctionReference,
   FunctionReturnType,
@@ -11,14 +10,8 @@ import type {
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
-import { LOCAL_FUNCTION_PREFIX } from "./registry";
-import { LocalRunner, type Runner, type RunnerRoute, type Standing } from "./runner";
-import {
-  LOCAL_UNCONFIGURED_ERROR,
-  type LocalModuleMap,
-  type ModuleMap,
-  type RuntimeFunctionManifest,
-} from "./registry";
+import type { Runner, RunnerRoute, Standing } from "./runner";
+import type { LocalModuleMap, ModuleMap } from "./registry";
 import type { RunMutationOptions } from "./mutation";
 import type { RunOptions } from "./execute";
 import type { StopOnUpdate } from "./watch";
@@ -29,13 +22,15 @@ import type {
   PublicLocalMutation,
   PublicLocalQuery,
 } from "../local/types";
-import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
-import { fieldPending, storeReopen, remoteDeploymentMismatch } from "../lib/error";
-import { Setup } from "../storage/setup";
-import type { StoreSchema } from "../storage/types";
+import {
+  EMBEDDED_LOCAL_REFERENCE,
+  LOCAL_FUNCTION_PREFIX,
+  LOCAL_UNCONFIGURED_ERROR,
+  Local,
+} from "../local/internal";
+import { fieldPending, storeReopen } from "../lib/error";
 import {
   EmbeddedClosedError,
-  EmbeddedError,
   EmbeddedInvalidArgumentError,
   EmbeddedUnsupportedError,
   EmbeddedNotOpenError,
@@ -50,8 +45,7 @@ import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Signal } from "../lib/signal";
 import { decodeTokenSubject } from "./token";
-import { Replication } from "./replicate";
-import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import {
   connectionError,
   type ConnectionFrame,
@@ -144,16 +138,6 @@ export interface EmbeddedRunner extends Runner {
   reset?(): Promise<void>;
 }
 
-/** A store the client builds its local runtime over; `open` is the platform's one act of I/O. @internal */
-export interface EmbeddedStore {
-  manifest?: RuntimeFunctionManifest;
-  modules: ConvexModules;
-  schema: StoreSchema;
-  open(): Promise<StoreBinding>;
-  /** Deletes the store `open` opens; called only while no store of it is open. */
-  delete(): Promise<void>;
-}
-
 /** @internal */
 export interface EmbeddedClientOptions {
   /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
@@ -165,15 +149,18 @@ export interface EmbeddedClientOptions {
   /** The module graph local registrations are stamped with, when the platform pins one. */
   moduleGraphHash?: string;
   runner?: EmbeddedRunner;
-  store?: EmbeddedStore;
 }
 
 const HOSTED_TIMEOUT_MS = 30_000;
 
-interface ClientState {
+/** A launched runtime: the runner the client calls, and how its owner lets go of it. @internal */
+export interface ClientState {
   close: () => Promise<void>;
-  /** Stops listening to a runner another owner built, leaving it to reset its own store. */
-  release?: () => void;
+  /**
+   * Lets go of the store before a reset deletes it: a runner another owner built is only no
+   * longer listened to, and a store the client opened is closed.
+   */
+  release: () => Promise<void>;
   /**
    * Starts the replication session again under the current token provider, where the client
    * replicates in this realm; the new session negotiates the identity and moves the partition.
@@ -205,13 +192,13 @@ export class EmbeddedClient {
   private readonly localRoutes = new Map<string, LocalRoute>();
   private readonly watches = new Set<QueryWatch>();
   private started!: Promise<ClientState>;
-  private readonly options: EmbeddedClientOptions;
-  private readonly authState: EmbeddedAuthState;
-  private readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
+  protected readonly options: EmbeddedClientOptions;
+  protected readonly authState: EmbeddedAuthState;
+  protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
   private hostedClient: ConvexClient | undefined;
-  private authGeneration = 0;
+  protected authGeneration = 0;
   /** The generation whose identity the client runs as; -1 while none is settled. */
-  private acceptedAuthGeneration = -1;
+  protected acceptedAuthGeneration = -1;
   /** The generation whose page has yet to make its provider the shared session's; -1 for none. */
   private claiming = -1;
   /** The generation whose provider named no one, or whose token the deployment refused. */
@@ -220,7 +207,7 @@ export class EmbeddedClient {
   private reported: boolean | undefined;
   /** Written on every provider change and every admission, so a wait on either can end. */
   private readonly identities = new Signal<void>(undefined);
-  private identityReady: Promise<void> = Promise.resolve();
+  protected identityReady: Promise<void> = Promise.resolve();
   private identityRefresh: { generation: number; promise: Promise<boolean> } | undefined;
   private readonly state = new Signal<EmbeddedConnectionState>(
     Object.freeze({
@@ -348,7 +335,10 @@ export class EmbeddedClient {
       local: { status: "starting" },
       replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
     });
-    this.started = Promise.resolve().then(() => this.launch());
+    this.started = Promise.resolve().then(() => {
+      if (this.closed) throw new EmbeddedClosedError();
+      return this.launch();
+    });
     void this.started.then(
       () => this.apply(this.readyFrame),
       (error) => this.failLocalStart(error),
@@ -668,7 +658,7 @@ export class EmbeddedClient {
     if (this.closed) throw new EmbeddedClosedError();
     await this.reopening;
     const watches = Array.from(this.watches);
-    const { runner, store } = this.options;
+    const { runner } = this.options;
     const wasOpen = this.opened;
     if (runner?.reset !== undefined && wasOpen) {
       // A live runner resets with every tab of its scope and reopens the store itself; the calls
@@ -687,17 +677,9 @@ export class EmbeddedClient {
       const state = await this.started.catch(() => undefined);
       await Promise.allSettled(this.inflight);
       await Promise.all(watches.map((watch) => watch.detach()));
-      if (store !== undefined) {
-        await state?.close().catch((error: unknown) => {
-          if (!storeReopen(error)) throw error;
-        });
-      } else {
-        state?.release?.();
-      }
+      await state?.release();
     }
-    if (store !== undefined) await store.delete();
-    else if (runner?.reset !== undefined) await runner.reset();
-    else throw new EmbeddedUnsupportedError("This embedded runtime cannot reset its local store.");
+    await this.delete();
     this.stranded = undefined;
     this.uncertain = undefined;
     this.localRoutes.clear();
@@ -724,8 +706,8 @@ export class EmbeddedClient {
    * store resolves the uncertain page against its durable receipt before replication resumes.
    * Nothing is deleted: a reopen that fails leaves the store as it was and blocks replication.
    */
-  private reopen(): void {
-    if (this.closed || this.reopening !== undefined || this.options.store === undefined) return;
+  protected reopen(): void {
+    if (this.closed || this.reopening !== undefined) return;
     this.uncertain = this.state.get().replication;
     this.reopening = (async () => {
       const watches = Array.from(this.watches);
@@ -768,14 +750,21 @@ export class EmbeddedClient {
     return await this.started;
   }
 
-  private async launch(): Promise<ClientState> {
-    if (this.closed) throw new EmbeddedClosedError();
-    const { runner, store } = this.options;
-    if (store !== undefined) return this.init(store);
+  /** Opens the runtime the client calls: here the runner another owner built. */
+  protected async launch(): Promise<ClientState> {
+    const { runner } = this.options;
     if (runner === undefined)
       throw new EmbeddedInvalidArgumentError("The embedded client has no runner or store.");
     await runner.open?.();
     return this.adopt(runner);
+  }
+
+  /** Deletes the local store, which no runtime of this client holds. */
+  protected async delete(): Promise<void> {
+    const { runner } = this.options;
+    if (runner?.reset === undefined)
+      throw new EmbeddedUnsupportedError("This embedded runtime cannot reset its local store.");
+    await runner.reset();
   }
 
   private async adopt(runner: EmbeddedRunner): Promise<ClientState> {
@@ -824,149 +813,13 @@ export class EmbeddedClient {
           stop();
           await runner.close?.();
         },
-        release: stop,
+        release: async () => stop(),
         runner,
       };
     } catch (error) {
       stop();
       throw error;
     }
-  }
-
-  private async init(source: EmbeddedStore): Promise<ClientState> {
-    const { schema } = source;
-    const moduleGraphHash = this.options.moduleGraphHash ?? "direct-runtime";
-    const store = await source.open();
-    const hosted = this.hosted;
-    const opening = this.tracer.open("runtime.open", { runner: "local", durable: true });
-    let runner: Runner;
-    try {
-      opening.event("store-open");
-      runner = await new Setup<LocalRunner>(store, {
-        runner: async ({ schema: runnerSchema, remote }) => {
-          const candidateRunner = new LocalRunner(source.modules, store, runnerSchema, {
-            trace: this.tracer,
-            localModules: this.options.localModules,
-            manifest: source.manifest,
-            moduleGraphHash,
-            remote,
-          });
-          await candidateRunner.local.ready;
-          return candidateRunner;
-        },
-        progress: () => opening.event("store-setup"),
-        remote: hosted !== undefined,
-        schema,
-      }).open();
-    } catch (error) {
-      this.tracer.close(opening, error);
-      await store.close();
-      throw error;
-    }
-    let loop: Replication | undefined;
-    let stopPartition: (() => void) | undefined;
-    let restart: (() => void) | undefined;
-    try {
-      this.identify(runner, false);
-      if (hosted !== undefined) {
-        const remote = store.remote;
-        opening.event("remote-attach");
-        // The provider generation the attached session authenticates with. A session authenticates
-        // as one identity: one that took a new provider's token would push the pending writes of
-        // the partition it was started for under another identity, and an identity it negotiates
-        // is admitted only for its own generation.
-        let attached: { generation: number } | undefined;
-        let moved = false;
-        // A store that moved to another identity partition replicates it from a fresh attach, as
-        // an open on that partition would.
-        stopPartition = runner.remote?.partition?.subscribe(() => {
-          moved = true;
-          loop?.wake(true);
-        });
-        restart = () => loop?.wake(true);
-        // The loop attaches the surface on its first turn: an attach that fails backs off and
-        // retries as a failed pull does, and a tick delivered while attaching is consumed.
-        loop = new Replication(
-          remote,
-          runner,
-          async () => {
-            if (attached && (moved || attached.generation !== this.authGeneration)) {
-              await remote.close();
-              attached = undefined;
-            }
-            moved = false;
-            // A client closing while this turn detached closes the surface itself; starting it
-            // again here would leave a session the close never stops.
-            if (loop?.state === "stopped") return;
-            if (attached === undefined) {
-              const generation = this.authGeneration;
-              const token = this.authState.fetchToken;
-              try {
-                await remote.start({
-                  auth: async (request) =>
-                    (await token?.({
-                      forceRefreshToken: request?.forceRefreshToken ?? false,
-                    })) ?? null,
-                  contractId: CURRENT_WIRE_CONTRACT_ID,
-                  convexClientHeader: hosted.convexClientHeader,
-                  moduleGraphHash,
-                  notify: (tick) => loop?.tick(tick),
-                  schemaHash: schema.hash ?? "local",
-                  url: hosted.url,
-                });
-                await this.refreshRunnerIdentity(runner, generation, undefined);
-                await runner.remote?.scope.write();
-              } catch (error) {
-                await remote.close().catch(() => undefined);
-                throw error;
-              }
-              attached = { generation };
-            }
-            if (!(await this.refreshIdentity(attached.generation, undefined))) {
-              throw new EmbeddedError(
-                "EMBEDDED_REPLICATION",
-                "Remote replication is waiting for identity negotiation.",
-              );
-            }
-          },
-          (frame) => this.apply(frame),
-          {
-            // A store holding a signed-in identity replicates only once the application installs
-            // or clears a provider: a session started before would negotiate no token and sign
-            // the store out, where the client runs as the identity the store last accepted.
-            paused: () =>
-              this.authGeneration === 0 &&
-              (this.acceptedAuthGeneration !== 0 || this.authState.identity !== null),
-            terminal: (error) => remoteDeploymentMismatch(error) || storeReopen(error),
-            ended: (error) => {
-              if (storeReopen(error)) this.reopen();
-            },
-          },
-        );
-        void this.identityReady.then(
-          () => loop?.wake(true),
-          () => undefined,
-        );
-      }
-    } catch (error) {
-      this.tracer.close(opening, error);
-      stopPartition?.();
-      await Promise.all([loop?.stop(), store.remote.close().catch(() => undefined)]);
-      await store.close();
-      throw error;
-    }
-    opening.event("ready");
-    this.tracer.close(opening);
-    return {
-      close: async () => {
-        stopPartition?.();
-        runner.close?.();
-        await Promise.all([loop?.stop(), store.remote.close().catch(() => undefined)]);
-        await store.close();
-      },
-      restart,
-      runner,
-    };
   }
 
   // Argument and result images are only rendered when someone observes the trace.
@@ -1150,7 +1003,7 @@ export class EmbeddedClient {
    * The identity a launched store runs as: the one it last accepted until the application
    * installs or clears a provider, and after that, the one the change settles.
    */
-  private identify(runner: Runner, direct: boolean): void {
+  protected identify(runner: Runner, direct: boolean): void {
     const generation = this.authGeneration;
     this.authState.identity = null;
     this.acceptedAuthGeneration = -1;
@@ -1299,7 +1152,7 @@ export class EmbeddedClient {
   }
 
   /** `claim`: the standing a page claims its worker's shared session with, or none to read. */
-  private refreshIdentity(generation: number, claim: Standing | undefined): Promise<boolean> {
+  protected refreshIdentity(generation: number, claim: Standing | undefined): Promise<boolean> {
     if (claim === undefined && this.acceptedAuthGeneration === generation)
       return Promise.resolve(true);
     if (this.identityRefresh?.generation === generation) return this.identityRefresh.promise;
@@ -1317,7 +1170,7 @@ export class EmbeddedClient {
    * session, or the shared one a page's `claim` made its own. One that names no one while a
    * provider is installed is the deployment refusing that provider's token.
    */
-  private async refreshRunnerIdentity(
+  protected async refreshRunnerIdentity(
     runner: Runner,
     generation: number,
     claim: Standing | undefined,

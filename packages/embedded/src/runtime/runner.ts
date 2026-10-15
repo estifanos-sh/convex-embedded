@@ -18,13 +18,8 @@ import { Queries, type RunOptions } from "./execute";
 import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionReference } from "./functions";
 import { Mutations, type RunMutationOptions } from "./mutation";
-import {
-  LOCAL_FUNCTION_PREFIX,
-  Registry,
-  ROOT_INSTANCE,
-  type ModuleMap,
-  type RuntimeScope,
-} from "./registry";
+import { LOCAL_FUNCTION_PREFIX } from "../local/internal";
+import { Registry, ROOT_INSTANCE, type ModuleMap, type RuntimeScope } from "./registry";
 import { Rows, type RowPage } from "./rows";
 import { Pump, Scheduler } from "./scheduler";
 import type { RuntimeCalls } from "./service";
