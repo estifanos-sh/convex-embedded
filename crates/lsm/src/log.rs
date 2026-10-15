@@ -34,6 +34,8 @@ pub(crate) struct Log {
     /// durable, so every fence after one sync, until the next commit, is answered by it. Nothing
     /// while an earlier log's writes are owed a sync ([`Self::inherit`]).
     synced: Option<u64>,
+    /// The window every frame is encoded in, kept from one commit to the next.
+    window: Vec<u8>,
 }
 
 /// The bytes of a log an open has read and not yet replayed: `bytes` starts at `start`.
@@ -132,6 +134,7 @@ impl Log {
             end,
             next,
             synced,
+            window: Vec::new(),
         })
     }
 
@@ -160,34 +163,42 @@ impl Log {
     /// window at a time; a value longer than the window has left is written from its operation.
     /// A frame that fits one window is one write. A longer one has its header, which holds the
     /// checksum, written last: until then no replay takes the parts written as a frame.
-    fn write(&self, ops: &[Op], size: usize) -> Result<(), Error> {
+    fn write(&mut self, ops: &[Op], size: usize) -> Result<(), Error> {
+        let mut out = std::mem::take(&mut self.window);
+        out.clear();
+        let written = self.frame(&mut out, ops, size);
+        self.window = out;
+        written
+    }
+
+    fn frame(&self, out: &mut Vec<u8>, ops: &[Op], size: usize) -> Result<(), Error> {
         let mut header = frame::header(size, self.next);
         let mut sum = Running::new();
         sum.feed(&header[8..]);
-        let mut out = Vec::with_capacity((HEADER + size).min(WINDOW));
+        out.reserve((HEADER + size).min(WINDOW));
         out.extend_from_slice(&header);
         let mut at = self.end;
         for op in ops {
-            if let Some(second) = frame::head(&mut out, op) {
+            if let Some(second) = frame::head(out, op) {
                 if out.len() + second.len() <= WINDOW {
                     out.extend_from_slice(second);
                 } else {
-                    self.part(&mut out, &mut at, &mut sum)?;
+                    self.part(out, &mut at, &mut sum)?;
                     self.file.write(at, second)?;
                     sum.feed(second);
                     at += second.len() as u64;
                 }
             }
             if out.len() >= WINDOW {
-                self.part(&mut out, &mut at, &mut sum)?;
+                self.part(out, &mut at, &mut sum)?;
             }
         }
         if at == self.end {
             sum.feed(&out[HEADER..]);
             out[4..8].copy_from_slice(&sum.finish().to_le_bytes());
-            return self.file.write(self.end, &out);
+            return self.file.write(self.end, out);
         }
-        self.part(&mut out, &mut at, &mut sum)?;
+        self.part(out, &mut at, &mut sum)?;
         header[4..8].copy_from_slice(&sum.finish().to_le_bytes());
         self.file.write(self.end, &header)
     }
