@@ -95,6 +95,12 @@ export interface Placing {
   readonly names: boolean;
 }
 
+/** A delete expanded at the head: the runs its FIX 4 marks covered and its intervals, in order. */
+export interface Selection {
+  readonly passed: number;
+  readonly intervals: Interval[];
+}
+
 /** A FIX 4 mark as the container's index holds it, for expiry. */
 export interface Mark {
   readonly writer: Writer;
@@ -569,6 +575,26 @@ export class Text {
     placing: Placing,
     op: { next: number },
   ): Placed[] {
+    const selection = this.#expand(range, ends, placing);
+    // The range's own ends stand where the read found them until a write moves them.
+    const held = selection.passed === 0 && selection.intervals.length === 1 ? ends : undefined;
+    return this.#take(selection.intervals, placing, op, held);
+  }
+
+  /**
+   * A record's delete, `edit`, expanded at this text into the intervals it takes out (D12): the
+   * visible items between its ends that its record knew, split by those it did not. Its FIX 4 marks
+   * are left as it expands (`passed`: how many runs it marked). A placement stage takes the
+   * intervals a slice at a time (`take`) and rebases what is left onto entries landing meanwhile
+   * (`rebase`).
+   */
+  select(edit: TextEdit, placing: Placing): Selection {
+    if (edit.kind !== "delete")
+      throw new EmbeddedInvariantError("sequence: a selection of an edit that is no delete");
+    return this.#expand(edit.range, this.#ends(edit.range.first, edit.range.last), placing);
+  }
+
+  #expand(range: Range, ends: readonly [Spot, Spot], placing: Placing): Selection {
     const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
     const resolve = new Resolve(this.order, placing.writer, placing.base);
     const passed = placing.own ? resolve.passed(frame, ends[0], ends[1]) : [];
@@ -583,12 +609,28 @@ export class Text {
         });
       this.marks.push({ writer, seq, first: range.first, last: range.last });
     }
+    return { passed: passed.length, intervals };
+  }
+
+  /**
+   * Take out `intervals`, a slice of a selection's, as canonical deletes numbered on from
+   * `op.next`: slices taken in turn place what the whole selection taken at once does.
+   */
+  take(intervals: readonly Interval[], placing: Placing, op: { next: number }): Placed[] {
+    return this.#take(intervals, placing, op, undefined);
+  }
+
+  #take(
+    intervals: readonly Interval[],
+    placing: Placing,
+    op: { next: number },
+    ends: readonly [Spot, Spot] | undefined,
+  ): Placed[] {
     const out: Placed[] = [];
-    let held = passed.length === 0 && intervals.length === 1 ? ends : undefined;
+    let held = ends;
     for (const interval of intervals) {
       const tag = new Tag(placing.seq, op.next);
       op.next += 1;
-      // The range's own ends stand where the read found them until a write moves them.
       const read = held;
       held = undefined;
       const [low, high] =
@@ -599,6 +641,60 @@ export class Text {
       out.push({ op: { kind: "delete", interval }, rank, len });
     }
     return out;
+  }
+
+  /**
+   * A selection's intervals not yet taken, rebased onto `op`, an entry this text applied since
+   * they were expanded, which their record did not see (§5.3): an insert inside an interval splits
+   * it, deleting what separates two intervals joins them, and deleting selected items shrinks
+   * their own. The intervals around the op are expanded again, from the first interval before it
+   * to the first after, so the result is the selection a fresh expansion would give.
+   */
+  rebase(intervals: readonly Interval[], op: TextOp, placing: Placing): Interval[] {
+    const at = (id: Id): number => {
+      const spot = this.order.locate(id);
+      if (spot === undefined)
+        throw new EmbeddedInvariantError("sequence: an interval end the order does not hold");
+      return spot.total;
+    };
+    let low: number;
+    let high: number;
+    if (op.kind === "insert") {
+      low = at(op.first);
+      high = low + scalars(op.text) - 1;
+    } else {
+      low = at(op.interval.first);
+      high = at(op.interval.last);
+    }
+    // The first interval ending at or past the op, and the last starting at or before it.
+    let lo = 0;
+    let top = intervals.length;
+    while (lo < top) {
+      const middle = (lo + top) >>> 1;
+      if (at((intervals[middle] as Interval).last) < low) lo = middle + 1;
+      else top = middle;
+    }
+    let hi = lo;
+    top = intervals.length;
+    while (hi < top) {
+      const middle = (hi + top) >>> 1;
+      if (at((intervals[middle] as Interval).first) <= high) hi = middle + 1;
+      else top = middle;
+    }
+    const from = Math.max(lo - 1, 0);
+    const to = Math.min(hi, intervals.length - 1);
+    if (from > to) return [...intervals];
+    const first = this.order.locate((intervals[from] as Interval).first);
+    const last = this.order.locate((intervals[to] as Interval).last);
+    if (first === undefined || last === undefined)
+      throw new EmbeddedInvariantError("sequence: an interval end the order does not hold");
+    const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
+    const again = new Resolve(this.order, placing.writer, placing.base).intervals(
+      frame,
+      first,
+      last,
+    );
+    return [...intervals.slice(0, from), ...again, ...intervals.slice(to + 1)];
   }
 
   /**
