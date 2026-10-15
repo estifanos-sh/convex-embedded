@@ -6,9 +6,10 @@
  * a reader follows keys and a version is a root. `Memory` is the in-memory adapter the harnesses
  * run on. `crates/sequence/src/v2/store.rs` is the same.
  */
-import { EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
+import type { Id } from "../id";
 import { Codec } from "./codec";
 import type { OrderPage } from "./order";
 import type { ViewPage } from "./view";
@@ -77,6 +78,42 @@ export class Key {
 
 export type Page = OrderPage | ViewPage;
 
+/**
+ * What a read of a tree a version opened lazily must load before it can go on: the page at an exact
+ * key, or the order leaf a `Locator` placed an id in, which the tree does not reach yet (load the
+ * head's row there and each `parent` above it up to a position the text `knows`, top down).
+ */
+export class Need {
+  private constructor(
+    readonly kind: "page" | "leaf",
+    readonly position: Position,
+    readonly key: Key | undefined,
+  ) {}
+
+  static page(this: void, key: Key): Need {
+    return new Need("page", key.position, key);
+  }
+
+  static leaf(this: void, position: Position): Need {
+    return new Need("leaf", position, undefined);
+  }
+
+  /** The need a tree's `EmbeddedUnloadedError` carries, or `undefined` for any other error. */
+  static decode(this: void, error: unknown): Need | undefined {
+    return error instanceof EmbeddedUnloadedError && error.need instanceof Need
+      ? error.need
+      : undefined;
+  }
+}
+
+/**
+ * Where the head's order stores an id: the position of the leaf page holding the run that contains
+ * it (the deployment's `ids`), for an id no leaf the tree has loaded holds.
+ */
+export interface Locator {
+  leaf(container: number, id: Id): Position | undefined;
+}
+
 export class Pages {
   static order(this: void, page: Page): OrderPage {
     if (page.tree !== "order")
@@ -97,6 +134,11 @@ export interface Nodes {
   write(page: Page): Key;
   /** A row the roots written from now on no longer reach: collected once no retained root reads it. */
   retire(key: Key): void;
+  /**
+   * A subtree the tree stopped holding without loading it: the row at `key` and every row under
+   * it, retired as `retire` retires one.
+   */
+  drop(key: Key): void;
 }
 
 /** Pages held in memory, every version kept until collected. */
@@ -147,6 +189,15 @@ export class Memory implements Nodes {
     this.writes += 1;
     this.#rows.set(key.key, page);
     return key;
+  }
+
+  drop(key: Key): void {
+    const page = this.read(key);
+    if (page.tree === "view")
+      for (const item of page.items) if (item.node.kind === "page") this.drop(item.node.key);
+    if (page.tree === "order" && page.body.kind === "branch")
+      for (const child of page.body.children) this.drop(child.key);
+    this.retire(key);
   }
 
   retire(key: Key): void {

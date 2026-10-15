@@ -1,0 +1,173 @@
+/**
+ * The head as the deployment holds it, beside the race's in-memory head (`walker/v2.ts`): persisted
+ * at seeded batch ends into a page store, reopened from its tops with every page unloaded, and each
+ * placement run on a clone and run again once the page it signalled for is loaded (the component's
+ * loop, `arch/v2-interface.md` "tsflat"). Its `ids` are kept as the component keeps them: each
+ * order leaf page written files its runs' first ids under its position, and a leaf retired drops
+ * them. Every op it places and every root it reads must equal the in-memory head's.
+ */
+import { EmbeddedInvariantError } from "../../src/lib/error";
+import type { Id } from "../../src/sequence/id";
+import { Starts } from "../../src/sequence/starts";
+import {
+  type Key,
+  type Locator,
+  Memory,
+  Need,
+  type Nodes,
+  type Page,
+  Pages,
+  type Position,
+} from "../../src/sequence/v2/store";
+import { Text } from "../../src/sequence/v2/text";
+import { Hashes } from "../../src/sequence/v2/view";
+
+/** One `ids` row: a run's first clock and length, and its leaf's position. */
+interface Row {
+  readonly writer: string;
+  readonly clock: number;
+  readonly len: number;
+  readonly position: Position;
+}
+
+/** The page store with the head's rows by position and the `ids` over its order leaves. */
+class Rows implements Nodes, Locator {
+  readonly memory = new Memory();
+  /** The head's row at each position. */
+  readonly head = new Map<string, Key>();
+  readonly #rows: Row[] = [];
+  readonly #writers = new Map<string, Starts>();
+  /** The rows each leaf position filed. */
+  readonly #filed = new Map<string, number[]>();
+
+  read(key: Key): Page {
+    return this.memory.read(key);
+  }
+
+  write(page: Page): Key {
+    const key = this.memory.write(page);
+    this.head.set(page.position.key, key);
+    if (page.tree === "order" && page.body.kind === "leaf") {
+      this.#unfile(page.position.key);
+      const filed: number[] = [];
+      for (const run of page.body.runs) {
+        const row = this.#rows.length;
+        const writer = run.first.writer.hex;
+        this.#rows.push({ writer, clock: run.first.clock, len: run.len, position: page.position });
+        let starts = this.#writers.get(writer);
+        if (starts === undefined) this.#writers.set(writer, (starts = new Starts()));
+        starts.set(run.first.clock, row);
+        filed.push(row);
+      }
+      this.#filed.set(page.position.key, filed);
+    }
+    return key;
+  }
+
+  /** Drop the rows a position filed that no later write filed over. */
+  #unfile(position: string): void {
+    for (const at of this.#filed.get(position) ?? []) {
+      const row = this.#rows[at];
+      if (row === undefined) continue;
+      const starts = this.#writers.get(row.writer);
+      if (starts?.floor(row.clock) === at) starts.unfile(row.clock, row.clock);
+    }
+    this.#filed.delete(position);
+  }
+
+  retire(key: Key): void {
+    const position = key.position.key;
+    if (this.head.get(position)?.key === key.key) {
+      this.head.delete(position);
+      this.#unfile(position);
+    }
+    this.memory.retire(key);
+  }
+
+  drop(key: Key): void {
+    const page = this.read(key);
+    if (page.tree === "view")
+      for (const item of page.items) if (item.node.kind === "page") this.drop(item.node.key);
+    if (page.tree === "order" && page.body.kind === "branch")
+      for (const child of page.body.children) this.drop(child.key);
+    this.retire(key);
+  }
+
+  leaf(_container: number, id: Id): Position | undefined {
+    const at = this.#writers.get(id.writer.hex)?.floor(id.clock);
+    const row = at === undefined ? undefined : this.#rows[at];
+    return row !== undefined && id.clock < row.clock + row.len ? row.position : undefined;
+  }
+
+  /** The head's row at `position`. */
+  at(position: Position): Key {
+    const key = this.head.get(position.key);
+    if (key === undefined) throw new EmbeddedInvariantError("lazy: no head row at a position");
+    return key;
+  }
+}
+
+export class Shadow {
+  readonly #rows = new Rows();
+  text: Text;
+  /** Pages loaded. */
+  loads = 0;
+  /** Placements run again after a load. */
+  reruns = 0;
+
+  constructor() {
+    this.text = new Text(0, this.#rows);
+  }
+
+  /** Run `work` on a clone of the text, loading what it signals for and running it again. */
+  run<T>(work: (text: Text) => T): T {
+    let last: string | undefined;
+    for (;;) {
+      const trial = this.text.clone();
+      try {
+        const out = work(trial);
+        this.text = trial;
+        return out;
+      } catch (error) {
+        const need = Need.decode(error);
+        if (need === undefined) throw error;
+        const named = `${need.kind} ${need.key?.key ?? need.position.key}`;
+        if (named === last) throw new EmbeddedInvariantError(`lazy: ${named} asked for again`);
+        last = named;
+        this.reruns += 1;
+        this.#load(need);
+      }
+    }
+  }
+
+  #load(need: Need): void {
+    const rows = this.#rows;
+    if (need.key !== undefined) {
+      this.loads += 1;
+      this.text.load(rows.read(need.key), need.key);
+      return;
+    }
+    const chain: (readonly [Page, Key])[] = [];
+    let position: Position | undefined = need.position;
+    while (position !== undefined && !this.text.knows(position)) {
+      const key = rows.at(position);
+      const page = Pages.order(rows.read(key));
+      chain.push([page, key]);
+      position = page.parent;
+    }
+    for (let at = chain.length - 1; at >= 0; at--) {
+      const [page, key] = chain[at] as readonly [Page, Key];
+      this.loads += 1;
+      this.text.load(page, key);
+    }
+  }
+
+  /** Persist the head at `seq` and open it again from its tops, every page unloaded. */
+  reopen(seq: number): void {
+    const rows = this.#rows;
+    rows.memory.stamp(seq);
+    const roots = this.run((text) => text.persist(rows, new Hashes()));
+    const text = this.text;
+    this.text = Text.open(0, roots, [...text.overrides], [...text.marks], rows);
+  }
+}

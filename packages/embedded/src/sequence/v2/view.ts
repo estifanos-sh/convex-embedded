@@ -8,15 +8,17 @@
  * cloned from it until either writes it (a page a view does not own is copied before it changes).
  * An edit re-chunks, level by level, only the pages whose items it changed and a page after them
  * whose closing item it removed; every other page stays as it was. Digests are taken when a root
- * is read, each new page hashed once, and `persist` writes the pages made since as rows.
+ * is read, each new page hashed once, and `persist` writes the pages made since as rows. A version
+ * opened from its top item holds every page unloaded, its parent's item carrying its digest,
+ * weight and leaf count, until a read steps into it (`Need`, `load`).
  * `crates/sequence/src/v2/view.rs` is the same.
  */
-import { EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest } from "../digest";
 import { Codec } from "./codec";
-import { Key, type Nodes, Pages, Position } from "./store";
+import { Key, Need, type Nodes, Position } from "./store";
 
 /**
  * A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
@@ -26,6 +28,24 @@ export interface Leaf {
   readonly key: Uint8Array;
   readonly weight: number;
   readonly bytes: Uint8Array;
+  /** Its key's level, `Digest.level(key)`. */
+  readonly level: number;
+}
+
+/** A leaf as a page's row holds it. */
+export class Row implements Leaf {
+  #level: number | undefined;
+
+  constructor(
+    readonly key: Uint8Array,
+    readonly weight: number,
+    readonly bytes: Uint8Array,
+  ) {}
+
+  get level(): number {
+    this.#level ??= Digest.level(this.key);
+    return this.#level;
+  }
 }
 
 /** An item as a page's row holds it: a leaf, or a child page's key. */
@@ -89,7 +109,7 @@ export class ViewPage {
       if (reader.tag(2) === 0) {
         const key = reader.bytes().slice();
         const weight = Codec.number(reader, "a weight");
-        node = { kind: "leaf", leaf: { key, weight, bytes: reader.bytes().slice() } };
+        node = { kind: "leaf", leaf: new Row(key, weight, reader.bytes().slice()) };
       } else node = { kind: "page", key: Key.read(reader) };
       const digest = Codec.readOption(reader, () => reader.take(32).slice());
       const lvl = reader.byte();
@@ -109,7 +129,8 @@ export class Hashes {
 
 /**
  * A page in memory: its level, the key of its first leaf (its position's anchor), its items, the
- * version its row was written at (none before it is), and the view that may change it in place.
+ * version its row was written at (none before it is), the view that may change it in place, and
+ * what names it while it stands unloaded.
  */
 class Block {
   constructor(
@@ -118,7 +139,14 @@ class Block {
     public slots: Slot[],
     public written: number | undefined,
     public owner: object,
+    public need: Need | undefined,
   ) {}
+
+  /** Its items, loaded. */
+  get items(): Slot[] {
+    if (this.need !== undefined) throw new EmbeddedUnloadedError(this.need);
+    return this.slots;
+  }
 }
 
 /** One item of a page in memory. */
@@ -132,7 +160,7 @@ class Slot {
   ) {}
 
   static leaf(leaf: Leaf): Slot {
-    return new Slot(leaf, undefined, Digest.level(leaf.key), leaf.weight, 1);
+    return new Slot(leaf, undefined, leaf.level, leaf.weight, 1);
   }
 
   copy(): Slot {
@@ -153,8 +181,12 @@ export class View {
   #top: Slot | undefined;
   /** Keys of rows the tree stopped holding, retired at the next persist. */
   #gone: Key[] = [];
+  /** Subtrees the tree stopped holding without loading them, dropped at the next persist. */
+  #dropped: Key[] = [];
   /** What the pages this view may change in place carry as their owner. */
   #owner: object = {};
+  /** Every page that stood unloaded, by position: loading fills it in place, for every clone. */
+  #where = new Map<string, Block>();
 
   constructor(readonly container: number) {}
 
@@ -163,6 +195,8 @@ export class View {
     const out = new View(this.container);
     out.#top = this.#top?.copy();
     out.#gone = [...this.#gone];
+    out.#dropped = [...this.#dropped];
+    out.#where = this.#where;
     this.#owner = {};
     return out;
   }
@@ -194,9 +228,10 @@ export class View {
     const block = new Block(
       held.level,
       held.anchor,
-      held.slots.map((child) => child.copy()),
+      held.items.map((child) => child.copy()),
       held.written,
       this.#owner,
+      undefined,
     );
     slot.held = block;
     return block;
@@ -213,7 +248,7 @@ export class View {
       const held = slot.held;
       if (!(held instanceof Block)) return [index, before, held];
       let next: Slot | undefined;
-      for (const child of held.slots) {
+      for (const child of held.items) {
         if (at < before + child.weight) {
           next = child;
           break;
@@ -238,7 +273,7 @@ export class View {
       const held = slot.held;
       if (!(held instanceof Block)) return [before, held];
       let next: Slot | undefined;
-      for (const child of held.slots) {
+      for (const child of held.items) {
         if (left < child.leaves) {
           next = child;
           break;
@@ -259,7 +294,7 @@ export class View {
     let [block, at, weight] = this.#pageAt(0, from);
     let before: number | undefined;
     for (;;) {
-      for (const slot of block.slots) {
+      for (const slot of block.items) {
         const held = slot.held;
         if (at >= from && at < to && !(held instanceof Block)) {
           before ??= weight;
@@ -290,7 +325,7 @@ export class View {
     let weight = 0;
     for (;;) {
       if (block.level === level) return [block, start, weight];
-      const slots = block.slots;
+      const slots = block.items;
       let next: Slot | undefined;
       for (let index = 0; index < slots.length; index++) {
         const child = slots[index] as Slot;
@@ -319,7 +354,7 @@ export class View {
     let block = this.#own(top);
     let start = 0;
     while (block.level !== level) {
-      const slots = block.slots;
+      const slots = block.items;
       let index = Math.max(slots.length - 1, 0);
       for (let at = 0; at < slots.length; at++) {
         const child = slots[at] as Slot;
@@ -402,7 +437,7 @@ export class View {
     for (;;) {
       const block = stack.pop();
       if (block === undefined) return;
-      if (block.level === level) {
+      if (block.level === level || block.need !== undefined) {
         if (!taken.includes(block)) this.#dropTree(block);
         continue;
       }
@@ -424,6 +459,10 @@ export class View {
       const block = stack.pop();
       if (block === undefined) return;
       if (block.written === undefined) continue;
+      if (block.need !== undefined) {
+        this.#dropped.push(new Key(this.#position(block.level, block.anchor), block.written));
+        continue;
+      }
       this.#leave(block);
       for (const slot of block.slots) if (slot.held instanceof Block) stack.push(slot.held);
     }
@@ -507,7 +546,7 @@ export class View {
     }
     const anchor = slots[0]?.first ?? EMPTY;
     return new Slot(
-      new Block(level, anchor, slots, undefined, this.#owner),
+      new Block(level, anchor, slots, undefined, this.#owner, undefined),
       undefined,
       lvl,
       weight,
@@ -551,9 +590,10 @@ export class View {
       const slot = stack.pop();
       if (slot === undefined) return out;
       const held = slot.held;
-      if (held instanceof Block)
-        for (let at = held.slots.length - 1; at >= 0; at--) stack.push(held.slots[at] as Slot);
-      else out.push(held);
+      if (held instanceof Block) {
+        const items = held.items;
+        for (let at = items.length - 1; at >= 0; at--) stack.push(items[at] as Slot);
+      } else out.push(held);
     }
   }
 
@@ -564,6 +604,8 @@ export class View {
   persist(nodes: Nodes, hashes: Hashes): Item | undefined {
     for (const key of this.#gone) nodes.retire(key);
     this.#gone = [];
+    for (const key of this.#dropped) nodes.drop(key);
+    this.#dropped = [];
     this.digest(hashes);
     const top = this.#top;
     return top === undefined ? undefined : this.#store(nodes, top);
@@ -585,27 +627,44 @@ export class View {
     return new Item(node, slot.digest, slot.lvl, slot.weight, slot.leaves);
   }
 
-  /** The tree a version's top item names, read whole from its rows. */
-  static open(container: number, nodes: Nodes, top: Item | undefined): View {
+  /** The tree a version's top item names, every page unloaded until a read steps into it. */
+  static open(container: number, top: Item | undefined): View {
     const view = new View(container);
-    if (top !== undefined) view.#top = View.#load(nodes, top, view.#owner);
+    if (top !== undefined) view.#top = view.#slot(top);
     return view;
   }
 
-  static #load(this: void, nodes: Nodes, item: Item, owner: object): Slot {
+  /** A slot for an item a page names: a leaf, or a page that stands unloaded. */
+  #slot(item: Item): Slot {
     const node = item.node;
     let held: Leaf | Block;
     if (node.kind === "page") {
-      const page = Pages.view(nodes.read(node.key));
-      const slots = page.items.map((child) => View.#load(nodes, child, owner));
-      held = new Block(
-        node.key.position.level,
-        node.key.position.anchor,
-        slots,
+      const position = node.key.position;
+      const block = new Block(
+        position.level,
+        position.anchor,
+        [],
         node.key.version,
-        owner,
+        this.#owner,
+        Need.page(node.key),
       );
+      this.#where.set(position.key, block);
+      held = block;
     } else held = node.leaf;
     return new Slot(held, item.digest, item.lvl, item.weight, item.leaves);
+  }
+
+  /** Fill the unloaded page at `key`'s position with its row. Nothing any read answers changes. */
+  load(page: ViewPage, key: Key): void {
+    const block = this.#where.get(key.position.key);
+    if (block === undefined || block.need === undefined) return;
+    block.slots = page.items.map((item) => this.#slot(item));
+    block.need = undefined;
+  }
+
+  /** Whether the tree holds the page at a position loaded. */
+  knows(position: Position): boolean {
+    const block = this.#where.get(position.key);
+    return block !== undefined && block.need === undefined;
   }
 }

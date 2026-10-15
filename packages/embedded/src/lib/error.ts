@@ -289,6 +289,16 @@ export class EmbeddedInvariantError extends EmbeddedError {
 }
 
 /**
+ * A read of a page an engine tree holds unloaded: the deployment's signal to load the page `need`
+ * names (`sequence/v2/store.ts` `Need.decode`) and place again. Uncaught, it is an invariant.
+ */
+export class EmbeddedUnloadedError extends EmbeddedInvariantError {
+  constructor(readonly need: object) {
+    super("sequence: a read of a page the tree has not loaded");
+  }
+}
+
+/**
  * A schema definition the runtime cannot use, or an application the bundler cannot build.
  *
  * @internal

@@ -8,18 +8,19 @@
  * The tree is the walker's run tree (`../tree`) over v2's runs: the run-start index to the leaf,
  * the parent-pointer walk for an id's place, run joining, and the lazy delete, retract and `named`
  * tags a range write leaves on the nodes covering it. It lives in memory; `persist` writes the
- * nodes changed since as pages, the page codec being only the persistence boundary.
- * `crates/sequence/src/v2/order.rs` is the same.
+ * nodes changed since as pages, the page codec being only the persistence boundary. A version
+ * opened from its top loads each page when a read first steps into it (`Need`, `load`), and an id
+ * no loaded leaf holds is placed by the `Locator`. `crates/sequence/src/v2/order.rs` is the same.
  */
-import { EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Id } from "../id";
 import { Starts } from "../starts";
-import { type At, type Index, type Kind, type Laid, type Slot, Tree } from "../tree";
+import { type At, type Index, type Kind, type Slot, Tree } from "../tree";
 import { Codec } from "./codec";
 import { Run } from "./run";
-import { Key, type Nodes, Pages, Position } from "./store";
+import { Key, type Locator, Need, type Nodes, Position } from "./store";
 import { Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
 
@@ -171,7 +172,6 @@ class Ids implements Index<Id> {
 const RUNS: Kind<Run, Summary, Lazy, Id> = {
   cap: CAP,
   tagged: true,
-  indexed: true,
   key: (run) => run.first,
   last: (run) => run.last,
   len: (run) => run.len,
@@ -182,7 +182,6 @@ const RUNS: Kind<Run, Summary, Lazy, Id> = {
     run.absorb(next);
   },
   copy: (run) => run.clone(),
-  sum: (run) => Summary.of(run),
   load(into, run) {
     into.load(run);
   },
@@ -203,7 +202,6 @@ const RUNS: Kind<Run, Summary, Lazy, Id> = {
   apply(lazy, run) {
     lazy.apply(run);
   },
-  under: (lazy, sum) => (lazy.empty ? sum : sum.under(lazy)),
   cover(lazy, sum) {
     sum.cover(lazy);
   },
@@ -233,23 +231,40 @@ const sameUnder = (a: Under | undefined, b: Under | undefined): boolean =>
 const leafSlot = (handle: number): Slot => ({ leaf: true, handle });
 const nodeSlot = (handle: number): Slot => ({ leaf: false, handle });
 
+/** The item a page's position is anchored on. */
+function anchorOf(position: Position): Id {
+  const anchor = Id.decode(position.anchor);
+  if (anchor === undefined)
+    throw new EmbeddedInvariantError("sequence: an order page anchored on no id");
+  return anchor;
+}
+
 /** One container's order tree. */
 export class Order {
   #tree: Runs;
   #leaves: (Stored | undefined)[] = [];
   #nodes: (Stored | undefined)[] = [];
-  /** Whether a clone shares the records of the pages last written, so a persist copies them. */
+  /** The slot each stored position names. */
+  #where = new Map<string, Slot>();
+  /** Whether a clone shares the records of the pages last written, so a write copies them. */
   #shared = false;
+  /** The top as last opened or persisted, which a version that loaded nothing keeps. */
+  #top: Child | undefined;
 
-  constructor(readonly container = 0) {
+  constructor(
+    readonly container = 0,
+    readonly locator?: Locator,
+  ) {
     this.#tree = new Tree(RUNS);
   }
 
   clone(): Order {
-    const out = new Order(this.container);
+    const out = new Order(this.container, this.locator);
     out.#tree = this.#tree.clone();
     out.#leaves = this.#leaves;
     out.#nodes = this.#nodes;
+    out.#where = this.#where;
+    out.#top = this.#top;
     out.#shared = true;
     this.#shared = true;
     return out;
@@ -375,12 +390,63 @@ export class Order {
     return this.seek(total)?.visible ?? this.visible;
   }
 
-  /** Where `id` stands, through the run-start index and the walk up the parents. */
+  /**
+   * Where `id` stands: through the index of the leaves loaded, else the leaf the locator names,
+   * and the walk up the parents.
+   */
   locate(id: Id): Spot | undefined {
     const at = this.#tree.find(id);
-    if (at === undefined) return undefined;
-    const [before, lazy] = this.#tree.prefix(at);
-    return this.#spot(at, before, lazy);
+    if (at === undefined) {
+      const position = this.locator?.leaf(this.container, id);
+      if (position === undefined) return undefined;
+      const slot = this.#where.get(position.key);
+      if (slot === undefined) throw new EmbeddedUnloadedError(Need.leaf(position));
+      // A leaf the tree holds loaded that the index did not find the id in holds it no longer.
+      if (slot.leaf) this.#tree.leaf(slot.handle);
+      return undefined;
+    }
+    const found = this.#tree.prefix(at);
+    return this.#spot(at, found.before, found.tag);
+  }
+
+  /** Whether the tree holds the page at a stored position loaded. */
+  knows(position: Position): boolean {
+    const slot = this.#where.get(position.key);
+    return slot !== undefined && this.#tree.loaded(slot);
+  }
+
+  /** Fill the unloaded slot at `key`'s position with its page. Nothing any read answers changes. */
+  load(page: OrderPage, key: Key): void {
+    const slot = this.#where.get(key.position.key);
+    if (slot === undefined || this.#tree.loaded(slot)) return;
+    const body = page.body;
+    if (body.kind === "leaf") {
+      this.#tree.fill(
+        slot.handle,
+        body.runs.map((run) => run.clone()),
+      );
+      return;
+    }
+    const level = page.position.level;
+    const leaves = level === 1;
+    const children = this.#tree.fillNode(
+      slot.handle,
+      body.children.map((child) => child.summary.clone()),
+      body.children.map((child) => child.lazy.clone()),
+      leaves,
+      body.children.map((child) => Need.page(child.key)),
+    );
+    const under = { level, anchor: anchorOf(page.position) };
+    children.forEach((handle, at) => {
+      const child = body.children[at];
+      if (child === undefined) return;
+      const position = child.key.position;
+      this.#keep(leaves ? leafSlot(handle) : nodeSlot(handle), {
+        key: child.key,
+        anchor: anchorOf(position),
+        under,
+      });
+    });
   }
 
   /**
@@ -449,13 +515,6 @@ export class Order {
     return this.#tree.runs();
   }
 
-  /** The visible items `from..to`, as id-consecutive pieces in order: each one's first id and length. */
-  pieces(from: number, to: number, out: (first: Id, len: number) => void): void {
-    this.#tree.each(visibleOf, from, to, (run, _lazy, offset, count) => {
-      out(run.first.add(offset), count);
-    });
-  }
-
   #position(level: number, anchor: Id): Position {
     return new Position("order", this.container, level, anchor.bytes);
   }
@@ -468,11 +527,19 @@ export class Order {
     if (this.#shared) {
       this.#leaves = [...this.#leaves];
       this.#nodes = [...this.#nodes];
+      this.#where = new Map(this.#where);
       this.#shared = false;
     }
     const table = slot.leaf ? this.#leaves : this.#nodes;
     while (table.length <= slot.handle) table.push(undefined);
+    const old = table[slot.handle]?.key.position.key;
+    if (old !== undefined) {
+      const held = this.#where.get(old);
+      if (held !== undefined && held.leaf === slot.leaf && held.handle === slot.handle)
+        this.#where.delete(old);
+    }
     table[slot.handle] = stored;
+    if (stored !== undefined) this.#where.set(stored.key.position.key, slot);
   }
 
   /**
@@ -499,9 +566,15 @@ export class Order {
 
   /**
    * Write every node changed since the last persist as a page at the store's version, and retire
-   * the pages the tree stopped holding: the tree's top as its parent would name it.
+   * the pages the tree stopped holding: the tree's top as its parent would name it. A node it
+   * must write that stands unloaded (one whose parent's position moved) is a `Need`, raised before
+   * anything is written.
    */
   persist(nodes: Nodes): Child | undefined {
+    const root = nodeSlot(this.#tree.root);
+    if (!this.#tree.loaded(root)) return this.#top;
+    const level = this.#tree.height() - 1;
+    this.#check(root, level, undefined);
     for (const slot of this.#tree.freed()) {
       const stored = this.#stored(slot);
       if (stored !== undefined) {
@@ -510,23 +583,48 @@ export class Order {
       }
     }
     const total = this.#tree.total();
-    if (total.total === 0) return undefined;
-    const key = this.#store(nodes, nodeSlot(this.#tree.root), this.#tree.height() - 1, undefined);
-    return new Child(key, total.clone(), this.#tree.tag.clone());
+    if (total.total === 0) {
+      this.#top = undefined;
+      return undefined;
+    }
+    const key = this.#store(nodes, root, level, undefined);
+    this.#top = new Child(key, total.clone(), this.#tree.tag.clone());
+    return this.#top;
+  }
+
+  /** Whether `slot`'s last page still stands for it under `parent`. */
+  #kept(slot: Slot, anchor: Id, parent: Under | undefined): Stored | undefined {
+    const stored = this.#stored(slot);
+    return stored !== undefined &&
+      !this.#tree.dirty(slot) &&
+      stored.anchor.equals(anchor) &&
+      sameUnder(stored.under, parent)
+      ? stored
+      : undefined;
+  }
+
+  /** Raise the `Need` of the first node `#store` would write that stands unloaded. */
+  #check(slot: Slot, level: number, parent: Under | undefined): void {
+    const anchor = this.#anchor(slot);
+    if (anchor === undefined || this.#kept(slot, anchor, parent) !== undefined) return;
+    if (slot.leaf) {
+      this.#tree.leaf(slot.handle);
+      return;
+    }
+    const branch = this.#tree.node(slot.handle);
+    for (const child of branch.children)
+      this.#check(branch.leaves ? leafSlot(child) : nodeSlot(child), level - 1, {
+        level,
+        anchor,
+      });
   }
 
   #store(nodes: Nodes, slot: Slot, level: number, parent: Under | undefined): Key {
     const anchor = this.#anchor(slot);
     if (anchor === undefined)
       throw new EmbeddedInvariantError("sequence: an order node with no item to anchor on");
-    const stored = this.#stored(slot);
-    if (
-      stored !== undefined &&
-      !this.#tree.dirty(slot) &&
-      stored.anchor.equals(anchor) &&
-      sameUnder(stored.under, parent)
-    )
-      return stored.key;
+    const kept = this.#kept(slot, anchor, parent);
+    if (kept !== undefined) return kept.key;
     let body: Body;
     if (slot.leaf)
       body = { kind: "leaf", runs: this.#tree.leaf(slot.handle).map((run) => run.clone()) };
@@ -560,53 +658,24 @@ export class Order {
     return key;
   }
 
-  /** The tree a version's top names, read whole from its pages. */
-  static open(container: number, nodes: Nodes, top: Child | undefined): Order {
-    const order = new Order(container);
+  /**
+   * The tree a version's top names, every node unloaded until a read steps into it; `locator`
+   * places the ids no loaded leaf holds.
+   */
+  static open(container: number, top: Child | undefined, locator?: Locator): Order {
+    const order = new Order(container, locator);
     if (top === undefined) return order;
-    const shape = new Shape();
-    const root = shape.load(nodes, top.key, undefined);
-    if (root.leaf) throw new EmbeddedInvariantError("sequence: an order top that is a leaf");
-    order.#tree = Tree.assemble(RUNS, shape.leaves, shape.nodes, root.handle, top.lazy.clone());
-    order.#leaves = shape.storedLeaves;
-    order.#nodes = shape.storedNodes;
+    const position = top.key.position;
+    order.#tree = Tree.unloaded(RUNS, Need.page(top.key), top.lazy.clone(), position.level + 1);
+    order.#top = top;
+    order.#keep(nodeSlot(order.#tree.root), {
+      key: top.key,
+      anchor: anchorOf(position),
+      under: undefined,
+    });
     return order;
   }
 }
 
 const totalOf = (sum: Summary): number => sum.total;
 const visibleOf = (sum: Summary): number => sum.visible;
-
-/** A tree's shape as its pages hold it, read top down. */
-class Shape {
-  readonly leaves: Run[][] = [];
-  readonly nodes: Laid<Summary, Lazy>[] = [];
-  readonly storedLeaves: (Stored | undefined)[] = [];
-  readonly storedNodes: (Stored | undefined)[] = [];
-
-  load(nodes: Nodes, key: Key, under: Under | undefined): Slot {
-    const page = Pages.order(nodes.read(key));
-    const anchor = Id.decode(page.position.anchor);
-    if (anchor === undefined)
-      throw new EmbeddedInvariantError("sequence: an order page anchored on no id");
-    const stored: Stored = { key, anchor, under };
-    const body = page.body;
-    if (body.kind === "leaf") {
-      this.leaves.push(body.runs.map((run) => run.clone()));
-      this.storedLeaves.push(stored);
-      return leafSlot(this.leaves.length - 1);
-    }
-    const handle = this.nodes.length;
-    const laid: Laid<Summary, Lazy> = { children: [], sums: [], tags: [], leaves: false };
-    this.nodes.push(laid);
-    this.storedNodes.push(stored);
-    for (const child of body.children) {
-      const slot = this.load(nodes, child.key, { level: page.position.level, anchor });
-      if (slot.leaf) laid.leaves = true;
-      laid.children.push(slot.handle);
-      laid.sums.push(child.summary.clone());
-      laid.tags.push(child.lazy.clone());
-    }
-    return nodeSlot(handle);
-  }
-}

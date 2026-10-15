@@ -13,10 +13,10 @@
  *   resolves on it, applying each edit as it goes: the cursor its rank read is the one its
  *   placement inserts at.
  *
- * Placement changes the order and the visible text (the rope) and marks the stretch of visible
- * text it changed; the view is that text projected into canonical leaves, regenerated over the
- * marked stretches when a root is read or the trees persist. `crates/sequence/src/v2/text.rs` is
- * the same.
+ * Placement changes the order and splices the view at the leaves it touched; the view is hashed
+ * when a root is read or the trees persist. `crates/sequence/src/v2/text.rs` is the same, but
+ * keeps the visible text in a rope beside the view and projects it into the view's leaves only
+ * when a root is read: the leaves, pages and roots are one function of the visible text.
  */
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
@@ -31,9 +31,8 @@ import { Integrate } from "./integrate";
 import type { Mint } from "./mint";
 import { type Child, Order, type Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
-import { Rope } from "./rope";
 import { Run } from "./run";
-import type { Nodes } from "./store";
+import type { Key, Locator, Nodes, Page, Position } from "./store";
 import { Lazy } from "./summary";
 import { Tag, type Under } from "./tag";
 import { type Hashes, type Item, type Leaf, View } from "./view";
@@ -42,13 +41,6 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /** A scalar run a leaf holds at most, and the clocks leaves are cut at. */
 const LEAF = 256;
-
-/**
- * Stretches closer than this are projected as one: a projection reads the leaf before a stretch's
- * and the one after, at most two leaves each side, so two stretches this far apart never read each
- * other's leaves.
- */
-const NEAR = 2 * LEAF + 1;
 
 export const INSERT = 0x01;
 export const DELETE = 0x02;
@@ -116,86 +108,147 @@ function scalars(text: string): number {
   return count;
 }
 
-/** The UTF-16 offset of scalar `at` in `text`. */
-function unit(text: string, at: number): number {
-  let seen = 0;
-  let offset = 0;
-  while (seen < at && offset < text.length) {
-    const code = text.charCodeAt(offset);
-    offset += code >= 0xd800 && code <= 0xdbff && offset + 1 < text.length ? 2 : 1;
-    seen += 1;
-  }
-  return offset;
-}
+/**
+ * Id-consecutive scalars, and a leaf of them, `0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8)`: its
+ * key, bytes and level made when first read, the level taken from the leaf it replaces when that
+ * one starts at the same scalar.
+ */
+class Chars implements Leaf {
+  #bytes: Uint8Array | undefined;
+  #level: number | undefined;
 
-/** Id-consecutive scalars. */
-class Piece {
   constructor(
     readonly first: Id,
     readonly text: string,
+    readonly weight: number,
+    readonly twin?: Leaf,
   ) {}
 
-  static decode(leaf: Leaf): Piece {
+  get key(): Uint8Array {
+    return this.first.bytes;
+  }
+
+  get bytes(): Uint8Array {
+    this.#bytes ??= new Grammar(ID + 7 + this.text.length * 3)
+      .byte(TEXT)
+      .raw(this.first.bytes)
+      .u16(Math.min(this.weight, 0xffff))
+      .lp(Values.utf8(this.text)).bytes;
+    return this.#bytes;
+  }
+
+  get level(): number {
+    this.#level ??= this.twin?.level ?? Digest.level(this.key);
+    return this.#level;
+  }
+
+  /** The UTF-16 offset of scalar `at`. */
+  unit(at: number): number {
+    const text = this.text;
+    if (text.length === this.weight) return at;
+    let seen = 0;
+    let offset = 0;
+    while (seen < at && offset < text.length) {
+      const code = text.charCodeAt(offset);
+      offset += code >= 0xd800 && code <= 0xdbff && offset + 1 < text.length ? 2 : 1;
+      seen += 1;
+    }
+    return offset;
+  }
+
+  /** Scalars `from..to`, as a piece of their own. */
+  slice(from: number, to: number): Chars {
+    return new Chars(
+      from === 0 ? this.first : this.first.add(from),
+      this.text.slice(this.unit(from), this.unit(to)),
+      to - from,
+    );
+  }
+
+  /** Whether the two hold the same scalars: one leaf's bytes. */
+  same(other: Chars): boolean {
+    return this.text === other.text && this.first.equals(other.first);
+  }
+
+  /** A view leaf's scalars. */
+  static of(this: void, leaf: Leaf): Chars {
+    if (leaf instanceof Chars) return leaf;
     const first = Id.decode(leaf.bytes.subarray(1, ID + 1));
     if (first === undefined)
       throw new EmbeddedInvariantError("sequence: a text leaf with no first id");
-    return new Piece(first, decoder.decode(leaf.bytes.subarray(ID + 7)));
+    return new Chars(first, decoder.decode(leaf.bytes.subarray(ID + 7)), leaf.weight, leaf);
   }
 
-  static leaf(first: Id, text: string, len: number): Leaf {
-    const utf8 = Values.utf8(text);
-    const key = first.bytes;
-    const bytes = new Grammar(ID + 7 + utf8.length)
-      .byte(TEXT)
-      .raw(key)
-      .u16(Math.min(len, 0xffff))
-      .lp(utf8).bytes;
-    return { key, weight: len, bytes };
-  }
-
-  /** The pieces joined where id-consecutive and cut into leaves at clocks that are multiples of 256. */
-  static leaves(pieces: readonly Piece[]): Leaf[] {
-    const out: Leaf[] = [];
-    let open: { start: Id; len: number } | undefined;
-    let text = "";
+  /** `pieces` with `remove` scalars at `at` taken out and `insert` put there. */
+  static edit(
+    pieces: readonly Chars[],
+    at: number,
+    remove: number,
+    insertion: Chars | undefined,
+  ): Chars[] {
+    const end = at + remove;
+    const out: Chars[] = [];
+    let seen = 0;
+    let insert = insertion;
     for (const piece of pieces) {
-      let first = piece.first;
-      let rest = piece.text;
-      while (rest !== "") {
-        const held = open;
-        const joins =
-          held !== undefined &&
-          first.clock % LEAF !== 0 &&
-          held.start.add(held.len - 1).precedes(first);
-        if (!joins) {
-          if (held !== undefined) {
-            out.push(Piece.leaf(held.start, text, held.len));
-            text = "";
-          }
-          open = { start: first, len: 0 };
-        }
-        const room = LEAF - (first.clock % LEAF);
-        const cut = unit(rest, room);
-        const taken = cut === rest.length ? scalars(rest) : room;
-        text += rest.slice(0, cut);
-        if (open !== undefined) open.len += taken;
-        first = first.add(taken);
-        rest = rest.slice(cut);
+      const len = piece.weight;
+      const low = Math.min(Math.max(at, seen), seen + len) - seen;
+      const high = Math.min(Math.max(end, seen), seen + len) - seen;
+      if (low > 0) out.push(low === len ? piece : piece.slice(0, low));
+      if (at < seen + len && insert !== undefined) {
+        out.push(insert);
+        insert = undefined;
       }
+      if (high < len) out.push(high === 0 ? piece : piece.slice(high, len));
+      seen += len;
     }
-    if (open !== undefined) out.push(Piece.leaf(open.start, text, open.len));
+    if (insert !== undefined) out.push(insert);
     return out;
   }
-}
 
-/**
- * A stretch of visible text the order changed since the view was last projected: ranks `lo..hi`
- * now, which held `hi - lo - delta` scalars in the view.
- */
-interface Stretch {
-  lo: number;
-  hi: number;
-  delta: number;
+  /**
+   * The pieces joined where id-consecutive and cut into leaves at clocks that are multiples of 256;
+   * a leaf starting where one of `held` does takes its level.
+   */
+  static leaves(pieces: readonly Chars[], held: readonly Chars[]): Chars[] {
+    const out: Chars[] = [];
+    let start: Id | undefined;
+    let len = 0;
+    let text = "";
+    const close = (): void => {
+      if (start === undefined) return;
+      const first = start;
+      const twin = held.find((leaf) => leaf.first.equals(first));
+      out.push(twin !== undefined && twin.text === text ? twin : new Chars(first, text, len, twin));
+    };
+    for (const piece of pieces) {
+      let first = piece.first;
+      let offset = 0;
+      while (offset < piece.weight) {
+        const joins =
+          start !== undefined &&
+          first.clock % LEAF !== 0 &&
+          start.clock + len === first.clock &&
+          start.writer.equals(first.writer);
+        if (!joins) {
+          close();
+          start = first;
+          len = 0;
+          text = "";
+        }
+        const taken = Math.min(LEAF - (first.clock % LEAF), piece.weight - offset);
+        text +=
+          offset === 0 && taken === piece.weight
+            ? piece.text
+            : piece.text.slice(piece.unit(offset), piece.unit(offset + taken));
+        len += taken;
+        offset += taken;
+        first = first.add(taken);
+      }
+    }
+    close();
+    return out;
+  }
 }
 
 /** A version's tops as persisted: the order's and the view's. */
@@ -204,21 +257,14 @@ export interface Roots {
   readonly view: Item | undefined;
 }
 
-const sameLeaf = (held: Leaf, made: Leaf): boolean =>
-  Values.bytes(held.key, made.key) === 0 && Values.bytes(held.bytes, made.bytes) === 0;
-
 export class Text {
   order: Order;
   view: View;
   overrides: Override[] = [];
   marks: Mark[] = [];
-  /** The visible text, by visible rank. */
-  #content = new Rope();
-  /** Ordered and apart by more than `NEAR`. */
-  #stretches: Stretch[] = [];
 
-  constructor(container: number) {
-    this.order = new Order(container);
+  constructor(container: number, locator?: Locator) {
+    this.order = new Order(container, locator);
     this.view = new View(container);
   }
 
@@ -228,121 +274,58 @@ export class Text {
     out.view = this.view.clone();
     out.overrides = [...this.overrides];
     out.marks = [...this.marks];
-    out.#content = this.#content.clone();
-    out.#stretches = this.#stretches.map((stretch) => ({ ...stretch }));
     return out;
   }
 
-  /** The text it renders: a whole-value read. */
+  /** The text it renders: a whole-value read of the view. */
   render(): string {
-    return this.#content.toString();
+    let out = "";
+    for (const leaf of this.view.all()) out += Chars.of(leaf).text;
+    return out;
   }
 
   /** The text's view root, `H(root, 0x01 ‖ tree(L))`. */
   root(hashes: Hashes): Uint8Array {
-    this.project();
     const tree = this.view.digest(hashes);
     return Digest.root(new Grammar().byte(TEXT).raw(tree));
   }
 
-  /** Mark visible ranks `at..at + removed` replaced by `inserted` scalars. */
-  #touch(at: number, removed: number, inserted: number): void {
-    const end = at + removed;
-    const shift = inserted - removed;
-    const stretches = this.#stretches;
-    let first = 0;
-    let high = stretches.length;
-    while (first < high) {
-      const middle = (first + high) >>> 1;
-      if ((stretches[middle] as Stretch).hi + NEAR < at) first = middle + 1;
-      else high = middle;
-    }
-    let last = first;
-    const joined: Stretch = { lo: at, hi: end, delta: 0 };
-    for (;;) {
-      const stretch = stretches[last];
-      if (stretch === undefined || stretch.lo > end + NEAR) break;
-      joined.lo = Math.min(joined.lo, stretch.lo);
-      joined.hi = Math.max(joined.hi, stretch.hi);
-      joined.delta += stretch.delta;
-      last += 1;
-    }
-    joined.hi = Math.max(joined.hi + shift, 0);
-    joined.delta += shift;
-    for (let index = last; index < stretches.length; index++) {
-      const stretch = stretches[index] as Stretch;
-      stretch.lo = Math.max(stretch.lo + shift, 0);
-      stretch.hi = Math.max(stretch.hi + shift, 0);
-    }
-    stretches.splice(first, last - first, joined);
-  }
-
   /**
-   * Regenerate the view over every stretch the order changed since: its canonical leaves, from the
-   * order's text, and the pages over them.
+   * Splice the view at visible scalar `at`: `remove` scalars out, then `insert` in. Only the leaves
+   * around the edit are read and only those it changed are replaced.
    */
-  project(): void {
-    if (this.#stretches.length === 0) return;
-    const stretches = this.#stretches;
-    this.#stretches = [];
-    let left = 0;
-    for (const stretch of stretches) left += stretch.delta;
-    for (let index = stretches.length - 1; index >= 0; index--) {
-      const stretch = stretches[index] as Stretch;
-      left -= stretch.delta;
-      const low = Math.max(stretch.lo - left, 0);
-      const high = Math.max(stretch.hi - stretch.lo - stretch.delta, 0) + low;
-      this.#reproject(low, high, left, stretch.delta);
-    }
-  }
-
-  /**
-   * Replace the view's leaves around its ranks `low..high`, which the order now holds `delta`
-   * scalars more of, by the order's text there; `left` is what the stretches before it shifted the
-   * view by.
-   */
-  #reproject(low: number, high: number, left: number, delta: number): void {
+  #splice(at: number, remove: number, insert: Chars | undefined): void {
     const view = this.view;
     const total = view.weight;
     const count = view.leaves;
-    let first = 0;
-    let last = 0;
+    let low = 0;
+    let high = 0;
     if (count > 0) {
-      first = low > 0 ? (view.locate(low - 1)?.[0] ?? 0) : 0;
-      last = high < total ? (view.locate(high)?.[0] ?? count - 1) : count - 1;
+      low = at > 0 ? (view.locate(at - 1)?.[0] ?? 0) : 0;
+      high = at + remove < total ? (view.locate(at + remove)?.[0] ?? count - 1) : count - 1;
     }
-    const from = count === 0 ? 0 : Math.max(first - 1, 0);
-    const to = count === 0 ? 0 : Math.min(last + 2, count);
-    // The leaves strictly between the one before the stretch and the one at its end hold only what
-    // it replaced: they leave whole, never read.
-    const skips = last > first + 1;
-    const [before, held] = view.span(from, skips ? first + 1 : to);
-    const kept = held.length;
-    let end = before;
-    for (const leaf of held) end += leaf.weight;
+    const from = count === 0 ? 0 : Math.max(low - 1, 0);
+    const to = count === 0 ? 0 : Math.min(high + 2, count);
+    // The leaves strictly between the one before the edit and the one at its end hold only scalars
+    // it removes: they leave whole, read for their weight alone.
+    const skips = high > low + 1;
+    const [before, read] = view.span(from, skips ? low + 1 : to);
+    const kept = read.length;
+    let skipped = 0;
     if (skips) {
-      const [after, right] = view.span(last, to);
-      end = after;
-      for (const leaf of right) {
-        end += leaf.weight;
-        held.push(leaf);
-      }
+      const [after, right] = view.span(high, to);
+      let weight = 0;
+      for (const leaf of read) weight += leaf.weight;
+      skipped = after - before - weight;
+      for (const leaf of right) read.push(leaf);
     }
-    const start = Math.max(before + left, 0);
-    const stop = Math.max(end + left + delta, 0);
-    let rest = this.#content.slice(start, stop);
-    const pieces: Piece[] = [];
-    this.order.pieces(start, stop, (id, len) => {
-      const cut = unit(rest, len);
-      pieces.push(new Piece(id, rest.slice(0, cut)));
-      rest = rest.slice(cut);
-    });
-    const leaves = Piece.leaves(pieces);
-    // Leaves the stretch left as they were keep their place: only the changed ones are replaced.
+    const held = read.map(Chars.of);
+    const leaves = Chars.leaves(Chars.edit(held, at - before, remove - skipped, insert), held);
+    // Leaves the edit left as they were keep their place: only the changed ones are replaced.
     const right = held.length - kept;
-    const leading = Math.min(skips ? kept : held.length, held.length, leaves.length);
+    const leading = Math.min(skips ? kept : held.length, leaves.length);
     let beforeEdit = 0;
-    while (beforeEdit < leading && sameLeaf(held[beforeEdit] as Leaf, leaves[beforeEdit] as Leaf))
+    while (beforeEdit < leading && (held[beforeEdit] as Chars).same(leaves[beforeEdit] as Chars))
       beforeEdit += 1;
     const trailing = Math.min(
       skips ? right : held.length,
@@ -352,9 +335,8 @@ export class Text {
     let afterEdit = 0;
     while (
       afterEdit < trailing &&
-      sameLeaf(
-        held[held.length - 1 - afterEdit] as Leaf,
-        leaves[leaves.length - 1 - afterEdit] as Leaf,
+      (held[held.length - 1 - afterEdit] as Chars).same(
+        leaves[leaves.length - 1 - afterEdit] as Chars,
       )
     )
       afterEdit += 1;
@@ -367,28 +349,37 @@ export class Text {
 
   /** Write the order's and the view's nodes changed since as pages: the version's tops. */
   persist(nodes: Nodes, hashes: Hashes): Roots {
-    this.project();
     return { order: this.order.persist(nodes), view: this.view.persist(nodes, hashes) };
   }
 
-  /** The text a version's tops name, read whole from its pages, with the container's overrides and marks. */
+  /**
+   * The text a version's tops name, with the container's overrides and marks: every page unloaded
+   * until a read steps into it, `locator` placing the ids no loaded order leaf holds.
+   */
   static open(
     container: number,
-    nodes: Nodes,
     roots: Roots,
     overrides: Override[],
     marks: Mark[],
+    locator?: Locator,
   ): Text {
     const text = new Text(container);
-    text.order = Order.open(container, nodes, roots.order);
-    text.view = View.open(container, nodes, roots.view);
+    text.order = Order.open(container, roots.order, locator);
+    text.view = View.open(container, roots.view);
     text.overrides = overrides;
     text.marks = marks;
-    for (const leaf of text.view.all()) {
-      const piece = Piece.decode(leaf);
-      text.#content.insert(text.#content.length, piece.text, leaf.weight);
-    }
     return text;
+  }
+
+  /** Fill the unloaded page at `key`'s position, of either tree, with its row. */
+  load(page: Page, key: Key): void {
+    if (page.tree === "order") this.order.load(page, key);
+    else this.view.load(page, key);
+  }
+
+  /** Whether either tree holds the page at `position` loaded. */
+  knows(position: Position): boolean {
+    return position.tree === "order" ? this.order.knows(position) : this.view.knows(position);
   }
 
   /**
@@ -415,8 +406,7 @@ export class Text {
     const run = new Run(op.first, len, op.left, depth, tag);
     if (owner !== undefined && !owner.equals(op.first.writer)) run.held().owner = owner;
     this.order.insertAfter(spot, run);
-    this.#content.insert(rank, op.text, len);
-    this.#touch(rank, 0, len);
+    this.#splice(rank, 0, new Chars(op.first, op.text, len));
   }
 
   #ends(first: Id, last: Id): readonly [Spot, Spot] {
@@ -434,8 +424,7 @@ export class Text {
     if (!low.run.visible || !high.run.visible || to <= from)
       throw new EmbeddedInvariantError("sequence: a delete interval whose ends do not render");
     this.order.tag(low.total, high.total + 1, new Lazy(tag));
-    this.#content.remove(from, to);
-    this.#touch(from, to - from, 0);
+    this.#splice(from, to - from, undefined);
     return [from, to - from];
   }
 
@@ -490,8 +479,7 @@ export class Text {
     const under = run.under;
     const at = placement.cursor === undefined ? 0 : placement.cursor.total + 1;
     this.order.insertAfter(placement.cursor, run);
-    this.#content.insert(placement.rank, text, len);
-    this.#touch(placement.rank, 0, len);
+    this.#splice(placement.rank, 0, new Chars(first, text, len));
     if (placing.names)
       this.#name(at, len, placement.rank, [left?.id, right?.id], under, placing.seq);
     return [{ op: { kind: "insert", left: canon, first, text }, rank: placement.rank, len }];

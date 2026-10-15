@@ -5,7 +5,9 @@
  * folded), and the sequencer places a device's oldest record at the head whenever it holds `k` in
  * flight, after which that device learns the head. Every entry's canonical ops, the head's view
  * root and every device's convergence are printed as one JSON line per trace, so the two ports and
- * the Rust port's WebAssembly build are held to one digest.
+ * the Rust port's WebAssembly build are held to one digest. Beside the head, a `Shadow` places every
+ * record as the deployment does, from pages it reopens at seeded batch ends and loads as placement
+ * asks; `lazy` counts the ops, roots and text it parted from the head on.
  */
 import { readFileSync } from "node:fs";
 
@@ -22,6 +24,7 @@ import { type Key, Memory, type Nodes, type Page, Pages } from "../../src/sequen
 import { Tag } from "../../src/sequence/v2/tag";
 import { Text, type TextEdit, type TextOp } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
+import { Shadow } from "./lazy";
 
 /** When a replay reads the head's root: after every placement, at batch ends drawn from a seed, or only at the end. */
 type Roots =
@@ -110,6 +113,9 @@ export class Race {
   parted = 0;
   /** The roots read, by seq. */
   readonly read: (readonly [number, string])[] = [];
+  readonly shadow = new Shadow();
+  /** Ops, roots and text the shadow placed or read otherwise than the head. */
+  lazy = 0;
 
   constructor(
     writers: number,
@@ -172,10 +178,37 @@ export class Race {
         op,
       ))
         ops.push(placed.op);
-    if (this.#reads(seq)) this.read.push([seq, Hex.encode(this.text.root(new Hashes()))]);
+    const shadowed = this.shadow.run((text) => {
+      const at = { next: 0 };
+      const out: TextOp[] = [];
+      for (const edit of rec.edits)
+        for (const placed of text.place(
+          edit,
+          { writer: device.writer, base: rec.base, seq, own: true, names: true },
+          at,
+        ))
+          out.push(placed.op);
+      return out;
+    });
+    if (!Race.#same(ops, shadowed)) this.lazy += 1;
+    if (this.#reads(seq)) {
+      const root = Hex.encode(this.text.root(new Hashes()));
+      this.read.push([seq, root]);
+      if (this.shadow.run((text) => Hex.encode(text.root(new Hashes()))) !== root) this.lazy += 1;
+    }
     this.entries.push({ writer: w, rec, ops });
     this.learn(w);
     Collect.expire(this.text, device.writer, device.pin);
+    this.shadow.run((text) => Collect.expire(text, device.writer, device.pin));
+    if (Race.#mixed(0x10adn, seq) % 5n === 0n) this.shadow.reopen(seq);
+  }
+
+  /** A seeded draw for placement `seq`. */
+  static #mixed(seed: bigint, seq: number): bigint {
+    const wide = (1n << 64n) - 1n;
+    let mixed = ((seed ^ BigInt(seq)) * 0x9e37_79b9_7f4a_7c15n) & wide;
+    mixed ^= mixed >> 29n;
+    return mixed;
   }
 
   /** Whether the head's root is read after placement `seq`. */
@@ -183,10 +216,7 @@ export class Race {
     const roots = this.roots;
     if (roots.kind === "every") return true;
     if (roots.kind === "end") return false;
-    const wide = (1n << 64n) - 1n;
-    let mixed = ((roots.seed ^ BigInt(seq)) * 0x9e37_79b9_7f4a_7c15n) & wide;
-    mixed ^= mixed >> 29n;
-    return mixed % 7n === 0n;
+    return Race.#mixed(roots.seed, seq) % 7n === 0n;
   }
 
   /** Device `w` applies every entry up to the head: its own by placing them, as the head did. */
@@ -322,6 +352,9 @@ export class Race {
         converged += 1;
     const text = new Fnv();
     text.bytes(new TextEncoder().encode(head));
+    let lazy = race.lazy + every.lazy + batches.lazy;
+    for (const held of [race, every, batches])
+      if (held.shadow.run((shadow) => shadow.render()) !== head) lazy += 1;
     return {
       trace: path,
       writers,
@@ -337,6 +370,8 @@ export class Race {
       rootsParted,
       pages: pages.value,
       parted: race.parted,
+      lazy,
+      loads: race.shadow.loads + every.shadow.loads + batches.shadow.loads,
       converged: `${converged}/${writers}`,
       ms,
     };

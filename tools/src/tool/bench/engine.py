@@ -16,7 +16,9 @@ class Engine:
     digest) and reached the same text and view root, no device placed its own record otherwise than
     the head did, every device converged on the head, the head's order and view pages encode to the
     same bytes, and its root read after every placement, at seeded batch ends and once at the end
-    agrees at every seq.
+    agrees at every seq. The TypeScript port also places every record on a head it reopens from
+    its pages and loads as placement asks, as the deployment does, which must part from the head
+    on nothing (`lazy`).
     """
 
     PORTS: ClassVar[tuple[str, ...]] = ("native", "wasm", "ts")
@@ -52,6 +54,7 @@ class Engine:
             all(line.get(key) == first.get(key) for key in Engine.KEYS)
             and line.get("parted") == 0
             and line.get("rootsParted") == 0
+            and line.get("lazy", 0) == 0
             and line.get("converged") == f"{writers}/{writers}"
             for line in lines
         )

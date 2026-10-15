@@ -11,7 +11,7 @@ import { Child } from "./order";
 import { Key } from "./store";
 import { Lazy, Summary } from "./summary";
 import type { Roots } from "./text";
-import { Item, type Node } from "./view";
+import { Item, type Node, Row } from "./view";
 
 export function encodeRoots(roots: Roots): Uint8Array {
   return Bytes.encode((out) => {
@@ -50,7 +50,7 @@ export function decodeRoots(bytes: Uint8Array): Roots {
     if (reader.tag(2) === 0) {
       const key = reader.bytes().slice();
       const weight = Codec.number(reader, "a weight");
-      node = { kind: "leaf", leaf: { key, weight, bytes: reader.bytes().slice() } };
+      node = { kind: "leaf", leaf: new Row(key, weight, reader.bytes().slice()) };
     } else node = { kind: "page", key: Key.read(reader) };
     const digest = Codec.readOption(reader, () => reader.take(32).slice());
     const lvl = reader.byte();
