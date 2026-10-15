@@ -146,6 +146,8 @@ export class Branch {
       return;
     }
     entry.resolved.forEach((op, index) => {
+      if (op.form.kind === "drop")
+        for (const [first, len] of op.form.runs) Collect.drop(text.order, first, len, entry.seq);
       if (op.form.kind === "text")
         text.apply(op.form.op, new Tag(entry.seq, index), entry.headOf?.writer);
     });

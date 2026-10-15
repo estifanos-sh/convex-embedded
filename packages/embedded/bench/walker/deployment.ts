@@ -52,8 +52,16 @@ export class Spent {
   databaseQueries = 0;
   documentsWritten = 0;
   bytesWritten = 0;
+  /** Documents and bytes read, by table. */
+  readonly tables = new Map<string, { docs: number; bytes: number }>();
 
   add(other: Spent): void {
+    for (const [table, held] of other.tables) {
+      const mine = this.tables.get(table) ?? { docs: 0, bytes: 0 };
+      mine.docs += held.docs;
+      mine.bytes += held.bytes;
+      this.tables.set(table, mine);
+    }
     this.documentsRead += other.documentsRead;
     this.bytesRead += other.bytesRead;
     this.databaseQueries += other.databaseQueries;
@@ -161,8 +169,14 @@ export class Txn {
   constructor(private readonly tables: Tables) {}
 
   #read(doc: Doc): Doc {
+    const bytes = size(doc);
     this.spent.documentsRead += 1;
-    this.spent.bytesRead += size(doc);
+    this.spent.bytesRead += bytes;
+    const table = doc._id.split("|")[0] as string;
+    const held = this.spent.tables.get(table) ?? { docs: 0, bytes: 0 };
+    held.docs += 1;
+    held.bytes += bytes;
+    this.spent.tables.set(table, held);
     return { ...doc };
   }
 

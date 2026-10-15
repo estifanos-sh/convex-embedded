@@ -17,40 +17,45 @@ export class Retention {
   constructor(private readonly ctx: MutationCtx) {}
 
   /**
-   * Raise `doc`'s floor toward its head and collect what falls below the version it stands on, as
-   * much as `meter` leaves room for; answers the floor. Only a floor that would move asks for the
-   * pins, holds and queued bases below it, so the reads meet no push but one standing that far
-   * behind.
+   * `doc`'s floor once its head reaches `seq`: the lowest pin, open snapshot and queued record's
+   * base, never below the floor it had. Only a floor that would move asks, and only below where it
+   * would move to, so the reads meet no push but one standing that far behind.
    */
-  async collect(doc: Head, seq: number, meter: Meter): Promise<number> {
+  async floor(doc: Head, seq: number): Promise<number> {
     const db = this.ctx.db;
     const field = doc.field;
-    let floor = seq;
-    if (floor > doc.floor) {
-      const [needed, pinned, held] = await Promise.all([
-        db
-          .query("queue")
-          .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
-          .first(),
-        new Pins(db).lowest(field, floor),
-        db
-          .query("snapshots")
-          .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", floor))
-          .first(),
-      ]);
-      floor = Math.min(floor, needed?.needs ?? floor, pinned ?? floor, held?.seq ?? floor);
-    }
-    floor = Math.max(doc.floor, floor);
+    if (seq <= doc.floor) return doc.floor;
+    const [needed, pinned, held] = await Promise.all([
+      db
+        .query("queue")
+        .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", seq))
+        .first(),
+      new Pins(db).lowest(field, seq),
+      db
+        .query("snapshots")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", seq))
+        .first(),
+    ]);
+    return Math.max(
+      doc.floor,
+      Math.min(seq, needed?.needs ?? seq, pinned ?? seq, held?.seq ?? seq),
+    );
+  }
+
+  /**
+   * Collect what falls below the version `floor` stands on, as much as `meter` leaves room for.
+   */
+  async collect(field: string, floor: number, meter: Meter): Promise<void> {
+    const db = this.ctx.db;
     const kept = (await new Tops(db, field).at(floor)).seq;
     for (const [, range] of this.#swept(field, kept))
       for (;;) {
         const room = await meter.room(Number.POSITIVE_INFINITY);
-        if (room === 0) return floor;
+        if (room === 0) return;
         const rows = await range(room);
         for (const row of rows) await db.delete(row._id);
         if (rows.length < room) break;
       }
-    return floor;
   }
 
   /** The ranges of rows below `kept`, the version the floor stands on, by table. */

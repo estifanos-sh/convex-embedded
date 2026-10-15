@@ -1,7 +1,7 @@
 import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
 import { decodeResolved, encodeEntry } from "../../sequence/op";
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Writer } from "../../sequence/id";
+import { type Id as Ident, Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
 import { Collect } from "../../sequence/v2/collect";
@@ -12,6 +12,7 @@ import { Branch } from "./branch";
 import { Bytes } from "./bytes";
 import type { Head, Placing, Row } from "./fields";
 import { Retention } from "./retention";
+import { Drops } from "./drops";
 import { Search } from "./search";
 import { Store } from "./store";
 import { Tops } from "./tops";
@@ -61,14 +62,51 @@ export class Place {
       rows.push(Place.#place(text, record, seq));
       await this.ctx.db.delete(entry);
     }
-    await this.#publish(doc, text, store, { seq, rows }, meter);
+    if (rows.length === 0) return;
+    const retention = new Retention(this.ctx);
+    const floor = await retention.floor(doc, seq);
+    const dropped = Drops.drop(text, floor, seq + 1);
+    if (dropped.length > 0) {
+      seq += 1;
+      rows.push(Place.#drop(text, seq, dropped));
+    }
+    Drops.purge(text, floor);
+    await this.#publish(doc, text, store, { seq, rows }, floor);
+    await retention.collect(doc.field, floor, meter);
+  }
+
+  /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
+  static #drop(this: void, text: Text, seq: number, runs: [Ident, number][]): Row {
+    const writer = Writer.deployment();
+    const entry = encodeEntry({
+      seq,
+      writer,
+      counter: 0,
+      headOf: undefined,
+      root: text.root(new Hashes()),
+      ops: [],
+      resolved: [new Op(0, { kind: "drop", runs })],
+    });
+    return {
+      seq,
+      base: seq - 1,
+      writer: Bytes.buffer(writer.bytes),
+      counter: 0,
+      entry: Bytes.buffer(entry),
+    };
   }
 
   /** A hosted write's record, placed at the head in its mutation's own transaction. */
   async hosted(doc: Head, record: Placing): Promise<void> {
     const { text, store } = await this.#open(doc);
     const seq = doc.seq + 1;
-    await this.#publish(doc, text, store, { seq, rows: [Place.#place(text, record, seq)] });
+    await this.#publish(
+      doc,
+      text,
+      store,
+      { seq, rows: [Place.#place(text, record, seq)] },
+      doc.floor,
+    );
   }
 
   /** Place `record` at `seq`: its entry as the log keeps it. */
@@ -117,7 +155,7 @@ export class Place {
     text: Text,
     store: Store<MutationCtx["db"]>,
     { seq, rows }: Placed,
-    meter?: Meter,
+    floor: number,
   ): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
@@ -127,9 +165,6 @@ export class Place {
     const held = { overrides: text.overrides, marks: text.marks };
     await Tops.write(db, doc.field, seq, roots, held);
     await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
-    // A batch pays the collection down; a hosted write meets only what moves the field's value.
-    const floor =
-      meter === undefined ? doc.floor : await new Retention(this.ctx).collect(doc, seq, meter);
     await db.patch(doc._id, {
       seq,
       floor,

@@ -17,7 +17,7 @@
  *   as `crates/race` `V2` does (`walker/head.ts`);
  * - `v2 marks` counts the pages one rich text batch loads from a head reopened with every page
  *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
- * - `v2 component <writers> <k> <trace.json>...` types each trace through the component's text path
+ * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the component's text path
  *   over an in-memory deployment that counts every transaction (`walker/component.ts`);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
@@ -214,11 +214,11 @@ if (command === "replay") {
   const roots = rest[1] === "op" || rest[1] === "batch" ? rest[1] : "none";
   for (const path of rest.slice(2))
     process.stdout.write(`${JSON.stringify(Head.replay(path, roots))}\n`);
-} else if (command === "v2" && rest[0] === "component" && rest.length > 3) {
-  const [, writers, k, ...paths] = rest;
+} else if (command === "v2" && rest[0] === "component" && rest.length > 4) {
+  const [, writers, k, limit, ...paths] = rest;
   for (const path of paths)
     process.stdout.write(
-      `${JSON.stringify(await Simulation.replay(path, Number(writers), Number(k)))}\n`,
+      `${JSON.stringify(await Simulation.replay(path, Number(writers), Number(k), limit === "all" ? Number.POSITIVE_INFINITY : Number(limit)))}\n`,
     );
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);

@@ -247,6 +247,9 @@ export class Simulation {
         device.inflight.shift();
       } else
         entry.resolved.forEach((op, index) => {
+          if (op.form.kind === "drop")
+            for (const [first, len] of op.form.runs)
+              Collect.drop(device.text.order, first, len, row.seq);
           if (op.form.kind === "text")
             device.text.apply(op.form.op, new Tag(row.seq, index), entry.headOf?.writer);
         });
@@ -336,8 +339,14 @@ export class Simulation {
     return result;
   }
 
-  static async replay(path: string, writers: number, k: number): Promise<Record<string, unknown>> {
-    const loaded = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+  static async replay(
+    path: string,
+    writers: number,
+    k: number,
+    limit = Number.POSITIVE_INFINITY,
+  ): Promise<Record<string, unknown>> {
+    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const loaded = { txns: read.txns.slice(0, limit) };
     const simulation = new Simulation(writers, k);
     await simulation.start();
     const started = performance.now();
@@ -354,11 +363,22 @@ export class Simulation {
         Bytes.hex(device.text.root(new Hashes())) === head.root
       )
         converged += 1;
-    const per = (spent: Spent, count: number) => ({
-      docs: +(spent.documentsRead / Math.max(count, 1)).toFixed(1),
-      kb: +(spent.bytesRead / 1024 / Math.max(count, 1)).toFixed(1),
-      writes: +(spent.documentsWritten / Math.max(count, 1)).toFixed(1),
-    });
+    const per = (spent: Spent, count: number) => {
+      const pages = ["orderPages", "viewPages"].map(
+        (table) => spent.tables.get(table) ?? { docs: 0, bytes: 0 },
+      );
+      const pageDocs = pages.reduce((sum, held) => sum + held.docs, 0);
+      const pageBytes = pages.reduce((sum, held) => sum + held.bytes, 0);
+      const over = Math.max(count, 1);
+      return {
+        docs: +(spent.documentsRead / over).toFixed(1),
+        kb: +(spent.bytesRead / 1024 / over).toFixed(1),
+        pageDocs: +(pageDocs / over).toFixed(1),
+        otherDocs: +((spent.documentsRead - pageDocs) / over).toFixed(2),
+        otherKb: +((spent.bytesRead - pageBytes) / 1024 / over).toFixed(2),
+        writes: +(spent.documentsWritten / over).toFixed(1),
+      };
+    };
     return {
       trace: path,
       writers,
