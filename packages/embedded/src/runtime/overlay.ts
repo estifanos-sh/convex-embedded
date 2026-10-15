@@ -25,6 +25,11 @@ export class Overlay {
     return this.rows.has(id);
   }
 
+  /** Whether this mutation inserted the row `id`. */
+  fresh(id: string): boolean {
+    return this.inserted.has(id);
+  }
+
   row(id: string): StoredDoc | undefined {
     return this.rows.get(id);
   }

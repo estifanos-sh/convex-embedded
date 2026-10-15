@@ -66,7 +66,6 @@ export class Staged {
   /** What the mutation left in each collaborative field it wrote, staged once its handler ends. */
   readonly fieldWrites: FieldWrite[] = [];
   private pendingCommitTs = 0;
-  private readonly freshKeys = new Set<string>();
   /** The rows `idMappings` names, so a mapping is looked up without scanning them. */
   private readonly mapped = new Set<string>();
 
@@ -115,9 +114,6 @@ export class Staged {
   insert(table: string, id: string): void {
     this.overlay(table).insert(id, true);
     this.journal.record(() => this.overlay(table).insert(id, false));
-    const key = rowKey(table, id);
-    this.freshKeys.add(key);
-    this.journal.record(() => this.freshKeys.delete(key));
   }
 
   /**
@@ -148,7 +144,7 @@ export class Staged {
 
   /** Whether this mutation inserted the row `id`. */
   fresh(table: string, id: string): boolean {
-    return this.freshKeys.has(rowKey(table, id));
+    return this.overlays.get(table)?.fresh(id) === true;
   }
 
   push<T>(list: T[], item: T): void {
