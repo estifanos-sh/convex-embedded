@@ -17,6 +17,9 @@ import { Log } from "./log";
  * before it.
  */
 export class Copy {
+  /** The canonical texts read so far, by seq: each from immutable documents, so read once. */
+  readonly #texts = new Map<number, string | undefined>();
+
   constructor(
     protected readonly db: QueryCtx["db"],
     protected readonly field: string,
@@ -87,6 +90,11 @@ export class Copy {
 
   /** canonical(seq), or nothing once the bases at or below it are collected. */
   async text(seq: number): Promise<string | undefined> {
+    if (!this.#texts.has(seq)) this.#texts.set(seq, await this.#text(seq));
+    return this.#texts.get(seq);
+  }
+
+  async #text(seq: number): Promise<string | undefined> {
     const base = await this.#base(seq);
     if (base === undefined) return undefined;
     if (base.seq === seq) return base.text;

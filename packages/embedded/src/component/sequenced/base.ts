@@ -9,12 +9,12 @@ import type { Kind } from "../../sequence/schema";
 import { State } from "../../sequence/state";
 import { Delta, scalars } from "../../sequence/text/delta";
 import { Pieces } from "../../sequence/text/pieces";
-import { type Pending, Push, Record } from "../../sequence/text/push";
+import { type Logged, type Pending, Push, Record } from "../../sequence/text/push";
 import type { Doc, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import { Copy } from "./copy";
-import { Fields, type Row } from "./fields";
+import { Fields } from "./fields";
 import { Log } from "./log";
 import { Owns } from "./owns";
 import { Rows } from "./rows";
@@ -77,6 +77,15 @@ export class Base {
   readonly #held = new Map<string, Doc<"records">>();
   /** The counters whose rows `#held` holds, by counter and writer. */
   readonly #read = new Set<string>();
+  /**
+   * Each field's canonical states and log rows read so far, kind other than text: the batch's
+   * records read the same bases and the same branch, each document once.
+   */
+  readonly #versions = new Map<string, Versions>();
+  /** Each text field's log rows read so far, by seq. */
+  readonly #logs = new Map<string, Map<number, Logged>>();
+  /** Each text field's copy, which keeps the canonical texts read so far. */
+  readonly #copies = new Map<string, Copy>();
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -222,6 +231,34 @@ export class Base {
     return row === undefined ? undefined : decodeEntry(row.entry).root;
   }
 
+  /** canonical(`seq`)'s visible root, as its log entry carries it, read with `versions`. */
+  static async #rooted(
+    this: void,
+    versions: Versions,
+    seq: number,
+  ): Promise<Uint8Array | undefined> {
+    const [row] = (await versions.held(seq - 1, seq)) ?? [];
+    return row === undefined ? undefined : decodeEntry(Bytes.of(row.entry)).root;
+  }
+
+  #versionsOf(field: string, kind: Kind): Versions {
+    const held = this.#versions.get(field) ?? new Versions(this.db, field, kind);
+    this.#versions.set(field, held);
+    return held;
+  }
+
+  #copyOf(field: string): Copy {
+    const held = this.#copies.get(field) ?? new Copy(this.db, field);
+    this.#copies.set(field, held);
+    return held;
+  }
+
+  #logOf(field: string): Map<number, Logged> {
+    const held = this.#logs.get(field) ?? new Map<number, Logged>();
+    this.#logs.set(field, held);
+    return held;
+  }
+
   /**
    * `B` of a field no head row holds yet: empty, at seq 0, and unsealed: it names nothing the
    * deployment holds, and a write on it starts the field, which a head that exists refuses.
@@ -241,11 +278,11 @@ export class Base {
   }
 
   /**
-   * `writer`'s own entries in `field` past `after` that its device may have taken off its pending
-   * list, oldest first: among its records below the lowest pending one that writes the field
-   * (`held`, by position in `pending`, or a batch-mate), whose entries reach the device in seq
-   * order. They are read by where each was placed, so the read costs those entries and the pages
-   * holding them, never the other writers' entries between them.
+   * The seqs of `writer`'s own entries in `field` past `after` that its device may have taken off
+   * its pending list, oldest first: among its records below the lowest pending one that writes the
+   * field (`held`, by position in `pending`, or a batch-mate), whose entries reach the device in
+   * seq order. They are found by where each was placed, so reading them costs those entries and
+   * the pages holding them, never the other writers' entries between them.
    */
   async #past(
     field: string,
@@ -254,13 +291,12 @@ export class Base {
     held: readonly (unknown | undefined)[],
     batch: ReadonlyMap<string, Batched>,
     after: number,
-  ): Promise<Row[]> {
+  ): Promise<number[]> {
     const writes = pending.filter(
       (counter, at) => held[at] !== undefined || batch.has(batchedKey(counter, field)),
     );
     const below = writes.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...writes);
-    const seqs = await new Placements(this.db).past(field, new Writer(writer).hex, below, after);
-    return await new Log(this.db, field).at(seqs);
+    return await new Placements(this.db).past(field, new Writer(writer).hex, below, after);
   }
 
   /**
@@ -313,7 +349,8 @@ export class Base {
   ): Promise<Fold> {
     const db = this.db;
     const hex = new Writer(writer).hex;
-    const copy = new Copy(db, field);
+    const copy = this.#copyOf(field);
+    const log = this.#logOf(field);
     const [read, held] = await Promise.all([
       copy.text(base),
       this.#records(writer, field, pending, batch),
@@ -331,9 +368,13 @@ export class Base {
       text = await copy.text(at);
       if (text === undefined) throw new EmbeddedInvariantError("sequencer: the copy's oldest base");
     }
-    const past = (await this.#past(field, writer, pending, held, batch, base))
-      .filter((row) => row.seq > at)
-      .map(Fields.logged);
+    const seqs = await this.#past(field, writer, pending, held, batch, base);
+    for (const row of await new Log(db, field).at(seqs.filter((seq) => !log.has(seq))))
+      log.set(row.seq, Fields.logged(row));
+    const past = seqs.flatMap((seq) => {
+      const row = log.get(seq);
+      return row === undefined || row.seq <= at ? [] : [row];
+    });
     const records: Pending[] = [];
     const settled = new Set<number>();
     for (const logged of past)
@@ -341,7 +382,7 @@ export class Base {
         records.push(Push.settled(logged));
         settled.add(logged.head?.counter ?? logged.counter);
       }
-    const rows = new Rows(db, field, at);
+    const rows = new Rows(db, field, at, log);
     const canonical = rooted
       ? await Base.canonical(rows, at, () => Digest.text(undefined))
       : undefined;
@@ -384,11 +425,11 @@ export class Base {
     );
     let length: number | undefined;
     if (floor - 1 === at) length = scalars(text);
-    else if (floor - 1 === 0) length = scalars((await new Copy(db, field).text(0)) ?? "");
+    else if (floor - 1 === 0) length = scalars((await copy.text(0)) ?? "");
     else length = (await rows.at(floor - 1))?.length;
     if (length === undefined) throw new EmbeddedInvariantError("sequencer: a branch below the log");
-    const logged = await rows.since(floor - 1);
-    const ahead = Push.ahead(writer, at, text, { length, logged, floor }, standing);
+    const since = await rows.since(floor - 1);
+    const ahead = Push.ahead(writer, at, text, { length, logged: since, floor }, standing);
     // The sequencer places this record on its writer's branch from the oldest of these bases: the
     // log must keep it until then.
     return {
@@ -430,18 +471,14 @@ export class Base {
           fixes: record.fixes === undefined ? [] : Owns.parse(Bytes.of(record.fixes)),
         });
     }
-    const past = await this.#past(field, writer, pending, rows, batch, base);
-    const viewed = await new View(new Versions(this.db, field, kind)).read(
-      author,
-      base,
-      past,
-      owns,
-    );
+    const versions = this.#versionsOf(field, kind);
+    const past = await versions.at(await this.#past(field, writer, pending, rows, batch, base));
+    const viewed = await new View(versions).read(author, base, past, owns);
     const canonical =
       rooted && viewed.lanes === undefined
-        ? await Base.canonical(new Rows(this.db, field, viewed.base), viewed.base, () =>
-            new Pager().root(viewed.state),
-          )
+        ? viewed.base === 0
+          ? new Pager().root(viewed.state)
+          : await Base.#rooted(versions, viewed.base)
         : undefined;
     return { pending, folded: 0, base, kind: "state", viewed, canonical };
   }

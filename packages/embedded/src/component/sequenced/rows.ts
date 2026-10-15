@@ -14,13 +14,29 @@ export class Rows {
     private readonly db: QueryCtx["db"],
     private readonly field: string,
     head: number,
+    /** The field's log rows read so far, by seq, shared by every `Rows` of one read of it. */
+    private readonly held: Map<number, Logged> = new Map(),
   ) {
     this.#start = head + 1;
   }
 
   async #load(from: number): Promise<void> {
     if (from >= this.#start) return;
-    const earlier = await new Log(this.db, this.field).range(from - 1, this.#start - 1);
+    let first: number | undefined;
+    let last = from;
+    for (let seq = from; seq < this.#start; seq++)
+      if (!this.held.has(seq)) {
+        first ??= seq;
+        last = seq;
+      }
+    if (first !== undefined)
+      for (const row of await new Log(this.db, this.field).range(first - 1, last))
+        this.held.set(row.seq, row);
+    const earlier: Logged[] = [];
+    for (let seq = from; seq < this.#start; seq++) {
+      const row = this.held.get(seq);
+      if (row !== undefined) earlier.push(row);
+    }
     this.#rows = [...earlier, ...this.#rows];
     this.#start = from;
   }

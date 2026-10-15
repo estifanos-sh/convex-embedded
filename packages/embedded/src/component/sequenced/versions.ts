@@ -24,8 +24,15 @@ const PART = LIMITS.documentBytes / 2;
  * it, so a read applies at most a base's weight of log.
  */
 export class Versions {
-  /** The log rows read so far, contiguous through the newest asked for, by seq. */
+  /** The log rows read so far, by seq. */
   readonly #rows = new Map<number, Row>();
+  /**
+   * The bases found so far, each with the seqs a read found it the newest at or below, its state
+   * decoded once and copied for each read that builds on it.
+   */
+  readonly #bases: { readonly seq: number; through: number; readonly state: State }[] = [];
+  /** The newest canonical state built, which a read at or past its seq on its base carries on. */
+  #built: { readonly base: number; readonly seq: number; readonly state: State } | undefined;
 
   constructor(
     protected readonly db: QueryCtx["db"],
@@ -85,10 +92,15 @@ export class Versions {
 
   /** The log rows `(after, through]`, or nothing when the log no longer holds them all. */
   async held(after: number, through: number): Promise<Row[] | undefined> {
-    let missing = false;
-    for (let seq = after + 1; seq <= through && !missing; seq++) missing = !this.#rows.has(seq);
-    if (missing)
-      for (const row of await new Log(this.db, this.field).rows(after, through))
+    let first: number | undefined;
+    let last = after;
+    for (let seq = after + 1; seq <= through; seq++)
+      if (!this.#rows.has(seq)) {
+        first ??= seq;
+        last = seq;
+      }
+    if (first !== undefined)
+      for (const row of await new Log(this.db, this.field).rows(first - 1, last))
         this.#rows.set(row.seq, row);
     const out: Row[] = [];
     for (let seq = after + 1; seq <= through; seq++) {
@@ -97,6 +109,13 @@ export class Versions {
       out.push(row);
     }
     return out;
+  }
+
+  /** The log rows at `seqs` (ascending) the log still holds, each read once. */
+  async at(seqs: readonly number[]): Promise<Row[]> {
+    const missing = seqs.filter((seq) => !this.#rows.has(seq));
+    for (const row of await new Log(this.db, this.field).at(missing)) this.#rows.set(row.seq, row);
+    return seqs.flatMap((seq) => this.#rows.get(seq) ?? []);
   }
 
   /** The seq of the oldest base the field keeps, below which no canonical state is built. */
@@ -123,8 +142,25 @@ export class Versions {
     return newest?.seq;
   }
 
-  /** The newest base at or below `seq`, its parts read in the one range that finds it. */
+  /**
+   * The newest base at or below `seq`, its parts read in the one range that finds it, once: a
+   * base found the newest at or below a later seq is the newest at or below every seq between.
+   */
   async #base(seq: number): Promise<{ seq: number; state: State } | undefined> {
+    const found = this.#bases.find((base) => base.seq <= seq && seq <= base.through);
+    if (found !== undefined) return found;
+    const read = await this.#read(seq);
+    if (read === undefined) return undefined;
+    const known = this.#bases.find((base) => base.seq === read.seq);
+    if (known === undefined) {
+      this.#bases.push({ ...read, through: seq });
+      return read;
+    }
+    known.through = Math.max(known.through, seq);
+    return known;
+  }
+
+  async #read(seq: number): Promise<{ seq: number; state: State } | undefined> {
     const parts: Doc<"states">[] = [];
     for await (const part of this.db
       .query("states")
@@ -149,8 +185,12 @@ export class Versions {
   async state(seq: number): Promise<State | undefined> {
     const base = await this.#base(seq);
     if (base === undefined) return undefined;
-    for (const row of await this.rows(base.seq, seq)) Versions.apply(base.state, row);
-    return base.state;
+    const built = this.#built;
+    const from = built !== undefined && built.base === base.seq && built.seq <= seq ? built : base;
+    const state = from.state.clone();
+    for (const row of await this.rows(from.seq, seq)) Versions.apply(state, row);
+    this.#built = { base: base.seq, seq, state: state.clone() };
+    return state;
   }
 
   /** Apply a log row's ops to `state`, each tagged with the row's seq and its index. */
