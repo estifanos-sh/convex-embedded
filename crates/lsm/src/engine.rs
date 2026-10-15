@@ -30,6 +30,8 @@ pub struct Options {
     /// that grows with the store, and keeps it within the files its `Io` can hold beside the
     /// manifest, both logs and a fold's segment.
     pub files: usize,
+    /// Files of a fixed pool its owner keeps beside the engine's, which no bound of it counts on.
+    pub reserved: usize,
 }
 
 impl Options {
@@ -49,6 +51,7 @@ impl Default for Options {
             backlog: 8 * 1024 * 1024,
             cache: 32 * 1024 * 1024,
             files: 12,
+            reserved: 0,
         }
     }
 }
@@ -628,12 +631,13 @@ impl Engine {
     /// The segments and merge outputs a fold may add to: the option's bound, raised to three per
     /// level of the store (its levels, those the folds landing during its largest merge make,
     /// and the merges' outputs), so a fold never waits on a merge that grows with the store; and
-    /// within what the files hold beside the manifest, both logs and a fold's segment.
+    /// within what the files hold beside the manifest, both logs, a fold's segment and the files
+    /// the owner reserved.
     pub(crate) fn bound(&self, state: &State) -> usize {
         let wanted = self.options.files.max(4 * self.levels(state) + 2);
-        self.io
-            .capacity()
-            .map_or(wanted, |capacity| wanted.min(capacity.saturating_sub(4)))
+        self.io.capacity().map_or(wanted, |capacity| {
+            wanted.min(capacity.saturating_sub(4 + self.options.reserved))
+        })
     }
 
     /// The levels tiering keeps for what the segments hold, folded a backlog at a time.

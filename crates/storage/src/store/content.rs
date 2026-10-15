@@ -1,128 +1,163 @@
-//! A file's bytes: streamed into a stage a chunk per commit, published by one small commit, and
-//! held per generation and partition until the last hold lets go of them.
+//! A file's bytes: streamed into a stage as arena records ([`crate::arena`]), named by one
+//! small commit that publishes them, held per generation and partition until the last hold lets
+//! go of them, and copied out of a sealed arena by cleaning's bounded steps.
+
+use rustc_hash::FxHashMap;
 
 use super::{StorageError, Txn};
-use crate::keyspace::content::Content;
+use crate::arena::{Arenas, Cleaning, Moving, Phase, Runs, CHUNK};
+use crate::keyspace::content::{Body, Content, Tally};
 
-/// A content a write is streaming in: the hash and size of the pieces so far, the chunks
-/// committed, and the bytes of the chunk not yet whole. It lives in the store instance that
-/// opened it; an instance that ends leaves only its marker, which the next open collects.
+/// A content a write is streaming in: the hash and size of the pieces so far, the arena its
+/// records go to and where they lie, and the bytes of the chunk not yet whole. It lives in the
+/// store instance that opened it; an instance that ends leaves its records dead in their arena.
 pub(super) struct Stage {
     hash: value::Hasher,
     size: u64,
-    next: u32,
+    arena: u8,
+    runs: Runs,
     tail: Vec<u8>,
 }
 
+/// The stages this instance holds, by the handle each was opened under.
+#[derive(Default)]
+pub(super) struct Stages {
+    next: u64,
+    open: FxHashMap<u64, Stage>,
+}
+
 impl Txn<'_> {
-    /// The bytes a file chunk holds: the longest value a one-write commit under a chunk's key
-    /// fits the log's window with, so every chunk is one frame the log neither splits nor grows
-    /// its window for.
-    pub(crate) fn chunk_bytes() -> usize {
-        lsm::room(crate::keyspace::Keys::chunk_key_len())
+    /// The bytes a file chunk holds, but a content's last.
+    pub(crate) const fn chunk_bytes() -> usize {
+        CHUNK
     }
 
-    /// Opens a stage: its id minted and marked in one commit, before any chunk exists.
+    /// Opens a stage in the active arena; answers its handle. Nothing is written until a chunk
+    /// is whole.
     pub(crate) fn stage_open(&self) -> Result<u64, StorageError> {
-        let chunk = Self::chunk_bytes();
-        let content = self.atomic(|| self.driver.keys(&mut |keys| keys.stage_open()))?;
-        self.store().stages.lock().insert(
-            content,
+        let arena = self.driver.keys(&mut |keys| keys.tally_read())?.active;
+        let mut stages = self.store().stages.lock();
+        stages.next += 1;
+        let handle = stages.next;
+        stages.open.insert(
+            handle,
             Stage {
                 hash: value::Hasher::new(value::Domain::FILE),
                 size: 0,
-                next: 0,
-                tail: Vec::with_capacity(chunk),
+                arena,
+                runs: Runs::default(),
+                tail: Vec::new(),
             },
         );
-        Ok(content)
+        Ok(handle)
     }
 
-    /// Appends `piece` to the stage `content`: each chunk it completes commits alone.
-    pub(crate) fn stage_append(&self, content: u64, mut piece: &[u8]) -> Result<(), StorageError> {
-        let chunk = Self::chunk_bytes();
+    /// Appends `piece` to the stage `handle`: each chunk it completes is appended to the stage's
+    /// arena as one record, from the piece itself when the stage holds no partial chunk.
+    pub(crate) fn stage_append(&self, handle: u64, mut piece: &[u8]) -> Result<(), StorageError> {
+        let arenas = self.driver.arenas();
         let mut stages = self.store().stages.lock();
-        let stage = stages.get_mut(&content).ok_or(StorageError::Ended)?;
+        let stage = stages.open.get_mut(&handle).ok_or(StorageError::Ended)?;
         stage.hash.fixed(piece);
         stage.size += piece.len() as u64;
         while !piece.is_empty() {
-            let taken = (chunk - stage.tail.len()).min(piece.len());
+            if stage.tail.is_empty() && piece.len() >= CHUNK {
+                let (whole, rest) = piece.split_at(CHUNK);
+                let at = arenas
+                    .append(stage.arena, whole)
+                    .map_err(|error| self.driver.failed(error))?;
+                stage.runs.push(at);
+                piece = rest;
+                continue;
+            }
+            let taken = (CHUNK - stage.tail.len()).min(piece.len());
             stage.tail.extend_from_slice(&piece[..taken]);
             piece = &piece[taken..];
-            if stage.tail.len() == chunk {
-                let (index, tail) = (stage.next, &stage.tail);
-                self.atomic(|| {
-                    self.driver.keys(&mut |keys| {
-                        keys.chunk_write(content, index, tail);
-                        Ok(())
-                    })
-                })?;
-                stage.next += 1;
+            if stage.tail.len() == CHUNK {
+                let at = arenas
+                    .append(stage.arena, &stage.tail)
+                    .map_err(|error| self.driver.failed(error))?;
+                stage.runs.push(at);
                 stage.tail.clear();
             }
         }
         Ok(())
     }
 
-    /// Drops the stage `content` and its chunks. A stage this instance does not hold is already
-    /// gone: published, discarded, or left by an instance that ended, which the next open
-    /// collects; its id may name published chunks now, so nothing of it is touched.
-    pub(crate) fn stage_discard(&self, content: u64) -> Result<(), StorageError> {
-        if self.store().stages.lock().remove(&content).is_none() {
-            return Ok(());
+    /// Drops the stage `handle`, whose records are dead from now on. A stage this instance does
+    /// not hold is already gone.
+    pub(crate) fn stage_discard(&self, handle: u64) {
+        let mut stages = self.store().stages.lock();
+        if stages.open.remove(&handle).is_some() {
+            self.driver.arenas().cleaning.lock().check = true;
         }
-        self.atomic(|| {
-            self.driver.keys(&mut |keys| {
-                keys.chunks_clear(content);
-                keys.stage_close(content);
-                Ok(())
-            })
-        })
     }
 
-    /// The digest and size of what the stage `content` holds so far, which a caller checks against
+    /// The digest and size of what the stage `handle` holds so far, which a caller checks against
     /// what it expects before it publishes.
-    pub(crate) fn stage_digest(&self, content: u64) -> Result<([u8; 32], u64), StorageError> {
+    pub(crate) fn stage_digest(&self, handle: u64) -> Result<([u8; 32], u64), StorageError> {
         let stages = self.store().stages.lock();
-        let stage = stages.get(&content).ok_or(StorageError::Ended)?;
+        let stage = stages.open.get(&handle).ok_or(StorageError::Ended)?;
         Ok((stage.hash.clone().finish(), stage.size))
     }
 
-    /// Publishes the stage `content` inside the caller's commit: its last chunk written and its
-    /// bytes named by their digest, or, when another content already holds the same bytes, its
-    /// chunks dropped for that one. Answers the digest and size. The instance keeps the stage
-    /// until the caller's commit lands and it calls [`Self::stage_forget`], so a commit that
-    /// fails leaves it for a discard.
-    pub(crate) fn stage_publish(&self, content: u64) -> Result<([u8; 32], u64), StorageError> {
-        let stages = self.store().stages.lock();
-        let stage = stages.get(&content).ok_or(StorageError::Ended)?;
+    /// Publishes the stage `handle` inside the caller's commit: its last chunk appended, its
+    /// records ordered before the commit, and a content minted to name them by their digest, or,
+    /// when another content already holds the same bytes, its records left dead for that one.
+    /// Answers the digest and size. The instance keeps the stage until the caller's commit lands
+    /// and it calls [`Self::stage_forget`], so a commit that fails leaves it for a discard.
+    pub(crate) fn stage_publish(&self, handle: u64) -> Result<([u8; 32], u64), StorageError> {
+        let arenas = self.driver.arenas();
+        let mut stages = self.store().stages.lock();
+        let stage = stages.open.get_mut(&handle).ok_or(StorageError::Ended)?;
+        if !stage.tail.is_empty() {
+            let at = arenas
+                .append(stage.arena, &stage.tail)
+                .map_err(|error| self.driver.failed(error))?;
+            stage.runs.push(at);
+            stage.tail = Vec::new();
+        }
         let sha256 = stage.hash.clone().finish();
-        let size = stage.size;
-        self.driver.keys(&mut |keys| {
+        let (size, arena) = (stage.size, stage.arena);
+        let fresh = self.driver.keys(&mut |keys| {
             if keys.content_read(&sha256)?.is_some() {
-                keys.chunks_clear(content);
-            } else {
-                if !stage.tail.is_empty() {
-                    keys.chunk_write(content, stage.next, &stage.tail);
-                }
-                keys.content_write(
-                    &sha256,
-                    Content {
-                        id: content,
-                        size,
-                        holders: 0,
-                    },
-                );
+                return Ok(false);
             }
-            keys.stage_close(content);
-            Ok(())
+            let id = keys.content_mint()?;
+            keys.body_write(
+                id,
+                &Body {
+                    arena,
+                    size,
+                    runs: std::mem::take(&mut stage.runs),
+                },
+            );
+            keys.content_write(
+                &sha256,
+                Content {
+                    id,
+                    size,
+                    holders: 0,
+                },
+            );
+            let mut tally = keys.tally_read()?;
+            tally.live[usize::from(arena)] += Arenas::bytes(size);
+            keys.tally_write(tally);
+            Ok(true)
         })?;
+        if fresh {
+            arenas
+                .order(arena)
+                .map_err(|error| self.driver.failed(error))?;
+        } else {
+            arenas.cleaning.lock().check = true;
+        }
         Ok((sha256, size))
     }
 
     /// Lets go of a stage whose publish committed.
-    pub(crate) fn stage_forget(&self, content: u64) {
-        self.store().stages.lock().remove(&content);
+    pub(crate) fn stage_forget(&self, handle: u64) {
+        self.store().stages.lock().open.remove(&handle);
     }
 
     /// Holds the bytes `sha256` names for `storage_id` of `generation`'s partition `identity`;
@@ -170,7 +205,14 @@ impl Txn<'_> {
                 content.holders = content.holders.saturating_sub(1);
                 if content.holders == 0 {
                     keys.content_delete(&sha256);
-                    keys.chunks_clear(content.id);
+                    if let Some(body) = keys.body_read(content.id)? {
+                        keys.body_delete(content.id);
+                        let mut tally = keys.tally_read()?;
+                        let live = &mut tally.live[usize::from(body.arena)];
+                        *live = live.saturating_sub(Arenas::bytes(body.size));
+                        keys.tally_write(tally);
+                    }
+                    self.driver.arenas().cleaning.lock().check = true;
                 } else {
                     keys.content_write(&sha256, content);
                 }
@@ -193,21 +235,6 @@ impl Txn<'_> {
     pub(crate) fn file_release_here(&self, storage_id: &str) -> Result<(), StorageError> {
         let identity = self.identity_key.read();
         self.file_release(self.driver.generation(), &identity, storage_id)
-    }
-
-    /// Collects every stage a store instance that ended left, a stage per commit.
-    pub(crate) fn stages_collect(&self) -> Result<(), StorageError> {
-        let stages = self.driver.keys(&mut |keys| keys.stages())?;
-        for content in stages {
-            self.atomic(|| {
-                self.driver.keys(&mut |keys| {
-                    keys.chunks_clear(content);
-                    keys.stage_close(content);
-                    Ok(())
-                })
-            })?;
-        }
-        Ok(())
     }
 
     /// Releases every hold of `generation`, a step's bytes of them at a time; answers how many
@@ -245,5 +272,235 @@ impl Txn<'_> {
             }
         }
         Ok(())
+    }
+
+    /// One bounded step of cleaning, of about `budget` bytes: answers the bytes it did and
+    /// whether cleaning is still under way. Runs outside any transaction, as a store job.
+    pub(crate) fn arenas_step(&self, budget: usize) -> Result<(usize, bool), StorageError> {
+        let arenas = self.driver.arenas();
+        let mut state = std::mem::take(&mut *arenas.cleaning.lock());
+        state.stepping = false;
+        let stepped = if state.due() {
+            self.clean(&mut state, budget as u64)
+        } else {
+            Ok(0)
+        };
+        let mut cleaning = arenas.cleaning.lock();
+        let check = cleaning.check;
+        *cleaning = state;
+        cleaning.check |= check;
+        stepped.map(|work| {
+            let under_way = matches!(cleaning.phase, Phase::Sealed { .. });
+            (usize::try_from(work).unwrap_or(usize::MAX), under_way)
+        })
+    }
+
+    /// [`Self::arenas_step`] on `state`, taken out of the arenas so no commit it makes wakes the
+    /// machine into it.
+    fn clean(&self, state: &mut Cleaning, budget: u64) -> Result<u64, StorageError> {
+        let mut work = 0u64;
+        loop {
+            let tally = self.driver.keys(&mut |keys| keys.tally_read())?;
+            let go = match &mut state.phase {
+                Phase::Sealed {
+                    moving: Some(_), ..
+                } => work < budget && self.clean_copy(state, tally, &mut work)?,
+                Phase::Sealed { moving: None, .. } => {
+                    work < budget && self.clean_next(state, tally, budget, &mut work)?
+                }
+                Phase::Rest => self.clean_look(state, tally)?,
+            };
+            if !go {
+                return Ok(work);
+            }
+        }
+    }
+
+    /// Copies the next record being moved into the active arena, or, once every one is, names
+    /// the copies in place of the body they had, or hands them to their stage.
+    fn clean_copy(
+        &self,
+        state: &mut Cleaning,
+        tally: Tally,
+        work: &mut u64,
+    ) -> Result<bool, StorageError> {
+        let Phase::Sealed { after, moving } = &mut state.phase else {
+            return Ok(false);
+        };
+        let Some(Moving {
+            stage,
+            content,
+            body,
+            runs,
+        }) = moving
+        else {
+            return Ok(false);
+        };
+        let arenas = self.driver.arenas();
+        let failed = |error| self.driver.failed(error);
+        let copied = runs.count();
+        if u64::from(copied) < body.size.div_ceil(CHUNK as u64) {
+            let len = Arenas::chunk(body.size, copied);
+            let at = body.runs.at(copied).ok_or_else(|| {
+                StorageError::Invariant("a file body names fewer records than its size".to_owned())
+            })?;
+            let mut appended = None;
+            arenas
+                .read(body.arena, at, len, &mut |payload| {
+                    appended = Some(arenas.append(tally.active, payload));
+                })
+                .map_err(failed)?;
+            if let Some(appended) = appended {
+                runs.push(appended.map_err(failed)?);
+            }
+            *work += len;
+            return Ok(true);
+        }
+        if let Some(handle) = *stage {
+            // A stage appending since its copy began has records past it to copy; one that ended
+            // left its records dead, or published them as a content the scan comes to.
+            let mut stages = self.store().stages.lock();
+            if let Some(open) = stages
+                .open
+                .get_mut(&handle)
+                .filter(|open| open.arena == body.arena)
+            {
+                if open.runs.count() > copied {
+                    body.runs = open.runs.clone();
+                    body.size = u64::from(open.runs.count()) * CHUNK as u64;
+                    return Ok(true);
+                }
+                open.arena = tally.active;
+                open.runs = std::mem::take(runs);
+            }
+            *moving = None;
+            return Ok(true);
+        }
+        // The copies are ordered before the commit that names them; a body let go since the copy
+        // began keeps what it holds, and its copies are dead.
+        arenas.order(tally.active).map_err(failed)?;
+        let bytes = Arenas::bytes(body.size);
+        self.atomic(|| {
+            self.driver.keys(&mut |keys| {
+                if keys.body_read(*content)?.as_ref() != Some(&*body) {
+                    return Ok(());
+                }
+                keys.body_write(
+                    *content,
+                    &Body {
+                        arena: tally.active,
+                        size: body.size,
+                        runs: std::mem::take(runs),
+                    },
+                );
+                let mut tally = keys.tally_read()?;
+                let from = &mut tally.live[usize::from(body.arena)];
+                *from = from.saturating_sub(bytes);
+                tally.live[usize::from(tally.active)] += bytes;
+                keys.tally_write(tally);
+                Ok(())
+            })
+        })?;
+        *after = *content;
+        *moving = None;
+        Ok(true)
+    }
+
+    /// Finds the next content the sealed arena holds, then the next stage still appending to it;
+    /// once none is left, truncates the arena behind a fence that makes every copy and release
+    /// naming its records durable.
+    fn clean_next(
+        &self,
+        state: &mut Cleaning,
+        tally: Tally,
+        budget: u64,
+        work: &mut u64,
+    ) -> Result<bool, StorageError> {
+        let Phase::Sealed { after, moving } = &mut state.phase else {
+            return Ok(false);
+        };
+        let sealed = 1 - tally.active;
+        let left = usize::try_from(budget - *work).unwrap_or(usize::MAX);
+        let (last, found, more) = self
+            .driver
+            .keys(&mut |keys| keys.body_next(sealed, *after, left))?;
+        *after = last;
+        if let Some(body) = found {
+            *moving = Some(Moving {
+                stage: None,
+                content: last,
+                body,
+                runs: Runs::default(),
+            });
+            return Ok(true);
+        }
+        if more {
+            *work = budget;
+            return Ok(false);
+        }
+        let stages = self.store().stages.lock();
+        if let Some((handle, open)) = stages.open.iter().find(|(_, open)| open.arena == sealed) {
+            *moving = Some(Moving {
+                stage: Some(*handle),
+                content: 0,
+                body: Body {
+                    arena: sealed,
+                    size: u64::from(open.runs.count()) * CHUNK as u64,
+                    runs: open.runs.clone(),
+                },
+                runs: Runs::default(),
+            });
+            return Ok(true);
+        }
+        drop(stages);
+        let arenas = self.driver.arenas();
+        let failed = |error| self.driver.failed(error);
+        arenas.sync(tally.active).map_err(failed)?;
+        self.driver.wal_fence_write()?;
+        arenas.truncate(sealed).map_err(failed)?;
+        state.phase = Phase::Rest;
+        Ok(false)
+    }
+
+    /// Weighs the active arena: once its dead bytes weigh as much as what its contents and open
+    /// stages hold, all of which cleaning copies, seals it and makes the other active. A sealed arena
+    /// that still holds bytes, as an open finds one whose cleaning a crash cut short, is cleaned
+    /// first.
+    fn clean_look(&self, state: &mut Cleaning, tally: Tally) -> Result<bool, StorageError> {
+        let arenas = self.driver.arenas();
+        let (active, sealed) = (tally.active, 1 - tally.active);
+        if arenas.end(sealed) == 0 {
+            if !std::mem::take(&mut state.check) {
+                return Ok(false);
+            }
+            let staged: u64 = self
+                .store()
+                .stages
+                .lock()
+                .open
+                .values()
+                .filter(|open| open.arena == active)
+                .map(|open| Arenas::bytes(u64::from(open.runs.count()) * CHUNK as u64))
+                .sum();
+            let held = tally.live[usize::from(active)] + staged;
+            let dead = arenas.end(active).saturating_sub(held);
+            if dead == 0 || dead < held {
+                return Ok(false);
+            }
+            self.atomic(|| {
+                self.driver.keys(&mut |keys| {
+                    keys.tally_write(Tally {
+                        active: sealed,
+                        ..tally
+                    });
+                    Ok(())
+                })
+            })?;
+        }
+        state.phase = Phase::Sealed {
+            after: 0,
+            moving: None,
+        };
+        Ok(true)
     }
 }

@@ -404,6 +404,14 @@ fn migration() -> Vec<(String, Vec<u8>)> {
         crate::keyspace::content::NEXT_CONTENT_KEY.to_owned(),
         7u64.to_be_bytes().to_vec(),
     ));
+    records.push((
+        crate::keyspace::content::ARENAS_KEY.to_owned(),
+        crate::keyspace::content::Tally {
+            active: 1,
+            live: [3, 9],
+        }
+        .bytes(),
+    ));
     let replica = ReplicaCursor {
         identity_key: IDENTITY.to_owned(),
     };
@@ -601,8 +609,14 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                 holders: 1,
             },
         ),
-        Table::FileChunks => keys.chunk_write(7, 0, &[1, 2, 3]),
-        Table::FileStages => keys.stage_write(7),
+        Table::FileBodies => keys.body_write(
+            7,
+            &crate::keyspace::content::Body {
+                arena: 1,
+                size: 3,
+                runs: crate::arena::Runs::new(vec![(9, 1)]),
+            },
+        ),
         Table::FileHolds => keys.hold_write(2, IDENTITY, "storage", &[8; 32])?,
         Table::Meta => {
             let schema = StoreSchema {

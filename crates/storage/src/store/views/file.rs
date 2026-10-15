@@ -1,6 +1,7 @@
 use base64::Engine as _;
 
 use super::scoped;
+use crate::arena::Arenas;
 use crate::store::{
     FileMetadata, FileStoreInput, IdMapping, IdMappingContent, Lease, PendingUpload, StorageError,
 };
@@ -63,7 +64,7 @@ impl File<'_> {
         })
     }
 
-    /// Hands chunk `index` of `content` to `visit`, borrowed where the engine keeps it; `false`
+    /// Hands chunk `index` of `content` to `visit`, once its record's checksum holds; `false`
     /// once the bytes are gone: a body read across calls whose file was deleted between them reads
     /// as absent.
     pub fn chunk(
@@ -73,8 +74,17 @@ impl File<'_> {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
         self.store.read(|txn| {
+            let Some(body) = txn.driver.keys(&mut |keys| keys.body_read(content))? else {
+                return Ok(false);
+            };
+            let Some(at) = body.runs.at(index) else {
+                return Ok(false);
+            };
             txn.driver
-                .keys(&mut |keys| keys.chunk_read(content, index, visit))
+                .arenas()
+                .read(body.arena, at, Arenas::chunk(body.size, index), visit)
+                .map_err(|error| txn.driver.failed(error))?;
+            Ok(true)
         })
     }
 
@@ -90,7 +100,7 @@ impl File<'_> {
             if let Some(expected) = &input.sha256 {
                 let actual = base64::engine::general_purpose::STANDARD.encode(sha256);
                 if *expected != actual {
-                    txn.stage_discard(stage)?;
+                    txn.stage_discard(stage);
                     return Err(StorageError::InvalidArgument(format!(
                         "The stored file's sha256 {actual} does not match the expected {expected}."
                     )));

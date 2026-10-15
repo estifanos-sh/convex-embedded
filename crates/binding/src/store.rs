@@ -1255,7 +1255,8 @@ impl Handler for EmbeddedStore {
     }
 
     fn file_discard(&self, stage: i64) -> Result<(), Failure> {
-        Ok(self.stage().discard(content(stage)?)?)
+        self.stage().discard(content(stage)?);
+        Ok(())
     }
 
     fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure> {

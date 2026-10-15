@@ -141,7 +141,8 @@ impl Running {
 }
 
 /// The checksum of `bytes`.
-pub(crate) fn of(bytes: &[u8]) -> u32 {
+#[must_use]
+pub fn of(bytes: &[u8]) -> u32 {
     let whole = bytes.len() / 32 * 32;
     let mut checksum = Checksum::new();
     checksum.update(&bytes[..whole]);
