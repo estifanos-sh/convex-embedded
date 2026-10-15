@@ -1735,6 +1735,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 name = "sequence"
 version = "0.0.0"
 dependencies = [
+ "heap",
  "jumprope",
  "rustc-hash",
  "serde_json",

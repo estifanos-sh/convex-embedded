@@ -24,6 +24,9 @@ pub struct Leaf {
     pub key: Arc<[u8]>,
     pub weight: u64,
     pub bytes: Arc<[u8]>,
+    /// What the leaf renders that its bytes hold only as a digest (a mark's value, an item's
+    /// slot), kept beside them and never hashed.
+    pub data: Option<Arc<[u8]>>,
 }
 
 /// An item as a page's row holds it: a leaf, or a child page's key.
@@ -87,6 +90,8 @@ struct Block {
 #[derive(Clone, Debug, Default)]
 pub struct View {
     pub container: u32,
+    /// Which of the container's views this is: its content, or a rich text's marks.
+    pub tree: Tree,
     top: Option<Slot>,
     /// Keys of rows the tree stopped holding, retired at the next persist.
     gone: Vec<Key>,
@@ -120,8 +125,15 @@ fn identity(block: &Arc<Block>) -> usize {
 impl View {
     #[must_use]
     pub const fn new(container: u32) -> Self {
+        Self::of(container, Tree::View)
+    }
+
+    /// The container's view of kind `tree`.
+    #[must_use]
+    pub const fn of(container: u32, tree: Tree) -> Self {
         Self {
             container,
+            tree,
             top: None,
             gone: Vec::new(),
         }
@@ -151,7 +163,7 @@ impl View {
 
     fn position(&self, level: u8, anchor: &Arc<[u8]>) -> Position {
         Position {
-            tree: Tree::View,
+            tree: self.tree,
             container: self.container,
             level,
             anchor: Arc::clone(anchor),
@@ -653,7 +665,17 @@ impl View {
 
     /// The tree a version's top item names, read whole from its rows.
     pub fn open(container: u32, nodes: &dyn Nodes, top: Option<&Item>) -> Result<Self, Error> {
-        let mut view = Self::new(container);
+        Self::open_of(container, Tree::View, nodes, top)
+    }
+
+    /// The view of kind `tree` a version's top item names.
+    pub fn open_of(
+        container: u32,
+        tree: Tree,
+        nodes: &dyn Nodes,
+        top: Option<&Item>,
+    ) -> Result<Self, Error> {
+        let mut view = Self::of(container, tree);
         view.top = match top {
             Some(item) => Some(Self::load(nodes, item)?),
             None => None,
@@ -690,7 +712,7 @@ impl View {
 }
 
 impl Item {
-    /// `(0x00 lp(key) u64(weight) lp(bytes) | 0x01 key) opt(digest) u8(lvl) u64(weight)
+    /// `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key) opt(digest) u8(lvl) u64(weight)
     /// u64(leaves)`.
     pub fn write(&self, out: &mut value::Writer) {
         match &self.node {
@@ -699,6 +721,7 @@ impl Item {
                 out.bytes(&leaf.key);
                 out.u64(leaf.weight);
                 out.bytes(&leaf.bytes);
+                out.option(leaf.data.as_ref(), &mut |out, data| out.bytes(data));
             }
             Node::Page(key) => {
                 out.byte(1);
@@ -717,6 +740,7 @@ impl Item {
                 key: Arc::from(reader.bytes()?),
                 weight: reader.u64()?,
                 bytes: Arc::from(reader.bytes()?),
+                data: reader.option(&mut |reader| reader.bytes())?.map(Arc::from),
             }),
             _ => Node::Page(Key::read(reader)?),
         };

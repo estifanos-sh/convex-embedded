@@ -8,7 +8,7 @@
 mod wasm;
 
 use jumprope::JumpRope;
-use sequence::v2::{Mint, Placing, Text, TextEdit};
+use sequence::v2::{EditForm, Mint, Placing, Text, TextEdit};
 use sequence::{Branch, Change, Event, Log, Lv, Writer};
 
 /// One text field: its log and the branch its merges keep.
@@ -178,7 +178,9 @@ impl V2 {
         self.record.clear();
         let mut out = value::Writer::new();
         for edit in &edits {
-            TextEdit::write(edit, &mut out);
+            if let EditForm::Text(edit) = edit {
+                TextEdit::write(edit, &mut out);
+            }
         }
         self.record = out.finish();
         self.record.len()

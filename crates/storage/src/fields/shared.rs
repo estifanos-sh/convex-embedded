@@ -8,9 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sequence::v2::{
-    EditForm, Hashes, Mark, Mint, OpForm, Override, Placing, Roots, Tag, Text, Under, FOLD,
-};
+use sequence::v2::{Hashes, Mark, Mint, OpForm, Override, Placing, Roots, Tag, Text, Under, FOLD};
 use sequence::{v2, Diff, Entry, Own, Writer};
 
 use super::engine;
@@ -150,8 +148,8 @@ impl Shared {
             Roots::decode(&meta.tops).map_err(|refusal| refused(&refusal))?
         };
         let paged = Paged::new(keys, prefix, meta.generation);
-        let mut canonical =
-            Text::open(CONTAINER, &paged, &roots, Vec::new(), Vec::new()).map_err(engine)?;
+        let mut canonical = Text::open(CONTAINER, &paged, &roots, (Vec::new(), Vec::new()), false)
+            .map_err(engine)?;
         index(&mut canonical)?;
         let records = Records::open(keys, prefix)?;
         let saved = meta.encode();
@@ -250,15 +248,12 @@ impl Shared {
         text: &mut Text,
         edits: &[v2::Edit],
         placing: &Placing,
-    ) -> Result<Vec<v2::TextOp>, sequence::Error> {
+    ) -> Result<Vec<OpForm>, sequence::Error> {
         let mut op = 0;
         let mut out = Vec::new();
         for edit in edits {
-            let EditForm::Text(edit) = &edit.form else {
-                return Err(sequence::Error::mismatch("an edit a text does not take"));
-            };
             out.extend(
-                text.place(edit, placing, &mut op)?
+                text.place(&edit.form, placing, &mut op)?
                     .into_iter()
                     .map(|placed| placed.op),
             );
@@ -330,9 +325,9 @@ impl Shared {
         self.images.insert(counter, self.overlay.clone());
         let resolved: Vec<v2::Edit> = edits
             .into_iter()
-            .map(|edit| v2::Edit {
+            .map(|form| v2::Edit {
                 container: CONTAINER,
-                form: EditForm::Text(edit),
+                form,
             })
             .collect();
         self.records.put(
@@ -638,7 +633,7 @@ impl Shared {
             && placed
                 .iter()
                 .zip(&entry.resolved)
-                .all(|(placed, op)| matches!(&op.form, OpForm::Text(op) if op == placed));
+                .all(|(placed, op)| op.form == *placed);
         if same {
             Ok(())
         } else {
@@ -653,34 +648,7 @@ impl Shared {
     fn apply(&mut self, entry: &Entry, owner: Option<Writer>) -> Result<(), sequence::Error> {
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
-            match &op.form {
-                OpForm::Text(op) => self.canonical.apply(op, tag, owner)?,
-                OpForm::Drop(runs) => {
-                    for (first, len) in runs {
-                        self.drop(first, *len, entry.seq)?;
-                    }
-                }
-                OpForm::Mark(_) | OpForm::List(_) | OpForm::Keyed(_) => {
-                    return Err(sequence::Error::mismatch("an op a text does not hold"));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Drop ids `first..first + len` at `seq`. They are consecutive in the deployment's order,
-    /// which purges; this device never purges, so a run it still holds may stand between them,
-    /// and each stretch of them its order holds together is dropped alone.
-    fn drop(&mut self, first: &sequence::Id, len: u32, seq: u64) -> Result<(), sequence::Error> {
-        let mut at = 0;
-        while at < len {
-            let id = first.add(at);
-            let spot = self.canonical.order.locate(&id)?.ok_or_else(|| {
-                sequence::Error::mismatch("a drop of an id the text does not hold")
-            })?;
-            let count = (spot.run.len - spot.offset).min(len - at);
-            self.canonical.order.drop_run(&id, count, seq)?;
-            at += count;
+            self.canonical.apply(&op.form, tag, owner)?;
         }
         Ok(())
     }
@@ -729,7 +697,7 @@ impl Shared {
                 v2::Tree::Order => {
                     v2::Page::Order(v2::OrderPage::decode(rest).map_err(|it| refused(&it))?)
                 }
-                v2::Tree::View => {
+                v2::Tree::View | v2::Tree::Marks => {
                     v2::Page::View(v2::ViewPage::decode(rest).map_err(|it| refused(&it))?)
                 }
             };
@@ -742,7 +710,7 @@ impl Shared {
         };
         let stage = self.stage.take().ok_or_else(|| broken("a stage"))?;
         let roots = Roots::decode(tops).map_err(|refusal| refused(&refusal))?;
-        let opened = Text::open(CONTAINER, &staging, &roots, Vec::new(), Vec::new());
+        let opened = Text::open(CONTAINER, &staging, &roots, (Vec::new(), Vec::new()), false);
         let mut text = match opened {
             Ok(text) => text,
             Err(sequence::Error::Mismatch(what) | sequence::Error::Store(what)) => {

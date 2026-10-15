@@ -18,7 +18,9 @@
 
 use std::sync::Arc;
 
-use crate::digest::{Digest, Grammar, TEXT};
+use value::{Object, Value};
+
+use crate::digest::{Digest, Grammar, RICH, TEXT};
 use crate::error::Error;
 use crate::id::{Id, Writer, ID};
 use crate::op::Change;
@@ -26,12 +28,14 @@ use crate::op::Change;
 use super::codec;
 use super::frame::{Frame, Override};
 use super::integrate::Integrate;
+use super::marks::{MarkEdit, MarkOp, Marks};
 use super::mint::Mint;
+use super::ops::{EditForm, OpForm};
 use super::order::{Child, Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::rope::Rope;
 use super::run::Run;
-use super::store::Nodes;
+use super::store::{Nodes, Tree};
 use super::summary::Lazy;
 use super::tag::{Tag, Under};
 use super::view::{Hashes, Item, Leaf, View};
@@ -69,9 +73,9 @@ pub enum TextOp {
 
 /// A canonical op and where it applied: the visible scalars before it and the scalars it
 /// inserted or took out.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
-    pub op: TextOp,
+    pub op: OpForm,
     pub rank: u64,
     pub len: u64,
 }
@@ -111,15 +115,17 @@ struct Stretch {
     delta: i64,
 }
 
-/// A version's tops as persisted: the order's and the view's.
+/// A version's tops as persisted: the order's, the view's and a rich text's mark view's.
 #[derive(Clone, Debug, Default)]
 pub struct Roots {
     pub order: Option<Child>,
     pub view: Option<Item>,
+    pub marks: Option<Item>,
 }
 
 impl Roots {
-    /// `opt(key summary lazy) opt(item)`: what a snapshot's last page names its pages by.
+    /// `opt(key summary lazy) opt(item) opt(item)`: what a snapshot's last page names its pages
+    /// by.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -129,6 +135,7 @@ impl Roots {
             top.lazy.write(out);
         });
         out.option(self.view.as_ref(), &mut |out, top| top.write(out));
+        out.option(self.marks.as_ref(), &mut |out, top| top.write(out));
         out.finish()
     }
 
@@ -142,8 +149,9 @@ impl Roots {
             })
         })?;
         let view = reader.option(&mut |reader| Item::read(reader))?;
+        let marks = reader.option(&mut |reader| Item::read(reader))?;
         reader.finish()?;
-        Ok(Self { order, view })
+        Ok(Self { order, view, marks })
     }
 }
 
@@ -153,6 +161,8 @@ pub struct Text {
     pub view: View,
     pub overrides: Vec<Override>,
     pub marks: Vec<Mark>,
+    /// A rich text's marks (§4.2); none for a plain text.
+    pub rich: Option<Marks>,
     /// The visible text, by visible rank.
     content: Rope,
     /// Ordered and apart by more than `NEAR`.
@@ -191,6 +201,7 @@ impl<'a> Piece<'a> {
             key: Arc::from(&first.bytes()[..]),
             weight: len,
             bytes: Arc::from(bytes.0),
+            data: None,
         }
     }
 
@@ -254,8 +265,18 @@ impl Text {
             view: View::new(container),
             overrides: Vec::new(),
             marks: Vec::new(),
+            rich: None,
             content: Rope::default(),
             stretches: Vec::new(),
+        }
+    }
+
+    /// A rich text: a text with its marks.
+    #[must_use]
+    pub fn rich(container: u32) -> Self {
+        Self {
+            rich: Some(Marks::new(container)),
+            ..Self::new(container)
         }
     }
 
@@ -264,12 +285,50 @@ impl Text {
         Ok(self.content.text())
     }
 
-    /// The text's view root, `H(root, 0x01 ‖ tree(L))`.
+    /// The value it renders: a plain text's string, or a rich text's `{ marks, text }`, its
+    /// marks `{ from, key, to, value }` by `from`, then key.
+    pub fn value(&self) -> Result<Value, Error> {
+        let text = Value::String(self.content.text());
+        let Some(rich) = &self.rich else {
+            return Ok(text);
+        };
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a text's ranks stay far below 2^52"
+        )]
+        let marks = rich
+            .render(&self.order)?
+            .into_iter()
+            .map(|(from, to, key, value)| {
+                Value::Object(Object::from([
+                    ("from", Value::Float64(from as f64)),
+                    ("key", Value::String(key)),
+                    ("to", Value::Float64(to as f64)),
+                    ("value", value),
+                ]))
+            })
+            .collect();
+        Ok(Value::Object(Object::from([
+            ("marks", Value::Array(marks)),
+            ("text", text),
+        ])))
+    }
+
+    /// The text's view root: `H(root, 0x01 ‖ tree(L))`, or a rich text's
+    /// `H(root, 0x02 ‖ tree(L) ‖ tree(marks))`.
     pub fn root(&mut self, hashes: &mut Hashes) -> Result<[u8; 32], Error> {
         self.project()?;
         let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
-        parts.byte(TEXT).raw(&tree);
+        match &mut self.rich {
+            Some(rich) => {
+                let marks = rich.view.digest(hashes);
+                parts.byte(RICH).raw(&tree).raw(&marks);
+            }
+            None => {
+                parts.byte(TEXT).raw(&tree);
+            }
+        }
         Ok(Digest::root(&parts.0))
     }
 
@@ -408,17 +467,21 @@ impl Text {
         Ok(Roots {
             order: self.order.persist(nodes)?,
             view: self.view.persist(nodes, hashes)?,
+            marks: match &mut self.rich {
+                Some(rich) => rich.view.persist(nodes, hashes)?,
+                None => None,
+            },
         })
     }
 
     /// The text a version's tops name, read whole from its pages, with the container's
-    /// overrides and marks.
+    /// overrides and marks; with `rich`, its mark view too.
     pub fn open(
         container: u32,
         nodes: &dyn Nodes,
         roots: &Roots,
-        overrides: Vec<Override>,
-        marks: Vec<Mark>,
+        (overrides, marks): (Vec<Override>, Vec<Mark>),
+        rich: bool,
     ) -> Result<Self, Error> {
         let order = Order::open(container, nodes, roots.order.as_ref())?;
         let view = View::open(container, nodes, roots.view.as_ref())?;
@@ -427,19 +490,40 @@ impl Text {
             let text = Piece::decode(&leaf)?.text;
             content.insert(content.len(), text);
         }
+        let rich = if rich {
+            let view = View::open_of(container, Tree::Marks, nodes, roots.marks.as_ref())?;
+            Some(Marks::open(view, &order)?)
+        } else {
+            None
+        };
         Ok(Self {
             order,
             view,
             overrides,
             marks,
+            rich,
             content,
             stretches: Vec::new(),
         })
     }
 
-    /// Apply another writer's canonical op: an insert right after its left, a delete interval.
-    /// `owner` is the writer a Head entry was written for, whose own its items are.
-    pub fn apply(&mut self, op: &TextOp, tag: Tag, owner: Option<Writer>) -> Result<(), Error> {
+    /// Apply another writer's canonical op: an insert right after its left, a delete interval,
+    /// a mark over an interval, a drop. `owner` is the writer a Head entry was written for,
+    /// whose own its items are.
+    pub fn apply(&mut self, op: &OpForm, tag: Tag, owner: Option<Writer>) -> Result<(), Error> {
+        let op = match op {
+            OpForm::Text(op) => op,
+            OpForm::Mark(op) => return self.mark(&op.interval, &op.key, op.value.as_ref()),
+            OpForm::Drop(runs) => {
+                for (first, len) in runs {
+                    self.drop_ids(first, *len, tag.seq)?;
+                }
+                return Ok(());
+            }
+            OpForm::List(_) | OpForm::Keyed(_) => {
+                return Err(Error::mismatch("an op a text does not hold"))
+            }
+        };
         match op {
             TextOp::Insert { left, first, text } => {
                 let spot = match left {
@@ -464,7 +548,14 @@ impl Text {
                 if let Some(owner) = owner.filter(|owner| *owner != first.writer) {
                     run.extra().owner = Some(owner);
                 }
+                let cut = match &mut self.rich {
+                    Some(rich) => rich.inserting(&self.order, rank)?,
+                    None => Vec::new(),
+                };
                 self.order.insert_after(spot.as_ref(), run)?;
+                if let Some(rich) = &mut self.rich {
+                    rich.inserted(&self.order, rank, u64::from(len), &cut)?;
+                }
                 self.content.insert(rank, text);
                 self.touch(rank, 0, u64::from(len));
                 // The left is the run's parent, which any branch reads as its left origin, so
@@ -511,6 +602,9 @@ impl Text {
                 "a delete interval whose ends do not render",
             ));
         }
+        if let Some(rich) = &mut self.rich {
+            rich.removing(&self.order, from, to)?;
+        }
         self.order.tag(
             low.total,
             high.total + 1,
@@ -519,19 +613,63 @@ impl Text {
                 ..Lazy::default()
             },
         )?;
+        if let Some(rich) = &mut self.rich {
+            rich.removed(&self.order, from, to)?;
+        }
         self.content.remove(from, to);
         self.touch(from, to - from, 0);
         Ok((from, to - from))
+    }
+
+    /// Drop ids `first..first + len` at `seq`: out of every view standing past it. They are
+    /// consecutive in the order that dropped them, which may have purged runs between them that
+    /// this order still holds, so each stretch of them this order holds together drops alone.
+    pub fn drop_ids(&mut self, first: &Id, len: u32, seq: u64) -> Result<(), Error> {
+        let mut at = 0;
+        while at < len {
+            let id = first.add(at);
+            let spot = self
+                .order
+                .locate(&id)?
+                .ok_or_else(|| Error::mismatch("a drop of an id the text does not hold"))?;
+            let count = (spot.run.len - spot.offset).min(len - at);
+            self.order.drop_run(&id, count, seq)?;
+            at += count;
+        }
+        Ok(())
+    }
+
+    /// Mark the visible scalars `interval` names with `value` under `key`.
+    fn mark(&mut self, interval: &Interval, key: &str, value: Option<&Value>) -> Result<(), Error> {
+        let (low, high) = self.ends(&interval.first, &interval.last)?;
+        if !low.run.visible() || !high.run.visible() || high.visible < low.visible {
+            return Err(Error::mismatch("a mark interval whose ends do not render"));
+        }
+        let rich = self
+            .rich
+            .as_mut()
+            .ok_or_else(|| Error::mismatch("a mark on a plain text"))?;
+        rich.assign(&self.order, (low.visible, high.visible + 1), key, value)
     }
 
     /// Place a record's edit on `placing.writer`'s branch at the head (or on a `B` it folds into):
     /// the canonical ops it becomes, numbered on from `op`.
     pub fn place(
         &mut self,
-        edit: &TextEdit,
+        edit: &EditForm,
         placing: &Placing,
         op: &mut u32,
     ) -> Result<Vec<Placed>, Error> {
+        let edit = match edit {
+            EditForm::Text(edit) => edit,
+            EditForm::Mark(edit) => {
+                let ends = self.ends(&edit.range.first, &edit.range.last)?;
+                return self.marking(edit, &ends, placing, op);
+            }
+            EditForm::List(_) | EditForm::Keyed(_) => {
+                return Err(Error::mismatch("an edit a text does not take"))
+            }
+        };
         match edit {
             TextEdit::Insert {
                 left,
@@ -597,7 +735,14 @@ impl Text {
         }
         let under = run.under();
         let at = placement.cursor.as_ref().map_or(0, |spot| spot.total + 1);
+        let cut = match &mut self.rich {
+            Some(rich) => rich.inserting(&self.order, placement.rank)?,
+            None => Vec::new(),
+        };
         self.order.insert_after(placement.cursor.as_ref(), run)?;
+        if let Some(rich) = &mut self.rich {
+            rich.inserted(&self.order, placement.rank, u64::from(len), &cut)?;
+        }
         self.content.insert(placement.rank, text);
         self.touch(placement.rank, 0, u64::from(len));
         if placing.names {
@@ -612,14 +757,57 @@ impl Text {
             )?;
         }
         Ok(vec![Placed {
-            op: TextOp::Insert {
+            op: OpForm::Text(TextOp::Insert {
                 left: canon,
                 first,
                 text: text.to_owned(),
-            },
+            }),
             rank: placement.rank,
             len: u64::from(len),
         }])
+    }
+
+    /// A mark's range, its ends standing at `ends`, expanded into the intervals it covers here:
+    /// the scalars between its ends its record knew that still render.
+    fn marking(
+        &mut self,
+        edit: &MarkEdit,
+        ends: &(Spot, Spot),
+        placing: &Placing,
+        op: &mut u32,
+    ) -> Result<Vec<Placed>, Error> {
+        let frame = Frame::standing(&self.order, placing.writer, &self.overrides, placing.pin)?;
+        let intervals = Resolve {
+            order: &self.order,
+            writer: placing.writer,
+            base: placing.base,
+        }
+        .intervals(&frame, &ends.0, &ends.1)?;
+        let mut out = Vec::with_capacity(intervals.len());
+        for interval in intervals {
+            *op += 1;
+            let rank = self
+                .order
+                .locate(&interval.first)?
+                .ok_or_else(|| Error::mismatch("a mark interval the text does not hold"))?
+                .visible;
+            let last = self
+                .order
+                .locate(&interval.last)?
+                .ok_or_else(|| Error::mismatch("a mark interval the text does not hold"))?
+                .visible;
+            self.mark(&interval, &edit.key, edit.value.as_ref())?;
+            out.push(Placed {
+                op: OpForm::Mark(MarkOp {
+                    interval,
+                    key: edit.key.clone(),
+                    value: edit.value.clone(),
+                }),
+                rank,
+                len: last + 1 - rank,
+            });
+        }
+        Ok(out)
     }
 
     /// A delete's range, its ends standing at `ends`, expanded into the intervals it takes out
@@ -672,7 +860,7 @@ impl Text {
             };
             let (rank, len) = self.delete(&low, &high, tag)?;
             out.push(Placed {
-                op: TextOp::Delete(interval),
+                op: OpForm::Text(TextOp::Delete(interval)),
                 rank,
                 len,
             });
@@ -723,7 +911,7 @@ impl Text {
         changes: &[Change],
         placing: &Placing,
         mint: &mut Mint,
-    ) -> Result<Vec<TextEdit>, Error> {
+    ) -> Result<Vec<EditForm>, Error> {
         let mut out = Vec::with_capacity(changes.len());
         let mut op = 0u32;
         for (index, change) in changes.iter().enumerate() {
@@ -745,12 +933,12 @@ impl Text {
                     let (left, right) =
                         (ends.0.as_ref().map(Spot::id), ends.1.as_ref().map(Spot::id));
                     self.insert(&frame, ends, first, text, placing, &mut op)?;
-                    out.push(TextEdit::Insert {
+                    out.push(EditForm::Text(TextEdit::Insert {
                         left,
                         right,
                         first,
                         text: text.clone(),
-                    });
+                    }));
                 }
                 Change::Delete { rank, len } => {
                     if *len == 0 {
@@ -768,7 +956,35 @@ impl Text {
                         frame: u32::try_from(index).unwrap_or(u32::MAX),
                     };
                     self.select(&range, ends, placing, &mut op)?;
-                    out.push(TextEdit::Delete(range));
+                    out.push(EditForm::Text(TextEdit::Delete(range)));
+                }
+                Change::Mark {
+                    from,
+                    to,
+                    key,
+                    value,
+                    ..
+                } if self.rich.is_some() => {
+                    if to <= from {
+                        continue;
+                    }
+                    let ends = Resolve {
+                        order: &self.order,
+                        writer: placing.writer,
+                        base: placing.base,
+                    }
+                    .range(u64::from(*from), u64::from(to - from))?;
+                    let edit = MarkEdit {
+                        range: Range {
+                            first: ends.0.id(),
+                            last: ends.1.id(),
+                            frame: u32::try_from(index).unwrap_or(u32::MAX),
+                        },
+                        key: key.clone(),
+                        value: value.clone(),
+                    };
+                    self.marking(&edit, &ends, placing, &mut op)?;
+                    out.push(EditForm::Mark(edit));
                 }
                 _ => return Err(Error::invalid("a change a text does not take")),
             }

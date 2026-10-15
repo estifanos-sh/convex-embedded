@@ -46,7 +46,7 @@ struct Folded {
     base: u64,
     pin: u64,
     seq: u64,
-    edits: Vec<TextEdit>,
+    edits: Vec<EditForm>,
 }
 
 #[derive(Default, Debug)]
@@ -107,20 +107,17 @@ pub(crate) struct Deployment {
 
 const DEPLOYMENT: Writer = Writer([2; 17]);
 
-fn text_edits(edits: &[v2::Edit]) -> Vec<TextEdit> {
-    edits
-        .iter()
-        .filter_map(|edit| match &edit.form {
-            EditForm::Text(edit) => Some(edit.clone()),
-            _ => None,
-        })
-        .collect()
+fn text_edits(edits: &[v2::Edit]) -> Vec<EditForm> {
+    edits.iter().map(|edit| edit.form.clone()).collect()
 }
 
-fn named(edit: &TextEdit) -> Vec<Id> {
+fn named(edit: &EditForm) -> Vec<Id> {
     match edit {
-        TextEdit::Insert { left, right, .. } => left.iter().chain(right.iter()).copied().collect(),
-        TextEdit::Delete(range) => vec![range.first, range.last],
+        EditForm::Text(TextEdit::Insert { left, right, .. }) => {
+            left.iter().chain(right.iter()).copied().collect()
+        }
+        EditForm::Text(TextEdit::Delete(range)) => vec![range.first, range.last],
+        _ => Vec::new(),
     }
 }
 
@@ -236,7 +233,7 @@ impl Deployment {
             Ok(Some(spot)) => spot.run.dropped.is_some(),
             _ => true,
         });
-        let compiled = (|| -> Result<(Text, Vec<TextEdit>), sequence::Error> {
+        let compiled = (|| -> Result<(Text, Vec<EditForm>), sequence::Error> {
             let mut b = self.base(writer, read, counter)?;
             let shown = b.render()?;
             let changes: Vec<Change> = Diff::text_changes(&shown, &intent.apply(&shown));
@@ -298,7 +295,7 @@ impl Deployment {
             match self.head.place(edit, &placing, &mut op) {
                 Ok(placed) => ops.extend(placed.into_iter().map(|placed| v2::Op {
                     container: 0,
-                    form: OpForm::Text(placed.op),
+                    form: placed.op,
                 })),
                 Err(error) => self.counts.fail(format!("place {counter}: {error}")),
             }
@@ -332,7 +329,7 @@ impl Deployment {
                         .iter()
                         .map(|edit| v2::Edit {
                             container: 0,
-                            form: EditForm::Text(edit.clone()),
+                            form: edit.clone(),
                         })
                         .collect(),
                 },

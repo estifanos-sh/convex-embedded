@@ -23,6 +23,7 @@ const LEVEL_CAP: u8 = 51;
 
 /// The role tag of a text's leaves and of a rich text's marks.
 pub(crate) const TEXT: u8 = 0x01;
+pub(crate) const RICH: u8 = 0x02;
 pub(crate) const MARK: u8 = 0x0A;
 
 /// A leaf's or a page's bytes, framed as the grammar frames them.

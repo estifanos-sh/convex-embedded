@@ -15,10 +15,13 @@ use crate::error::Error;
 use super::order::OrderPage;
 use super::view::ViewPage;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Tree {
     Order,
+    #[default]
     View,
+    /// A rich text's mark view (§4.2), the same pages as a view.
+    Marks,
 }
 
 /// A node's place: its tree, its container (a handle the field numbers its containers by), its
@@ -45,6 +48,7 @@ impl Position {
         out.byte(match self.tree {
             Tree::Order => 0,
             Tree::View => 1,
+            Tree::Marks => 2,
         });
         out.u32(self.container);
         out.byte(self.level);
@@ -52,9 +56,10 @@ impl Position {
     }
 
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
-        let tree = match reader.tag(2)? {
+        let tree = match reader.tag(3)? {
             0 => Tree::Order,
-            _ => Tree::View,
+            1 => Tree::View,
+            _ => Tree::Marks,
         };
         Ok(Self {
             tree,

@@ -1,4 +1,4 @@
-use sequence::v2::{EditForm, Hashes, Interval, Range, Tag, TextEdit, TextOp};
+use sequence::v2::{EditForm, Hashes, Interval, OpForm, Range, Tag, TextEdit, TextOp};
 use sequence::{direct, v2, Diff, Edit, Fix, Id, Kind, Own, Record, Row, State, Step, Writer};
 use value::{Object, Value};
 
@@ -131,7 +131,8 @@ impl Samples {
             first: Self::id(1),
             text: "héllo".to_owned(),
         };
-        text.apply(&insert, Tag::new(1, 0), None).map_err(engine)?;
+        text.apply(&OpForm::Text(insert), Tag::new(1, 0), None)
+            .map_err(engine)?;
         let mut paged = Paged::new(keys, &prefix, 1);
         paged.stamp(1);
         text.persist(&mut paged, &mut Hashes::default())
@@ -143,7 +144,8 @@ impl Samples {
                 first: Self::id(2),
                 last: Self::id(3),
             });
-            text.apply(&delete, Tag::new(2, 0), None).map_err(engine)?;
+            text.apply(&OpForm::Text(delete), Tag::new(2, 0), None)
+                .map_err(engine)?;
             text.order.drop_run(&Self::id(2), 1, 3).map_err(engine)?;
             let head = TextOp::Insert {
                 left: Some(Self::id(1)),
@@ -153,8 +155,12 @@ impl Samples {
                 },
                 text: "a".to_owned(),
             };
-            text.apply(&head, Tag::new(4, 0), Some(Writer::replica("replica")))
-                .map_err(engine)?;
+            text.apply(
+                &OpForm::Text(head),
+                Tag::new(4, 0),
+                Some(Writer::replica("replica")),
+            )
+            .map_err(engine)?;
             let mut paged = Paged::new(keys, &prefix, 1);
             paged.stamp(2);
             text.persist(&mut paged, &mut Hashes::default())
