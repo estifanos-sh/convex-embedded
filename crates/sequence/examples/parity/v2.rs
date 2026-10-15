@@ -6,7 +6,8 @@
 //! head's view root and every device's convergence are printed as one JSON line per trace. After
 //! every eighth placement the head collects at the floor every device's pin holds (§8.2, §8.3):
 //! the tombstones it has passed are dropped by an entry of their own, which every device applies,
-//! unless a record still in flight names them (an origin or a delete's end: §8.2's rule 2), and
+//! unless a record still in flight names them (an origin or a delete's end: §8.2's rule 2) or they
+//! lie in the gap after an in-flight insert's left, where its derived right origin can lie, and
 //! the dropped runs it and their `named` watermark have passed are purged at the head unless
 //! an override carries or names them (FIX 3). Devices never purge. `walker/collect.ts` is the same.
 //! A rich replay types the same trace into a rich text and marks a span after every third
@@ -18,7 +19,7 @@ use std::time::Instant;
 
 use sequence::v2::{
     Edit, EditForm, Hashes, Item, Key, Memory, Mint, Node, Nodes, Op, OpForm, Order, Page, Placing,
-    Tag, Text, Under, FOLD,
+    Tag, Text, TextEdit, Under, FOLD,
 };
 use sequence::{Change, Id, Writer};
 use serde_json::{json, Value as Json};
@@ -310,19 +311,41 @@ impl Race {
             .min()
             .unwrap_or(u64::MAX);
         let mut held: Vec<Id> = Vec::new();
+        let mut gaps: Vec<(u64, u64)> = Vec::new();
+        let order = &self.text.order;
         for device in &self.devices {
             for rec in &device.inflight {
                 for edit in &rec.edits {
                     match edit {
-                        TextEdit::Insert { left, right, .. } => {
+                        EditForm::Text(TextEdit::Insert { left, right, .. }) => {
                             held.extend(left.iter().chain(right));
+                            // The tombstones after its left, up to the next visible item, where its
+                            // placement's derived right origin can lie.
+                            let from = match left {
+                                Some(id) => order
+                                    .locate(id)
+                                    .map_err(|error| error.to_string())?
+                                    .map_or(0, |spot| spot.total + 1),
+                                None => 0,
+                            };
+                            let rank = order
+                                .visible_before(from)
+                                .map_err(|error| error.to_string())?;
+                            let to = order
+                                .seek_visible(rank)
+                                .map_err(|error| error.to_string())?
+                                .map_or_else(|| order.total(), |spot| spot.total);
+                            gaps.push((from, to));
                         }
-                        TextEdit::Delete(range) => held.extend([range.first, range.last]),
+                        EditForm::Text(TextEdit::Delete(range)) => {
+                            held.extend([range.first, range.last]);
+                        }
+                        _ => {}
                     }
                 }
             }
         }
-        let drops = drops(&self.text, floor, &held)?;
+        let drops = drops(&self.text, floor, &held, &gaps)?;
         if !drops.is_empty() {
             let seq = self.entries.len() as u64 + 1;
             drop_stretches(&mut self.text.order, &drops, seq)?;
@@ -417,8 +440,14 @@ impl Race {
 }
 
 /// The tombstones the head may drop at `floor`, a run's rest at a time: none in a run that holds
-/// an id a record in flight names (`held`).
-fn drops(text: &Text, floor: u64, held: &[Id]) -> Result<Vec<(Id, u32)>, String> {
+/// an id a record in flight names (`held`), or that meets the gap after an in-flight insert's left
+/// (`gaps`), where its placement's derived right origin can lie.
+fn drops(
+    text: &Text,
+    floor: u64,
+    held: &[Id],
+    gaps: &[(u64, u64)],
+) -> Result<Vec<(Id, u32)>, String> {
     let order = &text.order;
     let mut out = Vec::new();
     let mut at = 0;
@@ -444,8 +473,11 @@ fn drops(text: &Text, floor: u64, held: &[Id]) -> Result<Vec<(Id, u32)>, String>
             .map_err(|error| error.to_string())?
             .ok_or("collect: a found run past the order")?;
         let len = spot.run.len - spot.offset;
-        out.push((spot.id(), len));
-        at = found + u64::from(len);
+        let end = found + u64::from(len);
+        if !gaps.iter().any(|(from, to)| found < *to && end > *from) {
+            out.push((spot.id(), len));
+        }
+        at = end;
     }
     Ok(out)
 }
