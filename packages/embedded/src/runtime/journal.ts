@@ -12,6 +12,11 @@ export class Journal {
     return this.entries.length;
   }
 
+  /** Whether {@link record} keeps what it is handed: a caller builds no undo while it does not. */
+  get recording(): boolean {
+    return this.entries !== undefined && !this.rewinding;
+  }
+
   record(undo: () => void): void {
     if (!this.rewinding) this.entries?.push(undo);
   }
