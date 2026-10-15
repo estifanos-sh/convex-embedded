@@ -1135,7 +1135,7 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         .as_ref()
         .map_or_else(sequence::v2::Hashes::default, v2::Candidate::hashes);
     out.push(format!(
-        "g1 placements={} oracle-mismatches={} root-mismatches={} b={}/{} errors={} rebuild-checks={} rebuild-mismatches={} resolutions={} differing={} device-frames={} differing={} events={fired} overrides-held-max={} bound(2k+10)-breaks={} expired={} marks-expired={} expired-read={} drops={} purges={} kept-fix3={} waited-named={} hashes(leaves/pages)={}/{} ({:.1} s)",
+        "g1 placements={} oracle-mismatches={} root-mismatches={} b={}/{} errors={} rebuild-checks={} rebuild-mismatches={} resolutions={} differing={} device-frames={} differing={} events={fired} overrides-held-max={} bound(2k+10)-breaks={} expired={} marks-expired={} expired-read={} drops={} purges={} kept-fix3={} waited-named={} codec-pages={} codec-differing={} hashes(leaves/pages)={}/{} ({:.1} s)",
         g.placements,
         g.mismatches,
         g.roots,
@@ -1157,6 +1157,8 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         g.purges,
         g.kept,
         g.waited_named,
+        g.codec_pages,
+        g.codec_differ,
         hashes.leaves,
         hashes.pages,
         started.elapsed().as_secs_f64()

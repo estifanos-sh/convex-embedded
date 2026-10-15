@@ -135,3 +135,45 @@ fn oldest(a: Option<Tag>, b: Option<Tag>) -> Option<Tag> {
         (None, b) => b,
     }
 }
+
+impl Summary {
+    pub fn write(&self, out: &mut value::Writer) {
+        out.u64(self.total);
+        out.u64(self.visible);
+        out.u64(self.undropped);
+        out.u64(self.newest);
+        out.u32(self.depth);
+        out.u64(self.dropped);
+        out.u64(self.removed);
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self {
+            total: reader.u64()?,
+            visible: reader.u64()?,
+            undropped: reader.u64()?,
+            newest: reader.u64()?,
+            depth: reader.u32()?,
+            dropped: reader.u64()?,
+            removed: reader.u64()?,
+        })
+    }
+}
+
+impl Lazy {
+    pub fn write(&self, out: &mut value::Writer) {
+        out.option(self.delete.as_ref(), &mut |out, held| held.write(out));
+        out.option(self.retract.as_ref(), &mut |out, held| held.write(out));
+        out.u64(self.named);
+        out.i64(self.shift);
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self {
+            delete: reader.option(&mut |reader| Tag::read(reader))?,
+            retract: reader.option(&mut |reader| Tag::read(reader))?,
+            named: reader.u64()?,
+            shift: reader.i64()?,
+        })
+    }
+}

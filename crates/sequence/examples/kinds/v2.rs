@@ -365,6 +365,9 @@ pub(crate) struct Gates {
     pub(crate) purges: u64,
     pub(crate) kept: u64,
     pub(crate) waited_named: u64,
+    /// Pages a reopen read back through the page codec, and those that came back otherwise.
+    pub(crate) codec_pages: u64,
+    pub(crate) codec_differ: u64,
     pub(crate) first: Option<String>,
     pub(crate) firsts: BTreeMap<&'static str, String>,
 }
@@ -913,6 +916,10 @@ impl Candidate {
     /// both sides) nothing; without it a snapshot loses them on the device, and a reclaim on
     /// both sides.
     pub(crate) fn event(&mut self, writer: Writer, kind: &str, carry: bool) {
+        if kind == "reopen" {
+            self.reopen();
+            return;
+        }
         if carry {
             return;
         }
@@ -932,6 +939,49 @@ impl Candidate {
                 self.resync(writer);
             }
             _ => {}
+        }
+    }
+
+    /// Every page of the head written through the page codec and read back, as a reopened store
+    /// reads its pages: each must decode to a page that encodes to the same bytes, and the field
+    /// read from the decoded pages must render as it did.
+    fn reopen(&mut self) {
+        let mut pages = Vec::new();
+        if self.text.order.nodes(&self.store, &mut pages).is_err()
+            || self.text.view.nodes(&self.store, &mut pages).is_err()
+        {
+            self.gates.errors += 1;
+            return;
+        }
+        let mut read = Memory::new();
+        for (key, page) in pages {
+            self.gates.codec_pages += 1;
+            let (bytes, back) = match &*page {
+                sequence::v2::Page::Order(page) => {
+                    let bytes = page.encode();
+                    let back = sequence::v2::OrderPage::decode(&bytes).map(|page| {
+                        let again = page.encode();
+                        (again, sequence::v2::Page::Order(page))
+                    });
+                    (bytes, back)
+                }
+                sequence::v2::Page::View(page) => {
+                    let bytes = page.encode();
+                    let back = sequence::v2::ViewPage::decode(&bytes).map(|page| {
+                        let again = page.encode();
+                        (again, sequence::v2::Page::View(page))
+                    });
+                    (bytes, back)
+                }
+            };
+            match back {
+                Ok((again, page)) if again == bytes => read.adopt(key, std::rc::Rc::new(page)),
+                _ => self.gates.codec_differ += 1,
+            }
+        }
+        let shown = self.text.render(&self.store).ok();
+        if self.text.render(&read).ok() != shown {
+            self.gates.codec_differ += 1;
         }
     }
 

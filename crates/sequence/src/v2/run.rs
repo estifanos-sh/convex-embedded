@@ -11,6 +11,7 @@
 
 use crate::id::{Id, Writer};
 
+use super::codec;
 use super::tag::{Tag, Under};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -158,5 +159,82 @@ impl Run {
                 .is_none_or(|extra| extra.item.is_none() && extra.under.is_none())
             && next.retracted() == self.retracted()
             && next.authored() == self.authored()
+    }
+}
+
+impl Run {
+    /// `first u32(len) u32(depth) opt(parent) tag(placed) opt(tag(deleted)) opt(u64(dropped))
+    /// u64(named) opt(extra)`, `extra := opt(item) opt(under) opt(tag(retracted))
+    /// count (writer u64(seq))*`, `under := 0x00 | 0x01 id`.
+    pub fn write(&self, out: &mut value::Writer) {
+        codec::id(out, &self.first);
+        out.u32(self.len);
+        out.u32(self.depth);
+        codec::opt_id(out, self.parent.as_ref());
+        self.placed.write(out);
+        out.option(self.deleted.as_ref(), &mut |out, held| held.write(out));
+        out.option(self.dropped.as_ref(), &mut |out, held| out.u64(*held));
+        out.u64(self.named);
+        out.option(self.extra.as_deref(), &mut |out, extra| {
+            codec::opt_id(out, extra.item.as_ref());
+            out.option(extra.under.as_ref(), &mut |out, under| match under {
+                Under::Start => out.byte(0),
+                Under::After(id) => {
+                    out.byte(1);
+                    codec::id(out, id);
+                }
+            });
+            out.option(extra.retracted.as_ref(), &mut |out, held| held.write(out));
+            out.count(extra.authored.len());
+            for (writer, seq) in &extra.authored {
+                out.raw(&writer.0);
+                out.u64(*seq);
+            }
+        });
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        let mut run = Self::new(
+            codec::read_id(reader)?,
+            reader.u32()?,
+            None,
+            0,
+            Tag::default(),
+        );
+        run.depth = reader.u32()?;
+        run.parent = codec::read_opt_id(reader)?;
+        run.placed = Tag::read(reader)?;
+        run.deleted = reader.option(&mut |reader| Tag::read(reader))?;
+        run.dropped = reader.option(&mut |reader| reader.u64())?;
+        run.named = reader.u64()?;
+        run.extra = reader
+            .option(&mut |reader| {
+                let item = codec::read_opt_id(reader)?;
+                let under = reader.option(&mut |reader| {
+                    Ok(match reader.tag(2)? {
+                        0 => Under::Start,
+                        _ => Under::After(codec::read_id(reader)?),
+                    })
+                })?;
+                let retracted = reader.option(&mut |reader| Tag::read(reader))?;
+                let count = reader.count()?;
+                let mut authored = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    let at = reader.at();
+                    let bytes = reader.take(crate::id::WRITER)?;
+                    let writer: [u8; crate::id::WRITER] = bytes
+                        .try_into()
+                        .map_err(|_| reader.refusal_at(at, "a writer"))?;
+                    authored.push((crate::id::Writer(writer), reader.u64()?));
+                }
+                Ok(Extra {
+                    item,
+                    under,
+                    retracted,
+                    authored,
+                })
+            })?
+            .map(Box::new);
+        Ok(run)
     }
 }

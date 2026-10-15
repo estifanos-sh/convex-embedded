@@ -476,3 +476,66 @@ impl View {
         Ok(())
     }
 }
+
+impl ViewPage {
+    /// `position count item*`, `item := (0x00 lp(key) u64(weight) lp(bytes) | 0x01 key)
+    /// opt(digest) u8(lvl) u64(weight) u64(leaves)`.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        self.position.write(&mut out);
+        out.count(self.items.len());
+        for item in &self.items {
+            match &item.node {
+                Node::Leaf(leaf) => {
+                    out.byte(0);
+                    out.bytes(&leaf.key);
+                    out.u64(leaf.weight);
+                    out.bytes(&leaf.bytes);
+                }
+                Node::Page(key) => {
+                    out.byte(1);
+                    key.write(&mut out);
+                }
+            }
+            out.option(item.digest.as_ref(), &mut |out, digest| out.raw(digest));
+            out.byte(item.lvl);
+            out.u64(item.weight);
+            out.u64(item.leaves);
+        }
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
+        let mut reader = value::Reader::new(bytes);
+        let position = Position::read(&mut reader)?;
+        let count = reader.count()?;
+        let mut items = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            let node = match reader.tag(2)? {
+                0 => Node::Leaf(Leaf {
+                    key: Rc::from(reader.bytes()?),
+                    weight: reader.u64()?,
+                    bytes: Rc::from(reader.bytes()?),
+                }),
+                _ => Node::Page(Key::read(&mut reader)?),
+            };
+            let digest = reader.option(&mut |reader| {
+                let at = reader.at();
+                reader
+                    .take(32)?
+                    .try_into()
+                    .map_err(|_| reader.refusal_at(at, "a digest"))
+            })?;
+            items.push(Item {
+                node,
+                digest,
+                lvl: reader.byte()?,
+                weight: reader.u64()?,
+                leaves: reader.u64()?,
+            });
+        }
+        reader.finish()?;
+        Ok(Self { position, items })
+    }
+}

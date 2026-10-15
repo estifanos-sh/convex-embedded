@@ -846,3 +846,63 @@ impl Order {
         Ok(())
     }
 }
+
+impl OrderPage {
+    /// `position opt(parent) (0x00 count run* | 0x01 count (key summary lazy)*)`.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        self.position.write(&mut out);
+        out.option(self.parent.as_ref(), &mut |out, parent| parent.write(out));
+        match &self.body {
+            Body::Leaf(runs) => {
+                out.byte(0);
+                out.count(runs.len());
+                for run in runs {
+                    run.write(&mut out);
+                }
+            }
+            Body::Branch(children) => {
+                out.byte(1);
+                out.count(children.len());
+                for child in children {
+                    child.key.write(&mut out);
+                    child.summary.write(&mut out);
+                    child.lazy.write(&mut out);
+                }
+            }
+        }
+        out.finish()
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
+        let mut reader = value::Reader::new(bytes);
+        let position = Position::read(&mut reader)?;
+        let parent = reader.option(&mut |reader| Position::read(reader))?;
+        let body = if reader.tag(2)? == 0 {
+            let count = reader.count()?;
+            let mut runs = Vec::with_capacity(count.min(CAP * 2));
+            for _ in 0..count {
+                runs.push(Run::read(&mut reader)?);
+            }
+            Body::Leaf(runs)
+        } else {
+            let count = reader.count()?;
+            let mut children = Vec::with_capacity(count.min(CAP * 2));
+            for _ in 0..count {
+                children.push(Child {
+                    key: Key::read(&mut reader)?,
+                    summary: Summary::read(&mut reader)?,
+                    lazy: Lazy::read(&mut reader)?,
+                });
+            }
+            Body::Branch(children)
+        };
+        reader.finish()?;
+        Ok(Self {
+            position,
+            parent,
+            body,
+        })
+    }
+}

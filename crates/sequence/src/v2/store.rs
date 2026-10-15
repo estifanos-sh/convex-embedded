@@ -42,6 +42,47 @@ pub struct Key {
     pub version: u64,
 }
 
+impl Position {
+    /// `u8(tree) u32(container) u8(level) lp(anchor)`.
+    pub fn write(&self, out: &mut value::Writer) {
+        out.byte(match self.tree {
+            Tree::Order => 0,
+            Tree::View => 1,
+        });
+        out.u32(self.container);
+        out.byte(self.level);
+        out.bytes(&self.anchor);
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        let tree = match reader.tag(2)? {
+            0 => Tree::Order,
+            _ => Tree::View,
+        };
+        Ok(Self {
+            tree,
+            container: reader.u32()?,
+            level: reader.byte()?,
+            anchor: Rc::from(reader.bytes()?),
+        })
+    }
+}
+
+impl Key {
+    /// `position u64(version)`.
+    pub fn write(&self, out: &mut value::Writer) {
+        self.position.write(out);
+        out.u64(self.version);
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self {
+            position: Position::read(reader)?,
+            version: reader.u64()?,
+        })
+    }
+}
+
 pub enum Page {
     Order(OrderPage),
     View(ViewPage),

@@ -15,6 +15,16 @@ impl Tag {
     pub const fn new(seq: u64, op: u32) -> Self {
         Self { seq, op }
     }
+
+    /// `u64(seq) u32(op)`.
+    pub fn write(&self, out: &mut value::Writer) {
+        out.u64(self.seq);
+        out.u32(self.op);
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
+        Ok(Self::new(reader.u64()?, reader.u32()?))
+    }
 }
 
 /// An override: where its author's branch holds a run that the shared order places elsewhere,
