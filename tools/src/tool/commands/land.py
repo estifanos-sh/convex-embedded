@@ -305,7 +305,10 @@ class Land(Command):
         return stack
 
     def touched(self, revisions: list[str], base: str) -> set[str]:
-        """Return the paths the lanes' own commits change, each against its own parents."""
+        """Return the paths the lanes' own commits change, each against its own parents.
+
+        A rename changes both its source and its target, so both are the lane's own.
+        """
         moved = " | ".join(f"(({base})..({revision}))" for revision in revisions)
         listed = self.shell.read(
             "jj",
@@ -315,7 +318,8 @@ class Land(Command):
             "-r",
             moved,
             "-T",
-            'self.diff().files().map(|entry| entry.path().display() ++ "\\n").join("")',
+            'self.diff().files().map(|entry| entry.source().path().display() ++ "\\n" ++ '
+            'entry.target().path().display() ++ "\\n").join("")',
         )
         return set(listed.split())
 
