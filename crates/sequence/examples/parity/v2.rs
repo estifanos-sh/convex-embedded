@@ -3,16 +3,20 @@
 //! in turn, each a record resolved on its device's `B` (its canonical copy with its in-flight
 //! records folded), and the sequencer places a device's oldest record at the head whenever it
 //! holds `k` in flight, after which that device learns the head. Every entry's canonical ops, the
-//! head's view root and every device's convergence are printed as one JSON line per trace.
+//! head's view root and every device's convergence are printed as one JSON line per trace. After
+//! every eighth placement the head collects at the floor every device's pin holds (§8.2, §8.3):
+//! the tombstones it has passed are dropped by an entry of their own, which every device applies,
+//! and the dropped runs it and their `named` watermark have passed are purged at the head unless
+//! an override carries or names them (FIX 3). Devices never purge. `walker/collect.ts` is the same.
 
 use std::collections::VecDeque;
 use std::time::Instant;
 
 use sequence::v2::{
-    Edit, EditForm, Hashes, Item, Key, Memory, Mint, Node, Nodes, Op, OpForm, Page, Placing, Tag,
-    Text, TextEdit, TextOp, FOLD,
+    Edit, EditForm, Hashes, Item, Key, Memory, Mint, Node, Nodes, Op, OpForm, Order, Page, Placing,
+    Tag, Text, TextEdit, TextOp, Under, FOLD,
 };
-use sequence::{Change, Writer};
+use sequence::{Change, Id, Writer};
 use serde_json::{json, Value as Json};
 
 /// FNV-1a over 32 bits, as the TypeScript half computes it.
@@ -33,11 +37,19 @@ struct Rec {
     edits: Vec<TextEdit>,
 }
 
+/// A record's entry, or (writer `DROP`) a drop's: the stretches it took out of every view.
 struct Entry {
     writer: usize,
     rec: Rec,
     ops: Vec<TextOp>,
+    drops: Vec<(Id, u32)>,
 }
+
+/// The writer a drop entry names.
+const DROP: usize = usize::MAX;
+
+/// Collection runs after every placement whose seq is a multiple of this.
+const COLLECT: u64 = 8;
 
 /// One device: its canonical copy of the field, the head seq it holds, and its records in flight.
 struct Device {
@@ -67,6 +79,9 @@ struct Race {
     /// only at the end; and the roots read, by seq.
     roots: Roots,
     read: Vec<(u64, [u8; 32])>,
+    /// Stretches dropped and runs purged at the head.
+    dropped: u64,
+    purged: u64,
 }
 
 /// When a replay reads the head's root.
@@ -116,6 +131,8 @@ impl Race {
                 .collect(),
             k,
             parted: 0,
+            dropped: 0,
+            purged: 0,
         }
     }
 
@@ -232,12 +249,44 @@ impl Race {
             writer: w,
             rec,
             ops,
+            drops: Vec::new(),
         });
         self.learn(w)?;
         let pin = self.devices[w].pin();
         self.text
             .expire(writer, pin)
             .map_err(|error| error.to_string())?;
+        if seq.is_multiple_of(COLLECT) {
+            self.collect()?;
+        }
+        Ok(())
+    }
+
+    /// Collection at the floor every device's pin holds: the tombstones it has passed dropped by
+    /// an entry of their own, then the dropped runs it has passed purged at the head.
+    fn collect(&mut self) -> Result<(), String> {
+        let floor = self
+            .devices
+            .iter()
+            .map(Device::pin)
+            .min()
+            .unwrap_or(u64::MAX);
+        let drops = drops(&self.text, floor)?;
+        if !drops.is_empty() {
+            let seq = self.entries.len() as u64 + 1;
+            drop_stretches(&mut self.text.order, &drops, seq)?;
+            self.dropped += drops.len() as u64;
+            self.entries.push(Entry {
+                writer: DROP,
+                rec: Rec {
+                    base: 0,
+                    edits: Vec::new(),
+                },
+                ops: Vec::new(),
+                drops,
+            });
+        }
+        self.purged += purge(&mut self.text, floor)?;
         Ok(())
     }
 
@@ -248,7 +297,9 @@ impl Race {
             let seq = device.known + 1;
             let entry =
                 &self.entries[usize::try_from(seq - 1).map_err(|error| error.to_string())?];
-            if entry.writer == w {
+            if entry.writer == DROP {
+                drop_stretches(&mut device.text.order, &entry.drops, seq)?;
+            } else if entry.writer == w {
                 let mut op = 0u32;
                 let mut ops = Vec::new();
                 for edit in &entry.rec.edits {
@@ -312,6 +363,102 @@ impl Race {
         }
         Ok(())
     }
+}
+
+/// The tombstones the head may drop at `floor`, a run's rest at a time.
+fn drops(text: &Text, floor: u64) -> Result<Vec<(Id, u32)>, String> {
+    let order = &text.order;
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(found) = order
+        .find(
+            at,
+            order.total(),
+            &|summary| summary.undropped > summary.visible,
+            &|run| {
+                !run.visible()
+                    && run.retracted().is_none()
+                    && run.dropped.is_none()
+                    && run.removed() <= floor
+                    && run.named <= floor
+            },
+            false,
+        )
+        .map_err(|error| error.to_string())?
+    {
+        let spot = order
+            .seek(found)
+            .map_err(|error| error.to_string())?
+            .ok_or("collect: a found run past the order")?;
+        let len = spot.run.len - spot.offset;
+        out.push((spot.id(), len));
+        at = found + u64::from(len);
+    }
+    Ok(out)
+}
+
+/// Drop `drops` at `seq`, a stretch of ids `order` holds consecutively at a time.
+fn drop_stretches(order: &mut Order, drops: &[(Id, u32)], seq: u64) -> Result<(), String> {
+    for (first, len) in drops {
+        let mut done = 0;
+        while done < *len {
+            let id = first.add(done);
+            let spot = order
+                .locate(&id)
+                .map_err(|error| error.to_string())?
+                .ok_or("collect: a drop of an id not held")?;
+            let count = (spot.run.len - spot.offset).min(len - done);
+            order
+                .drop_run(&id, count, seq)
+                .map_err(|error| error.to_string())?;
+            done += count;
+        }
+    }
+    Ok(())
+}
+
+/// Purge every dropped run the floor and its `named` watermark have passed; answers how many.
+fn purge(text: &mut Text, floor: u64) -> Result<u64, String> {
+    let mut held: Vec<Id> = Vec::new();
+    for override_ in &text.overrides {
+        held.push(override_.first);
+        if let Under::After(id) = override_.under {
+            held.push(id);
+        }
+    }
+    let mut purged = 0;
+    let mut at = 0;
+    loop {
+        let order = &text.order;
+        let Some(found) = order
+            .find(
+                at,
+                order.total(),
+                &|summary| summary.undropped < summary.total,
+                &|run| {
+                    run.dropped.is_some_and(|dropped| dropped <= floor)
+                        && run.named <= floor
+                        && !held.iter().any(|id| run.offset(id).is_some())
+                },
+                true,
+            )
+            .map_err(|error| error.to_string())?
+        else {
+            break;
+        };
+        let spot = order
+            .seek(found)
+            .map_err(|error| error.to_string())?
+            .ok_or("collect: a found run past the order")?;
+        let first = spot.id();
+        let len = spot.run.len;
+        text.order
+            .purge(&first, len)
+            .map_err(|error| error.to_string())?;
+        purged += 1;
+        at = found;
+    }
+    Ok(purged)
 }
 
 /// Every page the tops reach, from `store`, top first, each tree's subtrees last child first.
@@ -383,6 +530,10 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
             ops += 1;
         }
         digest.bytes(&[0xff]);
+        for (first, len) in &entry.drops {
+            digest.bytes(&first.bytes());
+            digest.bytes(&len.to_be_bytes());
+        }
         for edit in &entry.rec.edits {
             let mut out = value::Writer::new();
             Edit {
@@ -449,6 +600,8 @@ pub(super) fn replay(path: &str, writers: usize, k: usize) -> Result<Json, Strin
         "rootsParted": parted_roots,
         "pages": pages_digest.0,
         "parted": race.parted,
+        "dropped": race.dropped,
+        "purged": race.purged,
         "converged": format!("{converged}/{writers}"),
         "ms": ms,
     }))

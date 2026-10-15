@@ -24,6 +24,7 @@ import { type Key, Memory, type Nodes, type Page, Pages } from "../../src/sequen
 import { Tag } from "../../src/sequence/v2/tag";
 import { Text, type TextEdit, type TextOp } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
+import { Collector, type Dropped } from "./collect";
 import { Shadow } from "./lazy";
 
 /** When a replay reads the head's root: after every placement, at batch ends drawn from a seed, or only at the end. */
@@ -63,11 +64,16 @@ interface Reads {
   readonly loads: number;
 }
 
+/** A record's entry, or (writer `-1`) a drop's: the stretches it took out of every view. */
 interface Entry {
   readonly writer: number;
   readonly rec: Rec;
   readonly ops: readonly TextOp[];
+  readonly drops: readonly Dropped[];
 }
+
+/** Collection runs after every placement whose seq is a multiple of this. */
+const COLLECT = 8;
 
 function scalars(text: string): number {
   let count = 0;
@@ -123,6 +129,9 @@ export class Race {
   readonly shadow = new Shadow();
   /** Ops, roots and text the shadow placed or read otherwise than the head. */
   lazy = 0;
+  /** Stretches dropped and runs purged at the head. */
+  dropped = 0;
+  purged = 0;
 
   constructor(
     writers: number,
@@ -204,11 +213,31 @@ export class Race {
       this.read.push([seq, root]);
       if (this.shadow.run((text) => Hex.encode(text.root(new Hashes()))) !== root) this.lazy += 1;
     }
-    this.entries.push({ writer: w, rec, ops });
+    this.entries.push({ writer: w, rec, ops, drops: [] });
     this.learn(w);
     Collect.expire(this.text, device.writer, device.pin);
     this.shadow.run((text) => Collect.expire(text, device.writer, device.pin));
+    if (seq % COLLECT === 0) this.#collect();
     if (Race.#mixed(0x10adn, seq) % 5n === 0n) this.shadow.reopen(seq);
+  }
+
+  /**
+   * Collection at the floor every device's pin holds: the tombstones it has passed dropped by an
+   * entry of their own, then the dropped runs it has passed purged at the head (and its shadow).
+   */
+  #collect(): void {
+    let floor = Number.MAX_SAFE_INTEGER;
+    for (const device of this.devices) floor = Math.min(floor, device.pin);
+    const drops = Collector.drops(this.text, floor);
+    if (drops.length > 0) {
+      const seq = this.entries.length + 1;
+      Collector.drop(this.text.order, drops, seq);
+      this.shadow.run((text) => Collector.drop(text.order, drops, seq));
+      this.entries.push({ writer: -1, rec: { writer: -1, base: 0, edits: [] }, ops: [], drops });
+      this.dropped += drops.length;
+    }
+    this.purged += Collector.purge(this.text, floor);
+    this.shadow.run((text) => Collector.purge(text, floor));
   }
 
   /** A seeded draw for placement `seq`. */
@@ -234,7 +263,8 @@ export class Race {
       const seq = device.known + 1;
       const entry = this.entries[seq - 1];
       if (entry === undefined) break;
-      if (entry.writer === w) {
+      if (entry.writer === -1) Collector.drop(device.text.order, entry.drops, seq);
+      else if (entry.writer === w) {
         const op = { next: 0 };
         const ops: TextOp[] = [];
         for (const edit of entry.rec.edits)
@@ -350,6 +380,10 @@ export class Race {
         ops += 1;
       }
       digest.bytes([0xff]);
+      for (const [first, len] of entry.drops) {
+        digest.bytes(first.bytes);
+        digest.bytes([len >>> 24, (len >>> 16) & 0xff, (len >>> 8) & 0xff, len & 0xff]);
+      }
       for (const edit of entry.rec.edits)
         edits.bytes(Bytes.encode((out) => new Edit(0, { kind: "text", edit }).write(out)));
       edits.bytes([0xff]);
@@ -389,6 +423,8 @@ export class Race {
       rootsParted,
       pages: pages.value,
       parted: race.parted,
+      dropped: race.dropped,
+      purged: race.purged,
       lazy,
       loads: race.shadow.loads + every.loads + batches.loads,
       converged: `${converged}/${writers}`,

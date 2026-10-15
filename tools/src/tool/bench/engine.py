@@ -16,9 +16,10 @@ class Engine:
     digest) and reached the same text and view root, no device placed its own record otherwise than
     the head did, every device converged on the head, the head's order and view pages encode to the
     same bytes, and its root read after every placement, at seeded batch ends and once at the end
-    agrees at every seq. The TypeScript port also places every record on a head it reopens from
-    its pages and loads as placement asks, as the deployment does, which must part from the head
-    on nothing (`lazy`).
+    agrees at every seq. Both ports drop and purge at the head as the race collects (`dropped`,
+    `purged`), and every device applies the drops. The TypeScript port also places every record
+    on a head it reopens from its pages and loads as placement asks, as the deployment does, which
+    must part from the head on nothing (`lazy`).
     """
 
     PORTS: ClassVar[tuple[str, ...]] = ("native", "wasm", "ts")
@@ -33,6 +34,8 @@ class Engine:
         "rootsRead",
         "pages",
         "parted",
+        "dropped",
+        "purged",
     )
 
     config: str
