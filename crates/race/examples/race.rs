@@ -773,6 +773,44 @@ impl Subject for Ours {
     }
 }
 
+/// The v2 engine (`race::V2`): each patch a record resolved and placed at the head.
+struct OursV2 {
+    field: race::V2,
+}
+
+impl Subject for OursV2 {
+    const NAME: &'static str = "ours-v2";
+
+    fn new() -> Self {
+        Self {
+            field: race::V2::new(),
+        }
+    }
+
+    fn apply(&mut self, patch: &Patch) {
+        self.field.apply(patch.index, patch.remove, &patch.insert);
+    }
+
+    fn update(&mut self, patch: &Patch) -> usize {
+        self.field.apply(patch.index, patch.remove, &patch.insert)
+    }
+
+    fn save(&self) -> Vec<u8> {
+        self.field.save()
+    }
+
+    fn load(saved: &[u8]) -> Self {
+        let Some(field) = race::V2::load(saved) else {
+            panic!("ours-v2's save is not UTF-8");
+        };
+        Self { field }
+    }
+
+    fn text(&self) -> String {
+        self.field.text()
+    }
+}
+
 /// A concurrent trace's transactions, each with its parents' frontier, as the walker's log takes
 /// them.
 struct Concurrent {
@@ -996,6 +1034,7 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         }
         rows.push(sequenced);
         rows.push(race::<Ours>(&trace)?);
+        rows.push(race::<OursV2>(&trace)?);
     }
     let report = json!({ "host": "native", "rows": rows });
     fs::write(out, report.to_string()).map_err(|error| format!("{out}: {error}"))
