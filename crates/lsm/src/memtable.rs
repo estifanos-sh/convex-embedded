@@ -139,25 +139,30 @@ impl Memtable {
 
     /// Takes `words` fresh words of the arena; answers their address.
     fn take(&self, cursor: &mut Cursor, words: usize) -> u64 {
-        if cursor.room - cursor.used < words || cursor.chunks == 0 {
-            let room = words.max(CHUNK);
-            let made = cursor.chunks;
-            if let Some(directory) = self.chunks.get(made / SPAN) {
-                let slot = directory
-                    .get_or_init(|| (0..SPAN).map(|_| OnceLock::new()).collect())
-                    .get(made % SPAN);
-                if let Some(slot) = slot {
-                    slot.get_or_init(|| (0..room).map(|_| AtomicU64::new(0)).collect());
-                }
+        if cursor.room - cursor.used >= words {
+            let address = ((cursor.chunk as u64) << 32) | cursor.used as u64;
+            cursor.used += words;
+            return address;
+        }
+        let room = words.max(CHUNK);
+        let made = cursor.chunks;
+        if let Some(directory) = self.chunks.get(made / SPAN) {
+            let slot = directory
+                .get_or_init(|| (0..SPAN).map(|_| OnceLock::new()).collect())
+                .get(made % SPAN);
+            if let Some(slot) = slot {
+                slot.get_or_init(|| (0..room).map(|_| AtomicU64::new(0)).collect());
             }
+        }
+        cursor.chunks += 1;
+        // The writer fills whichever chunk has more room left, so a record given a chunk of its
+        // own leaves the chunk being filled to the records after it.
+        if room - words >= cursor.room - cursor.used {
             cursor.chunk = made;
-            cursor.chunks += 1;
-            cursor.used = 0;
+            cursor.used = words;
             cursor.room = room;
         }
-        let address = ((cursor.chunk as u64) << 32) | cursor.used as u64;
-        cursor.used += words;
-        address
+        (made as u64) << 32
     }
 
     /// Writes each of `words` into the words of `record` from `at`, in order.
