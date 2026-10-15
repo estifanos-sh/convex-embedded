@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 
-use sequence::{Change, Edit, Entry, Kind, Own, Writer};
+use sequence::{Edits, Entry, Kind, Own, Writer};
 use value::Value;
 
 use super::meta::Meta;
+use super::prefix::Prefix;
 use super::records::Records;
 use super::renames::Renames;
-use super::text::{Prefix, Text};
+use super::shared::Shared;
 use super::whole::Whole;
 use super::writes::Writes;
 use super::Fed;
@@ -20,9 +21,9 @@ fn invalid(what: &str) -> StorageError {
     StorageError::InvalidArgument(what.to_owned())
 }
 
-/// A field resident in the store: a plain text, paged; any other kind, whole.
+/// A field resident in the store: a plain text on the v2 engine; any other kind, whole.
 pub(crate) enum Held {
-    Text(Box<Text>),
+    Text(Box<Shared>),
     Whole(Box<Whole>),
 }
 
@@ -35,7 +36,7 @@ impl Held {
         writer: Option<Writer>,
     ) -> Result<Self, StorageError> {
         Ok(match meta.kind {
-            Kind::Text => Self::Text(Box::new(Text::open(keys, prefix, meta)?)),
+            Kind::Text => Self::Text(Box::new(Shared::open(keys, prefix, meta, writer)?)),
             _ => Self::Whole(Box::new(Whole::open(keys, prefix, meta, writer)?)),
         })
     }
@@ -70,99 +71,85 @@ impl Held {
     }
 
     /// The overlay as a handler reads it.
-    pub(crate) fn overlay(&self) -> Value {
+    pub(crate) fn overlay(&self) -> Result<Value, StorageError> {
         match self {
-            Self::Text(text) => Value::String(text.overlay().to_owned()),
-            Self::Whole(whole) => whole.overlay(),
+            Self::Text(text) => text.overlay().map(Value::String),
+            Self::Whole(whole) => Ok(whole.overlay()),
         }
     }
 
     /// The handler's write of `written` on the device, kept as pending record `counter`:
-    /// answers its edits, none when it equals the overlay.
-    #[expect(clippy::too_many_arguments, reason = "an authoring's whole place")]
+    /// answers its edits, none when it equals the overlay: a plain text's resolved (architecture
+    /// v2 §7), any other kind's positional with the root of the view they were authored on.
     pub(crate) fn edit(
         &mut self,
-        keys: &Keys<'_>,
         prefix: &Prefix,
         staged: &mut Writes,
         counter: u64,
         written: &Value,
         writer: Writer,
         clock: u64,
-    ) -> Result<Option<Vec<Edit>>, StorageError> {
+    ) -> Result<Option<Edits>, StorageError> {
         match self {
             Self::Text(text) => {
                 let Value::String(written) = written else {
                     return Err(invalid("a text field's value is a string"));
                 };
                 Ok(text
-                    .edit(keys, prefix, staged, counter, written, clock)?
-                    .map(Self::edits))
+                    .edit(prefix, staged, counter, written, writer, clock)?
+                    .map(Edits::Resolved))
             }
-            Self::Whole(whole) => whole.edit(prefix, staged, counter, written, writer, clock),
+            Self::Whole(whole) => {
+                let view = whole.view();
+                Ok(whole
+                    .edit(prefix, staged, counter, written, writer, clock)?
+                    .map(|edits| Edits::Positional { view, edits }))
+            }
         }
+    }
+
+    /// The seq pending record `counter` holds the field's pin at: its base, or a plain text's
+    /// `pin`.
+    pub(crate) fn floor(&self, counter: u64) -> Option<u64> {
+        self.records().pending(counter).map(|held| match self {
+            Self::Text(_) => held.pin,
+            Self::Whole(_) => held.base,
+        })
     }
 
     /// Pending record `counter`'s after-image, as the device rendered the field once it wrote it:
     /// `None` when the field holds no such pending record.
     pub(crate) fn image(
         &mut self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<Option<Value>, StorageError> {
         match self {
-            Self::Text(text) => Ok(text.image(keys, prefix, counter)?.map(Value::String)),
+            Self::Text(text) => Ok(text.image(counter)?.map(Value::String)),
             Self::Whole(whole) => whole.image(writer, counter),
         }
-    }
-
-    /// The root of the view a record authored now stands on, which it carries (§4.4).
-    pub(crate) fn view(
-        &mut self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
-        writer: Writer,
-    ) -> Result<[u8; 32], StorageError> {
-        match self {
-            Self::Text(text) => text.view(keys, prefix, writer),
-            Self::Whole(whole) => Ok(whole.view()),
-        }
-    }
-
-    /// A plain text's changes as its record's edits, at the field's root.
-    pub(crate) fn edits(changes: Vec<Change>) -> Vec<Edit> {
-        changes
-            .into_iter()
-            .map(|change| Edit {
-                path: Vec::new(),
-                change,
-            })
-            .collect()
     }
 
     /// A record that settled without merging leaves the field's pending set. Answers whether it
     /// was pending here.
     pub(crate) fn refuse(
         &mut self,
-        keys: &Keys<'_>,
         prefix: &Prefix,
         staged: &mut Writes,
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<bool, StorageError> {
         match self {
-            Self::Text(text) => text.refuse(keys, prefix, staged, counter),
+            Self::Text(text) => text.refuse(prefix, staged, writer, counter),
             Self::Whole(whole) => whole.refuse(prefix, staged, writer, counter),
         }
     }
 
     /// Records `moved` mint from new clocks (each counter with its write's first clock), the
-    /// ids they minted renamed by `renames`. A plain text's records name no id, so only its
-    /// records' clocks move.
+    /// ids they minted renamed by `renames`.
     pub(crate) fn reclock(
         &mut self,
+        keys: &Keys<'_>,
         prefix: &Prefix,
         staged: &mut Writes,
         writer: Option<Writer>,
@@ -170,10 +157,7 @@ impl Held {
         renames: &Renames,
     ) -> Result<(), StorageError> {
         match self {
-            Self::Text(text) => {
-                text.reclock(prefix, staged, moved);
-                Ok(())
-            }
+            Self::Text(text) => text.reclock(keys, prefix, staged, writer, moved, renames),
             Self::Whole(whole) => whole.reclock(prefix, staged, writer, moved, renames),
         }
     }
@@ -189,8 +173,16 @@ impl Held {
         heads: &BTreeMap<u64, Own>,
     ) -> Result<Fed, StorageError> {
         match self {
-            Self::Text(text) => text.answer(keys, prefix, staged, author, entries),
+            Self::Text(text) => text.answer(keys, prefix, staged, author, entries, heads),
             Self::Whole(whole) => whole.answer(prefix, staged, author, entries, heads),
+        }
+    }
+
+    /// The tombstones a plain text's canonical version holds.
+    pub(crate) fn tombstones(&self) -> u64 {
+        match self {
+            Self::Text(text) => text.tombstones(),
+            Self::Whole(_) => 0,
         }
     }
 
@@ -201,34 +193,35 @@ impl Held {
             .is_some_and(|held| held.reauthored)
     }
 
-    /// The rendered text of a text with marks, which a search index over it reads whole.
-    pub(crate) fn rich(&self) -> Option<String> {
-        let Self::Whole(whole) = self else {
-            return None;
-        };
-        if !matches!(whole.meta.kind, Kind::Rich) {
-            return None;
-        }
-        match whole.overlay() {
-            Value::Object(fields) => match fields.get("text") {
-                Some(Value::String(text)) => Some(text.clone()),
+    /// The rendered text of a plain text or a text with marks, which a search index over it
+    /// reads.
+    pub(crate) fn text(&self) -> Option<String> {
+        match self {
+            Self::Text(text) => text.overlay().ok(),
+            Self::Whole(whole) if matches!(whole.meta.kind, Kind::Rich) => match whole.overlay() {
+                Value::Object(fields) => match fields.get("text") {
+                    Some(Value::String(text)) => Some(text.clone()),
+                    _ => Some(String::new()),
+                },
                 _ => Some(String::new()),
             },
-            _ => Some(String::new()),
+            Self::Whole(_) => None,
         }
     }
 
-    /// What the rendered text did since the last call, for the search indexes over it when
-    /// `searched`: a plain text's windows, or a text with marks whole once it is no longer
-    /// `before`. A plain text's windows are taken either way.
+    /// What the rendered text did since `before`, for the search indexes over it when
+    /// `searched`: a plain text's window, or a text with marks whole once it is no longer
+    /// `before`.
     pub(crate) fn moved(&mut self, searched: bool, before: Option<&str>) -> Option<Moved> {
+        if !searched {
+            return None;
+        }
         match self {
-            Self::Text(text) => text.moved().filter(|_| searched),
-            Self::Whole(_) if searched => {
-                let after = self.rich()?;
+            Self::Text(text) => text.moved(before),
+            Self::Whole(_) => {
+                let after = self.text()?;
                 (before != Some(after.as_str())).then_some(Moved::Whole(after))
             }
-            Self::Whole(_) => None,
         }
     }
 }

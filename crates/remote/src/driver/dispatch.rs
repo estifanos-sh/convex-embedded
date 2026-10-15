@@ -486,8 +486,8 @@ impl PushLane {
     /// The pins the next call carries, each field the lane looks at whose pin the deployment holds
     /// otherwise and may move: one a page newly disclosed, one that left the device (released),
     /// and one standing below the oldest seq the field keeps but for pins, raised to the lowest
-    /// base of the device's unresolved records of it, or the seq the device holds it at when it
-    /// has none: no record the device may still push stands below that. A rise the field's records
+    /// floor of the device's unresolved records of it (`Authored::floors`), or the seq the device
+    /// holds it at when it has none: no record the device may still push reads below that. A rise the field's records
     /// hold back waits until they resolve.
     fn carry(&mut self, session: &Session, feeds: &Feeds) -> RemoteResult<Vec<Pin>> {
         self.unpinned.append(&mut self.blocked);
@@ -496,11 +496,11 @@ impl PushLane {
         }
         let mut lowest = BTreeMap::<String, u64>::new();
         for authored in session.store.read(|store| Ok(store.fields().records()?))? {
-            for write in authored.record.fields {
+            for (write, floor) in authored.record.fields.iter().zip(authored.floors) {
                 let base = lowest
                     .entry(String::from_utf8_lossy(&write.field).into_owned())
-                    .or_insert(write.base);
-                *base = (*base).min(write.base);
+                    .or_insert(floor);
+                *base = (*base).min(floor);
             }
         }
         let mut pins = Vec::new();

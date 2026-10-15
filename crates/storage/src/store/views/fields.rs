@@ -117,6 +117,12 @@ impl Fields<'_> {
         self.store.lock().fields_list()
     }
 
+    /// The items a plain text's canonical version holds that no longer render: its tombstones,
+    /// dropped or not, until a purge takes them out. Every other kind holds none here.
+    pub fn tombstones(&self, field: &Field<'_>) -> Result<u64, StorageError> {
+        self.store.lock().fields_tombstones(field)
+    }
+
     /// Whether the store holds the field at all, disclosed or created.
     pub fn held(&self, field: &Field<'_>) -> Result<bool, StorageError> {
         self.store
@@ -162,10 +168,11 @@ impl Fields<'_> {
     }
 
     /// One page of snapshot answer `answer` (the id its open answered): a plain text's pages
-    /// are `SnapshotPage`s, any other kind's entries of the ops that build its visible state from
-    /// empty. The last (`root`) installs it. A page of another answer than the one staged clears what that one staged
-    /// first. Answers, on the last page, the records the snapshot holds, or `Err` naming a root
-    /// that did not check.
+    /// are each a page's key and the page (architecture v2 §7: order and view pages), any other
+    /// kind's entries of the ops that build its visible state from empty. The last (`root`, with
+    /// a plain text's tops, `v2::Roots` encoded) installs it. A page of another answer than the
+    /// one staged clears what that one staged first. Answers, on the last page, the records the
+    /// snapshot holds, or `Err` naming a root that did not check.
     pub fn stage(
         &self,
         field: &Field<'_>,

@@ -1,13 +1,13 @@
-use sequence::text::pages::Builder;
-use sequence::text::visible::Run;
-use sequence::{direct, Diff, Edit, Fix, Id, Kind, Own, Record, Row, State, Step, Writer};
+use sequence::v2::{EditForm, Hashes, Interval, Range, Tag, TextEdit, TextOp};
+use sequence::{direct, v2, Diff, Edit, Fix, Id, Kind, Own, Record, Row, State, Step, Writer};
 use value::{Object, Value};
 
 use super::codec::Codec;
-use super::copy::Copy;
+use super::engine;
 use super::meta::{Meta, Pending, Replica, Status, Unsent};
+use super::paged::Paged;
+use super::prefix::Prefix;
 use super::records::Records;
-use super::text::{engine, Prefix, Text};
 use super::writes::Writes;
 use crate::error::StorageError;
 use crate::keyspace::fields::Place;
@@ -72,8 +72,7 @@ impl Samples {
     pub(crate) fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         match table {
             Table::FieldMeta => Self::metas(keys),
-            Table::FieldEvents => Self::events(keys),
-            Table::FieldPages | Table::FieldCopy => Self::pages(keys, table),
+            Table::FieldOrder | Table::FieldView | Table::FieldGone => Self::pages(keys, table),
             Table::FieldRecords => Self::record(keys),
             Table::FieldPending => Self::pending(keys),
             Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
@@ -111,47 +110,56 @@ impl Samples {
                 meta.ready = true;
                 meta.generation = 2;
                 meta.tick = 8;
-                meta.next = 5;
-                meta.frontier = vec![2, 4];
-                meta.top = Some(([9; 32], 1));
-                meta.count = 12;
-                meta.dirty = true;
-                meta.root = 6;
+                meta.version = 5;
+                meta.tops = vec![1, 2, 3];
             }
             keys.write(prefix.meta, meta.encode());
         }
         Ok(())
     }
 
-    /// A text field's events as an edit writes them: an insertion, then a deletion.
-    fn events(keys: &mut Keys<'_>) -> Result<(), StorageError> {
-        let prefix = Self::prefix(keys, "body")?;
-        let mut meta = Meta::new(Kind::Text, b"body".to_vec());
-        meta.ready = true;
-        let mut text = Text::open(keys, &prefix, meta)?;
-        let mut staged = Writes::default();
-        text.edit(keys, &prefix, &mut staged, 1, "héllo", 0)?;
-        text.edit(keys, &prefix, &mut staged, 2, "hlo", 5)?;
-        staged.apply(keys);
-        Ok(())
-    }
-
-    /// A text field's visible pages and its copy, as a snapshot's install writes them.
+    /// A plain text's pages as feed steps write them: its first version, then a second that
+    /// deletes, drops and places a Head's run, which retires pages of the first and, as a
+    /// snapshot's swap does, a whole generation.
     fn pages(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         let prefix = Self::prefix(keys, "body")?;
         let mut staged = Writes::default();
-        if table == Table::FieldCopy {
-            Copy::write(prefix.copy_of(1), "héllo", &mut staged);
-        } else {
-            let mut builder = Builder::default();
-            builder.feed(&[Run {
-                first: Self::id(1),
-                text: "héllo".to_owned(),
-            }]);
-            let (_, _, pages) = builder.finish();
-            for page in pages {
-                staged.put(prefix.page(1, &page.id), page.encode());
-            }
+        let mut text = v2::Text::new(0);
+        let insert = TextOp::Insert {
+            left: None,
+            first: Self::id(1),
+            text: "héllo".to_owned(),
+        };
+        text.apply(&insert, Tag::new(1, 0), None).map_err(engine)?;
+        let mut paged = Paged::new(keys, &prefix, 1);
+        paged.stamp(1);
+        text.persist(&mut paged, &mut Hashes::default())
+            .map_err(engine)?;
+        paged.finish(&mut staged)?;
+        std::mem::take(&mut staged).apply(keys);
+        if table != Table::FieldOrder {
+            let delete = TextOp::Delete(Interval {
+                first: Self::id(2),
+                last: Self::id(3),
+            });
+            text.apply(&delete, Tag::new(2, 0), None).map_err(engine)?;
+            text.order.drop_run(&Self::id(2), 1, 3).map_err(engine)?;
+            let head = TextOp::Insert {
+                left: Some(Self::id(1)),
+                first: Id {
+                    writer: Writer::head(Writer::replica("replica"), 4),
+                    clock: 0,
+                },
+                text: "a".to_owned(),
+            };
+            text.apply(&head, Tag::new(4, 0), Some(Writer::replica("replica")))
+                .map_err(engine)?;
+            let mut paged = Paged::new(keys, &prefix, 1);
+            paged.stamp(2);
+            text.persist(&mut paged, &mut Hashes::default())
+                .map_err(engine)?;
+            paged.drop_generation(0);
+            paged.finish(&mut staged)?;
         }
         staged.apply(keys);
         Ok(())
@@ -251,23 +259,24 @@ impl Samples {
         Ok(())
     }
 
-    /// A field's records: a text's pending one and one the feed placed, and another kind's
-    /// pending, doomed and refused ones.
+    /// A field's records: a text's pending one, and another kind's pending, doomed and refused
+    /// ones.
     fn pending(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         let prefix = Self::prefix(keys, "draft")?;
         let mut staged = Writes::default();
         let mut records = Records::default();
-        let text = |settled: Option<u64>, place: u32| Pending {
-            first: 3,
-            last: 4,
-            place,
-            reauthored: settled.is_none(),
-            authored: 1,
-            settled,
-            ..Pending::default()
-        };
-        records.put(&prefix, &mut staged, 1, text(None, u32::MAX));
-        records.put(&prefix, &mut staged, 2, text(Some(5), 6));
+        records.put(
+            &prefix,
+            &mut staged,
+            1,
+            Pending {
+                base: 3,
+                pin: 2,
+                clock: 4,
+                resolved: Self::resolved(),
+                ..Pending::default()
+            },
+        );
         let prefix = Self::prefix(keys, "doc")?;
         let whole = |doomed: Option<u64>, settled: Option<u64>| Pending {
             base: 6,
@@ -299,6 +308,29 @@ impl Samples {
         Ok(())
     }
 
+    /// A plain text's record in the v2 form: an insert between two ids, and a delete.
+    fn resolved() -> Vec<v2::Edit> {
+        vec![
+            v2::Edit {
+                container: 0,
+                form: EditForm::Text(TextEdit::Insert {
+                    left: Some(Self::id(1)),
+                    right: None,
+                    first: Self::id(4),
+                    text: "é".to_owned(),
+                }),
+            },
+            v2::Edit {
+                container: 0,
+                form: EditForm::Text(TextEdit::Delete(Range {
+                    first: Self::id(1),
+                    last: Self::id(2),
+                    frame: 1,
+                })),
+            },
+        ]
+    }
+
     fn record(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         for (counter, status) in [(0, Status::Held), (1, Status::Sent), (2, Status::Again)] {
             let sent = status != Status::Held;
@@ -312,15 +344,19 @@ impl Samples {
                             field: b"body".to_vec(),
                             base: 2,
                             cap: sent.then_some([1; 16]),
-                            edits: sequence::Edits::Positional {
-                                view: [4; 32],
-                                edits: vec![Edit {
-                                    path: Vec::new(),
-                                    change: sequence::Change::Insert {
-                                        rank: 0,
-                                        text: "é".to_owned(),
-                                    },
-                                }],
+                            edits: if sent {
+                                sequence::Edits::Resolved(Self::resolved())
+                            } else {
+                                sequence::Edits::Positional {
+                                    view: [4; 32],
+                                    edits: vec![Edit {
+                                        path: Vec::new(),
+                                        change: sequence::Change::Insert {
+                                            rank: 0,
+                                            text: "é".to_owned(),
+                                        },
+                                    }],
+                                }
                             },
                             sig: None,
                         }],
@@ -329,6 +365,8 @@ impl Samples {
                     status,
                     answered: sent,
                     places: vec![(TABLE.to_owned(), ROW.to_owned(), "body".to_owned())],
+                    floors: vec![1],
+                    since: 0,
                     left: 1,
                 },
             )?;

@@ -1,0 +1,737 @@
+//! A plain text on the device over the v2 engine (architecture v2 §6): its canonical version is
+//! the shared tree the feed builds, with this replica's unexpired overrides and own-authored-delete
+//! marks on its own items, held as order and view pages under a generation (`Paged`); its pending
+//! records are their resolved edits, standing on their base and the records before them. The
+//! overlay a handler reads is the canonical version with every pending record folded on, in
+//! memory only, as the deployment folds a writer's in-flight records for `B`: so an edit writes
+//! its pending record and nothing else of the field, and a reopen folds them again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use sequence::v2::{
+    EditForm, Hashes, Mark, Mint, OpForm, Override, Placing, Roots, Tag, Text, Under, FOLD,
+};
+use sequence::{v2, Diff, Entry, Own, Writer};
+
+use super::engine;
+use super::meta::{Meta, Pending};
+use super::paged::Paged;
+use super::prefix::Prefix;
+use super::records::Records;
+use super::renames::Renames;
+use super::writes::Writes;
+use super::Fed;
+use crate::error::StorageError;
+use crate::keyspace::search::Moved;
+use crate::keyspace::Keys;
+
+/// A text's one container.
+const CONTAINER: u32 = 0;
+
+#[cold]
+#[inline(never)]
+fn broken(what: &str) -> StorageError {
+    StorageError::Invariant(format!("a text field: {what}"))
+}
+
+#[cold]
+#[inline(never)]
+fn refused(refusal: &value::Refusal) -> StorageError {
+    StorageError::Invariant(format!("a snapshot page: {refusal}"))
+}
+
+/// A snapshot being installed an answer page at a time: its pages are written under the field's
+/// next generation as they arrive, and the newest version they were written at is kept, which
+/// the field's own writes then pass.
+struct Stage {
+    answer: Vec<u8>,
+    seq: u64,
+    version: u64,
+}
+
+pub(crate) struct Shared {
+    pub(crate) meta: Meta,
+    pub(crate) records: Records,
+    canonical: Text,
+    overlay: Text,
+    /// The overlay as each pending record it folds left it: the record's after-image.
+    images: BTreeMap<u64, Text>,
+    /// Pending records the overlay leaves out: they name ids a record that left minted.
+    doomed: BTreeSet<u64>,
+    stage: Option<Stage>,
+    /// The meta as the store last held it: an operation that leaves it writes nothing of it.
+    saved: Vec<u8>,
+}
+
+/// The overrides and own-authored-delete marks a text's order holds, which its container index
+/// lists for its frame and its expiry.
+fn index(text: &mut Text) -> Result<(), StorageError> {
+    let mut overrides = Vec::new();
+    let mut marks = Vec::new();
+    for run in text.order.runs().map_err(engine)? {
+        if let Some(under) = run.under() {
+            overrides.push(Override {
+                writer: run.author(),
+                first: run.first,
+                under,
+                placed: run.placed,
+            });
+        }
+        for (writer, seq) in run.authored() {
+            marks.push(Mark {
+                writer: *writer,
+                seq: *seq,
+                first: run.first,
+                last: run.last(),
+            });
+        }
+    }
+    text.overrides = overrides;
+    text.marks = marks;
+    Ok(())
+}
+
+/// The window an edit from `before` to `after` changed, widened over the alphanumeric characters
+/// beside it, so its tokens are the same whatever lies outside it.
+fn window(before: &str, after: &str) -> Option<(String, String)> {
+    let prefix = before
+        .char_indices()
+        .zip(after.chars())
+        .find(|((_, old), new)| old != new)
+        .map_or_else(|| before.len().min(after.len()), |((at, _), _)| at);
+    let room = before.len().min(after.len()) - prefix;
+    let suffix = before
+        .bytes()
+        .rev()
+        .zip(after.bytes().rev())
+        .take(room)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let mut suffix = suffix;
+    while !before.is_char_boundary(before.len() - suffix)
+        || !after.is_char_boundary(after.len() - suffix)
+    {
+        suffix -= 1;
+    }
+    if prefix == before.len() && prefix == after.len() {
+        return None;
+    }
+    let from = before[..prefix]
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ch.is_alphanumeric())
+        .last()
+        .map_or(prefix, |(at, _)| at);
+    let tail = &before[before.len() - suffix..];
+    let widen = tail
+        .char_indices()
+        .find(|(_, ch)| !ch.is_alphanumeric())
+        .map_or(tail.len(), |(at, _)| at);
+    let to = |text: &str| text.len() - suffix + widen;
+    Some((
+        before[from..to(before)].to_owned(),
+        after[from..to(after)].to_owned(),
+    ))
+}
+
+impl Shared {
+    /// The field `meta` describes, read from the store: its canonical version from its pages,
+    /// then its pending records folded on.
+    pub(crate) fn open(
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        meta: Meta,
+        writer: Option<Writer>,
+    ) -> Result<Self, StorageError> {
+        let roots = if meta.tops.is_empty() {
+            Roots::default()
+        } else {
+            Roots::decode(&meta.tops).map_err(|refusal| refused(&refusal))?
+        };
+        let paged = Paged::new(keys, prefix, meta.generation);
+        let mut canonical =
+            Text::open(CONTAINER, &paged, &roots, Vec::new(), Vec::new()).map_err(engine)?;
+        index(&mut canonical)?;
+        let records = Records::open(keys, prefix)?;
+        let saved = meta.encode();
+        let mut field = Self {
+            meta,
+            records,
+            overlay: canonical.clone(),
+            canonical,
+            images: BTreeMap::new(),
+            doomed: BTreeSet::new(),
+            stage: None,
+            saved,
+        };
+        field.fold(writer)?;
+        Ok(field)
+    }
+
+    /// The overlay again: the canonical version with every pending record folded on in counter
+    /// order, each on its writer's branch at its own base, as the deployment folds them for a
+    /// later record's `B`. A record whose edits name an id the overlay does not hold stood on a
+    /// record that left; it stays out, keeping the after-image it was authored with.
+    fn fold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
+        self.overlay = self.canonical.clone();
+        let mut images = BTreeMap::new();
+        self.doomed.clear();
+        let Some(writer) = writer else {
+            self.images = images;
+            return Ok(());
+        };
+        for (counter, held) in self.records.all() {
+            if !held.pending() {
+                continue;
+            }
+            let mut next = self.overlay.clone();
+            // Each at its own floor, as it was placed when authored and as a later record's `B`
+            // folds it (§3.5).
+            let placing = Placing {
+                writer,
+                base: held.base,
+                pin: held.pin,
+                seq: FOLD + counter,
+                own: true,
+                names: false,
+            };
+            match Self::place(&mut next, &held.resolved, &placing) {
+                Ok(_) => {
+                    self.overlay = next;
+                    images.insert(counter, self.overlay.clone());
+                }
+                Err(sequence::Error::Mismatch(_)) => {
+                    self.doomed.insert(counter);
+                    if let Some(image) = self.images.remove(&counter) {
+                        images.insert(counter, image);
+                    }
+                }
+                Err(error) => return Err(engine(error)),
+            }
+        }
+        self.images = images;
+        Ok(())
+    }
+
+    /// Place a record's edits on `text`: the canonical ops they become.
+    fn place(
+        text: &mut Text,
+        edits: &[v2::Edit],
+        placing: &Placing,
+    ) -> Result<Vec<v2::TextOp>, sequence::Error> {
+        let mut op = 0;
+        let mut out = Vec::new();
+        for edit in edits {
+            let EditForm::Text(edit) = &edit.form else {
+                return Err(sequence::Error::mismatch("an edit a text does not take"));
+            };
+            out.extend(
+                text.place(edit, placing, &mut op)?
+                    .into_iter()
+                    .map(|placed| placed.op),
+            );
+        }
+        Ok(out)
+    }
+
+    /// The items the canonical version holds that no longer render.
+    pub(crate) fn tombstones(&self) -> u64 {
+        self.canonical.order.total() - self.canonical.order.visible()
+    }
+
+    /// The overlay: what a handler reads.
+    pub(crate) fn overlay(&self) -> Result<String, StorageError> {
+        self.overlay.render().map_err(engine)
+    }
+
+    /// What the rendered text did between `before` and now, for a search index over it.
+    pub(crate) fn moved(&self, before: Option<&str>) -> Option<Moved> {
+        let after = self.overlay.render().ok()?;
+        let window = window(before?, &after)?;
+        Some(Moved::Edits(vec![window]))
+    }
+
+    /// The writes an operation leaves once it succeeds: its meta, when it changed.
+    pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
+        let meta = self.meta.encode();
+        if meta != self.saved {
+            staged.put(prefix.meta.clone(), meta.clone());
+            self.saved = meta;
+        }
+    }
+
+    /// The handler's write of `written`: its changes from the overlay resolved on it (its `B`:
+    /// the canonical version and the records before it), applied as they resolve, and kept as
+    /// pending record `counter`, which is all the store writes of the field. Answers the
+    /// record's edits, none when `written` is the overlay.
+    pub(crate) fn edit(
+        &mut self,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        counter: u64,
+        written: &str,
+        writer: Writer,
+        clock: u64,
+    ) -> Result<Option<Vec<v2::Edit>>, StorageError> {
+        let base = self.overlay()?;
+        let changes = Diff::text_changes(&base, written);
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        let pin = self.floor();
+        let placing = Placing {
+            writer,
+            base: self.meta.seq,
+            pin,
+            seq: FOLD + counter,
+            own: true,
+            names: false,
+        };
+        let mut mint = Mint::new(writer, clock);
+        let edits = self
+            .overlay
+            .resolve(&changes, &placing, &mut mint)
+            .map_err(engine)?;
+        if edits.is_empty() {
+            return Ok(None);
+        }
+        self.images.insert(counter, self.overlay.clone());
+        let resolved: Vec<v2::Edit> = edits
+            .into_iter()
+            .map(|edit| v2::Edit {
+                container: CONTAINER,
+                form: EditForm::Text(edit),
+            })
+            .collect();
+        self.records.put(
+            prefix,
+            staged,
+            counter,
+            Pending {
+                base: self.meta.seq,
+                pin,
+                clock,
+                resolved: resolved.clone(),
+                ..Pending::default()
+            },
+        );
+        Ok(Some(resolved))
+    }
+
+    /// Pending record `counter`'s after-image (§2.7): the overlay once it folded the record.
+    pub(crate) fn image(&self, counter: u64) -> Result<Option<String>, StorageError> {
+        if self.records.pending(counter).is_none() {
+            return Ok(None);
+        }
+        self.images
+            .get(&counter)
+            .map(|image| image.render().map_err(engine))
+            .transpose()
+    }
+
+    /// A record that settled without merging leaves the overlay, and the records that named its
+    /// ids with it. Answers whether it was pending here.
+    pub(crate) fn refuse(
+        &mut self,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+        counter: u64,
+    ) -> Result<bool, StorageError> {
+        if self.records.pending(counter).is_none() {
+            return Ok(false);
+        }
+        self.records.remove(prefix, staged, counter);
+        self.images.remove(&counter);
+        self.fold(writer)?;
+        Ok(true)
+    }
+
+    /// Records `moved` mint from new clocks (each counter with its first clock), and every id
+    /// they minted is renamed by `renames`, in their edits and so in the overlay they fold to. A
+    /// reclaim's fresh writer also takes the frame of the writer it replaces, in the canonical
+    /// version, which is a canonical step of its own (§3.5).
+    pub(crate) fn reclock(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+        moved: &[(u64, u64)],
+        renames: &Renames,
+    ) -> Result<(), StorageError> {
+        let clocks: BTreeMap<u64, u64> = moved.iter().copied().collect();
+        for counter in self.records.counters() {
+            self.records.update(prefix, staged, counter, &mut |held| {
+                renames.resolved(&mut held.resolved);
+                if let Some(clock) = clocks.get(&counter) {
+                    held.clock = *clock;
+                }
+            });
+        }
+        if let Some((from, to)) = renames.writers() {
+            self.canonical.reattribute(from, to).map_err(engine)?;
+            self.persist(keys, prefix, staged)?;
+        }
+        self.images.clear();
+        self.fold(writer)
+    }
+
+    /// The floor a record authored now takes: the lowest base among the pending records, else the
+    /// seq the device holds, which its own base is.
+    fn floor(&self) -> u64 {
+        self.records
+            .all()
+            .filter(|(_, held)| held.pending())
+            .map(|(_, held)| held.base)
+            .min()
+            .unwrap_or(self.meta.seq)
+            .min(self.meta.seq)
+    }
+
+    /// The pin this replica's records hold the field at (§8.1): the lowest base a pending
+    /// record's `B` folds a record at (its `pin`), else the seq the device holds. An override
+    /// placed past it can still decide where a pending record's fold sits, so it stays on both
+    /// sides; one at or below it decides nothing any pending or later record reads (§3.5).
+    pub(crate) fn pin(&self) -> u64 {
+        self.records
+            .all()
+            .filter(|(_, held)| held.pending())
+            .map(|(_, held)| held.pin)
+            .min()
+            .unwrap_or(self.meta.seq)
+    }
+
+    /// Write the canonical version's changed pages at the field's next version and its tops to
+    /// the meta: one canonical step.
+    fn persist(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+    ) -> Result<(), StorageError> {
+        self.meta.version += 1;
+        let mut paged = Paged::new(keys, prefix, self.meta.generation);
+        paged.stamp(self.meta.version);
+        let roots = self
+            .canonical
+            .persist(&mut paged, &mut Hashes::default())
+            .map_err(engine)?;
+        self.meta.tops = roots.encode();
+        paged.finish(staged)
+    }
+
+    /// Install one answer page of canonical entries (§6.2): this replica's own records placed as
+    /// its sequencer placed them, on its branch, which leaves its overrides; a Head entry for one
+    /// of them as the deployment wrote it, as its own; every other entry applied by its ids;
+    /// drops taken out at their seq. The root after the last entry is checked, the overrides
+    /// this replica's pin has passed expire, and the version is written as one step. A page
+    /// that does not continue the field, or whose ids or root do not hold, writes nothing, and
+    /// the caller drops this resident copy.
+    pub(crate) fn answer(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        author: Option<Writer>,
+        entries: &[Entry],
+        heads: &BTreeMap<u64, Own>,
+    ) -> Result<Fed, StorageError> {
+        let mut own = Vec::new();
+        let mut root = None;
+        for entry in entries {
+            if entry.seq <= self.meta.seq {
+                continue;
+            }
+            if entry.seq != self.meta.seq + 1 {
+                return Ok(Fed::Gap {
+                    holds: self.meta.seq,
+                    answer: entry.seq,
+                });
+            }
+            let placed = match self.entry(author, entry, heads, &mut own) {
+                Ok(()) => Ok(()),
+                Err(sequence::Error::Mismatch(what)) => return Ok(Fed::Mismatch(what)),
+                Err(error) => Err(engine(error)),
+            };
+            placed?;
+            self.meta.seq = entry.seq;
+            root = Some(entry.root);
+        }
+        let seq = self.meta.seq;
+        let Some(root) = root else {
+            return Ok(Fed::Applied { seq, own });
+        };
+        if self
+            .canonical
+            .root(&mut Hashes::default())
+            .map_err(engine)?
+            != root
+        {
+            return Ok(Fed::Mismatch("the visible root".to_owned()));
+        }
+        for counter in &own {
+            self.records.remove(prefix, staged, *counter);
+            self.images.remove(counter);
+        }
+        let pin = self.pin();
+        if let Some(writer) = author {
+            self.canonical.expire(writer, pin).map_err(engine)?;
+        }
+        self.purge(pin)?;
+        self.persist(keys, prefix, staged)?;
+        self.fold(author)?;
+        Ok(Fed::Applied { seq, own })
+    }
+
+    /// Purge every dropped run no pending or later record of this replica can read (§8.3): its
+    /// drop and its `named` watermark at or below the replica's pin, and no override carrying or
+    /// naming it (FIX 3). A record standing below either may name it, or fold against an item
+    /// its contraction would re-parent; every later one stands past both. The descent visits
+    /// only subtrees holding dropped runs, which are few once each is purged.
+    fn purge(&mut self, pin: u64) -> Result<(), StorageError> {
+        let mut overridden = BTreeSet::new();
+        for held in &self.canonical.overrides {
+            overridden.insert(held.first);
+            if let Under::After(id) = held.under {
+                overridden.insert(id);
+            }
+        }
+        let order = &mut self.canonical.order;
+        let mut at = 0;
+        loop {
+            let total = order.total();
+            let Some(found) = order
+                .find(
+                    at,
+                    total,
+                    &|summary| summary.dropped > 0,
+                    &|run| run.dropped.is_some(),
+                    false,
+                )
+                .map_err(engine)?
+            else {
+                return Ok(());
+            };
+            let spot = order
+                .seek(found)
+                .map_err(engine)?
+                .ok_or_else(|| broken("a dropped run past the order"))?;
+            let len = spot.run.len - spot.offset;
+            let first = spot.id();
+            let named = (0..len).any(|offset| overridden.contains(&first.add(offset)));
+            let ready = spot.run.dropped.is_some_and(|dropped| dropped <= pin)
+                && spot.run.named <= pin
+                && !named;
+            if ready {
+                order.purge(&first, len).map_err(engine)?;
+                at = found;
+            } else {
+                at = found + u64::from(len);
+            }
+        }
+    }
+
+    /// One canonical entry on the canonical version.
+    fn entry(
+        &mut self,
+        author: Option<Writer>,
+        entry: &Entry,
+        heads: &BTreeMap<u64, Own>,
+        own: &mut Vec<u64>,
+    ) -> Result<(), sequence::Error> {
+        if entry.resolved.is_empty() && !entry.ops.is_empty() {
+            return Err(sequence::Error::mismatch("an entry a text does not hold"));
+        }
+        let Some(writer) = author else {
+            return self.apply(entry, entry.head_of.map(|(of, _)| of));
+        };
+        if entry.writer == writer {
+            if let Some(held) = self.records.pending(entry.counter) {
+                own.push(entry.counter);
+                let placing = Placing {
+                    writer,
+                    base: held.base,
+                    pin: held.pin,
+                    seq: entry.seq,
+                    own: true,
+                    names: true,
+                };
+                let edits = held.resolved.clone();
+                return self.own(&edits, &placing, entry);
+            }
+        }
+        if let Some((of, counter)) = entry.head_of.filter(|(of, _)| *of == writer) {
+            let floor = self.records.pending(counter).map(|held| held.pin);
+            if floor.is_some() {
+                own.push(counter);
+            }
+            if let Some(head) = heads
+                .get(&entry.seq)
+                .filter(|head| !head.resolved.is_empty())
+            {
+                let placing = Placing {
+                    writer: of,
+                    base: head.base,
+                    pin: floor.unwrap_or(head.base),
+                    seq: entry.seq,
+                    own: true,
+                    names: true,
+                };
+                return self.own(&head.resolved, &placing, entry);
+            }
+        }
+        self.apply(entry, entry.head_of.map(|(of, _)| of))
+    }
+
+    /// This writer's own record or Head placed on its branch, which must give the entry's ops.
+    fn own(
+        &mut self,
+        edits: &[v2::Edit],
+        placing: &Placing,
+        entry: &Entry,
+    ) -> Result<(), sequence::Error> {
+        let placed = Self::place(&mut self.canonical, edits, placing)?;
+        let same = placed.len() == entry.resolved.len()
+            && placed
+                .iter()
+                .zip(&entry.resolved)
+                .all(|(placed, op)| matches!(&op.form, OpForm::Text(op) if op == placed));
+        if same {
+            Ok(())
+        } else {
+            Err(sequence::Error::mismatch(
+                "an own record placed apart from its entry",
+            ))
+        }
+    }
+
+    /// Another writer's entry by its ids: inserts right after their left, deletes as intervals,
+    /// drops out of every view from its seq on.
+    fn apply(&mut self, entry: &Entry, owner: Option<Writer>) -> Result<(), sequence::Error> {
+        for (index, op) in entry.resolved.iter().enumerate() {
+            let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
+            match &op.form {
+                OpForm::Text(op) => self.canonical.apply(op, tag, owner)?,
+                OpForm::Drop(runs) => {
+                    for (first, len) in runs {
+                        self.drop(first, *len, entry.seq)?;
+                    }
+                }
+                OpForm::Mark(_) | OpForm::List(_) | OpForm::Keyed(_) => {
+                    return Err(sequence::Error::mismatch("an op a text does not hold"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Drop ids `first..first + len` at `seq`. They are consecutive in the deployment's order,
+    /// which purges; this device never purges, so a run it still holds may stand between them,
+    /// and each stretch of them its order holds together is dropped alone.
+    fn drop(&mut self, first: &sequence::Id, len: u32, seq: u64) -> Result<(), sequence::Error> {
+        let mut at = 0;
+        while at < len {
+            let id = first.add(at);
+            let spot = self.canonical.order.locate(&id)?.ok_or_else(|| {
+                sequence::Error::mismatch("a drop of an id the text does not hold")
+            })?;
+            let count = (spot.run.len - spot.offset).min(len - at);
+            self.canonical.order.drop_run(&id, count, seq)?;
+            at += count;
+        }
+        Ok(())
+    }
+
+    /// Stage one page of snapshot answer `answer` at `seq` (§6.2): each item is a page's key and
+    /// the page, written under the field's next generation. The last page names the version's
+    /// tops (`roots`) and its view root: the version is opened from the staged pages and its
+    /// root checked, then the field switches to the new generation, the old one listed for the
+    /// next step's reclaim; the records it holds (`held`) leave and the rest fold on it. Answers,
+    /// on the last page, the records it holds, or `Err` with a root that did not check, the
+    /// staged generation cleared.
+    #[expect(clippy::too_many_arguments, reason = "an answer page's whole place")]
+    pub(crate) fn stage(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        writer: Option<Writer>,
+        answer: &[u8],
+        seq: u64,
+        pages: &[Vec<u8>],
+        last: Option<([u8; 32], &[u8])>,
+        held: &[u64],
+    ) -> Result<Result<Option<Vec<u64>>, String>, StorageError> {
+        let next = self.meta.generation.wrapping_add(1);
+        if self
+            .stage
+            .as_ref()
+            .is_none_or(|stage| stage.answer != answer || stage.seq != seq)
+        {
+            // A new answer clears whatever an earlier one staged (P5).
+            prefix.clear(next, staged);
+            self.stage = Some(Stage {
+                answer: answer.to_vec(),
+                seq,
+                version: 0,
+            });
+        }
+        let stage = self.stage.as_mut().ok_or_else(|| broken("a stage"))?;
+        let mut staging = Paged::new(keys, prefix, next);
+        for bytes in pages {
+            let mut reader = value::Reader::new(bytes);
+            let key = v2::Key::read(&mut reader).map_err(|refusal| refused(&refusal))?;
+            let rest = reader.rest();
+            let page = match key.position.tree {
+                v2::Tree::Order => {
+                    v2::Page::Order(v2::OrderPage::decode(rest).map_err(|it| refused(&it))?)
+                }
+                v2::Tree::View => {
+                    v2::Page::View(v2::ViewPage::decode(rest).map_err(|it| refused(&it))?)
+                }
+            };
+            stage.version = stage.version.max(key.version);
+            staging.put(key, page);
+        }
+        let Some((root, tops)) = last else {
+            staging.writes.append(staged);
+            return Ok(Ok(None));
+        };
+        let stage = self.stage.take().ok_or_else(|| broken("a stage"))?;
+        let roots = Roots::decode(tops).map_err(|refusal| refused(&refusal))?;
+        let opened = Text::open(CONTAINER, &staging, &roots, Vec::new(), Vec::new());
+        let mut text = match opened {
+            Ok(text) => text,
+            Err(sequence::Error::Mismatch(what) | sequence::Error::Store(what)) => {
+                prefix.clear(next, staged);
+                return Ok(Err(what));
+            }
+            Err(error) => return Err(engine(error)),
+        };
+        if text.root(&mut Hashes::default()).map_err(engine)? != root {
+            prefix.clear(next, staged);
+            return Ok(Err("the snapshot's root".to_owned()));
+        }
+        index(&mut text)?;
+        let old = self.meta.generation;
+        self.meta.generation = next;
+        self.meta.seq = seq;
+        self.meta.tops = tops.to_vec();
+        self.meta.version = self.meta.version.max(stage.version).max(seq);
+        staging.stamp(self.meta.version);
+        staging.drop_generation(old);
+        staging.finish(staged)?;
+        self.canonical = text;
+        let mut out = Vec::new();
+        for counter in held {
+            if self.records.pending(*counter).is_some() {
+                self.records.remove(prefix, staged, *counter);
+                self.images.remove(counter);
+                out.push(*counter);
+            }
+        }
+        self.fold(writer)?;
+        Ok(Ok(Some(out)))
+    }
+}

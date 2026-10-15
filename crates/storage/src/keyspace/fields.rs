@@ -1,9 +1,11 @@
 //! The device's collaborative fields (`crate::fields`), each under `[identity][table][row][field]`:
 //!
 //! - meta: `[FieldMeta]…` → the field's meta;
-//! - pages: `[FieldPages]…[generation][page id]` → a visible tree page;
-//! - copy: `[FieldCopy]…[generation][chunk key]` → a chunk of the canonical text;
-//! - events: `[FieldEvents]…[event]` → a walker run, keyed by its first event;
+//! - pages (a plain text, architecture v2 §6.1): `[FieldOrder]…[generation][key]` → an order page
+//!   of its canonical version, `[FieldView]…[generation][key]` → a view page, each at its key (its
+//!   position and the version that wrote it);
+//! - reclaim list: `[FieldGone]…[version][n]` → a page row or a generation's range the step at
+//!   that version stopped reaching, deleted by the next step;
 //! - rows and checkpoint (every kind but a plain text): `[FieldBases]…[seq]` → the canonical
 //!   state at the field's checkpoint, never above the oldest base a pending record stands on, and
 //!   `[FieldRows]…[seq]` → each canonical entry past it;
@@ -55,9 +57,9 @@ impl Keys<'_> {
             |table| -> Result<Vec<u8>, StorageError> { Ok(self.place(table, place)?.into_bytes()) };
         Ok(Prefix {
             meta: at(Table::FieldMeta)?,
-            pages: at(Table::FieldPages)?,
-            copy: at(Table::FieldCopy)?,
-            events: at(Table::FieldEvents)?,
+            order: at(Table::FieldOrder)?,
+            view: at(Table::FieldView)?,
+            gone: at(Table::FieldGone)?,
             rows: at(Table::FieldRows)?,
             bases: at(Table::FieldBases)?,
             pending: at(Table::FieldPending)?,
@@ -131,6 +133,27 @@ impl Keys<'_> {
     }
 
     /// Every record the replica holds unresolved from counter `from` on, oldest first.
+    /// The counter of the oldest record the replica holds unresolved.
+    pub(crate) fn field_record_first(&self, identity: &str) -> Result<Option<u64>, StorageError> {
+        let prefix = self.scoped(Table::FieldRecords, identity)?;
+        let low = self.field_record_key(identity, 0)?;
+        let mut first = None;
+        self.visit(
+            std::ops::Bound::Included(low.as_slice()),
+            std::ops::Bound::Excluded(prefix.end().as_slice()),
+            lsm::Order::Asc,
+            1,
+            &mut |key, _| {
+                first = key
+                    .len()
+                    .checked_sub(8)
+                    .and_then(|at| <[u8; 8]>::try_from(&key[at..]).ok())
+                    .map(u64::from_be_bytes);
+            },
+        )?;
+        Ok(first)
+    }
+
     pub(crate) fn field_records(
         &self,
         identity: &str,

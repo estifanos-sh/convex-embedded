@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
-use sequence::{Answer, Change, Edits, Entry, Kind, Own, Record, Write, Writer};
+use sequence::{Answer, Edits, Entry, Kind, Own, Record, Write, Writer};
 use value::{Limits, Value};
 
 use super::Txn;
@@ -183,7 +183,7 @@ impl Txn<'_> {
             .search
             .iter()
             .any(|index| index.merged && index.field == field);
-        Ok((searched, if searched { held.rich() } else { None }))
+        Ok((searched, if searched { held.text() } else { None }))
     }
 
     /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
@@ -241,8 +241,9 @@ impl Txn<'_> {
                 let mut fields: BTreeMap<Owned, Vec<(u64, u64)>> = BTreeMap::new();
                 for unsent in &mut records {
                     for write in &mut unsent.record.fields {
-                        if let Edits::Positional { edits, .. } = &mut write.edits {
-                            renames.edits(edits);
+                        match &mut write.edits {
+                            Edits::Positional { edits, .. } => renames.edits(edits),
+                            Edits::Resolved(edits) => renames.resolved(edits),
                         }
                     }
                     for (place, first) in unsent.places.iter().zip(unsent.record.clocks()) {
@@ -260,7 +261,7 @@ impl Txn<'_> {
                     if let Some(held) =
                         txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                     {
-                        held.reclock(&prefix, &mut staged, Some(to), moved, &renames)?;
+                        held.reclock(keys, &prefix, &mut staged, Some(to), moved, &renames)?;
                         held.finish(&prefix, &mut staged);
                     }
                 }
@@ -363,7 +364,7 @@ impl Txn<'_> {
                 .take(keys, touched, &identity, place, &prefix)?
                 .filter(|held| held.meta().ready)
                 .ok_or_else(|| pending(field))?;
-            Ok(held.overlay())
+            held.overlay()
         })
     }
 
@@ -379,7 +380,7 @@ impl Txn<'_> {
             let writer = keys.field_replica_read(&identity)?.writer;
             let prefix = Self::prefix(keys, &identity, place)?;
             match txn.take(keys, touched, &identity, place, &prefix)? {
-                Some(held) => held.image(keys, &prefix, writer, counter),
+                Some(held) => held.image(writer, counter),
                 None => Ok(None),
             }
         })
@@ -393,6 +394,17 @@ impl Txn<'_> {
             Ok(txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .map_or(0, |held| held.meta().seq))
+        })
+    }
+
+    pub(crate) fn fields_tombstones(&self, field: &Field<'_>) -> Result<u64, StorageError> {
+        let identity = self.identity();
+        let place = Self::place(field);
+        self.fields_run(&mut |txn, keys, touched| {
+            let prefix = Self::prefix(keys, &identity, place)?;
+            Ok(txn
+                .take(keys, touched, &identity, place, &prefix)?
+                .map_or(0, |held| held.tombstones()))
         })
     }
 
@@ -433,6 +445,7 @@ impl Txn<'_> {
             let writer = replica
                 .writer
                 .ok_or_else(|| StorageError::Unsatisfiable("the replica has no writer".into()))?;
+            let since = keys.field_record_first(&identity)?.unwrap_or(counter);
             let mut record = Record {
                 counter,
                 clock: replica.clock,
@@ -441,6 +454,7 @@ impl Txn<'_> {
             let mut clock = replica.clock;
             let mut commands = 0;
             let mut places = Vec::new();
+            let mut floors = Vec::new();
             let mut staged = Writes::default();
             for (field, value) in written {
                 let place = Self::place(field);
@@ -451,9 +465,7 @@ impl Txn<'_> {
                     .filter(|held| held.meta().ready)
                     .ok_or_else(|| pending(field))?;
                 let searched = txn.searched(held, place.0, place.2)?;
-                let view = held.view(keys, &prefix, writer)?;
-                let edited =
-                    held.edit(keys, &prefix, &mut staged, counter, value, writer, clock)?;
+                let edited = held.edit(&prefix, &mut staged, counter, value, writer, clock)?;
                 txn.index(keys, &identity, place, held, &searched)?;
                 let Some(edits) = edited else {
                     continue;
@@ -467,10 +479,11 @@ impl Txn<'_> {
                     field: meta.name.clone(),
                     base: meta.seq,
                     cap: meta.cap,
-                    edits: Edits::Positional { view, edits },
+                    edits,
                     sig: None,
                 };
                 clock = advance(clock, write.minted())?;
+                floors.push(held.floor(counter).unwrap_or(write.base));
                 record.fields.push(write);
                 places.push(owned);
                 held.finish(&prefix, &mut staged);
@@ -488,6 +501,8 @@ impl Txn<'_> {
                     answered: false,
                     left: u32::try_from(places.len()).unwrap_or(u32::MAX),
                     places: places.clone(),
+                    floors,
+                    since,
                 },
             )?;
             Ok((record, places))
@@ -528,6 +543,8 @@ impl Txn<'_> {
                     mutation: unsent.mutation,
                     record: unsent.record,
                     answered: unsent.answered,
+                    floors: unsent.floors,
+                    since: unsent.since,
                 })
                 .collect())
         })
@@ -636,14 +653,7 @@ impl Txn<'_> {
             }
             touched.0.clear();
             keys.delete(prefix.meta.clone());
-            for range in [
-                &prefix.pages,
-                &prefix.copy,
-                &prefix.events,
-                &prefix.rows,
-                &prefix.bases,
-                &prefix.pending,
-            ] {
+            for range in prefix.ranges() {
                 keys.delete_range(range.clone(), Prefix::end(range));
             }
             Ok(true)
@@ -841,7 +851,7 @@ impl Txn<'_> {
                         {
                             let searched = txn.searched(held, &place.0, &place.2)?;
                             again |= held.reauthored(counter);
-                            held.refuse(keys, &prefix, &mut staged, writer, counter)?;
+                            held.refuse(&prefix, &mut staged, writer, counter)?;
                             held.finish(&prefix, &mut staged);
                             txn.index(keys, &identity, Self::borrowed(place), held, &searched)?;
                         }
@@ -883,8 +893,9 @@ impl Txn<'_> {
         let mut fields: BTreeMap<Owned, Vec<(u64, u64)>> = BTreeMap::new();
         for unsent in &mut suffix {
             for write in &mut unsent.record.fields {
-                if let Edits::Positional { edits, .. } = &mut write.edits {
-                    renames.edits(edits);
+                match &mut write.edits {
+                    Edits::Positional { edits, .. } => renames.edits(edits),
+                    Edits::Resolved(edits) => renames.resolved(edits),
                 }
             }
             for (place, first) in unsent.places.iter().zip(unsent.record.clocks()) {
@@ -904,7 +915,7 @@ impl Txn<'_> {
             if let Some(held) =
                 self.take(keys, touched, identity, Self::borrowed(place), &prefix)?
             {
-                held.reclock(&prefix, &mut staged, Some(writer), moved, &renames)?;
+                held.reclock(keys, &prefix, &mut staged, Some(writer), moved, &renames)?;
                 held.finish(&prefix, &mut staged);
             }
         }
@@ -943,36 +954,17 @@ impl Txn<'_> {
             let searched = txn.searched(held_field, place.0, place.2)?;
             let before = held_field.records().counters();
             let answered = match held_field {
-                Held::Text(text) => {
-                    let name = text.meta.name.clone();
-                    let records = |counter: u64| -> Result<Vec<Change>, StorageError> {
-                        Ok(keys
-                            .field_record_read(&identity, counter)?
-                            .and_then(|unsent| {
-                                unsent
-                                    .record
-                                    .fields
-                                    .into_iter()
-                                    .find(|write| write.field == name)
-                            })
-                            .map_or_else(Vec::new, |write| match write.edits {
-                                Edits::Positional { edits, .. } => {
-                                    edits.into_iter().map(|edit| edit.change).collect()
-                                }
-                                Edits::Resolved(_) => Vec::new(),
-                            }))
-                    };
-                    text.stage(
-                        &prefix,
-                        &mut staged,
-                        answer,
-                        seq,
-                        pages,
-                        root.map(|(root, _)| root),
-                        held,
-                        &records,
-                    )?
-                }
+                Held::Text(text) => text.stage(
+                    keys,
+                    &prefix,
+                    &mut staged,
+                    writer,
+                    answer,
+                    seq,
+                    pages,
+                    root,
+                    held,
+                )?,
                 Held::Whole(whole) => whole.stage(
                     &prefix,
                     &mut staged,

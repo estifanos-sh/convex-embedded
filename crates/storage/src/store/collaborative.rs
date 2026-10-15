@@ -224,7 +224,7 @@ impl Txn<'_> {
             if let Some(held) = self.store().fields.lock().get(&resident) {
                 if held.meta().encode() == bytes {
                     return if held.meta().ready {
-                        Ok(held.overlay())
+                        held.overlay()
                     } else {
                         Err(pending(table, row, field))
                     };
@@ -240,7 +240,7 @@ impl Txn<'_> {
                 .filter(|meta| meta.ready)
                 .ok_or_else(|| pending(table, row, field))?;
             let writer = keys.field_replica_read(&identity)?.writer;
-            Ok(Held::open(keys, &prefix, meta, writer)?.overlay())
+            Held::open(keys, &prefix, meta, writer)?.overlay()
         })
     }
 }

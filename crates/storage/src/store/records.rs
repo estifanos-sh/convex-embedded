@@ -816,9 +816,9 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         }
         Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted")?,
         Table::FieldMeta
-        | Table::FieldPages
-        | Table::FieldCopy
-        | Table::FieldEvents
+        | Table::FieldOrder
+        | Table::FieldView
+        | Table::FieldGone
         | Table::FieldRecords
         | Table::FieldReplica
         | Table::FieldRows

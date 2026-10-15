@@ -1,21 +1,22 @@
 //! The device's field store under the sequenced protocol (`arch/protocol.md` v27 §4.1): per
-//! collaborative field, the canonical branch as field-scoped pages under a generation, the text's
-//! copy in chunks of a few kilobytes, the walker's events and the pending records, all in the
-//! store's own transactions; the overlay (canonical(S) and the pending records, by the rank law,
-//! §2.8) is what a mutation's handler reads. A record is authored against the overlay, held unsent
+//! collaborative field, its canonical version and its pending records, all in the store's own
+//! transactions; the overlay (canonical(S) and the pending records, by the rank law, §2.8) is what
+//! a mutation's handler reads. A plain text is held on the v2 engine (`arch/architecture-v2.md`
+//! §6, `shared`); every other kind whole, until wave 3 moves it. A record is authored against the overlay, held unsent
 //! until the replica sends its batch (author on send, §4.4), and resolved by the feed (merged) or
 //! by its push's answer (archived). `crates/sequence` is the engine; this module only keeps its
 //! state.
 
 mod codec;
-mod copy;
 mod held;
 mod kinds;
 mod meta;
+mod paged;
+mod prefix;
 mod records;
 mod renames;
 mod samples;
-mod text;
+mod shared;
 mod whole;
 mod writes;
 
@@ -27,10 +28,28 @@ pub(crate) use held::Held;
 pub use kinds::Kinds;
 pub use meta::Pinned;
 pub(crate) use meta::{Meta, Replica as Stored, Status, Unsent};
+pub(crate) use prefix::Prefix;
 pub(crate) use renames::Renames;
 pub(crate) use samples::Samples;
-pub(crate) use text::Prefix;
 pub(crate) use writes::Writes;
+
+/// The engine's failure as the store answers it: a write the API refuses, a bound crossed, or a
+/// state that does not hold what the engine expected.
+#[cold]
+#[inline(never)]
+pub(crate) fn engine(error: sequence::Error) -> crate::error::StorageError {
+    use crate::error::StorageError;
+    match error {
+        sequence::Error::Invalid(what) => StorageError::InvalidArgument(what),
+        sequence::Error::Limit(_) => {
+            StorageError::Inadmissible(crate::types::Refusal::LimitExceeded)
+        }
+        sequence::Error::Decode(refusal) => StorageError::Invariant(refusal.to_string()),
+        sequence::Error::Mismatch(what) | sequence::Error::Store(what) => {
+            StorageError::Invariant(what)
+        }
+    }
+}
 
 /// One collaborative field as the device addresses it: where the store files it, its name on the
 /// wire (a record's and the feed's field), and its declared kind.
@@ -88,6 +107,13 @@ pub struct Authored {
     pub mutation: String,
     pub record: Record,
     pub answered: bool,
+    /// Each field the record writes, the seq the replica's pin holds it at while the record is
+    /// unresolved: its base, or for a plain text the lowest base among the field's pending
+    /// records when it was authored (architecture v2 §3.5).
+    pub floors: Vec<u64>,
+    /// The oldest record the replica held unresolved when this one was authored (itself when
+    /// none), the device's counter: the records from it up to this one are what its `B` folds.
+    pub since: u64,
 }
 
 /// The replica as its records name it: its writer, the counter its next record takes, the clock

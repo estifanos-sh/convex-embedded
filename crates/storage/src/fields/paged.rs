@@ -1,0 +1,179 @@
+use std::ops::Bound;
+use std::sync::Arc;
+
+use rustc_hash::FxHashMap;
+use sequence::v2::{Key, Nodes, OrderPage, Page, Tree, ViewPage};
+use value::{Reader, Refusal, Writer as Bytes};
+
+use super::prefix::Prefix;
+use super::writes::Writes;
+use crate::error::StorageError;
+use crate::keyspace::Keys;
+
+#[cold]
+#[inline(never)]
+fn missing(key: &Key) -> sequence::Error {
+    sequence::Error::Store(format!("no page at {key:?}"))
+}
+
+#[cold]
+#[inline(never)]
+fn refused(refusal: &Refusal) -> sequence::Error {
+    sequence::Error::Store(format!("a field's page: {refusal}"))
+}
+
+/// A plain text's pages as one operation reads and writes them (architecture v2 §6.1): rows of
+/// `[FieldOrder]` and `[FieldView]` under the field's generation, each at its page's key. What the
+/// operation writes is readable at once and staged with its other writes. A row the trees stop
+/// reaching is listed in `[FieldGone]` under the version that stopped it, never deleted in the
+/// step that stopped it, so the meta the store last committed reaches only stored rows; the next
+/// step deletes what the steps before it listed (`reclaim`).
+pub(crate) struct Paged<'a, 'k> {
+    keys: &'a Keys<'k>,
+    prefix: &'a Prefix,
+    generation: u32,
+    version: u64,
+    fresh: FxHashMap<Key, Arc<Page>>,
+    gone: Vec<Key>,
+    pub(crate) writes: Writes,
+}
+
+impl<'a, 'k> Paged<'a, 'k> {
+    pub(crate) fn new(keys: &'a Keys<'k>, prefix: &'a Prefix, generation: u32) -> Self {
+        Self {
+            keys,
+            prefix,
+            generation,
+            version: 0,
+            fresh: FxHashMap::default(),
+            gone: Vec::new(),
+            writes: Writes::default(),
+        }
+    }
+
+    /// The version every later write is stamped with.
+    pub(crate) fn stamp(&mut self, version: u64) {
+        self.version = version;
+    }
+
+    /// Writes `page`, read from a snapshot, at its own key.
+    pub(crate) fn put(&mut self, key: Key, page: Page) {
+        self.writes
+            .put(self.prefix.page(self.generation, &key), page.encode());
+        self.fresh.insert(key, Arc::new(page));
+    }
+
+    /// Delete every row the steps before this one listed, and the list: none is reached by the
+    /// meta the store holds. Then list what this step retired.
+    pub(crate) fn finish(mut self, staged: &mut Writes) -> Result<(), StorageError> {
+        Self::reclaim(self.keys, self.prefix, staged)?;
+        for (at, key) in std::mem::take(&mut self.gone).iter().enumerate() {
+            let mut row = Prefix::at(&self.prefix.gone, self.version);
+            row.extend_from_slice(&u32::try_from(at).unwrap_or(u32::MAX).to_be_bytes());
+            let mut out = Bytes::new();
+            out.byte(0);
+            out.bytes(&self.prefix.page(self.generation, key));
+            self.writes.put(row, out.finish());
+        }
+        self.writes.append(staged);
+        Ok(())
+    }
+
+    /// The whole of generation `generation` is gone once the step that swapped past it commits.
+    pub(crate) fn drop_generation(&mut self, generation: u32) {
+        for (at, tree) in [Tree::Order, Tree::View].into_iter().enumerate() {
+            let mut row = Prefix::at(&self.prefix.gone, self.version);
+            row.extend_from_slice(&(u32::MAX - u32::try_from(at).unwrap_or(0)).to_be_bytes());
+            let lower = self.prefix.pages(tree, generation);
+            let mut out = Bytes::new();
+            out.byte(1);
+            out.bytes(&lower);
+            out.bytes(&Prefix::end(&lower));
+            self.writes.put(row, out.finish());
+        }
+    }
+
+    /// The deletes of every row `[FieldGone]` lists, and of the list.
+    pub(crate) fn reclaim(
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+    ) -> Result<(), StorageError> {
+        let end = Prefix::end(&prefix.gone);
+        let mut listed = false;
+        let mut failed = None;
+        keys.visit(
+            Bound::Included(prefix.gone.as_slice()),
+            Bound::Excluded(end.as_slice()),
+            lsm::Order::Asc,
+            usize::MAX,
+            &mut |_, bytes| {
+                listed = true;
+                let mut reader = Reader::new(bytes);
+                let read = (|| -> Result<(), Refusal> {
+                    if reader.tag(2)? == 0 {
+                        staged.delete(reader.bytes()?);
+                    } else {
+                        let lower = reader.bytes()?;
+                        staged.range(lower, reader.bytes()?);
+                    }
+                    reader.finish()
+                })();
+                if let Err(refusal) = read {
+                    failed = Some(StorageError::Decode {
+                        expected: "a field's reclaim list",
+                        index: 0,
+                        got: refusal.to_string(),
+                    });
+                }
+            },
+        )?;
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        if listed {
+            staged.range(prefix.gone.clone(), end);
+        }
+        Ok(())
+    }
+}
+
+impl Nodes for Paged<'_, '_> {
+    fn read(&self, key: &Key) -> Result<Arc<Page>, sequence::Error> {
+        if let Some(page) = self.fresh.get(key) {
+            return Ok(Arc::clone(page));
+        }
+        let bytes = self
+            .keys
+            .read(&self.prefix.page(self.generation, key))
+            .map_err(|error| sequence::Error::Store(error.to_string()))?
+            .ok_or_else(|| missing(key))?;
+        let page = match key.position.tree {
+            Tree::Order => Page::Order(OrderPage::decode(&bytes).map_err(|it| refused(&it))?),
+            Tree::View => Page::View(ViewPage::decode(&bytes).map_err(|it| refused(&it))?),
+        };
+        Ok(Arc::new(page))
+    }
+
+    fn write(&mut self, page: Page) -> Result<Key, sequence::Error> {
+        let position = match &page {
+            Page::Order(page) => page.position.clone(),
+            Page::View(page) => page.position.clone(),
+        };
+        let key = Key {
+            position,
+            version: self.version,
+        };
+        self.put(key.clone(), page);
+        Ok(key)
+    }
+
+    fn retire(&mut self, key: &Key) -> Result<(), sequence::Error> {
+        if self.fresh.remove(key).is_some() {
+            self.writes.delete(self.prefix.page(self.generation, key));
+        } else {
+            self.gone.push(key.clone());
+        }
+        Ok(())
+    }
+}

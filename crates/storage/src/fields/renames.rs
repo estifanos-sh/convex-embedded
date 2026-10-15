@@ -1,4 +1,5 @@
-use sequence::{Change, Edit, Fix, Id, Step, Writer};
+use sequence::v2::{EditForm, TextEdit};
+use sequence::{v2, Change, Edit, Fix, Id, Step, Writer};
 
 /// The ids a `Clock` answer or a reclaim moves (§2.1): each record of the retried suffix mints from
 /// a new first clock, and every id it minted moves with it, from writer `from` to `to` (the same
@@ -142,6 +143,33 @@ impl Renames {
                 | Change::Count { .. }
                 | Change::Cell { .. }
                 | Change::Clear => {}
+            }
+        }
+    }
+
+    /// The writer a reclaim moves from and the fresh one it moves to; none for a `Clock` answer.
+    pub(crate) fn writers(&self) -> Option<(Writer, Writer)> {
+        (self.from != self.to).then_some((self.from, self.to))
+    }
+
+    /// A text's v2 edits: every id they mint or name. A range's ends are renamed alone, since a
+    /// range is the run between them in the branch, whatever ids it holds.
+    pub(crate) fn resolved(&self, edits: &mut [v2::Edit]) {
+        for edit in edits {
+            if let EditForm::Text(edit) = &mut edit.form {
+                match edit {
+                    TextEdit::Insert {
+                        left, right, first, ..
+                    } => {
+                        self.parent(left);
+                        self.parent(right);
+                        self.id(first);
+                    }
+                    TextEdit::Delete(range) => {
+                        self.id(&mut range.first);
+                        self.id(&mut range.last);
+                    }
+                }
             }
         }
     }

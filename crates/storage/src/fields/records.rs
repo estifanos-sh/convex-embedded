@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use super::meta::Pending;
-use super::text::Prefix;
+use super::prefix::Prefix;
 use super::writes::Writes;
 use crate::error::StorageError;
 use crate::keyspace::Keys;

@@ -20,10 +20,11 @@ use sequence::{Canon, Diff, Edit, Entry, Fix, Lanes, Own, Pager, Path, Row, Stat
 use value::Value;
 
 use super::codec::Codec;
+use super::engine;
 use super::meta::{Meta, Pending};
+use super::prefix::Prefix;
 use super::records::Records;
 use super::renames::Renames;
-use super::text::{engine, Prefix};
 use super::writes::Writes;
 use super::Fed;
 use crate::error::StorageError;
