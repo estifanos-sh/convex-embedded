@@ -10,7 +10,7 @@ import { decodeEntry, decodeResolved } from "../../src/sequence/op";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { Writer } from "../../src/sequence/id";
+import { Id as Ident, Writer } from "../../src/sequence/id";
 import { Diff } from "../../src/sequence/diff";
 import type { Change, Record as Pushed } from "../../src/sequence/op";
 import { Collect } from "../../src/sequence/v2/collect";
@@ -18,11 +18,12 @@ import { FOLD } from "../../src/sequence/v2/integrate";
 import { Mint } from "../../src/sequence/v2/mint";
 import { Edit } from "../../src/sequence/v2/ops";
 import { Tag } from "../../src/sequence/v2/tag";
-import { Text } from "../../src/sequence/v2/text";
+import { type TextEdit, Text } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
 import type { Id, MutationCtx } from "../../src/component/server";
 import { Branch } from "../../src/component/sequenced/branch";
 import { Bytes } from "../../src/component/sequenced/bytes";
+import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Folds } from "../../src/component/sequenced/folds";
@@ -64,13 +65,17 @@ const SECRET = new Uint8Array(32).fill(7);
 
 class Device {
   readonly text = new Text(0);
-  readonly mint: Mint;
+  mint: Mint;
   known = 0;
   next = 0;
   readonly inflight: Rec[] = [];
+  /** Its replica's root, which every writer a reclaim gives it keeps. */
+  readonly root: string;
+  reclaims = 0;
 
-  constructor(readonly writer: Writer) {
+  constructor(public writer: Writer) {
     this.mint = new Mint(writer, 0);
+    this.root = writer.hex;
   }
 
   /** The pin it would send: its lowest in-flight base, or the seq it holds. */
@@ -127,6 +132,7 @@ export class Simulation {
   readonly push = new Spent();
   readonly batch = new Spent();
   pushes = 0;
+  reclaimed = 0;
   /** Every queued write's compiled bytes, in push order: a cut drain must queue what an uncut one does. */
   readonly digest = createHash("sha256");
   /** The counters whose run on the deployment writes otherwise than its device did. */
@@ -246,8 +252,80 @@ export class Simulation {
     return drain;
   }
 
+  /**
+   * G2's reclaim: device `w` types `txns` offline while its pushed records are placed, learns
+   * them, then takes a fresh writer under its root (a copy of its store pushed under its replica):
+   * the records it typed offline move to the fresh writer, each id they minted renamed to it, its
+   * old writer's runs, overrides and marks become the fresh writer's own, and it pushes them.
+   */
+  async reclaim(w: number, txns: readonly Txn[]): Promise<void> {
+    const device = this.devices[w] as Device;
+    const moved: Rec[] = [];
+    for (const txn of txns) {
+      const rec = Simulation.#record(device, txn.patches);
+      if (rec === undefined) continue;
+      device.take(rec);
+      moved.push(rec);
+    }
+    if (moved.length === 0) return;
+    await this.sequence(w);
+    const old = device.writer;
+    device.reclaims += 1;
+    const fresh = Writer.replica(`d${w}r${device.reclaims}`);
+    const from = (moved[0] as Rec).clock;
+    const rename = (id: Ident): Ident =>
+      id.writer.equals(old) && id.clock >= from ? new Ident(fresh, id.clock) : id;
+    const renamed = (edit: TextEdit): TextEdit =>
+      edit.kind === "insert"
+        ? {
+            kind: "insert",
+            left: edit.left === undefined ? undefined : rename(edit.left),
+            right: edit.right === undefined ? undefined : rename(edit.right),
+            first: rename(edit.first),
+            text: edit.text,
+          }
+        : {
+            kind: "delete",
+            range: {
+              first: rename(edit.range.first),
+              last: rename(edit.range.last),
+              frame: edit.range.frame,
+            },
+          };
+    device.inflight.length = 0;
+    for (const rec of moved)
+      device.inflight.push({
+        ...rec,
+        edits: rec.edits.map((edit) =>
+          edit.form.kind === "text"
+            ? new Edit(edit.container, { kind: "text", edit: renamed(edit.form.edit) })
+            : edit,
+        ),
+      });
+    device.text.reattribute(old, fresh);
+    device.writer = fresh;
+    device.mint = new Mint(fresh, device.mint.clock);
+    device.moved();
+    await this.deployment.run("unpin", async (ctx: MutationCtx) => {
+      for (const pin of await ctx.db
+        .query("pins")
+        .withIndex("by_writer_and_field", (q) => q.eq("writer", old.hex))
+        .collect())
+        await ctx.db.delete(pin._id);
+    });
+    await this.pins();
+    const recs = [...device.inflight];
+    const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) => {
+      const base = new Base(ctx.db, SECRET);
+      for (const rec of recs) await this.#push(ctx, base, device, rec);
+    });
+    this.push.add(spent);
+    this.reclaimed += 1;
+  }
+
   /** One record's push: `B` read, compiled and queued. */
   async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
+    await Ancestry.file(ctx.db, device.root, device.writer);
     const read = await base.read(
       FIELD,
       undefined,
@@ -555,14 +633,20 @@ export class Simulation {
     writers: number,
     k: number,
     limit = Number.POSITIVE_INFINITY,
+    reclaim = 0,
   ): Promise<Record<string, unknown>> {
     const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
     const loaded = { txns: read.txns.slice(0, limit) };
     const simulation = new Simulation(writers, k);
     await simulation.start();
     const started = performance.now();
-    for (const [at, txn] of loaded.txns.entries())
-      await simulation.author(at % writers, txn.patches);
+    for (let at = 0; at < loaded.txns.length; at++) {
+      const txn = loaded.txns[at] as Txn;
+      if (reclaim > 0 && at % reclaim === reclaim - 1) {
+        await simulation.reclaim(at % writers, loaded.txns.slice(at, at + 5));
+        at += 4;
+      } else await simulation.author(at % writers, txn.patches);
+    }
     await simulation.drain();
     const ms = performance.now() - started;
     const head = await simulation.head();
@@ -597,6 +681,7 @@ export class Simulation {
       ...simulation.outcomes,
       converged: `${converged}/${writers}`,
       pushes: simulation.pushes,
+      reclaimed: simulation.reclaimed,
       batches: simulation.batches,
       push: per(simulation.push, simulation.pushes),
       frameKb: +(simulation.frame / 1024 / Math.max(simulation.pushes, 1)).toFixed(1),

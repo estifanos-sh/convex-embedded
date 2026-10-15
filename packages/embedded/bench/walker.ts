@@ -19,6 +19,8 @@
  *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
  * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the component's text path
  *   over an in-memory deployment that counts every transaction (`walker/component.ts`);
+ * - `v2 reclaim <writers> <k> <patches|all> <every> <trace.json>...` is `v2 component` with the
+ *   device of every `every`-th record taking a fresh writer under its root once it is placed (G2);
  * - `v2 drain <online> <records> <every> <call,...> <trace.json>...` types `online` records, then
  *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
@@ -221,6 +223,12 @@ if (command === "replay") {
   for (const path of paths)
     process.stdout.write(
       `${JSON.stringify(await Simulation.replay(path, Number(writers), Number(k), limit === "all" ? Number.POSITIVE_INFINITY : Number(limit)))}\n`,
+    );
+} else if (command === "v2" && rest[0] === "reclaim" && rest.length > 5) {
+  const [, writers, k, limit, every, ...paths] = rest;
+  for (const path of paths)
+    process.stdout.write(
+      `${JSON.stringify(await Simulation.replay(path, Number(writers), Number(k), limit === "all" ? Number.POSITIVE_INFINITY : Number(limit), Number(every)))}\n`,
     );
 } else if (command === "v2" && rest[0] === "drain" && rest.length > 5) {
   const [, online, records, every, calls, ...paths] = rest;

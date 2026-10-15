@@ -1,11 +1,14 @@
 import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
-import type { Writer } from "../../sequence/id";
+import { Writer } from "../../sequence/id";
+import { decodeResolved } from "../../sequence/op";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Hashes } from "../../sequence/v2/view";
 import type { Meter } from "../meter";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Branch, type Cursor, type Folded } from "./branch";
+import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
+import { Log } from "./log";
 import { Store } from "./store";
 import { Tracks } from "./tracks";
 
@@ -67,6 +70,11 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     mates: (counter: number) => Folded | undefined,
   ): Promise<Resumed<D>> {
     if (span === undefined) return { cursor: undefined, folds: [], pin: base };
+    const succeeded = await this.#succeeded(writer, base);
+    if (succeeded !== undefined) {
+      const folds = [...succeeded, ...(await this.#folds(writer, span.since, span.counter, mates))];
+      return { cursor: undefined, folds, pin: Math.min(base, ...folds.map((held) => held.base)) };
+    }
     const row = await this.#row(writer);
     const cursor =
       row !== null && row.base === base && row.since === span.since && row.through < span.counter
@@ -80,6 +88,30 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     );
     const pin = Math.min(cursor?.pin ?? base, ...folds.map((folded) => folded.base));
     return { cursor: cursor === undefined ? undefined : this.#cursor(writer, cursor), folds, pin };
+  }
+
+  /**
+   * For a writer a reclaim gave its replica, the entries the writers it succeeded placed past
+   * `base`, in order, as they placed them: the records its device held pending when it authored
+   * the record, which its `B` folds first (§3.5). A reclaim is rare, so this reads the log past the
+   * base, and its `B` takes no cursor.
+   */
+  async #succeeded(writer: Writer, base: number): Promise<Folded[] | undefined> {
+    const ancestors = await new Ancestry(this.db).of(writer);
+    if (ancestors.length === 0) return undefined;
+    const out: Folded[] = [];
+    for (const row of await new Log(this.db, this.field).rows(base, Number.MAX_SAFE_INTEGER)) {
+      const owner = new Writer(Bytes.of(row.head?.writer ?? row.writer));
+      if (row.changes === undefined || !ancestors.some((held) => held.equals(owner))) continue;
+      out.push({
+        counter: row.head?.counter ?? row.counter,
+        base: row.base,
+        pin: row.pin ?? row.base,
+        edits: decodeResolved(Bytes.of(row.changes)),
+        writer: owner,
+      });
+    }
+    return out;
   }
 
   /** The records `from..to` (exclusive), in order: a batch-mate as it will merge, else its row. */
@@ -135,7 +167,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     since: number,
     through: number,
   ): Promise<void> {
-    if (through < since) return;
+    if (through < since || (await new Ancestry(ctx.db).of(writer)).length > 0) return;
     const db = ctx.db;
     const fold = new Folds(db, field);
     const old = await fold.#row(writer);

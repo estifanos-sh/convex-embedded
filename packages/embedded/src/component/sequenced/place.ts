@@ -12,6 +12,7 @@ import type { Head, Placing, Row } from "./fields";
 import { Retention } from "./retention";
 import { Drops } from "./drops";
 import { Search } from "./search";
+import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
@@ -39,6 +40,11 @@ export class Place {
   ): Promise<void> {
     const head = Descent.open(this.ctx.db, doc);
     const meter = new Meter(this.ctx);
+    const moved = await this.#reclaim(
+      head,
+      doc,
+      waiting.map(({ record }) => record.writer),
+    );
     const rows: Row[] = [];
     let seq = doc.seq;
     for (const [at, { record, entry }] of waiting.entries()) {
@@ -61,7 +67,7 @@ export class Place {
       rows.push(await head.run((text) => Place.#drop(text, at, dropped)));
     }
     await head.run((text) => Drops.purge(text, floor));
-    await this.#publish(doc, head, { seq, rows }, floor);
+    await this.#publish(doc, head, { seq, rows }, floor, moved);
     await retention.collect(doc.field, floor, meter);
   }
 
@@ -74,6 +80,35 @@ export class Place {
     for (const held of [...text.overrides, ...text.marks])
       writers.set(held.writer.hex, held.writer);
     for (const writer of writers.values()) Collect.expire(text, writer, floor);
+  }
+
+  /**
+   * Re-attribute to each of `writers` the runs, overrides and FIX 4 marks of the writers its root
+   * pushed as before a reclaim, which no batch has moved yet (§3.5): its records are placed on its
+   * whole branch. Answers the head's moved writers, or `undefined` when none moved now. A reclaim
+   * is rare, and each re-attribution walks the order once.
+   */
+  async #reclaim(
+    head: Descent,
+    doc: Head,
+    writers: readonly ArrayBuffer[],
+  ): Promise<string[] | undefined> {
+    const moved = new Set(doc.moved ?? []);
+    const ancestry = new Ancestry(this.ctx.db);
+    let changed = false;
+    const seen = new Set<string>();
+    for (const bytes of writers) {
+      const writer = new Writer(Bytes.of(bytes));
+      if (seen.has(writer.hex)) continue;
+      seen.add(writer.hex);
+      for (const ancestor of await ancestry.of(writer)) {
+        if (moved.has(ancestor.hex)) continue;
+        await head.run((text) => text.reattribute(ancestor, writer));
+        moved.add(ancestor.hex);
+        changed = true;
+      }
+    }
+    return changed ? [...moved] : undefined;
   }
 
   /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
@@ -102,7 +137,13 @@ export class Place {
     const head = Descent.open(this.ctx.db, doc);
     const seq = doc.seq + 1;
     const row = await head.run((text) => Place.#place(text, record, seq));
-    await this.#publish(doc, head, { seq, rows: [row] }, doc.floor);
+    // Every placement moves the floor as far as the pins, holds and queued records below it allow,
+    // so a field only hosted writes reach still passes a released pin; collecting below it is left
+    // to the batches. The reads stop below where the floor would move, meeting only a replica
+    // standing that far behind.
+    const floor = await new Retention(this.ctx).floor(doc, seq);
+    await head.run((text) => Place.#expire(text, floor));
+    await this.#publish(doc, head, { seq, rows: [row] }, floor);
   }
 
   /** Place `record` at `seq`: its entry as the log keeps it. */
@@ -146,7 +187,13 @@ export class Place {
   }
 
   /** Write the version the placements reached: its rows, its root, its log page and the head. */
-  async #publish(doc: Head, head: Descent, { seq, rows }: Placed, floor: number): Promise<void> {
+  async #publish(
+    doc: Head,
+    head: Descent,
+    { seq, rows }: Placed,
+    floor: number,
+    moved?: string[],
+  ): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
     const store = head.store;
@@ -162,6 +209,7 @@ export class Place {
       floor,
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
+      ...(moved === undefined ? {} : { moved }),
     });
     if (doc.search !== undefined)
       await new Search(this.ctx).write(doc.search, await head.run((read) => read.render()));

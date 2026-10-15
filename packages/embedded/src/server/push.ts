@@ -356,7 +356,7 @@ export class Push {
       await ctx.runMutation(
         this.installation.component.sequencer.fold,
         { writer, since, counters },
-        { transactionLimits: await meter.residual(Meter.SETTLE) },
+        { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
       );
       return to;
     } catch {

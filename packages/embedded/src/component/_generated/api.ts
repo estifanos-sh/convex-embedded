@@ -25,6 +25,7 @@ import type * as replicas from "../replicas.js";
 import type * as rev from "../rev.js";
 import type * as revision from "../revision.js";
 import type * as rows from "../rows.js";
+import type * as sequenced_ancestry from "../sequenced/ancestry.js";
 import type * as sequenced_answers from "../sequenced/answers.js";
 import type * as sequenced_base from "../sequenced/base.js";
 import type * as sequenced_batch from "../sequenced/batch.js";
@@ -98,6 +99,7 @@ const fullApi: ApiFromModules<{
   rev: typeof rev;
   revision: typeof revision;
   rows: typeof rows;
+  "sequenced/ancestry": typeof sequenced_ancestry;
   "sequenced/answers": typeof sequenced_answers;
   "sequenced/base": typeof sequenced_base;
   "sequenced/batch": typeof sequenced_batch;

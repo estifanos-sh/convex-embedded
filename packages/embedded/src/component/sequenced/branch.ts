@@ -13,6 +13,7 @@ import { Lazy, Summary } from "../../sequence/v2/summary";
 import { Tag } from "../../sequence/v2/tag";
 import { type Mark, type Roots as Tops2, Text } from "../../sequence/v2/text";
 import type { Doc, QueryCtx } from "../server";
+import { Ancestry } from "./ancestry";
 import { Bytes as Buffers } from "./bytes";
 import { Log } from "./log";
 import { Store } from "./store";
@@ -26,6 +27,8 @@ export interface Folded {
   /** Its floor: its own overrides at or below it stand out of its frame. */
   readonly pin: number;
   readonly edits: readonly Edit[];
+  /** A writer the branch's writer succeeded by a reclaim, which placed it past the base. */
+  readonly writer?: Writer;
 }
 
 /** A fold cursor a read resumes from: the records it folded, and its text, opened when read. */
@@ -52,6 +55,9 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         folded: number;
         text: Text;
         store: Store<D>;
+        /** The writers it succeeded, and whether their runs are its own yet. */
+        ancestors: readonly Writer[];
+        moved: boolean;
       }
     | undefined;
 
@@ -96,13 +102,33 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       held.folded > start + folds.length
     ) {
       const opened =
-        cursor === undefined ? await this.canonical(writer, base, this.space) : await cursor.open();
-      held = { base, cursor: cursor?.key, folded: start, ...opened };
+        cursor === undefined
+          ? await this.canonical(writer, base, this.space)
+          : { ...(await cursor.open()), ancestors: [] };
+      held = { base, cursor: cursor?.key, folded: start, moved: false, ...opened };
       this.#held = held;
     }
-    for (; held.folded < start + folds.length; held.folded++)
-      Branch.fold(held.text, writer, folds[held.folded - start] as Folded, held.folded);
+    for (; held.folded < start + folds.length; held.folded++) {
+      const folded = folds[held.folded - start] as Folded;
+      if (folded.writer === undefined) Branch.#move(held, writer);
+      Branch.fold(held.text, folded.writer ?? writer, folded, held.folded);
+    }
+    Branch.#move(held, writer);
     return held;
+  }
+
+  /**
+   * A reclaimed writer's runs, overrides and marks become its successor's own (§3.5), once the
+   * records it placed past the base are folded as its own.
+   */
+  static #move(
+    this: void,
+    held: { text: Text; ancestors: readonly Writer[]; moved: boolean },
+    writer: Writer,
+  ): void {
+    if (held.moved) return;
+    held.moved = true;
+    for (const ancestor of held.ancestors) held.text.reattribute(ancestor, writer);
   }
 
   /** The writer's records `counters` as their rows hold them, one range a run of counters. */
@@ -162,36 +188,46 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * `C_w(seq)`: canonical at `seq` with the writer's overrides, read through a store of the shared
-   * tree, or of `space` over it (a fold's).
+   * tree, or of `space` over it (a fold's), and the writers it succeeded, whose entries it placed as
+   * their own and whose runs `branch` makes its own.
    */
   async canonical(
     writer: Writer,
     seq: number,
     space?: string,
-  ): Promise<{ text: Text; store: Store<D> }> {
+  ): Promise<{ text: Text; store: Store<D>; ancestors: readonly Writer[] }> {
     const version = await new Tops(this.db, this.field).at(seq);
     const store =
       space === undefined
         ? new Store(this.db, this.field, "", version.seq)
         : new Store(this.db, this.field, space, version.seq, "");
     const text = await Branch.open(store, version.roots, version.held);
+    const ancestors = await new Ancestry(this.db).of(writer);
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
-      Branch.step(text, writer, row);
-    return { text, store };
+      Branch.step(text, writer, row, ancestors);
+    return { text, store, ancestors };
   }
 
   /** One logged entry, as the writer's branch takes it: placed when its own, applied otherwise. */
-  static step(this: void, text: Text, writer: Writer, row: Doc<"logPages">["rows"][number]): void {
+  static step(
+    this: void,
+    text: Text,
+    writer: Writer,
+    row: Doc<"logPages">["rows"][number],
+    ancestors: readonly Writer[] = [],
+  ): void {
     const entry = decodeEntry(Buffers.of(row.entry));
     const owner = entry.headOf?.writer ?? entry.writer;
-    if (owner.equals(writer) && row.changes !== undefined) {
+    // A reclaimed writer's entries are placed as its own, then re-attributed with its runs.
+    const own = owner.equals(writer) || ancestors.some((ancestor) => ancestor.equals(owner));
+    if (own && row.changes !== undefined) {
       const op = { next: 0 };
       for (const edit of decodeResolved(Buffers.of(row.changes)))
         if (edit.form.kind === "text")
           text.place(
             edit.form.edit,
             {
-              writer,
+              writer: owner,
               base: row.base,
               pin: row.pin ?? row.base,
               seq: entry.seq,

@@ -47,6 +47,8 @@ export default defineSchema({
         fixed: v.number(),
       }),
     ),
+    /** A text's: the writers whose runs a reclaim has moved to their successors (hex). */
+    moved: v.optional(v.array(v.string())),
     /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
     roots: v.optional(v.bytes()),
     /** A text's standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
@@ -188,8 +190,8 @@ export default defineSchema({
     clock: v.number(),
     merged: v.boolean(),
     /**
-     * A text's: its writer's pin when the record was authored, at which the sequencer expires the
-     * writer's overrides before placing it, as its `B` did (§3.5).
+     * A text's, and only a text's: the record's floor, `min(base, bases of the writer's records it
+     * folds)`, at which every placement of it frames its writer's branch (§3.5).
      */
     pin: v.optional(v.number()),
     /**
@@ -311,6 +313,20 @@ export default defineSchema({
   })
     .index("by_writer_and_field", ["writer", "field"])
     .index("by_field_and_seq", ["field", "seq"]),
+  /**
+   * The writers a replica's root has pushed as, each beside the one it succeeded (`prior`): a
+   * reclaim gives the replica a fresh writer under the same root (§P6), which takes every run and
+   * override of the writers before it as its own (architecture v2 §3.5). Written once, by the
+   * writer's first admitted push; never changed.
+   */
+  ancestry: defineTable({
+    root: v.string(),
+    writer: v.bytes(),
+    hex: v.string(),
+    prior: v.optional(v.bytes()),
+  })
+    .index("by_root", ["root"])
+    .index("by_hex", ["hex"]),
   /**
    * Each writer's admission (§P6): its cursor, its clock and the receipts above what its device
    * acknowledged. A replica's writer is its device's; a field's hosted writer has one too.

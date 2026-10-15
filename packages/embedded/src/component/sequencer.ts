@@ -16,6 +16,7 @@ import {
   effectsValidator,
   errorValidator,
 } from "./sequenced/answers";
+import { Ancestry } from "./sequenced/ancestry";
 import { Base, type Batched } from "./sequenced/base";
 import { Batch } from "./sequenced/batch";
 import { Bytes } from "./sequenced/bytes";
@@ -220,6 +221,7 @@ export const enqueue = mutation({
     if (answered !== undefined) return await follow(answered);
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
+    await Ancestry.file(ctx.db, args.root, new Writer(writer));
     const insertions = new Insertions(ctx.db);
     for (const { table, id, ordinal, lineage } of args.inserted)
       await insertions.insert({ table, id, ordinal }, replicas.record.counter, args.root, lineage);
@@ -327,6 +329,8 @@ export const fold = mutation({
   returns: v.null(),
   handler: async (ctx, { writer, since, counters }) => {
     const author = new Writer(Bytes.of(writer));
+    // Only a text's record keeps its floor (`pin`): the fields it names are the call's texts, found
+    // without reading a head, which every sequencer batch writes.
     const bases = new Map<string, number>();
     for (const counter of counters)
       for await (const row of ctx.db
@@ -334,13 +338,9 @@ export const fold = mutation({
         .withIndex("by_hex_and_counter_and_field", (q) =>
           q.eq("hex", author.hex).eq("counter", counter),
         ))
-        bases.set(row.field, row.base);
+        if (row.pin !== undefined) bases.set(row.field, row.base);
     const through = Math.max(...counters);
-    for (const [field, base] of bases) {
-      const head = await new Fields(ctx.db).row(field);
-      if (head !== null && (head.kind === undefined || head.kind.kind === "text"))
-        await Folds.write(ctx, field, author, base, since, through);
-    }
+    for (const [field, base] of bases) await Folds.write(ctx, field, author, base, since, through);
     return null;
   },
 });
