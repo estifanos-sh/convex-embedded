@@ -111,8 +111,9 @@ export class Opfs {
    */
   async database(path: string, suffixes: readonly string[]): Promise<void> {
     const paths = suffixes.map((suffix) => `${path}${suffix}`).filter((at) => !this.byPath.has(at));
+    const root = await this.root();
     const acquired = await Promise.allSettled(
-      paths.map(async (at) => ({ path: at, sync: await this.sync(at) })),
+      paths.map(async (at) => ({ path: at, sync: await this.acquire(root, at) })),
     );
     const failure = acquired.find((result) => result.status === "rejected");
     if (failure !== undefined) {
@@ -175,11 +176,6 @@ export class Opfs {
       opfs_remove_file: () => -1,
       opfs_size: () => -1,
     };
-  }
-
-  private async sync(path: string): Promise<SyncAccessHandle> {
-    const root = await this.root();
-    return await this.acquire(root, path);
   }
 
   private hold(path: string, sync: SyncAccessHandle): SyncAccessHandle {
