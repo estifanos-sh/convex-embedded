@@ -1,0 +1,305 @@
+/**
+ * The component's text path in one process (architecture v2 §11 G5–G13): devices typing a trace
+ * as records of the v2 engine, each pushed through the component's own classes over an in-memory
+ * deployment that counts every transaction (`deployment.ts`), the sequencer placing them in
+ * batches, and every device learning the log as the feed carries it. Prints one JSON line per run:
+ * convergence, outcomes, and what pushes and batches read and wrote.
+ */
+import { decodeRoots } from "../../src/sequence/v2/roots";
+import { decodeEntry, decodeResolved } from "../../src/sequence/op";
+import { readFileSync } from "node:fs";
+
+import { Writer } from "../../src/sequence/id";
+import { Diff } from "../../src/sequence/diff";
+import type { Change, Record as Pushed } from "../../src/sequence/op";
+import { FOLD } from "../../src/sequence/v2/integrate";
+import { Mint } from "../../src/sequence/v2/mint";
+import { Edit } from "../../src/sequence/v2/ops";
+import { Tag } from "../../src/sequence/v2/tag";
+import { Text } from "../../src/sequence/v2/text";
+import { Hashes } from "../../src/sequence/v2/view";
+import type { Id, MutationCtx } from "../../src/component/server";
+import { Branch } from "../../src/component/sequenced/branch";
+import { Bytes } from "../../src/component/sequenced/bytes";
+import { Base } from "../../src/component/sequenced/base";
+import { Compile } from "../../src/component/sequenced/compile";
+import { Place } from "../../src/component/sequenced/place";
+import { Store } from "../../src/component/sequenced/store";
+import { Writes } from "../../src/component/sequenced/writes";
+import { Deployment, Spent } from "./deployment";
+
+interface Txn {
+  readonly patches: readonly (readonly [number, number, string])[];
+}
+
+/** A record in flight: its counter, base, edits and the value its device wrote. */
+interface Rec {
+  readonly counter: number;
+  readonly base: number;
+  readonly clock: number;
+  readonly edits: readonly Edit[];
+  readonly written: string;
+}
+
+const FIELD = "notes|n1|body";
+const SECRET = new Uint8Array(32).fill(7);
+
+class Device {
+  readonly text = new Text(0);
+  readonly mint: Mint;
+  known = 0;
+  next = 0;
+  readonly inflight: Rec[] = [];
+
+  constructor(readonly writer: Writer) {
+    this.mint = new Mint(writer, 0);
+  }
+
+  /** Its `B`: canonical with every record in flight folded as its own. */
+  overlay(): Text {
+    const text = this.text.clone();
+    this.inflight.forEach((rec, at) => {
+      const op = { next: 0 };
+      for (const edit of rec.edits)
+        if (edit.form.kind === "text")
+          text.place(
+            edit.form.edit,
+            { writer: this.writer, base: rec.base, seq: FOLD + at, own: true, names: false },
+            op,
+          );
+    });
+    return text;
+  }
+}
+
+export class Simulation {
+  readonly deployment = new Deployment();
+  readonly devices: Device[];
+  readonly outcomes = { merge: 0, head: 0, none: 0 };
+  readonly push = new Spent();
+  readonly batch = new Spent();
+  pushes = 0;
+  /** Bytes of the frames the pushes' tokens carried. */
+  frame = 0;
+  batches = 0;
+
+  constructor(
+    writers: number,
+    private readonly k: number,
+  ) {
+    this.devices = Array.from({ length: writers }, (_, at) => new Device(Writer.replica(`d${at}`)));
+  }
+
+  async start(): Promise<void> {
+    await this.deployment.run("start", (ctx: MutationCtx) =>
+      new Writes(ctx.db).start(FIELD, undefined, { table: "notes", rowId: "n1", field: "body" }),
+    );
+  }
+
+  /** Device `w` types `patches` as one record, pushed at once. */
+  async author(w: number, patches: Txn["patches"]): Promise<void> {
+    const device = this.devices[w] as Device;
+    const overlay = device.overlay();
+    const before = [...overlay.render()];
+    const after = [...before];
+    for (const [index, remove, insert] of patches) {
+      const pos = Math.min(index, after.length);
+      after.splice(pos, Math.min(remove, after.length - pos), ...insert);
+    }
+    // The device authors by the write law, as the deployment compiles: a diff of the value.
+    const changes: Change[] = Diff.textChanges(before.join(""), after.join(""));
+    if (changes.length === 0) return;
+    const clock = device.mint.clock;
+    const edits = overlay
+      .resolve(
+        changes,
+        {
+          writer: device.writer,
+          base: device.known,
+          seq: FOLD + device.inflight.length,
+          own: true,
+          names: false,
+        },
+        device.mint,
+      )
+      .map((edit) => new Edit(0, { kind: "text", edit }));
+    if (edits.length === 0) return;
+    const rec: Rec = {
+      counter: device.next++,
+      base: device.known,
+      clock,
+      edits,
+      written: overlay.render(),
+    };
+    await this.#push(device, rec);
+    device.inflight.push(rec);
+    if (device.inflight.length >= this.k) await this.sequence(w);
+  }
+
+  /** One record's push: `B` read in the query, compiled and queued in the mutation. */
+  async #push(device: Device, rec: Rec): Promise<void> {
+    const pending = device.inflight.map((held) => held.counter);
+    const read = await this.deployment.run("prepare", async (ctx: MutationCtx) =>
+      new Base(ctx.db, SECRET).read(
+        FIELD,
+        undefined,
+        device.writer.bytes,
+        rec.base,
+        pending,
+        new Map(),
+      ),
+    );
+    const record: Pushed = {
+      counter: rec.counter,
+      clock: rec.clock,
+      fields: [
+        {
+          field: new TextEncoder().encode(FIELD),
+          base: rec.base,
+          edits: { kind: "resolved", edits: rec.edits },
+        },
+      ],
+    };
+    const compiled = Compile.of(record, device.writer, [
+      { field: FIELD, base: read.result, written: rec.written },
+    ]);
+    this.outcomes[compiled.outcome] += 1;
+    this.frame += read.result.frame?.byteLength ?? 0;
+    const queued = await this.deployment.run("enqueue", async (ctx: MutationCtx) => {
+      for (const write of compiled.queued) {
+        const id = await ctx.db.insert("records", {
+          field: write.field,
+          writer: Bytes.buffer(device.writer.bytes),
+          hex: device.writer.hex,
+          counter: rec.counter,
+          base: write.base,
+          clock: write.clock,
+          merged: compiled.outcome === "merge",
+          changes: Bytes.buffer(write.changes),
+        });
+        await ctx.db.insert("queue", { field: write.field, record: id, needs: write.needs });
+      }
+    });
+    this.pushes += 1;
+    this.push.add(read.spent);
+    this.push.add(queued.spent);
+  }
+
+  /** The sequencer places what is queued; device `w` then learns the head. */
+  async sequence(w: number): Promise<void> {
+    for (;;) {
+      const queued = [...this.deployment.tables.table("queue").docs.values()];
+      if (queued.length === 0) break;
+      const placed = await this.deployment.run("batch", async (ctx: MutationCtx) => {
+        const doc = await ctx.db
+          .query("heads")
+          .withIndex("by_field", (q) => q.eq("field", FIELD))
+          .unique();
+        if (doc === null) throw new Error("no head");
+        const waiting = [];
+        for (const { _id } of queued.slice(0, 32)) {
+          const held = await ctx.db.get(_id as Id<"queue">);
+          const record = held === null ? null : await ctx.db.get(held.record);
+          if (held !== null && record !== null) waiting.push({ record, entry: held._id });
+        }
+        await new Place(ctx).batch(doc, waiting);
+      });
+      this.batches += 1;
+      this.batch.add(placed.spent);
+    }
+    this.learn(w);
+  }
+
+  /** Device `w` applies every entry up to the head: its own placed, the others applied. */
+  learn(w: number): void {
+    const device = this.devices[w] as Device;
+    const rows = [...this.deployment.tables.table("logPages").docs.values()]
+      .flatMap(
+        (page) =>
+          page.rows as { seq: number; base: number; changes?: ArrayBuffer; entry: ArrayBuffer }[],
+      )
+      .filter((row) => row.seq > device.known)
+      .sort((a, b) => a.seq - b.seq);
+    for (const row of rows) {
+      const entry = decodeEntry(Bytes.of(row.entry));
+      const owner = entry.headOf?.writer ?? entry.writer;
+      if (owner.equals(device.writer)) {
+        const op = { next: 0 };
+        for (const edit of decodeResolved(Bytes.of(row.changes ?? new ArrayBuffer(0))))
+          if (edit.form.kind === "text")
+            device.text.place(
+              edit.form.edit,
+              { writer: device.writer, base: row.base, seq: row.seq, own: true, names: true },
+              op,
+            );
+        device.inflight.shift();
+      } else
+        entry.resolved.forEach((op, index) => {
+          if (op.form.kind === "text")
+            device.text.apply(op.form.op, new Tag(row.seq, index), entry.headOf?.writer);
+        });
+      device.known = row.seq;
+    }
+  }
+
+  async drain(): Promise<void> {
+    for (const [w, device] of this.devices.entries())
+      if (device.inflight.length > 0) await this.sequence(w);
+    for (const w of this.devices.keys()) this.learn(w);
+  }
+
+  /** The head's text and root, read whole. */
+  async head(): Promise<{ text: string; root: string }> {
+    const { result } = await this.deployment.run("head", async (ctx: MutationCtx) => {
+      const doc = await ctx.db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", FIELD))
+        .unique();
+      if (doc?.roots === undefined) throw new Error("no head");
+      const text = await Branch.open(
+        new Store(ctx.db, FIELD, "", doc.seq),
+        decodeRoots(Bytes.of(doc.roots)),
+      );
+      return { text: text.render(), root: Bytes.hex(text.root(new Hashes())) };
+    });
+    return result;
+  }
+
+  static async replay(path: string, writers: number, k: number): Promise<Record<string, unknown>> {
+    const loaded = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const simulation = new Simulation(writers, k);
+    await simulation.start();
+    const started = performance.now();
+    for (const [at, txn] of loaded.txns.entries())
+      await simulation.author(at % writers, txn.patches);
+    await simulation.drain();
+    const ms = performance.now() - started;
+    const head = await simulation.head();
+    let converged = 0;
+    for (const device of simulation.devices)
+      if (
+        device.text.render() === head.text &&
+        Bytes.hex(device.text.root(new Hashes())) === head.root
+      )
+        converged += 1;
+    const per = (spent: Spent, count: number) => ({
+      docs: +(spent.documentsRead / Math.max(count, 1)).toFixed(1),
+      kb: +(spent.bytesRead / 1024 / Math.max(count, 1)).toFixed(1),
+      writes: +(spent.documentsWritten / Math.max(count, 1)).toFixed(1),
+    });
+    return {
+      trace: path,
+      writers,
+      k,
+      ...simulation.outcomes,
+      converged: `${converged}/${writers}`,
+      pushes: simulation.pushes,
+      batches: simulation.batches,
+      push: per(simulation.push, simulation.pushes),
+      frameKb: +(simulation.frame / 1024 / Math.max(simulation.pushes, 1)).toFixed(1),
+      batch: per(simulation.batch, simulation.batches),
+      rows: simulation.deployment.tables.counts(),
+      ms,
+    };
+  }
+}

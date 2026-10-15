@@ -1,23 +1,18 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
-import { Digest, Pager } from "../../sequence/digest";
+import { Pager } from "../../sequence/digest";
 import { Writer } from "../../sequence/id";
 import type { Own } from "../../sequence/lanes";
 import { decodeEdits, decodeEntry } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { State } from "../../sequence/state";
-import { Delta, scalars } from "../../sequence/text/delta";
-import { Pieces } from "../../sequence/text/pieces";
-import { type Logged, type Pending, Push, Record } from "../../sequence/text/push";
+import { Order } from "../../sequence/v2/order";
 import type { Doc, QueryCtx } from "../server";
 import type { Based } from "./answers";
+import { Branch, type Folded } from "./branch";
 import { Bytes } from "./bytes";
-import { Copy } from "./copy";
-import { Fields } from "./fields";
-import { Log } from "./log";
 import { Owns } from "./owns";
-import { Rows } from "./rows";
 import { Secret } from "./secret";
 import { Placements } from "./placements";
 import { States } from "./states";
@@ -26,7 +21,7 @@ import { View, type Viewed } from "./view";
 
 /** A record of the batch whose `B` is read, as it merges when its push runs, by field. */
 export type Batched =
-  | { readonly kind: "text"; readonly pending: Pending }
+  | { readonly kind: "text"; readonly folded: Folded }
   | { readonly kind: "state"; readonly own: Own };
 
 /** The key a batched record's write of one field is held under. */
@@ -35,25 +30,18 @@ export function batchedKey(counter: number, field: string): string {
 }
 
 /**
- * A field's `B` as the last read of it in a batch's prepare folded it: the pending list it read
- * (one list, grown by each batch-mate), how much of it was folded, the base, and the fold. A
- * text's keeps its pieces over canonical(base) and that state's root, from which its root is
- * named (`Pieces`).
+ * A field's `B` as the last read of it in a batch's prepare folded it, a kind other than text: the
+ * pending list it read (one list, grown by each batch-mate), how much of it was folded, the base,
+ * and the fold.
  */
 type Fold = {
   readonly pending: readonly number[];
   readonly folded: number;
   readonly base: number;
-} & (
-  | {
-      readonly kind: "text";
-      readonly text: string;
-      readonly needs: number;
-      readonly pieces: Pieces;
-      readonly canonical: Uint8Array | undefined;
-    }
-  | { readonly kind: "state"; readonly viewed: Viewed; readonly canonical: Uint8Array | undefined }
-);
+  readonly kind: "state";
+  readonly viewed: Viewed;
+  readonly canonical: Uint8Array | undefined;
+};
 
 /**
  * `B` for a record queued for the sequencer (protocol §4.2, §4.4): canonical at its authored base,
@@ -82,10 +70,8 @@ export class Base {
    * records read the same bases and the same branch, each document once.
    */
   readonly #versions = new Map<string, Versions>();
-  /** Each text field's log rows read so far, by seq. */
-  readonly #logs = new Map<string, Map<number, Logged>>();
-  /** Each text field's copy, which keeps the canonical texts read so far. */
-  readonly #copies = new Map<string, Copy>();
+  /** Each text field's branch, which a later batch-mate's read of the field folds on from. */
+  readonly #branches = new Map<string, Branch>();
 
   constructor(
     private readonly db: QueryCtx["db"],
@@ -106,7 +92,12 @@ export class Base {
       .fixed(Bytes.u64(read.base))
       .fixed(Bytes.u64(read.needs))
       .bytes(Bytes.of(read.root ?? new ArrayBuffer(0)));
-    if (read.text !== undefined) hasher.fixed(Uint8Array.of(0)).text(read.text);
+    if (read.text !== undefined)
+      hasher
+        .fixed(Uint8Array.of(0))
+        .text(read.text)
+        .bytes(Bytes.of(read.frame ?? new ArrayBuffer(0)))
+        .fixed(Bytes.u64(read.folded ?? 0));
     else
       hasher
         .fixed(Uint8Array.of(1))
@@ -141,13 +132,51 @@ export class Base {
     batch: ReadonlyMap<string, Batched>,
     rooted = false,
   ): Promise<Based> {
+    if (kind === undefined || kind.kind === "text") {
+      const unsealed = await this.#text(field, writer, base, pending, batch);
+      return { ...unsealed, token: this.seal(writer, field, unsealed) };
+    }
     const fold =
       this.#more(field, writer, base, pending, batch) ??
-      (kind === undefined || kind.kind === "text"
-        ? await this.#text(field, writer, base, pending, batch, rooted)
-        : await this.#state(field, kind, writer, base, pending, batch, rooted));
+      (await this.#state(field, kind, writer, base, pending, batch, rooted));
     const unsealed = this.#hold(field, pending, base, fold, rooted);
     return { ...unsealed, token: this.seal(writer, field, unsealed) };
+  }
+
+  /**
+   * A text's `B` (architecture v2 §2.1): canonical at `base` with the writer's overrides, and the
+   * records `pending` names folded on, in counter order: a batch-mate as it will merge, any other
+   * as its row holds it, merged or Head'ed. A field's branch stays across the batch's reads, so a
+   * later batch-mate's read folds only the records since.
+   */
+  async #text(
+    field: string,
+    writer: Uint8Array,
+    base: number,
+    pending: readonly number[],
+    batch: ReadonlyMap<string, Batched>,
+  ): Promise<Omit<Based, "token">> {
+    const author = new Writer(writer);
+    const branch = this.#branches.get(field) ?? new Branch(this.db, field);
+    this.#branches.set(field, branch);
+    const unread = pending.filter((counter) => !batch.has(batchedKey(counter, field)));
+    const rows = new Map(
+      (await branch.folds(author, unread)).map((folded) => [folded.counter, folded]),
+    );
+    const folds: Folded[] = [];
+    for (const counter of pending) {
+      const mate = batch.get(batchedKey(counter, field));
+      const folded = mate?.kind === "text" ? mate.folded : rows.get(counter);
+      if (folded !== undefined) folds.push(folded);
+    }
+    const read = await branch.read(author, base, folds);
+    return {
+      base,
+      text: read.text,
+      frame: Bytes.buffer(read.frame),
+      folded: folds.length,
+      needs: base,
+    };
   }
 
   /** The last fold of `field` carried on over the batch-mates `pending` gained since. */
@@ -160,18 +189,11 @@ export class Base {
   ): Fold | undefined {
     const held = this.#folds.get(field);
     if (held === undefined || held.pending !== pending || held.base !== base) return undefined;
-    let fold: Fold = held.kind === "text" ? { ...held, pieces: held.pieces.clone() } : held;
+    let fold: Fold = held;
     for (const counter of pending.slice(held.folded)) {
       const mate = batch.get(batchedKey(counter, field));
       if (mate === undefined) continue;
-      if (mate.kind === "text" && fold.kind === "text" && mate.pending.base === base) {
-        const delta = mate.pending.changes.reduce(
-          (sum, change) => sum.compose(Delta.of(change)),
-          new Delta(),
-        );
-        Push.place(fold.pieces, writer, mate.pending);
-        fold = { ...fold, text: delta.apply(fold.text) };
-      } else if (mate.kind === "state" && fold.kind === "state") {
+      if (mate.kind === "state") {
         const viewed = View.more(fold.viewed, mate.own);
         if (viewed === undefined) return undefined;
         fold = { ...fold, viewed };
@@ -191,8 +213,6 @@ export class Base {
     this.#folds.set(field, { ...fold, pending, folded: pending.length, base });
     const root = rooted ? this.#root(field, fold) : undefined;
     const named = root === undefined ? {} : { root: Bytes.buffer(root) };
-    if (fold.kind === "text")
-      return { base: fold.base, text: fold.text, needs: fold.needs, ...named };
     return {
       base: fold.viewed.base,
       state: Bytes.buffer(States.encode(fold.viewed.state)),
@@ -208,27 +228,10 @@ export class Base {
    * on it, and otherwise hashed by the field's pager, which a batch-mate's fold carries on from.
    */
   #root(field: string, fold: Fold): Uint8Array | undefined {
-    if (fold.kind === "text")
-      return fold.canonical === undefined ? undefined : fold.pieces.root(fold.canonical);
     if (fold.viewed.lanes === undefined && fold.canonical !== undefined) return fold.canonical;
     const pager = this.#pagers.get(field) ?? new Pager();
     this.#pagers.set(field, pager);
     return pager.root(fold.viewed.state);
-  }
-
-  /**
-   * canonical(`seq`)'s visible root, as its log entry carries it (an empty field's at seq 0):
-   * nothing once the log no longer keeps that entry.
-   */
-  static async canonical(
-    this: void,
-    rows: Rows,
-    seq: number,
-    empty: () => Uint8Array,
-  ): Promise<Uint8Array | undefined> {
-    if (seq === 0) return empty();
-    const row = await rows.at(seq);
-    return row === undefined ? undefined : decodeEntry(row.entry).root;
   }
 
   /** canonical(`seq`)'s visible root, as its log entry carries it, read with `versions`. */
@@ -247,25 +250,20 @@ export class Base {
     return held;
   }
 
-  #copyOf(field: string): Copy {
-    const held = this.#copies.get(field) ?? new Copy(this.db, field);
-    this.#copies.set(field, held);
-    return held;
-  }
-
-  #logOf(field: string): Map<number, Logged> {
-    const held = this.#logs.get(field) ?? new Map<number, Logged>();
-    this.#logs.set(field, held);
-    return held;
-  }
-
   /**
    * `B` of a field no head row holds yet: empty, at seq 0, and unsealed: it names nothing the
    * deployment holds, and a write on it starts the field, which a head that exists refuses.
    */
   static empty(this: void, kind: Kind | undefined): Based {
     if (kind === undefined || kind.kind === "text")
-      return { base: 0, text: "", needs: 0, token: "", root: Bytes.buffer(Digest.text(undefined)) };
+      return {
+        base: 0,
+        text: "",
+        frame: Bytes.buffer(Branch.frame(new Order(0))),
+        folded: 0,
+        needs: 0,
+        token: "",
+      };
     const state = new State(kind);
     return {
       base: 0,
@@ -337,111 +335,6 @@ export class Base {
         ? undefined
         : this.#held.get(`${hex}\u0000${batchedKey(counter, field)}`),
     );
-  }
-
-  async #text(
-    field: string,
-    writer: Uint8Array,
-    base: number,
-    pending: readonly number[],
-    batch: ReadonlyMap<string, Batched>,
-    rooted: boolean,
-  ): Promise<Fold> {
-    const db = this.db;
-    const hex = new Writer(writer).hex;
-    const copy = this.#copyOf(field);
-    const log = this.#logOf(field);
-    const [read, held] = await Promise.all([
-      copy.text(base),
-      this.#records(writer, field, pending, batch),
-    ]);
-    // A base the copy no longer keeps (its device fell that far behind) is read at the oldest it
-    // does, as the deployment rebuilds there: the record is judged on what the field still holds,
-    // and its `B` names that seq, so it settles Head where the bytes alone would match.
-    let at = base;
-    let text = read;
-    if (text === undefined) {
-      const oldest = await copy.oldest();
-      if (oldest === undefined || oldest <= base)
-        throw new EmbeddedInvariantError("sequencer: a base below the copy's oldest");
-      at = oldest;
-      text = await copy.text(at);
-      if (text === undefined) throw new EmbeddedInvariantError("sequencer: the copy's oldest base");
-    }
-    const seqs = await this.#past(field, writer, pending, held, batch, base);
-    for (const row of await new Log(db, field).at(seqs.filter((seq) => !log.has(seq))))
-      log.set(row.seq, Fields.logged(row));
-    const past = seqs.flatMap((seq) => {
-      const row = log.get(seq);
-      return row === undefined || row.seq <= at ? [] : [row];
-    });
-    const records: Pending[] = [];
-    const settled = new Set<number>();
-    for (const logged of past)
-      if (Push.mine(logged, hex)) {
-        records.push(Push.settled(logged));
-        settled.add(logged.head?.counter ?? logged.counter);
-      }
-    const rows = new Rows(db, field, at, log);
-    const canonical = rooted
-      ? await Base.canonical(rows, at, () => Digest.text(undefined))
-      : undefined;
-    for (const [index, counter] of pending.entries()) {
-      const batched = batch.get(batchedKey(counter, field));
-      const record = held[index];
-      if (settled.has(counter)) continue;
-      if (batched !== undefined) {
-        if (batched.kind === "text") records.push(batched.pending);
-      } else if (record !== undefined)
-        records.push({
-          merged: record.merged,
-          counter,
-          base: record.base,
-          clock: record.clock,
-          changes: Record.parse(Bytes.of(record.changes)),
-          removed: record.removed,
-        });
-    }
-    if (records.length === 0)
-      return {
-        pending,
-        folded: 0,
-        base: at,
-        kind: "text",
-        text,
-        needs: at,
-        pieces: new Pieces(scalars(text)),
-        canonical,
-      };
-    // Each record stands on its own base, as its device's overlay holds it; only where the copy no
-    // longer keeps the base (`at` past it) does a record standing below `at` stand, on the branch,
-    // on the state there, as the deployment's view clamps it.
-    const kept = at > base ? at : 0;
-    const standing = records.map((record) => ({ ...record, base: Math.max(record.base, kept) }));
-    const floor = await rows.floor(
-      writer,
-      Math.min(at, ...standing.map((record) => record.base)),
-      kept,
-    );
-    let length: number | undefined;
-    if (floor - 1 === at) length = scalars(text);
-    else if (floor - 1 === 0) length = scalars((await copy.text(0)) ?? "");
-    else length = (await rows.at(floor - 1))?.length;
-    if (length === undefined) throw new EmbeddedInvariantError("sequencer: a branch below the log");
-    const since = await rows.since(floor - 1);
-    const ahead = Push.ahead(writer, at, text, { length, logged: since, floor }, standing);
-    // The sequencer places this record on its writer's branch from the oldest of these bases: the
-    // log must keep it until then.
-    return {
-      pending,
-      folded: 0,
-      base: at,
-      kind: "text",
-      text: ahead.text,
-      needs: Math.min(at, floor - 1),
-      pieces: ahead.pieces,
-      canonical,
-    };
   }
 
   async #state(

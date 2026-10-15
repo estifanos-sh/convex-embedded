@@ -93,6 +93,12 @@ export const baseValidator = v.object({
   base: v.number(),
   root: v.optional(v.bytes()),
   text: v.optional(v.string()),
+  /**
+   * A text's: `B`'s order (`Branch.frame`), which its compile resolves the run's write on, and how
+   * many of the writer's records `B` folds, after which the record stands.
+   */
+  frame: v.optional(v.bytes()),
+  folded: v.optional(v.number()),
   state: v.optional(v.bytes()),
   fixes: v.optional(v.bytes()),
   token: v.string(),

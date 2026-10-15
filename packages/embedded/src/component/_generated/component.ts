@@ -362,6 +362,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             base: {
               base: number;
               fixes?: ArrayBuffer;
+              folded?: number;
+              frame?: ArrayBuffer;
               needs: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;
@@ -443,6 +445,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             base?: {
               base: number;
               fixes?: ArrayBuffer;
+              folded?: number;
+              frame?: ArrayBuffer;
               needs: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;
@@ -527,6 +531,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             base: {
               base: number;
               fixes?: ArrayBuffer;
+              folded?: number;
+              frame?: ArrayBuffer;
               needs: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;
@@ -673,6 +679,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 base: {
                   base: number;
                   fixes?: ArrayBuffer;
+                  folded?: number;
+                  frame?: ArrayBuffer;
                   needs: number;
                   root?: ArrayBuffer;
                   state?: ArrayBuffer;
@@ -791,13 +799,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           dropped: number;
           floor: number;
           level: null | number;
-          pages: number;
           pin: null | number;
-          reused: number;
           root: ArrayBuffer;
           seq: number;
-          stored: number;
-          written: number;
         },
         Name
       >;
@@ -816,6 +820,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             base?: {
               base: number;
               fixes?: ArrayBuffer;
+              folded?: number;
+              frame?: ArrayBuffer;
               needs: number;
               root?: ArrayBuffer;
               state?: ArrayBuffer;

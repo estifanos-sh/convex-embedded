@@ -1,12 +1,12 @@
+import { resolvedBytes } from "../../sequence/op";
 import type { Value } from "convex/values";
 
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
-import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
 import { editBytes, minted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
-import { Record } from "../../sequence/text/push";
+import { Mint } from "../../sequence/v2/mint";
 import type { MutationCtx, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Base } from "./base";
@@ -67,16 +67,25 @@ export class Hosted {
     const admission = fresh ? null : await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;
     const clock = admission?.clock ?? 0;
-    const edits = Compile.edits(
-      { field: this.field, kind: this.kind, base: read, written },
-      this.writer,
-      clock,
-    );
-    if (edits.length === 0) return;
-    const changes = editBytes(edits);
+    const write = { field: this.field, kind: this.kind, base: read, written };
+    let changes: Uint8Array;
+    let count: number;
+    let mints: number;
+    if (read.text !== undefined) {
+      const edits = Compile.text(write, this.writer, new Mint(this.writer, clock));
+      changes = resolvedBytes(edits);
+      count = edits.length;
+      mints = edits.reduce((sum, edit) => sum + edit.minted, 0);
+    } else {
+      const edits = Compile.edits(write, this.writer, clock);
+      changes = editBytes(edits);
+      count = edits.length;
+      mints = edits.reduce((sum, edit) => sum + minted(edit), 0);
+    }
+    if (count === 0) return;
     const fields = {
       readyThrough: counter,
-      clock: clock + edits.reduce((sum, edit) => sum + minted(edit), 0),
+      clock: clock + mints,
       receipts: [],
     };
     if (admission === null)
@@ -91,7 +100,6 @@ export class Hosted {
       clock,
       merged: true,
       changes: Bytes.buffer(changes),
-      removed: read.text === undefined ? "" : Diff.removed(read.text, Record.parse(changes)),
       ...(read.fixes === undefined ? {} : { fixes: read.fixes }),
     });
   }

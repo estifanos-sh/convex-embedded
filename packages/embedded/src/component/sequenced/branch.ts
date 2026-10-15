@@ -1,0 +1,227 @@
+import { decodeEntry, decodeResolved } from "../../sequence/op";
+import { Reader } from "../../lib/reader";
+import { Writer as Bytes } from "../../lib/writer";
+import { Id, Writer } from "../../sequence/id";
+import type { Override } from "../../sequence/v2/frame";
+import { FOLD } from "../../sequence/v2/integrate";
+import type { Edit } from "../../sequence/v2/ops";
+import { CAP, Child, Order, OrderPage } from "../../sequence/v2/order";
+import type { Run } from "../../sequence/v2/run";
+import { Key, Memory, Position } from "../../sequence/v2/store";
+import { Lazy, Summary } from "../../sequence/v2/summary";
+import { Tag } from "../../sequence/v2/tag";
+import { type Mark, type Roots as Tops2, Text } from "../../sequence/v2/text";
+import type { Doc, QueryCtx } from "../server";
+import { Bytes as Buffers } from "./bytes";
+import { Log } from "./log";
+import { Store } from "./store";
+import { Tops } from "./tops";
+
+/** A record of the writer, as a branch folds it: its counter, base and edits. */
+export interface Folded {
+  readonly counter: number;
+  readonly base: number;
+  readonly edits: readonly Edit[];
+}
+
+/**
+ * A writer's branch of a text (architecture v2 §2.1): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
+ * newest version at or below S, its pages read whole (the handler reads the whole value), then the
+ * entries of S's batch through S: the writer's own placed as it placed them, so they keep their
+ * overrides, and every other writer's applied. `O` is the writer's records the branch lacks, each
+ * placed as its own in counter order past every entry (`FOLD`), so a record is known to every
+ * later one. Nothing recurses: no record is replayed at its own base.
+ */
+export class Branch {
+  /** The last branch read, which a later batch-mate's read at the same base folds on from. */
+  #held: { base: number; folded: number; text: Text } | undefined;
+
+  constructor(
+    private readonly db: QueryCtx["db"],
+    readonly field: string,
+  ) {}
+
+  /**
+   * `B` at `base` with `folds`, the writer's records the branch lacks, in counter order: its text
+   * and its frame. A read at the base the last read stood on, folding on from it, folds only the
+   * records past those it folded.
+   */
+  async read(
+    writer: Writer,
+    base: number,
+    folds: readonly Folded[],
+  ): Promise<{ readonly text: string; readonly frame: Uint8Array }> {
+    let held = this.#held;
+    if (held === undefined || held.base !== base || held.folded > folds.length) {
+      held = { base, folded: 0, text: await this.canonical(writer, base) };
+      this.#held = held;
+    }
+    for (; held.folded < folds.length; held.folded++)
+      Branch.fold(held.text, writer, folds[held.folded] as Folded, held.folded);
+    return { text: held.text.render(), frame: Branch.frame(held.text.order) };
+  }
+
+  /** The writer's records `counters` as their rows hold them, one range a run of counters. */
+  async folds(writer: Writer, counters: readonly number[]): Promise<Folded[]> {
+    const out: Folded[] = [];
+    const sorted = [...counters].sort((a, b) => a - b);
+    for (let at = 0; at < sorted.length;) {
+      const low = sorted[at] as number;
+      let high = low;
+      while (sorted[at + 1] === high + 1) high = sorted[++at] as number;
+      at++;
+      for await (const row of this.db
+        .query("records")
+        .withIndex("by_hex_and_counter_and_field", (q) =>
+          q.eq("hex", writer.hex).gte("counter", low).lte("counter", high),
+        ))
+        if (row.field === this.field)
+          out.push({
+            counter: row.counter,
+            base: row.base,
+            edits: decodeResolved(Buffers.of(row.changes)),
+          });
+    }
+    return out;
+  }
+
+  /** The writer's own runs' overrides and FIX 4 marks, as the order's runs carry them. */
+  static tracks(this: void, order: Order): { overrides: Override[]; marks: Mark[] } {
+    const overrides: Override[] = [];
+    const spans = new Map<string, { writer: Writer; seq: number; first: Id; last: Id }>();
+    for (const run of order.runs()) {
+      const under = run.under;
+      if (under !== undefined)
+        overrides.push({ writer: run.author, first: run.first, under, placed: run.placed });
+      for (const [writer, seq] of run.authored) {
+        const key = `${writer.hex}:${seq}`;
+        const held = spans.get(key);
+        if (held === undefined) spans.set(key, { writer, seq, first: run.first, last: run.last });
+        else held.last = run.last;
+      }
+    }
+    return { overrides, marks: [...spans.values()] };
+  }
+
+  /** The text whose version is `roots`, its pages read through `store`. */
+  static async open(this: void, store: Store, roots: Tops2): Promise<Text> {
+    await store.load(Store.tops(roots));
+    const text = Text.open(0, store, roots, [], []);
+    const { overrides, marks } = Branch.tracks(text.order);
+    text.overrides = overrides;
+    text.marks = marks;
+    return text;
+  }
+
+  /** `C_w(seq)`: canonical at `seq` with the writer's overrides. */
+  async canonical(writer: Writer, seq: number): Promise<Text> {
+    const version = await new Tops(this.db, this.field).at(seq);
+    const text = await Branch.open(new Store(this.db, this.field, "", version.seq), version.roots);
+    for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
+      Branch.step(text, writer, row);
+    return text;
+  }
+
+  /** One logged entry, as the writer's branch takes it: placed when its own, applied otherwise. */
+  static step(this: void, text: Text, writer: Writer, row: Doc<"logPages">["rows"][number]): void {
+    const entry = decodeEntry(Buffers.of(row.entry));
+    const owner = entry.headOf?.writer ?? entry.writer;
+    if (owner.equals(writer) && row.changes !== undefined) {
+      const op = { next: 0 };
+      for (const edit of decodeResolved(Buffers.of(row.changes)))
+        if (edit.form.kind === "text")
+          text.place(
+            edit.form.edit,
+            { writer, base: row.base, seq: entry.seq, own: true, names: false },
+            op,
+          );
+      return;
+    }
+    entry.resolved.forEach((op, index) => {
+      if (op.form.kind === "text")
+        text.apply(op.form.op, new Tag(entry.seq, index), entry.headOf?.writer);
+    });
+  }
+
+  /** Fold the writer's record `folded`, the `at`-th of its `O`, onto `text`. */
+  static fold(this: void, text: Text, writer: Writer, folded: Folded, at: number): void {
+    const op = { next: 0 };
+    for (const edit of folded.edits)
+      if (edit.form.kind === "text")
+        text.place(
+          edit.form.edit,
+          { writer, base: folded.base, seq: FOLD + at, own: true, names: false },
+          op,
+        );
+  }
+
+  /**
+   * B's order as the token's frame carries it: its runs in leaf pages under branch pages, every
+   * page in the engine's codec. `opt(key summary lazy) count lp(page)*`.
+   */
+  static frame(this: void, order: Order): Uint8Array {
+    const memory = new Memory();
+    const runs = order.runs();
+    let level: Child[] = [];
+    for (let at = 0; at < runs.length; at += CAP) {
+      const held = runs.slice(at, at + CAP);
+      const first = (held[0] as Run).first;
+      const page = new OrderPage(new Position("order", 0, 0, first.bytes), undefined, {
+        kind: "leaf",
+        runs: held,
+      });
+      const summary = Summary.sum(held.map((run) => Summary.of(run)));
+      level.push(new Child(memory.write(page), summary, new Lazy()));
+    }
+    for (let height = 1; level.length > 1 || height === 1; height++) {
+      if (level.length === 0) break;
+      const next: Child[] = [];
+      for (let at = 0; at < level.length; at += CAP) {
+        const children = level.slice(at, at + CAP);
+        const anchor = (children[0] as Child).key.position.anchor;
+        const page = new OrderPage(new Position("order", 0, height, anchor), undefined, {
+          kind: "branch",
+          children,
+        });
+        const summary = Summary.sum(children.map((child) => child.summary));
+        next.push(new Child(memory.write(page), summary, new Lazy()));
+      }
+      level = next;
+    }
+    const top = level[0];
+    const pages: Uint8Array[] = [];
+    const stack = top === undefined ? [] : [top.key];
+    for (;;) {
+      const key = stack.pop();
+      if (key === undefined) break;
+      const page = memory.read(key);
+      for (const child of Store.children(page)) stack.push(child);
+      pages.push(page.encode());
+    }
+    return Bytes.encode((out) => {
+      if (top === undefined) out.byte(0);
+      else {
+        out.byte(1);
+        top.key.write(out);
+        top.summary.write(out);
+        top.lazy.write(out);
+      }
+      out.count(pages.length);
+      for (const page of pages) out.bytes(page);
+    });
+  }
+
+  /** The order a frame carries. */
+  static order(this: void, frame: Uint8Array): Order {
+    const reader = new Reader(frame);
+    const top =
+      reader.tag(2) === 0
+        ? undefined
+        : new Child(Key.read(reader), Summary.read(reader), Lazy.read(reader));
+    const memory = new Memory();
+    const count = reader.count();
+    for (let at = 0; at < count; at++) memory.write(OrderPage.decode(reader.bytes().slice()));
+    reader.finish();
+    return Order.open(0, memory, top);
+  }
+}

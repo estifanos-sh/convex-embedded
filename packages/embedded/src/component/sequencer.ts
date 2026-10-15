@@ -3,8 +3,9 @@ import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Writer } from "../sequence/id";
+import { decodeResolved, encodeHead } from "../sequence/op";
+import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
 import type { Canon } from "../sequence/op";
-import { Digest } from "../sequence/digest";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
@@ -36,6 +37,7 @@ import { Replicas } from "./sequenced/replicas";
 import { searchValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
+import { Texts } from "./sequenced/texts";
 import { Unfold } from "./sequenced/unfold";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
@@ -578,10 +580,22 @@ export const render = query({
       rows.map(async ({ table, rowId, fields }) => {
         const held = await rendered.row(table, rowId);
         const lineage = held.lineage ?? rowId;
+        // A text's value is its head's view, read from the head and its live view rows.
+        const texts = new Map<string, { ref: string; seq: number; value: string }>();
+        for (const head of await ctx.db
+          .query("heads")
+          .withIndex("by_table_and_rowid_and_name", (q) => q.eq("table", table).eq("rowId", rowId))
+          .collect())
+          if (head.name !== undefined && head.roots !== undefined)
+            texts.set(head.name, {
+              ref: head.field,
+              seq: head.seq,
+              value: await Texts.value(ctx.db, head.field, decodeRoots(Bytes.of(head.roots))),
+            });
         return {
           lineage,
           fields: fields.map(({ field }) => {
-            const shown = held.fields.get(field);
+            const shown = held.fields.get(field) ?? texts.get(field);
             const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
             const seq = shown?.seq ?? 0;
             return {
@@ -638,12 +652,23 @@ export const feed = query({
     const newest = Math.max(reached, seq);
     return {
       entries: rows.map((row) => row.entry),
-      heads: rows.flatMap((row) =>
-        row.head === undefined || row.own === undefined ? [] : [{ seq: row.seq, own: row.own }],
-      ),
+      heads: rows.flatMap((row) => {
+        if (row.head === undefined) return [];
+        if (row.own !== undefined) return [{ seq: row.seq, own: row.own }];
+        if (row.changes === undefined) return [];
+        // A text Head's record form: its resolved edits, which its writer places as its own.
+        const own = encodeHead({
+          base: row.base,
+          clock: 0,
+          edits: new Uint8Array(0),
+          fixes: new Uint8Array(0),
+          resolved: decodeResolved(Bytes.of(row.changes)),
+        });
+        return [{ seq: row.seq, own: Bytes.buffer(own) }];
+      }),
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
-      kept: (doc?.spans?.bases ?? doc?.state?.bases ?? [])[0]?.seq ?? 0,
+      kept: doc?.roots === undefined ? ((doc?.state?.bases ?? [])[0]?.seq ?? 0) : doc.floor,
     };
   },
 });
@@ -690,9 +715,7 @@ export const open = mutation({
     capabilities.check(identity, field, seq, cap, doc.floor);
     const hex = new Writer(Bytes.of(writer)).hex;
     const hold = await Snapshots.open(ctx.db, doc, hex);
-    const text = doc.kind === undefined || doc.kind.kind === "text";
-    const top =
-      doc.top === undefined ? undefined : { id: Bytes.of(doc.top.id), level: doc.top.level };
+    const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
     // A record that has left the queue, merged or Head'ed, was placed by a batch this transaction
     // reads past, so the snapshot holds its entry; every other one the device holds pending is
     // authored again on it (§2.7). The device's pushes run in order before this, so each of
@@ -715,9 +738,11 @@ export const open = mutation({
     return {
       hold,
       seq: doc.seq,
-      root: Bytes.buffer(text ? Digest.text(top) : await new Render(ctx.db).root(doc)),
-      tops: new ArrayBuffer(0),
-      count: doc.count,
+      root: Bytes.buffer(
+        roots === undefined ? await new Render(ctx.db).root(doc) : Texts.root(roots),
+      ),
+      tops: roots === undefined ? new ArrayBuffer(0) : Bytes.buffer(encodeRoots(roots)),
+      count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
       held: kept,
       capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
     };
@@ -755,13 +780,20 @@ export const read = query({
         done: next >= ops.length,
       };
     }
-    const tree = new Fields(ctx.db).tree(hold.field, hold.top, hold.count, hold.head);
-    const pages = await tree.pages(args.after, LIMITS.snapshotPages, LIMITS.snapshotBytes);
-    const next = args.after + pages.reduce((sum, page) => sum + page.count, 0);
+    if (hold.roots === undefined)
+      throw new EmbeddedInvariantError("sequencer: a text's snapshot with no roots");
+    const page = await Texts.snapshot(
+      ctx.db,
+      hold.field,
+      hold.seq,
+      decodeRoots(Bytes.of(hold.roots)),
+      hold.writer,
+      args.after,
+    );
     return {
-      pages: pages.map((page) => Bytes.buffer(page.encode())),
-      next,
-      done: next >= hold.count,
+      pages: page.pages.map((bytes) => Bytes.buffer(bytes)),
+      next: page.next,
+      done: page.done,
     };
   },
 });
@@ -779,23 +811,7 @@ export const close = mutation({
       await new Detached(ctx).wake(hold.field);
       return null;
     }
-    if ((await Snapshots.close(ctx.db, doc, hold)) === 0) {
-      await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field: hold.field });
-      await new Detached(ctx).wake(hold.field);
-    }
-    return null;
-  },
-});
-
-/** Collect the garbage a closed snapshot held back, as much a step as the meter leaves room for. */
-export const collect = internalMutation({
-  args: { field: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { field }) => {
-    const doc = await new Fields(ctx.db).row(field);
-    if (doc === null || doc.holds > 0) return null;
-    if (await new Writes(ctx.db).collect(field, new Meter(ctx)))
-      await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
+    if ((await Snapshots.close(ctx.db, doc, hold)) === 0) await new Detached(ctx).wake(hold.field);
     return null;
   },
 });
@@ -842,10 +858,6 @@ export const stats = query({
       seq: v.number(),
       count: v.number(),
       level: v.union(v.null(), v.number()),
-      pages: v.number(),
-      written: v.number(),
-      reused: v.number(),
-      stored: v.number(),
       floor: v.number(),
       pin: v.union(v.null(), v.number()),
       dropped: v.number(),
@@ -855,14 +867,12 @@ export const stats = query({
   handler: async (ctx, { field }) => {
     const doc = await new Fields(ctx.db).row(field);
     if (doc === null) return null;
+    const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
+    const view = roots?.view?.node;
     return {
       seq: doc.seq,
-      count: doc.count,
-      level: doc.top?.level ?? null,
-      pages: doc.pages,
-      written: doc.written,
-      reused: doc.reused,
-      stored: doc.stored,
+      count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
+      level: view === undefined ? null : view.kind === "page" ? view.key.position.level : 0,
       floor: doc.floor,
       pin:
         (
@@ -873,13 +883,7 @@ export const stats = query({
         )?.seq ?? null,
       dropped: doc.dropped,
       root: Bytes.buffer(
-        doc.kind !== undefined && doc.kind.kind !== "text"
-          ? await new Render(ctx.db).root(doc)
-          : Digest.text(
-              doc.top === undefined
-                ? undefined
-                : { id: Bytes.of(doc.top.id), level: doc.top.level },
-            ),
+        roots === undefined ? await new Render(ctx.db).root(doc) : Texts.root(roots),
       ),
     };
   },

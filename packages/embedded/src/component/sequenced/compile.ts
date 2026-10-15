@@ -1,6 +1,6 @@
 import { ConvexError, type Value } from "convex/values";
 
-import { EmbeddedError } from "../../lib/error";
+import { EmbeddedError, EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
@@ -9,13 +9,18 @@ import {
   editBytes,
   positional,
   positionalEdits,
+  resolvedBytes,
   type Record,
   recordCommands,
   writeMinted,
 } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
-import { Record as TextRecord } from "../../sequence/text/push";
+import { FOLD } from "../../sequence/v2/integrate";
+import { Mint } from "../../sequence/v2/mint";
+import { Edit as Edit2 } from "../../sequence/v2/ops";
+import { Text as Text2 } from "../../sequence/v2/text";
 import type { Based } from "./answers";
+import { Branch } from "./branch";
 import { Bytes } from "./bytes";
 import { States } from "./states";
 
@@ -39,6 +44,12 @@ export interface Queued {
   readonly removed: string;
   readonly fixes?: ArrayBuffer | undefined;
   readonly needs: number;
+}
+
+/** A field's compiled edits as its row holds them, and how many commands they are. */
+interface Bytes2 {
+  readonly count: number;
+  readonly changes: Uint8Array;
 }
 
 /** How a record's run decided it, and the writes the sequencer is to place. */
@@ -69,6 +80,7 @@ export class Compile {
       string,
       {
         readonly edits: readonly Edit[];
+        readonly text: Uint8Array | undefined;
         readonly clock: number;
         readonly base: number;
         readonly view: Uint8Array | undefined;
@@ -78,50 +90,62 @@ export class Compile {
     for (const write of record.fields) {
       carried.set(new TextDecoder().decode(write.field), {
         edits: positionalEdits(write.edits),
+        text: write.edits.kind === "resolved" ? resolvedBytes(write.edits.edits) : undefined,
         clock,
         base: write.base,
         view: write.edits.kind === "positional" ? write.edits.view : undefined,
       });
       clock += writeMinted(write);
     }
-    const compiled = writes.map((write) => {
-      const held = carried.get(write.field);
-      return { write, edits: Compile.edits(write, writer, held?.clock ?? clock) };
-    });
-    Compile.#bound(compiled.reduce((sum, { edits }) => sum + edits.length, 0));
-    const authored = compiled.filter(({ edits }) => edits.length > 0);
+    const compile = (write: Written, author: Writer, from: number): Bytes2 =>
+      write.base.text === undefined
+        ? Compile.#state(Compile.edits(write, author, from))
+        : Compile.#text(Compile.text(write, writer, new Mint(author, from)));
+    const compiled = writes.map((write) => ({
+      write,
+      bytes: compile(write, writer, carried.get(write.field)?.clock ?? clock),
+    }));
+    Compile.#bound(compiled.reduce((sum, { bytes }) => sum + bytes.count, 0));
+    const authored = compiled.filter(({ bytes }) => bytes.count > 0);
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
-    // A positional edit names a place in the view it was authored on: equal bytes on a `B` that
-    // is not that view (another root, or read at a later seq than the record's base, once the
-    // field no longer keeps the state its device stood on) mean another place.
+    // A positional edit of a kind other than text names a place in the view it was authored on:
+    // equal bytes on a `B` that is not that view mean another place. A text's edits name ids,
+    // which mean one place on every `B` (architecture v2 D4).
     const merged =
       [...carried.keys()].every((field) => written.has(field)) &&
-      authored.every(({ write, edits }) => {
+      authored.every(({ write, bytes }) => {
         const held = carried.get(write.field);
+        if (held === undefined || held.base !== write.base.base) return false;
+        if (write.base.text !== undefined)
+          return held.text !== undefined && Bytes.equal(bytes.changes, held.text);
         const root = write.base.root;
         return (
-          held !== undefined &&
-          held.base === write.base.base &&
           (!held.edits.some(positional) ||
             (root !== undefined &&
               held.view !== undefined &&
               Bytes.equal(held.view, Bytes.of(root)))) &&
-          Bytes.equal(editBytes(edits), editBytes(held.edits))
+          Bytes.equal(bytes.changes, editBytes(held.edits))
         );
       });
     if (merged)
       return {
         outcome: "merge",
-        queued: authored.map(({ write, edits }) =>
-          Compile.#queued(write, carried.get(write.field)?.clock ?? 0, edits),
+        queued: authored.map(({ write, bytes }) =>
+          Compile.#queued(write, carried.get(write.field)?.clock ?? 0, bytes.changes),
         ),
       };
     const head = Writer.head(writer, record.counter);
     const queued = compiled
-      .filter(({ write, edits }) => edits.length > 0 || carried.has(write.field))
-      .map(({ write, edits }) =>
-        Compile.#queued(write, 0, edits.length === 0 ? [] : Compile.edits(write, head, 0)),
+      .filter(({ write, bytes }) => bytes.count > 0 || carried.has(write.field))
+      .map(({ write, bytes }) =>
+        Compile.#queued(
+          write,
+          0,
+          bytes.count === 0
+            ? Compile.#empty(write.base.text !== undefined)
+            : compile(write, head, 0).changes,
+        ),
       );
     const run = new Set(writes.map((write) => write.field));
     for (const [field, held] of carried)
@@ -130,11 +154,54 @@ export class Compile {
           field,
           base: held.base,
           clock: 0,
-          changes: editBytes([]),
+          changes: Compile.#empty(held.text !== undefined),
           removed: "",
           needs: held.base,
         });
     return { outcome: "head", queued };
+  }
+
+  /** A field's edits as its row holds them, with how many commands they are. */
+  static #state(this: void, edits: readonly Edit[]): Bytes2 {
+    return { count: edits.length, changes: editBytes(edits) };
+  }
+
+  static #text(this: void, edits: readonly Edit2[]): Bytes2 {
+    return { count: edits.length, changes: resolvedBytes(edits) };
+  }
+
+  /** No edits, as a text's or any other kind's row holds them. */
+  static #empty(this: void, text: boolean): Uint8Array {
+    return text ? resolvedBytes([]) : editBytes([]);
+  }
+
+  /**
+   * A text's write compiled against its `B` (architecture v2 §2.1, model A): the run's write diffed
+   * against `B`'s text by the write law, its positions resolved to ids on `B`'s order (the token's
+   * frame) under the record's writer, minting from `mint`: the record's clock for its own, its Head
+   * writer's from 0 for a Head. `B` folds `folded` of the writer's records, which the record
+   * stands after.
+   */
+  static text(this: void, write: Written, writer: Writer, mint: Mint): Edit2[] {
+    const { text, frame, folded, base } = write.base;
+    if (text === undefined || frame === undefined)
+      throw new EmbeddedInvariantError("sequencer: a text's base with no frame");
+    if (typeof write.written !== "string")
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+        message: `a text field ${write.field} was written a value that is not a string`,
+      });
+    const changes = Diff.textChanges(text, write.written);
+    if (changes.length === 0) return [];
+    const resolved = new Text2(0);
+    resolved.order = Branch.order(Bytes.of(frame));
+    const { overrides, marks } = Branch.tracks(resolved.order);
+    resolved.overrides = overrides;
+    resolved.marks = marks;
+    const placing = { writer, base, seq: FOLD + (folded ?? 0), own: true, names: false };
+    return resolved
+      .resolve(changes, placing, mint)
+      .map((edit) => new Edit2(0, { kind: "text", edit }));
   }
 
   static #bound(this: void, commands: number): void {
@@ -146,15 +213,13 @@ export class Compile {
       });
   }
 
-  static #queued(this: void, write: Written, clock: number, edits: readonly Edit[]): Queued {
-    const text = write.base.text;
-    const changes = editBytes(edits);
+  static #queued(this: void, write: Written, clock: number, changes: Uint8Array): Queued {
     return {
       field: write.field,
       base: write.base.base,
       clock,
       changes,
-      removed: text === undefined ? "" : Diff.removed(text, TextRecord.parse(changes)),
+      removed: "",
       fixes: write.base.fixes,
       needs: write.base.needs,
     };

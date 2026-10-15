@@ -8,15 +8,13 @@ import type { Kind } from "../../sequence/schema";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Bytes } from "./bytes";
-import { Copy } from "./copy";
-import { Fields, type Head, type Placing, type Row } from "./fields";
+import type { Head, Placing, Row } from "./fields";
 import { Pins } from "./pins";
+import { Place } from "./place";
 import { Placer } from "./placer";
 import { Rendered } from "./rendered";
 import { Rope } from "./rope";
 import { Search } from "./search";
-import { Sequencer } from "./sequencer";
-import { Spans } from "./spans";
 import { Splices } from "./splices";
 import { Placements } from "./placements";
 import { Bases } from "./versions";
@@ -68,13 +66,14 @@ export class Batch {
       Promise.all(entries.map((entry) => ctx.db.get(entry.record))),
     ]);
     if (doc === null) return await this.#absent(entries, records);
-    const waiting = entries.map((entry, at): Waiting => {
+    const waiting = entries.map((entry, at) => {
       const record = records[at];
       if (record === undefined || record === null)
         throw new EmbeddedInvariantError("sequencer: a queued record");
       return { record, entry: entry._id };
     });
-    await this.#write(writes, doc, waiting, true);
+    if (Batch.text(doc)) await new Place(ctx).batch(doc, waiting);
+    else await this.#write(writes, doc, waiting, true);
   }
 
   /**
@@ -88,7 +87,13 @@ export class Batch {
     const writes = new Writes(this.ctx.db);
     const doc = await writes.row(field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
-    await this.#write(writes, doc, [{ record }], false);
+    if (Batch.text(doc)) await new Place(this.ctx).hosted(doc, record);
+    else await this.#write(writes, doc, [{ record }], false);
+  }
+
+  /** Whether the field is a text, which the v2 engine places (`Place`). */
+  static text(this: void, doc: Head): boolean {
+    return doc.kind === undefined || doc.kind.kind === "text";
   }
 
   async #write(writes: Writes, doc: Head, waiting: readonly Waiting[], collect: boolean) {
@@ -96,10 +101,8 @@ export class Batch {
     const meter = new Meter(ctx);
     const rope = await Rope.open(ctx.db, doc.field);
     const kind: Kind | undefined = doc.kind;
-    const placed =
-      kind === undefined || kind.kind === "text"
-        ? await this.#text(doc, rope, writes, waiting, meter)
-        : await this.#state(doc, kind, rope, waiting, meter);
+    if (kind === undefined) throw new EmbeddedInvariantError("sequencer: a state with no kind");
+    const placed = await this.#state(doc, kind, rope, waiting, meter);
     const log =
       collect || placed.rolled ? await this.#collect(writes, doc, placed.oldest, meter) : {};
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
@@ -136,23 +139,14 @@ export class Batch {
       ]);
       floor = Math.max(doc.floor, Math.min(floor, needed?.needs ?? floor, pinned ?? floor));
     }
-    if (kind === undefined || kind.kind === "text") {
-      // canonical(S) for every S from the floor up starts at the newest base of the copy at or
-      // below the floor: it is kept, with the spans past it.
-      const held = await new Copy(ctx.db, field).under(floor);
-      if (held === undefined)
-        throw new EmbeddedInvariantError("sequencer: no copy below the floor");
-      await new Spans(ctx.db, field).sweep(held.batch, held.seq, meter);
-    } else {
-      // A kind other than text builds canonical(floor) from the newest base at or below it and
-      // the log past that base: the base the floor stands on is kept, and the log from it.
-      const bases = new Bases(ctx.db, field, kind);
-      const held = await bases.newest(floor);
-      if (held === undefined)
-        throw new EmbeddedInvariantError("sequencer: no base below the floor");
-      floor = held;
-      await bases.sweep(floor, meter);
-    }
+    if (kind === undefined) throw new EmbeddedInvariantError("sequencer: a state with no kind");
+    // A kind other than text builds canonical(floor) from the newest base at or below it and the
+    // log past that base: the base the floor stands on is kept, and the log from it.
+    const bases = new Bases(ctx.db, field, kind);
+    const held = await bases.newest(floor);
+    if (held === undefined) throw new EmbeddedInvariantError("sequencer: no base below the floor");
+    floor = held;
+    await bases.sweep(floor, meter);
     const log = await writes.drop(doc, floor, meter);
     await Placements.sweep(ctx.db, field, floor, meter);
     return log;
@@ -196,57 +190,6 @@ export class Batch {
     const field = waiting[0]?.record.field;
     if (field !== undefined) await Placements.write(this.ctx.db, field, placed);
     return appended;
-  }
-
-  async #text(
-    doc: Head,
-    rope: Rope,
-    writes: Writes,
-    waiting: readonly Waiting[],
-    meter: Meter,
-  ): Promise<Placed> {
-    const ctx = this.ctx;
-    const field = doc.field;
-    const state = doc.spans;
-    if (state === undefined) throw new EmbeddedInvariantError("sequencer: a text with no copy");
-    const tree = writes.head(doc);
-    const sequencer = new Sequencer(ctx.db, doc, tree);
-    const appended = await this.#each(waiting, meter, async (record) =>
-      Fields.row(await sequencer.place(record)),
-    );
-    const { seq, last, prior, delta } = sequencer;
-    await ctx.db.insert("logPages", { field, first: doc.seq + 1, last: seq, rows: appended });
-    const pages = await writes.pages(doc, tree);
-    const spans = new Spans(ctx.db, field);
-    const weight = state.weight + (await spans.append(state.batches, doc.seq, seq, delta));
-    // Only a new base and a searched text's copy read the whole text, so only they read every
-    // rendered node; a batch otherwise reads the paths its change takes.
-    const due = weight >= Math.max(tree.count, LIMITS.copyRebase);
-    if (due || doc.search !== undefined) await rope.load();
-    await rope.apply(Splices.delta(delta));
-    const text = due || doc.search !== undefined ? await rope.value() : undefined;
-    let bases = state.bases;
-    if (due && text !== undefined) {
-      await spans.base(seq, state.batches + 1, text);
-      bases = [...bases, { seq, batch: state.batches + 1 }].slice(-2);
-    }
-    return {
-      oldest: bases[0]?.seq ?? 0,
-      rolled: bases !== state.bases,
-      seq,
-      value: text,
-      patch: {
-        ...pages,
-        seq,
-        last,
-        prior,
-        spans: {
-          batches: state.batches + 1,
-          weight: bases === state.bases ? weight : 0,
-          bases,
-        },
-      },
-    };
   }
 
   async #state(

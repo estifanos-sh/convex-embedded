@@ -18,18 +18,17 @@ type Held =
   | "logPages"
   | "placements"
   | "states"
-  | "spans"
-  | "bases"
-  | "garbage"
-  | "treePages"
+  | "versions"
+  | "orderPages"
+  | "viewPages"
   | "rendered"
   | "admissions";
 
 /**
  * The fields of deleted rows (AGENTS.md "Identity and lifecycle laws", Row deletion; "Retention
  * and recovery"): the mutation that deletes a row detaches each of its collaborative fields, and
- * a pass deletes what the field holds (its head, log, copy, tree pages, placements, rendered rope
- * and its hosted writer's admission) in bounded slices, each scheduling the next. The pass waits
+ * a pass deletes what the field holds (its head, log, versions and pages, a kind other than text's
+ * states, placements and rendered rope, and its hosted writer's admission) in bounded slices, each scheduling the next. The pass waits
  * while a pin or a snapshot hold of the field stands or a record of it is queued, with nothing
  * scheduled, until the event that ends the last of them wakes it: a pin released, a hold closed,
  * a batch placed. A revision holds its row's values, never a field's documents, and a restore
@@ -179,35 +178,27 @@ export class Detached {
             .take(take),
       ],
       [
-        "spans",
+        "versions",
         (take) =>
           db
-            .query("spans")
-            .withIndex("by_field_and_level_and_index", (q) => q.eq("field", field))
+            .query("versions")
+            .withIndex("by_field_and_seq", (q) => q.eq("field", field))
             .take(take),
       ],
       [
-        "bases",
+        "orderPages",
         (take) =>
           db
-            .query("bases")
-            .withIndex("by_field_and_seq_and_part", (q) => q.eq("field", field))
+            .query("orderPages")
+            .withIndex("by_field_and_until", (q) => q.eq("field", field))
             .take(take),
       ],
       [
-        "garbage",
+        "viewPages",
         (take) =>
           db
-            .query("garbage")
-            .withIndex("by_field", (q) => q.eq("field", field))
-            .take(take),
-      ],
-      [
-        "treePages",
-        (take) =>
-          db
-            .query("treePages")
-            .withIndex("by_field_and_id", (q) => q.eq("field", field))
+            .query("viewPages")
+            .withIndex("by_field_and_until", (q) => q.eq("field", field))
             .take(take),
       ],
       [

@@ -42,8 +42,7 @@ export class Snapshots {
       field: doc.field,
       writer,
       seq: doc.seq,
-      ...(doc.top === undefined ? {} : { top: doc.top }),
-      ...(doc.head === undefined ? {} : { head: doc.head }),
+      ...(doc.roots === undefined ? {} : { roots: doc.roots }),
       count: doc.count,
     });
     await db.patch(doc._id, {

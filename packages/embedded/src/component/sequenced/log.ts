@@ -1,7 +1,6 @@
-import type { Logged } from "../../sequence/text/push";
 import type { Meter } from "../meter";
 import type { QueryCtx } from "../server";
-import { Fields, type Row } from "./fields";
+import type { Row } from "./fields";
 
 /** The log's pages: each holds one sequencer batch's entries, in seq order. */
 export class Log {
@@ -18,14 +17,9 @@ export class Log {
   }
 
   /**
-   * The entries `(after, through]`: the pages past `after` through the first reaching `through`,
-   * which exists before the read, so a page appended meanwhile is never in the range.
+   * The rows `(after, through]`: the pages past `after` through the first reaching `through`, which
+   * exists before the read, so a page appended meanwhile is never in the range.
    */
-  async range(after: number, through: number): Promise<Logged[]> {
-    return (await this.rows(after, through)).map(Fields.logged);
-  }
-
-  /** The rows `(after, through]`, as `range` reads them, as the log page holds them. */
   async rows(after: number, through: number): Promise<Row[]> {
     const out: Row[] = [];
     if (through <= after) return out;

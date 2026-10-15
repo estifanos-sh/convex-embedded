@@ -11,19 +11,16 @@ export default defineSchema({
   /**
    * The sequenced protocol's fields (protocol §4.2, `sequenced/`). A field's head row holds its
    * kind, its seq, the writers of its newest entries and its sequencer's state: for a text, its
-   * visible tree's top page, whose other pages (`treePages`, keyed by their digest) and immutable
-   * text copy are documents of their own; for every other kind, the bases of its whole state
+   * version's tops, whose pages (`orderPages`, `viewPages`) and roots (`versions`) are documents
+   * of their own (architecture v2 §5.1); for every other kind, the bases of its whole state
    * (`states`). Its log and each writer's admission cursor and receipts are documents of their
-   * own. Only the sequencer writes a head row, so pushes never conflict.
+   * own. Only the sequencer and a hosted write write a head row, so pushes never conflict.
    */
   heads: defineTable({
     field: v.string(),
     /** The field's declared kind (`sequence/schema.ts` `Kind`); a text when absent. */
     kind: v.optional(v.any()),
     seq: v.number(),
-    top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
-    /** The top page itself: every edit rewrites it, so it is held here, not as a document. */
-    head: v.optional(v.bytes()),
     count: v.number(),
     /**
      * The writer of the newest entry (a Head's, the writer of the record it was written for), and
@@ -31,29 +28,13 @@ export default defineSchema({
      */
     last: v.optional(v.object({ writer: v.string(), seq: v.number() })),
     prior: v.number(),
-    /** Pages the tree reaches, page documents written, and writes a stored page answered. */
-    pages: v.number(),
-    written: v.number(),
-    reused: v.number(),
-    /** Page documents stored, live or garbage, and log rows collected. */
-    stored: v.number(),
+    /** Log rows collected. */
     dropped: v.number(),
     /** Open snapshot holds, and the lowest seq any of them pins. */
     holds: v.number(),
     pinned: v.optional(v.number()),
     /** The log is kept from the floor: the oldest base the copy keeps, and below no held seq. */
     floor: v.number(),
-    /**
-     * The sequencer's copy of the text: batches sequenced, span bytes since the newest base, and
-     * the bases kept, oldest first (`spans`, `bases`).
-     */
-    spans: v.optional(
-      v.object({
-        batches: v.number(),
-        weight: v.number(),
-        bases: v.array(v.object({ seq: v.number(), batch: v.number() })),
-      }),
-    ),
     /**
      * A kind other than text: entry bytes logged since the newest base, the bases kept, oldest
      * first, each with its size (`states`), and the newest seq whose entry holds a fixup, past which
@@ -66,13 +47,21 @@ export default defineSchema({
         fixed: v.number(),
       }),
     ),
+    /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
+    roots: v.optional(v.bytes()),
+    /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
+    table: v.optional(v.string()),
+    rowId: v.optional(v.string()),
+    name: v.optional(v.string()),
     /**
      * A searched text's plain copy in its app row (AGENTS.md "Search"): the handle of the app's
      * generated internal mutation that writes it, and the row and field it writes, which each
      * batch that moves the text calls in its own transaction.
      */
     search: v.optional(searchValidator),
-  }).index("by_field", ["field"]),
+  })
+    .index("by_field", ["field"])
+    .index("by_table_and_rowid_and_name", ["table", "rowId", "name"]),
   /**
    * Each replicated row's collaborative fields as a hosted read renders them (AGENTS.md "App tables
    * and the component", `sequenced/rendered.ts`): a field's value as a string (a text's own, any
@@ -101,6 +90,42 @@ export default defineSchema({
   )
     .index("by_table_and_rowid_and_field_and_part", ["table", "rowId", "field", "part"])
     .index("by_ref_and_part", ["ref", "part"]),
+  /**
+   * A text's pages (architecture v2 §3, D13): every version of a node of its order tree
+   * (`orderPages`) or view tree (`viewPages`) is a row at its tree position, written once at the
+   * seq `from` of the version that made it and stamped `until` by the version that replaced it.
+   * A parent names its children's exact keys (position and `from`), so a reader follows keys; a
+   * version's rows are those live at its seq, and the head's are the shared space's rows with no
+   * `until`. `space` is the shared tree's (`""`) or a writer's fold or a placement stage's.
+   */
+  orderPages: defineTable({
+    field: v.string(),
+    space: v.string(),
+    position: v.bytes(),
+    from: v.number(),
+    until: v.optional(v.number()),
+    data: v.bytes(),
+  })
+    .index("by_field_and_space_and_position_and_from", ["field", "space", "position", "from"])
+    .index("by_field_and_space_and_until", ["field", "space", "until"])
+    .index("by_field_and_until", ["field", "until"]),
+  viewPages: defineTable({
+    field: v.string(),
+    space: v.string(),
+    position: v.bytes(),
+    from: v.number(),
+    until: v.optional(v.number()),
+    data: v.bytes(),
+  })
+    .index("by_field_and_space_and_position_and_from", ["field", "space", "position", "from"])
+    .index("by_field_and_space_and_until", ["field", "space", "until"])
+    .index("by_field_and_until", ["field", "until"]),
+  /** A text's version root at every batch boundary (§3.3): its order and view tops at `seq`. */
+  versions: defineTable({
+    field: v.string(),
+    seq: v.number(),
+    roots: v.bytes(),
+  }).index("by_field_and_seq", ["field", "seq"]),
   /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
   states: defineTable({
     field: v.string(),
@@ -130,8 +155,8 @@ export default defineSchema({
      * its run left as `B` held it.
      */
     changes: v.bytes(),
-    /** A text's: what the changes' deletes take from `B`. */
-    removed: v.string(),
+    /** An old-engine text's: what the changes' deletes take from `B`. */
+    removed: v.optional(v.string()),
     /** A kind other than text: the repairs its `B` made of its writer's earlier records (§3.3). */
     fixes: v.optional(v.bytes()),
   }).index("by_hex_and_counter_and_field", ["hex", "counter", "field"]),
@@ -157,45 +182,11 @@ export default defineSchema({
     .index("by_field_and_needs", ["field", "needs"])
     .index("by_record", ["record"]),
   /**
-   * The text copy as immutable documents keyed by unit: a level-0 unit is a sequencer batch's
-   * composed change, a level-L unit the composition of 16 consecutive level L−1 units. A unit's
-   * document holds the changes of its block's units from the block's start through its own
-   * (`deltas`), so a reader takes any run of them from one document; `from` and `to` are the seqs
-   * before and after the unit, `start` the seq before its block's first unit.
-   */
-  spans: defineTable({
-    field: v.string(),
-    level: v.number(),
-    index: v.number(),
-    from: v.number(),
-    to: v.number(),
-    start: v.number(),
-    deltas: v.array(v.bytes()),
-  })
-    .index("by_field_and_level_and_index", ["field", "level", "index"])
-    .index("by_field_and_level_and_to", ["field", "level", "to"]),
-  /** The whole text after `batch` batches (at `seq`), in parts. */
-  bases: defineTable({
-    field: v.string(),
-    seq: v.number(),
-    batch: v.number(),
-    part: v.number(),
-    text: v.string(),
-  }).index("by_field_and_seq_and_part", ["field", "seq", "part"]),
-  /**
    * A field whose row was deleted, until its pass has deleted what the field holds
    * (`sequenced/detached.ts`): whether a step of the pass is scheduled, or it waits for the last
    * pin, snapshot hold or queued record of the field to go.
    */
   detached: defineTable({ field: v.string(), running: v.boolean() }).index("by_field", ["field"]),
-  /** Pages superseded while a snapshot held the tree, collected once no hold remains. */
-  garbage: defineTable({
-    field: v.string(),
-    id: v.bytes(),
-    page: v.id("treePages"),
-  })
-    .index("by_field", ["field"])
-    .index("by_field_and_id", ["field", "id"]),
   /**
    * A snapshot's pinned tree, read a page range at a time until the device closes it: one a
    * replica and field, which the replica's next open of the field replaces.
@@ -205,17 +196,12 @@ export default defineSchema({
     /** The opening replica's writer, in hex. */
     writer: v.string(),
     seq: v.number(),
-    top: v.optional(v.object({ id: v.bytes(), level: v.number() })),
-    head: v.optional(v.bytes()),
+    /** A text's version tops at `seq` (`sequence/v2/roots.ts`). */
+    roots: v.optional(v.bytes()),
     count: v.number(),
   })
     .index("by_field_and_writer", ["field", "writer"])
     .index("by_field_and_seq", ["field", "seq"]),
-  treePages: defineTable({
-    field: v.string(),
-    id: v.bytes(),
-    data: v.bytes(),
-  }).index("by_field_and_id", ["field", "id"]),
   /**
    * The log as immutable pages, one a sequencer batch: the entries it placed, seqs `first` through
    * `last`. The page holding seq s is the first with `last ≥ s`, so a reader's range ends at a page
@@ -236,8 +222,9 @@ export default defineSchema({
         changes: v.optional(v.bytes()),
         removed: v.optional(v.string()),
         entry: v.bytes(),
-        erased: v.string(),
-        length: v.number(),
+        /** An old-engine text's: what the entry erased and the text's length after it. */
+        erased: v.optional(v.string()),
+        length: v.optional(v.number()),
         /**
          * A record of a kind other than text as its writer's branch replays it: a merged one as
          * authored, a Head as the deployment wrote it.

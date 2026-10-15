@@ -1,10 +1,8 @@
 import { type Infer, v } from "convex/values";
 
-import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
-import { editBytes, positionalEdits, type Record, writeMinted } from "../../sequence/op";
+import { positionalEdits, type Record, writeMinted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
-import { Record as TextRecord } from "../../sequence/text/push";
 import type { QueryCtx } from "../server";
 import { type Based, baseValidator } from "./answers";
 import { Base, type Batched, batchedKey } from "./base";
@@ -122,18 +120,11 @@ export class Reads {
       const held = based.get(ref);
       const key = batchedKey(record.counter, ref);
       if (held?.text !== undefined) {
-        const changes = TextRecord.parse(editBytes(positionalEdits(write.edits)));
-        this.batch.set(key, {
-          kind: "text",
-          pending: {
-            merged: true,
-            counter: record.counter,
-            base: write.base,
-            clock,
-            changes,
-            removed: Diff.removed(held.text, changes),
-          },
-        });
+        if (write.edits.kind === "resolved")
+          this.batch.set(key, {
+            kind: "text",
+            folded: { counter: record.counter, base: write.base, edits: write.edits.edits },
+          });
       } else if (held !== undefined)
         this.batch.set(key, {
           kind: "state",
