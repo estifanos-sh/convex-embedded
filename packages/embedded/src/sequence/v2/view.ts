@@ -359,7 +359,6 @@ export class View {
       block = this.#own(slots[index] as Slot);
     }
     const slots = block.slots;
-    block.slots = [];
     if (block.written !== undefined)
       this.#gone.push(new Key(this.#position(level, block.anchor), block.written));
     taken.push(block);
@@ -378,9 +377,14 @@ export class View {
     let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf));
     let low = from;
     let high = to;
+    // The pages the level below took, and those this level takes: two arrays, swapped a level.
     let below: Block[] = [];
+    let taken: Block[] = [];
     for (let level = 0; ; level++) {
-      const taken: Block[] = [];
+      const spare = below;
+      below = taken;
+      taken = spare;
+      taken.length = 0;
       let region = slots;
       let start = 0;
       let end = total;
@@ -418,7 +422,6 @@ export class View {
       slots = pages;
       low = start;
       high = end;
-      below = taken;
     }
   }
 

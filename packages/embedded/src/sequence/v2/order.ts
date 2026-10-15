@@ -103,6 +103,8 @@ export class Child {
  * place in the tree (a cursor, good until the next write).
  */
 export class Spot {
+  #id: Id | undefined;
+
   constructor(
     readonly total: number,
     readonly visible: number,
@@ -114,7 +116,8 @@ export class Spot {
   ) {}
 
   get id(): Id {
-    return this.run.first.add(this.offset);
+    this.#id ??= this.offset === 0 ? this.run.first : this.run.first.add(this.offset);
+    return this.#id;
   }
 
   get depth(): number {

@@ -184,6 +184,8 @@ export class Tree<U, S, T, K> {
   readonly #none: T;
   /** The empty sum, never changed. */
   readonly #zero: S;
+  /** The sum `total` answers. */
+  readonly #total: S;
   /** Leaves a range write emptied, and leaves it grew past their cap. */
   readonly #emptied: number[] = [];
   readonly #grown: number[] = [];
@@ -192,6 +194,7 @@ export class Tree<U, S, T, K> {
     this.#scratch = kind.zero();
     this.#before = kind.zero();
     this.#zero = kind.zero();
+    this.#total = kind.zero();
     this.#none = kind.none();
     this.#leaves = [new Leaf<U>([], 0, true, this.#owner, undefined)];
     this.#nodes = [
@@ -419,9 +422,9 @@ export class Tree<U, S, T, K> {
     return scratch;
   }
 
-  /** The whole tree's sum. */
+  /** The whole tree's sum: the tree's own, good until its next read. */
   total(): S {
-    const sum = this.kind.zero();
+    const sum = this.#total;
     this.#sumInto(sum, this.#root);
     if (!this.kind.empty(this.#tag)) this.kind.cover(this.#tag, sum);
     return sum;
