@@ -117,41 +117,65 @@ export class Walk {
     }
   }
 
-  /** Each id `value` holds where this walk types one, in path order. */
-  references(value: unknown): IdReference[] {
+  /**
+   * Each id `value` holds where this walk types one and `kept` admits, in path order. A path is
+   * spelled only for an id kept: a walk that keeps none spells none.
+   */
+  references(value: unknown, kept: (id: string) => boolean = () => true): IdReference[] {
     const found: IdReference[] = [];
-    this.#visit(value, "", found);
+    this.#visit(value, [], found, kept);
     return found.sort((left, right) => left.path.localeCompare(right.path));
   }
 
-  #visit(value: unknown, path: string, found: IdReference[]): void {
+  #visit(
+    value: unknown,
+    trail: (string | number)[],
+    found: IdReference[],
+    kept: (id: string) => boolean,
+  ): void {
     if (typeof value === "string") {
-      if (this.#tables.length > 0) found.push({ path, tables: this.#tables, id: value });
+      if (this.#tables.length > 0 && kept(value)) {
+        const path = trail.map((step) => `/${typeof step === "number" ? step : pointerPart(step)}`);
+        found.push({ path: path.join(""), tables: this.#tables, id: value });
+      }
       return;
     }
     if (Array.isArray(value)) {
       const items = this.#items;
       if (items !== undefined) {
-        value.forEach((item, index) => items.#visit(item, `${path}/${index}`, found));
+        for (let index = 0; index < value.length; index += 1) {
+          trail.push(index);
+          items.#visit(value[index], trail, found, kept);
+          trail.pop();
+        }
       }
       return;
     }
     const object = record(value);
     if (object === undefined) return;
     for (const [name, child] of this.#fields) {
-      if (Object.hasOwn(object, name)) {
-        child.#visit(object[name], `${path}/${pointerPart(name)}`, found);
-      }
+      if (!Object.hasOwn(object, name)) continue;
+      trail.push(name);
+      child.#visit(object[name], trail, found, kept);
+      trail.pop();
     }
     const values = this.#values;
     if (values !== undefined) {
       for (const [key, child] of Object.entries(object)) {
-        values.#visit(child, `${path}/${pointerPart(key)}`, found);
+        trail.push(key);
+        values.#visit(child, trail, found, kept);
+        trail.pop();
       }
     }
     const children = object.children;
     if (this.#children && !this.#fields.has("children") && Array.isArray(children)) {
-      children.forEach((node, index) => this.#visit(node, `${path}/children/${index}`, found));
+      trail.push("children");
+      for (let index = 0; index < children.length; index += 1) {
+        trail.push(index);
+        this.#visit(children[index], trail, found, kept);
+        trail.pop();
+      }
+      trail.pop();
     }
   }
 }

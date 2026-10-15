@@ -410,7 +410,7 @@ export class Runnable {
     const hosted =
       store.remote === undefined
         ? []
-        : this.walks.args.references(args).filter((ref) => owner(ref.id) === undefined);
+        : this.walks.args.references(args, (id) => owner(id) === undefined);
     const resolved = hosted.length === 0 ? args : Value.clone(args);
     const validated = options.query && hosted.length ? Value.clone(args) : resolved;
     for (const ref of hosted) {
