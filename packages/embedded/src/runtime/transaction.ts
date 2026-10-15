@@ -11,7 +11,6 @@ import type {
 import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
-import { materialize } from "./doc";
 import { Creation } from "./creation";
 import { Effects } from "./effects";
 import { Journal } from "./journal";
@@ -168,9 +167,7 @@ export class Staged {
     const write = this.docWrites.get(table)?.get(id);
     overlay.write(
       id,
-      overlay.deleted.has(id)
-        ? undefined
-        : (this.deviceViews.get(table)?.get(id) ?? (write && materialize(write.input))),
+      overlay.deleted.has(id) ? undefined : (this.deviceViews.get(table)?.get(id) ?? write?.input),
     );
   }
 

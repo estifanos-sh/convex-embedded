@@ -1,7 +1,8 @@
 import { fieldValue } from "../schema/field";
-import type { StoredDoc } from "../storage/types";
+import type { DocWrite, StoredDoc } from "../storage/types";
 import { Ordered } from "../lib/ordered";
 import { Value } from "./value";
+import { materialize } from "./doc";
 
 /**
  * One table's rows a mutation has staged over the store, as its queries read them: each row as
@@ -13,7 +14,8 @@ export class Overlay {
   readonly deleted = new Set<string>();
   /** Staged rows and deletions that hide a row the store may hold: a query reads past them. */
   shadows = 0;
-  private readonly rows = new Map<string, StoredDoc>();
+  /** A staged write stands for its row until something reads it, which builds the row once. */
+  private readonly rows = new Map<string, StoredDoc | DocWrite>();
   private readonly inserted = new Set<string>();
   private readonly orders = new Map<string, Ordered<StoredDoc>>();
 
@@ -31,7 +33,11 @@ export class Overlay {
   }
 
   row(id: string): StoredDoc | undefined {
-    return this.rows.get(id);
+    const entry = this.rows.get(id);
+    if (entry === undefined || "_id" in entry) return entry;
+    const row = materialize(entry);
+    this.rows.set(id, row);
+    return row;
   }
 
   /** The ids of the stored rows a staged row or delete stands in for. */
@@ -53,23 +59,28 @@ export class Overlay {
         }
         return 0;
       });
-      for (const row of this.rows.values()) order = order.insert(row);
+      for (const id of this.rows.keys()) {
+        const row = this.row(id);
+        if (row !== undefined) order = order.insert(row);
+      }
       this.orders.set(key, order);
     }
     return order;
   }
 
-  write(id: string, row: StoredDoc | undefined): void {
+  write(id: string, written: StoredDoc | DocWrite | undefined): void {
     const before = this.shadowing(id);
     const previous = this.rows.get(id);
-    if (previous === row) return;
+    if (previous === written) return;
+    if (written === undefined) this.rows.delete(id);
+    else this.rows.set(id, written);
+    // An order holds built rows: every row it was built from, and each written while it stands.
     for (const [key, order] of this.orders) {
-      let next = previous === undefined ? order : order.delete(previous);
+      let next = previous !== undefined && "_id" in previous ? order.delete(previous) : order;
+      const row = this.row(id);
       if (row !== undefined) next = next.insert(row);
       this.orders.set(key, next);
     }
-    if (row === undefined) this.rows.delete(id);
-    else this.rows.set(id, row);
     this.shadows += Number(this.shadowing(id)) - Number(before);
   }
 
