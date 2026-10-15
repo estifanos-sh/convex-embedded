@@ -17,16 +17,37 @@
 //!
 //! `packages/embedded/src/sequence/v2` is the same engine in TypeScript.
 
+pub mod codec;
+pub mod collect;
+pub mod frame;
+pub mod integrate;
+pub mod keyed;
+pub mod list;
+pub mod marks;
+pub mod mint;
+pub mod ops;
 pub mod order;
+pub mod resolve;
 pub mod run;
 pub mod store;
 pub mod summary;
 pub mod tag;
+pub mod text;
+pub mod tree;
 pub mod view;
 
+pub use frame::{Frame, Override, Segment};
+pub use integrate::{known, Integrate, Placement, FOLD};
+pub use keyed::KeyedEdit;
+pub use list::{ListEdit, ListOp};
+pub use marks::{MarkEdit, MarkOp};
+pub use mint::Mint;
+pub use ops::{Edit, EditForm, Op, OpForm};
 pub use order::{Body, Child, Order, OrderPage, Spot};
+pub use resolve::{Interval, Range, Resolve};
 pub use run::{Origins, Run};
 pub use store::{Key, Layer, Memory, Nodes, Page, Position, Tree};
 pub use summary::{Lazy, Summary};
 pub use tag::{Tag, Under};
+pub use text::{Mark, Placed, Placing, Text, TextEdit, TextOp};
 pub use view::{Hashes, Item, Leaf, Node, View, ViewPage};
