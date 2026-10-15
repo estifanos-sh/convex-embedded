@@ -989,6 +989,7 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         "residentBytes": resident.map_or(usage.live, |resident| resident.live),
         "peakBytes": resident.map_or(usage.peak, |resident| resident.peak),
         "allocations": usage.blocks,
+        "allocatedBytes": usage.allocated,
         "saveMs": save,
         "saveBytes": saved.len(),
         "loadMs": load,
@@ -997,10 +998,12 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         row.insert("sourceBytes".to_owned(), json!(resident.source));
     }
     eprintln!(
-        "{} {}: {:.3} µs/op, {:.1} s in all",
+        "{} {}: {:.3} µs/op, {:.0} bytes allocated/op, {:.1} s in all",
         trace.name,
         S::NAME,
         apply * 1_000.0 / f64::from(u32::try_from(trace.patches.len()).unwrap_or(u32::MAX)),
+        u32::try_from(usage.allocated).map_or(f64::MAX, f64::from)
+            / f64::from(u32::try_from(trace.patches.len()).unwrap_or(u32::MAX)),
         started.elapsed().as_secs_f64()
     );
     Ok(row)

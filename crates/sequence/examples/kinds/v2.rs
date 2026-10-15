@@ -367,6 +367,8 @@ pub(crate) struct Gates {
     pub(crate) waited_named: u64,
     /// Pages a reopen read back through the page codec, and those that came back otherwise.
     pub(crate) codec_pages: u64,
+    /// Placements of records whose base stands below an earlier own Head entry's seq.
+    pub(crate) under_head: u64,
     pub(crate) codec_differ: u64,
     pub(crate) first: Option<String>,
     pub(crate) firsts: BTreeMap<&'static str, String>,
@@ -395,6 +397,8 @@ pub(crate) struct Candidate {
     /// Each writer's overrides as its device holds them (by run), and the expired ones by seq.
     devices: HashMap<Writer, BTreeSet<Id>>,
     expired: HashMap<Writer, u64>,
+    /// The newest seq a Head entry written for each writer's record was placed at.
+    headed: HashMap<Writer, u64>,
     pub(crate) gates: Gates,
 }
 
@@ -420,6 +424,7 @@ impl Candidate {
                 .map(|writer| (*writer, BTreeSet::new()))
                 .collect(),
             expired: HashMap::new(),
+            headed: HashMap::new(),
             gates: Gates::default(),
         }
     }
@@ -509,6 +514,9 @@ impl Candidate {
         root: [u8; 32],
     ) {
         self.gates.placements += 1;
+        if self.headed.get(&writer).is_some_and(|seq| base < *seq) {
+            self.gates.under_head += 1;
+        }
         if let Some(expired) = self.expired.get(&writer) {
             if base < *expired {
                 self.gates.expired_read += 1;
@@ -656,6 +664,9 @@ impl Candidate {
             }
         }
         self.observer.chain(ops, seq);
+        if !merged {
+            self.headed.insert(writer, seq);
+        }
         self.seq = seq;
         self.bases.push(base);
         self.versions.insert(seq, self.text.clone());

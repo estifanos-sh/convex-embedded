@@ -257,7 +257,7 @@ impl Device {
     pub(crate) fn new(writer: Writer) -> Self {
         Self {
             writer,
-            store: Memory::new(),
+            store: Memory::exclusive(),
             text: Text::new(0),
             seq: 0,
             pending: Vec::new(),

@@ -139,7 +139,7 @@ impl V2 {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            store: Memory::new(),
+            store: Memory::exclusive(),
             text: Text::new(0),
             mint: Mint::new(Writer::replica("race"), 0),
             seq: 0,
@@ -180,7 +180,6 @@ impl V2 {
             Ok(edits) => edits,
             Err(error) => panic!("the v2 engine refused a patch: {error}"),
         };
-        self.store.collect(self.seq);
         self.record.clear();
         let mut out = value::Writer::new();
         for edit in &edits {
