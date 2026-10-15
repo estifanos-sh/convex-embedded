@@ -37,7 +37,7 @@ pub mod tree;
 pub mod view;
 
 pub use frame::{Frame, Override, Segment};
-pub use integrate::{known, Integrate, Placement, FOLD};
+pub use integrate::{absent, known, Integrate, Placement, FOLD};
 pub use keyed::KeyedEdit;
 pub use list::{ListEdit, ListOp};
 pub use marks::{MarkEdit, MarkOp};

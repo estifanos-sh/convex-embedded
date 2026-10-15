@@ -9,6 +9,7 @@
 use crate::error::Error;
 use crate::id::{Id, Writer};
 
+use super::integrate::absent;
 use super::order::{Order, Spot};
 use super::store::Nodes;
 use super::tag::{Tag, Under};
@@ -269,8 +270,8 @@ impl Frame {
                 nodes,
                 start,
                 end,
-                &|summary| summary.undropped > 0 || summary.dropped >= base,
-                &|run| run.dropped.is_none_or(|dropped| dropped >= base),
+                &|summary| summary.undropped > 0 || !absent(Some(summary.dropped), base),
+                &|run| !absent(run.dropped, base),
                 false,
             )
         })

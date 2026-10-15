@@ -621,6 +621,7 @@ impl Order {
                     let mut child = children[0].clone();
                     child.lazy.absorb(&top.lazy);
                     child.summary = child.summary.under(&top.lazy);
+                    nodes.take(&top.key)?;
                     child.key = Self::reparent(nodes, &child.key, None)?;
                     top = child;
                 }

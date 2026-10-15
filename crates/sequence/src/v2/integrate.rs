@@ -49,7 +49,7 @@ impl Integrate<'_> {
     }
 
     fn absent(&self, spot: &Spot) -> bool {
-        spot.run.dropped.is_some_and(|dropped| dropped < self.base)
+        absent(spot.run.dropped, self.base)
     }
 
     fn spot(&self, id: &Id) -> Result<Spot, Error> {
@@ -183,8 +183,15 @@ impl Integrate<'_> {
 }
 
 /// Placed seqs from here up are a `B`'s fold, past every entry: what a record folds there is its
-/// own, and every later record of its writer knows it.
-pub const FOLD: u64 = 1 << 61;
+/// own, and every later record of its writer knows it. `FOLD` and a counter past it stay exact as
+/// a JavaScript number, which the TypeScript port holds them as.
+pub const FOLD: u64 = 1 << 52;
+
+/// Whether an item a drop took out is absent from a record at `base`.
+#[must_use]
+pub fn absent(dropped: Option<u64>, base: u64) -> bool {
+    dropped.is_some_and(|dropped| dropped <= base)
+}
 
 /// Whether a record of `writer` at `base` knew a placement of `run_writer` at `seq`.
 #[must_use]

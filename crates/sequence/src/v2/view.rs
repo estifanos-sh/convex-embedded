@@ -252,14 +252,14 @@ impl View {
         }
     }
 
-    /// Replace leaves `from..to` by `leaves`, hashing what it writes when `hashes` is given.
+    /// Replace leaves `from..to` by `leaves`. Nothing is hashed here: the pages it writes carry
+    /// no digest until a root is read (`digest`), which hashes each of them once.
     pub fn replace(
         &mut self,
         nodes: &mut dyn Nodes,
         from: u64,
         to: u64,
         leaves: Vec<Leaf>,
-        mut hashes: Option<&mut Hashes>,
     ) -> Result<(), Error> {
         let old = match &self.top {
             Some(Item {
@@ -271,18 +271,28 @@ impl View {
         let total = self.leaves();
         let mut items: Vec<Item> = leaves
             .into_iter()
-            .map(|leaf| Item::leaf(leaf, hashes.as_deref_mut()))
+            .map(|leaf| Item::leaf(leaf, None))
             .collect();
         let (mut low, mut high) = (from, to);
         let mut level = 0u8;
+        let mut below: Vec<Key> = Vec::new();
         loop {
+            let mut taken = Vec::new();
             let (region, start, end) = if old.is_some_and(|top| level <= top) {
-                self.region(nodes, level, low, high, std::mem::take(&mut items))?
+                self.region(
+                    nodes,
+                    level,
+                    (low, high),
+                    std::mem::take(&mut items),
+                    &below,
+                    &mut taken,
+                )?
             } else {
                 (std::mem::take(&mut items), 0, total)
             };
             let whole = start == 0 && end >= total;
             if region.is_empty() && whole {
+                self.abandon(nodes, level, &taken)?;
                 self.top = None;
                 return Ok(());
             }
@@ -308,29 +318,61 @@ impl View {
                     Vec::new()
                 };
                 let part = std::mem::replace(&mut rest, tail);
-                pages.push(self.write(nodes, level, part, hashes.as_deref_mut())?);
+                pages.push(self.write(nodes, level, part, None)?);
             }
             if whole && closed == 0 {
+                self.abandon(nodes, level, &taken)?;
                 self.top = pages.pop();
                 return Ok(());
             }
             items = pages;
             low = start;
             high = end;
+            below = taken;
             level += 1;
         }
     }
 
-    /// The old level-`level` items over leaves `low..high` replaced by `items`, with every item
-    /// of the pages that held them and of the pages after them up to one that closes: the
-    /// region to chunk again, and the leaves its old pages covered.
+    /// The old tree's pages above `level`, which a tree that now tops out at `level` drops: each
+    /// taken, and each page of `level` under them that the edit did not take retired whole.
+    fn abandon(&self, nodes: &mut dyn Nodes, level: u8, taken: &[Key]) -> Result<(), Error> {
+        let Some(Item {
+            node: Node::Page(top),
+            ..
+        }) = &self.top
+        else {
+            return Ok(());
+        };
+        if top.position.level <= level {
+            return Ok(());
+        }
+        let mut stack = vec![top.clone()];
+        while let Some(key) = stack.pop() {
+            if key.position.level == level {
+                if !taken.contains(&key) {
+                    nodes.retire(&key)?;
+                }
+                continue;
+            }
+            if let Page::View(page) = &*nodes.take(&key)? {
+                for item in &page.items {
+                    if let Node::Page(child) = &item.node {
+                        stack.push(child.clone());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn region(
         &self,
         nodes: &mut dyn Nodes,
         level: u8,
-        low: u64,
-        high: u64,
+        (low, high): (u64, u64),
         mut items: Vec<Item>,
+        below: &[Key],
+        taken: &mut Vec<Key>,
     ) -> Result<(Vec<Item>, u64, u64), Error> {
         let total = self.leaves();
         let (mut key, start, _) = self.page_at(nodes, level, low)?;
@@ -342,6 +384,7 @@ impl View {
                 Page::View(page) => page.items,
                 Page::Order(_) => return Err(Error::mismatch("a view key names an order page")),
             };
+            taken.push(key);
             // The items of this page that fall in the replaced leaves, and where the new go.
             let mut cut = (held.len(), held.len());
             let mut put = held.len();
@@ -366,7 +409,14 @@ impl View {
             };
             let gone = cut.1.saturating_sub(cut.0);
             let put = if gone > 0 { cut.0 } else { put };
-            held.splice(put..put + gone, new);
+            // A child page the level below did not take was skipped whole: its subtree leaves.
+            for item in held.splice(put..put + gone, new) {
+                if let Node::Page(child) = &item.node {
+                    if !below.contains(child) {
+                        nodes.retire(child)?;
+                    }
+                }
+            }
             if region.is_empty() {
                 region = held;
             } else {
@@ -380,10 +430,14 @@ impl View {
             if at >= total || (at >= high && closes) {
                 break;
             }
-            let (next, next_start, _) = self.page_at(nodes, level, at)?;
-            if next_start != at {
+            // Pages wholly inside the replaced leaves leave whole: the walk goes on from the one
+            // holding the last of them, and the level above retires the rest.
+            let target = if at < high { (high - 1).max(at) } else { at };
+            let (next, next_start, _) = self.page_at(nodes, level, target)?;
+            if next_start < at || (target == at && next_start != at) {
                 return Err(Error::mismatch("view pages that do not tile their level"));
             }
+            at = next_start;
             key = next;
         }
         Ok((region, start, at))
@@ -437,9 +491,12 @@ impl View {
         match &item.node {
             Node::Leaf(leaf) => Ok(Item::leaf(leaf.clone(), Some(hashes))),
             Node::Page(key) => {
-                let page = Self::page(nodes, key)?;
-                let page = page.view()?;
-                let items = page.items.clone();
+                let items = match Page::owned(nodes.take(key)?) {
+                    Page::View(page) => page.items,
+                    Page::Order(_) => {
+                        return Err(Error::mismatch("a view key names an order page"));
+                    }
+                };
                 self.write(nodes, key.position.level, items, Some(hashes))
             }
         }

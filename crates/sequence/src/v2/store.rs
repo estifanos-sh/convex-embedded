@@ -143,6 +143,9 @@ pub trait Nodes {
     /// no root but the one being rewritten reads it, so the writer changes it in place; shared
     /// otherwise, and the writer copies it.
     fn take(&mut self, key: &Key) -> Result<Rc<Page>, Error>;
+    /// A subtree the head no longer reaches, its root at `key`: collected once no retained root
+    /// reads it, walked then, a node at a time.
+    fn retire(&mut self, key: &Key) -> Result<(), Error>;
     /// Write a new version of the page's position.
     fn write(&mut self, page: Page) -> Result<Key, Error>;
     fn current(&self, position: &Position) -> Result<Option<Key>, Error>;
@@ -169,9 +172,10 @@ pub struct Memory {
     current: FxHashMap<Position, u64>,
     pieces: Pieces,
     version: u64,
-    /// Rows a newer version of their position replaced, with the version that replaced them
-    /// (their `until`).
+    /// Rows a writer replaced, with the version that replaced them (their `until`).
     superseded: Vec<(Key, u64)>,
+    /// Subtrees the head stopped reaching, with the version that dropped them.
+    orphans: Vec<(Key, u64)>,
     /// Whether the head is the only root anything reads (a device's canonical state, a fold's
     /// space): then a writer changes a row in place, and no version is kept.
     exclusive: bool,
@@ -216,8 +220,9 @@ impl Memory {
         self.rows.len()
     }
 
-    /// Delete the rows replaced at or below `floor`, which no version a reader may still hold
-    /// reads (D13: collection below the oldest retained root).
+    /// Delete the rows replaced at or below `floor`, and the subtrees dropped at or below it,
+    /// which no version a reader may still hold reads (D13: collection below the oldest retained
+    /// root). Every row left is a node some root at or past `floor` reaches.
     pub fn collect(&mut self, floor: u64) {
         let rows = &mut self.rows;
         self.superseded.retain(|(key, until)| {
@@ -228,6 +233,36 @@ impl Memory {
                 true
             }
         });
+        let mut dropped = Vec::new();
+        self.orphans.retain(|(key, until)| {
+            if *until <= floor {
+                dropped.push(key.clone());
+                false
+            } else {
+                true
+            }
+        });
+        while let Some(key) = dropped.pop() {
+            if let Some(page) = self.rows.remove(&key) {
+                if self.current.get(&key.position) == Some(&key.version) {
+                    self.current.remove(&key.position);
+                }
+                match &*page {
+                    Page::View(page) => {
+                        for item in &page.items {
+                            if let super::view::Node::Page(child) = &item.node {
+                                dropped.push(child.clone());
+                            }
+                        }
+                    }
+                    Page::Order(page) => {
+                        if let super::order::Body::Branch(children) = &page.body {
+                            dropped.extend(children.iter().map(|child| child.key.clone()));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn covering(pieces: &Pieces, container: u32, id: &Id) -> Option<Filed> {
@@ -285,7 +320,12 @@ impl Nodes for Memory {
     }
 
     fn take(&mut self, key: &Key) -> Result<Rc<Page>, Error> {
-        if !self.exclusive {
+        if self.current.get(&key.position) == Some(&key.version) {
+            self.current.remove(&key.position);
+        }
+        // A row this version wrote is no retained root's, nor is any row of an exclusive store.
+        if !self.exclusive && key.version != self.version {
+            self.superseded.push((key.clone(), self.version));
             return self.read(key);
         }
         self.reads.set(self.reads.get() + 1);
@@ -294,23 +334,18 @@ impl Nodes for Memory {
             .ok_or_else(|| Error::Store(format!("no node at {key:?}")))
     }
 
+    fn retire(&mut self, key: &Key) -> Result<(), Error> {
+        self.orphans.push((key.clone(), self.version));
+        Ok(())
+    }
+
     fn write(&mut self, page: Page) -> Result<Key, Error> {
         let key = Key {
             position: page.position().clone(),
             version: self.version,
         };
         self.writes += 1;
-        if let Some(held) = self.current.insert(key.position.clone(), self.version) {
-            if held != self.version && !self.exclusive {
-                self.superseded.push((
-                    Key {
-                        position: key.position.clone(),
-                        version: held,
-                    },
-                    self.version,
-                ));
-            }
-        }
+        self.current.insert(key.position.clone(), self.version);
         self.rows.insert(key.clone(), Rc::new(page));
         Ok(key)
     }
@@ -380,6 +415,14 @@ impl Nodes for Layer<'_> {
             self.top.take(key)
         } else {
             self.base.read(key)
+        }
+    }
+
+    fn retire(&mut self, key: &Key) -> Result<(), Error> {
+        if self.top.rows.contains_key(key) {
+            self.top.retire(key)
+        } else {
+            Ok(())
         }
     }
 

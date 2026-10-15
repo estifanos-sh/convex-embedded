@@ -94,18 +94,19 @@ pub struct Text {
     pub marks: Vec<Mark>,
 }
 
-/// Id-consecutive scalars.
-struct Piece {
+/// Id-consecutive scalars, borrowed from the leaf or the edit that holds them.
+#[derive(Clone, Copy)]
+struct Piece<'a> {
     first: Id,
-    text: String,
+    text: &'a str,
 }
 
-impl Piece {
+impl<'a> Piece<'a> {
     fn len(&self) -> u64 {
         self.text.chars().count() as u64
     }
 
-    fn decode(leaf: &Leaf) -> Result<Self, Error> {
+    fn decode(leaf: &'a Leaf) -> Result<Self, Error> {
         let bytes = &leaf.bytes;
         let first = bytes
             .get(1..=ID)
@@ -115,15 +116,11 @@ impl Piece {
             .get(ID + 7..)
             .and_then(|utf8| std::str::from_utf8(utf8).ok())
             .ok_or_else(|| Error::mismatch("a text leaf that is not UTF-8"))?;
-        Ok(Self {
-            first,
-            text: text.to_owned(),
-        })
+        Ok(Self { first, text })
     }
 
-    fn leaf(first: Id, text: &str) -> Leaf {
-        let len = text.chars().count();
-        let mut bytes = Grammar::default();
+    fn leaf(first: Id, text: &str, len: u64) -> Leaf {
+        let mut bytes = Grammar(Vec::with_capacity(ID + 7 + text.len()));
         bytes
             .byte(TEXT)
             .id(&first)
@@ -131,50 +128,50 @@ impl Piece {
             .lp(text.as_bytes());
         Leaf {
             key: Rc::from(&first.bytes()[..]),
-            weight: len as u64,
+            weight: len,
             bytes: Rc::from(bytes.0),
         }
     }
 
     /// The pieces joined where id-consecutive and cut into leaves at clocks that are
     /// multiples of 256.
-    fn leaves(pieces: Vec<Self>) -> Vec<Leaf> {
-        let mut joined: Vec<Self> = Vec::new();
+    fn leaves(pieces: &[Self]) -> Vec<Leaf> {
+        let mut out = Vec::new();
+        let mut open: Option<(Id, u64)> = None;
+        let mut text = String::new();
         for piece in pieces {
-            if piece.text.is_empty() {
-                continue;
-            }
-            match joined.last_mut() {
-                Some(last)
-                    if last
-                        .first
-                        .add(u32::try_from(last.len()).unwrap_or(u32::MAX) - 1)
-                        .precedes(&piece.first) =>
-                {
-                    last.text.push_str(&piece.text);
+            let (mut first, mut rest) = (piece.first, piece.text);
+            while !rest.is_empty() {
+                let joins = open.is_some_and(|(start, len)| {
+                    first.clock % LEAF != 0
+                        && start
+                            .add(u32::try_from(len).unwrap_or(u32::MAX) - 1)
+                            .precedes(&first)
+                });
+                if !joins {
+                    if let Some((start, len)) = open.take() {
+                        out.push(Self::leaf(start, &text, len));
+                        text.clear();
+                    }
+                    open = Some((first, 0));
                 }
-                _ => joined.push(piece),
+                let room = LEAF - first.clock % LEAF;
+                let (cut, taken) = rest
+                    .char_indices()
+                    .nth(usize::try_from(room).unwrap_or(usize::MAX))
+                    .map_or((rest.len(), rest.chars().count() as u64), |(byte, _)| {
+                        (byte, room)
+                    });
+                text.push_str(&rest[..cut]);
+                if let Some((_, len)) = open.as_mut() {
+                    *len += taken;
+                }
+                first = first.add(u32::try_from(taken).unwrap_or(u32::MAX));
+                rest = &rest[cut..];
             }
         }
-        let mut out = Vec::new();
-        for piece in joined {
-            let chars: Vec<(usize, char)> = piece.text.char_indices().collect();
-            let mut at = 0usize;
-            while at < chars.len() {
-                let clock = piece.first.clock + at as u64;
-                let take = usize::try_from(LEAF - clock % LEAF)
-                    .unwrap_or(usize::MAX)
-                    .min(chars.len() - at);
-                let start = chars[at].0;
-                let end = chars
-                    .get(at + take)
-                    .map_or(piece.text.len(), |(byte, _)| *byte);
-                out.push(Self::leaf(
-                    piece.first.add(u32::try_from(at).unwrap_or(u32::MAX)),
-                    &piece.text[start..end],
-                ));
-                at += take;
-            }
+        if let Some((start, len)) = open {
+            out.push(Self::leaf(start, &text, len));
         }
         out
     }
@@ -189,44 +186,39 @@ fn byte(text: &str, at: u64) -> usize {
 }
 
 /// `pieces` with `remove` scalars at `at` taken out and `insert` put there.
-fn edit(pieces: Vec<Piece>, at: u64, remove: u64, insert: Option<(Id, &str)>) -> Vec<Piece> {
+fn edit<'a>(
+    pieces: &[Piece<'a>],
+    at: u64,
+    remove: u64,
+    insert: Option<(Id, &'a str)>,
+) -> Vec<Piece<'a>> {
     let end = at + remove;
     let mut out = Vec::with_capacity(pieces.len() + 2);
     let mut seen = 0u64;
-    let mut insert = insert;
+    let mut insert = insert.map(|(first, text)| Piece { first, text });
     for piece in pieces {
         let len = piece.len();
         let low = at.clamp(seen, seen + len) - seen;
         let high = end.clamp(seen, seen + len) - seen;
-        let (cut, resume) = (byte(&piece.text, low), byte(&piece.text, high));
+        let (cut, resume) = (byte(piece.text, low), byte(piece.text, high));
         if low > 0 {
             out.push(Piece {
                 first: piece.first,
-                text: piece.text[..cut].to_owned(),
+                text: &piece.text[..cut],
             });
         }
         if at < seen + len {
-            if let Some((first, text)) = insert.take() {
-                out.push(Piece {
-                    first,
-                    text: text.to_owned(),
-                });
-            }
+            out.extend(insert.take());
         }
         if high < len {
             out.push(Piece {
                 first: piece.first.add(u32::try_from(high).unwrap_or(u32::MAX)),
-                text: piece.text[resume..].to_owned(),
+                text: &piece.text[resume..],
             });
         }
         seen += len;
     }
-    if let Some((first, text)) = insert {
-        out.push(Piece {
-            first,
-            text: text.to_owned(),
-        });
-    }
+    out.extend(insert);
     out
 }
 
@@ -245,7 +237,7 @@ impl Text {
     pub fn render(&self, nodes: &dyn Nodes) -> Result<String, Error> {
         let mut out = String::new();
         for leaf in self.view.all(nodes)? {
-            out.push_str(&Piece::decode(&leaf)?.text);
+            out.push_str(Piece::decode(&leaf)?.text);
         }
         Ok(out)
     }
@@ -265,11 +257,10 @@ impl Text {
         at: u64,
         remove: u64,
         insert: Option<(Id, &str)>,
-        hashes: Option<&mut Hashes>,
     ) -> Result<(), Error> {
         let total = self.view.weight();
         let count = self.view.leaves();
-        let (from, to) = if count == 0 {
+        let (low, high) = if count == 0 {
             (0, 0)
         } else {
             let low = if at > 0 {
@@ -286,41 +277,55 @@ impl Text {
             } else {
                 count - 1
             };
+            (low, high)
+        };
+        let (from, to) = if count == 0 {
+            (0, 0)
+        } else {
             (low.saturating_sub(1), (high + 2).min(count))
         };
-        let (before, held) = self.view.span(nodes, from, to)?;
+        // The leaves strictly between the one before the edit and the one at its end hold only
+        // scalars it removes: they leave whole, read for their weight alone.
+        let skips = high > low + 1;
+        let (before, mut held) = self
+            .view
+            .span(nodes, from, if skips { low + 1 } else { to })?;
+        let (left, mut skipped) = (held.len(), 0);
+        if skips {
+            let (after, right) = self.view.span(nodes, high, to)?;
+            let kept: u64 = held.iter().map(|leaf| leaf.weight).sum();
+            skipped = after - before - kept;
+            held.extend(right);
+        }
         let mut pieces = Vec::with_capacity(held.len());
         for leaf in &held {
             pieces.push(Piece::decode(leaf)?);
         }
-        let mut leaves = Piece::leaves(edit(pieces, at - before, remove, insert));
+        let mut leaves = Piece::leaves(&edit(&pieces, at - before, remove - skipped, insert));
         // Leaves the edit left as they were keep their place: only the changed ones are replaced.
         let same = |held: &Leaf, made: &Leaf| held.key == made.key && held.bytes == made.bytes;
+        let right = held.len() - left;
         let before_edit = held
             .iter()
             .zip(&leaves)
+            .take(if skips { left } else { held.len() })
             .take_while(|(held, made)| same(held, made))
             .count();
         let after_edit = held[before_edit..]
             .iter()
             .rev()
             .zip(leaves[before_edit..].iter().rev())
+            .take(if skips { right } else { held.len() })
             .take_while(|(held, made)| same(held, made))
             .count();
         leaves.truncate(leaves.len() - after_edit);
         leaves.drain(..before_edit);
         let (from, to) = (from + before_edit as u64, to - after_edit as u64);
-        self.view.replace(nodes, from, to, leaves, hashes)
+        self.view.replace(nodes, from, to, leaves)
     }
 
     /// Apply another writer's canonical op: an insert right after its left, a delete interval.
-    pub fn apply(
-        &mut self,
-        nodes: &mut dyn Nodes,
-        op: &TextOp,
-        tag: Tag,
-        hashes: Option<&mut Hashes>,
-    ) -> Result<(), Error> {
+    pub fn apply(&mut self, nodes: &mut dyn Nodes, op: &TextOp, tag: Tag) -> Result<(), Error> {
         match op {
             TextOp::Insert { left, first, text } => {
                 let (at, depth, rank) = match left {
@@ -340,9 +345,9 @@ impl Text {
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
                 let run = Run::new(*first, len, *left, depth, tag);
                 self.order.insert(nodes, at, vec![run])?;
-                self.splice(nodes, rank, 0, Some((*first, text)), hashes)
+                self.splice(nodes, rank, 0, Some((*first, text)))
             }
-            TextOp::Delete(interval) => self.delete(nodes, interval, tag, hashes).map(|_| ()),
+            TextOp::Delete(interval) => self.delete(nodes, interval, tag).map(|_| ()),
         }
     }
 
@@ -351,7 +356,6 @@ impl Text {
         nodes: &mut dyn Nodes,
         interval: &Interval,
         tag: Tag,
-        hashes: Option<&mut Hashes>,
     ) -> Result<(u64, u64), Error> {
         let low = self
             .order
@@ -377,7 +381,7 @@ impl Text {
                 ..Lazy::default()
             },
         )?;
-        self.splice(nodes, from, to - from, None, hashes)?;
+        self.splice(nodes, from, to - from, None)?;
         Ok((from, to - from))
     }
 
@@ -389,7 +393,6 @@ impl Text {
         edit: &TextEdit,
         placing: &Placing,
         op: &mut u32,
-        hashes: Option<&mut Hashes>,
     ) -> Result<Vec<Placed>, Error> {
         match edit {
             TextEdit::Insert {
@@ -397,15 +400,11 @@ impl Text {
                 right,
                 first,
                 text,
-            } => self.insert(nodes, (*left, *right), *first, text, placing, op, hashes),
-            TextEdit::Delete(range) => self.select(nodes, range, placing, op, hashes),
+            } => self.insert(nodes, (*left, *right), *first, text, placing, op),
+            TextEdit::Delete(range) => self.select(nodes, range, placing, op),
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "an insert's parts and its placing"
-    )]
     fn insert(
         &mut self,
         nodes: &mut dyn Nodes,
@@ -414,7 +413,6 @@ impl Text {
         text: &str,
         placing: &Placing,
         op: &mut u32,
-        hashes: Option<&mut Hashes>,
     ) -> Result<Vec<Placed>, Error> {
         let frame = Frame::new(&self.order, nodes, placing.writer, &self.overrides)?;
         let placement = Integrate {
@@ -440,7 +438,7 @@ impl Text {
         }
         let under = run.under();
         self.order.insert(nodes, placement.at, vec![run])?;
-        self.splice(nodes, placement.rank, 0, Some((first, text)), hashes)?;
+        self.splice(nodes, placement.rank, 0, Some((first, text)))?;
         if placing.names {
             self.name(
                 nodes,
@@ -470,7 +468,6 @@ impl Text {
         range: &Range,
         placing: &Placing,
         op: &mut u32,
-        mut hashes: Option<&mut Hashes>,
     ) -> Result<Vec<Placed>, Error> {
         let frame = Frame::new(&self.order, nodes, placing.writer, &self.overrides)?;
         let resolve = Resolve {
@@ -504,7 +501,7 @@ impl Text {
         for interval in intervals {
             let tag = Tag::new(placing.seq, *op);
             *op += 1;
-            let (rank, len) = self.delete(nodes, &interval, tag, hashes.as_deref_mut())?;
+            let (rank, len) = self.delete(nodes, &interval, tag)?;
             out.push(Placed {
                 op: TextOp::Delete(interval),
                 rank,
@@ -604,7 +601,7 @@ impl Text {
                 }
                 _ => return Err(Error::invalid("a change a text does not take")),
             };
-            self.place(nodes, &edit, placing, &mut op, None)?;
+            self.place(nodes, &edit, placing, &mut op)?;
             out.push(edit);
         }
         Ok(out)
