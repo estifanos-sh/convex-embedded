@@ -6,7 +6,10 @@
 use sequence::text::pages::Tree;
 use sequence::text::pieces::Pieces;
 use sequence::text::visible::Run;
-use sequence::v2::{self, EditForm, Interval, OpForm, Range, TextEdit, TextOp};
+use sequence::v2::{
+    self, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm, Range,
+    TextEdit, TextOp,
+};
 use sequence::{
     Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Memory, Op, Own,
     Pager, Record, Scope, State, Step, Write, Writer,
@@ -306,6 +309,119 @@ fn main() {
     match Own::head(writer, 7, &head) {
         Ok(own) => line("head.resolved", &Edits::resolved_bytes(&own.resolved)),
         Err(_) => println!("head.resolved refused"),
+    }
+    // Every other kind's v2 forms, each in a container of its own: what a record and an entry
+    // carry once every kind is resolved (wave 3).
+    let kinds = vec![
+        EditForm::Mark(MarkEdit {
+            range: Range {
+                first: id(1),
+                last: id(2),
+                frame: 0,
+            },
+            key: "b".to_owned(),
+            value: Some(Value::Boolean(true)),
+        }),
+        EditForm::Mark(MarkEdit {
+            range: Range {
+                first: id(3),
+                last: id(3),
+                frame: 1,
+            },
+            key: "b".to_owned(),
+            value: None,
+        }),
+        EditForm::List(ListEdit::Place {
+            parent: Some(item),
+            left: Some(id(5)),
+            right: None,
+            values: vec![object(vec![("type", string("p"))]), Value::Int64(2)],
+        }),
+        EditForm::List(ListEdit::Retract(Range {
+            first: id(5),
+            last: id(6),
+            frame: 2,
+        })),
+        EditForm::List(ListEdit::Move {
+            item: id(5),
+            leaves: id(5),
+            parent: None,
+            left: None,
+            right: Some(id(6)),
+        }),
+        EditForm::Keyed(KeyedEdit::Assign {
+            key: "k".to_owned(),
+            value: Value::Int64(1),
+        }),
+        EditForm::Keyed(KeyedEdit::Unset {
+            key: "k".to_owned(),
+        }),
+        EditForm::Keyed(KeyedEdit::Add { value: string("m") }),
+        EditForm::Keyed(KeyedEdit::Remove { value: string("m") }),
+        EditForm::Keyed(KeyedEdit::Count { value: -3.0 }),
+        EditForm::Keyed(KeyedEdit::Cell { value: Value::Null }),
+        EditForm::Keyed(KeyedEdit::Clear),
+    ];
+    let kinds: Vec<v2::Edit> = (1u32..)
+        .zip(kinds)
+        .map(|(container, form)| v2::Edit { container, form })
+        .collect();
+    match Edits::decode_resolved(&Edits::resolved_bytes(&kinds)) {
+        Ok(read) => {
+            line("edits.kinds", &Edits::resolved_bytes(&read));
+            println!(
+                "minted.kinds {}",
+                read.iter().map(v2::Edit::minted).sum::<u64>()
+            );
+        }
+        Err(_) => println!("edits.kinds refused"),
+    }
+    let forms = vec![
+        OpForm::Mark(MarkOp {
+            interval: Interval {
+                first: id(1),
+                last: id(2),
+            },
+            key: "b".to_owned(),
+            value: Some(Value::Boolean(true)),
+        }),
+        OpForm::List(ListOp::Place {
+            parent: Some(item),
+            left: Some(id(5)),
+            items: vec![(id(20), Some(Value::Int64(2))), (id(5), None)],
+        }),
+        OpForm::List(ListOp::Retract(Interval {
+            first: id(5),
+            last: id(6),
+        })),
+        OpForm::List(ListOp::Unplace {
+            target: id(21),
+            retract: true,
+            fixup: false,
+        }),
+        OpForm::List(ListOp::Unplace {
+            target: id(22),
+            retract: false,
+            fixup: true,
+        }),
+        OpForm::Keyed(KeyedEdit::Count { value: 12.0 }),
+        OpForm::Drop(vec![(id(9), 3), (id(30), 1)]),
+    ];
+    let every = Entry {
+        seq: 80,
+        writer: Writer::deployment(),
+        counter: 80,
+        head_of: None,
+        root: [8; 32],
+        ops: Vec::new(),
+        resolved: (1u32..)
+            .zip(forms)
+            .map(|(container, form)| v2::Op { container, form })
+            .collect(),
+    };
+    match Entry::decode(&every.encode()) {
+        Ok(read) => line("entry.kinds", &read.encode()),
+        Err(_) => println!("entry.kinds refused"),
     }
     match Edits::decode_resolved(&Edits::resolved_bytes(&resolved)) {
         Ok(read) => line("edits.resolved", &Edits::resolved_bytes(&read)),

@@ -40,6 +40,8 @@ import { Run } from "../../src/sequence/text/visible";
 import { Values } from "../../src/sequence/values";
 import { Edit as Resolved, Op as Canonical } from "../../src/sequence/v2/ops";
 import { decodeRoots, encodeRoots } from "../../src/sequence/v2/roots";
+import { MarkEdit, MarkOp } from "../../src/sequence/v2/marks";
+import type { EditForm, OpForm } from "../../src/sequence/v2/ops";
 import { Writer as Bytes } from "../../src/lib/writer";
 
 const encoder = new TextEncoder();
@@ -209,6 +211,86 @@ export async function frames(): Promise<string[]> {
   });
   line("head.text", head);
   line("head.resolved", resolvedBytes(decodeHead(head).resolved));
+  // Every other kind's v2 forms, each in a container of its own: what a record and an entry
+  // carry once every kind is resolved (wave 3).
+  const kinds: EditForm[] = [
+    { kind: "mark", edit: new MarkEdit({ first: id(1), last: id(2), frame: 0 }, "b", true) },
+    { kind: "mark", edit: new MarkEdit({ first: id(3), last: id(3), frame: 1 }, "b", undefined) },
+    {
+      kind: "list",
+      edit: {
+        kind: "place",
+        parent: item,
+        left: id(5),
+        right: undefined,
+        values: [{ type: "p" }, 2n],
+      },
+    },
+    { kind: "list", edit: { kind: "retract", range: { first: id(5), last: id(6), frame: 2 } } },
+    {
+      kind: "list",
+      edit: {
+        kind: "move",
+        item: id(5),
+        leaves: id(5),
+        parent: undefined,
+        left: undefined,
+        right: id(6),
+      },
+    },
+    { kind: "keyed", edit: { kind: "assign", key: "k", value: 1n } },
+    { kind: "keyed", edit: { kind: "unset", key: "k" } },
+    { kind: "keyed", edit: { kind: "add", value: "m" } },
+    { kind: "keyed", edit: { kind: "remove", value: "m" } },
+    { kind: "keyed", edit: { kind: "count", value: -3 } },
+    { kind: "keyed", edit: { kind: "cell", value: null } },
+    { kind: "keyed", edit: { kind: "clear" } },
+  ];
+  const read = decodeResolved(resolvedBytes(kinds.map((form, at) => new Resolved(at + 1, form))));
+  line("edits.kinds", resolvedBytes(read));
+  lines.push(`minted.kinds ${read.reduce((sum, edit) => sum + edit.minted, 0)}`);
+  const forms: OpForm[] = [
+    { kind: "mark", op: new MarkOp({ first: id(1), last: id(2) }, "b", true) },
+    {
+      kind: "list",
+      op: {
+        kind: "place",
+        parent: item,
+        left: id(5),
+        items: [
+          [id(20), 2n],
+          [id(5), undefined],
+        ],
+      },
+    },
+    { kind: "list", op: { kind: "retract", interval: { first: id(5), last: id(6) } } },
+    { kind: "list", op: { kind: "unplace", target: id(21), retract: true, fixup: false } },
+    { kind: "list", op: { kind: "unplace", target: id(22), retract: false, fixup: true } },
+    { kind: "keyed", op: { kind: "count", value: 12 } },
+    {
+      kind: "drop",
+      runs: [
+        [id(9), 3],
+        [id(30), 1],
+      ],
+    },
+  ];
+  line(
+    "entry.kinds",
+    encodeEntry(
+      decodeEntry(
+        encodeEntry({
+          seq: 80,
+          writer: Writer.deployment(),
+          counter: 80,
+          headOf: undefined,
+          root: new Uint8Array(32).fill(8),
+          ops: [],
+          resolved: forms.map((form, at) => new Canonical(at + 1, form)),
+        }),
+      ),
+    ),
+  );
   line("edits.resolved", resolvedBytes(decodeResolved(resolvedBytes(resolved))));
   // A snapshot's tops: an order top by its key, summary and tags, and a view top page's item.
   const key = (level: number) =>
