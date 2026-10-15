@@ -14,8 +14,6 @@
  *   each (`walker/v2.ts`), one JSON line per trace whose digests must match;
  * - `v2 head <none|op|batch> <trace.json>...` times each patch of a sequential trace placed as a record at the head,
  *   as `crates/race` `V2` does (`walker/head.ts`);
- * - `v2 stage` holds a staged delete's slices to its placement at once and its rebased intervals
- *   to a fresh expansion, at k = 0 to 10⁴ concurrent items inside it (G8, `walker/stage.ts`);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
  *   `walker/chains.ts`);
@@ -36,7 +34,6 @@ import { cost as kindsCost, Kinds } from "./walker/kinds";
 import { order } from "./walker/order";
 import { Chains } from "./walker/chains";
 import { Head } from "./walker/head";
-import { Stage } from "./walker/stage";
 import { Race } from "./walker/v2";
 
 interface Txn {
@@ -212,10 +209,6 @@ if (command === "replay") {
     process.stdout.write(`${JSON.stringify(Head.replay(path, roots))}\n`);
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
-} else if (command === "v2" && rest[0] === "stage") {
-  const [lines, pass] = Stage.lines();
-  for (const line of lines) process.stdout.write(`${line}\n`);
-  if (!pass) process.exitCode = 1;
 } else if (command === "v2" && rest.length > 2) {
   const [writers = "10", k = "8", ...paths] = rest;
   for (const path of paths)
