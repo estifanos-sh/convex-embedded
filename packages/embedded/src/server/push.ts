@@ -93,11 +93,15 @@ type Opened = Infer<typeof openedValidator>;
 
 type Request = Infer<typeof pushRequestValidator>;
 
-/** One segment of a call's records read ahead: from where, each one's admission, and their reads. */
+/**
+ * One segment of a call's records read ahead: from where, each one's admission, and their reads;
+ * or the Convex limit its admission alone crossed, which ends the call there.
+ */
 interface Prepared {
   readonly from: number;
   readonly answers: readonly (Answered | null)[];
   readonly reads: readonly Read[];
+  readonly crossed?: string;
 }
 
 /** The endpoint as Convex names it in a refusal of its arguments. */
@@ -191,8 +195,28 @@ export class Push {
         (predicted && prepared.reads.length > 0 && at === prepared.from + prepared.reads.length)
       )
         prepared = await this.#prepare(ctx, request, writer, envelopes, meter, at, predicted);
-      const answered = prepared.answers[at - prepared.from];
       if (push === undefined) break;
+      if (prepared.crossed !== undefined) {
+        // The first record of a call settles refused, since no fresher call would hold it; a
+        // later one ends the call at its boundary and goes again in the next.
+        if (at === 0) {
+          const refused = await ctx.runMutation(component.sequencer.refuse, {
+            writer,
+            record: pushed.record,
+            push,
+            acked,
+            outcome: "limitExceeded",
+            error: {
+              code: "EMBEDDED_INADMISSIBLE",
+              refusal: "limitExceeded",
+              reason: Push.#bounded(prepared.crossed),
+            },
+          });
+          answers.push({ ...refused, rows: [] });
+        }
+        break;
+      }
+      const answered = prepared.answers[at - prepared.from];
       if (answered !== null && answered !== undefined) {
         predicted = false;
         answers.push({ ...answered, rows: [] });
@@ -304,7 +328,9 @@ export class Push {
    * once the records before them merged, the reads held to half of what the call has left, so the
    * records keep the rest; past it, or once a record did not merge (`predicted` false), admission
    * alone, and each record reads its own. Each segment is one query, so none folds more records
-   * than one batch, and the call reads ahead again as it reaches the end of the last.
+   * than one batch, and the call reads ahead again as it reaches the end of the last. Admission
+   * alone runs under what the call has left less a refusal's reserve, so a segment no transaction
+   * holds is a typed limit, never an untyped failure of the whole call.
    */
   async #prepare(
     ctx: Ctx,
@@ -341,15 +367,26 @@ export class Push {
         )),
       };
     } catch {
-      return {
-        from,
-        ...(await ctx.runQuery(component.sequencer.prepare, {
-          writer,
-          ...caller,
-          pending,
-          records: records.map((record) => ({ ...record, rows: [] })),
-        })),
-      };
+      const limits = await meter.residual(Meter.SETTLE);
+      try {
+        return {
+          from,
+          ...(await ctx.runQuery(
+            component.sequencer.prepare,
+            {
+              writer,
+              ...caller,
+              pending,
+              records: records.map((record) => ({ ...record, rows: [] })),
+            },
+            { transactionLimits: limits },
+          )),
+        };
+      } catch (error) {
+        const crossed = await meter.refuse(error);
+        if (crossed === undefined) throw error;
+        return { from, answers: [], reads: [], crossed: crossed.data.message };
+      }
     }
   }
 
