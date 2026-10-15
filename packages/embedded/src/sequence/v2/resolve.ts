@@ -120,7 +120,13 @@ export class Resolve {
     const out: Interval[] = [];
     let open = from;
     for (const [cut, stop] of cuts) {
-      if (cut > open) out.push(this.#interval(open, cut));
+      // An interval that starts or ends at a read end takes its id from that end's spot.
+      if (cut > open) {
+        const low = open === from && readLower ? lower : this.#visibleAt(open);
+        const high =
+          cut === to && readUpper ? upper : cut - 1 === open ? low : this.#visibleAt(cut - 1);
+        out.push({ first: low.id, last: high.id });
+      }
       open = stop;
     }
     return out;
@@ -131,11 +137,6 @@ export class Resolve {
     if (spot === undefined)
       throw new EmbeddedInvariantError("sequence: a visible rank past the order");
     return spot;
-  }
-
-  #interval(from: number, to: number): Interval {
-    const [first, last] = this.range(from, to - from);
-    return { first: first.id, last: last.id };
   }
 
   /**
