@@ -198,7 +198,6 @@ export class Worker {
         opening.set({
           wasm_initial_pages: attributes?.initial,
           wasm_maximum_pages: attributes?.maximum,
-          wasm_streamed: attributes?.streamed,
         });
         return;
       }
