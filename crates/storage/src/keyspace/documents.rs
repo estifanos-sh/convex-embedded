@@ -76,17 +76,120 @@ pub(crate) struct Doc {
     pub(crate) stored: usize,
 }
 
-/// What a read hands each document whose body it reads, in its hits' order, as it reads it: the
-/// hit's place among them, the hit, and the document's data without its creation time. It answers
-/// whether to read on. A reader keeps no body: what it hands on is the only copy it makes.
-pub(crate) type Bodies<'b> = dyn FnMut(usize, &Hit, &[u8]) -> Result<bool, StorageError> + 'b;
+/// What a read hands each document whose body it reads, in its hits' order, as it reads it: what
+/// it has found, the hit's place among its hits, and the document's data without its creation
+/// time. It answers whether to read on. A reader keeps no body: what it hands on is the only copy
+/// it makes.
+pub(crate) type Bodies<'b> = dyn FnMut(&Found, usize, &[u8]) -> Result<bool, StorageError> + 'b;
+
+/// A column a hit's key holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column {
+    Time,
+    Id,
+    Value,
+}
 
 /// The documents a scan found, in its order, and how many of the first of them it read the bodies
-/// of: the hit past the last body read tells there are more.
+/// of: the hit past the last body read tells there are more. The hits' keys and ids share one
+/// buffer each, so a hit costs no allocation of its own.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
     pub(crate) hits: Vec<Hit>,
     pub(crate) read: usize,
+    /// The columns each hit's key holds, in order.
+    columns: Vec<Column>,
+    keys: Vec<u8>,
+    ids: String,
+}
+
+impl Found {
+    fn new(columns: &[&str]) -> Self {
+        Self {
+            columns: columns
+                .iter()
+                .map(|name| match *name {
+                    CREATION_TIME => Column::Time,
+                    ID => Column::Id,
+                    _ => Column::Value,
+                })
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn id(&self, hit: &Hit) -> &str {
+        self.ids.get(hit.id.0..hit.id.1).unwrap_or_default()
+    }
+
+    /// The hit's key: its columns' fields as the store orders them, which [`fields`] spells for
+    /// values.
+    pub(crate) fn key(&self, hit: &Hit) -> &[u8] {
+        self.keys.get(hit.key.0..hit.key.1).unwrap_or_default()
+    }
+
+    /// The hit's column values, read from its key.
+    pub(crate) fn columns(&self, hit: &Hit) -> Result<Vec<ColValue>, StorageError> {
+        let mut fields = Fields::new(self.key(hit), 0);
+        self.columns
+            .iter()
+            .map(|column| match column {
+                Column::Time => read_time(&mut fields).map(ColValue::Real),
+                Column::Id => {
+                    read_id(&mut fields, "")?;
+                    Ok(ColValue::Text(self.id(hit).to_owned()))
+                }
+                Column::Value => ColValue::decode_key(&fields.bytes()?)
+                    .ok_or_else(|| decoded("a document order key")),
+            })
+            .collect()
+    }
+
+    /// Keeps the document whose key's fields are `key`'s parts, created at `creation_time`, its id
+    /// the text after `id` in the ids.
+    fn keep(&mut self, key: &[&[u8]], creation_time: f64, id: usize) -> Hit {
+        let start = self.keys.len();
+        for part in key {
+            self.keys.extend_from_slice(part);
+        }
+        let hit = Hit {
+            creation_time,
+            key: (start, self.keys.len()),
+            id: (id, self.ids.len()),
+        };
+        self.hits.push(hit);
+        hit
+    }
+
+    /// Keeps the document an entry of `path` names, its key's fields after `skip` bytes.
+    fn hit(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        skip: usize,
+        table: &str,
+        path: Path,
+    ) -> Result<Hit, StorageError> {
+        let mut fields = Fields::new(key, skip);
+        let id = self.ids.len();
+        let mut creation_time = None;
+        for at in 0..width(path, self.columns.len()) {
+            match self.columns[at] {
+                Column::Time => creation_time = Some(read_time(&mut fields)?),
+                Column::Id => read_id_into(&mut fields, table, &mut self.ids)?,
+                Column::Value => fields.skip()?,
+            }
+        }
+        let fields = key.get(skip..).unwrap_or_default();
+        if path == Path::Ids {
+            // An id's key holds no creation time: its hit's key holds it after the id, as the
+            // path orders it.
+            let creation_time = stored_time(value)?;
+            return Ok(self.keep(&[fields, &time(creation_time)], creation_time, id));
+        }
+        let creation_time = creation_time.ok_or_else(|| decoded("a creation time"))?;
+        Ok(self.keep(&[fields], creation_time, id))
+    }
 }
 
 /// What a visit hands a row it finds: its creation time and data.
@@ -125,31 +228,13 @@ pub(crate) struct Scan {
     pub(crate) budget: usize,
 }
 
-/// One document a scan found: its creation time, and the path's column values, which hold its id.
-#[derive(Clone, Debug, PartialEq)]
+/// One document a scan found: its creation time, and where its key and its id lie in the scan's
+/// [`Found`].
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Hit {
     pub(crate) creation_time: f64,
-    pub(crate) columns: Vec<ColValue>,
-    /// The column holding the id, which [`hit`] only builds as text.
-    id_at: usize,
-}
-
-impl Hit {
-    /// A document found by its id and creation time, as a default-order scan reads it.
-    pub(crate) fn new(id: &str, creation_time: f64) -> Self {
-        Self {
-            creation_time,
-            columns: vec![ColValue::Real(creation_time), ColValue::Text(id.to_owned())],
-            id_at: 1,
-        }
-    }
-
-    pub(crate) fn id(&self) -> &str {
-        match &self.columns[self.id_at] {
-            ColValue::Text(id) => id,
-            _ => "",
-        }
-    }
+    key: (usize, usize),
+    id: (usize, usize),
 }
 
 impl Layout {
@@ -276,21 +361,38 @@ pub(crate) fn id_field(key: Key, table: &str, id: &str) -> Key {
     }
 }
 
-pub(crate) fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, StorageError> {
+/// Appends the id the field holds to `out`, as `table` names it.
+fn read_id_into(
+    fields: &mut Fields<'_>,
+    table: &str,
+    out: &mut String,
+) -> Result<(), StorageError> {
     match fields.tag()? {
         MINTED => {
             let bytes = fields.fixed(16)?;
-            let mut id = String::with_capacity(table.len() + 33);
-            id.push_str(table);
-            id.push('|');
+            out.reserve(table.len() + 33);
+            out.push_str(table);
+            out.push('|');
             for &byte in bytes {
-                value::Hex::push(&mut id, byte);
+                value::Hex::push(out, byte);
             }
-            Ok(id)
+            Ok(())
         }
-        NAMED => String::from_utf8(fields.bytes()?).map_err(|_| decoded("a document id")),
+        NAMED => {
+            out.push_str(
+                std::str::from_utf8(&fields.bytes()?).map_err(|_| decoded("a document id"))?,
+            );
+            Ok(())
+        }
         _ => Err(decoded("a document id")),
     }
+}
+
+/// The id the field holds, as `table` names it.
+pub(crate) fn read_id(fields: &mut Fields<'_>, table: &str) -> Result<String, StorageError> {
+    let mut id = String::new();
+    read_id_into(fields, table, &mut id)?;
+    Ok(id)
 }
 
 /// A creation time's eight order-key bytes.
@@ -323,15 +425,6 @@ fn column(key: Key, table: &str, name: &str, value: &ColValue) -> Key {
         (ID, ColValue::Undefined | ColValue::Null) => key.tag(0),
         (ID, _) => key.tag(0xFF),
         _ => key.bytes(&value.encode_key()),
-    }
-}
-
-/// The value of the physical column `name` at the start of `fields`.
-fn read_column(fields: &mut Fields<'_>, table: &str, name: &str) -> Result<ColValue, StorageError> {
-    match name {
-        CREATION_TIME => read_time(fields).map(ColValue::Real),
-        ID => read_id(fields, table).map(ColValue::Text),
-        _ => ColValue::decode_key(&fields.bytes()?).ok_or_else(|| decoded("a document order key")),
     }
 }
 
@@ -882,7 +975,7 @@ impl Documents<'_, '_> {
         };
         let skip = base.as_bytes().len();
         let (table, path) = (self.table, scan.path);
-        let mut out = Found::default();
+        let mut out = Found::new(&columns);
         let mut failed = None;
         let mut spent = 0usize;
         let mut cut = false;
@@ -895,23 +988,25 @@ impl Documents<'_, '_> {
                 if failed.is_some() || cut {
                     return;
                 }
-                let found = hit(key, value, skip, table, &columns, path).and_then(|hit| {
-                    // An id scan finds each body in the row it visits, and hands it on there.
-                    if path == Path::Ids && out.read < bodies {
-                        if spent < scan.budget {
-                            spent = spent.saturating_add(value.len());
-                            stored_time(value)?;
-                            cut = !visit(out.hits.len(), &hit, value.get(8..).unwrap_or_default())?;
-                            out.read += 1;
-                        } else {
-                            cut = true;
-                        }
+                if let Err(error) = out.hit(key, value, skip, table, path) {
+                    failed = Some(error);
+                    return;
+                }
+                // An id scan finds each body in the row it visits, and hands it on there.
+                if path == Path::Ids && out.read < bodies {
+                    if spent >= scan.budget {
+                        cut = true;
+                        return;
                     }
-                    Ok(hit)
-                });
-                match found {
-                    Ok(hit) => out.hits.push(hit),
-                    Err(error) => failed = Some(error),
+                    spent = spent.saturating_add(value.len());
+                    let index = out.hits.len() - 1;
+                    match stored_time(value)
+                        .and_then(|_| visit(&out, index, value.get(8..).unwrap_or_default()))
+                    {
+                        Ok(on) => cut = !on,
+                        Err(error) => failed = Some(error),
+                    }
+                    out.read += 1;
                 }
             },
         )?;
@@ -975,8 +1070,7 @@ impl Documents<'_, '_> {
         let rows = prefix.clone().tag(ROWS);
         let skip = rows.as_bytes().len();
         let table = self.table;
-        let columns = [ID, CREATION_TIME];
-        let mut found = Vec::new();
+        let mut found = Found::new(&[ID, CREATION_TIME]);
         for tag in [MINTED, NAMED] {
             let base = rows.clone().tag(tag);
             let Some((from, to)) = id_span(table, &base, tag, lower, upper) else {
@@ -989,13 +1083,8 @@ impl Documents<'_, '_> {
                 lsm::Order::Asc,
                 usize::MAX,
                 &mut |key, value| {
-                    if failed.is_some() {
-                        return;
-                    }
-                    match hit(key, value, skip, table, &columns, Path::Ids) {
-                        Ok(hit) if admits(hit.id()) => found.push(hit),
-                        Ok(_) => {}
-                        Err(error) => failed = Some(error),
+                    if failed.is_none() {
+                        failed = found.hit(key, value, skip, table, Path::Ids).err();
                     }
                 },
             )?;
@@ -1003,27 +1092,16 @@ impl Documents<'_, '_> {
                 return Err(error);
             }
         }
-        let order = |hit: &Hit| {
-            column(
-                Key::default().fixed(&time(hit.creation_time)),
-                table,
-                ID,
-                &ColValue::Text(hit.id().to_owned()),
-            )
-            .into_bytes()
-        };
-        let mut keyed: Vec<(Vec<u8>, Hit)> = found
-            .into_iter()
+        // Each id's key in creation order: its creation time's bytes, which its hit's key ends
+        // with, then its id's.
+        let mut keyed: Vec<(Vec<u8>, &Hit)> = found
+            .hits
+            .iter()
+            .filter(|hit| admits(found.id(hit)))
             .map(|hit| {
-                let hit = Hit {
-                    creation_time: hit.creation_time,
-                    columns: vec![
-                        ColValue::Real(hit.creation_time),
-                        ColValue::Text(hit.id().to_owned()),
-                    ],
-                    id_at: 1,
-                };
-                (order(&hit), hit)
+                let key = found.key(hit);
+                let (id, created) = key.split_at(key.len() - 8);
+                ([created, id].concat(), hit)
             })
             .collect();
         keyed.sort_unstable_by(|left, right| left.0.cmp(&right.0));
@@ -1039,8 +1117,9 @@ impl Documents<'_, '_> {
                 })
                 .into_bytes()
         });
-        let hits = keyed
-            .into_iter()
+        let mut out = Found::new(&[CREATION_TIME, ID]);
+        for (key, hit) in keyed
+            .iter()
             .filter(|(key, _)| {
                 after.as_ref().is_none_or(|after| {
                     if scan.descending {
@@ -1051,9 +1130,11 @@ impl Documents<'_, '_> {
                 })
             })
             .take(scan.limit)
-            .map(|(_, hit)| hit)
-            .collect();
-        let mut out = Found { hits, read: 0 };
+        {
+            let id = out.ids.len();
+            out.ids.push_str(found.id(hit));
+            out.keep(&[key], hit.creation_time, id);
+        }
         self.page_bodies(&prefix, &mut out, bodies, scan.budget, visit)?;
         Ok(out)
     }
@@ -1200,13 +1281,13 @@ impl Documents<'_, '_> {
                 "a search result names a missing partition".to_owned(),
             ));
         };
-        let mut out = Found {
-            hits: found
-                .iter()
-                .map(|(id, creation_time)| Hit::new(id, *creation_time))
-                .collect(),
-            read: 0,
-        };
+        let mut out = Found::new(&[CREATION_TIME, ID]);
+        for (id, creation_time) in found {
+            let key = id_field(Key::default().fixed(&time(*creation_time)), self.table, id);
+            let start = out.ids.len();
+            out.ids.push_str(id);
+            out.keep(&[key.as_bytes()], *creation_time, start);
+        }
         self.bodies(&prefix, &mut out, found.len(), visit)?;
         Ok(out)
     }
@@ -1222,7 +1303,8 @@ impl Documents<'_, '_> {
         visit: &mut Bodies<'_>,
     ) -> Result<(usize, bool), StorageError> {
         let start = found.read;
-        let out = found.hits.get(start..end).unwrap_or_default();
+        let held: &Found = found;
+        let out = held.hits.get(start..end).unwrap_or_default();
         if out.is_empty() {
             return Ok((0, true));
         }
@@ -1231,7 +1313,7 @@ impl Documents<'_, '_> {
         let mut bytes = Vec::with_capacity(out.len() * (width + 20));
         let mut ends = Vec::with_capacity(out.len());
         for hit in out {
-            key = id_field(key, self.table, hit.id());
+            key = id_field(key, self.table, held.id(hit));
             bytes.extend_from_slice(key.as_bytes());
             ends.push(bytes.len());
             key.truncate(width);
@@ -1252,13 +1334,13 @@ impl Documents<'_, '_> {
             // The read hands the keys it finds in the order they were asked for, so one it
             // skipped names no document.
             if at != next {
-                failed = Some(missing(&out[next]));
+                failed = Some(missing(held.id(&out[next])));
                 return;
             }
             next += 1;
             read = read.saturating_add(value.len());
             match stored_time(value)
-                .and_then(|_| visit(start + at, &out[at], value.get(8..).unwrap_or_default()))
+                .and_then(|_| visit(held, start + at, value.get(8..).unwrap_or_default()))
             {
                 Ok(on) => going = on,
                 Err(error) => failed = Some(error),
@@ -1268,7 +1350,7 @@ impl Documents<'_, '_> {
             return Err(error);
         }
         if going && next < out.len() {
-            return Err(missing(&out[next]));
+            return Err(missing(held.id(&out[next])));
         }
         found.read = start + next;
         Ok((read, going))
@@ -1277,11 +1359,8 @@ impl Documents<'_, '_> {
 
 #[cold]
 #[inline(never)]
-fn missing(hit: &Hit) -> StorageError {
-    StorageError::Unsatisfiable(format!(
-        "an index entry names a missing document {}",
-        hit.id()
-    ))
+fn missing(id: &str) -> StorageError {
+    StorageError::Unsatisfiable(format!("an index entry names a missing document {id}"))
 }
 
 /// The keys a range reads from and to.
@@ -1361,10 +1440,10 @@ fn id_span(
 
 /// How many of a path's columns its keys hold: a row holds the id, and its value the creation
 /// time.
-fn width(path: Path, columns: &[&str]) -> usize {
+fn width(path: Path, columns: usize) -> usize {
     match path {
         Path::Ids => 1,
-        _ => columns.len(),
+        _ => columns,
     }
 }
 
@@ -1408,7 +1487,10 @@ fn range(
         });
     }
     if let Some(after) = &scan.after {
-        let key = at(after.get(..width(scan.path, columns)).unwrap_or(after)).into_bytes();
+        let key = at(after
+            .get(..width(scan.path, columns.len()))
+            .unwrap_or(after))
+        .into_bytes();
         if scan.descending {
             upper = Bound::Excluded(key);
         } else {
@@ -1425,44 +1507,6 @@ fn decoded(what: &'static str) -> StorageError {
         index: 0,
         got: "another order key".to_owned(),
     }
-}
-
-/// The document an entry of `path` names, with the path's column values.
-fn hit(
-    key: &[u8],
-    value: &[u8],
-    skip: usize,
-    table: &str,
-    columns: &[&str],
-    path: Path,
-) -> Result<Hit, StorageError> {
-    let mut fields = Fields::new(key, skip);
-    let mut values = Vec::with_capacity(columns.len());
-    for name in columns.iter().take(width(path, columns)) {
-        values.push(read_column(&mut fields, table, name)?);
-    }
-    let named = |name: &str| {
-        columns
-            .iter()
-            .position(|held| *held == name)
-            .filter(|at| *at < values.len())
-    };
-    let Some(id_at) = named(ID).filter(|at| matches!(values[*at], ColValue::Text(_))) else {
-        return Err(decoded("a document id"));
-    };
-    let creation_time = match (path, named(CREATION_TIME).map(|at| &values[at])) {
-        (Path::Ids, _) => stored_time(value)?,
-        (_, Some(ColValue::Real(creation_time))) => *creation_time,
-        _ => return Err(decoded("a creation time")),
-    };
-    if path == Path::Ids {
-        values.push(ColValue::Real(creation_time));
-    }
-    Ok(Hit {
-        creation_time,
-        columns: values,
-        id_at,
-    })
 }
 
 fn as_slice(bound: &Bound<Vec<u8>>) -> Bound<&[u8]> {

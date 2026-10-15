@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 use super::documents::{doc_scan, doc_scan_run, page_merge_fields, TableRuntime};
 use super::{Arc, ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
 use crate::data::{Data, Fields, Records};
-use crate::keyspace::documents::{Found, Hit};
+use crate::keyspace::documents::Found;
 use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
@@ -57,14 +57,6 @@ fn compare_keys(left: &[ColValue], right: &[ColValue], order: Order) -> Ordering
     }
 }
 
-/// Sets `slot` to `key`, reusing what it holds.
-fn set(slot: &mut Option<Vec<ColValue>>, key: &[ColValue]) {
-    match slot {
-        Some(held) => key.clone_into(held),
-        None => *slot = Some(key.to_vec()),
-    }
-}
-
 enum Next {
     Go,
     Stop,
@@ -101,10 +93,14 @@ struct Walk<'p> {
     at: Place,
     places: Vec<Place>,
     stopped: bool,
-    /// Where the store's walk stands, which the next chunk and execution resume past.
+    /// Where the store's walk stands, which the next chunk and execution resume past, and the hit
+    /// of the chunk being walked that moved it, whose key it takes when the chunk ends.
     after: Option<Vec<ColValue>>,
-    /// The ids of the store rows handed on, whose versions a replicated table's page carries.
-    ids: Vec<String>,
+    after_at: Option<usize>,
+    /// The row the walk read last.
+    last: Option<Place>,
+    /// The store rows handed on, whose versions a replicated table's page carries.
+    ids: Vec<(usize, usize)>,
 }
 
 impl<'p> Walk<'p> {
@@ -120,8 +116,16 @@ impl<'p> Walk<'p> {
             places: Vec::new(),
             stopped: false,
             after: plan.after.clone(),
+            after_at: None,
+            last: None,
             ids: Vec::new(),
         }
+    }
+
+    /// Whether a row's key decides anything: the walk compares it with its end, or with the
+    /// staged rows still ahead. A key nothing compares is never built.
+    fn compares(&self) -> bool {
+        self.plan.end.is_some() || self.answer.staged < self.plan.staged.len()
     }
 
     /// Whether the page's limits stop it before another row.
@@ -140,7 +144,7 @@ impl<'p> Walk<'p> {
     /// leaves unbuilt.
     fn visit(
         &mut self,
-        key: &[ColValue],
+        key: Option<&[ColValue]>,
         id: &str,
         creation_time: f64,
         size: usize,
@@ -151,7 +155,8 @@ impl<'p> Walk<'p> {
         if plan
             .end
             .as_deref()
-            .is_some_and(|end| compare_keys(key, end, plan.order).is_gt())
+            .zip(key)
+            .is_some_and(|(end, key)| compare_keys(key, end, plan.order).is_gt())
         {
             self.stopped = true;
             return Ok(Next::Stop);
@@ -165,7 +170,7 @@ impl<'p> Walk<'p> {
         self.answer.read += 1;
         self.answer.bytes += size + plan.hosted;
         self.scanned += size + id.len();
-        set(&mut self.answer.last, key);
+        self.last = Some(self.at);
         if plan.page.is_some() {
             self.places.push(self.at);
         }
@@ -191,9 +196,15 @@ impl<'p> Walk<'p> {
         Ok(Next::Go)
     }
 
-    /// Hands on the store's row `hit` names, stored as `bytes`.
-    fn hand(&mut self, data: &Data, hit: &Hit, bytes: &[u8]) -> Result<(), StorageError> {
-        data.row(&mut self.rows, hit.id(), hit.creation_time, bytes)?;
+    /// Hands on the store's row `id`, created at `creation_time` and stored as `bytes`.
+    fn hand(
+        &mut self,
+        data: &Data,
+        id: &str,
+        creation_time: f64,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        data.row(&mut self.rows, id, creation_time, bytes)?;
         self.answer.order.push(0);
         Ok(())
     }
@@ -208,7 +219,7 @@ impl<'p> Walk<'p> {
         let read = self.answer.read;
         self.at = Place::Staged(at);
         let next = self.visit(
-            &row.key,
+            Some(&row.key),
             &row.id,
             row.creation_time,
             row.fields.size(),
@@ -225,10 +236,11 @@ impl<'p> Walk<'p> {
         Ok(next)
     }
 
-    /// Visits every staged row before `key` in walk order.
-    fn staged_before(&mut self, key: &[ColValue]) -> Result<Next, StorageError> {
+    /// Visits every staged row before `key` in walk order; `key` is the row's whenever a staged
+    /// row is ahead.
+    fn staged_before(&mut self, key: Option<&[ColValue]>) -> Result<Next, StorageError> {
         while let Some(row) = self.plan.staged.get(self.answer.staged) {
-            if compare_keys(&row.key, key, self.plan.order).is_ge() {
+            if key.is_none_or(|key| compare_keys(&row.key, key, self.plan.order).is_ge()) {
                 break;
             }
             if let Next::Stop = self.staged()? {
@@ -265,8 +277,8 @@ impl Txn<'_> {
             .take
             .saturating_add(shadowed.len())
             .clamp(1, DEFAULT_READ_PAGE);
-        // The hits of each chunk read, without their bodies, kept for a page's middle key.
-        let mut kept: Vec<Vec<Hit>> = Vec::new();
+        // What each chunk found, without its bodies, kept for the keys the answer names.
+        let mut kept: Vec<Found> = Vec::new();
         loop {
             scan.after.clone_from(&walk.after);
             let (found, done) = self.plan_chunk(
@@ -279,9 +291,10 @@ impl Txn<'_> {
             )?;
             let bodies = found.read;
             let more = found.hits.len() > bodies;
-            if plan.page.is_some() {
-                kept.push(found.hits);
+            if let Some(at) = walk.after_at.take() {
+                walk.after = Some(found.columns(&found.hits[at])?);
             }
+            kept.push(found);
             if done {
                 break;
             }
@@ -336,8 +349,8 @@ impl Txn<'_> {
                 filter,
                 chunk + 1,
                 chunk,
-                &mut |index, hit, stored| {
-                    let fields = if filtered && !shadowed.contains(hit.id()) {
+                &mut |found, index, stored| {
+                    let fields = if filtered && !shadowed.contains(found.id(&found.hits[index])) {
                         Some(data.decode(stored)?)
                     } else {
                         None
@@ -345,8 +358,8 @@ impl Txn<'_> {
                     done = Self::plan_row(
                         reading,
                         walk,
+                        found,
                         (place, index),
-                        hit,
                         stored,
                         fields.as_ref(),
                     )?;
@@ -364,9 +377,10 @@ impl Txn<'_> {
             filter,
             chunk + 1,
             chunk,
-            &mut |index, hit, stored| {
-                if !shadowed.contains(hit.id()) {
-                    docs.push((hit.id().to_owned(), data.decode(stored)?));
+            &mut |found, index, stored| {
+                let id = found.id(&found.hits[index]);
+                if !shadowed.contains(id) {
+                    docs.push((id.to_owned(), data.decode(stored)?));
                     places.push(index);
                 }
                 Ok(true)
@@ -379,25 +393,25 @@ impl Txn<'_> {
             super::dirty::Reader::Caller,
         )?;
         let mut decoded = places.into_iter().zip(docs).peekable();
-        for (index, hit) in found.hits.iter().take(found.read).enumerate() {
+        for index in 0..found.read {
             let fields = match decoded.peek() {
                 Some((at, _)) if *at == index => decoded.next().map(|(_, (_, fields))| fields),
                 _ => None,
             };
-            if Self::plan_row(reading, walk, (place, index), hit, &[], fields.as_ref())? {
+            if Self::plan_row(reading, walk, &found, (place, index), &[], fields.as_ref())? {
                 return Ok((found, true));
             }
         }
         Ok((found, false))
     }
 
-    /// Walks one store row `hit` names, stored as `stored`, with `fields` the row built or none;
-    /// `at` is its chunk and its place in it. Whether the walk ended at it.
+    /// Walks the store row `found` holds at `index` of the chunk `place`, stored as `stored`, with
+    /// `fields` the row built or none. Whether the walk ended at it.
     fn plan_row(
         reading: &Reading<'_>,
         walk: &mut Walk<'_>,
+        found: &Found,
         (place, index): (usize, usize),
-        hit: &Hit,
         stored: &[u8],
         fields: Option<&Fields>,
     ) -> Result<bool, StorageError> {
@@ -409,11 +423,14 @@ impl Txn<'_> {
             replicated,
         } = *reading;
         let data = &runtime.layout.data;
-        if let Next::Stop = walk.staged_before(&hit.columns)? {
+        let hit = &found.hits[index];
+        let id = found.id(hit);
+        let key = walk.compares().then(|| found.columns(hit)).transpose()?;
+        if let Next::Stop = walk.staged_before(key.as_deref())? {
             return Ok(true);
         }
-        if shadowed.contains(hit.id()) {
-            set(&mut walk.after, &hit.columns);
+        if shadowed.contains(id) {
+            walk.after_at = Some(index);
             return Ok(false);
         }
         let size = match fields {
@@ -424,26 +441,29 @@ impl Txn<'_> {
         let mut written = Ok(());
         walk.at = Place::Store(place, index);
         let next = walk.visit(
-            &hit.columns,
-            hit.id(),
+            key.as_deref(),
+            id,
             hit.creation_time,
             size,
             fields,
             |walk| {
                 written = match fields {
-                    Some(fields) if !rendered.is_empty() => {
-                        walk.hand(data, hit, &data.encode_without(fields, unbuilt))
-                    }
-                    _ => walk.hand(data, hit, stored),
+                    Some(fields) if !rendered.is_empty() => walk.hand(
+                        data,
+                        id,
+                        hit.creation_time,
+                        &data.encode_without(fields, unbuilt),
+                    ),
+                    _ => walk.hand(data, id, hit.creation_time, stored),
                 };
                 if replicated {
-                    walk.ids.push(hit.id().to_owned());
+                    walk.ids.push((place, index));
                 }
             },
         )?;
         written?;
         if walk.answer.read > read {
-            set(&mut walk.after, &hit.columns);
+            walk.after_at = Some(index);
         }
         Ok(matches!(next, Next::Stop))
     }
@@ -452,7 +472,7 @@ impl Txn<'_> {
         &self,
         runtime: &TableRuntime,
         walk: Walk<'_>,
-        kept: &[Vec<Hit>],
+        kept: &[Found],
     ) -> Result<PlanAnswer, StorageError> {
         let Walk {
             plan,
@@ -463,9 +483,22 @@ impl Txn<'_> {
             places,
             stopped,
             after,
+            last,
             ids,
             ..
         } = walk;
+        // The key of the row at `place`, which the walk read.
+        let key = |place: Place| -> Result<Option<Vec<ColValue>>, StorageError> {
+            match place {
+                Place::Staged(at) => Ok(plan.staged.get(at).map(|row| row.key.clone())),
+                Place::Store(chunk, at) => kept
+                    .get(chunk)
+                    .and_then(|found| Some((found, found.hits.get(at)?)))
+                    .map(|(found, hit)| found.columns(hit))
+                    .transpose(),
+            }
+        };
+        answer.last = last.map(key).transpose()?.flatten();
         answer.exhausted = !stopped;
         answer.scanned = scanned;
         if let Some(limits) = plan.page {
@@ -478,18 +511,23 @@ impl Txn<'_> {
                 answer.exhausted = false;
             }
             if places.len() > 2 {
-                answer.middle = places.get(places.len() / 2).and_then(|place| match *place {
-                    Place::Staged(at) => plan.staged.get(at).map(|row| row.key.clone()),
-                    Place::Store(chunk, at) => kept
-                        .get(chunk)
-                        .and_then(|hits| hits.get(at))
-                        .map(|hit| hit.columns.clone()),
-                });
+                answer.middle = places
+                    .get(places.len() / 2)
+                    .copied()
+                    .map(key)
+                    .transpose()?
+                    .flatten();
             }
         }
         answer.after = after;
         answer.disclosed = filters.disclosed();
-        let held: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let held: Vec<&str> = ids
+            .iter()
+            .filter_map(|&(chunk, at)| {
+                let found = kept.get(chunk)?;
+                Some(found.id(found.hits.get(at)?))
+            })
+            .collect();
         answer.page = Page {
             shape: self.store().shape_id(&runtime.layout.data),
             rows: rows.finish(),

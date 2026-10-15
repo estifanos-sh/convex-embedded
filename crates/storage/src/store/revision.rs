@@ -84,7 +84,7 @@ impl Txn<'_> {
                     value::Hex::encode(&value::Domain::REVISION_ROW.hash(rev_id.as_bytes())[..16])
                 )
             },
-            |hit| hit.id().to_owned(),
+            |hit| hits.id(hit).to_owned(),
         ))
     }
 

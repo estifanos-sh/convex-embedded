@@ -273,10 +273,10 @@ impl Txn<'_> {
         let read = found.read;
         let more = found.hits.len() > read;
         let next = match read.checked_sub(1).and_then(|last| found.hits.get(last)) {
-            Some(last) if more => Some(last.columns.clone()),
+            Some(last) if more => Some(found.columns(last)?),
             _ => None,
         };
-        self.page_of(&runtime, &found.hits[..read], rows, next)
+        self.page_of(&runtime, &found, rows, next)
     }
 
     /// The rows `read` reads, written as it reads them, each as it is stored or, with the merge
@@ -293,41 +293,38 @@ impl Txn<'_> {
         let mut rows = Records::default();
         let fields = page_merge_fields(table, merge);
         if fields.is_empty() {
-            let found = read(&mut |_, hit, stored| {
-                data.row(&mut rows, hit.id(), hit.creation_time, stored)?;
+            let found = read(&mut |found, at, stored| {
+                let hit = &found.hits[at];
+                data.row(&mut rows, found.id(hit), hit.creation_time, stored)?;
                 Ok(true)
             })?;
             return Ok((found, rows));
         }
         let mut docs = Vec::new();
-        let found = read(&mut |_, hit, stored| {
-            docs.push((hit.id().to_owned(), data.decode(stored)?));
+        let found = read(&mut |found, at, stored| {
+            docs.push((found.id(&found.hits[at]).to_owned(), data.decode(stored)?));
             Ok(true)
         })?;
         self.render_rows(table, &fields, &mut docs, super::dirty::Reader::Caller)?;
-        for (hit, (_, fields)) in found.hits.iter().zip(docs) {
-            data.row(
-                &mut rows,
-                hit.id(),
-                hit.creation_time,
-                &data.encode(&fields),
-            )?;
+        for (hit, (id, fields)) in found.hits.iter().zip(docs) {
+            data.row(&mut rows, &id, hit.creation_time, &data.encode(&fields))?;
         }
         Ok((found, rows))
     }
 
-    /// The page `rows` make, the rows of `kept`.
+    /// The page `rows` make, the rows `found` read.
     pub(super) fn page_of(
         &self,
         runtime: &TableRuntime,
-        kept: &[crate::keyspace::documents::Hit],
+        found: &Found,
         rows: Records,
         next: Option<Vec<ColValue>>,
     ) -> Result<Page, StorageError> {
         let table = &runtime.def;
         let ids: Vec<&str> = if table.placement == TablePlacement::Replicated {
-            kept.iter()
-                .map(crate::keyspace::documents::Hit::id)
+            found.hits[..found.read]
+                .iter()
+                .map(|hit| found.id(hit))
                 .collect()
         } else {
             Vec::new()

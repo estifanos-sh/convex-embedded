@@ -170,7 +170,7 @@ impl Txn<'_> {
             }
             Ok(found)
         })?;
-        self.page_of(runtime, &found.hits[..found.read], records, None)
+        self.page_of(runtime, &found, records, None)
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses
