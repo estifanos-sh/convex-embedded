@@ -23,6 +23,7 @@ use std::time::Instant;
 
 mod apps;
 mod costs;
+mod fields;
 mod gates;
 mod model;
 mod sim;
@@ -151,6 +152,8 @@ struct Run {
     spent: Spent,
     /// The v2 engine held to the oracle record for record (`pipe`, gate G1).
     candidate: Option<v2::Candidate>,
+    /// The same for every kind but a text.
+    fields: Option<fields::Candidate>,
     /// Each push as the deployment's log and `B` hold it, for a cross-check against
     /// `component/sequenced/base.ts` (`DUMP`).
     dump: Option<Vec<Json>>,
@@ -175,6 +178,7 @@ impl Run {
             tally: BTreeMap::new(),
             spent: Spent::default(),
             candidate: None,
+            fields: None,
             dump: None,
         })
     }
@@ -231,6 +235,14 @@ impl Run {
         if let (Some(candidate), Some(entry), Some((own, merged, b))) =
             (&mut self.candidate, &entry, &self.deployment.last)
         {
+            // A rich text's view root orders its marks by v2's own grammar, not protocol §2.5's
+            // the oracle's entry carries: it is held to a v2 root built afresh from the oracle's
+            // scalars and the marks they render.
+            let root = if kind == "rich" {
+                v2::rebuilt(self.deployment.head.text(&[])).unwrap_or([0; 32])
+            } else {
+                entry.root
+            };
             candidate.push(
                 self.devices[device].writer,
                 record.counter,
@@ -240,7 +252,23 @@ impl Run {
                 b,
                 entry.seq,
                 &entry.ops,
-                entry.root,
+                root,
+            );
+        }
+        if let (Some(candidate), Some(entry), Some((own, _, b))) =
+            (&mut self.fields, &entry, &self.deployment.last)
+        {
+            candidate.push(
+                self.devices[device].writer,
+                record.counter,
+                field(&record).base,
+                own,
+                b,
+                (entry.seq, &entry.ops, entry.root, entry.head_of.is_some()),
+                (
+                    &self.deployment.head.render(&[]),
+                    &self.deployment.head.retracted,
+                ),
             );
         }
         match &entry {
@@ -1052,6 +1080,30 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("g19") => match costs::lists() {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
+        Some("g20") => match costs::trees() {
+            Ok(lines) => {
+                for line in lines {
+                    println!("{line}");
+                }
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        },
         Some("g18") => match costs::marks(
             args.get(1)
                 .and_then(|text| text.parse().ok())
@@ -1235,7 +1287,11 @@ fn logged(
 fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<String>, Fail> {
     let mut run = Run::new(kind, usize::try_from(writers)?).ok_or("no schema")?;
     let all: Vec<Writer> = run.devices.iter().map(|device| device.writer).collect();
-    run.candidate = Some(v2::Candidate::new(&all, kind == "rich"));
+    if kind == "text" || kind == "rich" {
+        run.candidate = Some(v2::Candidate::new(&all, kind == "rich"));
+    } else {
+        run.fields = Some(fields::Candidate::new(&named(kind).ok_or("no schema")?)?);
+    }
     let dump = std::env::var("DUMP").ok();
     if dump.is_some() {
         run.dump = Some(Vec::new());
@@ -1296,6 +1352,10 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
                 candidate.expire(&pins);
                 candidate.collect(floor);
             }
+            if let Some(candidate) = &mut run.fields {
+                candidate.expire(&pins);
+                candidate.collect(floor);
+            }
         }
         if step % 100 == 0 {
             if let Some(candidate) = &mut run.candidate {
@@ -1322,37 +1382,39 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         .candidate
         .as_ref()
         .map_or_else(sequence::v2::Hashes::default, v2::Candidate::hashes);
-    out.push(format!(
-        "g1 placements={} oracle-mismatches={} root-mismatches={} b={}/{} errors={} rebuild-checks={} rebuild-mismatches={} resolutions={} differing={} device-frames={} differing={} events={fired} overrides-held-max={} bound(2k+10)-breaks={} expired={} marks-expired={} expired-read={} drops={} purges={} kept-fix3={} waited-named={} codec-pages={} codec-differing={} below-own-head={} base-at-a-drop={} hashes(leaves/pages)={}/{} ({:.1} s)",
-        g.placements,
-        g.mismatches,
-        g.roots,
-        g.b_checked - g.b_mismatches,
-        g.b_checked,
-        g.errors,
-        g.rebuild_checks,
-        g.rebuild_mismatches,
-        g.resolve_checked,
-        g.resolve_differ,
-        g.dev_checked,
-        g.dev_differ,
-        g.held_max,
-        g.held_bound_breaks,
-        g.expired,
-        g.marks_expired,
-        g.expired_read,
-        g.drops,
-        g.purges,
-        g.kept,
-        g.waited_named,
-        g.codec_pages,
-        g.codec_differ,
-        g.under_head,
-        g.at_drop,
-        hashes.leaves,
-        hashes.pages,
-        started.elapsed().as_secs_f64()
-    ));
+    if run.candidate.is_some() {
+        out.push(format!(
+            "g1 placements={} oracle-mismatches={} root-mismatches={} b={}/{} errors={} rebuild-checks={} rebuild-mismatches={} resolutions={} differing={} device-frames={} differing={} events={fired} overrides-held-max={} bound(2k+10)-breaks={} expired={} marks-expired={} expired-read={} drops={} purges={} kept-fix3={} waited-named={} codec-pages={} codec-differing={} below-own-head={} base-at-a-drop={} hashes(leaves/pages)={}/{} ({:.1} s)",
+            g.placements,
+            g.mismatches,
+            g.roots,
+            g.b_checked - g.b_mismatches,
+            g.b_checked,
+            g.errors,
+            g.rebuild_checks,
+            g.rebuild_mismatches,
+            g.resolve_checked,
+            g.resolve_differ,
+            g.dev_checked,
+            g.dev_differ,
+            g.held_max,
+            g.held_bound_breaks,
+            g.expired,
+            g.marks_expired,
+            g.expired_read,
+            g.drops,
+            g.purges,
+            g.kept,
+            g.waited_named,
+            g.codec_pages,
+            g.codec_differ,
+            g.under_head,
+            g.at_drop,
+            hashes.leaves,
+            hashes.pages,
+            started.elapsed().as_secs_f64()
+        ));
+    }
     if let Some(candidate) = &run.candidate {
         let (old_blocks, old_bytes) = run.spent.mean();
         let (blocks, bytes) = candidate.spent.mean();
@@ -1365,6 +1427,45 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
             "g1 first {kind}: {}",
             first.chars().take(1500).collect::<String>()
         ));
+    }
+    if let Some(candidate) = &run.fields {
+        let g = &candidate.gates;
+        let hashes = candidate.hashes();
+        out.push(format!(
+            "g1 placements={} oracle-mismatches={} render-mismatches={} b={}/{} errors={} follower-mismatches={} oracle-roots={}/{} expired={} drops={} purges={} kept-latest={} g4 checks={} wrong={} flags-max={} eager-max={} flag-breaks={} hashes(leaves/pages)={}/{} ({:.1} s)",
+            g.placements,
+            g.mismatches,
+            g.renders,
+            g.b_checked - g.b_mismatches,
+            g.b_checked,
+            g.errors,
+            g.follower,
+            g.oracle_roots - g.oracle_root_mismatches,
+            g.oracle_roots,
+            g.expired,
+            g.drops,
+            g.purges,
+            g.kept,
+            g.retraction_checks,
+            g.wrong,
+            g.flags_max,
+            g.eager_max,
+            g.flag_breaks,
+            hashes.leaves,
+            hashes.pages,
+            started.elapsed().as_secs_f64()
+        ));
+        let (old_blocks, old_bytes) = run.spent.mean();
+        let (blocks, bytes) = candidate.spent.mean();
+        out.push(format!(
+            "bar heap a push: old engine {old_blocks} blocks / {old_bytes} bytes, v2 {blocks} blocks / {bytes} bytes"
+        ));
+        for (kind, first) in &g.firsts {
+            out.push(format!(
+                "g1 first {kind}: {}",
+                first.chars().take(1500).collect::<String>()
+            ));
+        }
     }
     Ok(out)
 }
@@ -1449,7 +1550,7 @@ fn modeled(
                 for op in &entry.ops {
                     let mut out = value::Writer::new();
                     sequence::v2::Op {
-                        container: 0,
+                        path: Vec::new(),
                         form: op.clone(),
                     }
                     .write(&mut out);

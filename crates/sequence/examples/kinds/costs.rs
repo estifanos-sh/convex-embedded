@@ -3,10 +3,21 @@
 //! - `marks` (G18): marks over rich texts of 1k and 100k characters already holding a stretch
 //!   every hundred; the mark view pages written and digested a mark, at most those at 1k plus
 //!   2·Δh at 100k, and the order's descents a mark, which no whole-text scan would keep flat.
+//! - `lists` (G19): appends to lists of plain values and of maps; the pages and bytes written an
+//!   append at item 8,192, at most those at item 100 plus 2·Δh.
+//! - `trees` (G20): the pages hashed by a move of a node with a 1-node and with a 1,000-node
+//!   subtree, equal and at most depth + 6; the pages written by retracting either, equal; and a
+//!   view holding a cycle, which every walk ends on, each node rendered once.
 
-use sequence::v2::{Hashes, Interval, MarkOp, Memory, OpForm, Tag, Text, TextOp};
-use sequence::{Id, Writer};
-use value::Value;
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use sequence::v2::{
+    Edit, EditForm, Field, Hashes, Interval, Key, ListEdit, MarkOp, Memory, Mint, Nodes, OpForm,
+    Page, Placing, Range, Tag, Text, TextOp, FOLD,
+};
+use sequence::{Id, Kind, Writer};
+use value::{Object, Value};
 
 struct Random(u64);
 
@@ -142,6 +153,359 @@ pub(crate) fn marks(count: u64) -> Result<Vec<String>, String> {
         large.0 <= small.0 + 2.0 * dh,
         small.3,
         large.3
+    ));
+    Ok(out)
+}
+
+/// A page store that counts the bytes written.
+#[derive(Default)]
+struct Counted {
+    memory: Memory,
+    bytes: u64,
+    pages: u64,
+    /// The largest page written.
+    most: u64,
+}
+
+impl Nodes for Counted {
+    fn read(&self, key: &Key) -> Result<Arc<Page>, sequence::Error> {
+        self.memory.read(key)
+    }
+
+    fn write(&mut self, page: Page) -> Result<Key, sequence::Error> {
+        let bytes = page.encode().len() as u64;
+        self.bytes += bytes;
+        self.most = self.most.max(bytes);
+        self.pages += 1;
+        self.memory.write(page)
+    }
+
+    fn retire(&mut self, key: &Key) -> Result<(), sequence::Error> {
+        self.memory.retire(key)
+    }
+}
+
+fn typist() -> Writer {
+    Writer::replica("costs typist")
+}
+
+/// One writer's record placed at the head as the sequencer places it, at `seq`.
+fn place(field: &mut Field, seq: u64, clock: u64, edits: &[Edit]) -> Result<(), String> {
+    let placing = Placing {
+        writer: typist(),
+        base: seq - 1,
+        pin: seq - 1,
+        seq,
+        own: true,
+        names: true,
+    };
+    field
+        .place(edits, &placing, &mut Mint::new(typist(), clock))
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+fn edit(path: Vec<sequence::Step>, form: ListEdit) -> Vec<Edit> {
+    vec![Edit {
+        path,
+        form: EditForm::List(form),
+    }]
+}
+
+/// Pages and bytes written an append near one length, and the order and view heights there.
+type Append = (f64, f64, u8);
+
+/// G19 at one list: appends near item 100 and near item 8,192, and the largest page written.
+fn appends(kind: &Kind, value: &Value) -> Result<([Append; 2], u64), String> {
+    let mut field = Field::new(kind).map_err(|error| error.to_string())?;
+    let mut store = Counted::default();
+    let mut out = [(0.0, 0.0, 0); 2];
+    let mut last: Option<Id> = None;
+    for at in 0..8_200u64 {
+        let seq = at + 1;
+        place(
+            &mut field,
+            seq,
+            at,
+            &edit(
+                Vec::new(),
+                ListEdit::Place {
+                    parent: None,
+                    left: last,
+                    right: None,
+                    values: vec![value.clone()],
+                },
+            ),
+        )?;
+        last = Some(Id {
+            writer: typist(),
+            clock: at,
+        });
+        store.memory.stamp(seq);
+        let (pages, bytes) = (store.pages, store.bytes);
+        field
+            .persist(&mut store, &mut Hashes::default())
+            .map_err(|error| error.to_string())?;
+        let slot = match at {
+            100..110 => 0,
+            8_190..8_200 => 1,
+            _ => continue,
+        };
+        let held = field.list(&[]).map_err(|error| error.to_string())?;
+        let sibling = held.list(None).ok_or("no root list")?;
+        out[slot].0 += (store.pages - pages) as f64 / 10.0;
+        out[slot].1 += (store.bytes - bytes) as f64 / 10.0;
+        out[slot].2 = sibling.order.height() + sibling.view.height();
+    }
+    Ok((out, store.most))
+}
+
+pub(crate) fn lists() -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let item = Kind::Map(vec![("n".to_owned(), Kind::Count)]);
+    for (name, kind, value) in [
+        (
+            "plain",
+            Kind::List(Box::new(Kind::Value)),
+            Value::String("b0".to_owned()),
+        ),
+        (
+            "maps",
+            Kind::List(Box::new(item)),
+            Value::Object(Object::from([("v", Value::Float64(7.0))])),
+        ),
+    ] {
+        let ([small, large], most) = appends(&kind, &value)?;
+        let dh = f64::from(large.2.saturating_sub(small.2));
+        // A page fills as the list grows, so bytes are held to the pages' bound at the largest
+        // page any write made, which the page cap bounds whatever the list's length.
+        let bound = (small.0 + 2.0 * dh) * most as f64;
+        out.push(format!(
+            "g19 {name}: an append at item 100 writes {:.1} pages / {:.0} bytes, at item 8192 {:.1} pages / {:.0} bytes; order+view height {} -> {} (dh {dh}); pages <= {:.1}: {}; bytes <= (pages at 100 + 2dh) x largest page {most} = {bound:.0}: {}",
+            small.0,
+            small.1,
+            large.0,
+            large.1,
+            small.2,
+            large.2,
+            small.0 + 2.0 * dh,
+            large.0 <= small.0 + 2.0 * dh,
+            large.1 <= bound,
+        ));
+    }
+    Ok(out)
+}
+
+/// A tree of nodes with no fields: a spine of `depth` nodes, under its last two nodes `a` and
+/// `b`, beside it another spine of `depth` nodes ending in `c`, then under `b` a chain of
+/// `subtree - 1` nodes: every node but the chain's has the same id whatever `subtree` is.
+struct Forest {
+    field: Field,
+    seq: u64,
+    clock: u64,
+    a: Id,
+    b: Id,
+    c: Id,
+}
+
+impl Forest {
+    fn new(depth: u64, subtree: u64) -> Result<Self, String> {
+        let kind = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+        let mut forest = Self {
+            field: Field::new(&kind).map_err(|error| error.to_string())?,
+            seq: 0,
+            clock: 0,
+            a: Self::id(0),
+            b: Self::id(0),
+            c: Self::id(0),
+        };
+        let mut parent = None;
+        for _ in 0..depth {
+            parent = Some(forest.add(parent)?);
+        }
+        forest.a = forest.add(parent)?;
+        forest.b = forest.add(parent)?;
+        let mut parent = None;
+        for _ in 1..depth {
+            parent = Some(forest.add(parent)?);
+        }
+        forest.c = forest.add(parent)?;
+        let mut under = forest.b;
+        for _ in 1..subtree {
+            under = forest.add(Some(under))?;
+        }
+        Ok(forest)
+    }
+
+    fn id(clock: u64) -> Id {
+        Id {
+            writer: typist(),
+            clock,
+        }
+    }
+
+    fn add(&mut self, parent: Option<Id>) -> Result<Id, String> {
+        self.seq += 1;
+        let id = Self::id(self.clock);
+        place(
+            &mut self.field,
+            self.seq,
+            self.clock,
+            &edit(
+                Vec::new(),
+                ListEdit::Place {
+                    parent,
+                    left: None,
+                    right: None,
+                    values: vec![Value::Object(Object::new())],
+                },
+            ),
+        )?;
+        self.clock += 1;
+        Ok(id)
+    }
+
+    fn settle(&mut self, store: &mut Counted) -> Result<(), String> {
+        store.memory.stamp(self.seq);
+        self.field
+            .persist(store, &mut Hashes::default())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Pages hashed by moving `node` under `c`.
+    fn moving(&mut self, node: Id) -> Result<u64, String> {
+        self.field
+            .root(&mut Hashes::default())
+            .map_err(|error| error.to_string())?;
+        self.seq += 1;
+        let leaves = node;
+        place(
+            &mut self.field,
+            self.seq,
+            self.clock,
+            &edit(
+                Vec::new(),
+                ListEdit::Move {
+                    item: node,
+                    leaves,
+                    parent: Some(self.c),
+                    left: None,
+                    right: None,
+                },
+            ),
+        )?;
+        self.clock += 1;
+        let mut hashes = Hashes::default();
+        self.field
+            .root(&mut hashes)
+            .map_err(|error| error.to_string())?;
+        Ok(hashes.pages)
+    }
+
+    /// Pages written by retracting `node`.
+    fn retracting(&mut self, node: Id) -> Result<u64, String> {
+        let mut store = Counted::default();
+        self.settle(&mut store)?;
+        self.seq += 1;
+        place(
+            &mut self.field,
+            self.seq,
+            self.clock,
+            &edit(
+                Vec::new(),
+                ListEdit::Retract(Range {
+                    first: node,
+                    last: node,
+                    frame: 0,
+                }),
+            ),
+        )?;
+        let pages = store.pages;
+        self.settle(&mut store)?;
+        Ok(store.pages - pages)
+    }
+}
+
+/// Every `_id` a rendered forest holds, and whether any is held twice.
+fn ids(value: &Value, seen: &mut HashSet<String>) -> bool {
+    let mut twice = false;
+    for node in sequence::Values::items(value) {
+        if let Some(Value::String(id)) = sequence::Values::get(node, "_id") {
+            twice |= !seen.insert(id.clone());
+        }
+        if let Some(children) = sequence::Values::get(node, "children") {
+            twice |= ids(children, seen);
+        }
+    }
+    twice
+}
+
+pub(crate) fn trees() -> Result<Vec<String>, String> {
+    let depth = 4;
+    let mut out = Vec::new();
+    let mut hashed = Vec::new();
+    let mut written = Vec::new();
+    for subtree in [1u64, 1_000] {
+        let mut forest = Forest::new(depth, subtree)?;
+        let moved = forest.moving(forest.b)?;
+        hashed.push(moved);
+        let mut forest = Forest::new(depth, subtree)?;
+        let retracted = forest.retracting(forest.b)?;
+        written.push(retracted);
+        out.push(format!(
+            "g20 subtree={subtree} depth={depth}: a move hashes {moved} pages, a retraction writes {retracted} pages"
+        ));
+    }
+    let bound = depth + 6;
+    out.push(format!(
+        "g20 hashes a move equal ({:?}) and <= depth + 6 ({bound}): {}; writes a retraction equal ({:?}): {}",
+        hashed,
+        hashed.windows(2).all(|pair| pair[0] == pair[1]) && hashed.iter().all(|held| *held <= bound),
+        written,
+        written.windows(2).all(|pair| pair[0] == pair[1])
+    ));
+    // A cycle a view keeps: `b`'s chain moved under its own last node, at a fold's seq, which no
+    // cycle law reverts.
+    let mut forest = Forest::new(2, 5)?;
+    let bottom = Forest::id(forest.clock - 1);
+    let placing = Placing {
+        writer: typist(),
+        base: forest.seq,
+        pin: forest.seq,
+        seq: FOLD + 1,
+        own: true,
+        names: false,
+    };
+    forest
+        .field
+        .place(
+            &edit(
+                Vec::new(),
+                ListEdit::Move {
+                    item: forest.b,
+                    leaves: forest.b,
+                    parent: Some(bottom),
+                    left: None,
+                    right: None,
+                },
+            ),
+            &placing,
+            &mut Mint::new(typist(), forest.clock),
+        )
+        .map_err(|error| error.to_string())?;
+    let rendered = forest.field.value().map_err(|error| error.to_string())?;
+    let mut seen = HashSet::new();
+    let twice = ids(&rendered, &mut seen);
+    forest
+        .field
+        .root(&mut Hashes::default())
+        .map_err(|error| error.to_string())?;
+    let list = forest.field.list(&[]).map_err(|error| error.to_string())?;
+    let looped = list.retracted(&bottom).map_err(|error| error.to_string())?;
+    out.push(format!(
+        "g20 a view holding a cycle of 5 nodes of 10: render, root and an ancestor walk end; nodes rendered {} (each once: {}), the cycle's node retracted {looped:?}",
+        seen.len(),
+        !twice
     ));
     Ok(out)
 }

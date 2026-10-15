@@ -1233,3 +1233,49 @@ fn coalesce(ops: &[Canon]) -> Vec<Ranked> {
     }
     out
 }
+
+/// A rich text's v2 root built afresh from `chars`, the oracle's scalars with their ids and the
+/// marks each renders: each id-consecutive stretch inserted after the one before it, then each
+/// maximal stretch of one key and value marked, as no history of either engine shapes it.
+pub(crate) fn rebuilt(chars: &[sequence::Char]) -> Result<[u8; 32], String> {
+    let mut text = Text::rich(0);
+    let mut seq = 0u64;
+    let mut left: Option<Id> = None;
+    let mut at = 0;
+    while at < chars.len() {
+        let first = chars[at].id;
+        let mut end = at + 1;
+        while end < chars.len() && chars[end - 1].id.precedes(&chars[end].id) {
+            end += 1;
+        }
+        seq += 1;
+        let run: String = chars[at..end].iter().map(|held| held.ch).collect();
+        text.apply(
+            &OpForm::Text(TextOp::Insert {
+                left,
+                first,
+                text: run,
+            }),
+            sequence::v2::Tag::new(seq, 0),
+            None,
+        )
+        .map_err(|error| error.to_string())?;
+        left = Some(chars[end - 1].id);
+        at = end;
+    }
+    for (from, to, key, value) in sequence::mark_runs(chars) {
+        seq += 1;
+        let op = OpForm::Mark(sequence::v2::MarkOp {
+            interval: sequence::v2::Interval {
+                first: chars[from as usize].id,
+                last: chars[to as usize - 1].id,
+            },
+            key,
+            value: Some(value),
+        });
+        text.apply(&op, sequence::v2::Tag::new(seq, 0), None)
+            .map_err(|error| error.to_string())?;
+    }
+    text.root(&mut Hashes::default())
+        .map_err(|error| error.to_string())
+}
