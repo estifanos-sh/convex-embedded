@@ -120,7 +120,9 @@ impl Lazy {
 
     pub fn apply(&self, run: &mut Run) {
         run.deleted = oldest(run.deleted, self.delete);
-        run.retracted = run.retracted.max(self.retract);
+        if self.retract.is_some() && run.retracted() < self.retract {
+            run.extra().retracted = self.retract;
+        }
         run.named = run.named.max(self.named);
         run.depth = shifted(run.depth, self.shift);
     }

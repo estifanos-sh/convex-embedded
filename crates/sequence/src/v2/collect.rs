@@ -110,7 +110,10 @@ impl Text {
                 if let Some(spot) = self.order.locate(nodes, &held.first)? {
                     self.order
                         .update(nodes, spot.total, spot.total + 1, &mut |run| {
-                            run.under = None;
+                            if let Some(extra) = &mut run.extra {
+                                extra.under = None;
+                            }
+                            run.settle();
                         })?;
                 }
                 gone += 1;
@@ -128,7 +131,10 @@ impl Text {
                     let held = (mark.writer, mark.seq);
                     self.order
                         .update(nodes, low.total, high.total + 1, &mut |run| {
-                            run.authored.retain(|mark| *mark != held);
+                            if let Some(extra) = &mut run.extra {
+                                extra.authored.retain(|mark| *mark != held);
+                            }
+                            run.settle();
                         })?;
                 }
             } else {

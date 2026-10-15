@@ -98,6 +98,9 @@ pub struct Memory {
     current: FxHashMap<Position, u64>,
     pieces: Pieces,
     version: u64,
+    /// Rows a newer version of their position replaced, with the version that replaced them
+    /// (their `until`).
+    superseded: Vec<(Key, u64)>,
     reads: Cell<u64>,
     writes: u64,
 }
@@ -128,6 +131,20 @@ impl Memory {
     #[must_use]
     pub fn rows(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Delete the rows replaced at or below `floor`, which no version a reader may still hold
+    /// reads (D13: collection below the oldest retained root).
+    pub fn collect(&mut self, floor: u64) {
+        let rows = &mut self.rows;
+        self.superseded.retain(|(key, until)| {
+            if *until <= floor {
+                rows.remove(key);
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn covering(pieces: &Pieces, container: u32, id: &Id) -> Option<Filed> {
@@ -190,7 +207,17 @@ impl Nodes for Memory {
             version: self.version,
         };
         self.writes += 1;
-        self.current.insert(key.position.clone(), self.version);
+        if let Some(held) = self.current.insert(key.position.clone(), self.version) {
+            if held != self.version {
+                self.superseded.push((
+                    Key {
+                        position: key.position.clone(),
+                        version: held,
+                    },
+                    self.version,
+                ));
+            }
+        }
         self.rows.insert(key.clone(), Rc::new(page));
         Ok(key)
     }

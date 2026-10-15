@@ -68,19 +68,6 @@ impl Spot {
             Some(self.run.first.add(self.offset - 1))
         }
     }
-
-    /// The item's resolved origins.
-    #[must_use]
-    pub fn origins(&self) -> (Option<Id>, Option<Id>) {
-        if self.offset == 0 {
-            (self.run.origins.left, self.run.origins.right)
-        } else {
-            (
-                Some(self.run.first.add(self.offset - 1)),
-                self.run.origins.right,
-            )
-        }
-    }
 }
 
 /// What a write does over a range of positions.
@@ -256,9 +243,7 @@ impl Order {
                             }));
                         }
                         left -= len;
-                        let mut held = run.clone();
-                        lazy.apply(&mut held);
-                        if held.visible() {
+                        if run.visible() && !hides(&lazy) {
                             visible += len;
                         }
                     }
@@ -302,11 +287,11 @@ impl Order {
                 }
                 Body::Leaf(runs) => {
                     for run in runs {
-                        let mut run = run.clone();
-                        lazy.apply(&mut run);
                         let len = u64::from(run.len);
-                        if run.visible() {
+                        if run.visible() && !hides(&lazy) {
                             if left < len {
+                                let mut run = run.clone();
+                                lazy.apply(&mut run);
                                 return Ok(Some(Spot {
                                     total: total + left,
                                     visible: rank,
@@ -474,9 +459,14 @@ impl Order {
                 for run in runs {
                     let end = at + u64::from(run.len);
                     if end > from && at < to && !(starts && at < from) {
-                        let mut run = run.clone();
-                        lazy.apply(&mut run);
-                        if hit(&run) {
+                        let found = if lazy.empty() {
+                            hit(run)
+                        } else {
+                            let mut run = run.clone();
+                            lazy.apply(&mut run);
+                            hit(&run)
+                        };
+                        if found {
                             return Ok(Some(at.max(from)));
                         }
                     }

@@ -180,6 +180,7 @@ impl V2 {
             Ok(edits) => edits,
             Err(error) => panic!("the v2 engine refused a patch: {error}"),
         };
+        self.store.collect(self.seq);
         self.record.clear();
         let mut out = value::Writer::new();
         for edit in &edits {

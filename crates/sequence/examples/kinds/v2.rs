@@ -615,30 +615,6 @@ impl Candidate {
         }
         let mine = positional(&placed);
         let theirs = coalesce(ops);
-        if mine != theirs && std::env::var("WHY").is_ok() {
-            let short = |id: &Id| format!("{}:{}", id.writer.0[1], id.clock);
-            eprintln!(
-                "WHY placement {counter} at {seq} base {base} writer {}: edits {edits:?}",
-                writer.0[1]
-            );
-            for edit in &edits {
-                if let TextEdit::Delete(range) = edit {
-                    for id in [range.first, range.last] {
-                        let spot = self.text.order.locate(&self.store, &id).ok().flatten();
-                        eprintln!(
-                            "  {} -> {:?}",
-                            short(&id),
-                            spot.map(|s| (
-                                s.total,
-                                s.run.placed,
-                                s.run.deleted,
-                                s.run.first.writer.0[1]
-                            ))
-                        );
-                    }
-                }
-            }
-        }
         if mine != theirs {
             self.gates.mismatches += 1;
             self.gates.fail(
@@ -693,52 +669,6 @@ impl Candidate {
             .iter()
             .flat_map(|run| (0..run.len).map(move |offset| run.first.add(offset)))
             .collect();
-        if std::env::var("DUMP")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            == Some(self.seq)
-        {
-            let short = |id: &Id| format!("{}:{}", id.writer.0[1], id.clock);
-            eprintln!("DUMP {when} at {}", self.seq);
-            for run in &shared {
-                eprintln!(
-                    "  run {} len {} parent {:?} depth {} placed {:?} del {:?} under {:?}",
-                    short(&run.first),
-                    run.len,
-                    run.parent.as_ref().map(short),
-                    run.depth,
-                    run.placed,
-                    run.deleted,
-                    run.under
-                );
-            }
-            eprintln!(
-                "  observer {:?}",
-                self.observer
-                    .order
-                    .iter()
-                    .map(|id| (short(id), self.observer.items[id].del.is_some()))
-                    .collect::<Vec<_>>()
-            );
-            for (w, full) in &self.fulls {
-                eprintln!(
-                    "  full {} {:?}",
-                    w.0[1],
-                    full.order.iter().map(short).collect::<Vec<_>>()
-                );
-            }
-            eprintln!("  overrides {:?}", self.text.overrides);
-            for w in self.fulls.keys() {
-                if let Ok(frame) = sequence::v2::Frame::new(
-                    &self.text.order,
-                    &self.store,
-                    *w,
-                    &self.text.overrides,
-                ) {
-                    eprintln!("  frame {} {:?}", w.0[1], frame.segments());
-                }
-            }
-        }
         self.gates.rebuild_checks += 1;
         if order != self.observer.order {
             self.gates.rebuild_mismatches += 1;

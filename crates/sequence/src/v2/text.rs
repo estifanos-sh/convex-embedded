@@ -24,7 +24,7 @@ use super::integrate::Integrate;
 use super::mint::Mint;
 use super::order::Order;
 use super::resolve::{Interval, Range, Resolve};
-use super::run::{Origins, Run};
+use super::run::Run;
 use super::store::{Memory, Nodes};
 use super::summary::Lazy;
 use super::tag::{Tag, Under};
@@ -180,54 +180,52 @@ impl Piece {
     }
 }
 
+/// The byte offset of scalar `at` in `text`.
+fn byte(text: &str, at: u64) -> usize {
+    usize::try_from(at)
+        .ok()
+        .and_then(|at| text.char_indices().nth(at))
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
 /// `pieces` with `remove` scalars at `at` taken out and `insert` put there.
 fn edit(pieces: Vec<Piece>, at: u64, remove: u64, insert: Option<(Id, &str)>) -> Vec<Piece> {
+    let end = at + remove;
     let mut out = Vec::with_capacity(pieces.len() + 2);
     let mut seen = 0u64;
-    let end = at + remove;
-    let mut placed = insert.is_none();
+    let mut insert = insert;
     for piece in pieces {
         let len = piece.len();
-        let chars: Vec<char> = piece.text.chars().collect();
-        for (offset, ch) in chars.into_iter().enumerate() {
-            let position = seen + offset as u64;
-            if position == at && !placed {
-                if let Some((first, text)) = insert {
-                    out.push(Piece {
-                        first,
-                        text: text.to_owned(),
-                    });
-                }
-                placed = true;
+        let low = at.clamp(seen, seen + len) - seen;
+        let high = end.clamp(seen, seen + len) - seen;
+        let (cut, resume) = (byte(&piece.text, low), byte(&piece.text, high));
+        if low > 0 {
+            out.push(Piece {
+                first: piece.first,
+                text: piece.text[..cut].to_owned(),
+            });
+        }
+        if at < seen + len {
+            if let Some((first, text)) = insert.take() {
+                out.push(Piece {
+                    first,
+                    text: text.to_owned(),
+                });
             }
-            if position >= at && position < end {
-                continue;
-            }
-            let id = piece.first.add(u32::try_from(offset).unwrap_or(u32::MAX));
-            match out.last_mut() {
-                Some(last)
-                    if last
-                        .first
-                        .add(u32::try_from(last.len()).unwrap_or(u32::MAX) - 1)
-                        .precedes(&id) =>
-                {
-                    last.text.push(ch);
-                }
-                _ => out.push(Piece {
-                    first: id,
-                    text: ch.to_string(),
-                }),
-            }
+        }
+        if high < len {
+            out.push(Piece {
+                first: piece.first.add(u32::try_from(high).unwrap_or(u32::MAX)),
+                text: piece.text[resume..].to_owned(),
+            });
         }
         seen += len;
     }
-    if !placed {
-        if let Some((first, text)) = insert {
-            out.push(Piece {
-                first,
-                text: text.to_owned(),
-            });
-        }
+    if let Some((first, text)) = insert {
+        out.push(Piece {
+            first,
+            text: text.to_owned(),
+        });
     }
     out
 }
@@ -271,8 +269,8 @@ impl Text {
     ) -> Result<(), Error> {
         let total = self.view.weight();
         let count = self.view.leaves();
-        let (from, to, before) = if count == 0 {
-            (0, 0, 0)
+        let (from, to) = if count == 0 {
+            (0, 0)
         } else {
             let low = if at > 0 {
                 self.view
@@ -288,46 +286,15 @@ impl Text {
             } else {
                 count - 1
             };
-            let from = low.saturating_sub(1);
-            let to = (high + 2).min(count);
-            let before = self.view.leaf(nodes, from)?.map_or(0, |(before, _)| before);
-            (from, to, before)
+            (low.saturating_sub(1), (high + 2).min(count))
         };
-        let mut pieces = Vec::new();
-        for index in from..to {
-            let (_, leaf) = self
-                .view
-                .leaf(nodes, index)?
-                .ok_or_else(|| Error::mismatch("a view leaf past the end"))?;
-            pieces.push(Piece::decode(&leaf)?);
+        let (before, held) = self.view.span(nodes, from, to)?;
+        let mut pieces = Vec::with_capacity(held.len());
+        for leaf in &held {
+            pieces.push(Piece::decode(leaf)?);
         }
         let leaves = Piece::leaves(edit(pieces, at - before, remove, insert));
         self.view.replace(nodes, from, to, leaves, hashes)
-    }
-
-    fn run(
-        first: Id,
-        len: u32,
-        parent: Option<Id>,
-        depth: u32,
-        placed: Tag,
-        origins: Origins,
-    ) -> Run {
-        Run {
-            first,
-            len,
-            item: None,
-            parent,
-            depth,
-            placed,
-            origins,
-            deleted: None,
-            dropped: None,
-            named: 0,
-            under: None,
-            retracted: None,
-            authored: Vec::new(),
-        }
     }
 
     /// Apply another writer's canonical op: an insert right after its left, a delete interval.
@@ -355,17 +322,7 @@ impl Text {
                     None => (0, 0, 0),
                 };
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-                let run = Self::run(
-                    *first,
-                    len,
-                    *left,
-                    depth,
-                    tag,
-                    Origins {
-                        left: *left,
-                        right: None,
-                    },
-                );
+                let run = Run::new(*first, len, *left, depth, tag);
                 self.order.insert(nodes, at, vec![run])?;
                 self.splice(nodes, rank, 0, Some((*first, text)), hashes)
             }
@@ -454,17 +411,10 @@ impl Text {
         let tag = Tag::new(placing.seq, *op);
         *op += 1;
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
-        let mut run = Self::run(
-            first,
-            len,
-            placement.canon,
-            placement.depth,
-            tag,
-            Origins { left, right },
-        );
+        let mut run = Run::new(first, len, placement.canon, placement.depth, tag);
         if placing.own && placement.pred != placement.canon {
             let under = placement.pred.map_or(Under::Start, Under::After);
-            run.under = Some(under);
+            run.extra().under = Some(under);
             self.overrides.push(Override {
                 writer: placing.writer,
                 first,
@@ -472,7 +422,7 @@ impl Text {
                 placed: tag,
             });
         }
-        let under = run.under;
+        let under = run.under();
         self.order.insert(nodes, placement.at, vec![run])?;
         self.splice(nodes, placement.rank, 0, Some((first, text)), hashes)?;
         if placing.names {
@@ -524,7 +474,7 @@ impl Text {
             let seq = placing.seq;
             for (from, to) in &passed {
                 self.order.update(nodes, *from, *to, &mut |run| {
-                    run.authored.push((writer, seq));
+                    run.extra().authored.push((writer, seq));
                 })?;
             }
             self.marks.push(Mark {

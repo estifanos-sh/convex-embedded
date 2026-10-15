@@ -182,9 +182,46 @@ impl View {
         }
     }
 
+    /// Leaves `from..to`, and the weight before them: one descent, then the pages that follow.
+    pub fn span(&self, nodes: &dyn Nodes, from: u64, to: u64) -> Result<(u64, Vec<Leaf>), Error> {
+        let mut out = Vec::new();
+        if from >= to {
+            return Ok((0, out));
+        }
+        let (mut page, mut at, mut weight) = self.page_at(nodes, 0, from)?;
+        let mut before = None;
+        loop {
+            for item in &page.view()?.items {
+                if at >= from && at < to {
+                    if let Node::Leaf(leaf) = &item.node {
+                        before.get_or_insert(weight);
+                        out.push(leaf.clone());
+                    }
+                }
+                at += item.leaves;
+                weight += item.weight;
+            }
+            if at >= to || at >= self.leaves() {
+                break;
+            }
+            let (next, start, held) = self.page_at(nodes, 0, at)?;
+            if start != at {
+                return Err(Error::mismatch("view pages that do not tile their level"));
+            }
+            page = next;
+            weight = held;
+        }
+        Ok((before.unwrap_or(weight), out))
+    }
+
     /// The level-`level` page holding leaf `leaf` (the last page for the leaf past the end), and
     /// the index of its first leaf.
-    fn page_at(&self, nodes: &dyn Nodes, level: u8, leaf: u64) -> Result<(Rc<Page>, u64), Error> {
+    fn page_at(
+        &self,
+        nodes: &dyn Nodes,
+        level: u8,
+        leaf: u64,
+    ) -> Result<(Rc<Page>, u64, u64), Error> {
         let Some(Item {
             node: Node::Page(top),
             ..
@@ -194,10 +231,11 @@ impl View {
         };
         let mut key = top.clone();
         let mut start = 0u64;
+        let mut weight = 0u64;
         loop {
             let page = Self::page(nodes, &key)?;
             if key.position.level == level {
-                return Ok((page, start));
+                return Ok((page, start, weight));
             }
             let items = &page.view()?.items;
             let mut next = None;
@@ -208,6 +246,7 @@ impl View {
                     break;
                 }
                 start += child.leaves;
+                weight += child.weight;
             }
             match next.map(|child| &child.node) {
                 Some(Node::Page(child)) => key = child.clone(),
@@ -292,7 +331,7 @@ impl View {
         mut items: Vec<Item>,
     ) -> Result<(Vec<Item>, u64, u64), Error> {
         let total = self.leaves();
-        let (mut page, start) = self.page_at(nodes, level, low)?;
+        let (mut page, start, _) = self.page_at(nodes, level, low)?;
         let mut region = Vec::new();
         let mut at = start;
         let mut placed = false;
@@ -316,7 +355,7 @@ impl View {
             if at >= total || (at >= high && closes) {
                 break;
             }
-            let (next, next_start) = self.page_at(nodes, level, at)?;
+            let (next, next_start, _) = self.page_at(nodes, level, at)?;
             if next_start != at {
                 return Err(Error::mismatch("view pages that do not tile their level"));
             }
