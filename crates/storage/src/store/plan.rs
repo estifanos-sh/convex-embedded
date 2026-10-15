@@ -339,9 +339,17 @@ impl Txn<'_> {
         let data = &runtime.layout.data;
         let mut done = false;
         if rendered.is_empty() {
-            // A walk with no filter hands each row on as it is stored, so it builds none: it
-            // reads each row's size off its bytes.
-            let filtered = !walk.plan.filters.is_empty();
+            // A walk hands each row on as it is stored, so it builds none but the fields its
+            // filters read: it reads each row's size off its bytes.
+            let plan = walk.plan;
+            let filtered = !plan.filters.is_empty();
+            let mut paths = Vec::new();
+            for expression in &plan.filters {
+                expression.fields(&mut paths);
+            }
+            let mut read: Vec<&str> = paths.iter().map(|path| path.root()).collect();
+            read.sort_unstable();
+            read.dedup();
             let found = doc_scan_run(
                 self,
                 runtime,
@@ -350,8 +358,8 @@ impl Txn<'_> {
                 chunk + 1,
                 chunk,
                 &mut |found, index, stored| {
-                    let fields = if filtered && !shadowed.contains(found.id(&found.hits[index])) {
-                        Some(data.decode(stored)?)
+                    let picked = if filtered && !shadowed.contains(found.id(&found.hits[index])) {
+                        Some(data.pick(stored, &read)?)
                     } else {
                         None
                     };
@@ -361,7 +369,7 @@ impl Txn<'_> {
                         found,
                         (place, index),
                         stored,
-                        fields.as_ref(),
+                        picked.as_ref().map(|(fields, size)| (fields, Some(*size))),
                     )?;
                     Ok(!done)
                 },
@@ -398,7 +406,8 @@ impl Txn<'_> {
                 Some((at, _)) if *at == index => decoded.next().map(|(_, (_, fields))| fields),
                 _ => None,
             };
-            if Self::plan_row(reading, walk, &found, (place, index), &[], fields.as_ref())? {
+            let fields = fields.as_ref().map(|fields| (fields, None));
+            if Self::plan_row(reading, walk, &found, (place, index), &[], fields)? {
                 return Ok((found, true));
             }
         }
@@ -406,14 +415,15 @@ impl Txn<'_> {
     }
 
     /// Walks the store row `found` holds at `index` of the chunk `place`, stored as `stored`, with
-    /// `fields` the row built or none. Whether the walk ended at it.
+    /// `fields` the row built, or the fields its filters read with its size, or none. Whether the
+    /// walk ended at it.
     fn plan_row(
         reading: &Reading<'_>,
         walk: &mut Walk<'_>,
         found: &Found,
         (place, index): (usize, usize),
         stored: &[u8],
-        fields: Option<&Fields>,
+        fields: Option<(&Fields, Option<usize>)>,
     ) -> Result<bool, StorageError> {
         let Reading {
             runtime,
@@ -433,13 +443,20 @@ impl Txn<'_> {
             walk.after_at = Some(index);
             return Ok(false);
         }
-        // A row handed on as it is stored is copied into the answer as it is measured, and cut
-        // from it again when the walk does not hand it on: one walk of its bytes, not two.
+        // A row handed on as it is stored, and no filter reads, is copied into the answer as it
+        // is measured, and cut from it again when the walk does not hand it on: one walk of its
+        // bytes, not two. A filtered row is measured as its filters' fields are picked from it,
+        // and copied only once it passes.
         let mark = walk.rows.mark();
-        let size = match fields {
-            Some(fields) => fields.size(),
-            None => data.row(&mut walk.rows, id, hit.creation_time, stored)?,
+        let (size, copied) = match fields {
+            Some((_, Some(size))) => (size, false),
+            Some((fields, None)) => (fields.size(), false),
+            None => (
+                data.row(&mut walk.rows, id, hit.creation_time, stored)?,
+                true,
+            ),
         };
+        let fields = fields.map(|(fields, _)| fields);
         let read = walk.answer.read;
         let mut written = Ok(());
         let mut handed = false;
@@ -453,17 +470,17 @@ impl Txn<'_> {
             |walk| {
                 handed = true;
                 written = match fields {
+                    _ if copied => {
+                        walk.answer.order.push(0);
+                        Ok(())
+                    }
                     Some(fields) if !rendered.is_empty() => walk.hand(
                         data,
                         id,
                         hit.creation_time,
                         &data.encode_without(fields, unbuilt),
                     ),
-                    Some(_) => walk.hand(data, id, hit.creation_time, stored),
-                    None => {
-                        walk.answer.order.push(0);
-                        Ok(())
-                    }
+                    _ => walk.hand(data, id, hit.creation_time, stored),
                 };
                 if replicated {
                     walk.ids.push((place, index));

@@ -278,6 +278,25 @@ impl Data {
         self.shape.decode(bytes).map_err(refused)
     }
 
+    /// The fields of the row `bytes` encode that `names` names, each built, and no other: what a
+    /// filter that reads only those reads of it; and the row's size as [`Fields::size`] counts it,
+    /// read off its bytes.
+    pub(crate) fn pick(
+        &self,
+        bytes: &[u8],
+        names: &[&str],
+    ) -> Result<(Fields, usize), StorageError> {
+        let mut picked = Fields::new();
+        let mut size = 2;
+        for (name, value) in self.shape.fields(bytes).map_err(refused)? {
+            size += name.len() + 1 + Value::measure(value).map_err(refused)?;
+            if names.contains(&name) {
+                picked.insert(name, Value::decode(value).map_err(refused)?);
+            }
+        }
+        Ok((picked, size))
+    }
+
     /// The fields of a document value.
     pub(crate) fn fields(data: Value) -> Result<Fields, StorageError> {
         match data {
