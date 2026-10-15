@@ -142,7 +142,7 @@ export class Hashes {
 class Block {
   constructor(
     readonly level: number,
-    readonly anchor: Uint8Array,
+    public anchor: Uint8Array,
     public slots: Slot[],
     public written: number | undefined,
     public owner: object,
@@ -203,6 +203,10 @@ export class View {
   #start = 0;
   #weight = 0;
   #end = 0;
+  /** The first page the edit took at the level it is at, which its first new page reuses. */
+  #spare: Block | undefined;
+  /** The page `#take` took last. */
+  #took: Block | undefined;
   /** The hash every leaf, level and page digest is taken in, made when first needed. */
   #hashing: Hasher | undefined;
 
@@ -374,6 +378,7 @@ export class View {
     if (block.written !== undefined)
       this.#gone.push(new Key(this.#position(level, block.anchor), block.written));
     block.took = edit;
+    this.#took = block;
     this.#start = start;
     return slots;
   }
@@ -403,6 +408,7 @@ export class View {
       }
       const whole = start === 0 && end >= total;
       if (region.length === 0 && whole) {
+        this.#spare = undefined;
         this.#abandon(level, edit);
         this.#top = undefined;
         return;
@@ -422,6 +428,7 @@ export class View {
         }
       if (open < region.length)
         pages.push(this.#page(level, open === 0 ? region : region.slice(open)));
+      this.#spare = undefined;
       if (whole && closed === 0) {
         this.#abandon(level, edit);
         this.#top = pages.pop();
@@ -486,8 +493,10 @@ export class View {
     for (;;) {
       const held = this.#take(level, next, edit);
       const first = this.#start;
-      if (start === undefined) start = first;
-      else if (first < at || (next === at && first !== at))
+      if (start === undefined) {
+        start = first;
+        this.#spare = this.#took;
+      } else if (first < at || (next === at && first !== at))
         throw new EmbeddedInvariantError("sequence: view pages that do not tile their level");
       at = first;
       // The items of this page that fall in the replaced leaves, and where the new go.
@@ -514,10 +523,11 @@ export class View {
       const gone = Math.max(cutTo - cutFrom, 0);
       const into = gone > 0 ? cutFrom : put;
       // A child page the level below did not take was skipped whole: its subtree leaves.
-      for (const slot of held.splice(into, gone, ...added)) {
-        const child = slot.held;
+      for (let index = into; index < into + gone; index++) {
+        const child = (held[index] as Slot).held;
         if (child instanceof Block && child.took !== edit) this.#dropTree(child);
       }
+      View.#splice(held, into, gone, added);
       if (region.length === 0) region = held;
       else for (const slot of held) region.push(slot);
       if (!placed && at >= low) {
@@ -537,6 +547,24 @@ export class View {
     return region;
   }
 
+  /**
+   * A new page of `slots` at `level`: the first page this level took, emptied by the edit, holds
+   * them when there is one, so a page rewritten in place makes no page.
+   */
+  /** `items` with `gone` items at `into` replaced by `added`, in place. */
+  static #splice(items: Slot[], into: number, gone: number, added: readonly Slot[]): void {
+    const shift = added.length - gone;
+    const length = items.length;
+    if (shift > 0) {
+      for (let at = 0; at < shift; at++) items.push(items[length - 1] as Slot);
+      for (let at = length - 1; at >= into + gone; at--) items[at + shift] = items[at] as Slot;
+    } else if (shift < 0) {
+      for (let at = into + gone; at < length; at++) items[at + shift] = items[at] as Slot;
+      items.length = length + shift;
+    }
+    for (let at = 0; at < added.length; at++) items[into + at] = added[at] as Slot;
+  }
+
   #page(level: number, slots: Slot[]): Slot {
     const lvl = slots.at(-1)?.lvl ?? 0;
     let weight = 0;
@@ -546,13 +574,16 @@ export class View {
       leaves += slot.leaves;
     }
     const anchor = slots[0]?.first ?? EMPTY;
-    return new Slot(
-      new Block(level, anchor, slots, undefined, this.#owner, undefined),
-      undefined,
-      lvl,
-      weight,
-      leaves,
-    );
+    let block = this.#spare;
+    this.#spare = undefined;
+    if (block === undefined)
+      block = new Block(level, anchor, slots, undefined, this.#owner, undefined);
+    else {
+      block.slots = slots;
+      block.anchor = anchor;
+      block.written = undefined;
+    }
+    return new Slot(block, undefined, lvl, weight, leaves);
   }
 
   /** `slot`'s digest, hashing the leaves and pages under it that lack theirs. */
