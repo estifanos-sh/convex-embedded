@@ -159,16 +159,18 @@ impl Txn<'_> {
         rows: &[(String, f64)],
         merge: Option<&[String]>,
     ) -> Result<Page, StorageError> {
-        let mut kept = crate::keyspace::documents::Found::default();
-        if !rows.is_empty() {
-            let identity = self.identity_key.read();
-            self.documents_run(runtime, &identity, &mut |documents| {
-                kept = documents.found(rows)?;
-                Ok(())
-            })?;
-        }
-        kept.hits.retain(|(_, body)| body.is_some());
-        self.page_of(runtime, merge, &kept, kept.hits.len(), None)
+        let identity = self.identity_key.read();
+        let (found, records) = self.page_rows(runtime, merge, &mut |visit| {
+            let mut found = crate::keyspace::documents::Found::default();
+            if !rows.is_empty() {
+                self.documents_run(runtime, &identity, &mut |documents| {
+                    found = documents.found(rows, visit)?;
+                    Ok(())
+                })?;
+            }
+            Ok(found)
+        })?;
+        self.page_of(runtime, &found.hits[..found.read], records, None)
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses

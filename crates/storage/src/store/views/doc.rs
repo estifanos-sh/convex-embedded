@@ -158,6 +158,7 @@ impl Count<'_> {
                 filter.as_deref(),
                 usize::MAX,
                 0,
+                &mut |_, _, _| Ok(true),
             )?;
             Ok(Some(i64::try_from(hits.hits.len()).unwrap_or(i64::MAX)))
         })

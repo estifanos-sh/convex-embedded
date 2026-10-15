@@ -370,7 +370,8 @@ const TEXT_LENGTH: usize = 4;
 /// two lengths, its text in the page's, in the order the row holds them.
 ///
 /// The text's length has a fixed width so the text is written where the page ends up: finishing
-/// the page fills in the length and appends the rows behind it, never copying the text.
+/// the page fills in the length, and the answer writes the text and then the rows from the
+/// buffers they were built in.
 pub(crate) struct Records {
     /// The text's length, then the text.
     text: Vec<u8>,
@@ -381,28 +382,15 @@ pub(crate) struct Records {
 
 impl Default for Records {
     fn default() -> Self {
-        Self::with_capacity(0)
-    }
-}
-
-impl Records {
-    /// Records whose text holds `text` bytes before it grows: a reader that knows the rows it
-    /// will write sizes the text by them.
-    pub(crate) fn with_capacity(text: usize) -> Self {
-        let mut held = Vec::with_capacity(TEXT_LENGTH + text);
-        held.extend_from_slice(&[0; TEXT_LENGTH]);
         Self {
-            text: held,
+            text: vec![0; TEXT_LENGTH],
             rows: Vec::new(),
             row: Vec::new(),
         }
     }
+}
 
-    /// Makes room for `text` more bytes of text.
-    pub(crate) fn reserve(&mut self, text: usize) {
-        self.text.reserve(text);
-    }
-
+impl Records {
     /// Appends the row `bytes` encode under a shape whose presence bitmap is `width` bytes.
     fn push(
         &mut self,

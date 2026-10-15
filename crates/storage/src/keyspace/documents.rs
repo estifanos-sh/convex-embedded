@@ -76,37 +76,17 @@ pub(crate) struct Doc {
     pub(crate) stored: usize,
 }
 
-/// Where a document a scan found keeps its data in the scan's [`Found`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Body {
-    start: usize,
-    end: usize,
-}
+/// What a read hands each document whose body it reads, in its hits' order, as it reads it: the
+/// hit's place among them, the hit, and the document's data without its creation time. It answers
+/// whether to read on. A reader keeps no body: what it hands on is the only copy it makes.
+pub(crate) type Bodies<'b> = dyn FnMut(usize, &Hit, &[u8]) -> Result<bool, StorageError> + 'b;
 
-/// The documents a scan found, in its order, the first of them with their bodies. The bodies
-/// share one buffer, so a page of rows costs one allocation for its data where it cost one a row.
+/// The documents a scan found, in its order, and how many of the first of them it read the bodies
+/// of: the hit past the last body read tells there are more.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
-    pub(crate) hits: Vec<(Hit, Option<Body>)>,
-    bodies: Vec<u8>,
-}
-
-impl Found {
-    /// The data of the document `body` holds, without its creation time.
-    pub(crate) fn data(&self, body: Body) -> &[u8] {
-        self.bodies.get(body.start..body.end).unwrap_or_default()
-    }
-
-    /// Keeps the data of the stored row `value`.
-    fn hold(bodies: &mut Vec<u8>, value: &[u8]) -> Result<Body, StorageError> {
-        stored_time(value)?;
-        let start = bodies.len();
-        bodies.extend_from_slice(value.get(8..).unwrap_or_default());
-        Ok(Body {
-            start,
-            end: bodies.len(),
-        })
-    }
+    pub(crate) hits: Vec<Hit>,
+    pub(crate) read: usize,
 }
 
 /// What a visit hands a row it finds: its creation time and data.
@@ -871,12 +851,13 @@ impl Documents<'_, '_> {
             .transpose()
     }
 
-    /// The documents a scan finds, in its order, the first `bodies` of them with their bodies.
+    /// The documents a scan finds, in its order, the first `bodies` of them read into `visit`.
     pub(crate) fn scan(
         &mut self,
         def: &TableDef,
         scan: &Scan,
         bodies: usize,
+        visit: &mut Bodies<'_>,
     ) -> Result<Found, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(Found::default());
@@ -915,21 +896,21 @@ impl Documents<'_, '_> {
                     return;
                 }
                 let found = hit(key, value, skip, table, &columns, path).and_then(|hit| {
-                    let body = match path {
-                        Path::Ids if bodies > 0 && spent < scan.budget => {
+                    // An id scan finds each body in the row it visits, and hands it on there.
+                    if path == Path::Ids && out.read < bodies {
+                        if spent < scan.budget {
                             spent = spent.saturating_add(value.len());
-                            Some(Found::hold(&mut out.bodies, value)?)
-                        }
-                        Path::Ids if bodies > 0 => {
+                            stored_time(value)?;
+                            cut = !visit(out.hits.len(), &hit, value.get(8..).unwrap_or_default())?;
+                            out.read += 1;
+                        } else {
                             cut = true;
-                            None
                         }
-                        _ => None,
-                    };
-                    Ok((hit, body))
+                    }
+                    Ok(hit)
                 });
                 match found {
-                    Ok(found) => out.hits.push(found),
+                    Ok(hit) => out.hits.push(hit),
                     Err(error) => failed = Some(error),
                 }
             },
@@ -938,32 +919,34 @@ impl Documents<'_, '_> {
             return Err(error);
         }
         if path != Path::Ids {
-            self.page_bodies(&prefix, &mut out, bodies, scan.budget)?;
+            self.page_bodies(&prefix, &mut out, bodies, scan.budget, visit)?;
         }
         Ok(out)
     }
 
-    /// Reads the bodies of the first `bodies` hits of `out` in its order, in batches that double,
-    /// until `budget` bytes are spent: a page of large documents stops early, and one of small ones
-    /// reads in few batches. It reads at least one, and keeps the hit past the last body it read,
-    /// which tells there are more.
+    /// Reads the bodies of the first `bodies` hits of `out` in its order into `visit`, in batches
+    /// that double, until `budget` bytes are spent or `visit` stops: a page of large documents
+    /// stops early, and one of small ones reads in few batches. It reads at least one, and keeps
+    /// the hit past the last body it read, which tells there are more.
     fn page_bodies(
         &mut self,
         prefix: &Key,
         out: &mut Found,
         bodies: usize,
         budget: usize,
+        visit: &mut Bodies<'_>,
     ) -> Result<(), StorageError> {
         let read = bodies.min(out.hits.len());
-        let (mut start, mut width, mut spent) = (0, 1, 0usize);
-        while start < read && spent < budget {
-            let end = start.saturating_add(width).min(read);
-            spent = spent.saturating_add(self.bodies(prefix, out, start..end)?);
-            start = end;
+        let (mut width, mut spent, mut going) = (1, 0usize, true);
+        while going && out.read < read && spent < budget {
+            let end = out.read.saturating_add(width).min(read);
+            let (bytes, on) = self.bodies(prefix, out, end, visit)?;
+            spent = spent.saturating_add(bytes);
+            going = on;
             width = width.saturating_mul(2);
         }
-        if start < read {
-            out.hits.truncate(start + 1);
+        if out.read < read {
+            out.hits.truncate(out.read + 1);
         }
         Ok(())
     }
@@ -984,6 +967,7 @@ impl Documents<'_, '_> {
         upper: Option<(&str, bool)>,
         admits: &dyn Fn(&str) -> bool,
         bodies: usize,
+        visit: &mut Bodies<'_>,
     ) -> Result<Found, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(Found::default());
@@ -1067,13 +1051,10 @@ impl Documents<'_, '_> {
                 })
             })
             .take(scan.limit)
-            .map(|(_, hit)| (hit, None))
+            .map(|(_, hit)| hit)
             .collect();
-        let mut out = Found {
-            hits,
-            bodies: Vec::new(),
-        };
-        self.page_bodies(&prefix, &mut out, bodies, scan.budget)?;
+        let mut out = Found { hits, read: 0 };
+        self.page_bodies(&prefix, &mut out, bodies, scan.budget, visit)?;
         Ok(out)
     }
 
@@ -1208,8 +1189,12 @@ impl Documents<'_, '_> {
         work(&mut super::search::Search::new(self.keys, base, self.table)).map(Some)
     }
 
-    /// The documents `found` names, each by id and creation time, with their bodies, in order.
-    pub(crate) fn found(&mut self, found: &[(String, f64)]) -> Result<Found, StorageError> {
+    /// The documents `found` names, each by id and creation time, read in order into `visit`.
+    pub(crate) fn found(
+        &mut self,
+        found: &[(String, f64)],
+        visit: &mut Bodies<'_>,
+    ) -> Result<Found, StorageError> {
         let Some(prefix) = self.partition(false)? else {
             return Err(StorageError::Unsatisfiable(
                 "a search result names a missing partition".to_owned(),
@@ -1218,34 +1203,34 @@ impl Documents<'_, '_> {
         let mut out = Found {
             hits: found
                 .iter()
-                .map(|(id, creation_time)| (Hit::new(id, *creation_time), None))
+                .map(|(id, creation_time)| Hit::new(id, *creation_time))
                 .collect(),
-            bodies: Vec::new(),
+            read: 0,
         };
-        self.bodies(&prefix, &mut out, 0..found.len())?;
+        self.bodies(&prefix, &mut out, found.len(), visit)?;
         Ok(out)
     }
 
-    /// Reads the document each hit names in one batched read, its keys in ascending order so
-    /// neighbouring rows share their engine seeks. The keys share one buffer, so a row costs no
-    /// allocation of its own here.
-    /// Reads the body of each hit of `out`; the bytes they were stored as.
+    /// Reads the bodies of the hits of `found` from the first unread one up to `end` in one batched
+    /// read, handing each to `visit` in the hits' order; the bytes they were stored as, and whether
+    /// `visit` reads on. The keys share one buffer, so a row costs no allocation of its own here.
     fn bodies(
         &mut self,
         prefix: &Key,
         found: &mut Found,
-        range: std::ops::Range<usize>,
-    ) -> Result<usize, StorageError> {
-        let Found { hits, bodies } = found;
-        let out = hits.get_mut(range).unwrap_or_default();
+        end: usize,
+        visit: &mut Bodies<'_>,
+    ) -> Result<(usize, bool), StorageError> {
+        let start = found.read;
+        let out = found.hits.get(start..end).unwrap_or_default();
         if out.is_empty() {
-            return Ok(0);
+            return Ok((0, true));
         }
         let mut key = prefix.clone().tag(ROWS);
         let width = key.as_bytes().len();
         let mut bytes = Vec::with_capacity(out.len() * (width + 20));
         let mut ends = Vec::with_capacity(out.len());
-        for (hit, _) in out.iter() {
+        for hit in out {
             key = id_field(key, self.table, hit.id());
             bytes.extend_from_slice(key.as_bytes());
             ends.push(bytes.len());
@@ -1259,32 +1244,44 @@ impl Documents<'_, '_> {
                 Some(key)
             })
             .collect();
-        let mut order: Vec<usize> = (0..keys.len()).collect();
-        // A creation-order scan of ids minted in order already reads its rows in key order.
-        if !keys.windows(2).all(|pair| pair[0] <= pair[1]) {
-            order.sort_unstable_by(|left, right| keys[*left].cmp(keys[*right]));
-        }
-        let sorted: Vec<&[u8]> = order.iter().map(|at| keys[*at]).collect();
-        let mut failed = None;
-        let mut read = 0usize;
-        self.keys.read_many(&sorted, &mut |at, value| {
+        let (mut failed, mut read, mut next, mut going) = (None, 0usize, 0usize, true);
+        self.keys.read_many(&keys, &mut |at, value| {
+            if failed.is_some() || !going {
+                return;
+            }
+            // The read hands the keys it finds in the order they were asked for, so one it
+            // skipped names no document.
+            if at != next {
+                failed = Some(missing(&out[next]));
+                return;
+            }
+            next += 1;
             read = read.saturating_add(value.len());
-            match Found::hold(bodies, value) {
-                Ok(body) => out[order[at]].1 = Some(body),
+            match stored_time(value)
+                .and_then(|_| visit(start + at, &out[at], value.get(8..).unwrap_or_default()))
+            {
+                Ok(on) => going = on,
                 Err(error) => failed = Some(error),
             }
         })?;
         if let Some(error) = failed {
             return Err(error);
         }
-        match out.iter().find(|(_, doc)| doc.is_none()) {
-            Some((hit, _)) => Err(StorageError::Unsatisfiable(format!(
-                "an index entry names a missing document {}",
-                hit.id()
-            ))),
-            None => Ok(read),
+        if going && next < out.len() {
+            return Err(missing(&out[next]));
         }
+        found.read = start + next;
+        Ok((read, going))
     }
+}
+
+#[cold]
+#[inline(never)]
+fn missing(hit: &Hit) -> StorageError {
+    StorageError::Unsatisfiable(format!(
+        "an index entry names a missing document {}",
+        hit.id()
+    ))
 }
 
 /// The keys a range reads from and to.
