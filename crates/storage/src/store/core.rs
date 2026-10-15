@@ -642,12 +642,10 @@ impl Txn<'_> {
             .map(f64::from_bits))
     }
 
+    /// Writes `value` as the creation-time floor, which only ever rises: the clock or a scan of
+    /// every row hands it a value past the one the floor holds.
     pub(super) fn creation_time_floor_raise(&self, value: f64) -> Result<(), StorageError> {
         if !value.is_finite() || value <= 0.0 {
-            return Ok(());
-        }
-        let stored = self.creation_time_floor_read()?.unwrap_or(0.0);
-        if value <= stored {
             return Ok(());
         }
         let identity = self.identity_key.read();
@@ -695,13 +693,11 @@ impl Txn<'_> {
         if value == 0 {
             return Ok(());
         }
+        // Each commit reserves a sequence past every one reserved before, from a high that starts
+        // at the mark, so a raise always rises.
         let identity = self.store().identity_key.read();
-        self.driver.keys(&mut |keys| {
-            if keys.mark_read(Mark::CommitSeq, &identity)?.unwrap_or(0) < value {
-                keys.mark_write(Mark::CommitSeq, &identity, value)?;
-            }
-            Ok(())
-        })
+        self.driver
+            .keys(&mut |keys| keys.mark_write(Mark::CommitSeq, &identity, value))
     }
 
     pub(super) fn commit_seq_high_delete(&self) -> Result<(), StorageError> {
@@ -745,12 +741,22 @@ impl Txn<'_> {
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
         let creation_time = *self.store().creation_time_pending.lock();
-        self.creation_time_floor_raise(creation_time)?;
-        // A transaction reads the clock once and steps each later insert past that reading.
-        self.store().clock.lock().observe(creation_time);
+        // A transaction reads the clock once and steps each later insert past that reading. The
+        // floor keeps the clock's reach durably, so a reopened store's clock starts past it.
+        let unmarked = {
+            let mut clock = self.store().clock.lock();
+            clock.observe(creation_time);
+            clock.unmarked()
+        };
+        if let Some(reading) = unmarked {
+            self.creation_time_floor_raise(reading)?;
+        }
         let commit_seq = *self.store().commit_seq_pending.lock();
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.commit()?;
+        if let Some(reading) = unmarked {
+            self.store().clock.lock().mark(reading);
+        }
         Ok(())
     }
 
