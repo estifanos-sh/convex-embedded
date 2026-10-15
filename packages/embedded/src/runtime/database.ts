@@ -319,7 +319,7 @@ export class Writer<DM extends GenericDataModel>
     const { view, writes } = this;
     const id = this.ids.fresh(table);
     const def = tableDef(this.schema, table, view);
-    const fields = { ...record(value) };
+    const fields = record(value) ?? {};
     assertNoSystemFieldConflict("insert", fields);
     if (view === "device" && def.placement !== "device") {
       throw new EmbeddedUnsupportedError(
