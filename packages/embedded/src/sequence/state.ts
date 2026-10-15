@@ -311,9 +311,16 @@ export class State {
         }
         if (op.retract) retract.push(id);
       }
-      if (tree)
+      if (tree) {
+        // The forest may hold a cycle the cycle law has not reverted yet.
+        const seen = new Set(retract.map((id) => id.key));
         for (let at = 0; at < retract.length; at++)
-          for (const atom of seq.list(retract[at])) retract.push(atom.id);
+          for (const atom of seq.list(retract[at]))
+            if (!seen.has(atom.id.key)) {
+              seen.add(atom.id.key);
+              retract.push(atom.id);
+            }
+      }
     } else if (op.kind === "assign" && container.kind === "map") {
       container.fields.set(op.key, op.value);
     } else if (op.kind === "unset" && container.kind === "map") {

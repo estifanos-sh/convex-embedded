@@ -339,10 +339,13 @@ impl State {
                     }
                 }
                 if tree {
+                    // The forest may hold a cycle the cycle law has not reverted yet.
+                    let mut seen: HashSet<Id> = retract.iter().copied().collect();
                     let mut at = 0;
                     while at < retract.len() {
                         let parent = Some(retract[at]);
-                        retract.extend(seq.list(parent.as_ref()).iter().map(|atom| atom.id));
+                        let children = seq.list(parent.as_ref()).iter().map(|atom| atom.id);
+                        retract.extend(children.filter(|id| seen.insert(*id)));
                         at += 1;
                     }
                 }
