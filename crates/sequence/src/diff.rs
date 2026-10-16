@@ -23,7 +23,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use value::{Limits, Object, Value};
 
@@ -260,14 +260,14 @@ pub struct Diff<'a> {
 }
 
 /// A count of present slots below each slot, for the ranks a list's moves are emitted at.
-struct Fenwick(Vec<i64>);
+struct Fenwick(Vec<i32>);
 
 impl Fenwick {
     fn new(len: usize) -> Self {
         Self(vec![0; len + 1])
     }
 
-    fn add(&mut self, at: usize, delta: i64) {
+    fn add(&mut self, at: usize, delta: i32) {
         let mut at = at + 1;
         while at < self.0.len() {
             self.0[at] += delta;
@@ -287,122 +287,254 @@ impl Fenwick {
     }
 }
 
-/// One list of the base (an existing parent's children) laid out for the moves into and out of
-/// it: per gap between the items that stay in order, the written items that land there, then the
-/// base's items there that leave or move.
-struct Layout {
-    slots: Fenwick,
-    /// Each base child's slot.
-    old: FxHashMap<Id, usize>,
-    /// Each written child's slot, by its index among the written nodes.
-    new: FxHashMap<usize, usize>,
-    anchors: FxHashSet<Id>,
+/// No item: the root of a list or tree among the base's items, or no node among the written.
+const NONE: u32 = u32::MAX;
+
+/// The base's lists of one list or tree laid out for the moves into and out of them, one per
+/// list a move or retraction touches: per gap between the items that stay in order, the written
+/// items that land there, then the base's items there that leave or move. A slot is kept by item
+/// and by written node, so every list shares one table of each.
+#[derive(Default)]
+struct Layouts {
+    /// Each laid-out list's present slots, by its parent.
+    by: FxHashMap<u32, Fenwick>,
+    /// Each base item's slot in the list of its parent (`Shape::parent`).
+    old: Vec<u32>,
+    /// Each written node's slot in the list it lands in.
+    new: Vec<u32>,
+    /// The items each list keeps in order, marked under their parent.
+    anchor: Vec<bool>,
+    /// Scratch by item: a position or slot in the list being laid out.
+    at: Vec<u32>,
 }
 
 /// The longest strictly increasing run of `keys`, as indices into it (patience sorting, the
 /// earliest tail kept on ties).
-fn lis(keys: &[usize]) -> Vec<usize> {
-    let mut tails: Vec<usize> = Vec::new();
-    let mut before: Vec<Option<usize>> = vec![None; keys.len()];
+fn lis(keys: &[u32]) -> Vec<u32> {
+    let mut tails: Vec<u32> = Vec::new();
+    let mut before: Vec<u32> = vec![NONE; keys.len()];
     for (at, key) in keys.iter().enumerate() {
-        let place = tails.partition_point(|tail| keys[*tail] < *key);
-        before[at] = place.checked_sub(1).map(|prev| tails[prev]);
+        let place = tails.partition_point(|tail| keys[*tail as usize] < *key);
+        before[at] = place.checked_sub(1).map_or(NONE, |prev| tails[prev]);
+        let at = u32::try_from(at).unwrap_or(NONE);
         if place == tails.len() {
             tails.push(at);
         } else {
             tails[place] = at;
         }
     }
-    let mut out = Vec::new();
-    let mut at = tails.last().copied();
-    while let Some(index) = at {
-        out.push(index);
-        at = before[index];
+    let mut out = Vec::with_capacity(tails.len());
+    let mut at = tails.last().copied().unwrap_or(NONE);
+    while at != NONE {
+        out.push(at);
+        at = before[at as usize];
     }
     out.reverse();
     out
 }
 
-/// The written value's shape a list's layout reads: each node's children, the node each kept id
-/// is, and each base node's parent.
+/// The written value's shape a list's layout reads, by item and by written node: each node's
+/// children, the node each kept item is, and each reached item's parent.
 struct Shape<'s> {
     written: &'s Children,
-    kept: &'s FxHashMap<Id, usize>,
-    base_parent: &'s FxHashMap<Id, Option<Id>>,
+    kept: &'s [u32],
+    parent: &'s [u32],
+    reached: &'s [bool],
 }
 
-/// The base's lists of one list or tree, read once: every list a reached parent holds, laid end
-/// to end, and where each parent's lies.
+impl Shape<'_> {
+    /// Whether the base's render reaches `item` under `parent`.
+    fn under(&self, item: u32, parent: u32) -> bool {
+        self.reached[item as usize] && self.parent[item as usize] == parent
+    }
+}
+
+/// Each id of `Lists::ids` by its index, an open-addressed table of those indices: four bytes a
+/// slot at most half full, where a map would hold every id again.
+#[derive(Default)]
+struct Index(Vec<u32>);
+
+impl Index {
+    fn slot(id: &Id, mask: usize) -> usize {
+        let mut hasher = rustc_hash::FxHasher::default();
+        std::hash::Hash::hash(id, &mut hasher);
+        usize::try_from(std::hash::Hasher::finish(&hasher)).unwrap_or(0) & mask
+    }
+
+    /// Room for `count` ids without growing.
+    fn size(&mut self, count: usize) {
+        self.0 = vec![NONE; (2 * count + 2).next_power_of_two()];
+    }
+
+    fn find(&self, ids: &[Id], id: &Id) -> Option<u32> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let mask = self.0.len() - 1;
+        let mut at = Self::slot(id, mask);
+        loop {
+            match self.0[at] {
+                NONE => return None,
+                item if ids[item as usize] == *id => return Some(item),
+                _ => at = (at + 1) & mask,
+            }
+        }
+    }
+
+    /// The index of `id`, pushed onto `ids` when it holds none.
+    fn intern(&mut self, ids: &mut Vec<Id>, id: Id) -> u32 {
+        if self.0.len() < 2 * (ids.len() + 1) {
+            self.size(ids.len() + 1);
+            let mask = self.0.len() - 1;
+            for (item, held) in ids.iter().enumerate() {
+                let mut at = Self::slot(held, mask);
+                while self.0[at] != NONE {
+                    at = (at + 1) & mask;
+                }
+                self.0[at] = u32::try_from(item).unwrap_or(NONE);
+            }
+        }
+        let mask = self.0.len() - 1;
+        let mut at = Self::slot(&id, mask);
+        loop {
+            match self.0[at] {
+                NONE => {
+                    let item = u32::try_from(ids.len()).unwrap_or(NONE);
+                    self.0[at] = item;
+                    ids.push(id);
+                    return item;
+                }
+                item if ids[item as usize] == id => return item,
+                _ => at = (at + 1) & mask,
+            }
+        }
+    }
+}
+
+/// The base's lists of one list or tree, read once: each item named by its index in `ids`, and
+/// every list a reached parent holds laid end to end as those indices, with where each parent's
+/// lies.
 #[derive(Default)]
 struct Lists {
     ids: Vec<Id>,
-    at: FxHashMap<Option<Id>, (usize, usize)>,
+    index: Index,
+    items: Vec<u32>,
+    /// Where each item's own list lies in `items`, once read.
+    at: Vec<Option<(u32, u32)>>,
+    root: Option<(u32, u32)>,
 }
 
 impl Lists {
-    fn read(base: &dyn Base, path: &[Step], tree: bool) -> Self {
+    /// `hint`: about how many items the base holds, the written value's count.
+    fn read(base: &dyn Base, path: &[Step], tree: bool, hint: usize) -> Self {
         let mut lists = Self::default();
-        let mut parents: Vec<Option<Id>> = vec![None];
+        lists.ids.reserve(hint);
+        lists.index.size(hint);
+        lists.items.reserve(hint);
+        lists.at.reserve(hint);
+        let mut parents: Vec<u32> = vec![NONE];
         while let Some(parent) = parents.pop() {
-            if lists.at.contains_key(&parent) {
+            if lists.span(parent).is_some() {
                 continue;
             }
-            let start = lists.ids.len();
-            base.list(path, parent.as_ref(), &mut |id| lists.ids.push(id));
-            let end = lists.ids.len();
-            lists.at.insert(parent, (start, end));
+            let start = lists.items.len();
+            let named = lists.id(parent);
+            let Self {
+                ids,
+                index,
+                items,
+                at,
+                ..
+            } = &mut lists;
+            base.list(path, named.as_ref(), &mut |id| {
+                let item = index.intern(ids, id);
+                if at.len() < ids.len() {
+                    at.push(None);
+                }
+                items.push(item);
+            });
+            let span = Some((
+                u32::try_from(start).unwrap_or(NONE),
+                u32::try_from(lists.items.len()).unwrap_or(NONE),
+            ));
+            if parent == NONE {
+                lists.root = span;
+            } else {
+                lists.at[parent as usize] = span;
+            }
             if tree {
-                parents.extend(lists.ids[start..end].iter().map(|id| Some(*id)));
+                parents.extend(lists.of(parent).iter().copied());
             }
         }
         lists
     }
 
-    fn of(&self, parent: Option<&Id>) -> &[Id] {
-        self.at
-            .get(&parent.copied())
-            .map_or(&[], |(start, end)| &self.ids[*start..*end])
+    fn span(&self, parent: u32) -> Option<(u32, u32)> {
+        if parent == NONE {
+            self.root
+        } else {
+            self.at.get(parent as usize).copied().flatten()
+        }
+    }
+
+    fn of(&self, parent: u32) -> &[u32] {
+        self.span(parent).map_or(&[], |(start, end)| {
+            &self.items[start as usize..end as usize]
+        })
+    }
+
+    /// The id item `item` is, none for the root.
+    fn id(&self, item: u32) -> Option<Id> {
+        self.ids.get(item as usize).copied()
     }
 }
 
-/// Each written node's children, by its index (the root's under `None`), laid end to end in
+/// Each written node's children, by its index (the root's under `NONE`), laid end to end in
 /// pre-order.
 struct Children {
-    indices: Vec<usize>,
+    indices: Vec<u32>,
     /// Where each parent's children start: the root's at 0, node `i`'s at `i + 1`.
-    starts: Vec<usize>,
+    starts: Vec<u32>,
 }
 
 impl Children {
+    fn slot(parent: u32) -> usize {
+        if parent == NONE {
+            0
+        } else {
+            parent as usize + 1
+        }
+    }
+
     fn of(nodes: &[Node<'_>]) -> Self {
-        let slot = |parent: Option<usize>| parent.map_or(0, |at| at + 1);
-        let mut starts = vec![0; nodes.len() + 2];
+        let mut starts = vec![0u32; nodes.len() + 2];
         for node in nodes {
-            starts[slot(node.parent) + 1] += 1;
+            starts[Self::slot(node.parent) + 1] += 1;
         }
         for at in 1..starts.len() {
             starts[at] += starts[at - 1];
         }
         let mut next = starts.clone();
-        let mut indices = vec![0; nodes.len()];
+        let mut indices = vec![0u32; nodes.len()];
         for (index, node) in nodes.iter().enumerate() {
-            let at = &mut next[slot(node.parent)];
-            indices[*at] = index;
+            let at = &mut next[Self::slot(node.parent)];
+            indices[*at as usize] = u32::try_from(index).unwrap_or(NONE);
             *at += 1;
         }
         Self { indices, starts }
     }
 
-    fn of_parent(&self, parent: Option<usize>) -> &[usize] {
-        let slot = parent.map_or(0, |at| at + 1);
-        &self.indices[self.starts[slot]..self.starts[slot + 1]]
+    fn of_parent(&self, parent: u32) -> &[u32] {
+        let slot = Self::slot(parent);
+        &self.indices[self.starts[slot] as usize..self.starts[slot + 1] as usize]
     }
 }
 
-/// A written node: its id when it names one, its parent among the written nodes, and its value.
+/// A written node: the base item it names (`NONE` for one it places), its parent among the
+/// written nodes (`NONE` for the root), and its value.
 struct Node<'v> {
-    id: Option<Id>,
-    parent: Option<usize>,
+    id: u32,
+    parent: u32,
     value: &'v Value,
 }
 
@@ -891,58 +1023,81 @@ impl<'a> Diff<'a> {
         Ok(())
     }
 
-    /// The written nodes in pre-order, each with its parent among them and the id it names: an
-    /// `_id` the base holds, or for a list of plain values the base item its value's occurrence
-    /// matches.
+    /// How many nodes `written` holds: a list's items, or a tree's nodes at every depth.
+    fn nodes_in(kind: &Kind, written: &Value) -> usize {
+        let tree = matches!(kind, Kind::Tree(_));
+        let mut count = 0;
+        let mut stack = vec![written];
+        while let Some(value) = stack.pop() {
+            for item in Values::items(value) {
+                count += 1;
+                if tree {
+                    if let Some(children) = Values::get(item, "children") {
+                        stack.push(children);
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    /// The written nodes in pre-order, each with its parent among them and the base item it
+    /// names: an `_id` the base's render reaches, or for a list of plain values the base item its
+    /// value's occurrence matches.
     fn nodes<'v>(
         &self,
         (path, kind): (&[Step], &Kind),
         lists: &Lists,
         written: &'v Value,
-        base_parent: &FxHashMap<Id, Option<Id>>,
+        reached: &[bool],
     ) -> Result<Vec<Node<'v>>, Error> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a list's value is an array"));
         };
         let mut nodes: Vec<Node<'v>> = Vec::with_capacity(items.len());
         if kind.plain() {
-            let mut held: FxHashMap<Vec<u8>, VecDeque<Id>> = FxHashMap::default();
-            for id in lists.of(None) {
-                let value = self.base.value(path, id).unwrap_or(&Value::Null);
-                held.entry(Key::of(value)).or_default().push_back(*id);
+            let mut held: FxHashMap<Vec<u8>, VecDeque<u32>> = FxHashMap::default();
+            for item in lists.of(NONE) {
+                let value = lists
+                    .id(*item)
+                    .and_then(|id| self.base.value(path, &id))
+                    .unwrap_or(&Value::Null);
+                held.entry(Key::of(value)).or_default().push_back(*item);
             }
             for value in items {
-                let id = held.get_mut(&Key::of(value)).and_then(VecDeque::pop_front);
+                let id = held
+                    .get_mut(&Key::of(value))
+                    .and_then(VecDeque::pop_front)
+                    .unwrap_or(NONE);
                 nodes.push(Node {
                     id,
-                    parent: None,
+                    parent: NONE,
                     value,
                 });
             }
             return Ok(nodes);
         }
         let tree = matches!(kind, Kind::Tree(_));
-        let mut stack: Vec<(Option<usize>, &[Value], usize)> = vec![(None, items, 0)];
+        let mut stack: Vec<(u32, &[Value], usize)> = vec![(NONE, items, 0)];
         while let Some((parent, items, at)) = stack.pop() {
             let Some(value) = items.get(at) else {
                 continue;
             };
             stack.push((parent, items, at + 1));
             let id = match Values::get(value, "_id") {
-                None => None,
-                Some(Value::String(text)) => Some(
-                    Id::parse(text)
-                        .filter(|id| base_parent.contains_key(id))
-                        .ok_or_else(|| {
-                            Error::invalid(format!("an _id the field does not hold: {text}"))
-                        })?,
-                ),
+                None => NONE,
+                Some(Value::String(text)) => Id::parse(text)
+                    .and_then(|id| lists.index.find(&lists.ids, &id))
+                    .filter(|item| reached[*item as usize])
+                    .ok_or_else(|| {
+                        Error::invalid(format!("an _id the field does not hold: {text}"))
+                    })?,
                 Some(_) => return Err(Error::invalid("an _id is the string a read gave")),
             };
             nodes.push(Node { id, parent, value });
             if tree {
                 stack.push((
-                    Some(nodes.len() - 1),
+                    u32::try_from(nodes.len() - 1).unwrap_or(NONE),
                     Values::get(value, "children").map_or(&[][..], Values::items),
                     0,
                 ));
@@ -967,45 +1122,46 @@ impl<'a> Diff<'a> {
         let lists = if fresh {
             Lists::default()
         } else {
-            Lists::read(self.base, path, tree)
+            Lists::read(self.base, path, tree, Self::nodes_in(kind, written))
         };
-        // The base's nodes as the application read them: those its render reaches.
-        let mut reach: Vec<(Option<Id>, Id)> = Vec::with_capacity(lists.ids.len());
-        let mut walk: Vec<(Option<Id>, usize)> = vec![(None, 0)];
-        let mut seen = FxHashSet::default();
-        seen.reserve(lists.ids.len());
+        // The base's items as the application read them: those its render reaches, each under
+        // the parent it is first reached under.
+        let count = lists.ids.len();
+        let mut reach: Vec<(u32, u32)> = Vec::with_capacity(count);
+        let mut reached = vec![false; count];
+        let mut parents = vec![NONE; count];
+        let mut walk: Vec<(u32, usize)> = vec![(NONE, 0)];
         while let Some((parent, at)) = walk.pop() {
-            let Some(id) = lists.of(parent.as_ref()).get(at).copied() else {
+            let Some(id) = lists.of(parent).get(at).copied() else {
                 continue;
             };
             walk.push((parent, at + 1));
-            if seen.insert(id) {
+            if !reached[id as usize] {
+                reached[id as usize] = true;
+                parents[id as usize] = parent;
                 reach.push((parent, id));
                 if tree {
-                    walk.push((Some(id), 0));
+                    walk.push((id, 0));
                 }
             }
         }
-        let base_parent: FxHashMap<Id, Option<Id>> =
-            reach.iter().map(|(parent, id)| (*id, *parent)).collect();
-        let nodes = self.nodes((path, kind), &lists, written, &base_parent)?;
-        let mut kept: FxHashMap<Id, usize> = FxHashMap::default();
-        kept.reserve(nodes.len());
+        let nodes = self.nodes((path, kind), &lists, written, &reached)?;
+        let mut kept = vec![NONE; count];
         for (index, node) in nodes.iter().enumerate() {
-            if let Some(id) = node.id {
-                if kept.insert(id, index).is_some() {
-                    return Err(Error::invalid(format!(
-                        "an _id written twice: {}",
-                        id.text()
-                    )));
+            if node.id != NONE {
+                if kept[node.id as usize] != NONE {
+                    let id = lists.id(node.id).map_or_else(String::new, |id| id.text());
+                    return Err(Error::invalid(format!("an _id written twice: {id}")));
                 }
+                kept[node.id as usize] = u32::try_from(index).unwrap_or(NONE);
             }
         }
         let written = Children::of(&nodes);
         let shape = Shape {
             written: &written,
             kept: &kept,
-            base_parent: &base_parent,
+            parent: &parents,
+            reached: &reached,
         };
         let value = |node: &Node<'_>| {
             if kind.plain() {
@@ -1014,27 +1170,30 @@ impl<'a> Diff<'a> {
                 plain(item, node.value)
             }
         };
-        let mut layouts: FxHashMap<Option<Id>, Layout> = FxHashMap::default();
-        let mut minted: FxHashMap<usize, Id> = FxHashMap::default();
-        let mut placed_under: FxHashMap<usize, u32> = FxHashMap::default();
+        let mut layouts = Layouts::default();
+        let mut minted: FxHashMap<u32, Id> = FxHashMap::default();
+        let mut placed_under: FxHashMap<u32, u32> = FxHashMap::default();
         let writer = self.writer;
+        let missing = || Error::mismatch("a list without a layout");
         // Parents in pre-order: the root, then each written node.
-        for parent in std::iter::once(None).chain((0..nodes.len()).map(Some)) {
+        for parent in std::iter::once(NONE).chain(0..u32::try_from(nodes.len()).unwrap_or(NONE)) {
             let children = written.of_parent(parent);
             if children.is_empty() {
                 continue;
             }
-            let existing: Option<Option<Id>> = match parent {
-                None => Some(None),
-                Some(index) => nodes[index].id.map(Some),
+            let existing: Option<u32> = if parent == NONE {
+                Some(NONE)
+            } else {
+                Some(nodes[parent as usize].id).filter(|id| *id != NONE)
             };
             // A list the value leaves as the base holds it moves, places and retracts nothing.
             if let Some(under) = existing {
-                let held = lists.of(under.as_ref());
+                let held = lists.of(under);
                 if held.len() == children.len()
-                    && held.iter().zip(children).all(|(id, at)| {
-                        nodes[*at].id == Some(*id) && base_parent.get(id) == Some(&under)
-                    })
+                    && held
+                        .iter()
+                        .zip(children)
+                        .all(|(id, at)| nodes[*at as usize].id == *id && shape.under(*id, under))
                 {
                     continue;
                 }
@@ -1042,20 +1201,17 @@ impl<'a> Diff<'a> {
             let mut at = 0;
             while at < children.len() {
                 let index = children[at];
-                let node = &nodes[index];
+                let node = &nodes[index as usize];
                 match (existing, node.id) {
-                    (Some(under), None) => {
+                    (Some(under), NONE) => {
                         // Fresh items in a row: one placement.
-                        let layout = Self::layout(&lists, under, &nodes, &shape, &mut layouts);
-                        let slot = layout.new[&index];
-                        let rank = layout.slots.before(slot);
+                        layouts.lay(&lists, under, &nodes, &shape);
+                        let slots = layouts.by.get_mut(&under).ok_or_else(missing)?;
+                        let rank = slots.before(layouts.new[index as usize] as usize);
                         let mut values = Vec::new();
-                        while at < children.len() && nodes[children[at]].id.is_none() {
+                        while at < children.len() && nodes[children[at] as usize].id == NONE {
                             let fresh = children[at];
-                            let layout = layouts
-                                .get_mut(&under)
-                                .ok_or_else(|| Error::mismatch("a list without a layout"))?;
-                            layout.slots.add(layout.new[&fresh], 1);
+                            slots.add(layouts.new[fresh as usize] as usize, 1);
                             minted.insert(
                                 fresh,
                                 Id {
@@ -1063,27 +1219,25 @@ impl<'a> Diff<'a> {
                                     clock: self.clock + values.len() as u64,
                                 },
                             );
-                            values.push(value(&nodes[fresh]));
+                            values.push(value(&nodes[fresh as usize]));
                             at += 1;
                         }
                         self.push(
                             path,
                             Change::Place {
-                                parent: under,
+                                parent: lists.id(under),
                                 rank,
                                 values,
                             },
                         );
                         continue;
                     }
-                    (None, None) => {
-                        let under = parent.and_then(|parent| minted.get(&parent).copied());
-                        let rank = placed_under
-                            .entry(parent.unwrap_or(usize::MAX))
-                            .or_insert(0);
+                    (None, NONE) => {
+                        let under = minted.get(&parent).copied();
+                        let rank = placed_under.entry(parent).or_insert(0);
                         let mut values = Vec::new();
                         let first = *rank;
-                        while at < children.len() && nodes[children[at]].id.is_none() {
+                        while at < children.len() && nodes[children[at] as usize].id == NONE {
                             let fresh = children[at];
                             minted.insert(
                                 fresh,
@@ -1092,7 +1246,7 @@ impl<'a> Diff<'a> {
                                     clock: self.clock + values.len() as u64,
                                 },
                             );
-                            values.push(value(&nodes[fresh]));
+                            values.push(value(&nodes[fresh as usize]));
                             at += 1;
                         }
                         *rank += u32::try_from(values.len()).unwrap_or(0);
@@ -1106,52 +1260,50 @@ impl<'a> Diff<'a> {
                         );
                         continue;
                     }
-                    (Some(under), Some(id)) => {
-                        let from = base_parent[&id];
-                        let layout = Self::layout(&lists, under, &nodes, &shape, &mut layouts);
-                        if from == under && layout.anchors.contains(&id) {
+                    (Some(under), id) => {
+                        let from = parents[id as usize];
+                        layouts.lay(&lists, under, &nodes, &shape);
+                        if from == under && layouts.anchor[id as usize] {
                             at += 1;
                             continue;
                         }
-                        let source = Self::layout(&lists, from, &nodes, &shape, &mut layouts);
-                        let old = source.old[&id];
-                        let rank_from = source.slots.before(old);
-                        source.slots.add(old, -1);
-                        let target = layouts
-                            .get_mut(&under)
-                            .ok_or_else(|| Error::mismatch("a list without a layout"))?;
-                        let slot = target.new[&index];
-                        let rank_to = target.slots.before(slot);
-                        target.slots.add(slot, 1);
+                        layouts.lay(&lists, from, &nodes, &shape);
+                        let old = layouts.old[id as usize] as usize;
+                        let source = layouts.by.get_mut(&from).ok_or_else(missing)?;
+                        let rank_from = source.before(old);
+                        source.add(old, -1);
+                        let slot = layouts.new[index as usize] as usize;
+                        let target = layouts.by.get_mut(&under).ok_or_else(missing)?;
+                        let rank_to = target.before(slot);
+                        target.add(slot, 1);
                         self.push(
                             path,
                             Change::Move {
-                                from,
+                                from: lists.id(from),
                                 at: rank_from,
-                                to: under,
+                                to: lists.id(under),
                                 rank: rank_to,
-                                id,
+                                id: lists.id(id).ok_or_else(missing)?,
                             },
                         );
                     }
-                    (None, Some(id)) => {
-                        let from = base_parent[&id];
-                        let under = parent.and_then(|parent| minted.get(&parent).copied());
-                        let source = Self::layout(&lists, from, &nodes, &shape, &mut layouts);
-                        let old = source.old[&id];
-                        let rank_from = source.slots.before(old);
-                        source.slots.add(old, -1);
-                        let rank = placed_under
-                            .entry(parent.unwrap_or(usize::MAX))
-                            .or_insert(0);
+                    (None, id) => {
+                        let from = parents[id as usize];
+                        let under = minted.get(&parent).copied();
+                        layouts.lay(&lists, from, &nodes, &shape);
+                        let old = layouts.old[id as usize] as usize;
+                        let source = layouts.by.get_mut(&from).ok_or_else(missing)?;
+                        let rank_from = source.before(old);
+                        source.add(old, -1);
+                        let rank = placed_under.entry(parent).or_insert(0);
                         self.push(
                             path,
                             Change::Move {
-                                from,
+                                from: lists.id(from),
                                 at: rank_from,
                                 to: under,
                                 rank: *rank,
-                                id,
+                                id: lists.id(id).ok_or_else(missing)?,
                             },
                         );
                         *rank += 1;
@@ -1162,19 +1314,20 @@ impl<'a> Diff<'a> {
         }
         // Retractions, after every move: each dropped node whose parent stays.
         for (parent, id) in &reach {
-            if kept.contains_key(id) || parent.is_some_and(|parent| !kept.contains_key(&parent)) {
+            if kept[*id as usize] != NONE || (*parent != NONE && kept[*parent as usize] == NONE) {
                 continue;
             }
-            let layout = Self::layout(&lists, *parent, &nodes, &shape, &mut layouts);
-            let slot = layout.old[id];
-            let rank = layout.slots.before(slot);
-            layout.slots.add(slot, -1);
+            layouts.lay(&lists, *parent, &nodes, &shape);
+            let slot = layouts.old[*id as usize] as usize;
+            let slots = layouts.by.get_mut(parent).ok_or_else(missing)?;
+            let rank = slots.before(slot);
+            slots.add(slot, -1);
             self.push(
                 path,
                 Change::Retract {
-                    parent: *parent,
+                    parent: lists.id(*parent),
                     rank,
-                    id: *id,
+                    id: lists.id(*id).ok_or_else(missing)?,
                 },
             );
         }
@@ -1184,99 +1337,95 @@ impl<'a> Diff<'a> {
             return Ok(());
         }
         for (index, node) in nodes.iter().enumerate() {
-            let (id, fresh) = match node.id {
+            let index = u32::try_from(index).unwrap_or(NONE);
+            let (id, fresh) = match lists.id(node.id) {
                 Some(id) if self.base.same_item(path, &id, node.value) => continue,
                 Some(id) => (id, false),
-                None => (minted[&index], true),
+                None => (minted.get(&index).copied().ok_or_else(missing)?, true),
             };
             let at = Step::child(path, Step::Item(id));
             self.container(&at, node.value, fresh)?;
         }
         Ok(())
     }
+}
 
-    fn layout<'l>(
-        lists: &Lists,
-        parent: Option<Id>,
-        nodes: &[Node<'_>],
-        shape: &Shape<'_>,
-        layouts: &'l mut FxHashMap<Option<Id>, Layout>,
-    ) -> &'l mut Layout {
-        layouts.entry(parent).or_insert_with(|| {
-            let old = lists.of(parent.as_ref());
-            let held: FxHashMap<Id, usize> =
-                old.iter().enumerate().map(|(at, id)| (*id, at)).collect();
-            let index = match parent {
-                None => Some(None),
-                Some(id) => shape.kept.get(&id).map(|at| Some(*at)),
-            };
-            let written: &[usize] = index.map_or(&[], |index| shape.written.of_parent(index));
-            let base_parent = shape.base_parent;
-            let staying: Vec<usize> = written
-                .iter()
-                .copied()
-                .filter(|at| {
-                    nodes[*at]
-                        .id
-                        .is_some_and(|id| base_parent.get(&id) == Some(&parent))
-                })
-                .collect();
-            let keys: Vec<usize> = staying
-                .iter()
-                .map(|at| nodes[*at].id.map_or(0, |id| held[&id]))
-                .collect();
-            let anchors: FxHashSet<Id> = lis(&keys)
-                .into_iter()
-                .filter_map(|at| nodes[staying[at]].id)
-                .collect();
-            let gaps = anchors.len();
-            let mut by_gap_new: Vec<Vec<usize>> = vec![Vec::new(); gaps + 1];
-            let mut gap = 0;
-            for at in written {
-                match nodes[*at].id {
-                    Some(id) if anchors.contains(&id) => gap += 1,
-                    _ => by_gap_new[gap].push(*at),
+impl Layouts {
+    /// Lays out the list `parent` holds in the base, once: per gap between the items it keeps in
+    /// order (the longest run the value keeps, `lis`), the written items there, the base's items
+    /// there, then the gap's anchor.
+    fn lay(&mut self, lists: &Lists, parent: u32, nodes: &[Node<'_>], shape: &Shape<'_>) {
+        if self.by.contains_key(&parent) {
+            return;
+        }
+        if self.old.is_empty() {
+            self.old = vec![0; lists.ids.len()];
+            self.anchor = vec![false; lists.ids.len()];
+            self.at = vec![0; lists.ids.len()];
+            self.new = vec![0; nodes.len()];
+        }
+        let old = lists.of(parent);
+        for (at, item) in old.iter().enumerate() {
+            self.at[*item as usize] = u32::try_from(at).unwrap_or(NONE);
+        }
+        let index = if parent == NONE {
+            Some(NONE)
+        } else {
+            Some(shape.kept[parent as usize]).filter(|index| *index != NONE)
+        };
+        let written: &[u32] = index.map_or(&[], |index| shape.written.of_parent(index));
+        let mut staying: Vec<u32> = Vec::with_capacity(written.len());
+        staying.extend(written.iter().copied().filter(|at| {
+            let id = nodes[*at as usize].id;
+            id != NONE && shape.under(id, parent)
+        }));
+        let keys: Vec<u32> = staying
+            .iter()
+            .map(|at| self.at[nodes[*at as usize].id as usize])
+            .collect();
+        for at in lis(&keys) {
+            self.anchor[nodes[staying[at as usize] as usize].id as usize] = true;
+        }
+        let Self {
+            old: old_slot,
+            new: new_slot,
+            anchor,
+            ..
+        } = self;
+        // An anchor of this list: one the value keeps in order under it, which only this list
+        // marks.
+        let anchored = |item: u32| anchor[item as usize] && shape.under(item, parent);
+        let mut slots = Fenwick::new(old.len() + written.len());
+        let mut slot = 0u32;
+        let (mut new_at, mut old_at) = (0, 0);
+        loop {
+            while let Some(at) = written.get(new_at) {
+                new_at += 1;
+                let id = nodes[*at as usize].id;
+                if id != NONE && anchored(id) {
+                    break;
+                }
+                new_slot[*at as usize] = slot;
+                slot += 1;
+            }
+            let mut closed = false;
+            while let Some(item) = old.get(old_at) {
+                old_at += 1;
+                closed = anchored(*item);
+                slots.add(slot as usize, 1);
+                if shape.under(*item, parent) {
+                    old_slot[*item as usize] = slot;
+                }
+                slot += 1;
+                if closed {
+                    break;
                 }
             }
-            let mut by_gap_old: Vec<Vec<Id>> = vec![Vec::new(); gaps + 1];
-            let mut order_anchor: Vec<Id> = Vec::new();
-            let mut gap = 0;
-            for id in old {
-                if anchors.contains(id) {
-                    order_anchor.push(*id);
-                    gap += 1;
-                } else {
-                    by_gap_old[gap].push(*id);
-                }
+            if !closed {
+                break;
             }
-            let mut slots = 0;
-            let mut old_slot = FxHashMap::default();
-            let mut new_slot = FxHashMap::default();
-            for gap in 0..=gaps {
-                for at in &by_gap_new[gap] {
-                    new_slot.insert(*at, slots);
-                    slots += 1;
-                }
-                for id in &by_gap_old[gap] {
-                    old_slot.insert(*id, slots);
-                    slots += 1;
-                }
-                if let Some(anchor) = order_anchor.get(gap) {
-                    old_slot.insert(*anchor, slots);
-                    slots += 1;
-                }
-            }
-            let mut fenwick = Fenwick::new(slots);
-            for slot in old_slot.values() {
-                fenwick.add(*slot, 1);
-            }
-            Layout {
-                slots: fenwick,
-                old: old_slot,
-                new: new_slot,
-                anchors,
-            }
-        })
+        }
+        self.by.insert(parent, slots);
     }
 }
 
