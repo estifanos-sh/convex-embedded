@@ -1,13 +1,14 @@
 //! The device's field store under the sequenced protocol (`arch/protocol.md` v27 §4.1): per
 //! collaborative field, its canonical version and its pending records, all in the store's own
 //! transactions; the overlay (canonical(S) and the pending records, by the rank law, §2.8) is what
-//! a mutation's handler reads. A plain text is held on the v2 engine (`arch/architecture-v2.md`
-//! §6, `shared`); every other kind whole, until wave 3 moves it. A record is authored against the overlay, held unsent
+//! a mutation's handler reads. Every field is held on the v2 engine (`arch/architecture-v2.md`
+//! §6): a plain text as `shared`, any other kind as a field of containers, `composite`. A record
+//! is authored against the overlay, held unsent
 //! until the replica sends its batch (author on send, §4.4), and resolved by the feed (merged) or
 //! by its push's answer (archived). `crates/sequence` is the engine; this module only keeps its
 //! state.
 
-mod codec;
+mod composite;
 mod held;
 mod kinds;
 mod meta;
@@ -17,7 +18,6 @@ mod records;
 mod renames;
 mod samples;
 mod shared;
-mod whole;
 mod writes;
 
 use sequence::{Kind, Record, Writer};

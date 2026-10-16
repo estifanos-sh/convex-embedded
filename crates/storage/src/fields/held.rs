@@ -3,23 +3,23 @@ use std::collections::BTreeMap;
 use sequence::{Edits, Entry, Kind, Own, Writer};
 use value::Value;
 
+use super::composite::Composite;
 use super::meta::Meta;
 use super::prefix::Prefix;
 use super::records::Records;
 use super::renames::Renames;
 use super::shared::Shared;
-use super::whole::Whole;
 use super::writes::Writes;
 use super::Fed;
 use crate::error::StorageError;
 use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 
-/// A field resident in the store: a text, plain or with marks, on the v2 engine; any other
-/// kind, whole.
+/// A field resident in the store, on the v2 engine: a text, plain or with marks, or any other
+/// kind's field of containers.
 pub(crate) enum Held {
     Text(Box<Shared>),
-    Whole(Box<Whole>),
+    Composite(Box<Composite>),
 }
 
 impl Held {
@@ -34,28 +34,28 @@ impl Held {
             Kind::Text | Kind::Rich => {
                 Self::Text(Box::new(Shared::open(keys, prefix, meta, writer)?))
             }
-            _ => Self::Whole(Box::new(Whole::open(keys, prefix, meta, writer)?)),
+            _ => Self::Composite(Box::new(Composite::open(keys, prefix, meta, writer)?)),
         })
     }
 
     pub(crate) const fn meta(&self) -> &Meta {
         match self {
             Self::Text(text) => &text.meta,
-            Self::Whole(whole) => &whole.meta,
+            Self::Composite(field) => &field.meta,
         }
     }
 
     pub(crate) const fn meta_mut(&mut self) -> &mut Meta {
         match self {
             Self::Text(text) => &mut text.meta,
-            Self::Whole(whole) => &mut whole.meta,
+            Self::Composite(field) => &mut field.meta,
         }
     }
 
     pub(crate) fn records(&self) -> &Records {
         match self {
             Self::Text(text) => &text.records,
-            Self::Whole(whole) => &whole.records,
+            Self::Composite(field) => &field.records,
         }
     }
 
@@ -63,7 +63,7 @@ impl Held {
     pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
         match self {
             Self::Text(text) => text.finish(prefix, staged),
-            Self::Whole(whole) => staged.put(prefix.meta.clone(), whole.meta.encode()),
+            Self::Composite(field) => field.finish(prefix, staged),
         }
     }
 
@@ -71,13 +71,12 @@ impl Held {
     pub(crate) fn overlay(&self) -> Result<Value, StorageError> {
         match self {
             Self::Text(text) => text.overlay(),
-            Self::Whole(whole) => Ok(whole.overlay()),
+            Self::Composite(field) => field.overlay(),
         }
     }
 
     /// The handler's write of `written` on the device, kept as pending record `counter`:
-    /// answers its edits, none when it equals the overlay: a plain text's resolved (architecture
-    /// v2 §7), any other kind's positional with the root of the view they were authored on.
+    /// answers its resolved edits (architecture v2 §7), none when it equals the overlay.
     pub(crate) fn edit(
         &mut self,
         prefix: &Prefix,
@@ -91,22 +90,15 @@ impl Held {
             Self::Text(text) => Ok(text
                 .edit(prefix, staged, counter, written, writer, clock)?
                 .map(Edits::Resolved)),
-            Self::Whole(whole) => {
-                let view = whole.view();
-                Ok(whole
-                    .edit(prefix, staged, counter, written, writer, clock)?
-                    .map(|edits| Edits::Positional { view, edits }))
-            }
+            Self::Composite(field) => Ok(field
+                .edit(prefix, staged, counter, written, writer, clock)?
+                .map(Edits::Resolved)),
         }
     }
 
-    /// The seq pending record `counter` holds the field's pin at: its base, or a plain text's
-    /// `pin`.
+    /// The seq pending record `counter` holds the field's pin at: its floor.
     pub(crate) fn floor(&self, counter: u64) -> Option<u64> {
-        self.records().pending(counter).map(|held| match self {
-            Self::Text(_) => held.pin,
-            Self::Whole(_) => held.base,
-        })
+        self.records().pending(counter).map(|held| held.pin)
     }
 
     /// Pending record `counter`'s after-image, as the device rendered the field once it wrote it:
@@ -119,7 +111,7 @@ impl Held {
     ) -> Result<Option<Value>, StorageError> {
         match self {
             Self::Text(text) => text.image((keys, prefix), writer, counter),
-            Self::Whole(whole) => whole.image(writer, counter),
+            Self::Composite(field) => field.image(counter),
         }
     }
 
@@ -133,7 +125,7 @@ impl Held {
     ) -> Result<bool, StorageError> {
         match self {
             Self::Text(text) => text.refuse((keys, prefix, staged), writer, counter),
-            Self::Whole(whole) => whole.refuse(prefix, staged, writer, counter),
+            Self::Composite(field) => field.refuse(prefix, staged, writer, counter),
         }
     }
 
@@ -150,7 +142,7 @@ impl Held {
     ) -> Result<(), StorageError> {
         match self {
             Self::Text(text) => text.reclock(keys, prefix, staged, writer, moved, renames),
-            Self::Whole(whole) => whole.reclock(prefix, staged, writer, moved, renames),
+            Self::Composite(field) => field.reclock(keys, prefix, staged, writer, moved, renames),
         }
     }
 
@@ -166,23 +158,16 @@ impl Held {
     ) -> Result<Fed, StorageError> {
         match self {
             Self::Text(text) => text.answer(keys, prefix, staged, author, entries, heads),
-            Self::Whole(whole) => whole.answer(prefix, staged, author, entries, heads),
+            Self::Composite(field) => field.answer(keys, prefix, staged, author, entries, heads),
         }
     }
 
-    /// The tombstones a plain text's canonical version holds.
+    /// The tombstones the canonical version holds.
     pub(crate) fn tombstones(&self) -> u64 {
         match self {
             Self::Text(text) => text.tombstones(),
-            Self::Whole(_) => 0,
+            Self::Composite(field) => field.tombstones(),
         }
-    }
-
-    /// Whether a snapshot authored pending record `counter` again.
-    pub(crate) fn reauthored(&self, counter: u64) -> bool {
-        self.records()
-            .pending(counter)
-            .is_some_and(|held| held.reauthored)
     }
 
     /// The rendered text of a plain text or a text with marks, which a search index over it
@@ -190,7 +175,7 @@ impl Held {
     pub(crate) fn text(&self) -> Option<String> {
         match self {
             Self::Text(text) => text.rendered().ok(),
-            Self::Whole(_) => None,
+            Self::Composite(_) => None,
         }
     }
 
@@ -202,7 +187,7 @@ impl Held {
         }
         match self {
             Self::Text(text) => text.moved(before),
-            Self::Whole(_) => None,
+            Self::Composite(_) => None,
         }
     }
 }

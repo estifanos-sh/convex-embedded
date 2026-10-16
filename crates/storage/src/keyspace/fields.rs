@@ -1,14 +1,11 @@
 //! The device's collaborative fields (`crate::fields`), each under `[identity][table][row][field]`:
 //!
 //! - meta: `[FieldMeta]…` → the field's meta;
-//! - pages (a plain text, architecture v2 §6.1): `[FieldOrder]…[generation][key]` → an order page
+//! - pages (architecture v2 §6.1): `[FieldOrder]…[generation][key]` → an order page
 //!   of its canonical version, `[FieldView]…[generation][key]` → a view page, each at its key (its
 //!   position and the version that wrote it);
 //! - reclaim list: `[FieldGone]…[version][n]` → a page row or a generation's range the step at
 //!   that version stopped reaching, deleted by the next step;
-//! - rows and checkpoint (every kind but a plain text): `[FieldBases]…[seq]` → the canonical
-//!   state at the field's checkpoint, never above the oldest base a pending record stands on, and
-//!   `[FieldRows]…[seq]` → each canonical entry past it;
 //! - records: `[FieldPending]…[counter]` → one of this replica's records as the field keeps it;
 //!
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, the
@@ -92,8 +89,6 @@ impl Keys<'_> {
             order: at(Table::FieldOrder)?,
             view: at(Table::FieldView)?,
             gone: at(Table::FieldGone)?,
-            rows: at(Table::FieldRows)?,
-            bases: at(Table::FieldBases)?,
             pending: at(Table::FieldPending)?,
         })
     }

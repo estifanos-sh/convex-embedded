@@ -68,13 +68,6 @@ impl Records {
         self.held.iter().map(|(counter, record)| (*counter, record))
     }
 
-    /// Every record held past `counter`.
-    pub(crate) fn after(&self, counter: u64) -> impl Iterator<Item = (u64, &Pending)> {
-        self.held
-            .range((Bound::Excluded(counter), Bound::Unbounded))
-            .map(|(counter, record)| (*counter, record))
-    }
-
     /// The counters of the pending records, oldest first.
     pub(crate) fn counters(&self) -> Vec<u64> {
         self.held
@@ -127,14 +120,5 @@ impl Records {
         self.pending -= usize::from(record.pending());
         staged.delete(Prefix::at(&prefix.pending, counter));
         Some(record)
-    }
-
-    /// Drops every record.
-    pub(crate) fn clear(&mut self, prefix: &Prefix, staged: &mut Writes) {
-        if !self.held.is_empty() {
-            staged.range(prefix.pending.clone(), Prefix::end(&prefix.pending));
-        }
-        self.held.clear();
-        self.pending = 0;
     }
 }

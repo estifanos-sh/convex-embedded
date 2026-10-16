@@ -150,9 +150,8 @@ impl Fields<'_> {
     /// the pending set; `OutOfOrder` has every sent
     /// record past `ready_through` sent again, as it stands, at the next batch; `Clock` has it
     /// and every record after it mint again past `clock`, and sends them again at the next
-    /// batch. Answers whether a snapshot had authored it again, so what it
-    /// archived is its write as re-authored.
-    pub fn settle(&self, answer: &Answer) -> Result<bool, StorageError> {
+    /// batch.
+    pub fn settle(&self, answer: &Answer) -> Result<(), StorageError> {
         self.store.lock().fields_settle(answer, None)
     }
 

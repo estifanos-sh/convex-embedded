@@ -13,6 +13,7 @@
 //!   it settles Head; with `EMPTY=n`, every `n`-th record's push answers merged and the deployment
 //!   then writes its Head with no changes.
 //! - `crash` (G10): a crash image of the device's store after every store operation, reopened.
+//! - `kinds`, `kinds-crash`: the same gates for every other kind (`kinds.rs`).
 //! - `cost`: a keystroke's allocations and time in the store's write, typing at a caret, at a
 //!   text's length, its marks (`RICH=1`) and with that many records pending.
 //!
@@ -25,6 +26,7 @@
 mod apps;
 mod deployment;
 mod device;
+mod kinds;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -749,6 +751,8 @@ fn main() -> ExitCode {
             .into_iter()
             .try_for_each(|seed| drops(&dir, seed)),
         "crash" => [2u64, 4].into_iter().try_for_each(|seed| crash(&dir, seed)),
+        "kinds" => kinds::kinds(&dir),
+        "kinds-crash" => kinds::crashes(&dir),
         "cost" => [
             ((1_000, 20), 0),
             ((10_000, 20), 0),

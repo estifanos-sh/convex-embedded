@@ -243,9 +243,8 @@ impl Txn<'_> {
                 let mut fields: BTreeMap<Owned, Vec<(u64, u64)>> = BTreeMap::new();
                 for unsent in &mut records {
                     for write in &mut unsent.record.fields {
-                        match &mut write.edits {
-                            Edits::Positional { edits, .. } => renames.edits(edits),
-                            Edits::Resolved(edits) => renames.resolved(edits),
+                        if let Edits::Resolved(edits) = &mut write.edits {
+                            renames.resolved(edits);
                         }
                     }
                     for (place, first) in unsent.places.iter().zip(unsent.record.clocks()) {
@@ -889,19 +888,17 @@ impl Txn<'_> {
     }
 
     /// A push's answer for one record, and for a merge whose entries have not all landed what
-    /// its archive reads should the deployment write it a Head after all (`kept`). Answers
-    /// whether a snapshot had authored it again, so what it archives is its write as
-    /// re-authored.
+    /// its archive reads should the deployment write it a Head after all (`kept`).
     pub(crate) fn fields_settle(
         &self,
         answer: &Answer,
         kept: Option<&crate::fields::Kept>,
-    ) -> Result<bool, StorageError> {
+    ) -> Result<(), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let counter = answer.counter();
             let Some(unsent) = keys.field_record_read(&identity, counter)? else {
-                return Ok(false);
+                return Ok(());
             };
             match answer {
                 // A merged record leaves once every field it wrote has its entry: at once when
@@ -919,7 +916,7 @@ impl Txn<'_> {
                     } else {
                         keys.field_record_write(&identity, &unsent)?;
                     }
-                    Ok(false)
+                    Ok(())
                 }
                 Answer::OutOfOrder { ready_through, .. } => {
                     // The deployment admits only `ready_through + 1` next: every record past it
@@ -932,23 +929,21 @@ impl Txn<'_> {
                             keys.field_record_write(&identity, &unsent)?;
                         }
                     }
-                    Ok(false)
+                    Ok(())
                 }
                 Answer::Clock { clock, .. } => {
                     Self::reclock(txn, keys, touched, &identity, counter, *clock)?;
-                    Ok(false)
+                    Ok(())
                 }
                 Answer::None { .. } | Answer::Rejected { .. } => {
                     let writer = keys.field_replica_read(&identity)?.writer;
                     let mut staged = Writes::default();
-                    let mut again = false;
                     for place in &unsent.places {
                         let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
                         if let Some(held) =
                             txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                         {
                             let searched = txn.searched(held, &place.0, &place.2)?;
-                            again |= held.reauthored(counter);
                             held.refuse((keys, &prefix, &mut staged), writer, counter)?;
                             held.finish(&prefix, &mut staged);
                             txn.index(keys, &identity, Self::borrowed(place), held, &searched)?;
@@ -956,7 +951,7 @@ impl Txn<'_> {
                     }
                     staged.apply(keys);
                     keys.field_record_delete(&identity, counter)?;
-                    Ok(again)
+                    Ok(())
                 }
             }
         })
@@ -991,9 +986,8 @@ impl Txn<'_> {
         let mut fields: BTreeMap<Owned, Vec<(u64, u64)>> = BTreeMap::new();
         for unsent in &mut suffix {
             for write in &mut unsent.record.fields {
-                match &mut write.edits {
-                    Edits::Positional { edits, .. } => renames.edits(edits),
-                    Edits::Resolved(edits) => renames.resolved(edits),
+                if let Edits::Resolved(edits) = &mut write.edits {
+                    renames.resolved(edits);
                 }
             }
             for (place, first) in unsent.places.iter().zip(unsent.record.clocks()) {
@@ -1063,14 +1057,15 @@ impl Txn<'_> {
                     root,
                     held,
                 )?,
-                Held::Whole(whole) => whole.stage(
+                Held::Composite(field) => field.stage(
+                    keys,
                     &prefix,
                     &mut staged,
                     writer,
                     answer,
                     seq,
                     pages,
-                    root.map(|(root, _)| root),
+                    root,
                     held,
                 )?,
             };

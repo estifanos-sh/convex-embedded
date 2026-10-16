@@ -1,8 +1,7 @@
 use sequence::v2::{EditForm, Hashes, Interval, OpForm, Range, Tag, TextEdit, TextOp, Under};
-use sequence::{direct, v2, Diff, Edit, Fix, Id, Kind, Own, Record, Row, State, Step, Writer};
+use sequence::{v2, Edit, Id, Kind, Record, Step, Writer};
 use value::{Object, Value};
 
-use super::codec::Codec;
 use super::engine;
 use super::meta::{Kept, Meta, Pending, Replica, Status, Unsent};
 use super::paged::Paged;
@@ -76,7 +75,6 @@ impl Samples {
             Table::FieldOrder | Table::FieldView | Table::FieldGone => Self::pages(keys, table),
             Table::FieldRecords => Self::record(keys),
             Table::FieldPending => Self::pending(keys),
-            Table::FieldRows | Table::FieldBases => Self::whole(keys, table),
             Table::FieldPins => keys.field_pin_write(IDENTITY, "body", Some(7)),
             Table::FieldReplica => {
                 for (writer, reclaimed) in
@@ -111,7 +109,6 @@ impl Samples {
                 meta.due = 7;
                 meta.ready = true;
                 meta.generation = 2;
-                meta.tick = 8;
                 meta.version = 5;
                 meta.tops = vec![1, 2, 3];
             }
@@ -180,103 +177,8 @@ impl Samples {
         staged.apply(keys);
         Ok(())
     }
-
-    /// A document of every container kind, written once by the write law, as its canonical
-    /// state, its entry with the record it merged and without, and a base.
-    fn whole(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
-        let kind = Kind::Map(vec![
-            ("body".to_owned(), Kind::Rich),
-            (
-                "items".to_owned(),
-                Kind::List(Box::new(Kind::Map(vec![("n".to_owned(), Kind::Count)]))),
-            ),
-            ("ids".to_owned(), Kind::List(Box::new(Kind::Value))),
-            (
-                "tree".to_owned(),
-                Kind::Tree(Box::new(Kind::Map(Vec::new()))),
-            ),
-            ("tags".to_owned(), Kind::Set),
-            ("cell".to_owned(), Kind::Cell),
-            ("unset".to_owned(), Kind::Cell),
-        ]);
-        let mark = Value::Object(Object::from([
-            ("from", Value::Float64(0.0)),
-            ("key", Value::String("bold".to_owned())),
-            ("to", Value::Float64(1.0)),
-            ("value", Value::Boolean(true)),
-        ]));
-        let written = Value::Object(Object::from([
-            (
-                "body",
-                Value::Object(Object::from([
-                    ("marks", Value::Array(vec![mark])),
-                    ("text", Value::String("hé".to_owned())),
-                ])),
-            ),
-            (
-                "items",
-                Value::Array(vec![Value::Object(Object::from([
-                    ("n", Value::Float64(2.0)),
-                    ("title", Value::String("a".to_owned())),
-                ]))]),
-            ),
-            (
-                "ids",
-                Value::Array(vec![
-                    Value::String("a".to_owned()),
-                    Value::String("b".to_owned()),
-                ]),
-            ),
-            (
-                "tree",
-                Value::Array(vec![Value::Object(Object::from([(
-                    "children",
-                    Value::Array(vec![Value::Object(Object::from([(
-                        "children",
-                        Value::Array(Vec::new()),
-                    )]))]),
-                )]))]),
-            ),
-            ("tags", Value::Array(vec![Value::String("x".to_owned())])),
-            ("cell", Value::Int64(3)),
-            ("plain", Value::Null),
-        ]));
-        let writer = Writer::replica("replica");
-        let mut state = State::new(kind);
-        let edits = Diff::edits(&state, &written, writer, 1).map_err(engine)?;
-        let own = Own {
-            counter: 1,
-            base: 0,
-            clock: 1,
-            writer,
-            edits,
-            fixes: Vec::new(),
-            resolved: Vec::new(),
-        };
-        let mut ops = Vec::new();
-        direct(&mut state, &own, 1, &mut ops).map_err(engine)?;
-        let prefix = Self::prefix(keys, "doc")?;
-        match table {
-            Table::FieldBases => keys.write(Prefix::at(&prefix.bases, 1), Codec::state(&state)),
-            _ => {
-                for (seq, own) in [(1, Some(own)), (2, None)] {
-                    let row = Row {
-                        seq,
-                        writer,
-                        counter: seq,
-                        head_of: (seq == 2).then_some((writer, 1)),
-                        ops: ops.clone(),
-                        own,
-                    };
-                    keys.write(Prefix::at(&prefix.rows, seq), Codec::row(&row));
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// A field's records: a text's pending ones, with and without a kept after-image, and another
-    /// kind's pending, doomed and refused ones.
+    /// kind's.
     fn pending(keys: &mut Keys<'_>) -> Result<(), StorageError> {
         let prefix = Self::prefix(keys, "draft")?;
         let mut staged = Writes::default();
@@ -302,37 +204,46 @@ impl Samples {
                 pin: 3,
                 clock: 6,
                 resolved: Self::resolved(),
+                authored: 2,
+                tops: vec![1, 2, 3],
+                settled: Some(5),
                 image: Some(Value::String("ab".to_owned())),
-                ..Pending::default()
             },
         );
         let prefix = Self::prefix(keys, "doc")?;
-        let whole = |doomed: Option<u64>, settled: Option<u64>| Pending {
-            base: 6,
-            clock: 11,
-            edits: vec![Edit {
-                path: vec![Step::Key("items".to_owned())],
-                change: sequence::Change::Place {
-                    parent: None,
-                    rank: 0,
-                    values: vec![Value::Int64(1)],
-                },
-            }],
-            fixes: vec![Fix {
-                after: 4,
-                path: vec![Step::Key("items".to_owned()), Step::Item(Self::id(2))],
-                parent: Some(Self::id(1)),
-                pos: 3,
-                retract: true,
-            }],
-            authored: 2,
-            doomed,
-            settled,
-            ..Pending::default()
-        };
-        records.put(&prefix, &mut staged, 3, whole(None, None));
-        records.put(&prefix, &mut staged, 4, whole(Some(3), None));
-        records.put(&prefix, &mut staged, 5, whole(None, Some(3)));
+        records.put(
+            &prefix,
+            &mut staged,
+            3,
+            Pending {
+                base: 6,
+                pin: 6,
+                clock: 11,
+                resolved: vec![
+                    v2::Edit {
+                        path: vec![Step::Key("items".to_owned())],
+                        form: EditForm::List(v2::ListEdit::Move {
+                            item: Self::id(2),
+                            leaves: Self::id(2),
+                            parent: None,
+                            left: Some(Self::id(1)),
+                            right: None,
+                        }),
+                    },
+                    v2::Edit {
+                        path: vec![Step::Key("tags".to_owned())],
+                        form: EditForm::Keyed(v2::KeyedEdit::Add {
+                            value: Value::Int64(1),
+                        }),
+                    },
+                ],
+                image: Some(Value::Object(Object::from([(
+                    "items",
+                    Value::Array(Vec::new()),
+                )]))),
+                ..Pending::default()
+            },
+        );
         staged.apply(keys);
         Ok(())
     }

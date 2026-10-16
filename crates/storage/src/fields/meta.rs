@@ -1,40 +1,32 @@
-use sequence::{v2, Edit, Fix, Id, Kind, Record, Writer, ID, WRITER};
+use sequence::{v2, Kind, Record, Writer, WRITER};
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::kinds::Kinds;
 use crate::types::push::Image;
 
 /// One of this replica's records as one field it writes keeps it, under its own key: the seq it
-/// stands on and its first clock, a plain text's write in the v2 record form (`resolved`, ids
-/// standing on that seq and the records before it), any other kind's as authored (`edits`) with
-/// the repairs its view made. `authored`, `doomed` and `settled` are a whole field's ticks of those
-/// events: a record stood on every record before it that was neither settled nor doomed when it
-/// was authored (§2.8), which is what its after-image replays (§2.7).
+/// stands on, its floor, its first clock and its write in the v2 record form (`resolved`, ids
+/// standing on that seq and the records before it), and the after-image it was authored with once
+/// a canonical step moved what the overlay folds it on (§2.7). A text keeps a placed record while a
+/// later pending record's after-image folds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
-    /// Whether a snapshot authored it again: what it archives is its write as re-authored.
-    pub(crate) reauthored: bool,
     pub(crate) base: u64,
-    /// A plain text's: the lowest base among the field's pending records when it was authored,
-    /// itself included. Its `B` folds those records, so an override placed past it can decide
-    /// where they sit, and the replica's pin holds the field there until it resolves.
+    /// The lowest base among the field's pending records when it was authored, itself included.
+    /// Its `B` folds those records, so an override placed past it can decide where they sit, and
+    /// the replica's pin holds the field there until it resolves.
     pub(crate) pin: u64,
     pub(crate) clock: u64,
-    pub(crate) edits: Vec<Edit>,
-    pub(crate) fixes: Vec<Fix>,
     pub(crate) resolved: Vec<v2::Edit>,
     /// A text's: the canonical version it was authored on, and that version's tops, which its
     /// after-image is read from until one is kept.
     pub(crate) authored: u64,
     pub(crate) tops: Vec<u8>,
-    /// When it left the overlay for standing on a refused record's prediction.
-    pub(crate) doomed: Option<u64>,
-    /// When the feed placed it or its push's answer refused it; kept past that only while a
-    /// pending record's after-image replays it.
+    /// A text's: the version the feed placed it at; kept past that only while a pending record's
+    /// after-image replays it.
     pub(crate) settled: Option<u64>,
-    /// A text's after-image as its device showed it, kept once a canonical step moved what the
-    /// overlay folds the record on: a fold renders it again only on the version it was authored
-    /// on.
+    /// The after-image as its device showed it: a fold renders it again only on the version it
+    /// was authored on.
     pub(crate) image: Option<Value>,
 }
 
@@ -45,59 +37,41 @@ impl Pending {
 
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Bytes::new();
-        out.bool(self.reauthored);
         out.u64(self.base);
         out.u64(self.pin);
         out.u64(self.clock);
-        Edit::write_all(&self.edits, &mut out);
-        out.count(self.fixes.len());
-        for fix in &self.fixes {
-            fix.write(&mut out);
-        }
         out.count(self.resolved.len());
         for edit in &self.resolved {
             edit.write(&mut out);
         }
         out.u64(self.authored);
         out.bytes(&self.tops);
-        out.option(self.doomed.as_ref(), &mut |out, tick| out.u64(*tick));
-        out.option(self.settled.as_ref(), &mut |out, tick| out.u64(*tick));
+        out.option(self.settled.as_ref(), &mut |out, version| out.u64(*version));
         out.option(self.image.as_ref(), &mut |out, image| image.write(out));
         out.finish()
     }
 
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(bytes);
-        let reauthored = reader.bool()?;
         let base = reader.u64()?;
         let pin = reader.u64()?;
         let clock = reader.u64()?;
-        let edits = Edit::read_all(&mut reader)?;
-        let mut fixes = Vec::new();
-        for _ in 0..reader.count()? {
-            fixes.push(Fix::read(&mut reader)?);
-        }
         let mut resolved = Vec::new();
         for _ in 0..reader.count()? {
             resolved.push(v2::Edit::read(&mut reader)?);
         }
         let authored = reader.u64()?;
         let tops = reader.bytes()?;
-        let doomed = reader.option(&mut |reader| reader.u64())?;
         let settled = reader.option(&mut |reader| reader.u64())?;
         let image = reader.option(&mut |reader| Value::read(reader))?;
         reader.finish()?;
         Ok(Self {
-            reauthored,
             base,
             pin,
             clock,
-            edits,
-            fixes,
             resolved,
             authored,
             tops,
-            doomed,
             settled,
             image,
         })
@@ -115,16 +89,14 @@ pub(crate) struct Meta {
     /// The seq a page disclosed: the field reads once it holds that much.
     pub(crate) due: u64,
     pub(crate) ready: bool,
-    /// The generation of a plain text's pages: a snapshot is staged under the next, and its last
+    /// The generation of its pages: a snapshot is staged under the next, and its last
     /// answer page switches to it (§6.2).
     pub(crate) generation: u32,
-    /// The field's clock of its records' events: each authoring, doom and settlement takes the
-    /// next tick.
-    pub(crate) tick: u64,
-    /// The version a plain text's next pages are written at: past every version its pages hold,
+    /// The version its next pages are written at: past every version its pages hold,
     /// a snapshot's included, so no write lands on a row a version still reads.
     pub(crate) version: u64,
-    /// A plain text's canonical tops (`v2::Roots`, encoded), empty before it holds any.
+    /// Its canonical tops, empty before it holds any: a plain text's `v2::Roots`, any other
+    /// kind's field tops (`v2::Field::persist`).
     pub(crate) tops: Vec<u8>,
 }
 
@@ -138,7 +110,6 @@ impl Meta {
             due: 0,
             ready: false,
             generation: 0,
-            tick: 0,
             version: 0,
             tops: Vec::new(),
         }
@@ -153,7 +124,6 @@ impl Meta {
         out.u64(self.due);
         out.bool(self.ready);
         out.u32(self.generation);
-        out.u64(self.tick);
         out.u64(self.version);
         out.bytes(&self.tops);
         out.finish()
@@ -168,7 +138,6 @@ impl Meta {
         let due = reader.u64()?;
         let ready = reader.bool()?;
         let generation = reader.u32()?;
-        let tick = reader.u64()?;
         let version = reader.u64()?;
         let tops = reader.bytes()?;
         reader.finish()?;
@@ -180,16 +149,9 @@ impl Meta {
             due,
             ready,
             generation,
-            tick,
             version,
             tops,
         })
-    }
-
-    pub(crate) fn read_id(reader: &mut Reader<'_>) -> Result<Id, Refusal> {
-        let at = reader.at();
-        let bytes = reader.array::<ID>()?;
-        Id::decode(&bytes).ok_or_else(|| reader.refusal_at(at, "an id"))
     }
 }
 

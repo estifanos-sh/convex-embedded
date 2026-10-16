@@ -211,7 +211,7 @@ impl PushLane {
                     session
                         .store
                         .write(move |store| Ok(store.fields().settle(&record)?))
-                        .map(|_| RemoteTick::default())
+                        .map(|()| RemoteTick::default())
                 }
                 Outcome::Merge
                 | Outcome::Head
