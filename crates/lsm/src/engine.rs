@@ -559,7 +559,11 @@ impl Engine {
             }
             Ok(done) => {
                 state.debt = state.debt.saturating_sub(done as u64);
-                if state.phase != Phase::Open && state.frozen.is_none() && state.live.is_empty() {
+                if state.phase != Phase::Open
+                    && state.frozen.is_none()
+                    && state.live.is_empty()
+                    && work.jobs.is_empty()
+                {
                     self.abandon(&mut work, &mut state);
                     state.phase = Phase::Closed;
                     state.segments = Vec::new();
@@ -577,18 +581,13 @@ impl Engine {
     }
 
     /// A host's step: the fold or merges under way or called for. While closing it folds the log
-    /// to the close target and merges only what the file bound holds that fold behind.
+    /// to the close target, finishes the merges under way, and plans one only when the file bound
+    /// holds that fold behind: a merge left unfinished would be written again from its start once
+    /// the store reopens.
     fn stepped(&self, work: &mut Work, phase: Phase, budget: usize) -> Result<usize, Error> {
         match phase {
             Phase::Closed => Ok(0),
-            Phase::Closing { .. } => {
-                let (done, progress) = self.fold_step(work, budget)?;
-                if progress != Progress::Held || done >= budget {
-                    return Ok(done);
-                }
-                Ok(done + self.advance(work, budget - done)?)
-            }
-            Phase::Open => self.run(work, budget),
+            Phase::Closing { .. } | Phase::Open => self.run(work, budget),
         }
     }
 
@@ -716,6 +715,9 @@ impl Engine {
     fn plan(&self, work: &mut Work) -> Result<(), Error> {
         let (members, oldest, id) = {
             let mut state = self.state()?;
+            if state.phase != Phase::Open && !self.held(&state) {
+                return Ok(());
+            }
             let free = Self::free(&state);
             let Some(run) = Self::tier(free) else {
                 return Ok(());
@@ -1134,9 +1136,9 @@ impl Engine {
     }
 
     /// Captures the log's end as the close target, makes every commit to it durable, and
-    /// folds the log to it in bounded steps; the engine takes no commit after, and once closed
-    /// lets go of its segments and cache and answers no read. A close of a closed engine does
-    /// nothing.
+    /// folds the log to it and finishes the merges under way in bounded steps; the engine takes
+    /// no commit after, and once closed lets go of its segments and cache and answers no read.
+    /// A close of a closed engine does nothing.
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
         maintenance.close()?;
