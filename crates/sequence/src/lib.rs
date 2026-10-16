@@ -34,7 +34,7 @@ mod walker;
 
 pub use branch::{Branch, Sequence};
 pub use claim::Claim;
-pub use diff::Diff;
+pub use diff::{Base, Diff};
 pub use digest::{Digest, Grammar, Pager};
 pub use error::Error;
 pub use fits::Fits;

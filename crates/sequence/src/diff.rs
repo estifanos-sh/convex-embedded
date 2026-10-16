@@ -20,6 +20,7 @@
 //! `recordCommands` edits, is refused `limitExceeded` (`Fits`). `packages/embedded/src/sequence/
 //! diff.ts` is the same law, step for step.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -32,7 +33,7 @@ use crate::id::{Id, Writer};
 use crate::key::Key;
 use crate::op::{Change, Edit, Step};
 use crate::schema::Kind;
-use crate::state::{Char, Container, Seq, State};
+use crate::state::{Char, Container, State};
 use crate::values::Values;
 
 /// A text's base against its written value: their lengths in scalars, the scalars they share at
@@ -161,8 +162,98 @@ impl Paint {
     }
 }
 
+/// What the write law reads of the base a write stands on, a container at a time by its path:
+/// a field's own containers, or the old engine's projection (`State`). An absent container reads
+/// as its kind's empty value.
+pub trait Base {
+    fn kind(&self) -> &Kind;
+    /// A text's scalars, each with its id and the marks it renders.
+    fn chars(&self, path: &[Step]) -> Result<Cow<'_, [Char]>, Error>;
+    fn count(&self, path: &[Step]) -> f64;
+    /// A cell's value, once one is assigned.
+    fn cell(&self, path: &[Step]) -> Option<&Value>;
+    /// A set's members, by their Convex index key.
+    fn set(&self, path: &[Step]) -> Result<Cow<'_, BTreeMap<Vec<u8>, Value>>, Error>;
+    /// A map's plain keys.
+    fn map(&self, path: &[Step]) -> Cow<'_, Object>;
+    /// The items a list holds under `parent` (`None`: the list, or a tree's root), in order.
+    fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id));
+    /// A plain-value list's item's value.
+    fn value(&self, path: &[Step], item: &Id) -> Option<&Value>;
+    /// Whether the container at `path` renders `written`, told without building anything:
+    /// `false` whenever it cannot tell cheaply, since then the law runs and finds the answer.
+    fn same(&self, path: &[Step], written: &Value) -> bool;
+    /// Whether item `item` of the list at `path` renders `written` but its `_id` and `children`,
+    /// told as `same` is.
+    fn same_item(&self, path: &[Step], item: &Id, written: &Value) -> bool;
+}
+
+impl Base for State {
+    fn kind(&self) -> &Kind {
+        &self.kind
+    }
+
+    fn chars(&self, path: &[Step]) -> Result<Cow<'_, [Char]>, Error> {
+        Ok(match self.get(path) {
+            Some(Container::Text(chars)) => Cow::Borrowed(chars.as_slice()),
+            _ => Cow::Borrowed(&[]),
+        })
+    }
+
+    fn count(&self, path: &[Step]) -> f64 {
+        match self.get(path) {
+            Some(Container::Count(count)) => *count,
+            _ => 0.0,
+        }
+    }
+
+    fn cell(&self, path: &[Step]) -> Option<&Value> {
+        match self.get(path) {
+            Some(Container::Cell(Some(value))) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn set(&self, path: &[Step]) -> Result<Cow<'_, BTreeMap<Vec<u8>, Value>>, Error> {
+        Ok(match self.get(path) {
+            Some(Container::Set(members)) => Cow::Borrowed(members),
+            _ => Cow::Owned(BTreeMap::new()),
+        })
+    }
+
+    fn map(&self, path: &[Step]) -> Cow<'_, Object> {
+        match self.get(path) {
+            Some(Container::Map(plain)) => Cow::Borrowed(plain),
+            _ => Cow::Owned(Object::new()),
+        }
+    }
+
+    fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id)) {
+        if let Some(Container::Seq(seq)) = self.get(path) {
+            for atom in seq.list(parent) {
+                each(atom.id);
+            }
+        }
+    }
+
+    fn value(&self, path: &[Step], item: &Id) -> Option<&Value> {
+        match self.get(path) {
+            Some(Container::Seq(seq)) => seq.values.get(item),
+            _ => None,
+        }
+    }
+
+    fn same(&self, _: &[Step], _: &Value) -> bool {
+        false
+    }
+
+    fn same_item(&self, _: &[Step], _: &Id, _: &Value) -> bool {
+        false
+    }
+}
+
 pub struct Diff<'a> {
-    state: &'a State,
+    base: &'a dyn Base,
     writer: Writer,
     clock: u64,
     pub edits: Vec<Edit>,
@@ -235,9 +326,77 @@ fn lis(keys: &[usize]) -> Vec<usize> {
 /// The written value's shape a list's layout reads: each node's children, the node each kept id
 /// is, and each base node's parent.
 struct Shape<'s> {
-    written: &'s FxHashMap<Option<usize>, Vec<usize>>,
+    written: &'s Children,
     kept: &'s FxHashMap<Id, usize>,
     base_parent: &'s FxHashMap<Id, Option<Id>>,
+}
+
+/// The base's lists of one list or tree, read once: every list a reached parent holds, laid end
+/// to end, and where each parent's lies.
+#[derive(Default)]
+struct Lists {
+    ids: Vec<Id>,
+    at: FxHashMap<Option<Id>, (usize, usize)>,
+}
+
+impl Lists {
+    fn read(base: &dyn Base, path: &[Step], tree: bool) -> Self {
+        let mut lists = Self::default();
+        let mut parents: Vec<Option<Id>> = vec![None];
+        while let Some(parent) = parents.pop() {
+            if lists.at.contains_key(&parent) {
+                continue;
+            }
+            let start = lists.ids.len();
+            base.list(path, parent.as_ref(), &mut |id| lists.ids.push(id));
+            let end = lists.ids.len();
+            lists.at.insert(parent, (start, end));
+            if tree {
+                parents.extend(lists.ids[start..end].iter().map(|id| Some(*id)));
+            }
+        }
+        lists
+    }
+
+    fn of(&self, parent: Option<&Id>) -> &[Id] {
+        self.at
+            .get(&parent.copied())
+            .map_or(&[], |(start, end)| &self.ids[*start..*end])
+    }
+}
+
+/// Each written node's children, by its index (the root's under `None`), laid end to end in
+/// pre-order.
+struct Children {
+    indices: Vec<usize>,
+    /// Where each parent's children start: the root's at 0, node `i`'s at `i + 1`.
+    starts: Vec<usize>,
+}
+
+impl Children {
+    fn of(nodes: &[Node<'_>]) -> Self {
+        let slot = |parent: Option<usize>| parent.map_or(0, |at| at + 1);
+        let mut starts = vec![0; nodes.len() + 2];
+        for node in nodes {
+            starts[slot(node.parent) + 1] += 1;
+        }
+        for at in 1..starts.len() {
+            starts[at] += starts[at - 1];
+        }
+        let mut next = starts.clone();
+        let mut indices = vec![0; nodes.len()];
+        for (index, node) in nodes.iter().enumerate() {
+            let at = &mut next[slot(node.parent)];
+            indices[*at] = index;
+            *at += 1;
+        }
+        Self { indices, starts }
+    }
+
+    fn of_parent(&self, parent: Option<usize>) -> &[usize] {
+        let slot = parent.map_or(0, |at| at + 1);
+        &self.indices[self.starts[slot]..self.starts[slot + 1]]
+    }
 }
 
 /// A written node: its id when it names one, its parent among the written nodes, and its value.
@@ -266,16 +425,16 @@ fn plain(item: Option<&Kind>, value: &Value) -> Value {
 }
 
 impl<'a> Diff<'a> {
-    /// The edits `written` authors against `state`'s root, minting `writer`'s clock from `clock`.
+    /// The edits `written` authors against `base`'s root, minting `writer`'s clock from `clock`.
     pub fn edits(
-        state: &'a State,
+        base: &'a dyn Base,
         written: &Value,
         writer: Writer,
         clock: u64,
     ) -> Result<Vec<Edit>, Error> {
-        Fits::check(&state.kind, written)?;
+        Fits::check(base.kind(), written)?;
         let mut diff = Self {
-            state,
+            base,
             writer,
             clock,
             edits: Vec::new(),
@@ -471,34 +630,37 @@ impl<'a> Diff<'a> {
 
     /// `fresh`: the container of an item this record places, which the base lacks.
     fn container(&mut self, path: &[Step], written: &Value, fresh: bool) -> Result<(), Error> {
-        let state = self.state;
-        let Some(kind) = Kind::at(&state.kind, path) else {
+        let base = self.base;
+        let Some(kind) = Kind::at(base.kind(), path) else {
             return Err(Error::invalid(format!("no field is declared at {path:?}")));
         };
-        let base = if fresh { None } else { state.get(path) };
+        let chars = |path| {
+            if fresh {
+                Ok(Cow::Borrowed(&[][..]))
+            } else {
+                base.chars(path)
+            }
+        };
         match kind {
             Kind::Text => {
-                let chars = match base {
-                    Some(Container::Text(chars)) => chars.as_slice(),
-                    _ => &[],
-                };
+                let chars = chars(path)?;
                 let Value::String(text) = written else {
                     return Err(Error::invalid("a text field's value is a string"));
                 };
-                self.text(path, chars, text);
+                self.text(path, &chars, text);
             }
             Kind::Rich => {
-                let chars = match base {
-                    Some(Container::Text(chars)) => chars.as_slice(),
-                    _ => &[],
-                };
-                self.rich(path, chars, written)?;
+                let chars = chars(path)?;
+                self.rich(path, &chars, written)?;
             }
-            Kind::Count => self.count(path, base, written)?,
+            Kind::Count => {
+                let held = if fresh { 0.0 } else { base.count(path) };
+                self.count(path, held, written)?;
+            }
             Kind::Cell => {
                 // A nested cell renders absent until assigned; a field's own renders null.
-                let held = match base {
-                    Some(Container::Cell(Some(value))) => Some(value),
+                let held = match (fresh, base.cell(path)) {
+                    (false, Some(value)) => Some(value),
                     _ if path.is_empty() => Some(&Value::Null),
                     _ => None,
                 };
@@ -511,33 +673,26 @@ impl<'a> Diff<'a> {
                     );
                 }
             }
-            Kind::Set => self.set(path, base, written)?,
+            Kind::Set => {
+                let held = if fresh {
+                    Cow::Owned(BTreeMap::new())
+                } else {
+                    base.set(path)?
+                };
+                self.set(path, &held, written)?;
+            }
             Kind::Map(fields) => {
-                self.map(path, kind, fields, base, written, fresh)?;
+                self.map(path, kind, fields, fresh, written)?;
             }
             Kind::List(_) | Kind::Tree(_) => {
-                let empty = Seq::default();
-                let seq = match base {
-                    Some(Container::Seq(seq)) => seq,
-                    _ => &empty,
-                };
-                self.seq(path, kind, seq, written)?;
+                self.seq(path, kind, fresh, written)?;
             }
             Kind::Value => {}
         }
         Ok(())
     }
 
-    fn count(
-        &mut self,
-        path: &[Step],
-        base: Option<&Container>,
-        written: &Value,
-    ) -> Result<(), Error> {
-        let held = match base {
-            Some(Container::Count(count)) => *count,
-            _ => 0.0,
-        };
+    fn count(&mut self, path: &[Step], held: f64, written: &Value) -> Result<(), Error> {
         let Value::Float64(value) = written else {
             return Err(Error::invalid("a count's value is a number"));
         };
@@ -561,14 +716,9 @@ impl<'a> Diff<'a> {
     fn set(
         &mut self,
         path: &[Step],
-        base: Option<&Container>,
+        held: &BTreeMap<Vec<u8>, Value>,
         written: &Value,
     ) -> Result<(), Error> {
-        let empty = BTreeMap::new();
-        let held = match base {
-            Some(Container::Set(members)) => members,
-            _ => &empty,
-        };
         let Value::Array(items) = written else {
             return Err(Error::invalid("a set's value is an array"));
         };
@@ -597,24 +747,21 @@ impl<'a> Diff<'a> {
         Ok(())
     }
 
+    /// `fresh`: the map of an item this record places, whose plain fields its placement carries.
     fn map(
         &mut self,
         path: &[Step],
         kind: &Kind,
         fields: &[(String, Kind)],
-        base: Option<&Container>,
+        fresh: bool,
         written: &Value,
-        item: bool,
     ) -> Result<(), Error> {
-        let empty = Object::new();
-        let held = match base {
-            Some(Container::Map(plain)) => plain,
-            _ => &empty,
-        };
         if !matches!(written, Value::Object(_)) {
             return Err(Error::invalid("a map's value is an object"));
         }
-        if !item {
+        let base = self.base;
+        if !fresh {
+            let held = base.map(path);
             let Value::Object(wrote) = plain(Some(kind), written) else {
                 return Ok(());
             };
@@ -643,8 +790,9 @@ impl<'a> Diff<'a> {
         for (key, _) in fields {
             let at = Step::child(path, Step::Key(key.clone()));
             match Values::get(written, key) {
-                Some(nested) => self.container(&at, nested, item && base.is_none())?,
-                None if !item && matches!(self.state.get(&at), Some(Container::Cell(Some(_)))) => {
+                Some(nested) if !fresh && base.same(&at, nested) => {}
+                Some(nested) => self.container(&at, nested, fresh)?,
+                None if !fresh && base.cell(&at).is_some() => {
                     self.push(&at, Change::Clear);
                 }
                 None => {}
@@ -747,20 +895,21 @@ impl<'a> Diff<'a> {
     /// `_id` the base holds, or for a list of plain values the base item its value's occurrence
     /// matches.
     fn nodes<'v>(
-        kind: &Kind,
-        seq: &Seq,
+        &self,
+        (path, kind): (&[Step], &Kind),
+        lists: &Lists,
         written: &'v Value,
         base_parent: &FxHashMap<Id, Option<Id>>,
     ) -> Result<Vec<Node<'v>>, Error> {
         let Value::Array(items) = written else {
             return Err(Error::invalid("a list's value is an array"));
         };
-        let mut nodes: Vec<Node<'v>> = Vec::new();
+        let mut nodes: Vec<Node<'v>> = Vec::with_capacity(items.len());
         if kind.plain() {
             let mut held: FxHashMap<Vec<u8>, VecDeque<Id>> = FxHashMap::default();
-            for atom in seq.list(None) {
-                let value = seq.values.get(&atom.id).unwrap_or(&Value::Null);
-                held.entry(Key::of(value)).or_default().push_back(atom.id);
+            for id in lists.of(None) {
+                let value = self.base.value(path, id).unwrap_or(&Value::Null);
+                held.entry(Key::of(value)).or_default().push_back(*id);
             }
             for value in items {
                 let id = held.get_mut(&Key::of(value)).and_then(VecDeque::pop_front);
@@ -806,29 +955,42 @@ impl<'a> Diff<'a> {
         clippy::too_many_lines,
         reason = "the list law, parent by parent, then retractions"
     )]
-    fn seq(&mut self, path: &[Step], kind: &Kind, seq: &Seq, written: &Value) -> Result<(), Error> {
+    fn seq(
+        &mut self,
+        path: &[Step],
+        kind: &Kind,
+        fresh: bool,
+        written: &Value,
+    ) -> Result<(), Error> {
         let tree = matches!(kind, Kind::Tree(_));
         let item = kind.item();
+        let lists = if fresh {
+            Lists::default()
+        } else {
+            Lists::read(self.base, path, tree)
+        };
         // The base's nodes as the application read them: those its render reaches.
-        let mut reach: Vec<(Option<Id>, Id)> = Vec::new();
+        let mut reach: Vec<(Option<Id>, Id)> = Vec::with_capacity(lists.ids.len());
         let mut walk: Vec<(Option<Id>, usize)> = vec![(None, 0)];
         let mut seen = FxHashSet::default();
+        seen.reserve(lists.ids.len());
         while let Some((parent, at)) = walk.pop() {
-            let Some(atom) = seq.list(parent.as_ref()).get(at) else {
+            let Some(id) = lists.of(parent.as_ref()).get(at).copied() else {
                 continue;
             };
             walk.push((parent, at + 1));
-            if seen.insert(atom.id) {
-                reach.push((parent, atom.id));
+            if seen.insert(id) {
+                reach.push((parent, id));
                 if tree {
-                    walk.push((Some(atom.id), 0));
+                    walk.push((Some(id), 0));
                 }
             }
         }
         let base_parent: FxHashMap<Id, Option<Id>> =
             reach.iter().map(|(parent, id)| (*id, *parent)).collect();
-        let nodes = Self::nodes(kind, seq, written, &base_parent)?;
+        let nodes = self.nodes((path, kind), &lists, written, &base_parent)?;
         let mut kept: FxHashMap<Id, usize> = FxHashMap::default();
+        kept.reserve(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
             if let Some(id) = node.id {
                 if kept.insert(id, index).is_some() {
@@ -839,11 +1001,7 @@ impl<'a> Diff<'a> {
                 }
             }
         }
-        // Each written node's children, by its index (the root's under `None`).
-        let mut written: FxHashMap<Option<usize>, Vec<usize>> = FxHashMap::default();
-        for (index, node) in nodes.iter().enumerate() {
-            written.entry(node.parent).or_default().push(index);
-        }
+        let written = Children::of(&nodes);
         let shape = Shape {
             written: &written,
             kept: &kept,
@@ -861,14 +1019,8 @@ impl<'a> Diff<'a> {
         let mut placed_under: FxHashMap<usize, u32> = FxHashMap::default();
         let writer = self.writer;
         // Parents in pre-order: the root, then each written node.
-        let parents: Vec<Option<usize>> = std::iter::once(None)
-            .chain((0..nodes.len()).map(Some))
-            .collect();
-        for parent in parents {
-            let Some(children) = written.get(&parent) else {
-                continue;
-            };
-            let children = children.clone();
+        for parent in std::iter::once(None).chain((0..nodes.len()).map(Some)) {
+            let children = written.of_parent(parent);
             if children.is_empty() {
                 continue;
             }
@@ -876,6 +1028,17 @@ impl<'a> Diff<'a> {
                 None => Some(None),
                 Some(index) => nodes[index].id.map(Some),
             };
+            // A list the value leaves as the base holds it moves, places and retracts nothing.
+            if let Some(under) = existing {
+                let held = lists.of(under.as_ref());
+                if held.len() == children.len()
+                    && held.iter().zip(children).all(|(id, at)| {
+                        nodes[*at].id == Some(*id) && base_parent.get(id) == Some(&under)
+                    })
+                {
+                    continue;
+                }
+            }
             let mut at = 0;
             while at < children.len() {
                 let index = children[at];
@@ -883,7 +1046,7 @@ impl<'a> Diff<'a> {
                 match (existing, node.id) {
                     (Some(under), None) => {
                         // Fresh items in a row: one placement.
-                        let layout = Self::layout(seq, under, &nodes, &shape, &mut layouts);
+                        let layout = Self::layout(&lists, under, &nodes, &shape, &mut layouts);
                         let slot = layout.new[&index];
                         let rank = layout.slots.before(slot);
                         let mut values = Vec::new();
@@ -945,12 +1108,12 @@ impl<'a> Diff<'a> {
                     }
                     (Some(under), Some(id)) => {
                         let from = base_parent[&id];
-                        let layout = Self::layout(seq, under, &nodes, &shape, &mut layouts);
+                        let layout = Self::layout(&lists, under, &nodes, &shape, &mut layouts);
                         if from == under && layout.anchors.contains(&id) {
                             at += 1;
                             continue;
                         }
-                        let source = Self::layout(seq, from, &nodes, &shape, &mut layouts);
+                        let source = Self::layout(&lists, from, &nodes, &shape, &mut layouts);
                         let old = source.old[&id];
                         let rank_from = source.slots.before(old);
                         source.slots.add(old, -1);
@@ -974,7 +1137,7 @@ impl<'a> Diff<'a> {
                     (None, Some(id)) => {
                         let from = base_parent[&id];
                         let under = parent.and_then(|parent| minted.get(&parent).copied());
-                        let source = Self::layout(seq, from, &nodes, &shape, &mut layouts);
+                        let source = Self::layout(&lists, from, &nodes, &shape, &mut layouts);
                         let old = source.old[&id];
                         let rank_from = source.slots.before(old);
                         source.slots.add(old, -1);
@@ -1002,7 +1165,7 @@ impl<'a> Diff<'a> {
             if kept.contains_key(id) || parent.is_some_and(|parent| !kept.contains_key(&parent)) {
                 continue;
             }
-            let layout = Self::layout(seq, *parent, &nodes, &shape, &mut layouts);
+            let layout = Self::layout(&lists, *parent, &nodes, &shape, &mut layouts);
             let slot = layout.old[id];
             let rank = layout.slots.before(slot);
             layout.slots.add(slot, -1);
@@ -1015,12 +1178,14 @@ impl<'a> Diff<'a> {
                 },
             );
         }
-        // Each item's fields, in pre-order; a plain value has none.
+        // Each item's fields, in pre-order; a plain value has none, and an item the value leaves
+        // as the base renders it changes none.
         if kind.plain() {
             return Ok(());
         }
         for (index, node) in nodes.iter().enumerate() {
             let (id, fresh) = match node.id {
+                Some(id) if self.base.same_item(path, &id, node.value) => continue,
                 Some(id) => (id, false),
                 None => (minted[&index], true),
             };
@@ -1031,28 +1196,21 @@ impl<'a> Diff<'a> {
     }
 
     fn layout<'l>(
-        seq: &Seq,
+        lists: &Lists,
         parent: Option<Id>,
         nodes: &[Node<'_>],
         shape: &Shape<'_>,
         layouts: &'l mut FxHashMap<Option<Id>, Layout>,
     ) -> &'l mut Layout {
         layouts.entry(parent).or_insert_with(|| {
-            let old: Vec<Id> = seq
-                .list(parent.as_ref())
-                .iter()
-                .map(|atom| atom.id)
-                .collect();
+            let old = lists.of(parent.as_ref());
             let held: FxHashMap<Id, usize> =
                 old.iter().enumerate().map(|(at, id)| (*id, at)).collect();
             let index = match parent {
                 None => Some(None),
                 Some(id) => shape.kept.get(&id).map(|at| Some(*at)),
             };
-            let written: Vec<usize> = index
-                .and_then(|index| shape.written.get(&index))
-                .cloned()
-                .unwrap_or_default();
+            let written: &[usize] = index.map_or(&[], |index| shape.written.of_parent(index));
             let base_parent = shape.base_parent;
             let staying: Vec<usize> = written
                 .iter()
@@ -1074,7 +1232,7 @@ impl<'a> Diff<'a> {
             let gaps = anchors.len();
             let mut by_gap_new: Vec<Vec<usize>> = vec![Vec::new(); gaps + 1];
             let mut gap = 0;
-            for at in &written {
+            for at in written {
                 match nodes[*at].id {
                     Some(id) if anchors.contains(&id) => gap += 1,
                     _ => by_gap_new[gap].push(*at),
@@ -1083,7 +1241,7 @@ impl<'a> Diff<'a> {
             let mut by_gap_old: Vec<Vec<Id>> = vec![Vec::new(); gaps + 1];
             let mut order_anchor: Vec<Id> = Vec::new();
             let mut gap = 0;
-            for id in &old {
+            for id in old {
                 if anchors.contains(id) {
                     order_anchor.push(*id);
                     gap += 1;

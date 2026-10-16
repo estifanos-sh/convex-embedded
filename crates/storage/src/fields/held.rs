@@ -111,7 +111,7 @@ impl Held {
     ) -> Result<Option<Value>, StorageError> {
         match self {
             Self::Text(text) => text.image((keys, prefix), writer, counter),
-            Self::Composite(field) => field.image(writer, counter),
+            Self::Composite(field) => field.image((keys, prefix), writer, counter),
         }
     }
 
@@ -125,7 +125,7 @@ impl Held {
     ) -> Result<bool, StorageError> {
         match self {
             Self::Text(text) => text.refuse((keys, prefix, staged), writer, counter),
-            Self::Composite(field) => field.refuse(prefix, staged, writer, counter),
+            Self::Composite(field) => field.refuse((keys, prefix, staged), writer, counter),
         }
     }
 

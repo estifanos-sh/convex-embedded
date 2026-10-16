@@ -17,7 +17,6 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Id, type Writer } from "../../src/sequence/id";
 import type { Own } from "../../src/sequence/lanes";
 import type { Canon, Change, Edit as Positional, Path } from "../../src/sequence/op";
-import { Pager } from "../../src/sequence/digest";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Field } from "../../src/sequence/v2/field";
@@ -846,14 +845,14 @@ export class Candidate {
       same(root(opened), root(this.#field)) &&
       runs(opened) === runs(this.#field);
     if (this.trace !== undefined) {
-      let projected: string;
+      let rooted: string;
       try {
-        projected = short(new Pager().root(this.#field.project()));
+        rooted = short(this.#field.root(new Hashes()));
       } catch {
-        projected = "error";
+        rooted = "error";
       }
       this.trace.push(
-        `v2 reopen seq=${this.#seq} tops=${short(tops)} pages=${pages} projected=${projected} same=${held}`,
+        `v2 reopen seq=${this.#seq} tops=${short(tops)} pages=${pages} root=${rooted} same=${held}`,
       );
     }
     if (held) this.#field = opened;

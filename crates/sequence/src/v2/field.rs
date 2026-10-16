@@ -4,8 +4,9 @@
 //! kept for the field's life whether the item renders or not. A container that changes marks the
 //! slots above it up to the field's root; a root read rehashes only those, deepest first.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use value::{Object, Value};
 
@@ -15,6 +16,7 @@ use crate::id::{Id, Writer};
 use crate::op::{Change, Edit as Positional, Path, Step};
 use crate::schema::Kind;
 use crate::shared::{Map as _, Slab as _, Slots, Sorted};
+use crate::values::Values;
 
 use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
@@ -57,6 +59,9 @@ struct Node {
     /// Changed since it was last written, and so every container above it.
     unsaved: bool,
     root: [u8; 32],
+    /// What it renders, kept once read while it holds no list: a write compares the value it
+    /// wrote there with it (`Base::same`), so an item it leaves as it was costs no diff.
+    shown: OnceLock<Value>,
 }
 
 /// A field's containers in tables a clone shares, so a version or a `B` costs a count.
@@ -144,6 +149,7 @@ impl Field {
             dirty: true,
             unsaved: true,
             root: [0; 32],
+            shown: OnceLock::new(),
         });
         if let Kind::Map(fields) = kind {
             for (key, nested) in fields {
@@ -186,12 +192,6 @@ impl Field {
         &mut self.nodes[handle as usize]
     }
 
-    /// The container at `path`.
-    pub fn body(&mut self, path: &[Step]) -> Result<&mut Container, Error> {
-        let handle = self.handle(path)?;
-        Ok(&mut self.node(handle).body)
-    }
-
     fn nested(fields: &[(String, Kind)]) -> BTreeMap<String, u8> {
         fields
             .iter()
@@ -201,6 +201,15 @@ impl Field {
 
     /// Mark `handle` changed, and the slot it fills in each container above it.
     fn touch(&mut self, handle: u32) {
+        let mut at = Some(handle);
+        while let Some(handle) = at {
+            let node = self.node(handle);
+            if holds_list(&node.kind) {
+                break;
+            }
+            node.shown = OnceLock::new();
+            at = node.parent.as_ref().map(|(above, _)| *above);
+        }
         let mut at = Some(handle);
         while let Some(handle) = at {
             let node = self.node(handle);
@@ -932,61 +941,9 @@ impl Field {
             dirty: true,
             unsaved: false,
             root: [0; 32],
+            shown: OnceLock::new(),
         });
         Ok(())
-    }
-
-    /// The field as the write law reads a base (`Diff`): each container's visible content with
-    /// its ids, at its path. A whole-value read, as the handler's is.
-    pub fn project(&self) -> Result<crate::state::State, Error> {
-        use crate::state::{Atom, Container as Held, Seq};
-        let mut boxes = BTreeMap::new();
-        for handle in 0..self.nodes.len() {
-            let node = &self.nodes[handle];
-            let held = match &node.body {
-                Container::Text(text) => Held::Text(text.chars()?),
-                Container::List(list) => {
-                    let mut seq = Seq::default();
-                    for sibling in list.siblings() {
-                        let items = list.items(sibling.parent);
-                        for item in &items {
-                            seq.at.entry(*item).or_default().push(sibling.parent);
-                            if let Some(value) = list.value(item) {
-                                seq.values.insert(*item, value.clone());
-                            }
-                        }
-                        seq.lists.insert(
-                            sibling.parent,
-                            items
-                                .into_iter()
-                                .map(|id| Atom { id, tag: (0, 0) })
-                                .collect(),
-                        );
-                    }
-                    Held::Seq(seq)
-                }
-                Container::Map(map) => Held::Map(
-                    map.plain
-                        .iter()
-                        .map(|(key, value)| (key.as_str(), value.clone()))
-                        .collect(),
-                ),
-                Container::Set(set) => Held::Set(
-                    set.members()?
-                        .into_iter()
-                        .map(|member| (crate::key::Key::of(&member), member))
-                        .collect(),
-                ),
-                Container::Count(count) => Held::Count(*count),
-                Container::Cell(cell) => Held::Cell(cell.clone()),
-            };
-            boxes.insert(Step::bytes(&node.path), held);
-        }
-        Ok(crate::state::State {
-            kind: self.kind.clone(),
-            boxes,
-            retracted: std::collections::HashSet::new(),
-        })
     }
 
     /// The value the field renders: a whole-value read.
@@ -1109,5 +1066,133 @@ impl Field {
             Container::List(list) => Ok(list),
             _ => Err(Error::mismatch("a container that is no list")),
         }
+    }
+}
+
+/// Whether `kind` holds a list or a tree: what it renders then costs its items, so it is never
+/// kept whole.
+fn holds_list(kind: &Kind) -> bool {
+    match kind {
+        Kind::List(_) | Kind::Tree(_) => true,
+        Kind::Map(fields) => fields.iter().any(|(_, kind)| holds_list(kind)),
+        _ => false,
+    }
+}
+
+impl Field {
+    /// What container `handle` renders, kept once read: none for one that holds a list.
+    fn shown(&self, handle: u32) -> Option<&Value> {
+        let node = self.held(handle);
+        if holds_list(&node.kind) {
+            return None;
+        }
+        if let Some(shown) = node.shown.get() {
+            return Some(shown);
+        }
+        let rendered = self.render(handle, 0).ok()?;
+        Some(node.shown.get_or_init(|| rendered))
+    }
+}
+
+/// Whether `written`, an item's value, holds what `shown` renders: its `_id` and `children`
+/// are the list's, never the item's own.
+fn same_item(shown: &Value, written: &Value) -> bool {
+    let (Value::Object(shown), Value::Object(written)) = (shown, written) else {
+        return false;
+    };
+    let mut held = 0;
+    for (key, value) in written.iter() {
+        if key == "_id" || key == "children" {
+            continue;
+        }
+        held += 1;
+        if !shown
+            .get(key)
+            .is_some_and(|shown| Values::same(shown, value))
+        {
+            return false;
+        }
+    }
+    held == shown.len()
+}
+
+impl crate::diff::Base for Field {
+    fn kind(&self) -> &Kind {
+        &self.kind
+    }
+
+    fn chars(&self, path: &[Step]) -> Result<Cow<'_, [crate::state::Char]>, Error> {
+        match self.handle(path).map(|handle| &self.held(handle).body) {
+            Ok(Container::Text(text)) => Ok(Cow::Owned(text.chars()?)),
+            _ => Ok(Cow::Borrowed(&[])),
+        }
+    }
+
+    fn count(&self, path: &[Step]) -> f64 {
+        match self.handle(path).map(|handle| &self.held(handle).body) {
+            Ok(Container::Count(count)) => *count,
+            _ => 0.0,
+        }
+    }
+
+    fn cell(&self, path: &[Step]) -> Option<&Value> {
+        match self.handle(path).map(|handle| &self.held(handle).body) {
+            Ok(Container::Cell(cell)) => cell.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn set(&self, path: &[Step]) -> Result<Cow<'_, BTreeMap<Vec<u8>, Value>>, Error> {
+        Ok(Cow::Owned(
+            match self.handle(path).map(|handle| &self.held(handle).body) {
+                Ok(Container::Set(set)) => set
+                    .members()?
+                    .into_iter()
+                    .map(|member| (crate::key::Key::of(&member), member))
+                    .collect(),
+                _ => BTreeMap::new(),
+            },
+        ))
+    }
+
+    fn map(&self, path: &[Step]) -> Cow<'_, Object> {
+        Cow::Owned(
+            match self.handle(path).map(|handle| &self.held(handle).body) {
+                Ok(Container::Map(map)) => map
+                    .plain
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.clone()))
+                    .collect(),
+                _ => Object::new(),
+            },
+        )
+    }
+
+    fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id)) {
+        if let Ok(Container::List(list)) = self.handle(path).map(|handle| &self.held(handle).body) {
+            list.each(parent.copied(), each);
+        }
+    }
+
+    fn value(&self, path: &[Step], item: &Id) -> Option<&Value> {
+        match self.handle(path).map(|handle| &self.held(handle).body) {
+            Ok(Container::List(list)) => list.value(item),
+            _ => None,
+        }
+    }
+
+    fn same(&self, path: &[Step], written: &Value) -> bool {
+        self.handle(path)
+            .ok()
+            .and_then(|handle| self.shown(handle))
+            .is_some_and(|shown| Values::same(shown, written))
+    }
+
+    fn same_item(&self, path: &[Step], item: &Id, written: &Value) -> bool {
+        self.handle(path)
+            .ok()
+            .and_then(|list| self.item(list, item))
+            .and_then(|handle| self.shown(handle))
+            .is_some_and(|shown| same_item(shown, written))
     }
 }

@@ -412,7 +412,7 @@ impl List {
     /// The sibling list under `parent` (the root list for none).
     #[must_use]
     pub fn list(&self, parent: Option<Id>) -> Option<&Sibling> {
-        self.held(parent).ok()
+        self.slot(parent).map(|slot| &self.lists[slot])
     }
 
     /// A plain list item's value.
@@ -1514,10 +1514,21 @@ impl List {
         Ok(())
     }
 
+    /// Each item `parent` holds, in order, read without building a list of them.
+    pub fn each(&self, parent: Option<Id>, each: &mut dyn FnMut(Id)) {
+        if let Some(sibling) = self.list(parent) {
+            sibling.view.each(&mut |leaf| {
+                if let Some(id) = Id::decode(&leaf.key) {
+                    each(id);
+                }
+            });
+        }
+    }
+
     /// The items list `parent` renders, in order.
     #[must_use]
     pub fn items(&self, parent: Option<Id>) -> Vec<Id> {
-        self.held(parent).ok().map_or_else(Vec::new, |sibling| {
+        self.list(parent).map_or_else(Vec::new, |sibling| {
             sibling
                 .view
                 .all()

@@ -12,8 +12,9 @@
 //!   on (G6). `DIVERGE` and `EMPTY` as for the text.
 //! - `kinds-crash` (G10): a crash image of the device's store after every store operation,
 //!   reopened.
-//! - `kinds-cost`: a write's heap in the store, on a field grown by 1,500 writes, at 0, 1 and 8
-//!   records pending.
+//! - `kinds-cost`: a write's heap in the store, on a field grown by 1,500 writes (`GROW=a,b`
+//!   for others), at 0, 1 and 8 records pending. `SEED=n` first writes a list, tree or document
+//!   `n` items long, a hundred items a write; `SIZE` prints the grown value's size.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -248,7 +249,7 @@ impl Deployment {
         placing: &Placing,
         (minter, clock): (Writer, u64),
     ) -> Result<Vec<v2::Edit>, sequence::Error> {
-        let mut changes = Diff::edits(&b.project()?, written, minter, clock)?;
+        let mut changes = Diff::edits(b, written, minter, clock)?;
         if changes.is_empty() {
             return Ok(Vec::new());
         }
@@ -270,7 +271,7 @@ impl Deployment {
         (base, pin): (u64, u64),
         clock: u64,
         edits: &[v2::Edit],
-        (params, diverge, empty): ([u32; 4], bool, bool),
+        (params, diverge, empty, seed): ([u32; 4], bool, bool, Option<&Value>),
         pinned: bool,
     ) -> Answer {
         self.counts.records += 1;
@@ -289,7 +290,8 @@ impl Deployment {
                 Err(sequence::Error::Limit(_)) => return Ok((false, Vec::new())),
                 Err(error) => return Err(error),
             };
-            let written = apps::mutate(self.name, &value, params);
+            let written =
+                seed.map_or_else(|| apps::mutate(self.name, &value, params), Clone::clone);
             let placing = Placing {
                 writer,
                 base: read,
@@ -603,6 +605,8 @@ struct Device {
     kind: Kind,
     /// Each record's handler arguments, by the device's counter.
     params: BTreeMap<u64, [u32; 4]>,
+    /// The values written whole rather than by the application, by the device's counter.
+    seeds: BTreeMap<u64, Value>,
     inflight: usize,
     pinned: bool,
     /// What the device showed once each pending record's write was authored.
@@ -632,6 +636,7 @@ impl Device {
             writer,
             kind: kind(name),
             params: BTreeMap::new(),
+            seeds: BTreeMap::new(),
             inflight: 0,
             pinned: true,
             shown: BTreeMap::new(),
@@ -689,6 +694,17 @@ impl Device {
         let shown = self.value()?;
         self.shown.insert(counter, shown);
         Ok(true)
+    }
+
+    /// `value` written whole, as the deployment's run of the record writes it too.
+    fn seed(&mut self, value: Value) -> Result<(), StorageError> {
+        let counter = self.store.fields().replica()?.next;
+        let field = self.field();
+        self.store
+            .fields()
+            .author(counter, &format!("m:{counter}"), &[(field, value.clone())])?;
+        self.seeds.insert(counter, value);
+        Ok(())
     }
 
     fn images(&mut self) -> Result<(u64, Option<String>), StorageError> {
@@ -767,7 +783,7 @@ impl Device {
                     Edits::Resolved(edits) => edits,
                     Edits::Positional { .. } => &[],
                 },
-                (params, diverge, empty),
+                (params, diverge, empty, self.seeds.get(&record.counter)),
                 self.pinned,
             );
             let local = match answer {
@@ -1051,8 +1067,13 @@ fn frame(
     }
     deployment.diverging = diverge > 0 || empty > 0;
     let mut run = Run::default();
+    // Only the device a step touched can answer its after-images otherwise.
+    let mut stepped: Option<usize> = None;
     for step in 0..ops {
-        for device in &mut devices {
+        for (index, device) in devices.iter_mut().enumerate() {
+            if stepped.is_some_and(|stepped| stepped != index) {
+                continue;
+            }
             let (checked, differs) = device.images()?;
             run.images.0 += checked;
             if let Some(differs) = differs {
@@ -1061,6 +1082,7 @@ fn frame(
             }
         }
         let at = random.below(devices.len());
+        stepped = Some(at);
         let device = &mut devices[at];
         match random.below(100) {
             0..60 => {
@@ -1375,10 +1397,21 @@ fn cost(dir: &Path, name: &'static str, grow: usize, keep: usize) -> Result<(), 
         Deployment::new(name).map_err(|error| StorageError::Invariant(error.to_string()))?;
     let mut device = Device::open(&fresh(dir, &format!("cost-{name}-{keep}")), name)?;
     let mut run = Run::default();
+    for from in (0..every("SEED")).step_by(100) {
+        let Some(value) = grown(name, &device.value()?, from) else {
+            break;
+        };
+        device.seed(value)?;
+        device.push(&mut deployment, usize::MAX)?;
+        catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    }
     for _ in 0..grow {
         device.write(name, params(&mut random))?;
         device.push(&mut deployment, usize::MAX)?;
         catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    }
+    if std::env::var("SIZE").is_ok() {
+        eprintln!("{name} grown {grow}: {} bytes", device.value()?.size());
     }
     let (mut blocks, mut bytes, mut writes) = (0, 0, 0u64);
     for at in 0..400 + keep {
@@ -1415,6 +1448,68 @@ fn cost(dir: &Path, name: &'static str, grow: usize, keep: usize) -> Result<(), 
     Ok(())
 }
 
+/// `current` with a hundred items more, numbered from `from`: a list's items, a tree's roots
+/// each with nine children, a document's blocks each holding a sentence. None for another kind.
+fn grown(name: &str, current: &Value, from: u64) -> Option<Value> {
+    let float = |at: u64| Value::Float64(f64::from(u32::try_from(at % 100).unwrap_or(0)));
+    let object = |fields: Vec<(&str, Value)>| Value::Object(fields.into_iter().collect());
+    let rich = |text: String| {
+        object(vec![
+            ("marks", Value::Array(Vec::new())),
+            ("text", Value::String(text)),
+        ])
+    };
+    let items = |value: &Value| match value {
+        Value::Array(items) => items.clone(),
+        _ => Vec::new(),
+    };
+    let fresh: Vec<Value> = match name {
+        "list" => (from..from + 100)
+            .map(|at| object(vec![("n", Value::Float64(0.0)), ("v", float(at))]))
+            .collect(),
+        "tree" => (from..from + 100)
+            .step_by(10)
+            .map(|root| {
+                let children = (root + 1..root + 10)
+                    .map(|at| {
+                        object(vec![
+                            ("children", Value::Array(Vec::new())),
+                            ("v", float(at)),
+                        ])
+                    })
+                    .collect();
+                object(vec![
+                    ("children", Value::Array(children)),
+                    ("v", float(root)),
+                ])
+            })
+            .collect(),
+        "doc" => (from..from + 100)
+            .map(|at| {
+                object(vec![
+                    ("children", Value::Array(Vec::new())),
+                    ("content", rich(format!("block {at} holds a sentence"))),
+                    ("type", Value::String("p".to_owned())),
+                ])
+            })
+            .collect(),
+        _ => return None,
+    };
+    Some(if name == "doc" {
+        let mut out = current.clone();
+        if let Value::Object(fields) = &mut out {
+            let mut blocks = fields.get("blocks").map_or_else(Vec::new, items);
+            blocks.extend(fresh);
+            fields.insert("blocks", Value::Array(blocks));
+        }
+        out
+    } else {
+        let mut all = items(current);
+        all.extend(fresh);
+        Value::Array(all)
+    })
+}
+
 /// A write's heap in the store, for every kind (or `KIND`) at 0, 1 and 8 records pending.
 pub(crate) fn costs(dir: &Path) -> Result<(), StorageError> {
     let only = std::env::var("KIND").ok();
@@ -1422,8 +1517,19 @@ pub(crate) fn costs(dir: &Path) -> Result<(), StorageError> {
         if only.as_deref().is_some_and(|only| only != name) {
             continue;
         }
-        for keep in [0, 1, 8] {
-            cost(dir, name, 1500, keep)?;
+        let grows: Vec<usize> = std::env::var("GROW").ok().map_or_else(
+            || vec![1500],
+            |grows| {
+                grows
+                    .split(',')
+                    .filter_map(|grow| grow.parse().ok())
+                    .collect()
+            },
+        );
+        for grow in grows {
+            for keep in [0, 1, 8] {
+                cost(dir, name, grow, keep)?;
+            }
         }
     }
     Ok(())

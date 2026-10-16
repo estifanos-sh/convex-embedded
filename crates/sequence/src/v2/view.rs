@@ -667,6 +667,23 @@ impl View {
         Digest::tree(Some((digest, level)))
     }
 
+    /// Each leaf in order, visited where it stands.
+    pub fn each(&self, each: &mut dyn FnMut(&Leaf)) {
+        fn visit(slot: &Slot, each: &mut dyn FnMut(&Leaf)) {
+            match &slot.held {
+                Held::Leaf(leaf) => each(leaf),
+                Held::Page(block) => {
+                    for slot in &block.slots {
+                        visit(slot, each);
+                    }
+                }
+            }
+        }
+        if let Some(top) = &self.top {
+            visit(top, each);
+        }
+    }
+
     /// Every leaf in order: a whole-value read.
     #[must_use]
     pub fn all(&self) -> Vec<Leaf> {

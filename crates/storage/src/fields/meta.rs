@@ -7,8 +7,8 @@ use crate::types::push::Image;
 /// One of this replica's records as one field it writes keeps it, under its own key: the seq it
 /// stands on, its floor, its first clock and its write in the v2 record form (`resolved`, ids
 /// standing on that seq and the records before it), and the after-image it was authored with once
-/// a canonical step moved what the overlay folds it on (§2.7). A text keeps a placed record while a
-/// later pending record's after-image folds it.
+/// a step moved what its after-image is read from (§2.7). A placed record is kept while a later
+/// pending record's after-image folds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
     pub(crate) base: u64,
@@ -18,11 +18,11 @@ pub(crate) struct Pending {
     pub(crate) pin: u64,
     pub(crate) clock: u64,
     pub(crate) resolved: Vec<v2::Edit>,
-    /// A text's: the canonical version it was authored on, and that version's tops, which its
-    /// after-image is read from until one is kept.
+    /// The canonical version it was authored on, and that version's tops, which its after-image
+    /// is read from until one is kept.
     pub(crate) authored: u64,
     pub(crate) tops: Vec<u8>,
-    /// A text's: the version the feed placed it at; kept past that only while a pending record's
+    /// The version the feed placed it at; kept past that only while a pending record's
     /// after-image replays it.
     pub(crate) settled: Option<u64>,
     /// The after-image as its device showed it: a fold renders it again only on the version it

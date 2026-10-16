@@ -670,12 +670,12 @@ impl Candidate {
                 runs(&opened) == runs(&self.head)
             });
         if let Some(trace) = &mut self.trace {
-            let projected = self.head.project().map_or_else(
-                |_| "error".to_owned(),
-                |state| crate::sim::short(&sequence::Pager::default().root(&state)),
-            );
+            let rooted = self
+                .head
+                .root(&mut Hashes::default())
+                .map_or_else(|_| "error".to_owned(), |root| crate::sim::short(&root));
             trace.push(format!(
-                "v2 reopen seq={} tops={} pages={pages} projected={projected} same={same}",
+                "v2 reopen seq={} tops={} pages={pages} root={rooted} same={same}",
                 self.seq,
                 crate::sim::short(&tops)
             ));

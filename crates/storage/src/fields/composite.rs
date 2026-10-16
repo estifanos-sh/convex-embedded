@@ -6,7 +6,7 @@
 //! overlay a handler reads is the canonical version with every pending record folded on, in
 //! memory only, as the deployment folds a writer's in-flight records for `B`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sequence::v2::{Field, Hashes, Mint, Placing, Tag, FOLD};
 use sequence::{v2, Diff, Entry, Own, Writer};
@@ -47,8 +47,6 @@ pub(crate) struct Composite {
     pub(crate) records: Records,
     canonical: Field,
     overlay: Field,
-    /// Pending records the overlay leaves out: they name what a record that left placed.
-    doomed: BTreeSet<u64>,
     stage: Option<Stage>,
     /// The meta as the store last held it: an operation that leaves it writes nothing of it.
     saved: Vec<u8>,
@@ -77,7 +75,6 @@ impl Composite {
             records,
             overlay: canonical.clone(),
             canonical,
-            doomed: BTreeSet::new(),
             stage: None,
             saved,
         };
@@ -91,18 +88,18 @@ impl Composite {
     /// record that left; it stays out.
     fn fold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
         self.overlay = self.canonical.clone();
-        self.doomed.clear();
         let Some(writer) = writer else {
             return Ok(());
         };
         for (counter, held) in self.records.all() {
+            if !held.pending() {
+                continue;
+            }
             let mut next = self.overlay.clone();
             let placing = Self::placing(writer, counter, held);
             match next.place(&held.resolved, &placing, &mut Mint::new(writer, held.clock)) {
                 Ok(_) => self.overlay = next,
-                Err(sequence::Error::Mismatch(_)) => {
-                    self.doomed.insert(counter);
-                }
+                Err(sequence::Error::Mismatch(_)) => {}
                 Err(error) => return Err(engine(error)),
             }
         }
@@ -122,73 +119,102 @@ impl Composite {
         }
     }
 
-    /// The canonical version with the pending records the overlay holds folded on through
-    /// `through`, each handed to `each` as the fold stands once it is placed: what the device
-    /// showed once it authored it, since a record that has no kept after-image was authored on
-    /// this canonical version, after every record still before it.
-    fn replay(
+    /// What the device showed once it authored pending record `counter`: the canonical version it
+    /// was authored on, read from its pages when the field has moved past it, with every record
+    /// pending then folded on through it. A record placed since was pending then; one placed at
+    /// or before that version is in it. None when its own fold no longer holds, or its render
+    /// crosses Convex's nesting bound (`rendered`).
+    fn showed(
         &self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
         writer: Writer,
-        through: u64,
-        each: &mut dyn FnMut(u64, &Field) -> Result<(), StorageError>,
-    ) -> Result<(), StorageError> {
-        let mut field = self.canonical.clone();
-        for (counter, held) in self.records.all() {
-            if counter > through {
+        counter: u64,
+    ) -> Result<Option<Value>, StorageError> {
+        let Some(record) = self.records.pending(counter) else {
+            return Ok(None);
+        };
+        let on = record.authored;
+        let mut field = if on == self.meta.version {
+            self.canonical.clone()
+        } else if record.tops.is_empty() {
+            Field::new(&self.meta.kind).map_err(engine)?
+        } else {
+            let paged = Paged::new(keys, prefix, self.meta.generation);
+            Field::open(&self.meta.kind, &paged, &record.tops).map_err(engine)?
+        };
+        for (at, held) in self.records.all() {
+            if at > counter {
                 break;
             }
-            if self.doomed.contains(&counter) {
+            if held.settled.is_some_and(|settled| settled <= on) {
                 continue;
             }
-            let placing = Self::placing(writer, counter, held);
-            field
-                .place(&held.resolved, &placing, &mut Mint::new(writer, held.clock))
-                .map_err(engine)?;
-            each(counter, &field)?;
+            let mut next = field.clone();
+            let placing = Self::placing(writer, at, held);
+            match next.place(&held.resolved, &placing, &mut Mint::new(writer, held.clock)) {
+                Ok(_) => field = next,
+                Err(sequence::Error::Mismatch(_)) if at < counter => {}
+                Err(sequence::Error::Mismatch(_)) => return Ok(None),
+                Err(error) => return Err(engine(error)),
+            }
         }
-        Ok(())
+        Self::rendered(&field)
     }
 
-    /// Before a step moves what the overlay folds the pending records on (a canonical step, or a
-    /// record that leaves), every pending record that has no after-image kept, but those the
-    /// step resolves (`gone`), keeps the one the device showed, so a fold on what the step
-    /// leaves, or a reopen, archives it. No clone of the overlay lives across edits for it.
+    /// Before a step that a lazy after-image cannot stand across (a record that leaves, a reclaim
+    /// renaming ids, a snapshot replacing the pages), every pending record that has no
+    /// after-image kept, but those the step resolves (`gone`), keeps the one the device showed.
     fn keep(
         &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
+        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
         writer: Option<Writer>,
         gone: &dyn Fn(u64) -> bool,
     ) -> Result<(), StorageError> {
         let Some(writer) = writer else {
             return Ok(());
         };
-        let lacking: BTreeSet<u64> = self
+        let lacking: Vec<u64> = self
             .records
             .all()
-            .filter(|(counter, held)| {
-                held.image.is_none() && !gone(*counter) && !self.doomed.contains(counter)
-            })
+            .filter(|(counter, held)| held.pending() && held.image.is_none() && !gone(*counter))
             .map(|(counter, _)| counter)
             .collect();
-        let Some(&through) = lacking.last() else {
-            return Ok(());
-        };
-        let mut kept = Vec::new();
-        self.replay(writer, through, &mut |counter, field| {
-            if lacking.contains(&counter) {
-                if let Some(image) = Self::rendered(field)? {
-                    kept.push((counter, image));
-                }
+        for counter in lacking {
+            if let Some(image) = self.showed(keys, prefix, writer, counter)? {
+                self.records.update(prefix, staged, counter, &mut |held| {
+                    held.image = Some(image.clone());
+                });
             }
-            Ok(())
-        })?;
-        for (counter, image) in kept {
-            self.records.update(prefix, staged, counter, &mut |held| {
-                held.image = Some(image.clone());
-            });
         }
         Ok(())
+    }
+
+    /// The oldest canonical version a pending record without a kept after-image was authored on:
+    /// its pages stay, and so does every record placed after it.
+    fn retained(&self) -> Option<u64> {
+        self.records
+            .all()
+            .filter(|(_, held)| held.pending() && held.image.is_none())
+            .map(|(_, held)| held.authored)
+            .min()
+    }
+
+    /// Drop every placed record no pending record's after-image folds: one placed at or before
+    /// the version every later pending record without a kept image was authored on.
+    fn prune(&mut self, prefix: &Prefix, staged: &mut Writes) {
+        let mut lowest = u64::MAX;
+        let mut gone = Vec::new();
+        for (counter, held) in self.records.all().rev() {
+            match held.settled {
+                None if held.image.is_none() => lowest = lowest.min(held.authored),
+                Some(settled) if settled <= lowest => gone.push(counter),
+                _ => {}
+            }
+        }
+        for counter in gone {
+            self.records.remove(prefix, staged, counter);
+        }
     }
 
     /// The placements and scalars the canonical version holds that no longer render.
@@ -223,8 +249,7 @@ impl Composite {
         writer: Writer,
         clock: u64,
     ) -> Result<Option<Vec<v2::Edit>>, StorageError> {
-        let base = self.overlay.project().map_err(engine)?;
-        let mut changes = Diff::edits(&base, written, writer, clock).map_err(engine)?;
+        let mut changes = Diff::edits(&self.overlay, written, writer, clock).map_err(engine)?;
         if changes.is_empty() {
             return Ok(None);
         }
@@ -254,17 +279,19 @@ impl Composite {
                 pin,
                 clock,
                 resolved: resolved.clone(),
+                authored: self.meta.version,
+                tops: self.meta.tops.clone(),
                 ..Pending::default()
             },
         );
         Ok(Some(resolved))
     }
 
-    /// Pending record `counter`'s after-image (§2.7): the one kept with it, else the fold through
-    /// it on the canonical version it was authored on, which is the one the field holds; none
-    /// when that crosses Convex's nesting bound (`rendered`).
+    /// Pending record `counter`'s after-image (§2.7): the one kept with it, else what the device
+    /// showed (`showed`), read only when it is archived.
     pub(crate) fn image(
         &self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<Option<Value>, StorageError> {
@@ -274,17 +301,10 @@ impl Composite {
         if let Some(image) = &held.image {
             return Ok(Some(image.clone()));
         }
-        let (Some(writer), false) = (writer, self.doomed.contains(&counter)) else {
-            return Ok(None);
-        };
-        let mut image = None;
-        self.replay(writer, counter, &mut |at, field| {
-            if at == counter {
-                image = Self::rendered(field)?;
-            }
-            Ok(())
-        })?;
-        Ok(image)
+        match writer {
+            Some(writer) => self.showed(keys, prefix, writer, counter),
+            None => Ok(None),
+        }
     }
 
     /// What `field` renders, none when its render crosses Convex's nesting bound, which merges of
@@ -302,16 +322,16 @@ impl Composite {
     /// ids with it. Answers whether it was pending here.
     pub(crate) fn refuse(
         &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
+        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<bool, StorageError> {
         if self.records.pending(counter).is_none() {
             return Ok(false);
         }
-        self.keep(prefix, staged, writer, &|held| held == counter)?;
+        self.keep((keys, prefix, staged), writer, &|held| held == counter)?;
         self.records.remove(prefix, staged, counter);
+        self.prune(prefix, staged);
         self.fold(writer)?;
         Ok(true)
     }
@@ -332,7 +352,8 @@ impl Composite {
         // What each record showed, kept before its ids are renamed: a reclaim's moves name the
         // writer the device showed them under.
         let showed = renames.writers().map_or(writer, |(from, _)| Some(from));
-        self.keep(prefix, staged, showed, &|_| false)?;
+        self.keep((keys, prefix, staged), showed, &|_| false)?;
+        self.prune(prefix, staged);
         let clocks: BTreeMap<u64, u64> = moved.iter().copied().collect();
         for counter in self.records.counters() {
             self.records.update(prefix, staged, counter, &mut |held| {
@@ -354,6 +375,7 @@ impl Composite {
     fn floor(&self) -> u64 {
         self.records
             .all()
+            .filter(|(_, held)| held.pending())
             .map(|(_, held)| held.base)
             .min()
             .unwrap_or(self.meta.seq)
@@ -365,6 +387,7 @@ impl Composite {
     pub(crate) fn pin(&self) -> u64 {
         self.records
             .all()
+            .filter(|(_, held)| held.pending())
             .map(|(_, held)| held.pin)
             .min()
             .unwrap_or(self.meta.seq)
@@ -385,7 +408,7 @@ impl Composite {
             .canonical
             .persist(&mut paged, &mut Hashes::default())
             .map_err(engine)?;
-        paged.finish(staged, None)
+        paged.finish(staged, self.retained())
     }
 
     /// Install one answer page of canonical entries (§6.2), as a text's are (`shared::answer`):
@@ -402,24 +425,6 @@ impl Composite {
         entries: &[Entry],
         heads: &BTreeMap<u64, Own>,
     ) -> Result<Fed, StorageError> {
-        let fresh = |entry: &&Entry| entry.seq > self.meta.seq;
-        if entries.iter().any(|entry| fresh(&entry)) {
-            let gone: BTreeSet<u64> = entries
-                .iter()
-                .filter(fresh)
-                .filter_map(|entry| {
-                    let writer = author?;
-                    if entry.writer == writer {
-                        return Some(entry.counter);
-                    }
-                    entry
-                        .head_of
-                        .filter(|(of, _)| *of == writer)
-                        .map(|(_, counter)| counter)
-                })
-                .collect();
-            self.keep(prefix, staged, author, &|counter| gone.contains(&counter))?;
-        }
         let mut own = Vec::new();
         let mut root = None;
         for entry in entries {
@@ -457,8 +462,12 @@ impl Composite {
         {
             return Ok(Fed::Mismatch("the visible root".to_owned()));
         }
+        // Placed at the version this step writes: kept while an after-image folds it.
+        let version = self.meta.version + 1;
         for counter in &own {
-            self.records.remove(prefix, staged, *counter);
+            self.records.update(prefix, staged, *counter, &mut |held| {
+                held.settled = Some(version);
+            });
         }
         let pin = self.pin();
         if let Some(writer) = author {
@@ -466,6 +475,7 @@ impl Composite {
         }
         self.canonical.purge(pin).map_err(engine)?;
         self.persist(keys, prefix, staged)?;
+        self.prune(prefix, staged);
         self.fold(author)?;
         Ok(applied(own))
     }
@@ -621,7 +631,9 @@ impl Composite {
             prefix.clear(next, staged);
             return Ok(Err("the snapshot's root".to_owned()));
         }
-        self.keep(prefix, staged, writer, &|counter| held.contains(&counter))?;
+        self.keep((keys, prefix, staged), writer, &|counter| {
+            held.contains(&counter)
+        })?;
         let old = self.meta.generation;
         self.meta.generation = next;
         self.meta.seq = seq;
@@ -638,6 +650,7 @@ impl Composite {
                 out.push(*counter);
             }
         }
+        self.prune(prefix, staged);
         self.fold(writer)?;
         Ok(Ok(Some(out)))
     }

@@ -135,7 +135,7 @@ fn pages(writer: Writer) {
     }
 }
 
-/// One write of `value` onto `field` as a device authors it: its base projected, its changes
+/// One write of `value` onto `field` as a device authors it: its changes against the field,
 /// renumbered to the record's mint walk, then resolved; the field's value after it.
 fn wrote(
     field: &mut v2::Field,
@@ -145,8 +145,7 @@ fn wrote(
     name: &str,
 ) -> Option<Value> {
     let out = (|| -> Result<Value, sequence::Error> {
-        let state = field.project()?;
-        let mut changes = Diff::edits(&state, value, writer, *clock)?;
+        let mut changes = Diff::edits(&*field, value, writer, *clock)?;
         line(&format!("field.{name}.diff"), &Edit::bytes(&changes));
         v2::Mint::renumber(&mut changes, writer, *clock);
         line(&format!("field.{name}.renumbered"), &Edit::bytes(&changes));
