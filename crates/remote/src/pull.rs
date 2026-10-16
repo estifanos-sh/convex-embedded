@@ -174,6 +174,9 @@ impl PullMember {
 pub struct PullResult {
     pub skeleton: Value,
     pub rows: Vec<PullResultRow>,
+    /// The collaborative values the skeleton names by reference, which the device reads from its
+    /// own field store at the seq each names.
+    pub fields: Vec<storage::ResultField>,
 }
 
 /// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it
@@ -202,6 +205,28 @@ impl PullResultRow {
     }
 }
 
+/// Every collaborative value a wire array names by reference.
+fn result_fields(value: Value) -> RemoteResult<Vec<storage::ResultField>> {
+    let Value::Array(items) = value else {
+        return Err(RemoteError::protocol("result fields must be an array"));
+    };
+    each(items, |value| {
+        let mut fields = Fields::exact(
+            value,
+            "result field",
+            &["path", "table", "rowId", "field", "seq", "at"],
+        )?;
+        Ok(storage::ResultField {
+            path: fields.string("path")?,
+            table: fields.string("table")?,
+            row_id: fields.string("rowId")?,
+            field: fields.string("field")?,
+            seq: fields.count("seq")?,
+            at: fields.string("at")?,
+        })
+    })
+}
+
 /// One complete authorized result from the app-defined retained pull query.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullPage {
@@ -226,6 +251,7 @@ impl PullPage {
             "files",
             "result",
             "resultRows",
+            "resultFields",
         ])?;
         let members = PullMember::decode_all(fields.required("members")?)?;
         let changes = each(fields.array("changes")?, PullChange::decode)?;
@@ -236,6 +262,10 @@ impl PullPage {
             .optional("resultRows")
             .map(PullResultRow::decode_all)
             .transpose()?;
+        let references = fields
+            .optional("resultFields")
+            .map(result_fields)
+            .transpose()?;
         Ok(Self {
             members,
             changes,
@@ -244,6 +274,7 @@ impl PullPage {
             result: result.map(|skeleton| PullResult {
                 skeleton,
                 rows: rows.unwrap_or_default(),
+                fields: references.unwrap_or_default(),
             }),
             read_at: None,
         })

@@ -284,7 +284,7 @@ pub struct Watch;
 /// re-run, or the epoch the deployment holds pages at.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Watched {
-    Page(PageAnswer),
+    Page(Box<PageAnswer>),
     Split,
     Rebase(i64),
 }
@@ -315,7 +315,7 @@ impl Watch {
             fields.only(&["split", "pageId"])?;
             return Ok(Watched::Split);
         }
-        PageAnswer::decode_one(value.clone()).map(Watched::Page)
+        PageAnswer::decode_one(value.clone()).map(|answer| Watched::Page(Box::new(answer)))
     }
 }
 

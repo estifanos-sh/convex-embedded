@@ -294,6 +294,10 @@ impl Composite {
         self.overlay.value().map_err(engine)
     }
 
+    pub(crate) fn canonical(&self) -> Result<Value, StorageError> {
+        self.canonical.value().map_err(engine)
+    }
+
     /// The writes an operation leaves once it succeeds: its meta, when it changed.
     pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
         let meta = self.meta.encode();

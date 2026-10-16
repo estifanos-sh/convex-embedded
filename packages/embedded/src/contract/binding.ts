@@ -332,12 +332,17 @@ export const BINDING_DECLARATION = {
     MaintenanceWake: { values: ["commit", "idle"] },
     MaintenanceStep: { fields: { frames: "u32", remaining: "u32", next: "u32" } },
     ResultRow: { fields: { path: "str", table: "str", rowId: "str" } },
+    /** A collaborative value a retained result names: the field's value at `at`, rendered at `seq`. */
+    ResultField: {
+      fields: { path: "str", table: "str", rowId: "str", field: "str", seq: "i64", at: "str" },
+    },
     ResultMember: { fields: { table: "str", rowId: "str" } },
     ResultEntry: {
       fields: {
         key: "str",
         skeleton: "value",
         rows: "ResultRow[]",
+        fields: "ResultField[]",
         members: "ResultMember[]",
         skeletonHash: "str",
       },
@@ -562,6 +567,10 @@ export const BINDING_DECLARATION = {
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
+    "field.read": {
+      args: { table: "str", id: "str", field: "str", seq: "i64" },
+      returns: "value?",
+    },
     "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
     "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },

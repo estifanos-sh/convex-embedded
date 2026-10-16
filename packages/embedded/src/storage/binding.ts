@@ -19,6 +19,7 @@ import type {
   MutationSurface,
   RemoteSurface,
   ResultSurface,
+  FieldSurface,
   ScheduleSurface,
   StoreSchema,
   UploadSurface,
@@ -48,6 +49,7 @@ export interface StoreBinding {
   readonly maintenance: MaintenanceSurface;
   readonly blob: BlobSurface;
   readonly result: ResultSurface;
+  readonly field: FieldSurface;
   readonly id: IdSurface;
   readonly file: FileSurface;
   readonly upload: UploadSurface;

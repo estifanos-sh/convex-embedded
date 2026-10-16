@@ -1699,6 +1699,7 @@ impl RowsLane {
             pull::PullResult {
                 skeleton: Value::Null,
                 rows: Vec::new(),
+                fields: Vec::new(),
             },
             Vec::new(),
         );
@@ -2085,6 +2086,7 @@ impl RowsLane {
                     held.answer(Some(pull::PullResult {
                         skeleton: Value::Null,
                         rows: Vec::new(),
+                        fields: Vec::new(),
                     }));
                     Some((page_id, Self::empty(), true))
                 }
@@ -2219,6 +2221,7 @@ impl RowsLane {
                 let result = result.unwrap_or(pull::PullResult {
                     skeleton: Value::Null,
                     rows: Vec::new(),
+                    fields: Vec::new(),
                 });
                 results.push(PullLane::result_part(descriptor, position, result, members));
             }

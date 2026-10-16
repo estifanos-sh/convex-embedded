@@ -68,6 +68,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.maintenance = binding.maintenance;
     this.blob = binding.blob;
     this.result = binding.result;
+    this.field = binding.field;
     this.id = binding.id;
     this.file = binding.file;
     this.upload = binding.upload;
@@ -84,6 +85,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
+  readonly field: StoreBinding["field"];
   readonly id: StoreBinding["id"];
   readonly file: StoreBinding["file"];
   readonly upload: StoreBinding["upload"];

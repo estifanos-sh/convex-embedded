@@ -36,9 +36,9 @@ use crate::types::{
     ColumnDef, FileMetadata, HostedFile, IdMapping, IdMappingContent, IndexDef, Lease,
     MergeFieldDef, MergeFieldKind, MutationStatus, Origin, OriginCursor, OriginDisposition,
     OriginKind, OriginRecord, PendingDownload, PendingUpload, RemoteHeldPage, RemoteMember,
-    RemotePageAttempt, ResultEntry, ResultRow, RevKey, RevLifecycle, RevState, RowChangeOp,
-    RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StoreContract,
-    StoreSchema, TableDef, TablePlacement, UploadReceipt, ORIGIN_FLAG_DISCARDED,
+    RemotePageAttempt, ResultEntry, ResultField, ResultRow, RevKey, RevLifecycle, RevState,
+    RowChangeOp, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadReceipt, ORIGIN_FLAG_DISCARDED,
     ORIGIN_FLAG_QUARANTINED,
 };
 
@@ -276,6 +276,14 @@ fn result() -> ResultEntry {
             path: "0".to_owned(),
             table: TABLE.to_owned(),
             row_id: ROW.to_owned(),
+        }],
+        fields: vec![ResultField {
+            path: "1".to_owned(),
+            table: TABLE.to_owned(),
+            row_id: ROW.to_owned(),
+            field: "body".to_owned(),
+            seq: 3,
+            at: "/text".to_owned(),
         }],
         members: vec![member("hosted")],
         skeleton_hash: [9; 32],

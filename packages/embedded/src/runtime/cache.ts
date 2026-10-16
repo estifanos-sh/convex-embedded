@@ -39,9 +39,14 @@ export class Retained {
 
   /**
    * The hosted result with every referenced row and id translated to its local counterpart,
-   * written into a copy of the skeleton, which the entry keeps as the store answered it.
+   * written into a copy of the skeleton, which the entry keeps as the store answered it, and every
+   * collaborative value it names read from the field store at the seq it names: `undefined` while
+   * the store holds one of those fields at another seq.
    */
-  async reconstruct(scope: { tables: readonly string[]; returns: Walk }): Promise<unknown> {
+  async reconstruct(scope: {
+    tables: readonly string[];
+    returns: Walk;
+  }): Promise<{ value: unknown } | undefined> {
     // Every mapping is asked for at once, and every row read in one batch from one snapshot.
     const locals = await Promise.all(this.rows.map((row) => this.local(row.table, row.rowId)));
     const reads = this.rows.map((row, index) => {
@@ -76,7 +81,21 @@ export class Retained {
     let root = Value.clone(this.skeleton);
     for (const [index, row] of this.rows.entries())
       root = Pointer.write(root, row.path, documents[index]);
-    return await this.localizeIds(root, scope);
+    const fields = this.entry.fields;
+    const named = await Promise.all(
+      fields.map(async (field) => {
+        const localId = (await this.local(field.table, field.rowId))?.localId;
+        return localId === undefined
+          ? undefined
+          : await this.store.field.read(field.table, localId, field.field, field.seq);
+      }),
+    );
+    for (const [index, field] of fields.entries()) {
+      const value = named[index];
+      if (value === undefined) return undefined;
+      root = Pointer.write(root, field.path, Pointer.read(value, field.at));
+    }
+    return { value: await this.localizeIds(root, scope) };
   }
 
   /**

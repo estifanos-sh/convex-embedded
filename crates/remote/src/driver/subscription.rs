@@ -218,6 +218,18 @@ impl PullLane {
         );
         hash.bytes(&addresses.encode());
         drop(addresses);
+        for field in &payload.fields {
+            for text in [
+                &field.path,
+                &field.table,
+                &field.row_id,
+                &field.field,
+                &field.at,
+            ] {
+                hash.bytes(text.as_bytes());
+            }
+            hash.fixed(&field.seq.to_be_bytes());
+        }
         let rows = payload
             .rows
             .into_iter()
@@ -233,6 +245,7 @@ impl PullLane {
             position,
             skeleton: payload.skeleton,
             rows,
+            fields: payload.fields,
             members,
             skeleton_hash: hash.finish(),
         }

@@ -465,6 +465,15 @@ export interface DocSurface {
   base: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 
+/** Collaborative fields as a retained result names them. */
+export interface FieldSurface {
+  /**
+   * The field of row `id` named `field` as the deployment renders it at exactly `seq`, without
+   * the device's pending records: `undefined` while the device holds it at another seq.
+   */
+  read(table: string, id: string, field: string, seq: number): Promise<ConvexValue | undefined>;
+}
+
 export interface ResultSurface {
   read(key: string): Promise<ResultEntry | undefined>;
   /**

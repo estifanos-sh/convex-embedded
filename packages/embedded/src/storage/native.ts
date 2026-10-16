@@ -109,6 +109,7 @@ export class NativeStore implements StoreBinding {
   readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
+  readonly field: StoreBinding["field"];
   readonly id: StoreBinding["id"];
   readonly file: StoreBinding["file"];
   readonly upload: StoreBinding["upload"];
@@ -143,6 +144,7 @@ export class NativeStore implements StoreBinding {
     const wal = native.wal();
     const maintenance = native.maintenance();
     const result = native.result();
+    const field = native.field();
     const id = native.id();
     const file = native.file();
     const upload = native.upload();
@@ -234,6 +236,9 @@ export class NativeStore implements StoreBinding {
     this.maintenance = {
       wake: async (reason) => maintenance.wake(reason),
       step: async (frames) => maintenance.step(frames),
+    };
+    this.field = {
+      read: async (table, id, name, seq) => await field.read(table, id, name, seq),
     };
     this.result = {
       read: async (key) => maybe(await result.read(key)),

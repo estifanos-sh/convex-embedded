@@ -9,8 +9,9 @@ use crate::{
     Failure, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping,
     IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate, MigrationStep,
     MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
-    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultMember, ResultRow,
-    ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk, WriteBatch,
+    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultField, ResultMember,
+    ResultRow, ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
+    WriteBatch,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -702,6 +703,18 @@ impl From<storage::ResultEntry> for ResultEntry {
                     row_id: row.row_id,
                 })
                 .collect(),
+            fields: entry
+                .fields
+                .into_iter()
+                .map(|field| ResultField {
+                    path: field.path,
+                    table: field.table,
+                    row_id: field.row_id,
+                    field: field.field,
+                    seq: i64::try_from(field.seq).unwrap_or(i64::MAX),
+                    at: field.at,
+                })
+                .collect(),
             members: entry
                 .members
                 .into_iter()
@@ -1171,6 +1184,17 @@ impl Handler for EmbeddedStore {
 
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure> {
         Ok(self.result().read(&key)?.map(Into::into))
+    }
+
+    fn field_read(
+        &self,
+        table: String,
+        id: String,
+        field: String,
+        seq: i64,
+    ) -> Result<Option<Value>, Failure> {
+        let seq = u64::try_from(seq).map_err(|_| invalid("a field's seq"))?;
+        Ok(self.fields().canonical(&table, &id, &field, seq)?)
     }
 
     fn result_since(

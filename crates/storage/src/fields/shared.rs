@@ -383,6 +383,10 @@ impl Shared {
         self.overlay.value().map_err(engine)
     }
 
+    pub(crate) fn canonical(&self) -> Result<Value, StorageError> {
+        self.canonical.value().map_err(engine)
+    }
+
     /// The text the overlay renders, which a search index reads.
     pub(crate) fn rendered(&self) -> Result<String, StorageError> {
         self.overlay.render().map_err(engine)

@@ -22,7 +22,8 @@ import {
 } from "convex/values";
 
 import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
-import { hashDocument, omitFields } from "../lib/hash";
+import { hashDocument, hashValue, omitFields } from "../lib/hash";
+import { Domain } from "../lib/domain";
 import { Value } from "../runtime/value";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
@@ -159,6 +160,16 @@ export const pageRowsValidator = v.object({
   files: v.array(pageFileValidator),
   result: v.any(),
   resultRows: v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
+  resultFields: v.array(
+    v.object({
+      path: v.string(),
+      table: v.string(),
+      rowId: v.string(),
+      field: v.string(),
+      seq: v.number(),
+      at: v.string(),
+    }),
+  ),
 });
 
 /** Registers one replicated query: the hosted function that also captures what it read. */
@@ -608,22 +619,66 @@ export async function completeQueryRows(
     ...answerRows(rows, hashed),
     result: skeleton.result,
     resultRows: skeleton.resultRows,
+    resultFields: skeleton.resultFields,
   };
 }
 
 type ResultRow = { path: string; table: string; rowId: string };
+type ResultField = Omit<ResultRow, "path"> & { field: string; seq: number; at: string };
+
+/**
+ * Each collaborative value a run read, and each member of one, by what it holds: a string by its
+ * text, any other value by the digest of its one encoding. A result holding an equal value names
+ * it instead of carrying its bytes, which the device reads from its own field store at the seq.
+ */
+function readValues(rows: readonly QueryRow[]): Map<string, ResultField> {
+  const values = new Map<string, ResultField>();
+  const file = (value: unknown, named: ResultField) => {
+    const key = typeof value === "string" ? `s${value}` : `v${hashValue(Domain.PLAIN, value)}`;
+    if (!values.has(key)) values.set(key, named);
+  };
+  for (const row of rows) {
+    const read = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
+    for (const held of row.sync?.fields ?? []) {
+      if (read !== undefined && !read.has(held.field)) continue;
+      const value: unknown = record(row.fields)?.[held.field];
+      if (value === undefined) continue;
+      const named = { table: row.table, rowId: row.rowId, field: held.field, seq: held.seq };
+      file(value, { ...named, at: "" });
+      const members = record(value);
+      if (members !== undefined && !Array.isArray(value))
+        for (const [key, member] of Object.entries(members))
+          if (member !== null && typeof member !== "number" && typeof member !== "boolean")
+            file(member, { ...named, at: `/${pointerPart(key)}` });
+    }
+  }
+  return values;
+}
 
 function matchResult(
   authored: unknown,
   rows: QueryRow[],
-): { result: unknown; resultRows: ResultRow[] } {
+): { result: unknown; resultRows: ResultRow[]; resultFields: (ResultField & { path: string })[] } {
   const byId = new Map<string, QueryRow>();
   for (const row of rows) {
     if (!byId.has(row.rowId)) byId.set(row.rowId, row);
   }
   const resultRows: ResultRow[] = [];
+  const resultFields: (ResultField & { path: string })[] = [];
+  const values = readValues(rows);
+  const named = (value: unknown, path: string): boolean => {
+    if (values.size === 0) return false;
+    const key = typeof value === "string" ? `s${value}` : `v${hashValue(Domain.PLAIN, value)}`;
+    const field = values.get(key);
+    if (field !== undefined) resultFields.push({ path, ...field });
+    return field !== undefined;
+  };
   const encode = (value: unknown, path: string): unknown => {
-    if (Array.isArray(value)) return value.map((child, index) => encode(child, `${path}/${index}`));
+    if (typeof value === "string") return named(value, path) ? null : value;
+    if (Array.isArray(value)) {
+      if (named(value, path)) return null;
+      return value.map((child, index) => encode(child, `${path}/${index}`));
+    }
     const fields = record(value);
     if (fields === undefined || value instanceof ArrayBuffer) return value;
     if (typeof fields._id === "string" && typeof fields._creationTime === "number") {
@@ -633,6 +688,7 @@ function matchResult(
         return null;
       }
     }
+    if (named(value, path)) return null;
     return Object.fromEntries(
       Object.entries(fields).map(([key, child]) => [
         key,
@@ -640,7 +696,7 @@ function matchResult(
       ]),
     );
   };
-  return { result: encode(authored, ""), resultRows };
+  return { result: encode(authored, ""), resultRows, resultFields };
 }
 
 /**

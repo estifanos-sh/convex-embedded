@@ -92,6 +92,15 @@ impl Held {
         }
     }
 
+    /// The canonical version as the deployment renders it at the field's seq, without the
+    /// device's pending records.
+    pub(crate) fn canonical(&self) -> Result<Value, StorageError> {
+        match self {
+            Self::Text(text) => text.canonical(),
+            Self::Composite(field) => field.canonical(),
+        }
+    }
+
     /// The handler's write of `written` on the device, kept as pending record `counter`:
     /// answers its resolved edits (architecture v2 §7), none when it equals the overlay.
     pub(crate) fn edit(

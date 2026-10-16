@@ -819,8 +819,10 @@ export class Watch {
         tables: core.replicated,
         returns: watched.walks.returns,
       });
+      // A field the result names is held at another seq: the copy is read once it reaches it.
+      if (reconstructed === undefined) return { value, cache: false, complete: false };
       watcher.unresolved = undefined;
-      const ended = await this.end(reads, reconstructed);
+      const ended = await this.end(reads, reconstructed.value);
       return ended === undefined
         ? { value, cache: false, complete: true }
         : { value: ended, cache: true, complete: true };

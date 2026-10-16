@@ -70,6 +70,18 @@ impl Fields<'_> {
         self.store.lock().fields_read(field)
     }
 
+    /// The field of row `row` named `field` as the deployment renders it at exactly `seq`, which a
+    /// retained result names by reference: none while the device holds it at another seq.
+    pub fn canonical(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+        seq: u64,
+    ) -> Result<Option<Value>, StorageError> {
+        self.store.lock().fields_canonical(table, row, field, seq)
+    }
+
     /// A mutation's writes to collaborative fields, each value diffed against its field's overlay
     /// (model A's write law): one record under the mutation's `counter`, held unsent, of no field
     /// when every value equals its base or the mutation wrote none. Every replicated mutation

@@ -77,6 +77,8 @@ pub struct ResultEntry {
     pub skeleton: value::Value,
     /// Where each row goes in the skeleton.
     pub rows: Vec<ResultRow>,
+    /// Where each collaborative value goes in the skeleton.
+    pub fields: Vec<ResultField>,
     /// Every row the page holds, in table and id order; the store sets them from the page.
     pub members: Vec<RemoteMember>,
     /// A digest of the skeleton and the rows it splices in.
@@ -100,11 +102,34 @@ pub struct ResultRow {
     pub row_id: String,
 }
 
+/// One collaborative value a retained result names by reference (AGENTS.md "Pages"): at `path`
+/// in its skeleton goes the value at `at` in the field `field` of the hosted row, rendered at
+/// exactly `seq`, which the device reads from its own field store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResultField {
+    pub path: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub seq: u64,
+    pub at: String,
+}
+
 impl ResultEntry {
     pub(crate) fn record(&self, mut record: Record) -> Record {
         record = record.value(&self.skeleton).count(self.rows.len());
         for row in &self.rows {
             record = record.text(&row.path).text(&row.table).text(&row.row_id);
+        }
+        record = record.count(self.fields.len());
+        for field in &self.fields {
+            record = record
+                .text(&field.path)
+                .text(&field.table)
+                .text(&field.row_id)
+                .text(&field.field)
+                .int(i64::try_from(field.seq).unwrap_or(i64::MAX))
+                .text(&field.at);
         }
         record = record.count(self.members.len());
         for member in &self.members {
@@ -161,6 +186,11 @@ impl ResultEntry {
                     first.rows.push(ResultRow { path, ..row });
                 }
             }
+            for field in part.fields {
+                if let Some(path) = Self::shifted(&field.path, offset) {
+                    first.fields.push(ResultField { path, ..field });
+                }
+            }
             items.append(&mut more);
             last = Some(part.skeleton);
         }
@@ -181,6 +211,7 @@ impl ResultEntry {
             position: String::new(),
             skeleton: first.skeleton,
             rows: first.rows,
+            fields: first.fields,
             members,
             skeleton_hash: hash.finish(),
         })
@@ -212,6 +243,22 @@ impl ResultEntry {
                 })
             })
             .collect::<Result<_, StorageError>>()?;
+        let fields = (0..values.count()?)
+            .map(|_| {
+                Ok(ResultField {
+                    path: values.text()?,
+                    table: values.text()?,
+                    row_id: values.text()?,
+                    field: values.text()?,
+                    seq: u64::try_from(values.int()?).map_err(|_| StorageError::Decode {
+                        expected: "a field's seq",
+                        index: 0,
+                        got: "a negative number".to_owned(),
+                    })?,
+                    at: values.text()?,
+                })
+            })
+            .collect::<Result<_, StorageError>>()?;
         let members = (0..values.count()?)
             .map(|_| {
                 Ok(RemoteMember {
@@ -225,6 +272,7 @@ impl ResultEntry {
             position,
             skeleton,
             rows,
+            fields,
             members,
             skeleton_hash: values
                 .bytes()?

@@ -428,6 +428,28 @@ impl Txn<'_> {
         self.store().fields.lock().get(&key).is_some()
     }
 
+    /// A collaborative field's canonical value at exactly `seq`, as the deployment renders it there:
+    /// none while the device holds it at another seq, or holds no page's disclosure of it.
+    pub(crate) fn fields_canonical(
+        &self,
+        table: &str,
+        row: &str,
+        field: &str,
+        seq: u64,
+    ) -> Result<Option<Value>, StorageError> {
+        let identity = self.identity();
+        let place = (table, row, field);
+        self.fields_run(&mut |txn, keys, touched| {
+            let prefix = Self::prefix(keys, &identity, place)?;
+            match txn.take(keys, touched, &identity, place, &prefix)? {
+                Some(held) if held.meta().ready && held.meta().seq == seq => {
+                    held.canonical().map(Some)
+                }
+                _ => Ok(None),
+            }
+        })
+    }
+
     pub(crate) fn fields_read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);
