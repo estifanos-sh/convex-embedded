@@ -182,18 +182,17 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       at++;
       for await (const row of this.db
         .query("records")
-        .withIndex("by_hex_and_counter_and_field", (q) =>
-          q.eq("hex", writer.hex).gte("counter", low).lte("counter", high),
+        .withIndex("by_field_and_hex_and_counter", (q) =>
+          q.eq("field", this.field).eq("hex", writer.hex).gte("counter", low).lte("counter", high),
         ))
-        if (row.field === this.field)
-          out.push({
-            counter: row.counter,
-            base: row.base,
-            pin: row.pin ?? row.base,
-            edits: decodeResolved(Buffers.of(row.changes)),
-            clock: row.merged ? row.clock : 0,
-            merged: row.merged,
-          });
+        out.push({
+          counter: row.counter,
+          base: row.base,
+          pin: row.pin ?? row.base,
+          edits: decodeResolved(Buffers.of(row.changes)),
+          clock: row.merged ? row.clock : 0,
+          merged: row.merged,
+        });
     }
     return out;
   }

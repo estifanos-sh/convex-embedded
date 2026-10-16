@@ -816,10 +816,9 @@ export const open = mutation({
       at++;
       for await (const record of ctx.db
         .query("records")
-        .withIndex("by_hex_and_counter_and_field", (q) =>
-          q.eq("hex", hex).gte("counter", low).lte("counter", high),
+        .withIndex("by_field_and_hex_and_counter", (q) =>
+          q.eq("field", field).eq("hex", hex).gte("counter", low).lte("counter", high),
         )) {
-        if (record.field !== field) continue;
         const queued = await ctx.db
           .query("queue")
           .withIndex("by_record", (q) => q.eq("record", record._id))

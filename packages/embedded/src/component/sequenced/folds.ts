@@ -86,44 +86,41 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       row !== null && row.base === base && row.since === span.since && row.through < span.counter
         ? row
         : undefined;
-    const folds = await this.#folds(
-      writer,
-      cursor === undefined ? span.since : cursor.through + 1,
-      span.counter,
-      mates,
+    const start = cursor === undefined ? span.since : cursor.through + 1;
+    // A writer's records stand on bases that rise with their counters, so the first it folds has
+    // the lowest: whether the record stands below the floor is known before its `O` is read.
+    const pin = Math.min(
+      cursor?.pin ?? base,
+      await this.#lowest(writer, start, span.counter, mates),
     );
-    const pin = Math.min(cursor?.pin ?? base, ...folds.map((folded) => folded.base));
     const stand = await this.version(pin);
     if (stand <= pin)
       return {
         cursor: cursor === undefined ? undefined : this.#cursor(writer, cursor),
-        folds,
+        folds: await this.#folds(writer, start, span.counter, mates),
         pin,
       };
     // Below the floor the log no longer holds what the record and its folds stood on: they stand
     // on the floor's state (§8.3), each at the floor at least, so no frame reads through a run the
     // head has since dropped and purged. canonical(stand) already holds the writer's records placed
     // at or below it, so only those it lacks fold: a batch-mate, one still queued, or one placed
-    // past it.
-    // A cursor written below the floor stands at it, so a later call standing at the same floor
-    // folds on from it.
+    // past it. A cursor written below the floor stands at it, so a later call standing at the same
+    // floor folds on from it.
     const held = cursor !== undefined && cursor.pin === stand ? cursor : undefined;
-    const lacks = await this.#lacks(writer, span, stand);
-    const rest = await this.#folds(
+    const from = await this.#lacking(
       writer,
       held === undefined ? span.since : held.through + 1,
       span.counter,
-      mates,
+      stand,
     );
+    const rest = await this.#folds(writer, from, span.counter, mates);
     return {
       cursor: held === undefined ? undefined : this.#cursor(writer, held),
-      folds: rest
-        .filter((folded) => mates(folded.counter) !== undefined || lacks.has(folded.counter))
-        .map((folded) => ({
-          ...folded,
-          base: Math.max(folded.base, stand),
-          pin: Math.max(folded.pin, stand),
-        })),
+      folds: rest.map((folded) => ({
+        ...folded,
+        base: Math.max(folded.base, stand),
+        pin: Math.max(folded.pin, stand),
+      })),
       pin: stand,
       stand,
     };
@@ -144,54 +141,60 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return read;
   }
 
-  /** The writer's records placed past a floor, by writer and floor: the log's tail read once. */
-  readonly #past = new Map<string, Set<number>>();
-  /** The writer's records still queued, by writer and counter, each looked up once. */
-  readonly #queued = new Map<string, boolean>();
+  /** The writer's records placed past a seq, by writer and seq: the log's tail read once. */
+  readonly #placed = new Map<string, Set<number>>();
 
-  /**
-   * The writer's records of `span` that canonical(`stand`) lacks: those still queued, and those
-   * placed past `stand`, as the log past it names them (a Head by the record it was written for).
-   * Only a record standing below the floor asks; a push's records share one read of the log's
-   * tail and one queue lookup a record.
-   */
-  async #lacks(writer: Writer, span: Span, stand: number): Promise<Set<number>> {
+  async #past(writer: Writer, stand: number): Promise<Set<number>> {
     const key = `${writer.hex}:${stand}`;
-    let past = this.#past.get(key);
+    let past = this.#placed.get(key);
     if (past === undefined) {
       past = new Set<number>();
       for (const row of await new Log(this.db, this.field).rows(stand, Number.MAX_SAFE_INTEGER))
         if (new Writer(Bytes.of(row.head?.writer ?? row.writer)).equals(writer))
           past.add(row.head?.counter ?? row.counter);
-      this.#past.set(key, past);
+      this.#placed.set(key, past);
     }
-    const out = new Set(past);
-    const unread: number[] = [];
-    for (let counter = span.since; counter < span.counter; counter++) {
-      const held = this.#queued.get(`${writer.hex}:${counter}`);
-      if (held === undefined) unread.push(counter);
-      else if (held) out.add(counter);
-    }
-    if (unread.length > 0) {
-      const low = unread[0] as number;
-      const high = unread.at(-1) as number;
-      const wanted = new Set(unread);
-      for (const counter of unread) this.#queued.set(`${writer.hex}:${counter}`, false);
-      for await (const record of this.db
+    return past;
+  }
+
+  /**
+   * The first counter of `from..to` from which every record of the writer's that wrote the field
+   * is one canonical(`stand`) lacks: queued, or placed past `stand`, as the log past it names them
+   * (a Head by the record it was written for). A writer's records of a field are placed in counter
+   * order, so those placed at or below `stand` come first; the boundary is found by halving, a
+   * record and its queue entry read a step, so a record standing below the floor reads no record it
+   * would not fold, however long its writer's backlog.
+   */
+  async #lacking(writer: Writer, from: number, to: number, stand: number): Promise<number> {
+    const past = await this.#past(writer, stand);
+    let low = from;
+    let high = to;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      const record = await this.db
         .query("records")
-        .withIndex("by_hex_and_counter_and_field", (q) =>
-          q.eq("hex", writer.hex).gte("counter", low).lte("counter", high),
-        )) {
-        if (record.field !== this.field || !wanted.has(record.counter)) continue;
-        const queued = await this.db
+        .withIndex("by_field_and_hex_and_counter", (q) =>
+          q
+            .eq("field", this.field)
+            .eq("hex", writer.hex)
+            .gte("counter", middle)
+            .lt("counter", high),
+        )
+        .first();
+      if (record === null) {
+        high = middle;
+        continue;
+      }
+      const lacked =
+        past.has(record.counter) ||
+        (await this.db
           .query("queue")
           .withIndex("by_record", (q) => q.eq("record", record._id))
-          .first();
-        this.#queued.set(`${writer.hex}:${record.counter}`, queued !== null);
-        if (queued !== null) out.add(record.counter);
-      }
+          .first()) !== null;
+      if (lacked) high = middle;
+      else low = record.counter + 1;
     }
-    return out;
+    return low;
   }
 
   /**
@@ -218,6 +221,27 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       });
     }
     return out;
+  }
+
+  /** The base of the first of the records `from..to` that wrote the field, or none. */
+  async #lowest(
+    writer: Writer,
+    from: number,
+    to: number,
+    mates: (counter: number) => Folded | undefined,
+  ): Promise<number> {
+    const record = await this.db
+      .query("records")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", this.field).eq("hex", writer.hex).gte("counter", from).lt("counter", to),
+      )
+      .first();
+    const bound = record?.counter ?? to;
+    for (let counter = from; counter < bound; counter++) {
+      const mate = mates(counter);
+      if (mate !== undefined) return mate.base;
+    }
+    return record?.base ?? Number.POSITIVE_INFINITY;
   }
 
   /** The records `from..to` (exclusive), in order: a batch-mate as it will merge, else its row. */

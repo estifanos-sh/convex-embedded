@@ -231,7 +231,9 @@ export default defineSchema({
     removed: v.optional(v.string()),
     /** A kind other than text: the repairs its `B` made of its writer's earlier records (§3.3). */
     fixes: v.optional(v.bytes()),
-  }).index("by_hex_and_counter_and_field", ["hex", "counter", "field"]),
+  })
+    .index("by_hex_and_counter_and_field", ["hex", "counter", "field"])
+    .index("by_field_and_hex_and_counter", ["field", "hex", "counter"]),
   /**
    * Whether the sequencer driver is running: one action for every field's chain, one run at a
    * time. Only a wake reads it, never a push, and a wake that finds it running writes nothing.
