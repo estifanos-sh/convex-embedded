@@ -1380,6 +1380,33 @@ impl List {
         Ok(true)
     }
 
+    /// Purge, in every sibling list, each dropped run no record standing at or past `pin` can
+    /// read (§8.3), but an item's first placement that names its newest while that stands.
+    pub fn collect(&mut self, pin: u64) -> Result<bool, Error> {
+        let mut purged = false;
+        for slot in 0..self.lists.len() {
+            let (overridden, parent) = {
+                let held = &self.lists[slot];
+                (Lane::overridden(&held.overrides), held.parent)
+            };
+            let mut at = 0;
+            loop {
+                let found = self.lists[slot].order.purgeable(at, pin, &overridden)?;
+                let Some((next, ready)) = found else { break };
+                at = next;
+                if let Some((first, len)) = ready {
+                    if self.purge(&first, len)? {
+                        self.unsaved.insert(parent);
+                        purged = true;
+                    } else {
+                        at = next + u64::from(len);
+                    }
+                }
+            }
+        }
+        Ok(purged)
+    }
+
     /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every
     /// sibling list holding any.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {

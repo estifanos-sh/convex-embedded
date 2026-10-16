@@ -445,6 +445,11 @@ impl Field {
                 let fresh = list.apply(form, tag, owner)?;
                 self.items(handle, fresh)?;
             }
+            (Container::List(list), OpForm::Drop(runs)) => {
+                for (first, len) in runs {
+                    list.drop_ids(first, *len, tag.seq)?;
+                }
+            }
             (body, OpForm::Keyed(edit)) => {
                 Self::keyed(body, edit, false)?;
             }
@@ -525,6 +530,129 @@ impl Field {
         Ok(root)
     }
 
+    /// Purge every dropped run no record standing at or past `pin` can read (§8.3), in every
+    /// sequence container.
+    pub fn purge(&mut self, pin: u64) -> Result<(), Error> {
+        for handle in 0..self.nodes.len() {
+            let dropped = match &self.nodes[handle].body {
+                Container::Text(text) => text.order.dropped()?,
+                Container::List(list) => {
+                    let mut any = false;
+                    for sibling in list.siblings() {
+                        any |= sibling.order.dropped()?;
+                    }
+                    any
+                }
+                _ => false,
+            };
+            if !dropped {
+                continue;
+            }
+            let purged = match &mut self.nodes[handle].body {
+                Container::Text(text) => text.purge(pin)?,
+                Container::List(list) => list.collect(pin)?,
+                _ => false,
+            };
+            if purged {
+                self.nodes[handle].unsaved = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// The drops §8.2 allows at the head, one op a sequence container: every scalar or
+    /// placement taken out (deleted, or retracted) at or below both `floor` and `low` (the
+    /// oldest base a queued record stands on), in a run no placement past the floor names.
+    pub fn drops(&self, floor: u64, low: u64) -> Result<Vec<Op>, Error> {
+        let mut out = Vec::new();
+        for handle in 0..self.nodes.len() {
+            let node = &self.nodes[handle];
+            let orders: Vec<&super::order::Order> = match &node.body {
+                Container::Text(text) => vec![&text.order],
+                Container::List(list) => list.siblings().map(|sibling| &sibling.order).collect(),
+                _ => continue,
+            };
+            let mut runs = Vec::new();
+            for order in orders {
+                for run in order.runs()? {
+                    let retracted = run.retracted();
+                    if run.named > floor
+                        || run.dropped.is_some()
+                        || (run.deleted.is_none() && retracted.is_none())
+                    {
+                        continue;
+                    }
+                    let mut start: Option<u32> = None;
+                    for offset in 0..=run.len {
+                        let removed = match (run.deleted_at(offset), retracted) {
+                            (Some(deleted), Some(flag)) => Some(deleted.min(flag)),
+                            (deleted, flag) => deleted.or(flag),
+                        };
+                        let take = offset < run.len
+                            && removed.is_some_and(|tag| tag.seq <= floor && tag.seq <= low);
+                        match (take, start) {
+                            (true, None) => start = Some(offset),
+                            (false, Some(from)) => {
+                                runs.push((run.first.add(from), offset - from));
+                                start = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if !runs.is_empty() {
+                out.push(Op {
+                    path: node.path.clone(),
+                    form: OpForm::Drop(runs),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every override the sequence containers hold, as its writer and the floor it was placed
+    /// on, and the writer of every own-authored-delete mark.
+    #[must_use]
+    pub fn frames(&self) -> (Vec<(Writer, u64)>, Vec<Writer>) {
+        let (mut overrides, mut marks) = (Vec::new(), Vec::new());
+        for handle in 0..self.nodes.len() {
+            match &self.nodes[handle].body {
+                Container::Text(text) => {
+                    overrides.extend(text.overrides.iter().map(|held| (held.writer, held.pin)));
+                    marks.extend(text.marks.iter().map(|mark| mark.writer));
+                }
+                Container::List(list) => {
+                    for sibling in list.siblings() {
+                        overrides
+                            .extend(sibling.overrides.iter().map(|held| (held.writer, held.pin)));
+                        marks.extend(sibling.marks.iter().map(|mark| mark.writer));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (overrides, marks)
+    }
+
+    /// The placements and scalars every sequence container holds that no longer render.
+    #[must_use]
+    pub fn tombstones(&self) -> u64 {
+        let mut out = 0;
+        for handle in 0..self.nodes.len() {
+            match &self.nodes[handle].body {
+                Container::Text(text) => out += text.order.total() - text.order.visible(),
+                Container::List(list) => {
+                    for sibling in list.siblings() {
+                        out += sibling.order.total() - sibling.order.visible();
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every
     /// sequence container.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
@@ -546,11 +674,15 @@ impl Field {
             if !held {
                 continue;
             }
-            gone += match &mut self.nodes[handle].body {
+            let here = match &mut self.nodes[handle].body {
                 Container::Text(text) => text.expire(writer, pin)?,
                 Container::List(list) => list.expire(writer, pin)?,
                 _ => 0,
             };
+            if here > 0 {
+                self.nodes[handle].unsaved = true;
+            }
+            gone += here;
         }
         Ok(gone)
     }
@@ -569,6 +701,7 @@ impl Field {
                 Container::List(list) => list.reattribute(from, to)?,
                 _ => {}
             }
+            self.nodes[handle].unsaved = true;
         }
         Ok(())
     }
@@ -803,80 +936,156 @@ impl Field {
         Ok(())
     }
 
-    /// The value the field renders: a whole-value read.
-    pub fn value(&self) -> Result<Value, Error> {
-        self.render(0)
+    /// The field as the write law reads a base (`Diff`): each container's visible content with
+    /// its ids, at its path. A whole-value read, as the handler's is.
+    pub fn project(&self) -> Result<crate::state::State, Error> {
+        use crate::state::{Atom, Container as Held, Seq};
+        let mut boxes = BTreeMap::new();
+        for handle in 0..self.nodes.len() {
+            let node = &self.nodes[handle];
+            let held = match &node.body {
+                Container::Text(text) => Held::Text(text.chars()?),
+                Container::List(list) => {
+                    let mut seq = Seq::default();
+                    for sibling in list.siblings() {
+                        let items = list.items(sibling.parent);
+                        for item in &items {
+                            seq.at.entry(*item).or_default().push(sibling.parent);
+                            if let Some(value) = list.value(item) {
+                                seq.values.insert(*item, value.clone());
+                            }
+                        }
+                        seq.lists.insert(
+                            sibling.parent,
+                            items
+                                .into_iter()
+                                .map(|id| Atom { id, tag: (0, 0) })
+                                .collect(),
+                        );
+                    }
+                    Held::Seq(seq)
+                }
+                Container::Map(map) => Held::Map(
+                    map.plain
+                        .iter()
+                        .map(|(key, value)| (key.as_str(), value.clone()))
+                        .collect(),
+                ),
+                Container::Set(set) => Held::Set(
+                    set.members()?
+                        .into_iter()
+                        .map(|member| (crate::key::Key::of(&member), member))
+                        .collect(),
+                ),
+                Container::Count(count) => Held::Count(*count),
+                Container::Cell(cell) => Held::Cell(cell.clone()),
+            };
+            boxes.insert(Step::bytes(&node.path), held);
+        }
+        Ok(crate::state::State {
+            kind: self.kind.clone(),
+            boxes,
+            retracted: std::collections::HashSet::new(),
+        })
     }
 
-    fn render(&self, handle: u32) -> Result<Value, Error> {
+    /// The value the field renders: a whole-value read.
+    pub fn value(&self) -> Result<Value, Error> {
+        self.render(0, 0)
+    }
+
+    /// Whether a value of nesting `nesting` fits at `depth`: a render that crosses Convex's bound
+    /// on a value's nesting, which merges of writes each within it can reach, is refused
+    /// `limitExceeded`, measured as it renders, so a deep tree's walk also stops there.
+    fn fits(depth: usize, nesting: usize) -> Result<(), Error> {
+        if depth + nesting > value::Limits::VALUE_NESTING {
+            return Err(Error::limit(format!(
+                "a collaborative value nested past {} levels",
+                value::Limits::VALUE_NESTING
+            )));
+        }
+        Ok(())
+    }
+
+    /// The value container `handle` renders, nested `depth` levels down.
+    fn render(&self, handle: u32, depth: usize) -> Result<Value, Error> {
         let node = self.held(handle);
+        let plain = |value: Value| -> Result<Value, Error> {
+            Self::fits(depth, value.nesting())?;
+            Ok(value)
+        };
         Ok(match &node.body {
-            Container::Text(text) => text.value()?,
-            Container::List(list) if list.plain => Value::Array(
+            Container::Text(text) => plain(text.value()?)?,
+            Container::List(list) if list.plain => plain(Value::Array(
                 list.items(None)
                     .iter()
                     .map(|item| list.value(item).cloned().unwrap_or(Value::Null))
                     .collect(),
-            ),
+            ))?,
             Container::List(list) if list.tree => {
+                Self::fits(depth, 1)?;
                 let mut seen = std::collections::HashSet::new();
-                Value::Array(self.forest(handle, list, None, &mut seen)?)
+                Value::Array(self.forest(handle, list, None, &mut seen, depth + 1)?)
             }
             Container::List(list) => {
+                Self::fits(depth, 1)?;
                 let mut out = Vec::new();
                 for item in list.items(None) {
-                    out.push(self.rendered(handle, &item)?);
+                    out.push(self.rendered(handle, &item, depth + 1)?);
                 }
                 Value::Array(out)
             }
             Container::Map(map) => {
-                let mut out: Object = map
-                    .plain
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.clone()))
-                    .collect();
+                Self::fits(depth, 1)?;
+                let mut out = Object::new();
+                for (key, value) in &map.plain {
+                    Self::fits(depth + 1, value.nesting())?;
+                    out.insert(key.as_str(), value.clone());
+                }
                 for (key, child) in &node.keys {
                     if matches!(self.held(*child).body, Container::Cell(None)) {
                         continue;
                     }
-                    out.insert(key.as_str(), self.render(*child)?);
+                    out.insert(key.as_str(), self.render(*child, depth + 1)?);
                 }
                 Value::Object(out)
             }
-            Container::Set(set) => Value::Array(set.members()?),
+            Container::Set(set) => plain(Value::Array(set.members()?))?,
             Container::Count(count) => Value::Float64(*count),
-            Container::Cell(value) => value.clone().unwrap_or(Value::Null),
+            Container::Cell(value) => plain(value.clone().unwrap_or(Value::Null))?,
         })
     }
 
-    /// A list item or tree node as it renders: its map and its `_id`.
-    fn rendered(&self, handle: u32, item: &Id) -> Result<Value, Error> {
+    /// A list item or tree node as it renders at `depth`: its map and its `_id`.
+    fn rendered(&self, handle: u32, item: &Id, depth: usize) -> Result<Value, Error> {
         let child = self
             .item(handle, item)
             .ok_or_else(|| Error::mismatch("an item with no container"))?;
-        let mut value = self.render(child)?;
+        let mut value = self.render(child, depth)?;
         if let Value::Object(fields) = &mut value {
             fields.insert("_id", Value::String(item.text()));
         }
         Ok(value)
     }
 
-    /// The nodes list `parent` renders, each with its children: a walk that visits each node
-    /// once, so a cycle a view holds still ends.
+    /// The nodes list `parent` renders at `depth`, each with its children: a walk that visits
+    /// each node once, so a cycle a view holds still ends.
     fn forest(
         &self,
         handle: u32,
         list: &List,
         parent: Option<Id>,
         seen: &mut std::collections::HashSet<Id>,
+        depth: usize,
     ) -> Result<Vec<Value>, Error> {
         let mut out = Vec::new();
         for item in list.items(parent) {
             if !seen.insert(item) {
                 continue;
             }
-            let mut node = self.rendered(handle, &item)?;
-            let children = self.forest(handle, list, Some(item), seen)?;
+            let mut node = self.rendered(handle, &item, depth)?;
+            Self::fits(depth + 1, 1)?;
+            let children = self.forest(handle, list, Some(item), seen, depth + 2)?;
             if let Value::Object(fields) = &mut node {
                 fields.insert("children", Value::Array(children));
             }

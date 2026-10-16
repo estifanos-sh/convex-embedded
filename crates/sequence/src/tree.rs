@@ -11,7 +11,7 @@
 //! its parent and its neighbours; each records whether it changed since its owner last wrote it
 //! out.
 
-use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::graph::Lv;
 use crate::shared::{Layout, Map, Plain, Slab};
@@ -311,7 +311,18 @@ pub struct Tree<U: Unit = Span> {
     free_nodes: Vec<u32>,
     /// Slots emptied since their owner last took them.
     freed: Vec<Slot>,
-    steps: Cell<u64>,
+    steps: Steps,
+}
+
+/// The nodes and leaves descents step onto: a relaxed load and store, never a lock, so a tree is
+/// `Sync` and a field's containers can be shared by the clones its tables hand out.
+#[derive(Debug, Default)]
+struct Steps(AtomicU64);
+
+impl Clone for Steps {
+    fn clone(&self) -> Self {
+        Self(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
 }
 
 impl Default for Tree<Span> {
@@ -358,18 +369,19 @@ impl<U: Unit> Tree<U> {
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
-            steps: Cell::new(0),
+            steps: Steps::default(),
         }
     }
 
     /// Nodes and leaves descents and walks have stepped onto so far.
     #[must_use]
     pub fn steps(&self) -> u64 {
-        self.steps.get()
+        self.steps.0.load(Ordering::Relaxed)
     }
 
     fn step(&self) {
-        self.steps.set(self.steps.get() + 1);
+        let steps = &self.steps.0;
+        steps.store(steps.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
     }
 
     fn sum_of(&self, node: u32) -> U::Sum {
@@ -1465,7 +1477,7 @@ impl<U: Unit> Tree<U> {
             free_leaves: Vec::new(),
             free_nodes: Vec::new(),
             freed: Vec::new(),
-            steps: Cell::new(0),
+            steps: Steps::default(),
         };
         for units in leaves {
             tree.leaves.push(Leaf {

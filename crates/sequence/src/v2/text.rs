@@ -307,6 +307,39 @@ impl Text {
             .map_or_else(|| Ok(Vec::new()), |rich| rich.render(&self.order))
     }
 
+    /// Its visible scalars in order, each with its id and the marks it renders: what the write
+    /// law reads of a text's base.
+    pub fn chars(&self) -> Result<Vec<crate::state::Char>, Error> {
+        let mut ids = Vec::new();
+        self.order
+            .pieces(0, self.order.visible(), &mut |first, len| {
+                ids.extend((0..len).map(|offset| first.add(offset)));
+            });
+        let mut out: Vec<crate::state::Char> = self
+            .content
+            .text()
+            .chars()
+            .zip(ids)
+            .map(|(ch, id)| crate::state::Char {
+                id,
+                ch,
+                marks: std::collections::BTreeMap::new(),
+            })
+            .collect();
+        if let Some(rich) = &self.rich {
+            for (from, to, key, value) in rich.render(&self.order)? {
+                for char in out
+                    .iter_mut()
+                    .take(usize::try_from(to).unwrap_or(usize::MAX))
+                    .skip(usize::try_from(from).unwrap_or(usize::MAX))
+                {
+                    char.marks.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// The value it renders: a plain text's string, or a rich text's `{ marks, text }`, its
     /// marks `{ from, key, to, value }` by `from`, then key.
     pub fn value(&self) -> Result<Value, Error> {

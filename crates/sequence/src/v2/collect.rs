@@ -88,7 +88,8 @@ impl Order {
 
 impl Lane<'_> {
     /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5): its overrides
-    /// at or below the floor its branch stands on for that pin (`Override::floor`).
+    /// at or below the floor its branch stands on for that pin (`Override::floor`). Answers how
+    /// many it cleared.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let mut gone = 0;
         let mut kept = Vec::with_capacity(self.overrides.len());
@@ -124,6 +125,7 @@ impl Lane<'_> {
                         run.settle();
                     })?;
                 }
+                gone += 1;
             } else {
                 marks.push(mark);
             }
@@ -215,5 +217,94 @@ impl Text {
             marks: &mut self.marks,
         }
         .reattribute(from, to)
+    }
+}
+
+/// Where a purge's search goes on from, and the run it found that it may take.
+pub type Purgeable = (u64, Option<(Id, u32)>);
+
+impl Order {
+    /// Whether it holds a dropped run: one descent by the summaries.
+    pub fn dropped(&self) -> Result<bool, Error> {
+        Ok(self
+            .find(
+                0,
+                self.total(),
+                &|summary| summary.dropped > 0,
+                &|run| run.dropped.is_some(),
+                false,
+            )?
+            .is_some())
+    }
+
+    /// The first dropped run at or past `from` a purge at `pin` may take (§8.3): dropped and
+    /// named at or below the pin, and no override carrying or naming it (FIX 3, `overridden`).
+    /// Answers its first id and length, and where the search goes on from.
+    pub fn purgeable(
+        &self,
+        from: u64,
+        pin: u64,
+        overridden: &std::collections::HashSet<Id>,
+    ) -> Result<Option<Purgeable>, Error> {
+        let total = self.total();
+        let Some(found) = self.find(
+            from,
+            total,
+            &|summary| summary.dropped > 0,
+            &|run| run.dropped.is_some(),
+            false,
+        )?
+        else {
+            return Ok(None);
+        };
+        let spot = self
+            .seek(found)?
+            .ok_or_else(|| Error::mismatch("a dropped run past the order"))?;
+        let len = spot.run.len - spot.offset;
+        let first = spot.id();
+        let named = (0..len).any(|offset| overridden.contains(&first.add(offset)));
+        let ready = spot.run.dropped.is_some_and(|dropped| dropped <= pin)
+            && spot.run.named <= pin
+            && !named;
+        Ok(Some(if ready {
+            (found, Some((first, len)))
+        } else {
+            (found + u64::from(len), None)
+        }))
+    }
+}
+
+impl Lane<'_> {
+    /// What the writers' overrides carry or name: no purge takes it (FIX 3).
+    #[must_use]
+    pub fn overridden(overrides: &[super::frame::Override]) -> std::collections::HashSet<Id> {
+        let mut out = std::collections::HashSet::new();
+        for held in overrides {
+            out.insert(held.first);
+            if let super::tag::Under::After(id) = held.under {
+                out.insert(id);
+            }
+        }
+        out
+    }
+}
+
+impl Text {
+    /// Purge every dropped run no record standing at or past `pin` can read (§8.3): whether it
+    /// purged any.
+    pub fn purge(&mut self, pin: u64) -> Result<bool, Error> {
+        let overridden = Lane::overridden(&self.overrides);
+        let mut at = 0;
+        let mut purged = false;
+        while let Some((next, ready)) = self.order.purgeable(at, pin, &overridden)? {
+            match ready {
+                Some((first, len)) => {
+                    self.order.purge(&first, len)?;
+                    purged = true;
+                }
+                None => at = next,
+            }
+        }
+        Ok(purged)
     }
 }
