@@ -26,10 +26,10 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Batch:
-    """The lanes one landing attempt took and whether it moved main."""
+    """The lanes one landing attempt took, and their fate: landed, or why they did not."""
 
     lanes: tuple[str, ...]
-    landed: bool
+    fate: str
 
 
 class Land(Command):
@@ -94,7 +94,7 @@ class Land(Command):
                     remaining.remove(conflict.lane)
                     continue
                 for lane in batch.lanes:
-                    fates[lane] = "landed" if batch.landed else "failed validation"
+                    fates[lane] = batch.fate
                 remaining = remaining[len(batch.lanes) :]
             self.prune()
         for lane in lanes:
@@ -224,13 +224,20 @@ class Land(Command):
             return self.tried(tuple(ahead))
 
     def tried(self, lanes: tuple[str, ...]) -> Batch:
-        """Attempt `lanes` as one batch; a failed generate or validate leaves it unlanded."""
+        """Attempt `lanes` as one batch; a failed generate or validate leaves it unlanded.
+
+        The batch landed exactly when the bookmark moved: a failure after the move, releasing the
+        lanes, is reported beside it and never as a landing that did not happen.
+        """
+        base = self.one(self.into, "commit_id")
         try:
             self.attempt(list(lanes))
-            return Batch(lanes, landed=True)
         except FailureError as failure:
-            self.output.warning(f"land: {' '.join(lanes)} did not land: {failure}")
-            return Batch(lanes, landed=False)
+            if self.one(self.into, "commit_id") == base:
+                self.output.warning(f"land: {' '.join(lanes)} did not land: {failure}")
+                return Batch(lanes, f"did not land: {failure}")
+            self.output.warning(f"land: {' '.join(lanes)} landed, then: {failure}")
+        return Batch(lanes, "landed")
 
     def attempt(self, batch: list[str]) -> None:
         """Land `batch`, or roll the repository back to where it started, whatever stopped it.
@@ -396,7 +403,11 @@ class Land(Command):
         # workspace is gone and nothing else builds on it.
         copied = [change for change, fate, _, _ in stack.fates if fate == "copied"]
         if copied:
-            spent = f"({' | '.join(copied)}) ~ ::(working_copies() | bookmarks())"
+            # The stack may have abandoned an original it copied, which then names no revision.
+            spent = (
+                f"({' | '.join(f'present({change})' for change in copied)})"
+                " ~ ::(working_copies() | bookmarks())"
+            )
             if self.one(spent, "change_id"):
                 self.shell.run("jj", "abandon", "--quiet", spent)
 
