@@ -34,7 +34,6 @@ import { Log } from "./sequenced/log";
 import { Named } from "./sequenced/named";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
-import { Release } from "./sequenced/release";
 import { Render } from "./sequenced/render";
 import { placeValidator, Rendered } from "./sequenced/rendered";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
@@ -251,8 +250,12 @@ export const enqueue = mutation({
     }
     const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const merged = compiled.outcome === "merge";
-    // The writes are independent: each field's record and queue row, and the job after them.
-    const queue = compiled.queued.map(async (queued) => {
+    // A moved release point rides the first queue row: the batch that places it collects below
+    // it. A call that queues nothing leaves the point unmoved, for the next that queues to carry.
+    const released =
+      compiled.queued.length > 0 && replicas.releases(args.released) ? args.released : undefined;
+    // The writes are independent: each field's record and queue row, and the wake after them.
+    const queue = compiled.queued.map(async (queued, at) => {
       const record = await ctx.db.insert("records", {
         field: queued.field,
         writer: args.writer,
@@ -268,19 +271,17 @@ export const enqueue = mutation({
       });
       if (queued.pin !== undefined)
         await new Named(ctx.db).file(queued.field, record, Bytes.buffer(queued.changes));
-      await ctx.db.insert("queue", { field: queued.field, record, needs: queued.needs });
+      await ctx.db.insert("queue", {
+        field: queued.field,
+        record,
+        needs: queued.needs,
+        ...(at === 0 && released !== undefined ? { released } : {}),
+      });
     });
-    // A moved release point hands the record rows below it to a job of its own, so the call's wake
-    // writes nothing when the driver runs, and meets nothing.
-    const release = replicas.releases(args.released) ? { hex, released: args.released } : undefined;
-    const jobs = [
-      ...(args.wake && compiled.queued.length > 0
+    const jobs =
+      args.wake && compiled.queued.length > 0
         ? [ctx.scheduler.runAfter(0, internal.sequencer.wake, {})]
-        : []),
-      ...(release === undefined
-        ? []
-        : [ctx.scheduler.runAfter(0, internal.sequencer.release, release)]),
-    ];
+        : [];
     await Promise.all([...queue, ...jobs]);
     return await follow(await replicas.settle(compiled.outcome, args.effects));
   },
@@ -473,17 +474,6 @@ export const write = mutation({
         read === undefined,
       );
     }
-    return null;
-  },
-});
-
-/** Collect a replica's merged record rows below `released`, a slice the meter allows at a time. */
-export const release = internalMutation({
-  args: { hex: v.string(), released: v.number() },
-  returns: v.null(),
-  handler: async (ctx, { hex, released }) => {
-    if (await new Release(ctx.db).run(hex, released, new Meter(ctx)))
-      await ctx.scheduler.runAfter(0, internal.sequencer.release, { hex, released });
     return null;
   },
 });

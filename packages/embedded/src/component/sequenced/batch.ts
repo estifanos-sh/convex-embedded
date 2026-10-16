@@ -21,6 +21,7 @@ import { Rope } from "./rope";
 import { Search } from "./search";
 import { Splices } from "./splices";
 import { Placements } from "./placements";
+import { Release } from "./release";
 import { Bases } from "./versions";
 import { Writes } from "./writes";
 
@@ -78,6 +79,12 @@ export class Batch {
     });
     if (Batch.text(doc)) await new Place(ctx).batch(doc, waiting);
     else await this.#write(writes, doc, waiting, true);
+    const meter = new Meter(ctx);
+    const release = new Release(ctx.db);
+    for (const [at, { record }] of waiting.entries()) {
+      const released = entries[at]?.released;
+      if (released !== undefined) await release.run(record.hex, released, meter);
+    }
   }
 
   /**
