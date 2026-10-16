@@ -81,11 +81,16 @@ enum Event {
 pub struct Frame {
     pub writer: Writer,
     total: u64,
-    /// In branch order.
+    /// In branch order; empty for the shared order itself, which `whole` is, so a branch with no
+    /// overrides, every record's of a writer that has none, allocates nothing.
     segments: Vec<Segment>,
-    /// Indexes into `segments`, by shared position.
+    /// Indexes into `segments`, by shared position; empty with them.
     shared: Vec<usize>,
+    whole: [Segment; 1],
 }
+
+/// The shared order's one segment, by shared position.
+const WHOLE: [usize; 1] = [0];
 
 impl Frame {
     /// `writer`'s branch of `order`, from the container's overrides.
@@ -167,6 +172,7 @@ impl Frame {
             total,
             segments,
             shared,
+            whole: [Self::all_of(total)],
         })
     }
 
@@ -176,13 +182,36 @@ impl Frame {
         Self {
             writer,
             total,
-            segments: vec![Segment {
-                from: 0,
-                to: total,
-                at: 0,
-                shift: 0,
-            }],
-            shared: vec![0],
+            segments: Vec::new(),
+            shared: Vec::new(),
+            whole: [Self::all_of(total)],
+        }
+    }
+
+    const fn all_of(total: u64) -> Segment {
+        Segment {
+            from: 0,
+            to: total,
+            at: 0,
+            shift: 0,
+        }
+    }
+
+    /// Its segments, in branch order.
+    fn all(&self) -> &[Segment] {
+        if self.segments.is_empty() {
+            &self.whole
+        } else {
+            &self.segments
+        }
+    }
+
+    /// Indexes into its segments, by shared position.
+    fn by_position(&self) -> &[usize] {
+        if self.shared.is_empty() {
+            &WHOLE
+        } else {
+            &self.shared
         }
     }
 
@@ -190,7 +219,7 @@ impl Frame {
     #[must_use]
     pub fn identity(&self) -> bool {
         matches!(
-            self.segments.as_slice(),
+            self.all(),
             [Segment {
                 from: 0,
                 at: 0,
@@ -207,23 +236,21 @@ impl Frame {
 
     #[must_use]
     pub fn segments(&self) -> &[Segment] {
-        &self.segments
+        self.all()
     }
 
     fn by_shared(&self, position: u64) -> Option<&Segment> {
         let index = self
-            .shared
-            .partition_point(|index| self.segments[*index].from <= position);
-        let segment = &self.segments[self.shared[index.checked_sub(1)?]];
+            .by_position()
+            .partition_point(|index| self.all()[*index].from <= position);
+        let segment = &self.all()[self.by_position()[index.checked_sub(1)?]];
         (position < segment.to).then_some(segment)
     }
 
     fn by_branch(&self, position: u64) -> Option<usize> {
-        let index = self
-            .segments
-            .partition_point(|segment| segment.at <= position);
+        let index = self.all().partition_point(|segment| segment.at <= position);
         let index = index.checked_sub(1)?;
-        let segment = &self.segments[index];
+        let segment = &self.all()[index];
         (position < segment.at + (segment.to - segment.from)).then_some(index)
     }
 
@@ -238,7 +265,7 @@ impl Frame {
     #[must_use]
     pub fn unbranch(&self, position: u64) -> u64 {
         self.by_branch(position).map_or(self.total, |index| {
-            let segment = &self.segments[index];
+            let segment = &self.all()[index];
             segment.from + position - segment.at
         })
     }
@@ -248,7 +275,7 @@ impl Frame {
         let Some(index) = self.by_branch(position) else {
             return Ok(None);
         };
-        let segment = self.segments[index];
+        let segment = self.all()[index];
         let mut spot = order.seek(segment.from + position - segment.at)?;
         if let Some(spot) = &mut spot {
             spot.run.depth = shifted(spot.run.depth, segment.shift);
@@ -263,16 +290,16 @@ impl Frame {
             return Ok(self.total);
         };
         let mut start = {
-            let segment = &self.segments[index];
+            let segment = &self.all()[index];
             segment.from + from - segment.at
         };
         loop {
-            let segment = self.segments[index];
+            let segment = self.all()[index];
             if let Some(found) = search(order, start, segment.to, segment.shift)? {
                 return Ok(segment.at + found - segment.from);
             }
             index += 1;
-            let Some(next) = self.segments.get(index) else {
+            let Some(next) = self.all().get(index) else {
                 return Ok(self.total);
             };
             start = next.from;
@@ -283,7 +310,7 @@ impl Frame {
     #[must_use]
     pub fn span(&self, position: u64) -> u64 {
         self.by_branch(position).map_or(self.total, |index| {
-            let segment = &self.segments[index];
+            let segment = &self.all()[index];
             segment.at + (segment.to - segment.from)
         })
     }
@@ -343,7 +370,7 @@ impl Frame {
         let Some(index) = self.by_branch(position) else {
             return Ok(None);
         };
-        let segment = self.segments[index];
+        let segment = self.all()[index];
         let shared = segment.from + position - segment.at;
         let mut spot = if shared > left.total {
             order.seek_from(left, shared)?
@@ -396,7 +423,7 @@ impl Frame {
     /// part from the shared order's.
     pub fn visible_before(&self, order: &Order, position: u64) -> Result<u64, Error> {
         let mut out = 0u64;
-        for segment in &self.segments {
+        for segment in self.all() {
             let len = segment.to - segment.from;
             if segment.at >= position {
                 break;

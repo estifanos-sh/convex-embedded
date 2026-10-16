@@ -15,7 +15,8 @@ pub struct V2 {
     text: Text,
     mint: Mint,
     seq: u64,
-    record: Vec<u8>,
+    /// The last record's bytes, its buffer kept from one patch to the next.
+    record: value::Writer,
 }
 
 impl Default for V2 {
@@ -31,7 +32,7 @@ impl V2 {
             text: Text::new(0),
             mint: Mint::new(Writer::replica("race"), 0),
             seq: 0,
-            record: Vec::with_capacity(64),
+            record: value::Writer::with_capacity(64),
         }
     }
 
@@ -39,19 +40,6 @@ impl V2 {
     /// its record.
     pub fn apply(&mut self, index: usize, remove: usize, insert: &str) -> usize {
         let at = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        let mut changes = Vec::with_capacity(2);
-        if remove > 0 {
-            changes.push(Change::Delete {
-                rank: at(index),
-                len: at(remove),
-            });
-        }
-        if !insert.is_empty() {
-            changes.push(Change::Insert {
-                rank: at(index),
-                text: insert.to_owned(),
-            });
-        }
         self.seq += 1;
         let placing = Placing {
             writer: self.mint.writer,
@@ -61,19 +49,32 @@ impl V2 {
             own: true,
             names: false,
         };
-        let edits = match self.text.resolve(&changes, &placing, &mut self.mint) {
-            Ok(edits) => edits,
-            Err(error) => panic!("the v2 engine refused a patch: {error}"),
-        };
         self.record.clear();
-        let mut out = value::Writer::new();
-        for edit in &edits {
-            if let EditForm::Text(edit) = edit {
-                TextEdit::write(edit, &mut out);
+        let mut op = 0;
+        let changes = [
+            (remove > 0).then(|| Change::Delete {
+                rank: at(index),
+                len: at(remove),
+            }),
+            (!insert.is_empty()).then(|| Change::Insert {
+                rank: at(index),
+                text: insert.to_owned(),
+            }),
+        ];
+        for (number, change) in (0u32..).zip(changes.iter().flatten()) {
+            let edit =
+                match self
+                    .text
+                    .resolve_one(number, change, &placing, &mut self.mint, &mut op)
+                {
+                    Ok(edit) => edit,
+                    Err(error) => panic!("the v2 engine refused a patch: {error}"),
+                };
+            if let Some(EditForm::Text(edit)) = edit {
+                TextEdit::write(&edit, &mut self.record);
             }
         }
-        self.record = out.finish();
-        self.record.len()
+        self.record.size()
     }
 
     /// The text the field renders.
