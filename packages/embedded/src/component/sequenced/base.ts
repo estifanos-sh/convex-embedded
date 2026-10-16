@@ -75,6 +75,8 @@ export class Base {
   readonly #versions = new Map<string, Versions>();
   /** Each text field's branch, which a later batch-mate's read of the field folds on from. */
   readonly #branches = new Map<string, Branch>();
+  /** Each text field's read under way, which its next read waits for. */
+  readonly #reading = new Map<string, Promise<unknown>>();
   /** Each text field's writer's records and fold cursor, read once a batch. */
   readonly #cursors = new Map<string, Folds>();
 
@@ -141,7 +143,14 @@ export class Base {
     span?: Span,
   ): Promise<Based> {
     if (kind === undefined || Texts.of(kind) !== undefined) {
-      const unsealed = await this.#text(field, writer, base, span, batch);
+      // A field's reads share its branch and fold, which a read carries on from the last: reads of
+      // one field run one after another, however its rows' reads overlap.
+      const before = this.#reading.get(field) ?? Promise.resolve();
+      const read = before
+        .catch(() => undefined)
+        .then(async () => await this.#text(field, writer, base, span, batch));
+      this.#reading.set(field, read);
+      const unsealed = await read;
       return { ...unsealed, token: this.seal(writer, field, unsealed) };
     }
     const fold =

@@ -131,18 +131,19 @@ export class Reads {
       const ref = new TextDecoder().decode(write.field);
       const held = based.get(ref);
       const key = batchedKey(record.counter, ref);
-      if (held?.text !== undefined) {
-        if (write.edits.kind === "resolved")
-          this.batch.set(key, {
-            kind: "text",
-            folded: {
-              counter: record.counter,
-              base: write.base,
-              pin: held.pin ?? write.base,
-              edits: write.edits.edits,
-            },
-          });
-      } else if (held !== undefined)
+      // A text's write is resolved whether or not the record read the field (a blind write, or
+      // the insert that starts it), and a later batch-mate's `B` folds it either way.
+      if (write.edits.kind === "resolved")
+        this.batch.set(key, {
+          kind: "text",
+          folded: {
+            counter: record.counter,
+            base: write.base,
+            pin: held?.pin ?? write.base,
+            edits: write.edits.edits,
+          },
+        });
+      else if (held !== undefined && held.text === undefined)
         this.batch.set(key, {
           kind: "state",
           own: {
