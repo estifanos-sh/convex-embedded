@@ -209,7 +209,7 @@ pub(super) fn doc_scan_run(
     let Some(bounds) = filter else {
         return txn.driver.keys(&mut |keys| {
             keys.documents(&runtime.def.name, &identity, &runtime.layout)
-                .scan(&runtime.def, &scan, bodies, visit)
+                .scan(&scan, bodies, visit)
         });
     };
     let (lower, upper) = match bounds {

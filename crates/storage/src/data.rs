@@ -62,11 +62,13 @@ pub(crate) struct Data {
     columns: Vec<Column>,
 }
 
-/// A declared column: the dotted path of the field it reads, and its place in declaration order.
+/// A declared column: the dotted path of the field it reads, its place in declaration order, and
+/// the table whose ids the schema types its values as, which its keys pack.
 #[derive(Clone, Debug)]
 struct Column {
     field: Arc<str>,
     at: usize,
+    ids: Option<Arc<str>>,
 }
 
 impl Data {
@@ -89,9 +91,16 @@ impl Data {
             .columns
             .iter()
             .enumerate()
-            .map(|(at, column)| Column {
-                field: Arc::from(column.field.as_deref().unwrap_or(&column.name)),
-                at,
+            .map(|(at, column)| {
+                let field = column.field.as_deref().unwrap_or(&column.name);
+                Column {
+                    field: Arc::from(field),
+                    at,
+                    ids: table
+                        .document
+                        .as_ref()
+                        .and_then(|document| Self::ids(document, field)),
+                }
             })
             .collect();
         columns.sort_by(|left, right| Self::head(&left.field).cmp(Self::head(&right.field)));
@@ -104,6 +113,46 @@ impl Data {
 
     pub(crate) const fn id(&self) -> u32 {
         self.id
+    }
+
+    /// The table whose ids the validator `document` types the field at the dotted `path` as:
+    /// an id of one table, alone or beside null. A missing field keys as undefined, so an
+    /// optional one is typed as its value is.
+    fn ids(document: &Value, path: &str) -> Option<Arc<str>> {
+        let mut validator = document;
+        for name in path.split('.') {
+            if validator.get("type").and_then(Value::as_str) != Some("object") {
+                return None;
+            }
+            validator = validator.get("value")?.get(name)?.get("fieldType")?;
+        }
+        let members = match validator.get("type").and_then(Value::as_str)? {
+            "union" => validator.get("value")?.as_array()?,
+            _ => std::slice::from_ref(validator),
+        };
+        let mut table = None;
+        for member in members {
+            match member.get("type").and_then(Value::as_str)? {
+                "null" => {}
+                "id" => {
+                    let named = member.get("tableName").and_then(Value::as_str)?;
+                    if table.is_some_and(|held| held != named) {
+                        return None;
+                    }
+                    table = Some(named);
+                }
+                _ => return None,
+            }
+        }
+        table.map(Arc::from)
+    }
+
+    /// The table whose ids the schema types the declared column `at`'s values as.
+    pub(crate) fn column_ids(&self, at: usize) -> Option<Arc<str>> {
+        self.columns
+            .iter()
+            .find(|column| column.at == at)
+            .and_then(|column| column.ids.clone())
     }
 
     pub(crate) const fn shape(&self) -> &Arc<Shape> {
@@ -204,7 +253,7 @@ impl Data {
             {
                 let start = out.len();
                 match Self::at(&column.field, value)? {
-                    Some(value) => Self::key(value, out)?,
+                    Some(value) => Self::key(value, out, column.ids.as_deref())?,
                     None => ColValue::Undefined.write_key(out),
                 }
                 Doc::slot(out, slots, column.at, start);
@@ -220,8 +269,13 @@ impl Data {
         Ok(())
     }
 
-    /// Appends the order key of the value encoded as `value`, as [`ColValue::encode_key`] keys it.
-    pub(crate) fn key(value: &[u8], out: &mut Vec<u8>) -> Result<(), StorageError> {
+    /// Appends the order key of the value encoded as `value`, as [`ColValue::write_key_in`] keys
+    /// it in a column whose text is keyed as `ids` says.
+    pub(crate) fn key(
+        value: &[u8],
+        out: &mut Vec<u8>,
+        ids: Option<&str>,
+    ) -> Result<(), StorageError> {
         let mut input = Reader::new(value);
         let column = match input.byte().map_err(refused)? {
             Tag::NULL => ColValue::Null,
@@ -231,12 +285,12 @@ impl Data {
             Tag::FLOAT64 => ColValue::Real(input.f64().map_err(refused)?),
             Tag::COMMIT_TS => ColValue::PendingCommitTs,
             Tag::STRING => {
-                ColValue::write_text(out, input.slice().map_err(refused)?);
+                ColValue::write_text_in(out, input.slice().map_err(refused)?, ids);
                 return Ok(());
             }
             _ => return Err(unindexable()),
         };
-        column.write_key(out);
+        column.write_key_in(out, ids);
         Ok(())
     }
 

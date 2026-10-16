@@ -11,12 +11,15 @@
 //!
 //! A creation time is its real's eight order-key bytes. An id the runtime minted for the table
 //! (`<table>|<32 hex>`) is its sixteen bytes after a tag, and any other id its text after another
-//! tag. A declared column is its value's order key (`ColValue::encode_key`) as a byte field, so
-//! keys order as the values do. The row keeps no copy of its index keys: an update or delete
+//! tag. A declared column is its value's order key (`ColValue::write_key_in`) as a byte field, so
+//! keys order as the values do; in a column the schema types as ids of one table, an id that
+//! table's runtime minted is its sixteen bytes there too, and any other text sorts among them as
+//! its text does. The row keeps no copy of its index keys: an update or delete
 //! derives the old ones from the stored data, so an entry the write leaves unchanged is not
 //! rewritten.
 
 use std::ops::Bound;
+use std::sync::Arc;
 
 use super::key::{Fields, Key};
 use super::names::Kind;
@@ -82,12 +85,14 @@ pub(crate) struct Doc {
 /// it makes.
 pub(crate) type Bodies<'b> = dyn FnMut(&Found, usize, &[u8]) -> Result<bool, StorageError> + 'b;
 
-/// A column a hit's key holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Column {
+/// A column a path orders by and its hits' keys hold.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Column {
     Time,
     Id,
-    Value,
+    /// A declared column, with the table whose ids the schema types its values as, which its
+    /// keys pack.
+    Value(Option<Arc<str>>),
 }
 
 /// The documents a scan found, in its order, and how many of the first of them it read the bodies
@@ -104,16 +109,9 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    fn new(columns: &[&str]) -> Self {
+    fn new(columns: &[Column]) -> Self {
         Self {
-            columns: columns
-                .iter()
-                .map(|name| match *name {
-                    CREATION_TIME => Column::Time,
-                    ID => Column::Id,
-                    _ => Column::Value,
-                })
-                .collect(),
+            columns: columns.to_vec(),
             ..Self::default()
         }
     }
@@ -139,7 +137,7 @@ impl Found {
                     read_id(&mut fields, "")?;
                     Ok(ColValue::Text(self.id(hit).to_owned()))
                 }
-                Column::Value => ColValue::decode_key(&fields.bytes()?)
+                Column::Value(ids) => ColValue::decode_key_in(&fields.bytes()?, ids.as_deref())
                     .ok_or_else(|| decoded("a document order key")),
             })
             .collect()
@@ -174,10 +172,10 @@ impl Found {
         let id = self.ids.len();
         let mut creation_time = None;
         for at in 0..width(path, self.columns.len()) {
-            match self.columns[at] {
+            match &self.columns[at] {
                 Column::Time => creation_time = Some(read_time(&mut fields)?),
                 Column::Id => read_id_into(&mut fields, table, &mut self.ids)?,
-                Column::Value => fields.skip()?,
+                Column::Value(_) => fields.skip()?,
             }
         }
         let fields = key.get(skip..).unwrap_or_default();
@@ -315,21 +313,18 @@ impl Layout {
             })
     }
 
-    /// The columns a path orders by, each a physical column name.
-    pub(crate) fn columns<'a>(&self, def: &'a TableDef, path: Path) -> Vec<&'a str> {
+    /// The columns a path orders by.
+    pub(crate) fn columns(&self, path: Path) -> Vec<Column> {
         match path {
-            Path::Rows => vec![CREATION_TIME, ID],
-            Path::Ids => vec![ID, CREATION_TIME],
+            Path::Rows => vec![Column::Time, Column::Id],
+            Path::Ids => vec![Column::Id, Column::Time],
             Path::Index(at) => self.indexes[at]
                 .columns
                 .iter()
                 .map(|source| match source {
-                    Source::CreationTime => CREATION_TIME,
-                    Source::Id => ID,
-                    Source::Column(at) => def
-                        .columns
-                        .get(*at)
-                        .map_or("", |column| column.name.as_str()),
+                    Source::CreationTime => Column::Time,
+                    Source::Id => Column::Id,
+                    Source::Column(at) => Column::Value(self.data.column_ids(*at)),
                 })
                 .collect(),
         }
@@ -422,18 +417,22 @@ fn read_time(fields: &mut Fields<'_>) -> Result<f64, StorageError> {
     }
 }
 
-/// `key` extended by `value` as the physical column `name` of `table` holds it. A bound of
+/// `key` extended by `value` as the physical column `column` of `table` holds it. A bound of
 /// another type than the column holds sorts below or above every key, as its type does.
-fn column(key: Key, table: &str, name: &str, value: &ColValue) -> Key {
-    match (name, value) {
-        (CREATION_TIME, ColValue::Real(real)) => key.fixed(&time(*real)),
-        (CREATION_TIME, ColValue::Integer(int)) => key.fixed(&time(crate::clock::float(*int))),
-        (CREATION_TIME, ColValue::Undefined | ColValue::Null) => key.fixed(&[0; 8]),
-        (CREATION_TIME, _) => key.fixed(&[0xFF; 8]),
-        (ID, ColValue::Text(id)) => id_field(key, table, id),
-        (ID, ColValue::Undefined | ColValue::Null) => key.tag(0),
-        (ID, _) => key.tag(0xFF),
-        _ => key.bytes(&value.encode_key()),
+fn column(key: Key, table: &str, column: &Column, value: &ColValue) -> Key {
+    match (column, value) {
+        (Column::Time, ColValue::Real(real)) => key.fixed(&time(*real)),
+        (Column::Time, ColValue::Integer(int)) => key.fixed(&time(crate::clock::float(*int))),
+        (Column::Time, ColValue::Undefined | ColValue::Null) => key.fixed(&[0; 8]),
+        (Column::Time, _) => key.fixed(&[0xFF; 8]),
+        (Column::Id, ColValue::Text(id)) => id_field(key, table, id),
+        (Column::Id, ColValue::Undefined | ColValue::Null) => key.tag(0),
+        (Column::Id, _) => key.tag(0xFF),
+        (Column::Value(ids), _) => {
+            let mut bytes = Vec::with_capacity(17);
+            value.write_key_in(&mut bytes, ids.as_deref());
+            key.bytes(&bytes)
+        }
     }
 }
 
@@ -961,7 +960,6 @@ impl Documents<'_, '_> {
     /// The documents a scan finds, in its order, the first `bodies` of them read into `visit`.
     pub(crate) fn scan(
         &mut self,
-        def: &TableDef,
         scan: &Scan,
         bodies: usize,
         visit: &mut Bodies<'_>,
@@ -969,7 +967,7 @@ impl Documents<'_, '_> {
         let Some(prefix) = self.partition(false)? else {
             return Ok(Found::default());
         };
-        let columns = self.layout.columns(def, scan.path);
+        let columns = self.layout.columns(scan.path);
         let base = match scan.path {
             Path::Rows => prefix.clone().tag(ORDER),
             Path::Ids => prefix.clone().tag(ROWS),
@@ -1084,7 +1082,7 @@ impl Documents<'_, '_> {
         let rows = prefix.clone().tag(ROWS);
         let skip = rows.as_bytes().len();
         let table = self.table;
-        let mut found = Found::new(&[ID, CREATION_TIME]);
+        let mut found = Found::new(&[Column::Id, Column::Time]);
         for tag in [MINTED, NAMED] {
             let base = rows.clone().tag(tag);
             let Some((from, to)) = id_span(table, &base, tag, lower, upper) else {
@@ -1125,13 +1123,13 @@ impl Documents<'_, '_> {
         let after = scan.after.as_ref().map(|after| {
             after
                 .iter()
-                .zip([CREATION_TIME, ID])
-                .fold(Key::default(), |key, (value, name)| {
-                    column(key, table, name, value)
+                .zip([Column::Time, Column::Id])
+                .fold(Key::default(), |key, (value, physical)| {
+                    column(key, table, &physical, value)
                 })
                 .into_bytes()
         });
-        let mut out = Found::new(&[CREATION_TIME, ID]);
+        let mut out = Found::new(&[Column::Time, Column::Id]);
         for (key, hit) in keyed
             .iter()
             .filter(|(key, _)| {
@@ -1295,7 +1293,7 @@ impl Documents<'_, '_> {
                 "a search result names a missing partition".to_owned(),
             ));
         };
-        let mut out = Found::new(&[CREATION_TIME, ID]);
+        let mut out = Found::new(&[Column::Time, Column::Id]);
         for (id, creation_time) in found {
             let key = id_field(Key::default().fixed(&time(*creation_time)), self.table, id);
             let start = out.ids.len();
@@ -1465,15 +1463,15 @@ fn width(path: Path, columns: usize) -> usize {
 fn range(
     base: &Key,
     table: &str,
-    columns: &[&str],
+    columns: &[Column],
     scan: &Scan,
 ) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
     let at = |values: &[ColValue]| {
         values
             .iter()
             .zip(columns)
-            .fold(base.clone(), |key, (value, name)| {
-                column(key, table, name, value)
+            .fold(base.clone(), |key, (value, physical)| {
+                column(key, table, physical, value)
             })
     };
     let equal = at(&scan.equal);

@@ -459,14 +459,26 @@ fn bootstrap() -> Vec<(String, Vec<u8>)> {
 }
 
 fn string() -> value::Value {
-    value::Value::Object(::value::Object::from([
+    field(value::Value::Object(::value::Object::from([(
+        "type".to_owned(),
+        value::Value::String("string".to_owned()),
+    )])))
+}
+
+/// A field whose values the schema types as ids of [`TABLE`], so an index keys them packed.
+fn id() -> value::Value {
+    field(value::Value::Object(::value::Object::from([
+        ("type".to_owned(), value::Value::String("id".to_owned())),
         (
-            "fieldType".to_owned(),
-            value::Value::Object(::value::Object::from([(
-                "type".to_owned(),
-                value::Value::String("string".to_owned()),
-            )])),
+            "tableName".to_owned(),
+            value::Value::String(TABLE.to_owned()),
         ),
+    ])))
+}
+
+fn field(validator: value::Value) -> value::Value {
+    value::Value::Object(::value::Object::from([
+        ("fieldType".to_owned(), validator),
         ("optional".to_owned(), value::Value::Boolean(false)),
     ]))
 }
@@ -478,6 +490,7 @@ fn document() -> value::Value {
         (
             "value".to_owned(),
             value::Value::Object(::value::Object::from([
+                ("parent".to_owned(), id()),
                 ("status".to_owned(), string()),
                 ("title".to_owned(), string()),
             ])),
@@ -489,17 +502,30 @@ fn table() -> TableDef {
     TableDef {
         name: TABLE.to_owned(),
         placement: TablePlacement::Replicated,
-        columns: vec![ColumnDef {
-            name: "status".to_owned(),
-            field: None,
-        }],
+        columns: vec![
+            ColumnDef {
+                name: "status".to_owned(),
+                field: None,
+            },
+            ColumnDef {
+                name: "parent".to_owned(),
+                field: None,
+            },
+        ],
         merge_fields: Vec::new(),
         document: Some(document()),
-        indexes: vec![IndexDef {
-            name: "by_status".to_owned(),
-            fields: vec!["status".to_owned()],
-            columns: None,
-        }],
+        indexes: vec![
+            IndexDef {
+                name: "by_status".to_owned(),
+                fields: vec!["status".to_owned()],
+                columns: None,
+            },
+            IndexDef {
+                name: "by_parent".to_owned(),
+                fields: vec!["parent".to_owned()],
+                columns: None,
+            },
+        ],
         search_indexes: vec![IndexDef {
             name: "search_title".to_owned(),
             fields: vec!["title".to_owned(), "status".to_owned()],
@@ -550,6 +576,10 @@ fn document_write(keys: &mut Keys<'_>) -> Result<(), StorageError> {
     let def = table();
     let layout = Layout::new(&def);
     let fields = value::Object::from([
+        (
+            "parent".to_owned(),
+            value::Value::String(format!("{TABLE}|{}", "0f".repeat(16))),
+        ),
         ("status".to_owned(), value::Value::String("open".to_owned())),
         (
             "title".to_owned(),

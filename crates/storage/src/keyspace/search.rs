@@ -172,7 +172,7 @@ pub(crate) fn filter_key(value: Option<&[u8]>) -> Vec<u8> {
     match value {
         None => crate::types::ColValue::Undefined.write_key(&mut key),
         Some(value) => {
-            if Data::key(value, &mut key).is_err() {
+            if Data::key(value, &mut key, None).is_err() {
                 return vec![0xFF, 0xFF];
             }
         }
