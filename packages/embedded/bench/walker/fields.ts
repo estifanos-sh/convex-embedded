@@ -17,6 +17,7 @@ import { Writer as Bytes } from "../../src/lib/writer";
 import { Id, type Writer } from "../../src/sequence/id";
 import type { Own } from "../../src/sequence/lanes";
 import type { Canon, Change, Edit as Positional, Path } from "../../src/sequence/op";
+import { Pager } from "../../src/sequence/digest";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Field } from "../../src/sequence/v2/field";
@@ -25,11 +26,59 @@ import { FOLD, Integrate } from "../../src/sequence/v2/integrate";
 import { Keyed, type KeyedEdit } from "../../src/sequence/v2/keyed";
 import { Mint } from "../../src/sequence/v2/mint";
 import { type Edit, Op } from "../../src/sequence/v2/ops";
-import type { Order, Spot } from "../../src/sequence/v2/order";
+import { type Order, OrderPage, type Spot } from "../../src/sequence/v2/order";
+import { type Key, Memory, type Nodes, type Page } from "../../src/sequence/v2/store";
 import { Tag } from "../../src/sequence/v2/tag";
 import type { Placed, Placing } from "../../src/sequence/v2/text";
-import { Hashes } from "../../src/sequence/v2/view";
+import { Hashes, ViewPage } from "../../src/sequence/v2/view";
 import { short } from "./sim";
+
+/**
+ * A page store that keeps each page as its bytes decode, and counts the pages whose bytes do not
+ * come back the same.
+ */
+class Coded implements Nodes {
+  readonly memory = new Memory();
+  differ = 0;
+
+  read(key: Key): Page {
+    return this.memory.read(key);
+  }
+
+  write(page: Page): Key {
+    const bytes = page.encode();
+    let read: Page | undefined;
+    try {
+      read = page.tree === "order" ? OrderPage.decode(bytes) : ViewPage.decode(bytes);
+    } catch {
+      read = undefined;
+    }
+    if (read !== undefined && Values.bytes(read.encode(), bytes) === 0)
+      return this.memory.write(read);
+    this.differ += 1;
+    return this.memory.write(page);
+  }
+
+  retire(key: Key): void {
+    this.memory.retire(key);
+  }
+
+  drop(key: Key): void {
+    this.memory.drop(key);
+  }
+}
+
+/** A field's value as its one encoding, or `undefined` when it does not render. */
+const rendered = (field: Field): Uint8Array | undefined => {
+  try {
+    return Values.encode(field.value());
+  } catch {
+    return undefined;
+  }
+};
+
+const same = (a: Uint8Array | undefined, b: Uint8Array | undefined): boolean =>
+  a === undefined || b === undefined ? a === b : Values.bytes(a, b) === 0;
 
 /** A merged record as the candidate keeps it for later folds. */
 interface Folded {
@@ -55,6 +104,10 @@ export class Gates {
   drops = 0;
   purges = 0;
   kept = 0;
+  /** Pages the reopens wrote, and reopened fields that did not hold what the head did. */
+  pages = 0;
+  reopens = 0;
+  reopenDiffer = 0;
   checks = 0;
   wrong = 0;
   flags = 0;
@@ -137,7 +190,7 @@ export class Candidate {
   readonly gates = new Gates();
   /** One line per placement, collection and expiry, when kept. */
   trace: string[] | undefined;
-  readonly #field: Field;
+  #field: Field;
   readonly #follower: Field;
   readonly #versions = new Map<number, Field>();
   readonly #folded = new Map<string, Map<number, Folded>>();
@@ -158,6 +211,8 @@ export class Candidate {
   /** Each placed row's base, for the drop rule's `low`. */
   readonly #bases: number[] = [];
   readonly #hashes = new Hashes();
+  /** The pages the head's reopens wrote, every version kept, each through its codec. */
+  readonly #store = new Coded();
 
   constructor(readonly kind: Kind) {
     this.#field = new Field(kind);
@@ -442,6 +497,7 @@ export class Candidate {
     const head = this.#seq + 1;
     let low = Number.POSITIVE_INFINITY;
     for (const base of this.#bases.slice(floor)) low = Math.min(low, base);
+    this.#dropped(head, floor, low);
     let list;
     try {
       list = this.#field.list(path);
@@ -694,17 +750,139 @@ export class Candidate {
     });
   }
 
+  /**
+   * The drops `Field.drops` allows at the head, applied to a copy of it and purged at the head:
+   * their ops, the tombstones left, and the frames the copy holds.
+   */
+  #dropped(head: number, floor: number, low: number): void {
+    const trace = this.trace;
+    if (trace === undefined) return;
+    const copy = this.#field.clone();
+    let bytes: Uint8Array;
+    let tombstones: number;
+    try {
+      const ops = copy.drops(floor, low);
+      bytes = Bytes.encode((out) => {
+        for (const op of ops) op.write(out);
+      });
+      ops.forEach((op, index) => copy.apply(op, new Tag(head, index), undefined));
+      copy.purge(head);
+      tombstones = copy.tombstones();
+    } catch (error) {
+      this.gates.errors += 1;
+      this.gates.fail("error", `drops: ${message(error)}`);
+      return;
+    }
+    const [overrides, marks] = copy.frames();
+    trace.push(
+      `v2 drops head=${head} ops=${short(bytes)} tombstones=${tombstones}/${this.#field.tombstones()} frames=${overrides.length}/${marks.length}`,
+    );
+  }
+
+  /**
+   * The head written to pages (the pages changed since its last reopen, at the head's seq) and
+   * opened from them again, as a reopened store opens its field: the reopened field must render,
+   * root and hold its lists as the head did, and it carries on as the head.
+   */
+  reopen(): void {
+    const gates = this.gates;
+    gates.reopens += 1;
+    this.#store.memory.stamp(this.#seq);
+    const writes = this.#store.memory.counts[1];
+    let tops: Uint8Array;
+    try {
+      tops = this.#field.persist(this.#store, new Hashes());
+    } catch (error) {
+      gates.errors += 1;
+      gates.fail("error", `persist: ${message(error)}`);
+      return;
+    }
+    const pages = this.#store.memory.counts[1] - writes;
+    gates.pages += pages;
+    gates.reopenDiffer += this.#store.differ;
+    this.#store.differ = 0;
+    let opened: Field;
+    try {
+      opened = Field.open(this.kind, this.#store, tops);
+    } catch (error) {
+      gates.reopenDiffer += 1;
+      gates.fail("reopen", `open at ${this.#seq}: ${message(error)}`);
+      return;
+    }
+    const root = (field: Field): Uint8Array | undefined => {
+      try {
+        return field.root(new Hashes());
+      } catch {
+        return undefined;
+      }
+    };
+    const path = this.#listPath();
+    const runs = (field: Field): string | undefined => {
+      if (path === undefined) return "";
+      try {
+        return field
+          .list(path)
+          .siblings()
+          .map((sibling) => {
+            let held: string;
+            try {
+              held = Bytes.encode((out) => {
+                for (const run of sibling.order.runs()) run.write(out);
+              }).join(",");
+            } catch {
+              held = "error";
+            }
+            return [sibling.parent?.key ?? "", `${held}|${sibling.overrides.length}`] as const;
+          })
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+          .map(([parent, held]) => `${parent}:${held}`)
+          .join(";");
+      } catch {
+        return undefined;
+      }
+    };
+    const held =
+      same(rendered(opened), rendered(this.#field)) &&
+      same(root(opened), root(this.#field)) &&
+      runs(opened) === runs(this.#field);
+    if (this.trace !== undefined) {
+      let projected: string;
+      try {
+        projected = short(new Pager().root(this.#field.project()));
+      } catch {
+        projected = "error";
+      }
+      this.trace.push(
+        `v2 reopen seq=${this.#seq} tops=${short(tops)} pages=${pages} projected=${projected} same=${held}`,
+      );
+    }
+    if (held) this.#field = opened;
+    else {
+      gates.reopenDiffer += 1;
+      gates.fail("reopen", `a reopen at ${this.#seq} holds otherwise`);
+    }
+  }
+
   /** The gates' counts, as `kinds v2` ends a history's trace. */
   summary(): string {
     const g = this.gates;
-    return `v2 end placements=${g.placements} b=${g.checked - g.b}/${g.checked} ops=${g.mismatches} renders=${g.renders} follower=${g.follower} roots=${g.roots - g.parted}/${g.roots} errors=${g.errors} expired=${g.expired} drops=${g.drops} purges=${g.purges} kept=${g.kept} g4=${g.checks - g.wrong}/${g.checks} flags=${g.flags}/${g.eager} breaks=${g.breaks} exempt=${g.exempt}`;
+    return `v2 end placements=${g.placements} b=${g.checked - g.b}/${g.checked} ops=${g.mismatches} renders=${g.renders} follower=${g.follower} roots=${g.roots - g.parted}/${g.roots} errors=${g.errors} expired=${g.expired} drops=${g.drops} purges=${g.purges} kept=${g.kept} reopens=${g.reopens - g.reopenDiffer}/${g.reopens} g4=${g.checks - g.wrong}/${g.checks} flags=${g.flags}/${g.eager} breaks=${g.breaks} exempt=${g.exempt}`;
   }
 
   /** Whether a gate failed: what `kinds v2` fails a history on. */
   get failed(): boolean {
     const g = this.gates;
     return (
-      g.b + g.mismatches + g.renders + g.follower + g.parted + g.errors + g.wrong + g.breaks > 0
+      g.b +
+        g.mismatches +
+        g.renders +
+        g.follower +
+        g.parted +
+        g.errors +
+        g.wrong +
+        g.breaks +
+        g.reopenDiffer >
+      0
     );
   }
 }

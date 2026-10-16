@@ -135,6 +135,141 @@ fn pages(writer: Writer) {
     }
 }
 
+/// One write of `value` onto `field` as a device authors it: its base projected, its changes
+/// renumbered to the record's mint walk, then resolved; the field's value after it.
+fn wrote(
+    field: &mut v2::Field,
+    value: &Value,
+    writer: Writer,
+    clock: &mut u64,
+    name: &str,
+) -> Option<Value> {
+    let out = (|| -> Result<Value, sequence::Error> {
+        let state = field.project()?;
+        let mut changes = Diff::edits(&state, value, writer, *clock)?;
+        line(&format!("field.{name}.diff"), &Edit::bytes(&changes));
+        v2::Mint::renumber(&mut changes, writer, *clock);
+        line(&format!("field.{name}.renumbered"), &Edit::bytes(&changes));
+        let placing = v2::Placing {
+            writer,
+            base: 0,
+            pin: 0,
+            seq: v2::FOLD + 1,
+            own: true,
+            names: false,
+        };
+        let mut mint = v2::Mint::new(writer, *clock);
+        let edits = field.resolve(&changes, &placing, &mut mint)?;
+        *clock = mint.clock;
+        let mut bytes = value::Writer::new();
+        for edit in &edits {
+            edit.write(&mut bytes);
+        }
+        line(&format!("field.{name}.edits"), &bytes.finish());
+        line(
+            &format!("field.{name}.root"),
+            &field.root(&mut v2::Hashes::default())?,
+        );
+        field.value()
+    })();
+    match out {
+        Ok(rendered) => {
+            line(&format!("field.{name}.value"), &rendered.encode());
+            Some(rendered)
+        }
+        Err(sequence::Error::Limit(_)) => {
+            println!("field.{name} limitExceeded");
+            None
+        }
+        Err(_) => {
+            println!("field.{name} refused");
+            None
+        }
+    }
+}
+
+/// A document of every kind written through the write law onto a v2 field (a move and items it
+/// places in one write), written to pages and opened again; and a tree whose merge would render
+/// past Convex's nesting bound.
+fn persisted(writer: Writer) {
+    let block = |body: &str, children: Vec<Value>| {
+        object(vec![
+            ("body", string(body)),
+            ("children", Value::Array(children)),
+        ])
+    };
+    let kind = Kind::Map(vec![
+        (
+            "blocks".to_owned(),
+            Kind::Tree(Box::new(Kind::Map(vec![("body".to_owned(), Kind::Text)]))),
+        ),
+        ("n".to_owned(), Kind::Count),
+        ("tags".to_owned(), Kind::Set),
+    ]);
+    let Ok(mut field) = v2::Field::new(&kind) else {
+        println!("field refused");
+        return;
+    };
+    let mut clock = 1000;
+    let first = object(vec![
+        (
+            "blocks",
+            Value::Array(vec![
+                block("a", vec![block("b", Vec::new())]),
+                block("c", Vec::new()),
+            ]),
+        ),
+        ("n", Value::Float64(2.0)),
+        ("plain", string("x")),
+        ("tags", Value::Array(vec![string("t")])),
+    ]);
+    let Some(rendered) = wrote(&mut field, &first, writer, &mut clock, "first") else {
+        return;
+    };
+    let Some(Value::Array(blocks)) = rendered.get("blocks").cloned() else {
+        println!("field refused");
+        return;
+    };
+    let mut moved = blocks.into_iter().rev().collect::<Vec<_>>();
+    moved.push(block("d", vec![block("e", Vec::new())]));
+    let second = object(vec![
+        ("blocks", Value::Array(moved)),
+        ("n", Value::Float64(5.0)),
+        ("plain", string("y")),
+        ("tags", Value::Array(vec![string("t"), string("u")])),
+    ]);
+    if wrote(&mut field, &second, writer, &mut clock, "second").is_none() {
+        return;
+    }
+    let mut memory = v2::Memory::default();
+    memory.stamp(1);
+    let Ok(tops) = field.persist(&mut memory, &mut v2::Hashes::default()) else {
+        println!("field.persist refused");
+        return;
+    };
+    line("field.tops", &tops);
+    match v2::Field::open(&kind, &memory, &tops)
+        .and_then(|mut opened| Ok((opened.value()?, opened.root(&mut v2::Hashes::default())?)))
+    {
+        Ok((value, root)) => {
+            line("field.opened", &value.encode());
+            line("field.opened.root", &root);
+        }
+        Err(_) => println!("field.opened refused"),
+    }
+    let tree = Kind::Tree(Box::new(Kind::Map(Vec::new())));
+    let Ok(mut deep) = v2::Field::new(&tree) else {
+        println!("field refused");
+        return;
+    };
+    let mut nested = Value::Array(Vec::new());
+    for _ in 0..40 {
+        nested = Value::Array(vec![object(vec![("children", nested)])]);
+    }
+    let mut clock = 5000;
+    wrote(&mut deep, &nested, writer, &mut clock, "deep");
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one fixture per message form, spelled out"
@@ -737,6 +872,7 @@ fn main() {
         line(&format!("remembered.{name}"), &remembering.root(&state));
         line(&format!("render.{name}"), &state.render(&[]).encode());
     }
+    persisted(writer);
     // A text paged through the store's port reaches the root a whole state's digest does.
     let text: String = (0..600u32)
         .filter_map(|at| char::from_u32(97 + at % 26))

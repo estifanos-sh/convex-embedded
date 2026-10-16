@@ -40,6 +40,39 @@ const same = (a: Id | undefined, b: Id | undefined): boolean =>
   a === undefined ? b === undefined : a.equals(b);
 
 export class Lane {
+  /**
+   * The overrides and own-authored-delete marks an order's runs carry, which a container opened
+   * from its pages indexes for its frames and its expiry.
+   */
+  static indexed(this: void, order: Order): readonly [Override[], Mark[]] {
+    const overrides: Override[] = [];
+    const marks: Mark[] = [];
+    for (const run of order.runs()) {
+      const under = run.under;
+      if (under !== undefined)
+        overrides.push({
+          writer: run.author,
+          first: run.first,
+          under,
+          placed: run.placed,
+          pin: run.extra?.pin ?? 0,
+        });
+      for (const [writer, seq] of run.authored)
+        marks.push({ writer, seq, first: run.first, last: run.last });
+    }
+    return [overrides, marks];
+  }
+
+  /** What the writers' overrides carry or name, by id key: no purge takes it (FIX 3). */
+  static overridden(this: void, overrides: readonly Override[]): Set<string> {
+    const out = new Set<string>();
+    for (const held of overrides) {
+      out.add(held.first.key);
+      if (held.under.kind === "after") out.add(held.under.id.key);
+    }
+    return out;
+  }
+
   constructor(private readonly held: Laned) {}
 
   /** `placing.writer`'s branch as the record reads it. */
@@ -207,6 +240,7 @@ export class Lane {
             }
             run.settle();
           });
+        gone += 1;
       } else marks.push(mark);
     }
     held.marks = marks;

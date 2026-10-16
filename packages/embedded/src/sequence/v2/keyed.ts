@@ -92,6 +92,7 @@ export class Keyed {
 }
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /** A map key's leaf name, `lp(key)`. */
 const named = (key: string): Uint8Array => new Grammar().lp(encoder.encode(key)).bytes;
@@ -99,13 +100,13 @@ const named = (key: string): Uint8Array => new Grammar().lp(encoder.encode(key))
 /** The key a map leaf's name spells. */
 const spelled = (name: Uint8Array): Uint8Array => name.subarray(4);
 
-const whole = (name: Uint8Array): Uint8Array => name;
+export const whole = (name: Uint8Array): Uint8Array => name;
 
 /**
  * The leaf at the place `name` orders at among `view`'s leaves, by the key each leaf's name spells
  * (`spell`): its index, and whether it is that leaf.
  */
-function find(
+export function find(
   view: View,
   name: Uint8Array,
   spell: (name: Uint8Array) => Uint8Array,
@@ -158,10 +159,11 @@ export class Mapping {
     this.#stale.add(key);
   }
 
-  #put(key: string, bytes: Uint8Array): void {
+  #put(key: string, bytes: Uint8Array, value: Value | undefined): void {
     const name = named(key);
     const [at, held] = find(this.view, name, spelled);
-    this.view.replace(at, at + (held ? 1 : 0), [new Row(name, 1, bytes, undefined)]);
+    const data = value === undefined ? undefined : Values.encode(value);
+    this.view.replace(at, at + (held ? 1 : 0), [new Row(name, 1, bytes, data)]);
   }
 
   /** Apply an assignment or an unset of a plain key. */
@@ -170,6 +172,7 @@ export class Mapping {
       this.#put(
         edit.key,
         new Grammar().byte(0x05).lp(encoder.encode(edit.key)).byte(0).value(edit.value).bytes,
+        edit.value,
       );
       this.plain.set(edit.key, edit.value);
       return;
@@ -193,10 +196,23 @@ export class Mapping {
       const bytes = new Grammar().byte(0x05).lp(encoder.encode(key));
       const slot = slots.get(key);
       if (slot !== undefined) bytes.raw(slot);
-      this.#put(key, bytes.bytes);
+      this.#put(key, bytes.bytes, undefined);
     }
     this.#stale = new Set();
     return Digest.root(new Grammar().byte(0x05).raw(this.view.digest(hashes)));
+  }
+
+  /** The map a persisted view holds: its plain keys' values beside their leaves. */
+  static open(this: void, view: View, nested: ReadonlyMap<string, number>): Mapping {
+    const map = new Mapping(view, nested);
+    for (const held of view.all()) {
+      const key = decoder.decode(spelled(held.key));
+      if (nested.has(key)) continue;
+      if (held.data === undefined)
+        throw new EmbeddedInvariantError("sequence: a map leaf with no value");
+      map.plain.set(key, Values.decode(held.data));
+    }
+    return map;
   }
 
   /** The nested keys whose leaves a root must rebuild. */

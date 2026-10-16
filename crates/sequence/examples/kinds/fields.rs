@@ -94,6 +94,7 @@ pub(crate) struct Gates {
     pub(crate) kept: u64,
     /// Pages the reopens wrote, and reopened fields that did not hold what the head did.
     pub(crate) pages: u64,
+    pub(crate) reopens: u64,
     pub(crate) reopen_differ: u64,
     pub(crate) retraction_checks: u64,
     pub(crate) wrong: u64,
@@ -626,6 +627,7 @@ impl Candidate {
     /// and opened from them again, as a reopened store opens its field: the reopened field
     /// must render, root and hold its lists as the head did, and it carries on as the head.
     pub(crate) fn reopen(&mut self) {
+        self.gates.reopens += 1;
         self.store.memory.stamp(self.seq);
         let (_, writes) = self.store.memory.counts();
         let mut hashes = Hashes::default();
@@ -637,7 +639,8 @@ impl Candidate {
                 return;
             }
         };
-        self.gates.pages += self.store.memory.counts().1 - writes;
+        let pages = self.store.memory.counts().1 - writes;
+        self.gates.pages += pages;
         self.gates.reopen_differ += std::mem::take(&mut self.store.differ);
         let mut opened = match Field::open(&self.kind, &self.store, &tops) {
             Ok(opened) => opened,
@@ -666,6 +669,17 @@ impl Candidate {
                 };
                 runs(&opened) == runs(&self.head)
             });
+        if let Some(trace) = &mut self.trace {
+            let projected = self.head.project().map_or_else(
+                |_| "error".to_owned(),
+                |state| crate::sim::short(&sequence::Pager::default().root(&state)),
+            );
+            trace.push(format!(
+                "v2 reopen seq={} tops={} pages={pages} projected={projected} same={same}",
+                self.seq,
+                crate::sim::short(&tops)
+            ));
+        }
         if same {
             self.head = opened;
         } else {
@@ -700,6 +714,7 @@ impl Candidate {
             .copied()
             .min()
             .unwrap_or(u64::MAX);
+        self.dropped(head, floor, low);
         let Ok(list) = self.head.list(&path) else {
             return;
         };
@@ -787,6 +802,36 @@ impl Candidate {
         self.versions.insert(head, self.head.clone());
     }
 
+    /// The drops `Field::drops` allows at the head, applied to a copy of it and purged at the
+    /// head: their ops, the tombstones left, and the frames the copy holds.
+    fn dropped(&mut self, head: u64, floor: u64, low: u64) {
+        let Some(trace) = &mut self.trace else { return };
+        let mut copy = self.head.clone();
+        let outcome = (|| -> Result<(Vec<u8>, u64), sequence::Error> {
+            let mut bytes = value::Writer::new();
+            for (index, op) in (0u32..).zip(copy.drops(floor, low)?) {
+                op.write(&mut bytes);
+                copy.apply(&op, Tag::new(head, index), None)?;
+            }
+            copy.purge(head)?;
+            Ok((bytes.finish(), copy.tombstones()))
+        })();
+        let (overrides, marks) = copy.frames();
+        match outcome {
+            Ok((bytes, tombstones)) => trace.push(format!(
+                "v2 drops head={head} ops={} tombstones={tombstones}/{} frames={}/{}",
+                crate::sim::short(&bytes),
+                self.head.tombstones(),
+                overrides.len(),
+                marks.len()
+            )),
+            Err(error) => {
+                self.gates.errors += 1;
+                self.gates.fail("error", format!("drops: {error}"));
+            }
+        }
+    }
+
     /// Expire each writer's overrides and FIX 4 marks its pin has reached.
     pub(crate) fn expire(&mut self, pins: &HashMap<Writer, u64>) {
         let before = self.gates.expired;
@@ -813,7 +858,7 @@ impl Candidate {
     pub(crate) fn summary(&self) -> String {
         let g = &self.gates;
         format!(
-            "v2 end placements={} b={}/{} ops={} renders={} follower={} roots={}/{} errors={} expired={} drops={} purges={} kept={} g4={}/{} flags={}/{} breaks={} exempt={}",
+            "v2 end placements={} b={}/{} ops={} renders={} follower={} roots={}/{} errors={} expired={} drops={} purges={} kept={} reopens={}/{} g4={}/{} flags={}/{} breaks={} exempt={}",
             g.placements,
             g.b_checked - g.b_mismatches,
             g.b_checked,
@@ -827,6 +872,8 @@ impl Candidate {
             g.drops,
             g.purges,
             g.kept,
+            g.reopens - g.reopen_differ,
+            g.reopens,
             g.retraction_checks - g.wrong,
             g.retraction_checks,
             g.flags_max,
@@ -847,6 +894,7 @@ impl Candidate {
             + g.errors
             + g.wrong
             + g.flag_breaks
+            + g.reopen_differ
             > 0
     }
 

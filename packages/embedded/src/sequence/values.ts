@@ -7,6 +7,7 @@
 import { CommitTsPlaceholder, type Value } from "convex/values";
 
 import { Hasher } from "../lib/digest";
+import { Reader } from "../lib/reader";
 import { Domain } from "../lib/domain";
 import { Writer } from "../lib/writer";
 
@@ -84,6 +85,31 @@ export class Values {
 
   static encode(value: Value): Uint8Array {
     return Writer.encode((out) => out.value(value));
+  }
+
+  static decode(bytes: Uint8Array): Value {
+    const reader = new Reader(bytes);
+    const value = reader.value();
+    reader.finish();
+    return value;
+  }
+
+  /** One level for each array or object on the deepest path, as Convex counts it. */
+  static nesting(value: Value): number {
+    let deepest = 0;
+    const stack: [Value, number][] = [[value, 0]];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const [held, depth] = next;
+      if (Array.isArray(held)) for (const item of held) stack.push([item, depth + 1]);
+      else {
+        const fields = Values.object(held);
+        if (fields === undefined) continue;
+        for (const item of Object.values(fields))
+          if (item !== undefined) stack.push([item, depth + 1]);
+      }
+      deepest = Math.max(deepest, depth + 1);
+    }
+    return deepest;
   }
 
   static equal(a: Value | undefined, b: Value | undefined): boolean {

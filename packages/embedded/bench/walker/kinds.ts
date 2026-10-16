@@ -235,6 +235,7 @@ export class Kinds {
           const pins = run.devices.map((device) => [device.writer, device.pin] as const);
           candidate.expire(pins);
           candidate.collect(Math.min(...pins.map(([, pin]) => pin)));
+          candidate.reopen();
         }
       }
       if (broke === undefined)

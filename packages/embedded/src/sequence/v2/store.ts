@@ -14,7 +14,10 @@ import { Codec } from "./codec";
 import type { OrderPage } from "./order";
 import type { ViewPage } from "./view";
 
-export type Tree = "order" | "view" | "marks";
+/** A page's tree: a container's order, its view, a rich text's mark view, or a field's directory. */
+export type Tree = "order" | "view" | "marks" | "directory";
+
+const TREES: readonly Tree[] = ["order", "view", "marks", "directory"];
 
 /**
  * A node's place: its tree, its container (a handle the field numbers its containers by), its
@@ -39,15 +42,14 @@ export class Position {
 
   /** `u8(tree) u32(container) u8(level) lp(anchor)`. */
   write(out: Bytes): void {
-    out.byte(this.tree === "order" ? 0 : this.tree === "view" ? 1 : 2);
+    out.byte(TREES.indexOf(this.tree));
     out.u32(this.container);
     out.byte(this.level);
     out.bytes(this.anchor);
   }
 
   static read(reader: Reader): Position {
-    const tag = reader.tag(3);
-    const tree: Tree = tag === 0 ? "order" : tag === 1 ? "view" : "marks";
+    const tree = TREES[reader.tag(4)] as Tree;
     const container = reader.u32();
     const level = reader.byte();
     return new Position(tree, container, level, reader.bytes().slice());
@@ -133,6 +135,32 @@ export class Pages {
     if (page.tree !== "view")
       throw new EmbeddedInvariantError("sequence: a view key names an order page");
     return page;
+  }
+
+  /** The keys a page names below it. */
+  static children(this: void, page: Page): Key[] {
+    if (page.tree === "order")
+      return page.body.kind === "branch" ? page.body.children.map((child) => child.key) : [];
+    return page.items.flatMap((item) => (item.node.kind === "page" ? [item.node.key] : []));
+  }
+
+  /** Every page `tops` reach, read through `nodes` a level at a time, each handed to `load`. */
+  static walk(
+    this: void,
+    nodes: Nodes,
+    tops: readonly Key[],
+    load: (page: Page, key: Key) => void,
+  ): void {
+    let level = tops;
+    while (level.length > 0) {
+      const next: Key[] = [];
+      for (const key of level) {
+        const page = nodes.read(key);
+        load(page, key);
+        next.push(...Pages.children(page));
+      }
+      level = next;
+    }
   }
 }
 

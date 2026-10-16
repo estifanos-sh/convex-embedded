@@ -27,6 +27,7 @@ import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar, RICH, TEXT } from "../digest";
 import { ID, Id, type Writer } from "../id";
 import type { Change } from "../op";
+import type { Char } from "../state";
 import { Values } from "../values";
 import { Codec } from "./codec";
 import { Collect } from "./collect";
@@ -318,6 +319,29 @@ export class Text {
   }
 
   /**
+   * Its visible scalars in order, each with its id and the marks it renders: what the write law
+   * reads of a text's base.
+   */
+  chars(): Char[] {
+    const ids: Id[] = [];
+    for (const [first, len] of this.order.pieces(0, this.order.visible))
+      for (let offset = 0; offset < len; offset++) ids.push(first.add(offset));
+    const out: Char[] = [];
+    let at = 0;
+    for (const ch of this.render()) {
+      const id = ids[at];
+      if (id === undefined) break;
+      out.push({ id, ch, marks: new Map() });
+      at += 1;
+    }
+    const rich = this.rich;
+    if (rich !== undefined)
+      for (const [from, to, key, value] of rich.render(this.order))
+        for (const char of out.slice(from, to)) char.marks.set(key, value);
+    return out;
+  }
+
+  /**
    * The value it renders: a plain text's string, or a rich text's `{ marks, text }`, its marks
    * `{ from, key, to, value }` by `from`, then key.
    */
@@ -446,6 +470,23 @@ export class Text {
   /** Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5). */
   expire(writer: Writer, pin: number): number {
     return new Lane(this).expire(writer, pin);
+  }
+
+  /** Purge every dropped run no record standing at or past `pin` can read (§8.3): whether it purged any. */
+  purge(pin: number): boolean {
+    const overridden = Lane.overridden(this.overrides);
+    let at = 0;
+    let purged = false;
+    for (;;) {
+      const found = this.order.purgeable(at, pin, overridden);
+      if (found === undefined) return purged;
+      const [next, ready] = found;
+      if (ready === undefined) at = next;
+      else {
+        Collect.purge(this.order, ready[0], ready[1]);
+        purged = true;
+      }
+    }
   }
 
   /** Whether either tree holds the page at `position` loaded. */

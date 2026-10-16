@@ -22,6 +22,7 @@ import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar } from "../digest";
 import { Heap } from "../heap";
 import { Id, Writer } from "../id";
+import { Values } from "../values";
 import type { Change } from "../op";
 import { Codec } from "./codec";
 import { Collect } from "./collect";
@@ -33,10 +34,10 @@ import { Ids, Order, type Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
 import { Run } from "./run";
 import { Slots } from "./slots";
-import type { Nodes } from "./store";
+import { Pages, type Nodes } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
-import type { Mark, Placed, Placing } from "./text";
+import type { Mark, Placed, Placing, Roots } from "./text";
 import { type Hashes, type Leaf, Row, View } from "./view";
 
 export const PLACE = 0x04;
@@ -175,6 +176,13 @@ const pending = (item: Id): Leaf => new Row(item.bytes, 1, new Uint8Array(0), un
 const same = (a: Id | undefined, b: Id | undefined): boolean =>
   a === undefined ? b === undefined : a.equals(b);
 
+/** A sibling list's pages take their container when first written. */
+const UNWRITTEN = 0xffffffff;
+
+/** The container a version's tops write their pages under, when they name a page. */
+export const written = (roots: Roots): number | undefined =>
+  roots.order?.key.position.container ?? roots.view?.container();
+
 /** Lists in Rust's `Option<Id>` order: none first, then by id. */
 const lists = (a: Id | undefined, b: Id | undefined): number => {
   if (a === undefined) return b === undefined ? 0 : -1;
@@ -198,6 +206,8 @@ export class List {
   #valued = new Ids();
   /** Items whose leaf must be rebuilt before a root is read. */
   #stale = new Map<string, Id>();
+  /** Sibling lists changed since they were last written, by their parent's key ("" for none). */
+  #unsaved = new Map<string, Id | undefined>();
   /** What the sibling lists this list may change in place carry as their owner. */
   #owner: object = {};
 
@@ -222,8 +232,13 @@ export class List {
     out.#values = this.#values.clone();
     out.#valued = this.#valued.clone();
     out.#stale = new Map(this.#stale);
+    out.#unsaved = new Map(this.#unsaved);
     this.#owner = {};
     return out;
+  }
+
+  #unsave(parent: Id | undefined): void {
+    this.#unsaved.set(parent?.key ?? "", parent);
   }
 
   /** The list holding placement `key`, when the list holds it. */
@@ -258,14 +273,11 @@ export class List {
 
   /** Sibling list `parent`, made when first named, this list's own to change. */
   #sibling(parent: Id | undefined): Sibling {
+    this.#unsave(parent);
     const slot = this.#slot(parent);
     if (slot !== undefined) return this.#own(slot);
-    const made = new Sibling(
-      parent,
-      new Order(this.container),
-      new View(this.container),
-      this.#owner,
-    );
+    const container = parent === undefined ? this.container : UNWRITTEN;
+    const made = new Sibling(parent, new Order(container), new View(container), this.#owner);
     if (parent !== undefined) this.#siblings.set(parent, this.#lists.push(made));
     return made;
   }
@@ -979,20 +991,24 @@ export class List {
         const children = this.list(item);
         bytes.raw(children === undefined ? Digest.tree(undefined) : children.view.digest(hashes));
       }
+      const value = this.plain ? this.value(item) : undefined;
       this.#sibling(parent).view.replace(spot.visible, spot.visible + 1, [
-        new Row(item.bytes, 1, bytes.bytes, undefined),
+        new Row(item.bytes, 1, bytes.bytes, value === undefined ? undefined : Values.encode(value)),
       ]);
       if (this.tree && parent !== undefined && !done.has(parent.key))
         heap.push([Math.max(depth - 1, 0), parent]);
     }
-    const tree = this.#sibling(undefined).view.digest(hashes);
+    const tree = this.#lists.get(0).view.digest(hashes);
     return Digest.root(new Grammar().byte(tag).raw(tree));
   }
 
   /** A reclaim (§3.5) of every sibling list: `Lane.reattribute`. */
   reattribute(from: Writer, to: Writer): void {
-    for (let slot = 0; slot < this.#lists.length; slot++)
-      this.#own(slot).lane().reattribute(from, to);
+    for (let slot = 0; slot < this.#lists.length; slot++) {
+      const own = this.#own(slot);
+      own.lane().reattribute(from, to);
+      this.#unsave(own.parent);
+    }
   }
 
   /** Every sibling list. */
@@ -1048,25 +1064,118 @@ export class List {
         held.overrides.some(
           (override) => override.writer.equals(writer) && override.placed.seq <= pin,
         ) || held.marks.some((mark) => mark.writer.equals(writer) && mark.seq <= pin);
-      if (reached) gone += this.#own(slot).lane().expire(writer, pin);
+      if (reached) {
+        gone += this.#own(slot).lane().expire(writer, pin);
+        this.#unsave(held.parent);
+      }
     }
     return gone;
   }
 
   /**
-   * Write every sibling list's pages changed since as rows at the store's version. A tree's lists
-   * other than its root take their page positions' container from `spare` when first written.
+   * Purge, in every sibling list, each dropped run no record standing at or past `pin` can read
+   * (§8.3), but an item's first placement that names its newest while that stands.
    */
-  persist(nodes: Nodes, hashes: Hashes, spare: { next: number }): void {
+  collect(pin: number): boolean {
+    let purged = false;
     for (let slot = 0; slot < this.#lists.length; slot++) {
-      const sibling = this.#own(slot);
-      if (slot > 0 && sibling.order.container === this.container) {
-        sibling.order.container = spare.next;
-        sibling.view.container = spare.next;
-        spare.next += 1;
+      const held = this.#lists.get(slot);
+      const overridden = Lane.overridden(held.overrides);
+      let at = 0;
+      for (;;) {
+        const found = this.#lists.get(slot).order.purgeable(at, pin, overridden);
+        if (found === undefined) break;
+        const [next, ready] = found;
+        at = next;
+        if (ready === undefined) continue;
+        const [first, len] = ready;
+        if (this.purge(first, len)) {
+          this.#unsave(held.parent);
+          purged = true;
+        } else at = next + len;
       }
-      sibling.order.persist(nodes);
-      sibling.view.persist(nodes, hashes);
+    }
+    return purged;
+  }
+
+  /**
+   * Write every sibling list's pages changed since as rows at the store's version: each list's
+   * tops, by its parent. A list first written takes its pages' container from `next`, so no two
+   * containers of a field write at one position.
+   */
+  persist(
+    nodes: Nodes,
+    hashes: Hashes,
+    next: { next: number },
+  ): (readonly [Id | undefined, Roots])[] {
+    const unsaved = [...this.#unsaved.values()].sort(lists);
+    this.#unsaved = new Map();
+    const out: (readonly [Id | undefined, Roots])[] = [];
+    for (const parent of unsaved) {
+      const slot = this.#slot(parent);
+      if (slot === undefined) continue;
+      const sibling = this.#own(slot);
+      if (sibling.order.container === UNWRITTEN) {
+        sibling.order.container = next.next;
+        sibling.view.container = next.next;
+        next.next += 1;
+      }
+      out.push([
+        parent,
+        {
+          order: sibling.order.persist(nodes),
+          view: sibling.view.persist(nodes, hashes),
+          marks: undefined,
+        },
+      ]);
+    }
+    return out;
+  }
+
+  /**
+   * A sibling list a persisted version holds, under `parent`: its runs filed by key, its writers'
+   * overrides and marks read off them, and a plain list's values off its leaves.
+   */
+  restore(parent: Id | undefined, nodes: Nodes, roots: Roots, next: { next: number }): void {
+    let container = written(roots);
+    if (container === undefined) {
+      container = next.next;
+      next.next += 1;
+    }
+    const order = Order.open(container, roots.order);
+    const view = View.open(container, roots.view);
+    const tops = [
+      roots.order?.key,
+      roots.view?.node.kind === "page" ? roots.view.node.key : undefined,
+    ];
+    Pages.walk(
+      nodes,
+      tops.filter((key) => key !== undefined),
+      (page, key) => {
+        if (page.tree === "order") order.load(page, key);
+        else view.load(page, key);
+      },
+    );
+    const [overrides, marks] = Lane.indexed(order);
+    for (const run of order.runs()) this.#file(run.first, run.len, parent);
+    if (this.plain)
+      for (const leaf of view.all()) {
+        const item = Id.decode(leaf.key);
+        if (item === undefined)
+          throw new EmbeddedInvariantError("sequence: a list leaf keyed by no id");
+        if (leaf.data === undefined)
+          throw new EmbeddedInvariantError("sequence: a plain list leaf with no value");
+        this.#keep(item, Values.decode(leaf.data));
+      }
+    const sibling = new Sibling(parent, order, view, this.#owner);
+    sibling.overrides = overrides;
+    sibling.marks = marks;
+    this.#unsaved.delete(parent?.key ?? "");
+    const slot = this.#slot(parent);
+    if (slot !== undefined) this.#lists.set(slot, sibling);
+    else {
+      const at = this.#lists.push(sibling);
+      if (parent !== undefined) this.#siblings.set(parent, at);
     }
   }
 

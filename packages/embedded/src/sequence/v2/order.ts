@@ -587,6 +587,64 @@ export class Order {
     this.#tree.write(from, to, { kind: "remove" });
   }
 
+  /** The visible items `from..to`, as id-consecutive pieces in order: each one's first id and length. */
+  pieces(from: number, to: number): (readonly [Id, number])[] {
+    const out: (readonly [Id, number])[] = [];
+    let rank = from;
+    while (rank < to) {
+      const spot = this.seekVisible(rank);
+      if (spot === undefined) break;
+      const count = Math.min(spot.run.len - spot.offset, to - rank);
+      out.push([spot.id, count]);
+      rank += count;
+    }
+    return out;
+  }
+
+  /** Whether it holds a dropped run: one descent by the summaries. */
+  dropped(): boolean {
+    return (
+      this.find(
+        0,
+        this.total,
+        (summary) => summary.dropped > 0,
+        (run) => run.dropped !== undefined,
+        false,
+      ) !== undefined
+    );
+  }
+
+  /**
+   * The first dropped run at or past `from` a purge at `pin` may take (§8.3): dropped and named at
+   * or below the pin, and no override carrying or naming it (FIX 3, `overridden`, by id key).
+   * Answers where the search goes on from, and the run's first id and length when it may.
+   */
+  purgeable(
+    from: number,
+    pin: number,
+    overridden: ReadonlySet<string>,
+  ): readonly [number, readonly [Id, number] | undefined] | undefined {
+    const found = this.find(
+      from,
+      this.total,
+      (summary) => summary.dropped > 0,
+      (run) => run.dropped !== undefined,
+      false,
+    );
+    if (found === undefined) return undefined;
+    const spot = this.seek(found);
+    if (spot === undefined)
+      throw new EmbeddedInvariantError("sequence: a dropped run past the order");
+    const len = spot.run.len - spot.offset;
+    const first = spot.id;
+    let named = false;
+    for (let offset = 0; offset < len && !named; offset++)
+      named = overridden.has(first.add(offset).key);
+    const dropped = spot.run.dropped;
+    const ready = dropped !== undefined && dropped <= pin && spot.run.named <= pin && !named;
+    return ready ? [found, [first, len]] : [found + len, undefined];
+  }
+
   /** Every run in order, each with the tags over it applied: a whole-tree walk. */
   runs(): Run[] {
     return this.#tree.runs();

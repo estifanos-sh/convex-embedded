@@ -6,6 +6,7 @@
 import type { Value } from "convex/values";
 
 import { Hex } from "../../src/lib/digest";
+import { EmbeddedInadmissibleError } from "../../src/lib/error";
 import { recordClaim } from "../../src/sequence/claim";
 import { Diff } from "../../src/sequence/diff";
 import { Digest, Pager } from "../../src/sequence/digest";
@@ -39,6 +40,9 @@ import { Tree } from "../../src/sequence/text/pages";
 import { Pieces } from "../../src/sequence/text/pieces";
 import { Run } from "../../src/sequence/text/visible";
 import { Values } from "../../src/sequence/values";
+import { Field } from "../../src/sequence/v2/field";
+import { FOLD } from "../../src/sequence/v2/integrate";
+import { Mint } from "../../src/sequence/v2/mint";
 import { Edit as Resolved, Op as Canonical } from "../../src/sequence/v2/ops";
 import { decodeRoots, encodeRoots } from "../../src/sequence/v2/roots";
 import { MarkEdit, MarkOp } from "../../src/sequence/v2/marks";
@@ -110,6 +114,116 @@ function pages(writer: Writer, line: (name: string, bytes: Uint8Array) => void):
           if (item.node.kind === "page") stack.push(item.node.key);
     }
   }
+}
+
+type Line = (name: string, bytes: Uint8Array) => void;
+
+/**
+ * One write of `value` onto `field` as a device authors it: its base projected, its changes
+ * renumbered to the record's mint walk, then resolved; the field's value after it.
+ */
+function wrote(
+  field: Field,
+  value: Value,
+  writer: Writer,
+  clock: { at: number },
+  name: string,
+  line: Line,
+  lines: string[],
+): Value | undefined {
+  let rendered: Value;
+  try {
+    const changes = Diff.edits(field.project(), value, writer, clock.at);
+    line(`field.${name}.diff`, editBytes(changes));
+    const renumbered = Mint.renumber(changes, writer, clock.at);
+    line(`field.${name}.renumbered`, editBytes(renumbered));
+    const mint = new Mint(writer, clock.at);
+    const edits = field.resolve(
+      renumbered,
+      { writer, base: 0, pin: 0, seq: FOLD + 1, own: true, names: false },
+      mint,
+    );
+    clock.at = mint.clock;
+    line(
+      `field.${name}.edits`,
+      Bytes.encode((out) => {
+        for (const edit of edits) edit.write(out);
+      }),
+    );
+    line(`field.${name}.root`, field.root(new Hashes()));
+    rendered = field.value();
+  } catch (error) {
+    lines.push(
+      error instanceof EmbeddedInadmissibleError && error.refusal === "limitExceeded"
+        ? `field.${name} limitExceeded`
+        : `field.${name} refused`,
+    );
+    return undefined;
+  }
+  line(`field.${name}.value`, Values.encode(rendered));
+  return rendered;
+}
+
+/**
+ * A document of every kind written through the write law onto a v2 field (a move and items it
+ * places in one write), written to pages and opened again; and a tree whose merge would render past
+ * Convex's nesting bound.
+ */
+function persisted(writer: Writer, line: Line, lines: string[]): void {
+  const block = (body: string, children: Value[]): Value => ({ body, children });
+  const kind: Kind = {
+    kind: "map",
+    fields: [
+      ["blocks", { kind: "tree", item: { kind: "map", fields: [["body", { kind: "text" }]] } }],
+      ["n", { kind: "count" }],
+      ["tags", { kind: "set" }],
+    ],
+  };
+  const field = new Field(kind);
+  const clock = { at: 1000 };
+  const first: Value = {
+    blocks: [block("a", [block("b", [])]), block("c", [])],
+    n: 2,
+    plain: "x",
+    tags: ["t"],
+  };
+  const rendered = wrote(field, first, writer, clock, "first", line, lines);
+  if (rendered === undefined) return;
+  const blocks = Values.get(rendered, "blocks");
+  if (!Array.isArray(blocks)) {
+    lines.push("field refused");
+    return;
+  }
+  const second: Value = {
+    blocks: [...blocks].reverse().concat([block("d", [block("e", [])])]),
+    n: 5,
+    plain: "y",
+    tags: ["t", "u"],
+  };
+  if (wrote(field, second, writer, clock, "second", line, lines) === undefined) return;
+  const memory = new Pages();
+  memory.stamp(1);
+  let tops: Uint8Array;
+  try {
+    tops = field.persist(memory, new Hashes());
+  } catch {
+    lines.push("field.persist refused");
+    return;
+  }
+  line("field.tops", tops);
+  try {
+    const opened = Field.open(kind, memory, tops);
+    const value = Values.encode(opened.value());
+    const root = opened.root(new Hashes());
+    line("field.opened", value);
+    line("field.opened.root", root);
+  } catch {
+    lines.push("field.opened refused");
+  }
+  const deep = new Field({ kind: "tree", item: { kind: "map", fields: [] } });
+  let nested: Value = [];
+  for (let level = 0; level < 40; level++) nested = [{ children: nested }];
+  wrote(deep, nested, writer, { at: 5000 }, "deep", line, lines);
 }
 
 export async function frames(): Promise<string[]> {
@@ -493,6 +607,7 @@ export async function frames(): Promise<string[]> {
     line(`remembered.${name}`, remembering.root(state));
     line(`render.${name}`, Values.encode(state.render([])));
   }
+  persisted(writer, line, lines);
   // A text paged through the store's port reaches the root a whole state's digest does.
   const text = Array.from({ length: 600 }, (_, at) => String.fromCharCode(97 + (at % 26))).join("");
   const memory = new Memory();

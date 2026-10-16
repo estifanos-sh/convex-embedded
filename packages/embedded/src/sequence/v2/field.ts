@@ -8,21 +8,42 @@
  */
 import type { Value } from "convex/values";
 
-import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "../../lib/error";
+import {
+  EmbeddedInadmissibleError,
+  EmbeddedInvalidArgumentError,
+  EmbeddedInvariantError,
+} from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
+import { Reader } from "../../lib/reader";
+import { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar } from "../digest";
 import type { Id, Writer } from "../id";
-import { type Change, child, type Edit as Positional, type Path } from "../op";
+import { Key } from "../key";
+import {
+  type Change,
+  child,
+  type Edit as Positional,
+  type Path,
+  pathKey,
+  readPath,
+  writePath,
+} from "../op";
 import { type Kind, Schema } from "../schema";
-import { type KeyedEdit, Mapping, Members } from "./keyed";
-import { List, Settle } from "./list";
+import { type Container as Held, Seq, State } from "../state";
+import { Values } from "../values";
+import { Codec } from "./codec";
+import { find, type KeyedEdit, Mapping, Members, whole } from "./keyed";
+import { Lane } from "./lane";
+import { List, Settle, written } from "./list";
 import type { Mint } from "./mint";
-import { Edit, type EditForm, type Op } from "./ops";
-import { Ids } from "./order";
+import { Edit, type EditForm, Op } from "./ops";
+import { Ids, type Order } from "./order";
+import { decodeRoots, encodeRoots } from "./roots";
 import { Slots } from "./slots";
-import type { Nodes } from "./store";
-import type { Tag } from "./tag";
-import { type Placed, type Placing, Text } from "./text";
-import { type Hashes, View } from "./view";
+import { type Key as PageKey, type Nodes, Pages } from "./store";
+import { Tag } from "./tag";
+import { type Placed, type Placing, type Roots, Text } from "./text";
+import { type Hashes, Item, Row, View } from "./view";
 
 /** A container's content. */
 export type Container =
@@ -65,6 +86,46 @@ const isObject = (value: Value): value is { [key: string]: Value } =>
   !Array.isArray(value) &&
   !(value instanceof ArrayBuffer);
 
+/** A directory entry's first byte: a container's tops, or a sibling list's. */
+const CONTAINER = 0;
+const SIBLING_ENTRY = 1;
+/** The byte after a list's path in a sibling list's directory key. */
+const SIBLING = 2;
+
+/** The page keys a version's tops name. */
+const tops = (roots: Roots): PageKey[] => {
+  const out: PageKey[] = [];
+  if (roots.order !== undefined) out.push(roots.order.key);
+  if (roots.view?.node.kind === "page") out.push(roots.view.node.key);
+  if (roots.marks?.node.kind === "page") out.push(roots.marks.node.key);
+  return out;
+};
+
+/** A view opened from its top item, every page read through `nodes`. */
+const opened = (
+  container: number,
+  nodes: Nodes,
+  top: Item | undefined,
+  tree?: "directory",
+): View => {
+  const view = View.open(container, top, tree);
+  const keys = top?.node.kind === "page" ? [top.node.key] : [];
+  Pages.walk(nodes, keys, (page, key) => view.load(Pages.view(page), key));
+  return view;
+};
+
+/**
+ * Whether a value of nesting `nesting` fits at `depth`: a render that crosses Convex's bound on a
+ * value's nesting, which merges of writes each within it can reach, is refused `limitExceeded`,
+ * measured as it renders, so a deep tree's walk also stops there.
+ */
+const fits = (depth: number, nesting: number): void => {
+  if (depth + nesting > LIMITS.valueNesting)
+    throw new EmbeddedInadmissibleError("limitExceeded", {
+      message: `a collaborative value nested past ${LIMITS.valueNesting} levels`,
+    });
+};
+
 const scalars = (text: string): number => {
   let count = 0;
   for (const _ of text) count += 1;
@@ -74,6 +135,8 @@ const scalars = (text: string): number => {
 class Node {
   /** Changed since its root was last read, and so every container above it. */
   dirty = true;
+  /** Changed since it was last written, and so every container above it. */
+  unsaved = true;
   root: Uint8Array = new Uint8Array(32);
 
   constructor(
@@ -97,6 +160,7 @@ class Node {
       owner,
     );
     out.dirty = this.dirty;
+    out.unsaved = this.unsaved;
     out.root = this.root;
     return out;
   }
@@ -107,54 +171,62 @@ export class Field {
   #nodes = new Slots<Node>();
   /** Each list item's or tree node's container, by its id; its node names its list. */
   #items = new Ids();
-  /** The next page container a tree's sibling list takes: past every handle. */
-  #spare = 2 ** 31;
+  /**
+   * The next page container a container or a tree's sibling list writes its pages under: handles
+   * differ across replicas and reopens, page containers never change.
+   */
+  #next = 0;
+  /** Every container and sibling list by path, with the tops its pages are read from. */
+  #directory = View.of(0, "directory");
   #owner: object = {};
 
-  constructor(readonly kind: Kind) {
-    this.#create([], kind, undefined);
+  constructor(
+    readonly kind: Kind,
+    empty = true,
+  ) {
+    if (empty) this.#create([], kind, undefined);
   }
 
   /** The same field, its tables shared until either changes them. */
   clone(): Field {
-    const out = new Field(this.kind);
+    const out = new Field(this.kind, false);
     out.#nodes = this.#nodes.clone();
     out.#items = this.#items.clone();
-    out.#spare = this.#spare;
+    out.#next = this.#next;
+    out.#directory = this.#directory.clone();
     this.#owner = {};
     return out;
   }
 
+  static #nested(this: void, fields: readonly (readonly [string, Kind])[]): Map<string, number> {
+    return new Map(fields.map(([key, nested]) => [key, Schema.tag(nested)]));
+  }
+
   /** Make the container `kind` declares at `path`, and a map's nested keys with it. */
   #create(path: Path, kind: Kind, parent: readonly [number, Link] | undefined): number | undefined {
+    if (kind.kind === "value") return undefined;
     const handle = this.#nodes.length;
+    const page = this.#next;
+    this.#next += 1;
     let body: Container;
     switch (kind.kind) {
-      case "value":
-        return undefined;
       case "text":
-        body = { kind: "text", text: new Text(handle) };
+        body = { kind: "text", text: new Text(page) };
         break;
       case "rich":
-        body = { kind: "text", text: Text.rich(handle) };
+        body = { kind: "text", text: Text.rich(page) };
         break;
       case "list":
-        body = { kind: "list", list: new List(handle, false, kind.item.kind === "value") };
+        body = { kind: "list", list: new List(page, false, kind.item.kind === "value") };
         break;
       case "tree":
-        body = { kind: "list", list: new List(handle, true, false) };
+        body = { kind: "list", list: new List(page, true, false) };
         break;
       case "map":
-        body = {
-          kind: "map",
-          map: Mapping.of(
-            handle,
-            new Map(kind.fields.map(([key, nested]) => [key, Schema.tag(nested)])),
-          ),
-        };
+        body = { kind: "map", map: Mapping.of(page, Field.#nested(kind.fields)) };
         break;
       case "set":
-        body = { kind: "set", set: new Members(new View(handle)) };
+        body = { kind: "set", set: new Members(new View(page)) };
         break;
       case "count":
         body = { kind: "count", count: 0 };
@@ -221,15 +293,17 @@ export class Field {
     let at: number | undefined = handle;
     while (at !== undefined) {
       const node = this.#node(at);
-      const first = !node.dirty;
+      const first = !node.dirty || !node.unsaved;
       node.dirty = true;
+      node.unsaved = true;
       const parent = node.parent;
       if (parent === undefined) break;
       const [above, link] = parent;
       const body = this.#node(above).body;
       if (body.kind === "map" && "key" in link) body.map.touch(link.key);
       else if (body.kind === "list" && "item" in link) body.list.touch(link.item);
-      if (!first && this.#held(above).dirty) break;
+      const held = this.#held(above);
+      if (!first && held.dirty && held.unsaved) break;
       at = above;
     }
   }
@@ -406,6 +480,8 @@ export class Field {
     if (body.kind === "text") body.text.apply(form, tag, owner);
     else if (body.kind === "list" && form.kind === "list")
       this.#fresh(handle, body.list.apply(form.op, tag, owner));
+    else if (body.kind === "list" && form.kind === "drop")
+      for (const [first, len] of form.runs) body.list.dropIds(first, len, tag.seq);
     else if (form.kind === "keyed") Field.#keyed(body, form.op, false);
     else invariant("an op its container does not take");
     this.#touch(handle);
@@ -466,6 +542,96 @@ export class Field {
     return root;
   }
 
+  /** Every sequence container's orders: a text's, or each of a list's or tree's sibling lists. */
+  #orders(handle: number): Order[] {
+    const body = this.#held(handle).body;
+    if (body.kind === "text") return [body.text.order];
+    if (body.kind === "list") return body.list.siblings().map((sibling) => sibling.order);
+    return [];
+  }
+
+  /** Purge every dropped run no record standing at or past `pin` can read (§8.3), in every sequence container. */
+  purge(pin: number): void {
+    for (let handle = 0; handle < this.#nodes.length; handle++) {
+      if (!this.#orders(handle).some((order) => order.dropped())) continue;
+      const node = this.#node(handle);
+      const body = node.body;
+      let purged = false;
+      if (body.kind === "text") purged = body.text.purge(pin);
+      else if (body.kind === "list") purged = body.list.collect(pin);
+      if (purged) node.unsaved = true;
+    }
+  }
+
+  /**
+   * The drops §8.2 allows at the head, one op a sequence container: every scalar or placement taken
+   * out (deleted, or retracted) at or below both `floor` and `low` (the oldest base a queued record
+   * stands on), in a run no placement past the floor names.
+   */
+  drops(floor: number, low: number): Op[] {
+    const out: Op[] = [];
+    for (let handle = 0; handle < this.#nodes.length; handle++) {
+      const runs: (readonly [Id, number])[] = [];
+      for (const order of this.#orders(handle))
+        for (const run of order.runs()) {
+          const retracted = run.retracted;
+          if (
+            run.named > floor ||
+            run.dropped !== undefined ||
+            (run.deleted === undefined && retracted === undefined)
+          )
+            continue;
+          let start: number | undefined;
+          for (let offset = 0; offset <= run.len; offset++) {
+            const deleted = run.deletedAt(offset);
+            const removed =
+              deleted !== undefined && retracted !== undefined
+                ? Tag.oldest(deleted, retracted)
+                : (deleted ?? retracted);
+            const take =
+              offset < run.len &&
+              removed !== undefined &&
+              removed.seq <= floor &&
+              removed.seq <= low;
+            if (take && start === undefined) start = offset;
+            else if (!take && start !== undefined) {
+              runs.push([run.first.add(start), offset - start]);
+              start = undefined;
+            }
+          }
+        }
+      if (runs.length > 0) out.push(new Op(this.#held(handle).path, { kind: "drop", runs }));
+    }
+    return out;
+  }
+
+  /**
+   * Every override the sequence containers hold, as its writer and the floor it was placed on, and
+   * the writer of every own-authored-delete mark.
+   */
+  frames(): readonly [(readonly [Writer, number])[], Writer[]] {
+    const overrides: (readonly [Writer, number])[] = [];
+    const marks: Writer[] = [];
+    for (let handle = 0; handle < this.#nodes.length; handle++) {
+      const body = this.#held(handle).body;
+      const held =
+        body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.siblings() : [];
+      for (const sibling of held) {
+        for (const override of sibling.overrides) overrides.push([override.writer, override.pin]);
+        for (const mark of sibling.marks) marks.push(mark.writer);
+      }
+    }
+    return [overrides, marks];
+  }
+
+  /** The placements and scalars every sequence container holds that no longer render. */
+  tombstones(): number {
+    let out = 0;
+    for (let handle = 0; handle < this.#nodes.length; handle++)
+      for (const order of this.#orders(handle)) out += order.total - order.visible;
+    return out;
+  }
+
   /**
    * Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every sequence
    * container.
@@ -482,9 +648,13 @@ export class Field {
           ) || body.text.marks.some((mark) => mark.writer.equals(writer) && mark.seq <= pin);
       else held = body.kind === "list";
       if (!held) continue;
-      const own = this.#node(handle).body;
-      if (own.kind === "text") gone += own.text.expire(writer, pin);
-      else if (own.kind === "list") gone += own.list.expire(writer, pin);
+      const node = this.#node(handle);
+      const own = node.body;
+      let here = 0;
+      if (own.kind === "text") here = own.text.expire(writer, pin);
+      else if (own.kind === "list") here = own.list.expire(writer, pin);
+      if (here > 0) node.unsaved = true;
+      gone += here;
     }
     return gone;
   }
@@ -494,85 +664,333 @@ export class Field {
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       const kind = this.#held(handle).body.kind;
       if (kind !== "text" && kind !== "list") continue;
-      const own = this.#node(handle).body;
+      const node = this.#node(handle);
+      const own = node.body;
       if (own.kind === "text") own.text.reattribute(from, to);
       else if (own.kind === "list") own.list.reattribute(from, to);
+      node.unsaved = true;
     }
+  }
+
+  /** A sibling list's directory key: its list's path, then `0x02 ‖ opt(parent)`. */
+  static #sibling(this: void, path: Path, parent: Id | undefined): Uint8Array {
+    return Bytes.encode((out) => {
+      writePath(out, path);
+      out.byte(SIBLING);
+      Codec.optId(out, parent);
+    });
+  }
+
+  /** Set the directory's entry `key` to `data`. */
+  #file(key: Uint8Array, data: Uint8Array): void {
+    const [at, held] = find(this.#directory, key, whole);
+    this.#directory.replace(at, at + (held ? 1 : 0), [new Row(key, 1, key, data)]);
   }
 
   /**
    * Write every container's pages changed since as rows at the store's version, its stale slots
-   * rebuilt first.
+   * rebuilt first, and file each one's tops in the directory: the field's tops, `opt(directory
+   * item) u32(next)`. A directory entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots; a
+   * map's or set's view; a count's `f64`; a cell's `opt(value)`; nothing for a list), keyed by its
+   * path, and `0x01 ‖ roots` for a list's or tree's sibling list, keyed by its list's path, `0x02`
+   * and its parent node.
    */
-  persist(nodes: Nodes, hashes: Hashes): void {
+  persist(nodes: Nodes, hashes: Hashes): Uint8Array {
     this.root(hashes);
-    const spare = { next: this.#spare };
+    const entries: (readonly [Uint8Array, Uint8Array])[] = [];
+    const next = { next: this.#next };
+    const view = (item: Item | undefined): Uint8Array =>
+      encodeRoots({ order: undefined, view: item, marks: undefined });
     for (let handle = 0; handle < this.#nodes.length; handle++) {
-      const body = this.#node(handle).body;
-      if (body.kind === "text") body.text.persist(nodes, hashes);
-      else if (body.kind === "list") body.list.persist(nodes, hashes, spare);
-      else if (body.kind === "map") body.map.view.persist(nodes, hashes);
-      else if (body.kind === "set") body.set.view.persist(nodes, hashes);
+      if (!this.#held(handle).unsaved) continue;
+      const node = this.#node(handle);
+      node.unsaved = false;
+      const body = node.body;
+      const data = Bytes.encode((out) => {
+        out.byte(CONTAINER);
+        out.byte(Schema.tag(node.kind));
+        switch (body.kind) {
+          case "text":
+            out.raw(encodeRoots(body.text.persist(nodes, hashes)));
+            break;
+          case "list":
+            for (const [parent, roots] of body.list.persist(nodes, hashes, next))
+              entries.push([
+                Field.#sibling(node.path, parent),
+                Bytes.encode((tops) => {
+                  tops.byte(SIBLING_ENTRY);
+                  tops.raw(encodeRoots(roots));
+                }),
+              ]);
+            break;
+          case "map":
+            out.raw(view(body.map.view.persist(nodes, hashes)));
+            break;
+          case "set":
+            out.raw(view(body.set.view.persist(nodes, hashes)));
+            break;
+          case "count":
+            out.f64(body.count);
+            break;
+          case "cell":
+            Codec.optValue(out, body.cell);
+            break;
+        }
+      });
+      entries.push([Bytes.encode((out) => writePath(out, node.path)), data]);
     }
-    this.#spare = spare.next;
+    this.#next = next.next;
+    for (const [key, data] of entries) this.#file(key, data);
+    const top = this.#directory.persist(nodes, hashes);
+    return Bytes.encode((out) => {
+      Codec.option(out, top, (held) => held.write(out));
+      out.u32(this.#next);
+    });
+  }
+
+  /**
+   * The field of `kind` its tops name, read whole from its pages: every container its directory
+   * holds, made under its path, then every sibling list into its list.
+   */
+  static open(this: void, kind: Kind, nodes: Nodes, held: Uint8Array): Field {
+    const reader = new Reader(held);
+    const top = Codec.readOption(reader, () => Item.read(reader));
+    const next = reader.u32();
+    reader.finish();
+    const field = new Field(kind, false);
+    field.#next = next;
+    field.#directory = opened(0, nodes, top, "directory");
+    const siblings: (readonly [Path, Id | undefined, Roots])[] = [];
+    for (const entry of field.#directory.all()) {
+      const data = entry.data;
+      if (data === undefined) return invariant("a directory entry with no tops");
+      const key = new Reader(entry.key);
+      const path = readPath(key);
+      const rest = data.subarray(1);
+      if (data[0] === CONTAINER) {
+        key.finish();
+        field.#restore(nodes, path, rest);
+      } else if (data[0] === SIBLING_ENTRY) {
+        if (key.byte() !== SIBLING) return invariant("a sibling entry keyed by no list");
+        const parent = Codec.readOptId(key);
+        key.finish();
+        siblings.push([path, parent, decodeRoots(rest)]);
+      } else return invariant("a directory entry of no kind");
+    }
+    const cursor = { next: field.#next };
+    for (const [path, parent, roots] of siblings) {
+      const body = field.#nodes.get(field.#handle(path)).body;
+      if (body.kind !== "list") return invariant("a sibling entry of no list");
+      body.list.restore(parent, nodes, roots, cursor);
+    }
+    field.#next = cursor.next;
+    return field;
+  }
+
+  /**
+   * A container a directory entry names: `kind ‖ tops` at `path`, under the container its path's
+   * prefix names, which the directory's order (shorter paths first) made already.
+   */
+  #restore(nodes: Nodes, path: Path, data: Uint8Array): void {
+    const kind = Schema.at(this.kind, path);
+    if (kind === undefined) return invariant("a directory entry the schema does not hold");
+    const tag = data[0];
+    if (tag === undefined) return invariant("a directory entry with no kind");
+    if (tag !== Schema.tag(kind)) return invariant("a directory entry of another kind");
+    const rest = data.subarray(1);
+    const fresh = (): number => {
+      this.#next += 1;
+      return this.#next - 1;
+    };
+    let body: Container;
+    switch (kind.kind) {
+      case "text":
+      case "rich": {
+        const roots = decodeRoots(rest);
+        const text = Text.open(written(roots) ?? fresh(), roots, [], [], kind.kind === "rich");
+        Pages.walk(nodes, tops(roots), (page, key) => text.load(page, key));
+        [text.overrides, text.marks] = Lane.indexed(text.order);
+        body = { kind: "text", text };
+        break;
+      }
+      case "list":
+        body = { kind: "list", list: new List(fresh(), false, kind.item.kind === "value") };
+        break;
+      case "tree":
+        body = { kind: "list", list: new List(fresh(), true, false) };
+        break;
+      case "map": {
+        const roots = decodeRoots(rest);
+        const view = opened(roots.view?.container() ?? fresh(), nodes, roots.view);
+        body = { kind: "map", map: Mapping.open(view, Field.#nested(kind.fields)) };
+        break;
+      }
+      case "set": {
+        const roots = decodeRoots(rest);
+        body = {
+          kind: "set",
+          set: new Members(opened(roots.view?.container() ?? fresh(), nodes, roots.view)),
+        };
+        break;
+      }
+      case "count":
+        body = { kind: "count", count: new Reader(rest).f64() };
+        break;
+      case "cell":
+        body = { kind: "cell", cell: Codec.readOptValue(new Reader(rest)) };
+        break;
+      case "value":
+        return invariant("a directory entry for a plain value");
+    }
+    const handle = this.#nodes.length;
+    let parent: readonly [number, Link] | undefined;
+    const step = path[path.length - 1];
+    if (step !== undefined) {
+      const above = this.#handle(path.slice(0, -1));
+      if ("key" in step) {
+        this.#node(above).keys.set(step.key, handle);
+        parent = [above, { key: step.key }];
+      } else {
+        this.#items.set(step.item, handle);
+        parent = [above, { item: step.item }];
+      }
+    }
+    const node = new Node(path, kind, body, parent, new Map(), this.#owner);
+    node.unsaved = false;
+    this.#nodes.push(node);
+  }
+
+  /**
+   * The field as the write law reads a base (`Diff`): each container's visible content with its
+   * ids, at its path. A whole-value read, as the handler's is.
+   */
+  project(): State {
+    const state = new State(this.kind, false);
+    for (let handle = 0; handle < this.#nodes.length; handle++) {
+      const node = this.#held(handle);
+      const body = node.body;
+      let held: Held;
+      switch (body.kind) {
+        case "text":
+          held = { kind: "text", chars: body.text.chars() };
+          break;
+        case "list": {
+          const seq = new Seq();
+          for (const sibling of body.list.siblings()) {
+            const items = body.list.items(sibling.parent);
+            for (const item of items) {
+              const at = seq.at.get(item.key);
+              if (at === undefined) seq.at.set(item.key, [sibling.parent]);
+              else at.push(sibling.parent);
+              const value = body.list.value(item);
+              if (value !== undefined) seq.values.set(item.key, value);
+            }
+            seq.lists.set(
+              sibling.parent?.key ?? "",
+              items.map((id) => ({ id, tag: [0, 0] as const })),
+            );
+          }
+          held = { kind: "seq", seq };
+          break;
+        }
+        case "map":
+          held = { kind: "map", fields: new Map(body.map.plain) };
+          break;
+        case "set":
+          held = {
+            kind: "set",
+            members: new Map(
+              body.set
+                .members()
+                .map((member) => [Key.text(member), { key: Key.of(member), value: member }]),
+            ),
+          };
+          break;
+        case "count":
+          held = { kind: "count", value: body.count };
+          break;
+        case "cell":
+          held = { kind: "cell", value: body.cell };
+          break;
+      }
+      state.boxes.set(pathKey(node.path), held);
+    }
+    return state;
   }
 
   /** The value the field renders: a whole-value read. */
   value(): Value {
-    return this.#render(0);
+    return this.#render(0, 0);
   }
 
-  #render(handle: number): Value {
+  /** The value container `handle` renders, nested `depth` levels down. */
+  #render(handle: number, depth: number): Value {
     const node = this.#held(handle);
     const body = node.body;
+    const plain = (value: Value): Value => {
+      fits(depth, Values.nesting(value));
+      return value;
+    };
     switch (body.kind) {
       case "text":
-        return body.text.value();
+        return plain(body.text.value());
       case "list": {
         const list = body.list;
-        if (list.plain) return list.items(undefined).map((item) => list.value(item) ?? null);
-        if (list.tree) return this.#forest(handle, list, undefined, new Set());
-        return list.items(undefined).map((item) => this.#rendered(handle, item));
+        if (list.plain) return plain(list.items(undefined).map((item) => list.value(item) ?? null));
+        fits(depth, 1);
+        if (list.tree) return this.#forest(handle, list, undefined, new Set(), depth + 1);
+        return list.items(undefined).map((item) => this.#rendered(handle, item, depth + 1));
       }
       case "map": {
+        fits(depth, 1);
         const out: { [key: string]: Value } = {};
-        for (const [key, value] of body.map.plain) out[key] = value;
+        for (const [key, value] of body.map.plain) {
+          fits(depth + 1, Values.nesting(value));
+          out[key] = value;
+        }
         for (const [key, at] of node.keys) {
           const nested = this.#held(at).body;
           if (nested.kind === "cell" && nested.cell === undefined) continue;
-          out[key] = this.#render(at);
+          out[key] = this.#render(at, depth + 1);
         }
         return out;
       }
       case "set":
-        return body.set.members();
+        return plain(body.set.members());
       case "count":
         return body.count;
       case "cell":
-        return body.cell ?? null;
+        return plain(body.cell ?? null);
     }
   }
 
-  /** A list item or tree node as it renders: its map and its `_id`. */
-  #rendered(handle: number, item: Id): Value {
+  /** A list item or tree node as it renders at `depth`: its map and its `_id`. */
+  #rendered(handle: number, item: Id, depth: number): Value {
     const at = this.#item(handle, item);
     if (at === undefined) return invariant("an item with no container");
-    const value = this.#render(at);
+    const value = this.#render(at, depth);
     if (isObject(value)) value._id = item.text;
     return value;
   }
 
   /**
-   * The nodes list `parent` renders, each with its children: a walk that visits each node once, so a
-   * cycle a view holds still ends.
+   * The nodes list `parent` renders at `depth`, each with its children: a walk that visits each
+   * node once, so a cycle a view holds still ends.
    */
-  #forest(handle: number, list: List, parent: Id | undefined, seen: Set<string>): Value[] {
+  #forest(
+    handle: number,
+    list: List,
+    parent: Id | undefined,
+    seen: Set<string>,
+    depth: number,
+  ): Value[] {
     const out: Value[] = [];
     for (const item of list.items(parent)) {
       if (seen.has(item.key)) continue;
       seen.add(item.key);
-      const node = this.#rendered(handle, item);
-      const children = this.#forest(handle, list, item, seen);
+      const node = this.#rendered(handle, item, depth);
+      fits(depth + 1, 1);
+      const children = this.#forest(handle, list, item, seen, depth + 2);
       if (isObject(node)) node.children = children;
       out.push(node);
     }

@@ -31,7 +31,7 @@ class Fields:
     )
     # A gate's count that must be zero, and a pair that must agree (`passed/checked`).
     ZERO: ClassVar[tuple[str, ...]] = ("ops", "renders", "follower", "errors", "breaks")
-    PAIRS: ClassVar[tuple[str, ...]] = ("b", "roots", "g4")
+    PAIRS: ClassVar[tuple[str, ...]] = ("b", "roots", "g4", "reopens")
 
     histories: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...]
 

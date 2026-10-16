@@ -77,6 +77,11 @@ export class Item {
     readonly first: Uint8Array | undefined = undefined,
   ) {}
 
+  /** The container its pages are written under, when it names a page. */
+  container(): number | undefined {
+    return this.node.kind === "page" ? this.node.key.position.container : undefined;
+  }
+
   /**
    * `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key u64(bytes) opt(lp(first)))
    * opt(digest) u8(lvl) u64(weight) u64(leaves)`.

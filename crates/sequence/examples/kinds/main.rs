@@ -463,6 +463,7 @@ fn run_v2(path: &str) -> Result<(Vec<String>, bool), Fail> {
             if let Some(candidate) = &mut state.fields {
                 candidate.expire(&pins);
                 candidate.collect(floor);
+                candidate.reopen();
             }
         }
     }
