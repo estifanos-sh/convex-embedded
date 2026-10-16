@@ -16,7 +16,7 @@ export interface Held {
  * A text version's overrides and FIX 4 marks (architecture v2 §3.5), as its version and head rows
  * keep them beside its tops: a writer's branch is the shared tree with its own overrides applied,
  * so a placement and a `B` find them here, never by walking the order.
- * `count (writer first under tag)* count (writer u64(seq) first last)*`,
+ * `count (writer first under tag u64(pin))* count (writer u64(seq) first last)*`,
  * `under := 0x00 | 0x01 id`.
  */
 export class Tracks {
@@ -32,6 +32,7 @@ export class Tracks {
           Codec.id(out, override.under.id);
         }
         override.placed.write(out);
+        out.count(override.pin);
       }
       out.count(held.marks.length);
       for (const mark of held.marks) {
@@ -53,7 +54,14 @@ export class Tracks {
       const first = Codec.readId(reader);
       const under: Under =
         reader.tag(2) === 0 ? { kind: "start" } : { kind: "after", id: Codec.readId(reader) };
-      overrides.push({ writer, first, under, placed: Tag.read(reader) });
+      const placed = Tag.read(reader);
+      overrides.push({
+        writer,
+        first,
+        under,
+        placed,
+        pin: Codec.number(reader, "an override's floor"),
+      });
     }
     const marks: Mark[] = [];
     for (let count = reader.count(); count > 0; count--) {

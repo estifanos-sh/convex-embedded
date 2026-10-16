@@ -208,7 +208,7 @@ export class Compile {
       own: true,
       names: false,
     };
-    return resolved.resolve(changes, placing, mint).map((form) => new Edit2(0, form));
+    return resolved.resolve(changes, placing, mint).map((form) => new Edit2([], form));
   }
 
   static #bound(this: void, commands: number): void {

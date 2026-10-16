@@ -133,7 +133,7 @@ export class Place {
       headOf: undefined,
       root: text.root(new Hashes()),
       ops: [],
-      resolved: [new Op(0, { kind: "drop", runs })],
+      resolved: [new Op([], { kind: "drop", runs })],
     });
     return {
       seq,
@@ -199,7 +199,7 @@ export class Place {
           { writer, base: record.base, pin, seq, own: true, names: true },
           op,
         ))
-          ops.push(new Op(edit.container, placed.op));
+          ops.push(new Op(edit.path, placed.op));
     const head = record.merged ? undefined : { writer, counter: record.counter };
     const author = head === undefined ? writer : Writer.head(writer, record.counter);
     const counter = head === undefined ? record.counter : 0;

@@ -197,7 +197,7 @@ export class Simulation {
         },
         device.mint,
       )
-      .map((form) => new Edit(0, form));
+      .map((form) => new Edit([], form));
     if (edits.length === 0) return undefined;
     return {
       since: device.inflight[0]?.counter ?? device.next,
@@ -301,7 +301,7 @@ export class Simulation {
         ...rec,
         edits: rec.edits.map((edit) =>
           edit.form.kind === "text"
-            ? new Edit(edit.container, { kind: "text", edit: renamed(edit.form.edit) })
+            ? new Edit(edit.path, { kind: "text", edit: renamed(edit.form.edit) })
             : edit,
         ),
       });

@@ -163,7 +163,13 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     for (const run of order.runs()) {
       const under = run.under;
       if (under !== undefined)
-        overrides.push({ writer: run.author, first: run.first, under, placed: run.placed });
+        overrides.push({
+          writer: run.author,
+          first: run.first,
+          under,
+          placed: run.placed,
+          pin: run.extra?.pin ?? 0,
+        });
       for (const [writer, seq] of run.authored) {
         const key = `${writer.hex}:${seq}`;
         const held = spans.get(key);
