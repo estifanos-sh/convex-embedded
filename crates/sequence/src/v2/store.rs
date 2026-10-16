@@ -115,7 +115,7 @@ impl Page {
         }
     }
 
-    fn position(&self) -> &Position {
+    pub(crate) fn position(&self) -> &Position {
         match self {
             Self::Order(page) => &page.position,
             Self::View(page) => &page.position,

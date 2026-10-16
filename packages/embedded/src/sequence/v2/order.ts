@@ -735,6 +735,36 @@ export class Order {
     return top;
   }
 
+  /** The bytes its leaves' pages encode to, counted until they pass `limit`. */
+  content(limit: number): number {
+    if (this.total === 0) return 0;
+    let total = 0;
+    const stack = [this.#tree.root];
+    for (;;) {
+      const handle = stack.pop();
+      if (handle === undefined || total > limit) return total;
+      const branch = this.#tree.node(handle);
+      if (branch.leaves) for (const leaf of branch.children) total += this.#bytes(leaf);
+      else for (const child of branch.children) stack.push(child);
+    }
+  }
+
+  /**
+   * Forget every page the tree was written in, retiring each in `into` when given, so the next
+   * persist writes every node.
+   */
+  forget(into: Nodes | undefined): void {
+    const keys = new Map<string, Key>();
+    for (const stored of [...this.#leaves, ...this.#nodes])
+      if (stored !== undefined) keys.set(stored.key.key, stored.key);
+    this.#leaves = [];
+    this.#nodes = [];
+    this.#where = new Map();
+    this.#shared = false;
+    this.#top = undefined;
+    if (into !== undefined) for (const key of keys.values()) into.retire(key);
+  }
+
   /** Whether `slot`'s last page still stands for it under `parent`. */
   #kept(slot: Slot, anchor: Id, parent: Under | undefined): Stored | undefined {
     const stored = this.#stored(slot);

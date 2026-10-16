@@ -148,6 +148,12 @@ impl Roots {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
         let mut reader = value::Reader::new(bytes);
+        let roots = Self::read(&mut reader)?;
+        reader.finish()?;
+        Ok(roots)
+    }
+
+    pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
         let order = reader.option(&mut |reader| {
             Ok(Child {
                 key: super::store::Key::read(reader)?,
@@ -159,8 +165,7 @@ impl Roots {
         })?;
         let view = reader.option(&mut |reader| Item::read(reader))?;
         let marks = reader.option(&mut |reader| Item::read(reader))?;
-        let aliases = Aliases::read(&mut reader)?;
-        reader.finish()?;
+        let aliases = Aliases::read(reader)?;
         Ok(Self {
             order,
             view,
@@ -1039,5 +1044,30 @@ impl Text {
     pub fn weight(&self) -> usize {
         let per = if self.rich.is_some() { 12 } else { 4 };
         4096 + per * usize::try_from(self.content.len()).unwrap_or(usize::MAX / per)
+    }
+}
+
+impl super::inline::Trees for Text {
+    fn content(&mut self, limit: u64) -> Result<u64, Error> {
+        self.project()?;
+        let mut total = self.order.content(limit);
+        if total <= limit {
+            total += self.view.content(limit - total)?;
+        }
+        if let (true, Some(rich)) = (total <= limit, &self.rich) {
+            total += rich.view.content(limit - total)?;
+        }
+        Ok(total)
+    }
+
+    fn forget(&mut self, mut into: Option<&mut dyn Nodes>) -> Result<(), Error> {
+        self.order
+            .forget(into.as_mut().map(|into| &mut **into as &mut dyn Nodes))?;
+        self.view
+            .forget(into.as_mut().map(|into| &mut **into as &mut dyn Nodes))?;
+        if let Some(rich) = &mut self.rich {
+            rich.view.forget(into)?;
+        }
+        Ok(())
     }
 }

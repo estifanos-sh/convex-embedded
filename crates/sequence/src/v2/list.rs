@@ -27,6 +27,7 @@ use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 use super::aliases::Aliases;
 use super::codec;
 use super::frame::Override;
+use super::inline::Inline;
 use super::integrate::FOLD;
 use super::lane::Lane;
 use super::mint::Mint;
@@ -254,6 +255,9 @@ impl ListOp {
     }
 }
 
+/// A sibling list a persist wrote: its parent, its tops and the pages its entry holds.
+pub type Persisted = (Option<Id>, Roots, Option<Inline>);
+
 /// One sibling list: its placements' order tree with its writers' overrides and FIX 4 marks, and
 /// the view tree of the items they render.
 #[derive(Clone, Debug)]
@@ -264,6 +268,26 @@ pub struct Sibling {
     pub view: View,
     pub overrides: Vec<Override>,
     pub marks: Vec<Mark>,
+    /// Whether its directory entry holds its pages (`Inline`).
+    pub inline: bool,
+}
+
+impl super::inline::Trees for Sibling {
+    fn content(&mut self, limit: u64) -> Result<u64, Error> {
+        let total = self.order.content(limit);
+        if total > limit {
+            return Ok(total);
+        }
+        Ok(total + self.view.content(limit - total)?)
+    }
+
+    fn forget(&mut self, mut into: Option<&mut dyn super::store::Nodes>) -> Result<(), Error> {
+        self.order.forget(
+            into.as_mut()
+                .map(|into| &mut **into as &mut dyn super::store::Nodes),
+        )?;
+        self.view.forget(into)
+    }
 }
 
 impl Sibling {
@@ -275,6 +299,7 @@ impl Sibling {
             view: View::new(container),
             overrides: Vec::new(),
             marks: Vec::new(),
+            inline: false,
         }
     }
 
@@ -1436,15 +1461,16 @@ impl List {
         Ok(gone)
     }
 
-    /// Write every sibling list's pages changed since as rows at the store's version: each list's
-    /// tops, by its parent. A list first written takes its pages' container from `next`, so no
-    /// two containers of a field write at one position.
+    /// Write every sibling list's pages changed since, into its directory entry or as rows at
+    /// the store's version (`Inline::persist`): each list's tops and the pages its entry holds,
+    /// by its parent. A list first written takes its pages' container from `next`, so no two
+    /// containers of a field write at one position.
     pub fn persist(
         &mut self,
         nodes: &mut dyn super::store::Nodes,
         hashes: &mut Hashes,
         next: &mut u32,
-    ) -> Result<Vec<(Option<Id>, Roots)>, Error> {
+    ) -> Result<Vec<Persisted>, Error> {
         let mut out = Vec::new();
         for parent in std::mem::take(&mut self.unsaved) {
             let Some(slot) = self.slot(parent) else {
@@ -1456,28 +1482,38 @@ impl List {
                 sibling.view.container = *next;
                 *next += 1;
             }
-            out.push((
-                parent,
-                Roots {
-                    order: sibling.order.persist(nodes)?,
-                    view: sibling.view.persist(nodes, hashes)?,
+            let aliases = &self.aliases;
+            let held = sibling.inline;
+            let (roots, inline) = Inline::persist(nodes, held, sibling, &mut |sibling, into| {
+                Ok(Roots {
+                    order: sibling.order.persist(into)?,
+                    view: sibling.view.persist(into, hashes)?,
                     marks: None,
-                    aliases: self.aliases.clone(),
-                },
-            ));
+                    aliases: aliases.clone(),
+                })
+            })?;
+            sibling.inline = inline.is_some();
+            out.push((parent, roots, inline));
         }
         Ok(out)
     }
 
     /// A sibling list a persisted version holds, under `parent`: its runs filed by key, its
-    /// writers' overrides and marks read off them, and a plain list's values off its leaves.
+    /// writers' overrides and marks read off them, and a plain list's values off its leaves; its
+    /// pages are `inline`'s while its directory entry holds them.
     pub fn restore(
         &mut self,
         parent: Option<Id>,
         nodes: &dyn super::store::Nodes,
         roots: &Roots,
+        inline: Option<&Inline>,
         next: &mut u32,
     ) -> Result<(), Error> {
+        let held = inline.is_some();
+        let nodes: &dyn super::store::Nodes = match inline {
+            Some(inline) => inline,
+            None => nodes,
+        };
         let container = roots
             .order
             .as_ref()
@@ -1512,6 +1548,7 @@ impl List {
             view,
             overrides,
             marks,
+            inline: held,
         };
         self.unsaved.remove(&parent);
         if let Some(slot) = self.slot(parent) {

@@ -7,6 +7,7 @@
 //!
 //! - `tag`, `run`, `summary`: an order entry, its tags, and what a node knows of its subtree.
 //! - `store`: the page store's port, the persistence boundary: rows by position and version.
+//! - `inline`: a small container's pages, held in its directory entry.
 //! - `pack`: a stored order page's runs, spelled against each other.
 //! - `order`, `view`: the two trees.
 //! - `frame`: a writer's branch, the shared order with its overrides spliced in.
@@ -23,6 +24,7 @@ pub mod codec;
 pub mod collect;
 pub mod field;
 pub mod frame;
+pub mod inline;
 pub mod integrate;
 pub mod keyed;
 pub mod lane;

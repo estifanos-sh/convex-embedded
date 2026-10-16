@@ -19,6 +19,7 @@ use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 use crate::values::Values;
 
 use super::aliases::Aliases;
+use super::inline::Inline;
 use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
 use super::mint::Mint;
@@ -63,6 +64,8 @@ struct Node {
     /// What it renders, kept once read while it holds no list: a write compares the value it
     /// wrote there with it (`Base::same`), so an item it leaves as it was costs no diff.
     shown: OnceLock<Value>,
+    /// Whether its directory entry holds its pages (`Inline`).
+    inline: bool,
 }
 
 /// A field's containers in tables a clone shares, so a version or a `B` costs a count.
@@ -151,6 +154,7 @@ impl Field {
             unsaved: true,
             root: [0; 32],
             shown: OnceLock::new(),
+            inline: false,
         });
         if let Kind::Map(fields) = kind {
             for (key, nested) in fields {
@@ -728,12 +732,15 @@ impl Field {
             .replace(at, at + u64::from(held), vec![entry])
     }
 
-    /// Write every container's pages changed since as rows at the store's version, its stale
-    /// slots rebuilt first, and file each one's tops in the directory: the field's tops,
-    /// `opt(directory item) u32(next)`. A directory entry is `0x00 ‖ kind ‖ tops` for a container
-    /// (a text's roots; a map's or set's view; a count's `f64`; a cell's `opt(value)`; nothing for
-    /// a list), keyed by its path, and `0x01 ‖ roots` for a list's or tree's sibling list, keyed
-    /// by its list's path, `0x02` and its parent node.
+    /// Write every container's pages changed since, its stale slots rebuilt first, and file each
+    /// one's tops in the directory: the field's tops, `opt(directory item) u32(next)`. A
+    /// directory entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots and pages; a map's
+    /// or set's view and pages; a count's `f64`; a cell's `opt(value)`; nothing for a list),
+    /// keyed by its path, and `0x01 ‖ roots ‖ pages` for a list's or tree's sibling list, keyed
+    /// by its list's path, `0x02` and its parent node. A text's, map's, set's or sibling list's
+    /// pages are its entry's while its level-0 pages hold at most `BUDGET` bytes, and rows at the
+    /// store's version past it (`Inline::persist`), so the directory's rows pack small
+    /// containers as they pack its entries.
     pub fn persist(
         &mut self,
         nodes: &mut dyn Nodes,
@@ -757,21 +764,36 @@ impl Field {
                 marks: None,
                 aliases: Aliases::default(),
             };
+            let held = node.inline;
+            let mut paged = |trees: &mut View, data: &mut value::Writer| {
+                let (item, inline) = Inline::persist(nodes, held, trees, &mut |trees, into| {
+                    trees.persist(into, hashes)
+                })?;
+                data.raw(&view(item).encode());
+                Inline::write(data, inline.as_ref());
+                Ok::<_, Error>(inline.is_some())
+            };
             match &mut node.body {
-                Container::Text(text) => data.raw(&text.persist(nodes, hashes)?.encode()),
+                Container::Text(text) => {
+                    let (roots, inline) =
+                        Inline::persist(nodes, held, &mut **text, &mut |text, into| {
+                            text.persist(into, hashes)
+                        })?;
+                    data.raw(&roots.encode());
+                    Inline::write(&mut data, inline.as_ref());
+                    node.inline = inline.is_some();
+                }
                 Container::List(list) => {
-                    for (parent, roots) in list.persist(nodes, hashes, next)? {
-                        let mut tops = vec![SIBLING_ENTRY];
-                        tops.extend(roots.encode());
-                        entries.push((Self::sibling(&node.path, parent), tops));
+                    for (parent, roots, inline) in list.persist(nodes, hashes, next)? {
+                        let mut tops = value::Writer::new();
+                        tops.byte(SIBLING_ENTRY);
+                        tops.raw(&roots.encode());
+                        Inline::write(&mut tops, inline.as_ref());
+                        entries.push((Self::sibling(&node.path, parent), tops.finish()));
                     }
                 }
-                Container::Map(map) => {
-                    data.raw(&view(map.view.persist(nodes, hashes)?).encode());
-                }
-                Container::Set(set) => {
-                    data.raw(&view(set.view.persist(nodes, hashes)?).encode());
-                }
+                Container::Map(map) => node.inline = paged(&mut map.view, &mut data)?,
+                Container::Set(set) => node.inline = paged(&mut set.view, &mut data)?,
                 Container::Count(count) => data.f64(*count),
                 Container::Cell(cell) => data.option(cell.as_ref(), &mut |out, value| {
                     value.write(out);
@@ -824,24 +846,29 @@ impl Field {
                     }
                     let parent = key.option(&mut |key| super::codec::read_id(key))?;
                     key.finish()?;
-                    siblings.push((path, parent, Roots::decode(rest)?));
+                    let mut tops = value::Reader::new(rest);
+                    let roots = Roots::read(&mut tops)?;
+                    let inline = Inline::read(&mut tops)?;
+                    tops.finish()?;
+                    siblings.push((path, parent, roots, inline));
                 }
                 _ => return Err(Error::mismatch("a directory entry of no kind")),
             }
         }
-        for (path, parent, roots) in siblings {
+        for (path, parent, roots, inline) in siblings {
             let handle = field.handle(&path)?;
             let next = &mut field.next;
             let Container::List(list) = &mut field.nodes[handle as usize].body else {
                 return Err(Error::mismatch("a sibling entry of no list"));
             };
-            list.restore(parent, nodes, &roots, next)?;
+            list.restore(parent, nodes, &roots, inline.as_ref(), next)?;
         }
         Ok(field)
     }
 
-    /// A container a directory entry names: `kind ‖ tops` at `path`, under the container its
-    /// path's prefix names, which the directory's order (shorter paths first) made already.
+    /// A container a directory entry names: `kind ‖ tops`, and for a text, map or set the pages
+    /// the entry holds, at `path`, under the container its path's prefix names, which the
+    /// directory's order (shorter paths first) made already.
     fn restore(&mut self, nodes: &dyn Nodes, path: Path, data: &[u8]) -> Result<(), Error> {
         let kind = Kind::at(&self.kind, &path)
             .cloned()
@@ -857,9 +884,11 @@ impl Field {
             self.next - 1
         };
         let mut reader = value::Reader::new(rest);
+        let mut inline = None;
         let body = match &kind {
             Kind::Text | Kind::Rich => {
-                let roots = Roots::decode(rest)?;
+                let roots = Self::paged(&mut reader, &mut inline)?;
+                let nodes = Self::source(nodes, inline.as_ref());
                 let container = roots
                     .order
                     .as_ref()
@@ -884,29 +913,16 @@ impl Field {
                 matches!(**item, Kind::Value),
             ))),
             Kind::Tree(_) => Container::List(Box::new(List::new(fresh(), true, false))),
-            Kind::Map(fields) => {
-                let roots = Roots::decode(rest)?;
-                let container = roots
-                    .view
-                    .as_ref()
-                    .and_then(super::view::Item::container)
-                    .unwrap_or_else(&mut fresh);
-                let view = View::open(container, nodes, roots.view.as_ref())?;
-                Container::Map(Map::open(view, Self::nested(fields))?)
-            }
-            Kind::Set => {
-                let roots = Roots::decode(rest)?;
-                let container = roots
-                    .view
-                    .as_ref()
-                    .and_then(super::view::Item::container)
-                    .unwrap_or_else(&mut fresh);
-                Container::Set(Set::open(View::open(
-                    container,
-                    nodes,
-                    roots.view.as_ref(),
-                )?))
-            }
+            Kind::Map(fields) => Container::Map(Map::open(
+                Self::viewed(nodes, &mut reader, &mut inline, &mut fresh)?,
+                Self::nested(fields),
+            )?),
+            Kind::Set => Container::Set(Set::open(Self::viewed(
+                nodes,
+                &mut reader,
+                &mut inline,
+                &mut fresh,
+            )?)),
             Kind::Count => Container::Count(reader.f64()?),
             Kind::Cell => Container::Cell(reader.option(&mut |reader| value::Value::read(reader))?),
             Kind::Value => return Err(Error::mismatch("a directory entry for a plain value")),
@@ -938,8 +954,46 @@ impl Field {
             unsaved: false,
             root: [0; 32],
             shown: OnceLock::new(),
+            inline: inline.is_some(),
         });
         Ok(())
+    }
+
+    /// A text's, map's or set's tops and the pages its entry holds.
+    fn paged(reader: &mut value::Reader<'_>, inline: &mut Option<Inline>) -> Result<Roots, Error> {
+        let roots = Roots::read(reader)?;
+        *inline = Inline::read(reader)?;
+        reader.finish()?;
+        Ok(roots)
+    }
+
+    /// A map's or set's view, read from its entry's pages or the store's; one with no pages takes
+    /// its container from `fresh`.
+    fn viewed(
+        nodes: &dyn Nodes,
+        reader: &mut value::Reader<'_>,
+        inline: &mut Option<Inline>,
+        fresh: &mut dyn FnMut() -> u32,
+    ) -> Result<View, Error> {
+        let roots = Self::paged(reader, inline)?;
+        let container = roots
+            .view
+            .as_ref()
+            .and_then(super::view::Item::container)
+            .unwrap_or_else(fresh);
+        View::open(
+            container,
+            Self::source(nodes, inline.as_ref()),
+            roots.view.as_ref(),
+        )
+    }
+
+    /// Where a container's pages are read: its entry's, or the store's.
+    fn source<'a>(nodes: &'a dyn Nodes, inline: Option<&'a Inline>) -> &'a dyn Nodes {
+        match inline {
+            Some(inline) => inline,
+            None => nodes,
+        }
     }
 
     /// The value the field renders: a whole-value read.

@@ -30,6 +30,12 @@ export function encodeRoots(roots: Roots): Uint8Array {
 
 export function decodeRoots(bytes: Uint8Array): Roots {
   const reader = new Reader(bytes);
+  const roots = readRoots(reader);
+  reader.finish();
+  return roots;
+}
+
+export function readRoots(reader: Reader): Roots {
   const order = Codec.readOption(
     reader,
     () => new Child(Key.read(reader), Summary.read(reader), Lazy.read(reader)),
@@ -37,6 +43,5 @@ export function decodeRoots(bytes: Uint8Array): Roots {
   const view = Codec.readOption(reader, () => Item.read(reader));
   const marks = Codec.readOption(reader, () => Item.read(reader));
   const aliases = Aliases.read(reader);
-  reader.finish();
   return { order, view, marks, aliases };
 }

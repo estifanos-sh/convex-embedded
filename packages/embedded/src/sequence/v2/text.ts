@@ -427,6 +427,21 @@ export class Text {
     );
   }
 
+  /** The bytes its trees' level-0 pages encode to, counted until they pass `limit`. */
+  content(limit: number): number {
+    let total = this.order.content(limit);
+    if (total <= limit) total += this.view.content(limit - total);
+    if (total <= limit && this.rich !== undefined) total += this.rich.view.content(limit - total);
+    return total;
+  }
+
+  /** Forget every row its trees were written in (`Trees.forget`). */
+  forget(into: Nodes | undefined): void {
+    this.order.forget(into);
+    this.view.forget(into);
+    this.rich?.view.forget(into);
+  }
+
   /** Write the order's and the view's nodes changed since as pages: the version's tops. */
   persist(nodes: Nodes, hashes: Hashes): Roots {
     return {

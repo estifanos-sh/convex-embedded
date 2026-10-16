@@ -727,6 +727,75 @@ impl View {
         Ok(top)
     }
 
+    /// The bytes its level-0 pages encode to, counted until they pass `limit`.
+    pub fn content(&self, limit: u64) -> Result<u64, Error> {
+        let mut total = 0;
+        let mut stack: Vec<&Slot> = self.top.iter().collect();
+        while let Some(slot) = stack.pop() {
+            if total > limit {
+                break;
+            }
+            let Held::Page(block) = &slot.held else {
+                continue;
+            };
+            if block.level == 0 {
+                total += Self::bytes(block)?;
+            } else {
+                stack.extend(&block.slots);
+            }
+        }
+        Ok(total)
+    }
+
+    /// Forget every row the tree's pages stand in, retiring each in `into` when given: its pages
+    /// are copied, their digests kept, with no row, so the next persist writes every page and no
+    /// clone's pages change.
+    pub fn forget(&mut self, into: Option<&mut dyn Nodes>) -> Result<(), Error> {
+        let mut keys: std::collections::BTreeSet<Key> = self.loose.drain(..).collect();
+        keys.extend(self.gone.drain(..));
+        let mut stack: Vec<&Slot> = self.top.iter().collect();
+        while let Some(slot) = stack.pop() {
+            let Held::Page(block) = &slot.held else {
+                continue;
+            };
+            if let Some(stored) = block.stored() {
+                keys.insert(stored.key);
+            }
+            if block.level > 0 {
+                stack.extend(&block.slots);
+            }
+        }
+        if keys.is_empty() {
+            return Ok(());
+        }
+        self.top = self.top.as_ref().map(Self::unstored);
+        if let Some(into) = into {
+            for key in &keys {
+                into.retire(key)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `slot` with every page under it copied and written nowhere.
+    fn unstored(slot: &Slot) -> Slot {
+        let Held::Page(block) = &slot.held else {
+            return slot.clone();
+        };
+        Slot {
+            held: Held::Page(Arc::new(Block::new(
+                block.level,
+                Arc::clone(&block.anchor),
+                block.slots.iter().map(Self::unstored).collect(),
+                None,
+            ))),
+            digest: slot.digest,
+            lvl: slot.lvl,
+            weight: slot.weight,
+            leaves: slot.leaves,
+        }
+    }
+
     /// A leaf's item, as a page's row holds it.
     fn item(slot: &Slot) -> Result<Item, Error> {
         let Held::Leaf(leaf) = &slot.held else {
@@ -1251,5 +1320,15 @@ impl ViewPage {
             bytes: 0,
             first: None,
         })
+    }
+}
+
+impl super::inline::Trees for View {
+    fn content(&mut self, limit: u64) -> Result<u64, Error> {
+        Self::content(self, limit)
+    }
+
+    fn forget(&mut self, into: Option<&mut dyn Nodes>) -> Result<(), Error> {
+        Self::forget(self, into)
     }
 }

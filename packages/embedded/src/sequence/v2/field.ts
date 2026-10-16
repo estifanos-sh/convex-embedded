@@ -26,13 +26,14 @@ import type { Char, Member } from "../state";
 import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
+import { Inline } from "./inline";
 import { find, type KeyedEdit, Mapping, Members, whole } from "./keyed";
 import { Lane } from "./lane";
 import { List, Settle, written } from "./list";
 import type { Mint } from "./mint";
 import { Edit, type EditForm, Op } from "./ops";
 import { Ids, type Order } from "./order";
-import { decodeRoots, encodeRoots } from "./roots";
+import { encodeRoots, readRoots } from "./roots";
 import { Slots } from "./slots";
 import { type Key as PageKey, type Nodes, Pages } from "./store";
 import { Tag } from "./tag";
@@ -134,6 +135,8 @@ class Node {
   root: Uint8Array = new Uint8Array(32);
   /** What it renders, kept once read; never kept for one that holds a list. */
   shown: Value | undefined;
+  /** Whether its directory entry holds its pages (`Inline`). */
+  inline = false;
 
   constructor(
     readonly path: Path,
@@ -159,6 +162,7 @@ class Node {
     out.unsaved = this.unsaved;
     out.root = this.root;
     out.shown = this.shown;
+    out.inline = this.inline;
     return out;
   }
 }
@@ -702,12 +706,14 @@ export class Field implements Base {
   }
 
   /**
-   * Write every container's pages changed since as rows at the store's version, its stale slots
-   * rebuilt first, and file each one's tops in the directory: the field's tops, `opt(directory
-   * item) u32(next)`. A directory entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots; a
-   * map's or set's view; a count's `f64`; a cell's `opt(value)`; nothing for a list), keyed by its
-   * path, and `0x01 ‖ roots` for a list's or tree's sibling list, keyed by its list's path, `0x02`
-   * and its parent node.
+   * Write every container's pages changed since, its stale slots rebuilt first, and file each
+   * one's tops in the directory: the field's tops, `opt(directory item) u32(next)`. A directory
+   * entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots and pages; a map's or set's view
+   * and pages; a count's `f64`; a cell's `opt(value)`; nothing for a list), keyed by its path, and
+   * `0x01 ‖ roots ‖ pages` for a list's or tree's sibling list, keyed by its list's path, `0x02`
+   * and its parent node. A text's, map's, set's or sibling list's pages are its entry's while its
+   * level-0 pages hold at most `BUDGET` bytes, and rows at the store's version past it
+   * (`Inline.persist`), so the directory's rows pack small containers as they pack its entries.
    */
   persist(nodes: Nodes, hashes: Hashes): Uint8Array {
     this.root(hashes);
@@ -723,25 +729,41 @@ export class Field implements Base {
       const data = Bytes.encode((out) => {
         out.byte(CONTAINER);
         out.byte(Schema.tag(node.kind));
+        const paged = (trees: View): void => {
+          const [item, inline] = Inline.persist(nodes, node.inline, trees, (into) =>
+            trees.persist(into, hashes),
+          );
+          node.inline = inline !== undefined;
+          out.raw(view(item));
+          Inline.write(out, inline);
+        };
         switch (body.kind) {
-          case "text":
-            out.raw(encodeRoots(body.text.persist(nodes, hashes)));
+          case "text": {
+            const text = body.text;
+            const [roots, inline] = Inline.persist(nodes, node.inline, text, (into) =>
+              text.persist(into, hashes),
+            );
+            node.inline = inline !== undefined;
+            out.raw(encodeRoots(roots));
+            Inline.write(out, inline);
             break;
+          }
           case "list":
-            for (const [parent, roots] of body.list.persist(nodes, hashes, next))
+            for (const [parent, roots, inline] of body.list.persist(nodes, hashes, next))
               entries.push([
                 Field.#sibling(node.path, parent),
                 Bytes.encode((tops) => {
                   tops.byte(SIBLING_ENTRY);
                   tops.raw(encodeRoots(roots));
+                  Inline.write(tops, inline);
                 }),
               ]);
             break;
           case "map":
-            out.raw(view(body.map.view.persist(nodes, hashes)));
+            paged(body.map.view);
             break;
           case "set":
-            out.raw(view(body.set.view.persist(nodes, hashes)));
+            paged(body.set.view);
             break;
           case "count":
             out.f64(body.count);
@@ -772,9 +794,9 @@ export class Field implements Base {
   }
 
   /**
-   * The roots of every container and sibling list a field's tops name that keeps pages, read off
-   * its directory, whose pages `nodes` holds: what a reader fetches, a level at a time, before
-   * `open`, and what a snapshot pages.
+   * The roots of every container and sibling list a field's tops name whose pages are rows of
+   * their own, read off its directory, whose pages `nodes` holds: what a reader fetches, a level
+   * at a time, before `open`, and what a snapshot pages.
    */
   static roots(this: void, nodes: Nodes, held: Uint8Array): Roots[] {
     const reader = new Reader(held);
@@ -785,9 +807,12 @@ export class Field implements Base {
     for (const entry of opened(0, nodes, top, "directory").all()) {
       const data = entry.data;
       if (data === undefined) return invariant("a directory entry with no tops");
-      if (data[0] === SIBLING_ENTRY) out.push(decodeRoots(data.subarray(1)));
-      else if (data[0] === CONTAINER && Field.#paged(data[1]))
-        out.push(decodeRoots(data.subarray(2)));
+      let tops: Reader | undefined;
+      if (data[0] === SIBLING_ENTRY) tops = new Reader(data.subarray(1));
+      else if (data[0] === CONTAINER && Field.#paged(data[1])) tops = new Reader(data.subarray(2));
+      if (tops === undefined) continue;
+      const roots = readRoots(tops);
+      if (!Inline.holds(tops)) out.push(roots);
     }
     return out;
   }
@@ -814,7 +839,7 @@ export class Field implements Base {
     const field = new Field(kind, false);
     field.#next = next;
     field.#directory = opened(0, nodes, top, "directory");
-    const siblings: (readonly [Path, Id | undefined, Roots])[] = [];
+    const siblings: (readonly [Path, Id | undefined, Roots, Inline | undefined])[] = [];
     for (const entry of field.#directory.all()) {
       const data = entry.data;
       if (data === undefined) return invariant("a directory entry with no tops");
@@ -828,22 +853,27 @@ export class Field implements Base {
         if (key.byte() !== SIBLING) return invariant("a sibling entry keyed by no list");
         const parent = Codec.readOptId(key);
         key.finish();
-        siblings.push([path, parent, decodeRoots(rest)]);
+        const tops = new Reader(rest);
+        const roots = readRoots(tops);
+        const inline = Inline.read(tops);
+        tops.finish();
+        siblings.push([path, parent, roots, inline]);
       } else return invariant("a directory entry of no kind");
     }
     const cursor = { next: field.#next };
-    for (const [path, parent, roots] of siblings) {
+    for (const [path, parent, roots, inline] of siblings) {
       const body = field.#nodes.get(field.#handle(path)).body;
       if (body.kind !== "list") return invariant("a sibling entry of no list");
-      body.list.restore(parent, nodes, roots, cursor);
+      body.list.restore(parent, nodes, roots, inline, cursor);
     }
     field.#next = cursor.next;
     return field;
   }
 
   /**
-   * A container a directory entry names: `kind ‖ tops` at `path`, under the container its path's
-   * prefix names, which the directory's order (shorter paths first) made already.
+   * A container a directory entry names: `kind ‖ tops`, and for a text, map or set the pages the
+   * entry holds, at `path`, under the container its path's prefix names, which the directory's
+   * order (shorter paths first) made already.
    */
   #restore(nodes: Nodes, path: Path, data: Uint8Array): void {
     const kind = Schema.at(this.kind, path);
@@ -856,13 +886,21 @@ export class Field implements Base {
       this.#next += 1;
       return this.#next - 1;
     };
+    let inline: Inline | undefined;
+    const paged = (): Roots => {
+      const reader = new Reader(rest);
+      const roots = readRoots(reader);
+      inline = Inline.read(reader);
+      reader.finish();
+      return roots;
+    };
     let body: Container;
     switch (kind.kind) {
       case "text":
       case "rich": {
-        const roots = decodeRoots(rest);
+        const roots = paged();
         const text = Text.open(written(roots) ?? fresh(), roots, [], [], kind.kind === "rich");
-        Pages.walk(nodes, tops(roots), (page, key) => text.load(page, key));
+        Pages.walk(inline ?? nodes, tops(roots), (page, key) => text.load(page, key));
         [text.overrides, text.marks] = Lane.indexed(text.order);
         body = { kind: "text", text };
         break;
@@ -874,16 +912,16 @@ export class Field implements Base {
         body = { kind: "list", list: new List(fresh(), true, false) };
         break;
       case "map": {
-        const roots = decodeRoots(rest);
-        const view = opened(roots.view?.container() ?? fresh(), nodes, roots.view);
+        const roots = paged();
+        const view = opened(roots.view?.container() ?? fresh(), inline ?? nodes, roots.view);
         body = { kind: "map", map: Mapping.open(view, Field.#nested(kind.fields)) };
         break;
       }
       case "set": {
-        const roots = decodeRoots(rest);
+        const roots = paged();
         body = {
           kind: "set",
-          set: new Members(opened(roots.view?.container() ?? fresh(), nodes, roots.view)),
+          set: new Members(opened(roots.view?.container() ?? fresh(), inline ?? nodes, roots.view)),
         };
         break;
       }
@@ -911,6 +949,7 @@ export class Field implements Base {
     }
     const node = new Node(path, kind, body, parent, new Map(), this.#owner);
     node.unsaved = false;
+    node.inline = inline !== undefined;
     this.#nodes.push(node);
   }
 

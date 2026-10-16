@@ -528,6 +528,47 @@ impl Order {
         Ok(top)
     }
 
+    /// The bytes its leaves' pages encode to, counted until they pass `limit`.
+    #[must_use]
+    pub fn content(&self, limit: u64) -> u64 {
+        if self.total() == 0 {
+            return 0;
+        }
+        let mut total = 0;
+        let mut stack = vec![self.tree.root()];
+        while let Some(handle) = stack.pop() {
+            if total > limit {
+                break;
+            }
+            let branch = self.tree.node(handle);
+            if branch.leaves {
+                for leaf in branch.children {
+                    total += self.bytes(*leaf);
+                }
+            } else {
+                stack.extend_from_slice(branch.children);
+            }
+        }
+        total
+    }
+
+    /// Forget every page the tree was written in, retiring each in `into` when given, so the
+    /// next persist writes every node.
+    pub fn forget(&mut self, into: Option<&mut dyn Nodes>) -> Result<(), Error> {
+        let mut keys = std::collections::BTreeSet::new();
+        for stored in self.leaves.iter().chain(self.nodes.iter()).flatten() {
+            keys.insert(stored.key.clone());
+        }
+        self.leaves = Arc::new(Vec::new());
+        self.nodes = Arc::new(Vec::new());
+        if let Some(into) = into {
+            for key in &keys {
+                into.retire(key)?;
+            }
+        }
+        Ok(())
+    }
+
     /// A leaf's encoded size: its last page's while it has not changed.
     fn bytes(&self, leaf: u32) -> u64 {
         let slot = Slot::Leaf(leaf);

@@ -31,6 +31,7 @@ import type { Override } from "./frame";
 import { FOLD } from "./integrate";
 import { Lane } from "./lane";
 import type { Mint } from "./mint";
+import { Inline } from "./inline";
 import { Ids, Order, type Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
 import { Run } from "./run";
@@ -149,6 +150,9 @@ export class Sibling {
   overrides: Override[] = [];
   marks: Mark[] = [];
 
+  /** Whether its directory entry holds its pages (`Inline`). */
+  inline = false;
+
   constructor(
     /** The node it lists the children of; none for a list's one and a tree's root list. */
     readonly parent: Id | undefined,
@@ -163,7 +167,20 @@ export class Sibling {
     const out = new Sibling(this.parent, this.order.clone(), this.view.clone(), owner);
     out.overrides = [...this.overrides];
     out.marks = [...this.marks];
+    out.inline = this.inline;
     return out;
+  }
+
+  /** The bytes its trees' level-0 pages encode to, counted until they pass `limit`. */
+  content(limit: number): number {
+    const total = this.order.content(limit);
+    return total > limit ? total : total + this.view.content(limit - total);
+  }
+
+  /** Forget every row its trees were written in (`Trees.forget`). */
+  forget(into: Nodes | undefined): void {
+    this.order.forget(into);
+    this.view.forget(into);
   }
 
   lane(): Lane {
@@ -1105,18 +1122,19 @@ export class List {
   }
 
   /**
-   * Write every sibling list's pages changed since as rows at the store's version: each list's
-   * tops, by its parent. A list first written takes its pages' container from `next`, so no two
-   * containers of a field write at one position.
+   * Write every sibling list's pages changed since, into its directory entry or as rows at the
+   * store's version (`Inline.persist`): each list's tops and the pages its entry holds, by its
+   * parent. A list first written takes its pages' container from `next`, so no two containers of
+   * a field write at one position.
    */
   persist(
     nodes: Nodes,
     hashes: Hashes,
     next: { next: number },
-  ): (readonly [Id | undefined, Roots])[] {
+  ): (readonly [Id | undefined, Roots, Inline | undefined])[] {
     const unsaved = [...this.#unsaved.values()].sort(lists);
     this.#unsaved = new Map();
-    const out: (readonly [Id | undefined, Roots])[] = [];
+    const out: (readonly [Id | undefined, Roots, Inline | undefined])[] = [];
     for (const parent of unsaved) {
       const slot = this.#slot(parent);
       if (slot === undefined) continue;
@@ -1126,24 +1144,30 @@ export class List {
         sibling.view.container = next.next;
         next.next += 1;
       }
-      out.push([
-        parent,
-        {
-          order: sibling.order.persist(nodes),
-          view: sibling.view.persist(nodes, hashes),
-          marks: undefined,
-          aliases: this.#aliases,
-        },
-      ]);
+      const [roots, inline] = Inline.persist(nodes, sibling.inline, sibling, (into) => ({
+        order: sibling.order.persist(into),
+        view: sibling.view.persist(into, hashes),
+        marks: undefined,
+        aliases: this.#aliases,
+      }));
+      sibling.inline = inline !== undefined;
+      out.push([parent, roots, inline]);
     }
     return out;
   }
 
   /**
    * A sibling list a persisted version holds, under `parent`: its runs filed by key, its writers'
-   * overrides and marks read off them, and a plain list's values off its leaves.
+   * overrides and marks read off them, and a plain list's values off its leaves; its pages are
+   * `inline`'s while its directory entry holds them.
    */
-  restore(parent: Id | undefined, nodes: Nodes, roots: Roots, next: { next: number }): void {
+  restore(
+    parent: Id | undefined,
+    nodes: Nodes,
+    roots: Roots,
+    inline: Inline | undefined,
+    next: { next: number },
+  ): void {
     let container = written(roots);
     if (container === undefined) {
       container = next.next;
@@ -1158,7 +1182,7 @@ export class List {
       roots.view?.node.kind === "page" ? roots.view.node.key : undefined,
     ];
     Pages.walk(
-      nodes,
+      inline ?? nodes,
       tops.filter((key) => key !== undefined),
       (page, key) => {
         if (page.tree === "order") order.load(page, key);
@@ -1179,6 +1203,7 @@ export class List {
     const sibling = new Sibling(parent, order, view, this.#owner);
     sibling.overrides = overrides;
     sibling.marks = marks;
+    sibling.inline = inline !== undefined;
     this.#unsaved.delete(parent?.key ?? "");
     const slot = this.#slot(parent);
     if (slot !== undefined) this.#lists.set(slot, sibling);

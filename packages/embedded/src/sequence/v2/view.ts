@@ -893,6 +893,67 @@ export class View {
     return out;
   }
 
+  /** The bytes its level-0 pages encode to, counted until they pass `limit`. */
+  content(limit: number): number {
+    let total = 0;
+    const stack: Slot[] = this.#top === undefined ? [] : [this.#top];
+    for (;;) {
+      const slot = stack.pop();
+      if (slot === undefined || total > limit) return total;
+      const held = slot.held;
+      if (!(held instanceof Block)) continue;
+      if (held.level === 0) total += this.#bytes(held);
+      else for (const child of held.items) stack.push(child);
+    }
+  }
+
+  /**
+   * Forget every row the tree's pages stand in, retiring each in `into` when given: its pages are
+   * copied, their digests kept, with no row, so the next persist writes every page and no clone's
+   * pages change.
+   */
+  forget(into: Nodes | undefined): void {
+    const keys = new Map<string, Key>(this.#loose);
+    for (const key of this.#gone) keys.set(key.key, key);
+    const stack: Slot[] = this.#top === undefined ? [] : [this.#top];
+    for (;;) {
+      const slot = stack.pop();
+      if (slot === undefined) break;
+      const held = slot.held;
+      if (!(held instanceof Block)) continue;
+      if (held.stored !== undefined) keys.set(held.stored.key, held.stored);
+      if (held.level > 0) for (const child of held.items) stack.push(child);
+    }
+    const dropped = this.#dropped;
+    if (keys.size === 0 && dropped.length === 0) return;
+    this.#owner = {};
+    this.#top = this.#top === undefined ? undefined : this.#unstored(this.#top);
+    this.#gone = [];
+    this.#loose = new Map();
+    this.#dropped = [];
+    this.#where = new Map();
+    if (into === undefined) return;
+    for (const key of keys.values()) into.retire(key);
+    for (const key of dropped) into.drop(key);
+  }
+
+  /** `slot` with every page under it copied and written nowhere. */
+  #unstored(slot: Slot): Slot {
+    const held = slot.held;
+    if (!(held instanceof Block)) return slot.copy();
+    const block = new Block(
+      held.level,
+      held.anchor,
+      held.items.map((child) => this.#unstored(child)),
+      undefined,
+      0,
+      1,
+      this.#owner,
+      undefined,
+    );
+    return new Slot(block, slot.digest, slot.lvl, slot.weight, slot.leaves);
+  }
+
   /** A level-0 page's encoded size: its row's while it has not changed. */
   #bytes(block: Block): number {
     if (block.stored !== undefined) return block.bytes;

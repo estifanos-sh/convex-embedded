@@ -173,9 +173,34 @@ impl Samples {
                 .map_err(engine)?;
             paged.drop_generation(0);
             paged.finish(&mut staged, None)?;
+            Self::field(keys, &mut staged)?;
         }
         staged.apply(keys);
         Ok(())
+    }
+
+    /// Another kind's pages: a map whose set's pages its directory entry holds, beside an empty
+    /// text's entry, which holds none.
+    fn field(keys: &mut Keys<'_>, staged: &mut Writes) -> Result<(), StorageError> {
+        let prefix = Self::prefix(keys, "doc")?;
+        let kind = Kind::Map(vec![
+            ("tags".to_owned(), Kind::Set),
+            ("body".to_owned(), Kind::Text),
+        ]);
+        let mut field = v2::Field::new(&kind).map_err(engine)?;
+        let tags = v2::Op {
+            path: vec![Step::Key("tags".to_owned())],
+            form: OpForm::Keyed(v2::KeyedEdit::Add {
+                value: Value::String("tag".to_owned()),
+            }),
+        };
+        field.apply(&tags, Tag::new(1, 0), None).map_err(engine)?;
+        let mut paged = Paged::new(keys, &prefix, 1);
+        paged.stamp(1);
+        field
+            .persist(&mut paged, &mut Hashes::default())
+            .map_err(engine)?;
+        paged.finish(staged, None)
     }
     /// A field's records: a text's pending ones, with and without a kept after-image, and another
     /// kind's.
