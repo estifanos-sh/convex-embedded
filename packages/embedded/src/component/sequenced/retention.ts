@@ -107,8 +107,7 @@ export class Retention {
         for (const row of rows) await db.delete(row._id);
         if (rows.length < room) break;
       }
-    await Folds.collect(db, field, floor, meter);
-    return false;
+    return Folds.collect(db, field, floor, meter);
   }
 
   /** The ranges of versions and log pages below `kept`, the version the floor stands on. */

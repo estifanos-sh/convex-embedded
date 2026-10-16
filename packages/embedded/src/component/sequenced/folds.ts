@@ -221,7 +221,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * Delete the cursors standing below `floor`, which no record of their writer reads again, as many
-   * as `meter` leaves room for.
+   * rows as `meter` leaves room for: a cursor's pages first and its row last, so a slice the meter
+   * cuts finds the cursor again. Answers whether any remains, for the next slice.
    */
   static async collect(
     this: void,
@@ -229,15 +230,29 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     field: string,
     floor: number,
     meter: Meter,
-  ): Promise<void> {
+  ): Promise<boolean> {
     for (;;) {
-      if ((await meter.room(1)) === 0) return;
       const row = await db
         .query("folds")
         .withIndex("by_field_and_base", (q) => q.eq("field", field).lt("base", floor))
         .first();
-      if (row === null) return;
-      await Folds.#delete(db, field, row);
+      if (row === null) return false;
+      const space = `fold:${row.writer}`;
+      for (const table of ["orderPages", "viewPages"] as const)
+        for (;;) {
+          const room = await meter.room(Number.POSITIVE_INFINITY);
+          if (room === 0) return true;
+          const pages = await db
+            .query(table)
+            .withIndex("by_field_and_space_and_position_and_from", (q) =>
+              q.eq("field", field).eq("space", space),
+            )
+            .take(room);
+          for (const page of pages) await db.delete(page._id);
+          if (pages.length < room) break;
+        }
+      if ((await meter.room(1)) === 0) return true;
+      await db.delete(row._id);
     }
   }
 }
