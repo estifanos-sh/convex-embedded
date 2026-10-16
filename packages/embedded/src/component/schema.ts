@@ -112,33 +112,36 @@ export default defineSchema({
   /**
    * A text's pages (architecture v2 §3, D13): every version of a node of its order tree
    * (`orderPages`) or view tree (`viewPages`) is a row at its tree position, written once at the
-   * seq `from` of the version that made it and stamped `until` by the version that replaced it.
-   * A parent names its children's exact keys (position and `from`), so a reader follows keys; a
-   * version's rows are those live at its seq, and the head's are the shared space's rows with no
-   * `until`. `space` is the shared tree's (`""`) or a writer's fold or a placement stage's.
+   * seq `from` of the version that made it and never written again. A parent names its children's
+   * exact keys (position and `from`), so a reader follows keys from a version's root and reads no
+   * range a batch writes; the version that replaces a row names it in `pageRetirements`, which
+   * collection reads. `space` is the shared tree's (`""`) or a writer's fold's.
    */
   orderPages: defineTable({
     field: v.string(),
     space: v.string(),
     position: v.bytes(),
     from: v.number(),
-    until: v.optional(v.number()),
     data: v.bytes(),
-  })
-    .index("by_field_and_space_and_position_and_from", ["field", "space", "position", "from"])
-    .index("by_field_and_space_and_until", ["field", "space", "until"])
-    .index("by_field_and_until", ["field", "until"]),
+  }).index("by_field_and_space_and_position_and_from", ["field", "space", "position", "from"]),
   viewPages: defineTable({
     field: v.string(),
     space: v.string(),
     position: v.bytes(),
     from: v.number(),
-    until: v.optional(v.number()),
     data: v.bytes(),
-  })
-    .index("by_field_and_space_and_position_and_from", ["field", "space", "position", "from"])
-    .index("by_field_and_space_and_until", ["field", "space", "until"])
-    .index("by_field_and_until", ["field", "until"]),
+  }).index("by_field_and_space_and_position_and_from", ["field", "space", "position", "from"]),
+  /**
+   * The page rows each version of a text replaced, retired at its seq (`retiredAt`): insert-only,
+   * one document a batch but for a batch past one document's bound (`chunk`). Only collection
+   * reads it, deleting the rows and the entry once no retained version reads below `retiredAt`.
+   */
+  pageRetirements: defineTable({
+    field: v.string(),
+    retiredAt: v.number(),
+    chunk: v.number(),
+    pages: v.array(v.union(v.id("orderPages"), v.id("viewPages"))),
+  }).index("by_field_and_retiredAt", ["field", "retiredAt"]),
   /**
    * A writer's fold cursor of a text (architecture v2 §2.5): its `B` at `base` with its pending
    * records `since..through` folded (`folded` of them, at floor `pin`), as a root in the page codec

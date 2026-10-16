@@ -29,6 +29,8 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Folds } from "../../src/component/sequenced/folds";
 import { Named } from "../../src/component/sequenced/named";
 import { Place } from "../../src/component/sequenced/place";
+import { Retention } from "../../src/component/sequenced/retention";
+import { Meter } from "../../src/component/meter";
 import { Store } from "../../src/component/sequenced/store";
 import { Tracks } from "../../src/component/sequenced/tracks";
 import { Writes } from "../../src/component/sequenced/writes";
@@ -395,9 +397,25 @@ export class Simulation {
       });
       this.batches += 1;
       this.batch.add(placed.spent);
+      await this.collect();
     }
     this.learn(w);
     await this.pins();
+  }
+
+  /** The collection slices a batch that moved the floor schedules, run until none remains. */
+  async collect(): Promise<void> {
+    this.deployment.jobs.length = 0;
+    for (;;) {
+      const { result } = await this.deployment.run("collect", async (ctx: MutationCtx) => {
+        const doc = await ctx.db
+          .query("heads")
+          .withIndex("by_field", (q) => q.eq("field", FIELD))
+          .unique();
+        return doc !== null && (await new Retention(ctx).collect(FIELD, doc.floor, new Meter(ctx)));
+      });
+      if (!result) return;
+    }
   }
 
   /** Device `w` applies every entry up to the head: its own placed, the others applied. */
@@ -690,8 +708,18 @@ export class Simulation {
     const simulation = new Simulation(writers, k);
     await simulation.start();
     const started = performance.now();
+    // A pin held back for the whole run (`EMBEDDED_HOLD_PIN`): the last device types one record
+    // and never sends it, so the field's floor stays at 0 while the others type.
+    const held = process.env.EMBEDDED_HOLD_PIN === "1" && writers > 1;
+    if (held) {
+      const holder = simulation.devices[writers - 1] as Device;
+      const rec = Simulation.#record(holder, [[0, 0, "h"]]);
+      if (rec !== undefined) holder.take(rec);
+      await simulation.pins();
+    }
     for (let at = 0; at < loaded.txns.length; at++) {
       const txn = loaded.txns[at] as Txn;
+      if (held && at % writers === writers - 1) continue;
       if (reclaim > 0 && at % reclaim === reclaim - 1) {
         await simulation.reclaim(at % writers, loaded.txns.slice(at, at + 5));
         at += 4;

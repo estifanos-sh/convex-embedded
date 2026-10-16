@@ -5,15 +5,15 @@ import { Folds } from "./folds";
 import { Pins } from "./pins";
 import { Tops } from "./tops";
 
-type Swept = "versions" | "orderPages" | "viewPages" | "logPages";
+type Swept = "versions" | "logPages";
 
 /**
  * What a text keeps (architecture v2 §8.1, §8.4): the newest version at or below its floor, the
  * floor being the lowest pin, open snapshot and queued record's base, everything past it, and the
- * fold cursors standing at or past the floor. A
- * retained version `t` reads each node's row live at `t` (`from ≤ t < until`), so deleting the rows
- * whose `until` is at or below the version the floor stands on never takes a row a retained version
- * reads. Each row is deleted once, found by one index range, a slice the meter leaves room for.
+ * fold cursors standing at or past the floor. A row the version at `r` replaced is read by no
+ * version past `r`, so the rows retired at or below the version the floor stands on, which their
+ * retirement entries name, go without any retained version losing a row. Collection runs in
+ * metered slices of its own (`sequencer.collect`), never in a batch.
  */
 export class Retention {
   constructor(private readonly ctx: MutationCtx) {}
@@ -45,65 +45,59 @@ export class Retention {
   }
 
   /**
-   * Collect what falls below the version `floor` stands on, as much as `meter` leaves room for.
+   * Collect what falls below the version `floor` stands on, as much as `meter` leaves room for:
+   * the page rows retired at or below it, named by their retirement entries, then the versions
+   * and log pages below it, then the fold cursors standing below the floor. Answers whether any
+   * remains, for the next slice.
    */
-  async collect(field: string, floor: number, meter: Meter): Promise<void> {
+  async collect(field: string, floor: number, meter: Meter): Promise<boolean> {
     const db = this.ctx.db;
     const kept = (await new Tops(db, field).at(floor)).seq;
-    for (const [, range] of this.#swept(field, kept))
+    for (;;) {
+      const room = await meter.room(Number.POSITIVE_INFINITY);
+      if (room < 2) return true;
+      const entry = await db
+        .query("pageRetirements")
+        .withIndex("by_field_and_retiredAt", (q) => q.eq("field", field).lte("retiredAt", kept))
+        .first();
+      if (entry === null) break;
+      const taken = entry.pages.slice(0, room - 1);
+      for (const id of taken) await db.delete(id);
+      if (taken.length < entry.pages.length) {
+        await db.patch(entry._id, { pages: entry.pages.slice(taken.length) });
+        return true;
+      }
+      await db.delete(entry._id);
+    }
+    for (const range of this.#swept(field, kept))
       for (;;) {
         const room = await meter.room(Number.POSITIVE_INFINITY);
-        if (room === 0) return;
+        if (room === 0) return true;
         const rows = await range(room);
         for (const row of rows) await db.delete(row._id);
         if (rows.length < room) break;
       }
     await Folds.collect(db, field, floor, meter);
+    return false;
   }
 
-  /** The ranges of rows below `kept`, the version the floor stands on, by table. */
+  /** The ranges of versions and log pages below `kept`, the version the floor stands on. */
   #swept(
     field: string,
     kept: number,
-  ): [Swept, (take: number) => Promise<readonly { _id: Id<Swept> }[]>][] {
+  ): ((take: number) => Promise<readonly { _id: Id<Swept> }[]>)[] {
     const db = this.ctx.db;
     return [
-      [
-        "versions",
-        (take) =>
-          db
-            .query("versions")
-            .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
-            .take(take),
-      ],
-      [
-        "orderPages",
-        (take) =>
-          db
-            .query("orderPages")
-            .withIndex("by_field_and_until", (q) =>
-              q.eq("field", field).gte("until", 0).lte("until", kept),
-            )
-            .take(take),
-      ],
-      [
-        "viewPages",
-        (take) =>
-          db
-            .query("viewPages")
-            .withIndex("by_field_and_until", (q) =>
-              q.eq("field", field).gte("until", 0).lte("until", kept),
-            )
-            .take(take),
-      ],
-      [
-        "logPages",
-        (take) =>
-          db
-            .query("logPages")
-            .withIndex("by_field_and_last", (q) => q.eq("field", field).lte("last", kept))
-            .take(take),
-      ],
+      (take) =>
+        db
+          .query("versions")
+          .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
+          .take(take),
+      (take) =>
+        db
+          .query("logPages")
+          .withIndex("by_field_and_last", (q) => q.eq("field", field).lte("last", kept))
+          .take(take),
     ];
   }
 }

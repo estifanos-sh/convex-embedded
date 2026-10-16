@@ -201,7 +201,6 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       space === undefined
         ? new Store(this.db, this.field, "", version.seq)
         : new Store(this.db, this.field, space, version.seq, "");
-    await store.gather("", version.seq);
     const text = await Branch.open(store, version.roots, version.held);
     const ancestors = await new Ancestry(this.db).of(writer);
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))

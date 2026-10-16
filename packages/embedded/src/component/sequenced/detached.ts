@@ -22,6 +22,7 @@ type Held =
   | "folds"
   | "ids"
   | "named"
+  | "pageRetirements"
   | "orderPages"
   | "viewPages"
   | "rendered"
@@ -214,11 +215,19 @@ export class Detached {
             .take(take),
       ],
       [
+        "pageRetirements",
+        (take) =>
+          db
+            .query("pageRetirements")
+            .withIndex("by_field_and_retiredAt", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
         "orderPages",
         (take) =>
           db
             .query("orderPages")
-            .withIndex("by_field_and_until", (q) => q.eq("field", field))
+            .withIndex("by_field_and_space_and_position_and_from", (q) => q.eq("field", field))
             .take(take),
       ],
       [
@@ -226,7 +235,7 @@ export class Detached {
         (take) =>
           db
             .query("viewPages")
-            .withIndex("by_field_and_until", (q) => q.eq("field", field))
+            .withIndex("by_field_and_space_and_position_and_from", (q) => q.eq("field", field))
             .take(take),
       ],
       [

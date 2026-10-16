@@ -1,16 +1,13 @@
-import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
-import { Reader } from "../../lib/reader";
 import { Writer as Bytes2 } from "../../lib/writer";
 import { Digest } from "../../sequence/digest";
 import { ID } from "../../sequence/id";
 import { OrderPage } from "../../sequence/v2/order";
 import { Extra } from "../../sequence/v2/run";
-import { Key, type Page, Position } from "../../sequence/v2/store";
+import { Key, type Page, Pages } from "../../sequence/v2/store";
 import type { Roots as Tops } from "../../sequence/v2/text";
-import { type Item, type Leaf, ViewPage } from "../../sequence/v2/view";
+import type { Item, Leaf } from "../../sequence/v2/view";
 import type { QueryCtx } from "../server";
-import { Bytes } from "./bytes";
 import { Store } from "./store";
 
 const decoder = new TextDecoder();
@@ -34,23 +31,24 @@ export class Texts {
   }
 
   /**
-   * The head's value, read as a hosted read reads it: the top item, and every page below it from
-   * one index range, the head's live view rows.
+   * The value of the version `roots` at `seq`, read as a hosted read reads it: its view's pages
+   * from the top by their exact keys, a level of the tree at a time.
    */
-  static async value(this: void, db: QueryCtx["db"], field: string, roots: Tops): Promise<string> {
+  static async value(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
+    seq: number,
+    roots: Tops,
+  ): Promise<string> {
     const top = roots.view;
     if (top === undefined) return "";
-    const pages = new Map<string, ViewPage>();
-    if (top.node.kind === "page")
-      for await (const row of db
-        .query("viewPages")
-        .withIndex("by_field_and_space_and_until", (q) =>
-          q.eq("field", field).eq("space", "").eq("until", undefined),
-        ))
-        pages.set(
-          new Key(Texts.#position(row.position), row.from).key,
-          ViewPage.decode(Bytes.of(row.data)),
-        );
+    const store = new Store(db, field, "", seq);
+    let level = Store.tops(roots).filter((key) => key.position.tree === "view");
+    while (level.length > 0) {
+      const pages = await Promise.all(level.map((key) => store.fetch(key)));
+      level = pages.flatMap(Store.children);
+    }
     let out = "";
     const stack: Item[] = [top];
     for (;;) {
@@ -59,19 +57,10 @@ export class Texts {
       const node = item.node;
       if (node.kind === "leaf") out += Texts.leaf(node.leaf);
       else {
-        const page = pages.get(node.key.key);
-        if (page === undefined)
-          throw new EmbeddedInvariantError(`sequencer: the head's view page ${node.key.key}`);
+        const page = Pages.view(store.read(node.key));
         for (let at = page.items.length - 1; at >= 0; at--) stack.push(page.items[at] as Item);
       }
     }
-  }
-
-  static #position(this: void, bytes: ArrayBuffer): Position {
-    const reader = new Reader(Bytes.of(bytes));
-    const position = Position.read(reader);
-    reader.finish();
-    return position;
   }
 
   /**
@@ -91,7 +80,6 @@ export class Texts {
     after: number,
   ): Promise<{ pages: Uint8Array[]; next: number; done: boolean }> {
     const store = new Store(db, field, "", seq);
-    await store.gather("", seq);
     const keys: Key[] = [];
     const stack = Store.tops(roots).reverse();
     for (;;) {

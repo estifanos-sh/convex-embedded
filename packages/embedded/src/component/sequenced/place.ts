@@ -5,6 +5,7 @@ import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
 import { Collect } from "../../sequence/v2/collect";
 import { Hashes } from "../../sequence/v2/view";
+import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
 import { Bytes } from "./bytes";
@@ -78,7 +79,8 @@ export class Place {
     }
     await head.run((text) => Drops.purge(text, floor));
     await this.#publish(doc, head, { seq, rows }, floor, moved);
-    await retention.collect(doc.field, floor, meter);
+    if (floor > doc.floor)
+      await this.ctx.scheduler.runAfter(0, internal.sequencer.collect, { field: doc.field });
   }
 
   /**

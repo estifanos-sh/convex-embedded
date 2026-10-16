@@ -38,6 +38,7 @@ import { Render } from "./sequenced/render";
 import { placeValidator, Rendered } from "./sequenced/rendered";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
+import { Retention } from "./sequenced/retention";
 import { searchValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
@@ -349,6 +350,24 @@ export const fold = mutation({
 });
 
 /**
+ * One metered slice of collecting a text below its floor (architecture v2 §8.4): the page rows
+ * retired at or below the version the floor stands on, the versions and log pages below it, and
+ * the fold cursors past it. A batch that moves the floor schedules it, and a slice that leaves
+ * any schedules the next, so no batch collects and no push meets it.
+ */
+export const collect = internalMutation({
+  args: { field: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { field }) => {
+    const doc = await new Fields(ctx.db).row(field);
+    if (doc === null) return null;
+    if (await new Retention(ctx).collect(field, doc.floor, new Meter(ctx)))
+      await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
+    return null;
+  },
+});
+
+/**
  * Release every pin of a replica that will never push again: one a push of which was reclaimed
  * (`EMBEDDED_REPLAY_RECLAIMED`), or one its device retired (a cleared store, whose removal `rows`
  * takes). Its device's fresh replica pins what it holds again. A slice the meter allows at a time.
@@ -637,7 +656,12 @@ export const render = query({
             texts.set(head.name, {
               ref: head.field,
               seq: head.seq,
-              value: await Texts.value(ctx.db, head.field, decodeRoots(Bytes.of(head.roots))),
+              value: await Texts.value(
+                ctx.db,
+                head.field,
+                head.seq,
+                decodeRoots(Bytes.of(head.roots)),
+              ),
             });
         return {
           lineage,

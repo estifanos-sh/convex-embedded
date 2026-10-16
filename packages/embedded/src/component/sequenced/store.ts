@@ -1,5 +1,4 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { FOLD } from "../../sequence/v2/integrate";
 import { OrderPage } from "../../sequence/v2/order";
@@ -37,13 +36,17 @@ interface Held {
  * row is shared between positions and none is collected from under a reader.
  */
 export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
+  /** Rows a retirement entry names at most: well within a document's bound. */
+  static readonly #CHUNK = 8192;
   readonly #rows = new Map<string, Held>();
   /** Pages this version wrote, by key, until `flush` inserts them. */
   readonly #written = new Map<string, Page>();
-  /** Rows a write of this version replaced, by key, until `flush` stamps them. */
+  /** Rows a write of this version replaced, by key, until `flush` retires them. */
   readonly #retired = new Map<string, Key>();
-  /** Subtrees this version dropped unloaded, until `flush` stamps every row in them. */
+  /** Subtrees this version dropped unloaded, until `flush` retires every row in them. */
   readonly #drops: Key[] = [];
+  /** The shared rows this version retired, until `flush` journals them. */
+  readonly #journal: Id<Table>[] = [];
   /** Documents read and written, and bytes read. */
   reads = 0;
   bytes = 0;
@@ -113,41 +116,6 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     return page;
   }
 
-  /**
-   * Read every row of `space` a version at `seq` holds, `undefined` for its live rows alone, in two
-   * index ranges a tree whatever the text's size: the rows no version replaced and those replaced
-   * past `seq`, keeping the ones written at or below it. A read of a whole version costs the
-   * head's pages and the pages rewritten since, never a range a page.
-   */
-  async gather(space: string, seq: number | undefined): Promise<void> {
-    const own = space === this.space;
-    for (const table of ["orderPages", "viewPages"] as const) {
-      const ranges = [
-        this.db
-          .query(table)
-          .withIndex("by_field_and_space_and_until", (q) =>
-            q.eq("field", this.field).eq("space", space).eq("until", undefined),
-          ),
-      ];
-      if (seq !== undefined)
-        ranges.push(
-          this.db
-            .query(table)
-            .withIndex("by_field_and_space_and_until", (q) =>
-              q.eq("field", this.field).eq("space", space).gt("until", seq),
-            ),
-        );
-      for (const range of ranges)
-        for await (const row of range) {
-          if (seq !== undefined && row.from > seq) continue;
-          const reader = new Reader(Buffers.of(row.position));
-          const key = new Key(Position.read(reader), row.from);
-          reader.finish();
-          if (!this.#rows.has(key.key)) this.#hold(key, row, own);
-        }
-    }
-  }
-
   /** The head's row at `position`: the newest there, which no version has replaced. */
   async head(position: Position): Promise<{ readonly page: Page; readonly key: Key }> {
     const row = await this.db
@@ -157,7 +125,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       )
       .order("desc")
       .first();
-    if (row === null || row.until !== undefined)
+    if (row === null)
       throw new EmbeddedInvariantError(
         `sequencer: no head row at ${position.key} of ${this.field}`,
       );
@@ -214,15 +182,18 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   }
 
   /**
-   * Stamp a row this version no longer reaches. A fold reads the shared tree it stands on and never
-   * changes it; its own rows are its cursor's alone, read by nothing once replaced, so they go.
+   * Retire a row this version no longer reaches: the shared tree's are named in the version's
+   * retirement entry and never written, so no reader of an older version meets this batch. A fold
+   * reads the shared tree it stands on and never changes it; its own rows are its cursor's alone,
+   * read by nothing once replaced, so they go.
    */
   async #retire(this: Store<MutationCtx["db"]>, key: Key): Promise<void> {
     const { id, own } = await this.#row(key);
-    if (this.under !== undefined && !own) return;
-    this.writes += 1;
-    if (this.under === undefined) await this.db.patch(id, { until: this.version });
-    else await this.db.delete(id);
+    if (this.under !== undefined) {
+      if (!own) return;
+      this.writes += 1;
+      await this.db.delete(id);
+    } else this.#journal.push(id);
   }
 
   /** Retire the subtree at `key`, which the trees dropped without loading. */
@@ -329,6 +300,17 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
         await this.#file(key.position, replaced.get(key.position.key), []);
     }
     for (const key of this.#drops) await this.#drop(key, filed);
+    // One entry a version, but for one past a document's bound.
+    for (let at = 0; at < this.#journal.length; at += Store.#CHUNK) {
+      this.writes += 1;
+      await db.insert("pageRetirements", {
+        field: this.field,
+        retiredAt: this.version,
+        chunk: at / Store.#CHUNK,
+        pages: this.#journal.slice(at, at + Store.#CHUNK),
+      });
+    }
+    this.#journal.length = 0;
     this.#written.clear();
     this.#retired.clear();
     this.#drops.length = 0;
