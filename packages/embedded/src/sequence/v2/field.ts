@@ -31,6 +31,7 @@ import {
 import { type Kind, Schema } from "../schema";
 import { type Container as Held, Seq, State } from "../state";
 import { Values } from "../values";
+import { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { find, type KeyedEdit, Mapping, Members, whole } from "./keyed";
 import { Lane } from "./lane";
@@ -660,14 +661,14 @@ export class Field {
   }
 
   /** A reclaim (§3.5): the fresh writer `to` takes `from`'s frame in every sequence container. */
-  reattribute(from: Writer, to: Writer): void {
+  reclaim(from: Writer, to: Writer): void {
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       const kind = this.#held(handle).body.kind;
       if (kind !== "text" && kind !== "list") continue;
       const node = this.#node(handle);
       const own = node.body;
-      if (own.kind === "text") own.text.reattribute(from, to);
-      else if (own.kind === "list") own.list.reattribute(from, to);
+      if (own.kind === "text") own.text.reclaim(from, to);
+      else if (own.kind === "list") own.list.reclaim(from, to);
       node.unsaved = true;
     }
   }
@@ -700,7 +701,7 @@ export class Field {
     const entries: (readonly [Uint8Array, Uint8Array])[] = [];
     const next = { next: this.#next };
     const view = (item: Item | undefined): Uint8Array =>
-      encodeRoots({ order: undefined, view: item, marks: undefined });
+      encodeRoots({ order: undefined, view: item, marks: undefined, aliases: Aliases.empty });
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       if (!this.#held(handle).unsaved) continue;
       const node = this.#node(handle);

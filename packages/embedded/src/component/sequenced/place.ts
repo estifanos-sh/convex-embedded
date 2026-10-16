@@ -48,9 +48,8 @@ export class Place {
   ): Promise<void> {
     const head = Descent.open(this.ctx.db, doc);
     const meter = new Meter(this.ctx);
-    const moved = await this.#reclaim(
+    await this.#reclaim(
       head,
-      doc,
       waiting.map(({ record }) => record.writer),
     );
     const named = new Named(this.ctx.db);
@@ -84,7 +83,7 @@ export class Place {
       rows.push(await head.run((text) => Place.#drop(text, at, dropped)));
     }
     await head.run((text) => Drops.purge(text, floor));
-    await this.#publish(doc, head, { seq, rows }, moved);
+    await this.#publish(doc, head, { seq, rows });
     if (floor > kept) {
       await Floors.move(this.ctx.db, doc.field, floor);
       await Retention.sweep(this.ctx, doc.field, floor);
@@ -103,33 +102,20 @@ export class Place {
   }
 
   /**
-   * Re-attribute to each of `writers` the runs, overrides and FIX 4 marks of the writers its root
-   * pushed as before a reclaim, which no batch has moved yet (§3.5): its records are placed on its
-   * whole branch. Answers the head's moved writers, or `undefined` when none moved now. A reclaim
-   * is rare, and each re-attribution walks the order once.
+   * Give each of `writers` the frame of every writer its root pushed as before a reclaim (§3.5,
+   * `Text.reclaim`): its records are placed on its whole branch. The head's aliases hold each
+   * reclaim once taken, so a later batch finds it there and takes nothing again.
    */
-  async #reclaim(
-    head: Descent,
-    doc: Head,
-    writers: readonly ArrayBuffer[],
-  ): Promise<string[] | undefined> {
-    const moved = new Set(doc.moved ?? []);
+  async #reclaim(head: Descent, writers: readonly ArrayBuffer[]): Promise<void> {
     const ancestry = new Ancestry(this.ctx.db);
-    let changed = false;
     const seen = new Set<string>();
     for (const bytes of writers) {
       const writer = new Writer(Bytes.of(bytes));
       if (seen.has(writer.hex)) continue;
       seen.add(writer.hex);
-      for (const ancestor of await ancestry.of(writer)) {
-        if (moved.has(ancestor.hex)) continue;
-        await head.whole();
-        await head.run((text) => text.reattribute(ancestor, writer));
-        moved.add(ancestor.hex);
-        changed = true;
-      }
+      for (const ancestor of await ancestry.of(writer))
+        await head.run((text) => text.reclaim(ancestor, writer));
     }
-    return changed ? [...moved] : undefined;
   }
 
   /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
@@ -277,7 +263,7 @@ export class Place {
   }
 
   /** Write the version the placements reached: its rows, its root, its log page and the head. */
-  async #publish(doc: Head, head: Descent, { seq, rows }: Placed, moved?: string[]): Promise<void> {
+  async #publish(doc: Head, head: Descent, { seq, rows }: Placed): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
     const store = head.store;
@@ -294,7 +280,6 @@ export class Place {
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
       pages,
-      ...(moved === undefined ? {} : { moved }),
     });
     if (doc.search !== undefined)
       await new Search(this.ctx).write(doc.search, await head.run((read) => read.render()));

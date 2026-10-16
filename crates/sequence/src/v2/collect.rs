@@ -117,10 +117,12 @@ impl Lane<'_> {
                 let low = self.order.locate(&mark.first)?;
                 let high = self.order.locate(&mark.last)?;
                 if let (Some(low), Some(high)) = (low, high) {
-                    let held = (mark.writer, mark.seq);
+                    let aliases = self.order.aliases.clone();
                     self.order.update(low.total, high.total + 1, &mut |run| {
                         if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                            extra.authored.retain(|mark| *mark != held);
+                            extra.authored.retain(|(author, seq)| {
+                                aliases.of(*author) != mark.writer || *seq != mark.seq
+                            });
                         }
                         run.settle();
                     })?;
@@ -148,75 +150,37 @@ impl Text {
 }
 
 impl Lane<'_> {
-    /// A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4 marks
-    /// become `to`'s, and every run `from` owns is owned by `to`: a moved record's `B` folds
-    /// `from`'s records placed past its base, which stand on bases of their own, as far back as
-    /// the writer's first, so no seq bounds the runs it must read as its own. A reclaim is rare,
-    /// and this walks the order once.
-    pub fn reattribute(&mut self, from: Writer, to: Writer) -> Result<(), Error> {
+    /// A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4
+    /// marks become `to`'s, and the order reads every run and authored placement of `from` as
+    /// `to`'s through its aliases (`Order::author`), so nothing in the order is rewritten: the
+    /// cost is the overrides and marks held.
+    pub fn reclaim(&mut self, from: Writer, to: Writer) {
+        if self.order.aliases.of(from) == to {
+            return;
+        }
         for held in self.overrides.iter_mut() {
             if held.writer == from {
                 held.writer = to;
             }
         }
-        let mut marks = Vec::new();
         for mark in self.marks.iter_mut() {
             if mark.writer == from {
                 mark.writer = to;
-                marks.push((mark.first, mark.last, mark.seq));
             }
         }
-        for (first, last, seq) in marks {
-            let low = self.order.locate(&first)?;
-            let high = self.order.locate(&last)?;
-            if let (Some(low), Some(high)) = (low, high) {
-                self.order.update(low.total, high.total + 1, &mut |run| {
-                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                        for held in &mut extra.authored {
-                            if *held == (from, seq) {
-                                held.0 = to;
-                            }
-                        }
-                    }
-                })?;
-            }
-        }
-        let total = self.order.total();
-        let mut at = 0;
-        while let Some(found) =
-            self.order
-                .find(at, total, &|_| true, &|run| run.author() == from, false)?
-        {
-            let spot = self
-                .order
-                .seek(found)?
-                .ok_or_else(|| Error::mismatch("a found run past the order"))?;
-            let end = found + u64::from(spot.run.len - spot.offset);
-            self.order.update(found, end, &mut |run| {
-                if run.first.writer == to {
-                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                        extra.owner = None;
-                    }
-                } else {
-                    run.extra().owner = Some(to);
-                }
-                run.settle();
-            })?;
-            at = end;
-        }
-        Ok(())
+        self.order.aliases = self.order.aliases.add(from, to);
     }
 }
 
 impl Text {
-    /// A reclaim (§3.5) of this text: `Lane::reattribute`.
-    pub fn reattribute(&mut self, from: Writer, to: Writer) -> Result<(), Error> {
+    /// A reclaim (§3.5) of this text: `Lane::reclaim`.
+    pub fn reclaim(&mut self, from: Writer, to: Writer) {
         Lane {
             order: &mut self.order,
             overrides: &mut self.overrides,
             marks: &mut self.marks,
         }
-        .reattribute(from, to)
+        .reclaim(from, to);
     }
 }
 

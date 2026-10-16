@@ -9,7 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sequence::v2::{Hashes, Mark, Mint, OpForm, Override, Placing, Roots, Tag, Text, Under, FOLD};
+use sequence::v2::lane::Lane;
+use sequence::v2::{Hashes, Mint, OpForm, Placing, Roots, Tag, Text, Under, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
@@ -64,29 +65,7 @@ pub(crate) struct Shared {
 /// The overrides and own-authored-delete marks a text's order holds, which its container index
 /// lists for its frame and its expiry.
 fn index(text: &mut Text) -> Result<(), StorageError> {
-    let mut overrides = Vec::new();
-    let mut marks = Vec::new();
-    for run in text.order.runs().map_err(engine)? {
-        if let Some(under) = run.under() {
-            overrides.push(Override {
-                writer: run.author(),
-                first: run.first,
-                under,
-                placed: run.placed,
-                pin: run.extra.as_ref().map_or(0, |extra| extra.pin),
-            });
-        }
-        for (writer, seq) in run.authored() {
-            marks.push(Mark {
-                writer: *writer,
-                seq: *seq,
-                first: run.first,
-                last: run.last(),
-            });
-        }
-    }
-    text.overrides = overrides;
-    text.marks = marks;
+    (text.overrides, text.marks) = Lane::indexed(&text.order).map_err(engine)?;
     Ok(())
 }
 
@@ -490,7 +469,7 @@ impl Shared {
         moved: &[(u64, u64)],
         renames: &Renames,
     ) -> Result<(), StorageError> {
-        // What each record showed, kept before its ids are renamed and its frame reattributed.
+        // What each record showed, kept before its ids are renamed and its frame reclaimed.
         let showed = renames.writers().map_or(writer, |(from, _)| Some(from));
         self.keep((keys, prefix, staged), showed, &|_| false)?;
         self.prune(prefix, staged);
@@ -504,7 +483,7 @@ impl Shared {
             });
         }
         if let Some((from, to)) = renames.writers() {
-            self.canonical.reattribute(from, to).map_err(engine)?;
+            self.canonical.reclaim(from, to);
             self.persist(keys, prefix, staged)?;
         }
         self.fold(writer)

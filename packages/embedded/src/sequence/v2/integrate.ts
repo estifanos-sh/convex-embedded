@@ -57,7 +57,7 @@ export class Integrate {
   ) {}
 
   #known(spot: Spot): boolean {
-    return Integrate.known(spot.tag.seq, spot.run.author, this.base, this.frame.writer);
+    return Integrate.known(spot.tag.seq, this.order.author(spot.run), this.base, this.frame.writer);
   }
 
   #absent(spot: Spot): boolean {

@@ -85,19 +85,6 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
     }
   }
 
-  /**
-   * Load every order page the tree names, a level at a time: what a reclaim's walk of the whole
-   * order reads (`Lane.reattribute`), once rather than a page a run.
-   */
-  async whole(): Promise<void> {
-    for (;;) {
-      const keys = this.text.order.unloaded();
-      if (keys.length === 0) return;
-      const pages = await Promise.all(keys.map((key) => this.store.fetch(key)));
-      pages.forEach((page, at) => this.text.load(page, keys[at] as Key));
-    }
-  }
-
   /** Load what `error` signals for, when it is a load signal; a signal asked for twice breaks. */
   async #signalled(error: unknown): Promise<boolean> {
     const lookup = Lookup.decode(error);

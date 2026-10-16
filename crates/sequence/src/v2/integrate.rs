@@ -40,7 +40,7 @@ impl Integrate<'_> {
     fn known(&self, spot: &Spot) -> bool {
         known(
             spot.tag().seq,
-            spot.run.author(),
+            self.order.author(&spot.run),
             self.base,
             self.frame.writer,
         )

@@ -18,6 +18,7 @@ use crate::schema::Kind;
 use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 use crate::values::Values;
 
+use super::aliases::Aliases;
 use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
 use super::mint::Mint;
@@ -697,22 +698,16 @@ impl Field {
     }
 
     /// A reclaim (§3.5): the fresh writer `to` takes `from`'s frame in every sequence container.
-    pub fn reattribute(&mut self, from: Writer, to: Writer) -> Result<(), Error> {
+    pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for handle in 0..self.nodes.len() {
-            if !matches!(
-                self.nodes[handle].body,
-                Container::Text(_) | Container::List(_)
-            ) {
-                continue;
+            let node = &mut self.nodes[handle];
+            match &mut node.body {
+                Container::Text(text) => text.reclaim(from, to),
+                Container::List(list) => list.reclaim(from, to),
+                _ => continue,
             }
-            match &mut self.nodes[handle].body {
-                Container::Text(text) => text.reattribute(from, to)?,
-                Container::List(list) => list.reattribute(from, to)?,
-                _ => {}
-            }
-            self.nodes[handle].unsaved = true;
+            node.unsaved = true;
         }
-        Ok(())
     }
 
     /// A sibling list's directory key: its list's path, then `0x02 ‖ opt(parent)`.
@@ -760,6 +755,7 @@ impl Field {
                 order: None,
                 view: item,
                 marks: None,
+                aliases: Aliases::default(),
             };
             match &mut node.body {
                 Container::Text(text) => data.raw(&text.persist(nodes, hashes)?.encode()),

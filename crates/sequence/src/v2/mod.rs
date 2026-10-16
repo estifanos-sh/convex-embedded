@@ -18,6 +18,7 @@
 //!
 //! `packages/embedded/src/sequence/v2` is the same engine in TypeScript.
 
+pub mod aliases;
 pub mod codec;
 pub mod collect;
 pub mod field;
@@ -41,6 +42,7 @@ pub mod text;
 pub mod tree;
 pub mod view;
 
+pub use aliases::Aliases;
 pub use field::{Container, Field};
 pub use frame::{Frame, Override, Segment};
 pub use integrate::{absent, known, Integrate, Placement, FOLD};

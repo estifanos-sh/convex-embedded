@@ -360,7 +360,7 @@ export class Simulation {
             : edit,
         ),
       });
-    device.text.reattribute(old, fresh);
+    device.text.reclaim(old, fresh);
     device.writer = fresh;
     device.mint = new Mint(fresh, device.mint.clock);
     device.moved();

@@ -364,7 +364,7 @@ impl Composite {
             });
         }
         if let Some((from, to)) = renames.writers() {
-            self.canonical.reattribute(from, to).map_err(engine)?;
+            self.canonical.reclaim(from, to);
             self.persist(keys, prefix, staged)?;
         }
         self.fold(writer)

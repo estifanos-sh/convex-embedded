@@ -45,8 +45,6 @@ export default defineSchema({
         fixed: v.number(),
       }),
     ),
-    /** A text's: the writers whose runs a reclaim has moved to their successors (hex). */
-    moved: v.optional(v.array(v.string())),
     /** A text's: the stored view pages its head's roots reach, which a `B` at it reads whole. */
     pages: v.optional(v.number()),
     /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */

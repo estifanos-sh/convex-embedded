@@ -12,9 +12,10 @@
 use std::sync::Arc;
 
 use crate::error::Error;
-use crate::id::Id;
+use crate::id::{Id, Writer};
 use crate::tree::{At, Laid, Slot, Tree, Write};
 
+use super::aliases::Aliases;
 use super::pack::Pack;
 use super::run::Run;
 use super::store::{Key, Nodes, Page, Position, BUDGET};
@@ -141,6 +142,8 @@ pub struct Order {
         reason = "a persist grows the records in place, and a clone shares them"
     )]
     nodes: Arc<Vec<Option<Stored>>>,
+    /// The field's reclaims, which a run's author is read through (`author`).
+    pub aliases: Aliases,
 }
 
 impl Default for Order {
@@ -171,7 +174,14 @@ impl Order {
             tree: Tree::new(),
             leaves: Arc::new(Vec::new()),
             nodes: Arc::new(Vec::new()),
+            aliases: Aliases::default(),
         }
+    }
+
+    /// The writer whose own `run` is: its author, or the writer a reclaim moved its frame to.
+    #[must_use]
+    pub fn author(&self, run: &Run) -> Writer {
+        self.aliases.of(run.author())
     }
 
     #[must_use]

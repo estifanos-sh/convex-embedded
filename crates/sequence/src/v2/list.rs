@@ -24,6 +24,7 @@ use crate::id::{Id, Writer};
 use crate::op::Change;
 use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 
+use super::aliases::Aliases;
 use super::codec;
 use super::frame::Override;
 use super::integrate::FOLD;
@@ -336,6 +337,8 @@ pub struct List {
     stale: BTreeSet<Id>,
     /// Sibling lists changed since they were last written.
     unsaved: BTreeSet<Option<Id>>,
+    /// The field's reclaims, which every sibling list's order reads its authors through.
+    aliases: Aliases,
 }
 
 /// An item's leaf before its slot is known: rebuilt, as every stale leaf, when a root is read.
@@ -362,6 +365,7 @@ impl List {
             slots: Sorted::default(),
             stale: BTreeSet::new(),
             unsaved: BTreeSet::new(),
+            aliases: Aliases::default(),
         };
         list.sibling(None);
         list
@@ -395,7 +399,9 @@ impl List {
             } else {
                 u32::MAX
             };
-            let slot = self.lists.push(Sibling::new(container, parent));
+            let mut made = Sibling::new(container, parent);
+            made.order.aliases = self.aliases.clone();
+            let slot = self.lists.push(made);
             self.siblings
                 .insert(parent, u32::try_from(slot).unwrap_or(u32::MAX));
             slot
@@ -816,7 +822,7 @@ impl List {
         let mut last = spot;
         while let Some(key) = next {
             let (_, spot) = self.spot(&key)?;
-            if spot.run.author() == writer {
+            if self.aliases.of(spot.run.author()) == writer {
                 return Ok(false);
             }
             next = spot.run.extra.as_ref().and_then(|extra| extra.next);
@@ -1331,13 +1337,14 @@ impl List {
         Ok(Digest::root(&parts.0))
     }
 
-    /// A reclaim (§3.5) of every sibling list: `Lane::reattribute`.
-    pub fn reattribute(&mut self, from: Writer, to: Writer) -> Result<(), Error> {
+    /// A reclaim (§3.5) of every sibling list: `Lane::reclaim`, and the lists made later read it
+    /// too.
+    pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for slot in 0..self.lists.len() {
-            self.lists[slot].lane().reattribute(from, to)?;
+            self.lists[slot].lane().reclaim(from, to);
             self.unsaved.insert(self.lists[slot].parent);
         }
-        Ok(())
+        self.aliases = self.aliases.add(from, to);
     }
 
     /// Every sibling list.
@@ -1455,6 +1462,7 @@ impl List {
                     order: sibling.order.persist(nodes)?,
                     view: sibling.view.persist(nodes, hashes)?,
                     marks: None,
+                    aliases: self.aliases.clone(),
                 },
             ));
         }
@@ -1479,7 +1487,9 @@ impl List {
                 *next += 1;
                 *next - 1
             });
-        let order = Order::open(container, nodes, roots.order.as_ref())?;
+        let mut order = Order::open(container, nodes, roots.order.as_ref())?;
+        order.aliases = roots.aliases.clone();
+        self.aliases = roots.aliases.clone();
         let view = View::open(container, nodes, roots.view.as_ref())?;
         let (overrides, marks) = Lane::indexed(&order)?;
         for run in order.runs()? {

@@ -51,14 +51,14 @@ export class Lane {
       const under = run.under;
       if (under !== undefined)
         overrides.push({
-          writer: run.author,
+          writer: order.author(run),
           first: run.first,
           under,
           placed: run.placed,
           pin: run.extra?.pin ?? 0,
         });
       for (const [writer, seq] of run.authored)
-        marks.push({ writer, seq, first: run.first, last: run.last });
+        marks.push({ writer: order.aliases.of(writer), seq, first: run.first, last: run.last });
     }
     return [overrides, marks];
   }
@@ -235,7 +235,8 @@ export class Lane {
             if (run.extra !== undefined) {
               const extra = run.held();
               extra.authored = extra.authored.filter(
-                ([author, seq]) => !(author.equals(mark.writer) && seq === mark.seq),
+                ([author, seq]) =>
+                  !(held.order.aliases.of(author).equals(mark.writer) && seq === mark.seq),
               );
             }
             run.settle();
@@ -249,58 +250,19 @@ export class Lane {
 
   /**
    * A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4 marks
-   * become `to`'s, and every run `from` owns is owned by `to`: a moved record's `B` folds `from`'s
-   * records placed past its base, which stand on bases of their own, as far back as the writer's
-   * first, so no seq bounds the runs it must read as its own. A reclaim is rare, and this walks the
-   * order once.
+   * become `to`'s, and the order reads every run and authored placement of `from` as `to`'s
+   * through its aliases (`Order.author`), so nothing in the order is rewritten: the cost is the
+   * overrides and marks held.
    */
-  reattribute(from: Writer, to: Writer): void {
+  reclaim(from: Writer, to: Writer): void {
     const held = this.held;
+    if (held.order.aliases.of(from).equals(to)) return;
     held.overrides = held.overrides.map((override) =>
       override.writer.equals(from) ? { ...override, writer: to } : override,
     );
-    const moved: Mark[] = [];
-    held.marks = held.marks.map((mark) => {
-      if (!mark.writer.equals(from)) return mark;
-      moved.push(mark);
-      return { ...mark, writer: to };
-    });
-    const order = held.order;
-    for (const mark of moved) {
-      const low = order.locate(mark.first);
-      const high = order.locate(mark.last);
-      if (low !== undefined && high !== undefined)
-        order.update(low.total, high.total + 1, (run) => {
-          if (run.extra !== undefined) {
-            const extra = run.held();
-            extra.authored = extra.authored.map((authored): readonly [Writer, number] =>
-              authored[0].equals(from) && authored[1] === mark.seq ? [to, authored[1]] : authored,
-            );
-          }
-        });
-    }
-    const total = order.total;
-    let at = 0;
-    for (;;) {
-      const found = order.find(
-        at,
-        total,
-        () => true,
-        (run) => run.author.equals(from),
-        false,
-      );
-      if (found === undefined) break;
-      const spot = order.seek(found);
-      if (spot === undefined)
-        throw new EmbeddedInvariantError("sequence: a found run past the order");
-      const end = found + spot.run.len - spot.offset;
-      order.update(found, end, (run) => {
-        if (run.first.writer.equals(to)) {
-          if (run.extra !== undefined) run.held().owner = undefined;
-        } else run.held().owner = to;
-        run.settle();
-      });
-      at = end;
-    }
+    held.marks = held.marks.map((mark) =>
+      mark.writer.equals(from) ? { ...mark, writer: to } : mark,
+    );
+    held.order.aliases = held.order.aliases.add(from, to);
   }
 }

@@ -205,7 +205,7 @@ impl Deployment {
         let writers = self.writers(writer);
         for &from in &writers {
             if from != writer {
-                field.reattribute(from, writer)?;
+                field.reclaim(from, writer);
             }
         }
         let mut index = 0;
@@ -465,9 +465,7 @@ impl Deployment {
     }
 
     fn reclaim(&mut self, from: Writer, to: Writer) {
-        if let Err(error) = self.head.reattribute(from, to) {
-            self.counts.fail(format!("reattribute: {error}"));
-        }
+        self.head.reclaim(from, to);
         let mut earlier = self.aliases.remove(&from).unwrap_or_default();
         earlier.push(from);
         self.aliases.insert(to, earlier);

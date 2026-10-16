@@ -44,7 +44,7 @@ impl Lane<'_> {
         for run in order.runs()? {
             if let Some(under) = run.under() {
                 overrides.push(Override {
-                    writer: run.author(),
+                    writer: order.author(&run),
                     first: run.first,
                     under,
                     placed: run.placed,
@@ -53,7 +53,7 @@ impl Lane<'_> {
             }
             for (writer, seq) in run.authored() {
                 marks.push(Mark {
-                    writer: *writer,
+                    writer: order.aliases.of(*writer),
                     seq: *seq,
                     first: run.first,
                     last: run.last(),

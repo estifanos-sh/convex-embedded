@@ -15,9 +15,10 @@
 import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
-import { Id } from "../id";
+import { Id, type Writer } from "../id";
 import { Starts } from "../starts";
 import { type At, type Index, type Kind, type Slot, Tree } from "../tree";
+import { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Pack } from "./pack";
 import { Run } from "./run";
@@ -288,6 +289,8 @@ export class Order {
   #shared = false;
   /** The top as last opened or persisted, which a version that loaded nothing keeps. */
   #top: Child | undefined;
+  /** The field's reclaims, which a run's author is read through (`author`). */
+  aliases = Aliases.empty;
 
   constructor(
     public container = 0,
@@ -303,6 +306,7 @@ export class Order {
     out.#nodes = this.#nodes;
     out.#where = this.#where;
     out.#top = this.#top;
+    out.aliases = this.aliases;
     out.#shared = true;
     this.#shared = true;
     return out;
@@ -310,6 +314,11 @@ export class Order {
 
   get total(): number {
     return this.#tree.total().total;
+  }
+
+  /** The writer whose own `run` is: its author, or the writer a reclaim moved its frame to. */
+  author(run: Run): Writer {
+    return this.aliases.of(run.author);
   }
 
   get visible(): number {
@@ -454,17 +463,6 @@ export class Order {
     }
     const found = this.#tree.prefix(at);
     return this.#spot(at, found.before, found.tag);
-  }
-
-  /** The keys of the pages the tree names and holds unloaded, each once. */
-  unloaded(): Key[] {
-    const out = new Map<string, Key>();
-    for (const slots of this.#where.values())
-      for (const slot of slots) {
-        const key = this.#stored(slot)?.key;
-        if (key !== undefined && !this.#tree.loaded(slot)) out.set(key.key, key);
-      }
-    return [...out.values()];
   }
 
   /** Whether the tree holds the page at a stored position loaded. */

@@ -102,7 +102,7 @@ export class Resolve {
     const test = (summary: Summary): boolean => summary.newest > base;
     const hit = (run: Run): boolean =>
       run.visible &&
-      !run.author.equals(writer) &&
+      !this.order.author(run).equals(writer) &&
       run.placed.seq < FOLD &&
       run.after(base) !== undefined;
     for (;;) {
@@ -169,7 +169,9 @@ export class Resolve {
           (summary) => summary.removed > base,
           (run) =>
             run.removed > base &&
-            (run.author.equals(writer) || run.placed.seq <= base || run.placed.seq >= FOLD),
+            (this.order.author(run).equals(writer) ||
+              run.placed.seq <= base ||
+              run.placed.seq >= FOLD),
           false,
         );
         if (found === undefined) break;
@@ -178,7 +180,7 @@ export class Resolve {
           throw new EmbeddedInvariantError("sequence: a found item past the order");
         const rest = spot.run.len - spot.offset;
         const known =
-          spot.run.author.equals(writer) || spot.run.placed.seq >= FOLD
+          this.order.author(spot.run).equals(writer) || spot.run.placed.seq >= FOLD
             ? spot.run.len
             : (spot.run.after(base) ?? spot.run.len);
         // The run's items another entry took out since the base, of those it knew.

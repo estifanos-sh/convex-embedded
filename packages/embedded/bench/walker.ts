@@ -12,7 +12,9 @@
  * - `v2 <writers> <k> <trace.json>...` replays each trace through the v2 engine's text, as
  *   `crates/sequence/examples/parity.rs v2` does: writers typing records in turn, `k` in flight
  *   each (`walker/v2.ts`), one JSON line per trace whose digests must match; `v2 rich <writers> <k>
- *   <trace.json>...` replays them into a rich text, marking spans as it goes;
+ *   <trace.json>...` replays them into a rich text, marking spans as it goes; `v2 reclaims <every>
+ *   [rich] <writers> <k> <trace.json>...` reclaims the device about to type every `every`-th
+ *   transaction first, as `parity.rs v2 reclaims` does;
  * - `v2 head <none|op|batch> <trace.json>...` times each patch of a sequential trace placed as a record at the head,
  *   as `crates/race` `V2` does (`walker/head.ts`);
  * - `v2 marks` counts the pages one rich text batch loads from a head reopened with every page
@@ -272,6 +274,15 @@ if (command === "replay") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
 } else if (command === "v2" && rest[0] === "marks") {
   for (const line of MarkCost.lines()) process.stdout.write(`${line}\n`);
+} else if (command === "v2" && rest[0] === "reclaims" && rest.length > 4) {
+  const [, every = "7", ...others] = rest;
+  const rich = others[0] === "rich";
+  const [writers = "10", k = "8", ...paths] = rich ? others.slice(1) : others;
+  for (const path of paths)
+    process.stdout.write(
+      `${JSON.stringify(Race.replay(path, Number(writers), Number(k), rich, Number(every)))}
+`,
+    );
 } else if (command === "v2" && rest[0] === "rich" && rest.length > 3) {
   const [, writers = "10", k = "8", ...paths] = rest;
   for (const path of paths)

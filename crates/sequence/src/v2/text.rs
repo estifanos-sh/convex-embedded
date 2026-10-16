@@ -25,6 +25,7 @@ use crate::error::Error;
 use crate::id::{Id, Writer, ID};
 use crate::op::Change;
 
+use super::aliases::Aliases;
 use super::codec;
 use super::frame::{Frame, Override};
 use super::lane::Lane;
@@ -117,17 +118,20 @@ struct Stretch {
     delta: i64,
 }
 
-/// A version's tops as persisted: the order's, the view's and a rich text's mark view's.
+/// A version's tops as persisted: the order's, the view's and a rich text's mark view's, and the
+/// field's reclaims.
 #[derive(Clone, Debug, Default)]
 pub struct Roots {
     pub order: Option<Child>,
     pub view: Option<Item>,
     pub marks: Option<Item>,
+    /// The field's reclaims (`Aliases`), which every author in its order is read through.
+    pub aliases: Aliases,
 }
 
 impl Roots {
-    /// `opt(key summary lazy) opt(item) opt(item)`: what a snapshot's last page names its pages
-    /// by.
+    /// `opt(key summary lazy) opt(item) opt(item) aliases`: what a snapshot's last page names its
+    /// pages by.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -138,6 +142,7 @@ impl Roots {
         });
         out.option(self.view.as_ref(), &mut |out, top| top.write(out));
         out.option(self.marks.as_ref(), &mut |out, top| top.write(out));
+        self.aliases.write(&mut out);
         out.finish()
     }
 
@@ -154,8 +159,14 @@ impl Roots {
         })?;
         let view = reader.option(&mut |reader| Item::read(reader))?;
         let marks = reader.option(&mut |reader| Item::read(reader))?;
+        let aliases = Aliases::read(&mut reader)?;
         reader.finish()?;
-        Ok(Self { order, view, marks })
+        Ok(Self {
+            order,
+            view,
+            marks,
+            aliases,
+        })
     }
 }
 
@@ -526,6 +537,7 @@ impl Text {
                 Some(rich) => rich.view.persist(nodes, hashes)?,
                 None => None,
             },
+            aliases: self.order.aliases.clone(),
         })
     }
 
@@ -538,7 +550,8 @@ impl Text {
         (overrides, marks): (Vec<Override>, Vec<Mark>),
         rich: bool,
     ) -> Result<Self, Error> {
-        let order = Order::open(container, nodes, roots.order.as_ref())?;
+        let mut order = Order::open(container, nodes, roots.order.as_ref())?;
+        order.aliases = roots.aliases.clone();
         let view = View::open(container, nodes, roots.view.as_ref())?;
         let mut content = Rope::default();
         for leaf in view.all() {

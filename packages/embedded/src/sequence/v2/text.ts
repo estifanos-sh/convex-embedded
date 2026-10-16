@@ -29,6 +29,7 @@ import { ID, Id, type Writer } from "../id";
 import type { Change } from "../op";
 import type { Char } from "../state";
 import { Values } from "../values";
+import type { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
@@ -279,6 +280,8 @@ export interface Roots {
   readonly order: Child | undefined;
   readonly view: Item | undefined;
   readonly marks: Item | undefined;
+  /** The field's reclaims (`Aliases`), which every author in its order is read through. */
+  readonly aliases: Aliases;
 }
 
 export class Text {
@@ -430,6 +433,7 @@ export class Text {
       order: this.order.persist(nodes),
       view: this.view.persist(nodes, hashes),
       marks: this.rich?.view.persist(nodes, hashes),
+      aliases: this.order.aliases,
     };
   }
 
@@ -448,6 +452,7 @@ export class Text {
   ): Text {
     const text = new Text(container);
     text.order = Order.open(container, roots.order, locator);
+    text.order.aliases = roots.aliases;
     text.view = View.open(container, roots.view);
     text.overrides = overrides;
     text.marks = marks;
@@ -462,9 +467,9 @@ export class Text {
     else this.view.load(page, key);
   }
 
-  /** A reclaim (§3.5) of this text: `Lane.reattribute`. */
-  reattribute(from: Writer, to: Writer): void {
-    new Lane(this).reattribute(from, to);
+  /** A reclaim (§3.5) of this text: `Lane.reclaim`. */
+  reclaim(from: Writer, to: Writer): void {
+    new Lane(this).reclaim(from, to);
   }
 
   /** Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5). */

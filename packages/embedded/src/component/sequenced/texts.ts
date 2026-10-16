@@ -2,6 +2,7 @@ import type { Value } from "convex/values";
 import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes2 } from "../../lib/writer";
 import { ID } from "../../sequence/id";
+import type { Aliases } from "../../sequence/v2/aliases";
 import { OrderPage } from "../../sequence/v2/order";
 import { Extra } from "../../sequence/v2/run";
 import { Key, type Page, Pages } from "../../sequence/v2/store";
@@ -125,7 +126,7 @@ export class Texts {
       bytes < LIMITS.snapshotBytes
     ) {
       const key = keys[next] as Key;
-      const page = Texts.#own(await store.fetch(key), writer);
+      const page = Texts.#own(await store.fetch(key), writer, roots.aliases);
       const encoded = Bytes2.encode((out) => {
         key.write(out);
         out.raw(page.encode());
@@ -137,14 +138,17 @@ export class Texts {
     return { pages, next, done: next >= keys.length };
   }
 
-  /** An order page with only `writer`'s overrides and marks; any other page as it stands. */
-  static #own(this: void, page: Page, writer: string): Page {
+  /**
+   * An order page with only `writer`'s overrides and marks, each author read through the field's
+   * `aliases`; any other page as it stands.
+   */
+  static #own(this: void, page: Page, writer: string, aliases: Aliases): Page {
     if (page.tree !== "order" || page.body.kind !== "leaf") return page;
     const runs = page.body.runs.map((held) => {
       const extra = held.extra;
       if (extra === undefined) return held;
-      const own = held.author.hex === writer;
-      const authored = extra.authored.filter(([author]) => author.hex === writer);
+      const own = aliases.of(held.author).hex === writer;
+      const authored = extra.authored.filter(([author]) => aliases.of(author).hex === writer);
       if (own && authored.length === extra.authored.length) return held;
       const run = held.clone();
       run.extra = new Extra(

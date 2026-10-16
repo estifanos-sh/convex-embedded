@@ -1,3 +1,4 @@
+import { Aliases } from "../../sequence/v2/aliases";
 import { encodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
@@ -59,7 +60,7 @@ export class Writes extends Fields {
       holds: 0,
     };
     if (kind === undefined || Texts.of(kind) !== undefined) {
-      const empty = { order: undefined, view: undefined, marks: undefined };
+      const empty = { order: undefined, view: undefined, marks: undefined, aliases: Aliases.empty };
       await this.db.insert("heads", {
         ...head,
         ...(kind === undefined ? {} : { kind }),

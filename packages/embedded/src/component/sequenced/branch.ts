@@ -135,8 +135,8 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * A reclaimed writer's runs, overrides and marks become its successor's own (§3.5), once the
-   * records it placed past the base are folded as its own.
+   * A reclaimed writer's frame becomes its successor's (§3.5, `Text.reclaim`), once the records it
+   * placed past the base are folded as its own.
    */
   static async #move<D extends QueryCtx["db"]>(
     this: void,
@@ -145,9 +145,8 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   ): Promise<void> {
     if (held.moved) return;
     held.moved = true;
-    if (held.ancestors.length > 0) await held.descent.whole();
     for (const ancestor of held.ancestors)
-      await held.descent.run((text) => text.reattribute(ancestor, writer));
+      await held.descent.run((text) => text.reclaim(ancestor, writer));
   }
 
   /** A rich text's marks as it renders them, `{ from, to, key, value }` by `from`; none for a plain one. */
@@ -303,9 +302,12 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       const overlay = new Overlay();
       return { top: text.clone().order.persist(overlay), pages: overlay.pages() };
     });
-    return new Frame(version, top, pages, {
-      overrides: descent.text.overrides,
-      marks: descent.text.marks,
-    }).encode();
+    return new Frame(
+      version,
+      top,
+      pages,
+      { overrides: descent.text.overrides, marks: descent.text.marks },
+      descent.text.order.aliases,
+    ).encode();
   }
 }

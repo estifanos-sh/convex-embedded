@@ -9,7 +9,10 @@
  * record as the deployment does, from pages it reopens at seeded batch ends and loads as placement
  * asks; `lazy` counts the ops, roots and text it parted from the head on. A rich replay (`rich`)
  * types the same trace into a rich text and marks a span after every third transaction, by one rule
- * both ports share (`Race.marking`), so the marks are held to the same digests.
+ * both ports share (`Race.marking`), so the marks are held to the same digests. With `reclaims`,
+ * the device about to type every `reclaims`-th transaction is reclaimed first (§3.5): it takes a
+ * fresh writer, which its records in flight move to, and the head (and its shadow) and the device
+ * give the fresh writer the old one's frame, so a device reclaimed again chains its writers.
  */
 import { readFileSync } from "node:fs";
 
@@ -87,13 +90,14 @@ function scalars(text: string): number {
 /** One device: its canonical copy of the field, the head seq it holds, and its records in flight. */
 class Device {
   readonly text: Text;
-  readonly mint: Mint;
+  mint: Mint;
   known = 0;
   readonly inflight: Rec[] = [];
+  reclaims = 0;
 
   constructor(
     readonly index: number,
-    readonly writer: Writer,
+    public writer: Writer,
     rich: boolean,
   ) {
     this.mint = new Mint(writer, 0);
@@ -137,12 +141,15 @@ export class Race {
   /** Stretches dropped and runs purged at the head. */
   dropped = 0;
   purged = 0;
+  reclaimed = 0;
 
   constructor(
     writers: number,
     private readonly k: number,
     private readonly roots: Roots,
     private readonly rich: boolean,
+    /** Every this many transactions, the device about to type is reclaimed; never at 0. */
+    private readonly reclaims: number,
   ) {
     this.text = rich ? Text.rich(0) : new Text(0);
     this.shadow = new Shadow(rich);
@@ -170,8 +177,23 @@ export class Race {
     };
   }
 
+  /** Device `w` takes a fresh writer, and the head and the device give it the old one's frame. */
+  reclaim(w: number): void {
+    const device = this.#device(w);
+    device.reclaims += 1;
+    const old = device.writer;
+    const fresh = Writer.replica(`w${w}r${device.reclaims}`);
+    device.text.reclaim(old, fresh);
+    device.writer = fresh;
+    device.mint = new Mint(fresh, device.mint.clock);
+    this.text.reclaim(old, fresh);
+    this.shadow.run((text) => text.reclaim(old, fresh));
+    this.reclaimed += 1;
+  }
+
   /** Device `w` types transaction `at`'s `patches` as one record. */
   author(w: number, at: number, patches: Txn["patches"]): void {
+    if (this.reclaims > 0 && (at + 1) % this.reclaims === 0) this.reclaim(w);
     const device = this.#device(w);
     const text = device.overlay();
     let len = text.order.visible;
@@ -362,9 +384,16 @@ export class Race {
   }
 
   /** Replay the trace at `path` with the head's root read as `roots` says. */
-  static run(path: string, writers: number, k: number, roots: Roots, rich: boolean): Race {
+  static run(
+    path: string,
+    writers: number,
+    k: number,
+    roots: Roots,
+    rich: boolean,
+    reclaims: number,
+  ): Race {
     const loaded = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
-    const race = new Race(writers, k, roots, rich);
+    const race = new Race(writers, k, roots, rich, reclaims);
     loaded.txns.forEach((txn, at) => race.author(at % writers, at, txn.patches));
     race.drain();
     return race;
@@ -400,8 +429,15 @@ export class Race {
    * parted from the head on and loaded. Only these outlive the replay, so one race's trees are held
    * at a time.
    */
-  static #observe(path: string, writers: number, k: number, roots: Roots, rich: boolean): Reads {
-    const race = Race.run(path, writers, k, roots, rich);
+  static #observe(
+    path: string,
+    writers: number,
+    k: number,
+    roots: Roots,
+    rich: boolean,
+    reclaims: number,
+  ): Reads {
+    const race = Race.run(path, writers, k, roots, rich, reclaims);
     const lazy =
       race.lazy +
       (Race.#value(race.shadow.run((shadow) => shadow.value())) === Race.#value(race.text.value())
@@ -415,14 +451,30 @@ export class Race {
     return Hex.encode(Values.encode(value));
   }
 
-  /** Replay the trace at `path` and answer its line; `rich` types it into a rich text. */
-  static replay(path: string, writers: number, k: number, rich: boolean): Record<string, unknown> {
+  /**
+   * Replay the trace at `path` and answer its line; `rich` types it into a rich text, and a device
+   * is reclaimed every `reclaims` transactions (never at 0).
+   */
+  static replay(
+    path: string,
+    writers: number,
+    k: number,
+    rich: boolean,
+    reclaims = 0,
+  ): Record<string, unknown> {
     // A root read after every placement, at batch ends, or once at the end is one root: the view
     // spliced by every placement since the last read.
-    const every = Race.#observe(path, writers, k, { kind: "every" }, rich);
-    const batches = Race.#observe(path, writers, k, { kind: "batches", seed: 0x5eedn }, rich);
+    const every = Race.#observe(path, writers, k, { kind: "every" }, rich, reclaims);
+    const batches = Race.#observe(
+      path,
+      writers,
+      k,
+      { kind: "batches", seed: 0x5eedn },
+      rich,
+      reclaims,
+    );
     const started = performance.now();
-    const race = Race.run(path, writers, k, { kind: "end" }, rich);
+    const race = Race.run(path, writers, k, { kind: "end" }, rich, reclaims);
     const ms = performance.now() - started;
     const roots = new Fnv();
     for (const [, root] of every.read) roots.bytes(Hex.decode(root) ?? []);
@@ -485,6 +537,7 @@ export class Race {
       parted: race.parted,
       dropped: race.dropped,
       purged: race.purged,
+      reclaimed: race.reclaimed,
       lazy,
       loads: race.shadow.loads + every.loads + batches.loads,
       converged: `${converged}/${writers}`,

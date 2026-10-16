@@ -394,11 +394,33 @@ fn run(arguments: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        [command, reclaims, every, rich, writers, k, traces @ ..]
+            if command == "v2" && reclaims == "reclaims" && rich == "rich" =>
+        {
+            let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
+            let every = every.parse::<u64>().map_err(|error| format!("{every}: {error}"))?;
+            let (writers, k) = (number(writers)?, number(k)?);
+            for trace in traces {
+                println!("{}", v2::replay(trace, writers, k, true, every)?);
+            }
+            Ok(())
+        }
+        [command, reclaims, every, writers, k, traces @ ..]
+            if command == "v2" && reclaims == "reclaims" =>
+        {
+            let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
+            let every = every.parse::<u64>().map_err(|error| format!("{every}: {error}"))?;
+            let (writers, k) = (number(writers)?, number(k)?);
+            for trace in traces {
+                println!("{}", v2::replay(trace, writers, k, false, every)?);
+            }
+            Ok(())
+        }
         [command, rich, writers, k, traces @ ..] if command == "v2" && rich == "rich" => {
             let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
             let (writers, k) = (number(writers)?, number(k)?);
             for trace in traces {
-                println!("{}", v2::replay(trace, writers, k, true)?);
+                println!("{}", v2::replay(trace, writers, k, true, 0)?);
             }
             Ok(())
         }
@@ -406,7 +428,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
             let number = |text: &str| text.parse::<usize>().map_err(|error| format!("{text}: {error}"));
             let (writers, k) = (number(writers)?, number(k)?);
             for trace in traces {
-                println!("{}", v2::replay(trace, writers, k, false)?);
+                println!("{}", v2::replay(trace, writers, k, false, 0)?);
             }
             Ok(())
         }

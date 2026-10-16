@@ -12,7 +12,10 @@
 //! an override carries or names them (FIX 3). Devices never purge. `walker/collect.ts` is the same.
 //! A rich replay types the same trace into a rich text and marks a span after every third
 //! transaction, by the rule `walker/v2.ts` `Race.marking` shares, so the marks are held to the same
-//! digests.
+//! digests. With `reclaims`, the device about to type every `reclaims`-th transaction is reclaimed
+//! first (§3.5): it takes a fresh writer, which its records in flight move to, and the head and the
+//! device give the fresh writer the old one's frame, so a device reclaimed again chains its
+//! writers.
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -64,6 +67,7 @@ struct Device {
     writer: Writer,
     known: u64,
     inflight: VecDeque<Rec>,
+    reclaims: u64,
 }
 
 impl Device {
@@ -77,6 +81,9 @@ impl Device {
 
 struct Race {
     rich: bool,
+    /// Every this many transactions, the device about to type is reclaimed; never at 0.
+    reclaims: u64,
+    reclaimed: u64,
     text: Text,
     entries: Vec<Entry>,
     devices: Vec<Device>,
@@ -145,9 +152,11 @@ fn text(rich: bool) -> Text {
 }
 
 impl Race {
-    fn new(writers: usize, k: usize, roots: Roots, rich: bool) -> Self {
+    fn new(writers: usize, k: usize, roots: Roots, rich: bool, reclaims: u64) -> Self {
         Self {
             rich,
+            reclaims,
+            reclaimed: 0,
             roots,
             read: Vec::new(),
             text: text(rich),
@@ -161,6 +170,7 @@ impl Race {
                         writer,
                         known: 0,
                         inflight: VecDeque::new(),
+                        reclaims: 0,
                     }
                 })
                 .collect(),
@@ -171,8 +181,24 @@ impl Race {
         }
     }
 
+    /// Device `w` takes a fresh writer, and the head and the device give it the old one's frame.
+    fn reclaim(&mut self, w: usize) {
+        let device = &mut self.devices[w];
+        device.reclaims += 1;
+        let old = device.writer;
+        let fresh = Writer::replica(&format!("w{w}r{}", device.reclaims));
+        device.text.reclaim(old, fresh);
+        device.writer = fresh;
+        device.mint = Mint::new(fresh, device.mint.clock);
+        self.text.reclaim(old, fresh);
+        self.reclaimed += 1;
+    }
+
     /// Device `w` types transaction `at`'s `patches` as one record.
     fn author(&mut self, w: usize, at: u64, patches: &[Json]) -> Result<(), String> {
+        if self.reclaims > 0 && (at + 1).is_multiple_of(self.reclaims) {
+            self.reclaim(w);
+        }
         let rich = self.rich;
         let device = &mut self.devices[w];
         let mut text = device.text.clone();
@@ -572,11 +598,18 @@ fn pages(store: &dyn Nodes, tops: &[Key]) -> Result<Vec<std::sync::Arc<Page>>, S
 }
 
 /// Replay the trace at `path` with the head's root read as `roots` says.
-fn run(path: &str, writers: usize, k: usize, roots: Roots, rich: bool) -> Result<Race, String> {
+fn run(
+    path: &str,
+    writers: usize,
+    k: usize,
+    roots: Roots,
+    rich: bool,
+    reclaims: u64,
+) -> Result<Race, String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let loaded: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
     let txns = loaded["txns"].as_array().ok_or("a trace's transactions")?;
-    let mut race = Race::new(writers, k, roots, rich);
+    let mut race = Race::new(writers, k, roots, rich, reclaims);
     for (at, txn) in txns.iter().enumerate() {
         let patches = txn["patches"].as_array().ok_or("a transaction's patches")?;
         race.author(at % writers, at as u64, patches)?;
@@ -598,15 +631,46 @@ fn rendered(text: &Text, rich: bool) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Replay the trace at `path` and answer its line; `rich` types it into a rich text.
-pub(super) fn replay(path: &str, writers: usize, k: usize, rich: bool) -> Result<Json, String> {
+/// The digest of the head's pages, persisted once at its seq.
+fn persisted(text: &mut Text, seq: u64) -> Result<u32, String> {
+    let mut store = Memory::new();
+    store.stamp(seq);
+    let tops = text
+        .persist(&mut store, &mut Hashes::default())
+        .map_err(|error| error.to_string())?;
+    let mut keys: Vec<Key> = tops.order.iter().map(|top| top.key.clone()).collect();
+    for top in [&tops.view, &tops.marks] {
+        if let Some(Item {
+            node: Node::Page(key),
+            ..
+        }) = top
+        {
+            keys.push(key.clone());
+        }
+    }
+    let mut digest = Fnv(0x811c_9dc5);
+    for page in pages(&store, &keys)? {
+        digest.bytes(&page.encode());
+    }
+    Ok(digest.0)
+}
+
+/// Replay the trace at `path` and answer its line; `rich` types it into a rich text, and a
+/// device is reclaimed every `reclaims` transactions (never at 0).
+pub(super) fn replay(
+    path: &str,
+    writers: usize,
+    k: usize,
+    rich: bool,
+    reclaims: u64,
+) -> Result<Json, String> {
     let started = Instant::now();
-    let mut race = run(path, writers, k, Roots::End, rich)?;
+    let mut race = run(path, writers, k, Roots::End, rich, reclaims)?;
     let ms = started.elapsed().as_secs_f64() * 1e3;
     // A root read after every placement, at batch ends, or once at the end is one root: the view
     // projected over whatever changed since the last read.
-    let every = run(path, writers, k, Roots::Every, rich)?;
-    let batches = run(path, writers, k, Roots::Batches(0x5eed), rich)?;
+    let every = run(path, writers, k, Roots::Every, rich, reclaims)?;
+    let batches = run(path, writers, k, Roots::Batches(0x5eed), rich, reclaims)?;
     let mut roots = Fnv(0x811c_9dc5);
     for (_, root) in &every.read {
         roots.bytes(root);
@@ -649,27 +713,7 @@ pub(super) fn replay(path: &str, writers: usize, k: usize, rich: bool) -> Result
     let parted_roots =
         parted_roots + usize::from(every.read.last().map(|(_, root)| *root) != Some(last));
     let root = hex(&last);
-    // The head's pages, persisted once at its seq.
-    let mut store = Memory::new();
-    store.stamp(race.entries.len() as u64);
-    let tops = race
-        .text
-        .persist(&mut store, &mut Hashes::default())
-        .map_err(|error| error.to_string())?;
-    let mut keys: Vec<Key> = tops.order.iter().map(|top| top.key.clone()).collect();
-    for top in [&tops.view, &tops.marks] {
-        if let Some(Item {
-            node: Node::Page(key),
-            ..
-        }) = top
-        {
-            keys.push(key.clone());
-        }
-    }
-    let mut pages_digest = Fnv(0x811c_9dc5);
-    for page in pages(&store, &keys)? {
-        pages_digest.bytes(&page.encode());
-    }
+    let pages_digest = persisted(&mut race.text, race.entries.len() as u64)?;
     let mut converged = 0;
     for device in &mut race.devices {
         let rendered = rendered(&device.text, rich)?;
@@ -696,10 +740,11 @@ pub(super) fn replay(path: &str, writers: usize, k: usize, rich: bool) -> Result
         "roots": roots.0,
         "rootsRead": every.read.len() + batches.read.len(),
         "rootsParted": parted_roots,
-        "pages": pages_digest.0,
+        "pages": pages_digest,
         "parted": race.parted,
         "dropped": race.dropped,
         "purged": race.purged,
+        "reclaimed": race.reclaimed,
         "converged": format!("{converged}/{writers}"),
         "ms": ms,
     }))

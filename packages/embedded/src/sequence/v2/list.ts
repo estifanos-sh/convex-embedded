@@ -24,6 +24,7 @@ import { Heap } from "../heap";
 import { Id, Writer } from "../id";
 import { Values } from "../values";
 import type { Change } from "../op";
+import { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Collect } from "./collect";
 import type { Override } from "./frame";
@@ -210,6 +211,8 @@ export class List {
   #unsaved = new Map<string, Id | undefined>();
   /** What the sibling lists this list may change in place carry as their owner. */
   #owner: object = {};
+  /** The field's reclaims, which every sibling list's order reads its authors through. */
+  #aliases = Aliases.empty;
 
   constructor(
     readonly container: number,
@@ -233,6 +236,7 @@ export class List {
     out.#valued = this.#valued.clone();
     out.#stale = new Map(this.#stale);
     out.#unsaved = new Map(this.#unsaved);
+    out.#aliases = this.#aliases;
     this.#owner = {};
     return out;
   }
@@ -278,6 +282,7 @@ export class List {
     if (slot !== undefined) return this.#own(slot);
     const container = parent === undefined ? this.container : UNWRITTEN;
     const made = new Sibling(parent, new Order(container), new View(container), this.#owner);
+    made.order.aliases = this.#aliases;
     if (parent !== undefined) this.#siblings.set(parent, this.#lists.push(made));
     return made;
   }
@@ -631,7 +636,7 @@ export class List {
     let next = last.run.extra?.next;
     while (next !== undefined) {
       const [, spot] = this.#spot(next);
-      if (spot.run.author.equals(writer)) return false;
+      if (this.#aliases.of(spot.run.author).equals(writer)) return false;
       next = spot.run.extra?.next;
       last = spot;
     }
@@ -1002,13 +1007,14 @@ export class List {
     return Digest.root(new Grammar().byte(tag).raw(tree));
   }
 
-  /** A reclaim (§3.5) of every sibling list: `Lane.reattribute`. */
-  reattribute(from: Writer, to: Writer): void {
+  /** A reclaim (§3.5) of every sibling list: `Lane.reclaim`, and the lists made later read it too. */
+  reclaim(from: Writer, to: Writer): void {
     for (let slot = 0; slot < this.#lists.length; slot++) {
       const own = this.#own(slot);
-      own.lane().reattribute(from, to);
+      own.lane().reclaim(from, to);
       this.#unsave(own.parent);
     }
+    this.#aliases = this.#aliases.add(from, to);
   }
 
   /** Every sibling list. */
@@ -1126,6 +1132,7 @@ export class List {
           order: sibling.order.persist(nodes),
           view: sibling.view.persist(nodes, hashes),
           marks: undefined,
+          aliases: this.#aliases,
         },
       ]);
     }
@@ -1143,6 +1150,8 @@ export class List {
       next.next += 1;
     }
     const order = Order.open(container, roots.order);
+    order.aliases = roots.aliases;
+    this.#aliases = roots.aliases;
     const view = View.open(container, roots.view);
     const tops = [
       roots.order?.key,
