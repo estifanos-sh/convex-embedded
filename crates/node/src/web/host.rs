@@ -30,7 +30,7 @@ unsafe extern "C" {
 /// What the owner has yet to take, and what it owes an answer to.
 #[derive(Default)]
 struct State {
-    messages: VecDeque<Box<[u8]>>,
+    messages: VecDeque<Vec<u8>>,
     replies: HashMap<u32, oneshot::Sender<Vec<u8>>>,
     jobs: HashMap<u32, Box<dyn FnOnce() + Send>>,
 }

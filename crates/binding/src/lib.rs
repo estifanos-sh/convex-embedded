@@ -93,12 +93,12 @@ const FAILED: u8 = 1;
 const PENDING: u8 = 2;
 
 /// Room an encoded call or reply keeps past its own bytes, so the host that frames it does so in
-/// place, never in a second buffer: the browser module's 4-byte length prefix, and before a host
-/// call its queue's kind byte, token and length (varints of at most 5 and 10 bytes). A native host
+/// place, never in a second buffer: the browser module's 4-byte capacity and length, and before a
+/// host call its queue's kind byte, token and length (varints of at most 5 and 10 bytes). A native host
 /// takes a reply as it is, and Node's typed array keeps a buffer only once it holds nothing past
 /// its bytes, so there no room is kept.
 #[cfg(target_family = "wasm")]
-pub const FRAME: usize = 4 + 1 + 5 + 10;
+pub const FRAME: usize = 4 + 4 + 1 + 5 + 10;
 #[cfg(not(target_family = "wasm"))]
 pub const FRAME: usize = 0;
 
