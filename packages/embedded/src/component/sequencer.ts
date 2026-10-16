@@ -767,20 +767,27 @@ export const open = mutation({
     // reads past, so the snapshot holds its entry; every other one the device holds pending is
     // authored again on it (§2.7). The device's pushes run in order before this, so each of
     // `pending` has been pushed.
+    // The pending counters' rows are read a run of consecutive counters a range, so the open costs
+    // a range a run and one a record of this field, never one a pending record.
     const kept: number[] = [];
-    for (const counter of pending) {
-      const record = await ctx.db
+    const sorted = [...pending].sort((a, b) => a - b);
+    for (let at = 0; at < sorted.length;) {
+      const low = sorted[at] as number;
+      let high = low;
+      while (sorted[at + 1] === high + 1) high = sorted[++at] as number;
+      at++;
+      for await (const record of ctx.db
         .query("records")
         .withIndex("by_hex_and_counter_and_field", (q) =>
-          q.eq("hex", hex).eq("counter", counter).eq("field", field),
-        )
-        .unique();
-      if (record === null) continue;
-      const queued = await ctx.db
-        .query("queue")
-        .withIndex("by_record", (q) => q.eq("record", record._id))
-        .first();
-      if (queued === null) kept.push(counter);
+          q.eq("hex", hex).gte("counter", low).lte("counter", high),
+        )) {
+        if (record.field !== field) continue;
+        const queued = await ctx.db
+          .query("queue")
+          .withIndex("by_record", (q) => q.eq("record", record._id))
+          .first();
+        if (queued === null) kept.push(record.counter);
+      }
     }
     return {
       hold,

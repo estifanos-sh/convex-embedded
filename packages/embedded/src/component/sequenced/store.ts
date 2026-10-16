@@ -231,30 +231,57 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const page = await this.fetch(key);
     for (const child of Store.children(page)) await this.#drop(child, filed);
     await this.#retire(key);
-    if (!filed.has(key.position.key)) await this.#file(key.position, []);
+    if (!filed.has(key.position.key))
+      await this.#file(
+        key.position,
+        page.tree === "order" && page.body.kind === "leaf" ? page.body.runs : undefined,
+        [],
+      );
   }
 
   /**
-   * File the head's order leaf at `position` in `ids` (D13): its rows replaced by one a run of
-   * `runs`, none once the head holds no leaf there. Only the shared tree is the head's.
+   * File the head's order leaf at `position` in `ids` (D13): its rows made one a run of `runs`,
+   * none once the head holds no leaf there. With the runs the head held there (`held`), only the
+   * runs that changed are read and written; without, the position's rows are read. Only the
+   * shared tree is the head's.
    */
   async #file(
     this: Store<MutationCtx["db"]>,
     position: Position,
+    held: readonly Run[] | undefined,
     runs: readonly Run[],
   ): Promise<void> {
     if (this.space !== "" || position.tree !== "order" || position.level !== 0) return;
     const db = this.db;
     const bytes = Store.#position(position);
-    const wanted = new Map(
-      runs.map((run) => [`${run.first.writer.hex}:${run.first.clock}:${run.len}`, run]),
-    );
-    for await (const row of db
-      .query("ids")
-      .withIndex("by_field_and_position", (q) => q.eq("field", this.field).eq("position", bytes))) {
-      const key = `${row.writer}:${row.clock}:${row.len}`;
-      if (wanted.has(key)) wanted.delete(key);
-      else await db.delete(row._id);
+    const named = (run: Run) => `${run.first.writer.hex}:${run.first.clock}:${run.len}`;
+    const wanted = new Map(runs.map((run) => [named(run), run]));
+    if (held === undefined)
+      for await (const row of db
+        .query("ids")
+        .withIndex("by_field_and_position", (q) =>
+          q.eq("field", this.field).eq("position", bytes),
+        )) {
+        const key = `${row.writer}:${row.clock}:${row.len}`;
+        if (wanted.has(key)) wanted.delete(key);
+        else await db.delete(row._id);
+      }
+    else {
+      const at = Buffers.of(bytes);
+      for (const run of held) {
+        if (wanted.delete(named(run))) continue;
+        // A run another leaf filed since keeps that leaf's row: only this position's goes.
+        for await (const row of db
+          .query("ids")
+          .withIndex("by_field_and_writer_and_clock", (q) =>
+            q
+              .eq("field", this.field)
+              .eq("writer", run.first.writer.hex)
+              .eq("clock", run.first.clock),
+          ))
+          if (row.len === run.len && Store.#same(Buffers.of(row.position), at))
+            await db.delete(row._id);
+      }
     }
     for (const run of wanted.values())
       await db.insert("ids", {
@@ -266,10 +293,21 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       });
   }
 
+  static #same(this: void, a: Uint8Array, b: Uint8Array): boolean {
+    return a.length === b.length && a.every((byte, at) => byte === b[at]);
+  }
+
   /** Insert the rows this version wrote and stamp the rows it replaced or dropped. */
   async flush(this: Store<MutationCtx["db"]>): Promise<void> {
     const db = this.db;
     const filed = new Set<string>();
+    // The head's leaves the version replaced, by position: their runs are what `ids` holds there.
+    const replaced = new Map<string, readonly Run[]>();
+    for (const key of this.#retired.values()) {
+      const page = this.#rows.get(key.key)?.page;
+      if (page?.tree === "order" && page.body.kind === "leaf")
+        replaced.set(key.position.key, page.body.runs);
+    }
     for (const page of this.#written.values()) {
       const data = page.encode();
       this.writes += 1;
@@ -282,12 +320,13 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
       });
       if (this.space === "" && page.tree === "order" && page.body.kind === "leaf") {
         filed.add(page.position.key);
-        await this.#file(page.position, page.body.runs);
+        await this.#file(page.position, replaced.get(page.position.key), page.body.runs);
       }
     }
     for (const key of this.#retired.values()) {
       await this.#retire(key);
-      if (!filed.has(key.position.key)) await this.#file(key.position, []);
+      if (!filed.has(key.position.key))
+        await this.#file(key.position, replaced.get(key.position.key), []);
     }
     for (const key of this.#drops) await this.#drop(key, filed);
     this.#written.clear();
