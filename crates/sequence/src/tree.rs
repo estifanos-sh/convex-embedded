@@ -928,7 +928,7 @@ impl<U: Unit> Tree<U> {
     }
 
     /// Every run in document order, as its leaf holds it (tags pending over it not applied).
-    pub fn spans(&self) -> impl Iterator<Item = &U> {
+    pub fn spans(&self) -> impl Iterator<Item = &U> + Clone {
         let mut leaf = self.first;
         let mut units: std::slice::Iter<'_, U> = [].iter();
         std::iter::from_fn(move || loop {
@@ -940,6 +940,31 @@ impl<U: Unit> Tree<U> {
             }
             units = self.leaves[wide(leaf)].units.iter();
             leaf = self.leaves[wide(leaf)].next;
+        })
+    }
+
+    /// Every run in reverse document order, as its leaf holds it (tags pending over it not
+    /// applied): the last leaf found by one descent, then each leaf before it.
+    pub fn spans_rev(&self) -> impl Iterator<Item = &U> + Clone {
+        let mut node = self.root;
+        let mut leaf = loop {
+            let held = &self.nodes[wide(node)];
+            let last = held.children.last().copied().unwrap_or(NIL);
+            if held.leaves || last == NIL {
+                break last;
+            }
+            node = last;
+        };
+        let mut units: std::iter::Rev<std::slice::Iter<'_, U>> = [].iter().rev();
+        std::iter::from_fn(move || loop {
+            if let Some(unit) = units.next() {
+                return Some(unit);
+            }
+            if leaf == NIL {
+                return None;
+            }
+            units = self.leaves[wide(leaf)].units.iter().rev();
+            leaf = self.leaves[wide(leaf)].prev;
         })
     }
 

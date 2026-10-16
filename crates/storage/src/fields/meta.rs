@@ -23,7 +23,10 @@ pub(crate) struct Pending {
     pub(crate) edits: Vec<Edit>,
     pub(crate) fixes: Vec<Fix>,
     pub(crate) resolved: Vec<v2::Edit>,
+    /// A text's: the canonical version it was authored on, and that version's tops, which its
+    /// after-image is read from until one is kept.
     pub(crate) authored: u64,
+    pub(crate) tops: Vec<u8>,
     /// When it left the overlay for standing on a refused record's prediction.
     pub(crate) doomed: Option<u64>,
     /// When the feed placed it or its push's answer refused it; kept past that only while a
@@ -56,6 +59,7 @@ impl Pending {
             edit.write(&mut out);
         }
         out.u64(self.authored);
+        out.bytes(&self.tops);
         out.option(self.doomed.as_ref(), &mut |out, tick| out.u64(*tick));
         out.option(self.settled.as_ref(), &mut |out, tick| out.u64(*tick));
         out.option(self.image.as_ref(), &mut |out, image| image.write(out));
@@ -78,6 +82,7 @@ impl Pending {
             resolved.push(v2::Edit::read(&mut reader)?);
         }
         let authored = reader.u64()?;
+        let tops = reader.bytes()?;
         let doomed = reader.option(&mut |reader| reader.u64())?;
         let settled = reader.option(&mut |reader| reader.u64())?;
         let image = reader.option(&mut |reader| Value::read(reader))?;
@@ -91,6 +96,7 @@ impl Pending {
             fixes,
             resolved,
             authored,
+            tops,
             doomed,
             settled,
             image,
@@ -328,7 +334,9 @@ impl Pinned {
 /// The replica's writer, the counter its next record takes, the clock its next insert mints, the
 /// counter its writer's first record took (a reclaim's fresh writer counts from 0 on the wire while
 /// the device's own counters run on, so no counter it keeps a record under is reused), and, once a
-/// push of it was answered reclaimed, the counter the deployment settled it through.
+/// push of it was answered reclaimed, the counter the deployment settled it through. Every record
+/// below `low` has left, so a read of the records starts there and never walks the deletes of
+/// the records before it.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Replica {
     pub(crate) writer: Option<Writer>,
@@ -336,6 +344,7 @@ pub(crate) struct Replica {
     pub(crate) clock: u64,
     pub(crate) base: u64,
     pub(crate) reclaimed: Option<u64>,
+    pub(crate) low: u64,
 }
 
 impl Replica {
@@ -348,6 +357,7 @@ impl Replica {
         out.option(self.reclaimed.as_ref(), &mut |out, through| {
             out.u64(*through);
         });
+        out.u64(self.low);
         out.finish()
     }
 
@@ -358,6 +368,7 @@ impl Replica {
         let clock = reader.u64()?;
         let base = reader.u64()?;
         let reclaimed = reader.option(&mut |reader| reader.u64())?;
+        let low = reader.u64()?;
         reader.finish()?;
         Ok(Self {
             writer,
@@ -365,6 +376,7 @@ impl Replica {
             clock,
             base,
             reclaimed,
+            low,
         })
     }
 }

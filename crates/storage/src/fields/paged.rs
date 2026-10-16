@@ -63,10 +63,15 @@ impl<'a, 'k> Paged<'a, 'k> {
         self.fresh.insert(key, Arc::new(page));
     }
 
-    /// Delete every row the steps before this one listed, and the list: none is reached by the
-    /// meta the store holds. Then list what this step retired.
-    pub(crate) fn finish(mut self, staged: &mut Writes) -> Result<(), StorageError> {
-        Self::reclaim(self.keys, self.prefix, staged)?;
+    /// Delete every row the steps before this one listed, and the list, but those an older
+    /// version still reaches: a row listed by a step past `retained` is read by the version a
+    /// pending record's after-image stands on. Then list what this step retired.
+    pub(crate) fn finish(
+        mut self,
+        staged: &mut Writes,
+        retained: Option<u64>,
+    ) -> Result<(), StorageError> {
+        Self::reclaim(self.keys, self.prefix, staged, retained)?;
         for (at, key) in std::mem::take(&mut self.gone).iter().enumerate() {
             let mut row = Prefix::at(&self.prefix.gone, self.version);
             row.extend_from_slice(&u32::try_from(at).unwrap_or(u32::MAX).to_be_bytes());
@@ -93,13 +98,18 @@ impl<'a, 'k> Paged<'a, 'k> {
         }
     }
 
-    /// The deletes of every row `[FieldGone]` lists, and of the list.
+    /// The deletes of every row `[FieldGone]` lists at or below `retained` (every one when
+    /// none), and of those lists.
     pub(crate) fn reclaim(
         keys: &Keys<'_>,
         prefix: &Prefix,
         staged: &mut Writes,
+        retained: Option<u64>,
     ) -> Result<(), StorageError> {
-        let end = Prefix::end(&prefix.gone);
+        let end = match retained.and_then(|version| version.checked_add(1)) {
+            Some(past) => Prefix::at(&prefix.gone, past),
+            None => Prefix::end(&prefix.gone),
+        };
         let mut listed = false;
         let mut failed = None;
         keys.visit(

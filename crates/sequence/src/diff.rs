@@ -35,6 +35,91 @@ use crate::schema::Kind;
 use crate::state::{Char, Container, Seq, State};
 use crate::values::Values;
 
+/// A text's base against its written value: their lengths in scalars, the scalars they share at
+/// either end, and the written window between, as byte offsets into the written text. Read off
+/// the base's chunks and the written text as they stand, so the write law copies neither.
+struct Trim {
+    old: usize,
+    new: usize,
+    prefix: usize,
+    suffix: usize,
+    from: usize,
+    to: usize,
+}
+
+impl Trim {
+    /// The base is its chunks from the first (`ahead`) and from the last (`behind`), so the
+    /// prefix and the suffix are each read from their own end.
+    fn of<'a>(
+        (ahead, behind): (
+            impl Iterator<Item = &'a str> + Clone,
+            impl Iterator<Item = &'a str>,
+        ),
+        written: &str,
+    ) -> Self {
+        let old = ahead
+            .clone()
+            .map(|chunk| chunk.chars().count())
+            .sum::<usize>();
+        let new = written.chars().count();
+        let (mut prefix, mut from) = (0, 0);
+        let mut wanted = written.char_indices();
+        'ahead: for chunk in ahead {
+            for ch in chunk.chars() {
+                match wanted.next() {
+                    Some((at, held)) if held == ch => {
+                        prefix += 1;
+                        from = at + held.len_utf8();
+                    }
+                    _ => break 'ahead,
+                }
+            }
+        }
+        let room = old.min(new) - prefix;
+        let (mut suffix, mut to) = (0, written.len());
+        for (old, (at, new)) in behind
+            .flat_map(|chunk| chunk.chars().rev())
+            .zip(written.char_indices().rev())
+            .take(room)
+        {
+            if old != new {
+                break;
+            }
+            suffix += 1;
+            to = at;
+        }
+        Self {
+            old,
+            new,
+            prefix,
+            suffix,
+            from,
+            to,
+        }
+    }
+
+    /// The window between the shared ends: one delete of the base's scalars there, then one
+    /// insert of the written ones, at the prefix's rank.
+    fn changes(&self, written: &str) -> Vec<Change> {
+        let rank = u32::try_from(self.prefix).unwrap_or(u32::MAX);
+        let removed = self.old - self.prefix - self.suffix;
+        let mut changes = Vec::new();
+        if removed > 0 {
+            changes.push(Change::Delete {
+                rank,
+                len: u32::try_from(removed).unwrap_or(u32::MAX),
+            });
+        }
+        if self.to > self.from {
+            changes.push(Change::Insert {
+                rank,
+                text: written[self.from..self.to].to_owned(),
+            });
+        }
+        changes
+    }
+}
+
 /// One mark key's values over a text, as disjoint stretches by their start: each `[from, to)`
 /// with its value, a later paint over an earlier one.
 #[derive(Default)]
@@ -205,64 +290,66 @@ impl<'a> Diff<'a> {
         Ok(diff.edits)
     }
 
-    /// A text field's write against its base: the changes at its root.
+    /// A text field's write against its base, read as its chunks: the changes at its root.
     #[must_use]
-    pub fn text_changes(base: &str, written: &str) -> Vec<Change> {
-        let old: Vec<char> = base.chars().collect();
-        let new: Vec<char> = written.chars().collect();
-        let (prefix, suffix) = trim(&old, &new, |ch| *ch);
-        Self::window(old.len(), &new, prefix, suffix)
+    pub fn text_changes<'t>(
+        base: (
+            impl Iterator<Item = &'t str> + Clone,
+            impl Iterator<Item = &'t str>,
+        ),
+        written: &str,
+    ) -> Vec<Change> {
+        Trim::of(base, written).changes(written)
     }
 
     /// A rich text's write against its base's rendering `{ text, marks }`: the text's window,
     /// then per key in byte order each maximal run of the written text whose written mark
     /// differs from what renders there after the window (the base's mark on a kept scalar, none
     /// on an inserted one), as the per-scalar law (`rich`) has it, computed over the marks'
-    /// stretches so it costs the text once and the marks a logarithm each.
-    pub fn rich_changes(base: &Value, written: &Value) -> Result<Vec<Change>, Error> {
+    /// stretches so it costs the text once and the marks a logarithm each. The base is its
+    /// text's chunks and its marks as they render, each `(from, to, key, value)`.
+    pub fn rich_changes<'t>(
+        (base, held): (
+            (
+                impl Iterator<Item = &'t str> + Clone,
+                impl Iterator<Item = &'t str>,
+            ),
+            &[crate::v2::Rendered],
+        ),
+        written: &Value,
+    ) -> Result<Vec<Change>, Error> {
         Fits::check(&Kind::Rich, written)?;
         if !matches!(written, Value::Object(_)) {
             return Err(Error::invalid("a rich text's value is { text, marks }"));
         }
-        let text = |value: &Value| -> Vec<char> {
-            Values::text(Values::get(value, "text").unwrap_or(&Value::Null))
-                .chars()
-                .collect()
-        };
-        let (old, new) = (text(base), text(written));
-        let (prefix, suffix) = trim(&old, &new, |ch| *ch);
-        let mut changes = Self::window(old.len(), &new, prefix, suffix);
-        let mut shown: BTreeMap<String, Paint> = BTreeMap::new();
-        for mark in marks(base) {
-            let (from, to) = (
-                index(Values::get(mark, "from"))?,
-                index(Values::get(mark, "to"))?,
-            );
-            let key = Values::text(Values::get(mark, "key").unwrap_or(&Value::Null));
-            let value = Values::get(mark, "value").cloned().unwrap_or(Value::Null);
-            let paint = shown.entry(key.to_owned()).or_default();
+        let text = Values::text(Values::get(written, "text").unwrap_or(&Value::Null));
+        let trim = Trim::of(base, text);
+        let (old, new, prefix, suffix) = (trim.old, trim.new, trim.prefix, trim.suffix);
+        let mut changes = trim.changes(text);
+        let mut shown: BTreeMap<&str, Paint> = BTreeMap::new();
+        for (from, to, key, value) in held {
+            let at = |rank: u64| usize::try_from(rank).unwrap_or(usize::MAX);
+            let (from, to) = (at(*from), at(*to));
+            let paint = shown.entry(key.as_str()).or_default();
             if from < prefix {
-                paint.paint(from, to.min(prefix), &value);
+                paint.paint(from, to.min(prefix), value);
             }
-            let kept = old.len() - suffix;
+            let kept = old - suffix;
             if to > kept {
-                let shift = |at: usize| at + new.len() - old.len();
-                paint.paint(shift(from.max(kept)), shift(to), &value);
+                let shift = |at: usize| at + new - old;
+                paint.paint(shift(from.max(kept)), shift(to), value);
             }
         }
-        let mut wanted: BTreeMap<String, Paint> = BTreeMap::new();
+        let mut wanted: BTreeMap<&str, Paint> = BTreeMap::new();
         for mark in marks(written) {
             let from = index(Values::get(mark, "from"))?;
-            let to = index(Values::get(mark, "to"))?.min(new.len());
+            let to = index(Values::get(mark, "to"))?.min(new);
             let key = Values::text(Values::get(mark, "key").unwrap_or(&Value::Null));
             let value = Values::get(mark, "value").cloned().unwrap_or(Value::Null);
-            wanted
-                .entry(key.to_owned())
-                .or_default()
-                .paint(from, to, &value);
+            wanted.entry(key).or_default().paint(from, to, &value);
         }
         let none = Paint::default();
-        let keys: BTreeSet<&String> = shown.keys().chain(wanted.keys()).collect();
+        let keys: BTreeSet<&str> = shown.keys().chain(wanted.keys()).copied().collect();
         let same = |a: Option<&Value>, b: Option<&Value>| match (a, b) {
             (Some(a), Some(b)) => Values::same(a, b),
             (a, b) => a.is_none() && b.is_none(),
@@ -272,10 +359,10 @@ impl<'a> Diff<'a> {
                 shown.get(key).unwrap_or(&none),
                 wanted.get(key).unwrap_or(&none),
             );
-            let mut cuts: BTreeSet<usize> = BTreeSet::from([0, new.len()]);
+            let mut cuts: BTreeSet<usize> = BTreeSet::from([0, new]);
             for (from, (to, _)) in has.0.iter().chain(&want.0) {
-                cuts.insert((*from).min(new.len()));
-                cuts.insert((*to).min(new.len()));
+                cuts.insert((*from).min(new));
+                cuts.insert((*to).min(new));
             }
             let mut run: Option<(usize, usize, Option<&Value>)> = None;
             let mut flush = |run: &mut Option<(usize, usize, Option<&Value>)>| {
@@ -283,7 +370,7 @@ impl<'a> Diff<'a> {
                     changes.push(Change::Mark {
                         from: u32::try_from(from).unwrap_or(u32::MAX),
                         to: u32::try_from(to).unwrap_or(u32::MAX),
-                        key: key.clone(),
+                        key: key.to_owned(),
                         value: value.cloned(),
                         covers: Vec::new(),
                     });

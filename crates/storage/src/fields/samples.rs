@@ -90,6 +90,7 @@ impl Samples {
                             clock: 9,
                             base: 2,
                             reclaimed,
+                            low: 1,
                         },
                     )?;
                 }
@@ -145,7 +146,7 @@ impl Samples {
         paged.stamp(1);
         text.persist(&mut paged, &mut Hashes::default())
             .map_err(engine)?;
-        paged.finish(&mut staged)?;
+        paged.finish(&mut staged, None)?;
         std::mem::take(&mut staged).apply(keys);
         if table != Table::FieldOrder {
             let delete = TextOp::Delete(Interval {
@@ -174,7 +175,7 @@ impl Samples {
             text.persist(&mut paged, &mut Hashes::default())
                 .map_err(engine)?;
             paged.drop_generation(0);
-            paged.finish(&mut staged)?;
+            paged.finish(&mut staged, None)?;
         }
         staged.apply(keys);
         Ok(())

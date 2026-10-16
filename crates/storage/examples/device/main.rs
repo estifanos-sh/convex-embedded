@@ -13,8 +13,8 @@
 //!   it settles Head; with `EMPTY=n`, every `n`-th record's push answers merged and the deployment
 //!   then writes its Head with no changes.
 //! - `crash` (G10): a crash image of the device's store after every store operation, reopened.
-//! - `cost`: a keystroke's allocations and time on the device, at a text's length and in-flight
-//!   depth.
+//! - `cost`: a keystroke's allocations and time in the store's write, typing at a caret, at a
+//!   text's length, its marks (`RICH=1`) and with that many records pending.
 //!
 //! With `RICH=1` the field is a text with marks, and every handler is the kinds harness's rich
 //! application (`apps::mutate`).
@@ -633,98 +633,87 @@ fn crash(dir: &Path, seed: u64) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn cost(dir: &Path, chars: usize, depth: usize) -> Result<(), StorageError> {
-    let mut random = Random(7);
+fn cost(dir: &Path, (chars, marks): (usize, usize), keep: usize) -> Result<(), StorageError> {
     let mut deployment = Deployment::new();
-    let mut device = Device::open(&fresh(dir, &format!("cost-{chars}-{depth}")))?;
+    let mut device = Device::open(&fresh(dir, &format!("cost-{chars}-{keep}")))?;
     let mut run = Run::default();
     let body: String = (0..chars)
         .map(|at| if at % 7 == 6 { ' ' } else { 'a' })
         .collect();
     let rich = device::rich();
-    if rich {
-        // A mark every fifty characters, as a styled document holds them.
-        let marks = (0..(chars / 50).min(200))
-            .map(|at| {
-                let float = |at: usize| Value::Float64(f64::from(u32::try_from(at).unwrap_or(0)));
-                let mut mark = value::Object::new();
-                mark.insert("from", float(at * 50));
-                mark.insert("key", Value::String("b".to_owned()));
-                mark.insert("to", float(at * 50 + 10));
-                mark.insert("value", Value::Boolean(true));
-                Value::Object(mark)
-            })
-            .collect();
-        let mut value = value::Object::new();
-        value.insert("marks", Value::Array(marks));
-        value.insert("text", Value::String(body));
-        device
-            .store
-            .fields()
-            .author(0, "m:0", &[(device::field(), Value::Object(value))])?;
-    } else {
-        device.write(Intent {
-            seen: String::new(),
-            diverge: false,
-            empty: false,
-            params: [0; 4],
-            rank: 0,
-            remove: 0,
-            text: body,
-        })?;
-    }
+    device.write(Intent {
+        seen: String::new(),
+        diverge: false,
+        empty: false,
+        params: [0; 4],
+        rank: 0,
+        remove: 0,
+        text: body,
+    })?;
     device.push(&mut deployment, usize::MAX)?;
     catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    if rich {
+        // `marks` marks spread over the text, every key a third of them.
+        for at in 0..marks {
+            let from = u32::try_from(at * (chars / marks.max(1))).unwrap_or(0);
+            device.write(Intent {
+                seen: String::new(),
+                diverge: false,
+                empty: false,
+                params: [2, 3 * u32::try_from(at % 3).unwrap_or(0) + 1, from, 5],
+                rank: 0,
+                remove: 0,
+                text: String::new(),
+            })?;
+            device.push(&mut deployment, usize::MAX)?;
+            catch_up(&mut device, &mut deployment, &mut run, 64)?;
+        }
+    }
     let mut blocks = 0;
     let mut bytes = 0;
     let mut nanos = 0;
     let edits = 400;
-    for at in 0..edits + depth {
-        let len = chars + at;
+    // Typing at a caret in the middle, with `keep` records pending at every keystroke: each
+    // keystroke's write is computed outside the measure, so only the store's work is counted.
+    let caret = chars / 2;
+    for at in 0..edits + keep {
         let intent = Intent {
             seen: String::new(),
             diverge: false,
             empty: false,
-            params: [0; 4],
-            rank: random.below(len + 1),
+            params: [0, 0, u32::try_from(caret + at).unwrap_or(0), 1],
+            rank: caret + at,
             remove: 0,
             text: "b".to_owned(),
         };
-        let (usage, took) = if rich {
-            // The handler's own work is the application's: only the store's write is measured.
-            let rank = u32::try_from(intent.rank).unwrap_or(0);
-            let written = Intent {
-                params: [0, 0, rank, 1],
-                ..intent
-            }
-            .write(&device.value()?);
-            let counter = device.store.fields().replica()?.next;
-            let start = std::time::Instant::now();
-            let (usage, wrote) = HEAP.measure(|| {
-                device
-                    .store
-                    .fields()
-                    .author(counter, "m", &[(device::field(), written)])
-            });
-            let took = start.elapsed().as_nanos();
-            wrote?;
-            (usage, took)
+        let written = if rich {
+            intent.write(&device.value()?)
         } else {
-            let start = std::time::Instant::now();
-            let (usage, wrote) = HEAP.measure(|| device.write(intent));
-            let took = start.elapsed().as_nanos();
-            wrote?;
-            (usage, took)
+            Value::String(intent.apply(&device.text()?))
         };
-        if at >= depth {
+        let counter = device.store.fields().replica()?.next;
+        let start = std::time::Instant::now();
+        let (usage, wrote) = HEAP.measure(|| {
+            device
+                .store
+                .fields()
+                .author(counter, "m", &[(device::field(), written)])
+        });
+        let took = start.elapsed().as_nanos();
+        wrote?;
+        if at >= keep {
             blocks += usage.blocks;
             bytes += usage.allocated;
             nanos += took;
         }
+        while device.store.fields().records()?.len() > keep {
+            device.push(&mut deployment, 1)?;
+            catch_up(&mut device, &mut deployment, &mut run, 64)?;
+        }
     }
     let edits = edits as u64;
     println!(
-        "cost chars={chars} pending={depth}+: {} blocks, {} bytes, {} µs a keystroke",
+        "cost chars={chars} marks={marks} pending={keep}: {} blocks, {} bytes, {} µs a keystroke",
         blocks / edits,
         bytes / edits,
         nanos / u128::from(edits) / 1000
@@ -760,9 +749,16 @@ fn main() -> ExitCode {
             .into_iter()
             .try_for_each(|seed| drops(&dir, seed)),
         "crash" => [2u64, 4].into_iter().try_for_each(|seed| crash(&dir, seed)),
-        "cost" => [(1_000, 1), (100_000, 1), (100_000, 64)]
-            .into_iter()
-            .try_for_each(|(chars, depth)| cost(&dir, chars, depth)),
+        "cost" => [
+            ((1_000, 20), 0),
+            ((10_000, 20), 0),
+            ((100_000, 20), 0),
+            ((100_000, 20), 1),
+            ((100_000, 20), 8),
+            ((100_000, 200), 0),
+        ]
+        .into_iter()
+        .try_for_each(|(size, keep)| cost(&dir, size, keep)),
         _ => Err(StorageError::InvalidArgument(format!("no mode {mode}"))),
     };
     match result {

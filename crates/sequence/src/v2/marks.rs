@@ -36,6 +36,9 @@ pub struct MarkEdit {
     pub value: Option<Value>,
 }
 
+/// A mark as it renders: its scalars `from..to`, its key and its value.
+pub type Rendered = (u64, u64, String, Value);
+
 /// `0x03 interval lp(key) opt(value)`: one head interval of a mark.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarkOp {
@@ -520,7 +523,7 @@ impl Marks {
 
     /// The marks as they render: each stretch as `(from, to, key, value)`, ordered by `from`,
     /// then key.
-    pub fn render(&self, order: &Order) -> Result<Vec<(u64, u64, String, Value)>, Error> {
+    pub fn render(&self, order: &Order) -> Result<Vec<Rendered>, Error> {
         let mut out = self.stretched(order)?;
         out.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
         Ok(out)

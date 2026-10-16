@@ -168,7 +168,7 @@ impl Keys<'_> {
     /// The counter of the oldest record the replica holds unresolved.
     pub(crate) fn field_record_first(&self, identity: &str) -> Result<Option<u64>, StorageError> {
         let prefix = self.scoped(Table::FieldRecords, identity)?;
-        let low = self.field_record_key(identity, 0)?;
+        let low = self.field_record_key(identity, self.field_replica_read(identity)?.low)?;
         let mut first = None;
         self.visit(
             std::ops::Bound::Included(low.as_slice()),
@@ -192,6 +192,7 @@ impl Keys<'_> {
         from: u64,
     ) -> Result<Vec<Unsent>, StorageError> {
         let prefix = self.scoped(Table::FieldRecords, identity)?;
+        let from = from.max(self.field_replica_read(identity)?.low);
         let low = self.field_record_key(identity, from)?;
         let mut records = Vec::new();
         let mut failed = None;

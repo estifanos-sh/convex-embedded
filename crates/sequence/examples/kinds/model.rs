@@ -49,7 +49,14 @@ fn diff(base: &Value, written: &Value) -> Vec<sequence::Change> {
         Value::String(text) => text.clone(),
         _ => String::new(),
     };
-    Diff::text_changes(&text(base), &text(written))
+    let base = text(base);
+    Diff::text_changes(
+        (
+            std::iter::once(base.as_str()),
+            std::iter::once(base.as_str()),
+        ),
+        &text(written),
+    )
 }
 
 pub(crate) struct Deployment {

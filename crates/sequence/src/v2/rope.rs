@@ -2,15 +2,23 @@
 //! (`crate::tree`), positions counted in scalars. Typing appends to the chunk it continues, and a
 //! version shares every chunk it does not change, as the order tree does.
 
+use std::sync::Arc;
+
 use crate::tree::{At, Total, Tree, Unit, Write};
 
 /// Bytes a chunk grows to before a run of text starts another.
 const BYTES: usize = 512;
 
-/// A chunk of text and its scalars.
+/// A chunk of text and its scalars. Its text is shared, so a version that copies a leaf copies
+/// its chunks' counts and writes only the chunk it changes.
 #[derive(Clone, Debug)]
 pub struct Chunk {
-    text: String,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "typing grows the chunk it continues in place, while a leaf copied for another \
+                  version shares the rest"
+    )]
+    text: Arc<String>,
     len: u32,
 }
 
@@ -56,10 +64,10 @@ impl Unit for Chunk {
     fn split(&mut self, at: u32) -> Self {
         let cut = self.byte(at);
         let tail = Self {
-            text: self.text[cut..].to_owned(),
+            text: Arc::new(self.text[cut..].to_owned()),
             len: self.len - at,
         };
-        self.text.truncate(cut);
+        Arc::make_mut(&mut self.text).truncate(cut);
         self.len = at;
         tail
     }
@@ -69,7 +77,7 @@ impl Unit for Chunk {
     }
 
     fn absorb(&mut self, next: &Self) {
-        self.text.push_str(&next.text);
+        Arc::make_mut(&mut self.text).push_str(&next.text);
         self.len += next.len;
     }
 
@@ -120,9 +128,25 @@ impl Rope {
     }
 
     /// Put `text` before scalar `at`: into the chunk that holds the place while it has room, as a
-    /// chunk of its own otherwise.
+    /// chunk of its own otherwise. A text longer than a chunk goes in as chunks of at most
+    /// `BYTES`, so a version that writes one copies a chunk, never the whole text.
     pub fn insert(&mut self, at: u64, text: &str) {
         if text.is_empty() {
+            return;
+        }
+        if text.len() > BYTES {
+            let mut at = at;
+            let mut rest = text;
+            while !rest.is_empty() {
+                let mut cut = BYTES.min(rest.len());
+                while !rest.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                let (piece, after) = rest.split_at(cut);
+                self.insert(at, piece);
+                at += piece.chars().count() as u64;
+                rest = after;
+            }
             return;
         }
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
@@ -143,7 +167,7 @@ impl Rope {
                     place,
                     &mut |chunk| {
                         let cut = chunk.byte(place.item);
-                        chunk.text.insert_str(cut, text);
+                        Arc::make_mut(&mut chunk.text).insert_str(cut, text);
                         chunk.len += len;
                     },
                     u64::from(len),
@@ -162,7 +186,7 @@ impl Rope {
             },
         );
         let chunk = Chunk {
-            text: text.to_owned(),
+            text: Arc::new(text.to_owned()),
             len,
         };
         let _: At = self.tree.insert(place, chunk);
@@ -181,7 +205,7 @@ impl Rope {
                 let item = found.at.item;
                 self.tree.reshape(found.at, &mut |chunk| {
                     let (start, end) = (chunk.byte(item), chunk.byte(item + count));
-                    chunk.text.replace_range(start..end, "");
+                    Arc::make_mut(&mut chunk.text).replace_range(start..end, "");
                     chunk.len -= count;
                 });
                 return;
@@ -197,6 +221,16 @@ impl Rope {
                 let (start, end) = (chunk.byte(offset), chunk.byte(offset + count));
                 out.push_str(&chunk.text[start..end]);
             });
+    }
+
+    /// The text's chunks in order: the whole text without copying it.
+    pub fn chunks(&self) -> impl Iterator<Item = &str> + Clone {
+        self.tree.spans().map(|chunk| chunk.text.as_str())
+    }
+
+    /// The text's chunks from the last: the whole text backwards without copying it.
+    pub fn chunks_rev(&self) -> impl Iterator<Item = &str> + Clone {
+        self.tree.spans_rev().map(|chunk| chunk.text.as_str())
     }
 
     /// The whole text.

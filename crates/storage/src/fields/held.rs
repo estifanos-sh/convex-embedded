@@ -113,11 +113,12 @@ impl Held {
     /// `None` when the field holds no such pending record.
     pub(crate) fn image(
         &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<Option<Value>, StorageError> {
         match self {
-            Self::Text(text) => text.image(counter),
+            Self::Text(text) => text.image((keys, prefix), writer, counter),
             Self::Whole(whole) => whole.image(writer, counter),
         }
     }
@@ -126,13 +127,12 @@ impl Held {
     /// was pending here.
     pub(crate) fn refuse(
         &mut self,
-        prefix: &Prefix,
-        staged: &mut Writes,
+        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
         writer: Option<Writer>,
         counter: u64,
     ) -> Result<bool, StorageError> {
         match self {
-            Self::Text(text) => text.refuse(prefix, staged, writer, counter),
+            Self::Text(text) => text.refuse((keys, prefix, staged), writer, counter),
             Self::Whole(whole) => whole.refuse(prefix, staged, writer, counter),
         }
     }

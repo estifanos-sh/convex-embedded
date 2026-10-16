@@ -46,7 +46,7 @@ pub use frame::{Frame, Override, Segment};
 pub use integrate::{absent, known, Integrate, Placement, FOLD};
 pub use keyed::{KeyedEdit, Map, Set};
 pub use list::{Content, List, ListEdit, ListOp, Settle, Sibling};
-pub use marks::{MarkEdit, MarkOp};
+pub use marks::{MarkEdit, MarkOp, Rendered};
 pub use mint::Mint;
 pub use ops::{Edit, EditForm, Op, OpForm};
 pub use order::{Body, Child, Order, OrderPage, Spot};

@@ -382,7 +382,7 @@ impl Txn<'_> {
             let writer = keys.field_replica_read(&identity)?.writer;
             let prefix = Self::prefix(keys, &identity, place)?;
             match txn.take(keys, touched, &identity, place, &prefix)? {
-                Some(held) => held.image(writer, counter),
+                Some(held) => held.image((keys, &prefix), writer, counter),
                 None => Ok(None),
             }
         })
@@ -492,6 +492,7 @@ impl Txn<'_> {
             }
             replica.next = advance(counter, 1)?;
             replica.clock = clock;
+            replica.low = record.since;
             staged.apply(keys);
             keys.field_replica_write(&identity, &replica)?;
             keys.field_record_write(
@@ -690,7 +691,7 @@ impl Txn<'_> {
                 {
                     return Ok((Fed::Wait(counter), Vec::new()));
                 }
-                let mut late = Self::late(keys, &identity, author, held, &entries)?;
+                let mut late = Self::late((keys, &prefix), &identity, author, held, &entries)?;
                 let searched = txn.searched(held, place.0, place.2)?;
                 let fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
                 let Fed::Applied { own, .. } = &fed else {
@@ -733,7 +734,7 @@ impl Txn<'_> {
     /// The records a page's Head entries name that their pushes answered merged, with the
     /// after-image each shows at this field, read before the page lands.
     fn late(
-        keys: &Keys<'_>,
+        (keys, prefix): (&Keys<'_>, &Prefix),
         identity: &str,
         author: Option<Writer>,
         held: &mut Held,
@@ -752,7 +753,7 @@ impl Txn<'_> {
                 continue;
             };
             if unsent.kept.is_some() {
-                out.push((unsent, held.image(Some(writer), counter)?));
+                out.push((unsent, held.image((keys, prefix), Some(writer), counter)?));
             }
         }
         Ok(out)
@@ -948,7 +949,7 @@ impl Txn<'_> {
                         {
                             let searched = txn.searched(held, &place.0, &place.2)?;
                             again |= held.reauthored(counter);
-                            held.refuse(&prefix, &mut staged, writer, counter)?;
+                            held.refuse((keys, &prefix, &mut staged), writer, counter)?;
                             held.finish(&prefix, &mut staged);
                             txn.index(keys, &identity, Self::borrowed(place), held, &searched)?;
                         }

@@ -289,6 +289,24 @@ impl Text {
         Ok(self.content.text())
     }
 
+    /// The text it renders, as its chunks: what the write law scans, never copied whole.
+    pub fn chunks(&self) -> impl Iterator<Item = &str> + Clone {
+        self.content.chunks()
+    }
+
+    /// The text it renders, as its chunks from the last.
+    pub fn chunks_rev(&self) -> impl Iterator<Item = &str> + Clone {
+        self.content.chunks_rev()
+    }
+
+    /// A rich text's marks as they render: each stretch `(from, to, key, value)`, by `from`, then
+    /// key; none for a plain text.
+    pub fn marks(&self) -> Result<Vec<super::marks::Rendered>, Error> {
+        self.rich
+            .as_ref()
+            .map_or_else(|| Ok(Vec::new()), |rich| rich.render(&self.order))
+    }
+
     /// The value it renders: a plain text's string, or a rich text's `{ marks, text }`, its
     /// marks `{ from, key, to, value }` by `from`, then key.
     pub fn value(&self) -> Result<Value, Error> {
