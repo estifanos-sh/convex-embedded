@@ -160,7 +160,7 @@ impl Nodes for Paged<'_, '_> {
             .ok_or_else(|| missing(key))?;
         let page = match key.position.tree {
             Tree::Order => Page::Order(OrderPage::decode(&bytes).map_err(|it| refused(&it))?),
-            Tree::View | Tree::Marks => {
+            Tree::View | Tree::Marks | Tree::Directory => {
                 Page::View(ViewPage::decode(&bytes).map_err(|it| refused(&it))?)
             }
         };

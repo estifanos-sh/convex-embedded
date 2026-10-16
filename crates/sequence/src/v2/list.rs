@@ -34,7 +34,7 @@ use super::order::{Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
 use super::run::Run;
 use super::tag::Tag;
-use super::text::{Mark, Placed, Placing};
+use super::text::{Mark, Placed, Placing, Roots};
 use super::view::{Hashes, Leaf, View};
 
 /// A list or tree edit as a record carries it.
@@ -257,6 +257,8 @@ impl ListOp {
 /// the view tree of the items they render.
 #[derive(Clone, Debug)]
 pub struct Sibling {
+    /// The node it is the children of; none for a list, or a tree's root list.
+    pub parent: Option<Id>,
     pub order: Order,
     pub view: View,
     pub overrides: Vec<Override>,
@@ -264,8 +266,10 @@ pub struct Sibling {
 }
 
 impl Sibling {
-    fn new(container: u32) -> Self {
+    /// A list whose pages take their container when first written (`u32::MAX` until then).
+    fn new(container: u32, parent: Option<Id>) -> Self {
         Self {
+            parent,
             order: Order::new(container),
             view: View::new(container),
             overrides: Vec::new(),
@@ -330,6 +334,8 @@ pub struct List {
     slots: Sorted<Id, u32>,
     /// Items whose leaf must be rebuilt before a root is read.
     stale: BTreeSet<Id>,
+    /// Sibling lists changed since they were last written.
+    unsaved: BTreeSet<Option<Id>>,
 }
 
 /// An item's leaf before its slot is known: rebuilt, as every stale leaf, when a root is read.
@@ -355,6 +361,7 @@ impl List {
             values: Slots::default(),
             slots: Sorted::default(),
             stale: BTreeSet::new(),
+            unsaved: BTreeSet::new(),
         };
         list.sibling(None);
         list
@@ -379,10 +386,16 @@ impl List {
     }
 
     fn sibling(&mut self, parent: Option<Id>) -> &mut Sibling {
+        self.unsaved.insert(parent);
         let slot = if let Some(slot) = self.slot(parent) {
             slot
         } else {
-            let slot = self.lists.push(Sibling::new(self.container));
+            let container = if parent.is_none() {
+                self.container
+            } else {
+                u32::MAX
+            };
+            let slot = self.lists.push(Sibling::new(container, parent));
             self.siblings
                 .insert(parent, u32::try_from(slot).unwrap_or(u32::MAX));
             slot
@@ -1297,7 +1310,10 @@ impl List {
                 key: Arc::from(&item.bytes()[..]),
                 weight: 1,
                 bytes: Arc::from(bytes.0),
-                data: None,
+                data: self
+                    .plain
+                    .then(|| self.value(&item).map(|value| Arc::from(value.encode())))
+                    .flatten(),
             };
             self.sibling(parent)
                 .view
@@ -1308,7 +1324,8 @@ impl List {
                 }
             }
         }
-        let tree = self.sibling(None).view.digest(hashes);
+        let root = self.slot(None).unwrap_or(0);
+        let tree = self.lists[root].view.digest(hashes);
         let mut parts = Grammar::default();
         parts.byte(if self.tree { 0x04 } else { 0x03 }).raw(&tree);
         Ok(Digest::root(&parts.0))
@@ -1318,6 +1335,7 @@ impl List {
     pub fn reattribute(&mut self, from: Writer, to: Writer) -> Result<(), Error> {
         for slot in 0..self.lists.len() {
             self.lists[slot].lane().reattribute(from, to)?;
+            self.unsaved.insert(self.lists[slot].parent);
         }
         Ok(())
     }
@@ -1378,30 +1396,93 @@ impl List {
                     .any(|mark| mark.writer == writer && mark.seq <= pin);
             if reached {
                 gone += self.lists[slot].lane().expire(writer, pin)?;
+                self.unsaved.insert(self.lists[slot].parent);
             }
         }
         Ok(gone)
     }
 
-    /// Write every sibling list's pages changed since as rows at the store's version. A tree's
-    /// lists other than its root take their page positions' container from `spare` when first
-    /// written.
+    /// Write every sibling list's pages changed since as rows at the store's version: each list's
+    /// tops, by its parent. A list first written takes its pages' container from `next`, so no
+    /// two containers of a field write at one position.
     pub fn persist(
         &mut self,
         nodes: &mut dyn super::store::Nodes,
         hashes: &mut Hashes,
-        spare: &mut u32,
-    ) -> Result<(), Error> {
-        let container = self.container;
-        for slot in 0..self.lists.len() {
+        next: &mut u32,
+    ) -> Result<Vec<(Option<Id>, Roots)>, Error> {
+        let mut out = Vec::new();
+        for parent in std::mem::take(&mut self.unsaved) {
+            let Some(slot) = self.slot(parent) else {
+                continue;
+            };
             let sibling = &mut self.lists[slot];
-            if slot > 0 && sibling.order.container == container {
-                sibling.order.container = *spare;
-                sibling.view.container = *spare;
-                *spare += 1;
+            if sibling.order.container == u32::MAX {
+                sibling.order.container = *next;
+                sibling.view.container = *next;
+                *next += 1;
             }
-            sibling.order.persist(nodes)?;
-            sibling.view.persist(nodes, hashes)?;
+            out.push((
+                parent,
+                Roots {
+                    order: sibling.order.persist(nodes)?,
+                    view: sibling.view.persist(nodes, hashes)?,
+                    marks: None,
+                },
+            ));
+        }
+        Ok(out)
+    }
+
+    /// A sibling list a persisted version holds, under `parent`: its runs filed by key, its
+    /// writers' overrides and marks read off them, and a plain list's values off its leaves.
+    pub fn restore(
+        &mut self,
+        parent: Option<Id>,
+        nodes: &dyn super::store::Nodes,
+        roots: &Roots,
+        next: &mut u32,
+    ) -> Result<(), Error> {
+        let container = roots
+            .order
+            .as_ref()
+            .map(|top| top.key.position.container)
+            .or_else(|| roots.view.as_ref().and_then(super::view::Item::container))
+            .unwrap_or_else(|| {
+                *next += 1;
+                *next - 1
+            });
+        let order = Order::open(container, nodes, roots.order.as_ref())?;
+        let view = View::open(container, nodes, roots.view.as_ref())?;
+        let (overrides, marks) = Lane::indexed(&order)?;
+        for run in order.runs()? {
+            self.keys.insert(run.first, (run.len, parent));
+        }
+        if self.plain {
+            for leaf in view.all() {
+                let item = Id::decode(&leaf.key)
+                    .ok_or_else(|| Error::mismatch("a list leaf keyed by no id"))?;
+                let data = leaf
+                    .data
+                    .as_deref()
+                    .ok_or_else(|| Error::mismatch("a plain list leaf with no value"))?;
+                self.keep(item, &Value::decode(data)?);
+            }
+        }
+        let sibling = Sibling {
+            parent,
+            order,
+            view,
+            overrides,
+            marks,
+        };
+        self.unsaved.remove(&parent);
+        if let Some(slot) = self.slot(parent) {
+            self.lists[slot] = sibling;
+        } else {
+            let slot = self.lists.push(sibling);
+            self.siblings
+                .insert(parent, u32::try_from(slot).unwrap_or(u32::MAX));
         }
         Ok(())
     }

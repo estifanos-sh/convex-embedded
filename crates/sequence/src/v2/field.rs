@@ -20,10 +20,10 @@ use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
-use super::store::Nodes;
+use super::store::{Nodes, Tree};
 use super::tag::Tag;
-use super::text::{Placed, Placing, Text};
-use super::view::Hashes;
+use super::text::{Placed, Placing, Roots, Text};
+use super::view::{Hashes, View};
 
 /// A container's content.
 #[derive(Clone, Debug)]
@@ -54,6 +54,8 @@ struct Node {
     keys: BTreeMap<String, u32>,
     /// Changed since its root was last read, and so every container above it.
     dirty: bool,
+    /// Changed since it was last written, and so every container above it.
+    unsaved: bool,
     root: [u8; 32],
 }
 
@@ -64,9 +66,18 @@ pub struct Field {
     nodes: Slots<Node>,
     /// Each list item's or tree node's container, by its list's handle and its id.
     items: Sorted<(u32, Id), u32>,
-    /// The next page container a tree's sibling list takes: past every handle.
-    spare: u32,
+    /// The next page container a container or a tree's sibling list writes its pages under:
+    /// handles differ across replicas and reopens, page containers never change.
+    next: u32,
+    /// Every container and sibling list by path, with the tops its pages are read from.
+    directory: View,
 }
+
+/// A directory entry's first byte: a container's tops, or a sibling list's.
+const CONTAINER: u8 = 0;
+const SIBLING_ENTRY: u8 = 1;
+/// The byte after a list's path in a sibling list's directory key.
+const SIBLING: u8 = 2;
 
 /// A count's difference as the double its sum is.
 #[expect(
@@ -83,7 +94,8 @@ impl Field {
             kind: kind.clone(),
             nodes: Slots::default(),
             items: Sorted::default(),
-            spare: 1 << 31,
+            next: 0,
+            directory: View::of(0, Tree::Directory),
         };
         field.create(&[], kind, None)?;
         Ok(field)
@@ -96,25 +108,23 @@ impl Field {
         kind: &Kind,
         parent: Option<(u32, Link)>,
     ) -> Result<Option<u32>, Error> {
+        if matches!(kind, Kind::Value) {
+            return Ok(None);
+        }
         let handle = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
+        let page = self.next;
+        self.next += 1;
         let body = match kind {
-            Kind::Value => return Ok(None),
-            Kind::Text => Container::Text(Box::new(Text::new(handle))),
-            Kind::Rich => Container::Text(Box::new(Text::rich(handle))),
+            Kind::Value | Kind::Text => Container::Text(Box::new(Text::new(page))),
+            Kind::Rich => Container::Text(Box::new(Text::rich(page))),
             Kind::List(item) => Container::List(Box::new(List::new(
-                handle,
+                page,
                 false,
                 matches!(**item, Kind::Value),
             ))),
-            Kind::Tree(_) => Container::List(Box::new(List::new(handle, true, false))),
-            Kind::Map(fields) => Container::Map(Map::new(
-                handle,
-                fields
-                    .iter()
-                    .map(|(key, kind)| (key.clone(), kind.tag()))
-                    .collect(),
-            )?),
-            Kind::Set => Container::Set(Set::new(handle)),
+            Kind::Tree(_) => Container::List(Box::new(List::new(page, true, false))),
+            Kind::Map(fields) => Container::Map(Map::new(page, Self::nested(fields))?),
+            Kind::Set => Container::Set(Set::new(page)),
             Kind::Count => Container::Count(0.0),
             Kind::Cell => Container::Cell(None),
         };
@@ -132,6 +142,7 @@ impl Field {
             parent,
             keys: BTreeMap::new(),
             dirty: true,
+            unsaved: true,
             root: [0; 32],
         });
         if let Kind::Map(fields) = kind {
@@ -181,13 +192,21 @@ impl Field {
         Ok(&mut self.node(handle).body)
     }
 
+    fn nested(fields: &[(String, Kind)]) -> BTreeMap<String, u8> {
+        fields
+            .iter()
+            .map(|(key, kind)| (key.clone(), kind.tag()))
+            .collect()
+    }
+
     /// Mark `handle` changed, and the slot it fills in each container above it.
     fn touch(&mut self, handle: u32) {
         let mut at = Some(handle);
         while let Some(handle) = at {
             let node = self.node(handle);
-            let first = !node.dirty;
+            let first = !node.dirty || !node.unsaved;
             node.dirty = true;
+            node.unsaved = true;
             let parent = node.parent.clone();
             let Some((above, link)) = parent else { break };
             match (&mut self.node(above).body, &link) {
@@ -195,7 +214,7 @@ impl Field {
                 (Container::List(list), Link::Item(item)) => list.touch(item),
                 _ => {}
             }
-            if !first && self.held(above).dirty {
+            if !first && self.held(above).dirty && self.held(above).unsaved {
                 break;
             }
             at = Some(above);
@@ -554,27 +573,233 @@ impl Field {
         Ok(())
     }
 
+    /// A sibling list's directory key: its list's path, then `0x02 ‖ opt(parent)`.
+    fn sibling(path: &[Step], parent: Option<Id>) -> Vec<u8> {
+        let mut out = value::Writer::new();
+        Step::write(path, &mut out);
+        out.byte(SIBLING);
+        out.option(parent.as_ref(), &mut |out, id| out.raw(&id.bytes()));
+        out.finish()
+    }
+
+    /// Set the directory's entry `key` to `data`.
+    fn file(&mut self, key: Vec<u8>, data: Vec<u8>) -> Result<(), Error> {
+        let (at, held) = super::keyed::find(&self.directory, &key, super::keyed::whole)?;
+        let mut entry = super::keyed::leaf(key.clone(), key);
+        entry.data = Some(Arc::from(data));
+        self.directory
+            .replace(at, at + u64::from(held), vec![entry])
+    }
+
     /// Write every container's pages changed since as rows at the store's version, its stale
-    /// slots rebuilt first.
-    pub fn persist(&mut self, nodes: &mut dyn Nodes, hashes: &mut Hashes) -> Result<(), Error> {
+    /// slots rebuilt first, and file each one's tops in the directory: the field's tops,
+    /// `opt(directory item) u32(next)`. A directory entry is `0x00 ‖ kind ‖ tops` for a container
+    /// (a text's roots; a map's or set's view; a count's `f64`; a cell's `opt(value)`; nothing for
+    /// a list), keyed by its path, and `0x01 ‖ roots` for a list's or tree's sibling list, keyed
+    /// by its list's path, `0x02` and its parent node.
+    pub fn persist(
+        &mut self,
+        nodes: &mut dyn Nodes,
+        hashes: &mut Hashes,
+    ) -> Result<Vec<u8>, Error> {
         self.root(hashes)?;
+        let mut entries = Vec::new();
         for handle in 0..self.nodes.len() {
-            let spare = &mut self.spare;
+            if !self.nodes[handle].unsaved {
+                continue;
+            }
+            let next = &mut self.next;
             let node = &mut self.nodes[handle];
+            node.unsaved = false;
+            let mut data = value::Writer::new();
+            data.byte(CONTAINER);
+            data.byte(node.kind.tag());
+            let view = |item: Option<super::view::Item>| Roots {
+                order: None,
+                view: item,
+                marks: None,
+            };
             match &mut node.body {
-                Container::Text(text) => {
-                    text.persist(nodes, hashes)?;
+                Container::Text(text) => data.raw(&text.persist(nodes, hashes)?.encode()),
+                Container::List(list) => {
+                    for (parent, roots) in list.persist(nodes, hashes, next)? {
+                        let mut tops = vec![SIBLING_ENTRY];
+                        tops.extend(roots.encode());
+                        entries.push((Self::sibling(&node.path, parent), tops));
+                    }
                 }
-                Container::List(list) => list.persist(nodes, hashes, spare)?,
                 Container::Map(map) => {
-                    map.view.persist(nodes, hashes)?;
+                    data.raw(&view(map.view.persist(nodes, hashes)?).encode());
                 }
                 Container::Set(set) => {
-                    set.view.persist(nodes, hashes)?;
+                    data.raw(&view(set.view.persist(nodes, hashes)?).encode());
                 }
-                Container::Count(_) | Container::Cell(_) => {}
+                Container::Count(count) => data.f64(*count),
+                Container::Cell(cell) => data.option(cell.as_ref(), &mut |out, value| {
+                    value.write(out);
+                }),
+            }
+            entries.push((Step::bytes(&node.path), data.finish()));
+        }
+        for (key, data) in entries {
+            self.file(key, data)?;
+        }
+        let top = self.directory.persist(nodes, hashes)?;
+        let mut out = value::Writer::new();
+        out.option(top.as_ref(), &mut |out, top| top.write(out));
+        out.u32(self.next);
+        Ok(out.finish())
+    }
+
+    /// The field of `kind` its tops name, read whole from its pages: every container its
+    /// directory holds, made under its path, then every sibling list into its list.
+    pub fn open(kind: &Kind, nodes: &dyn Nodes, tops: &[u8]) -> Result<Self, Error> {
+        let mut reader = value::Reader::new(tops);
+        let top = reader.option(&mut |reader| super::view::Item::read(reader))?;
+        let next = reader.u32()?;
+        reader.finish()?;
+        let directory = View::open_of(0, Tree::Directory, nodes, top.as_ref())?;
+        let mut field = Self {
+            kind: kind.clone(),
+            nodes: Slots::default(),
+            items: Sorted::default(),
+            next,
+            directory,
+        };
+        let entries = field.directory.all();
+        let mut siblings = Vec::new();
+        for entry in &entries {
+            let data = entry
+                .data
+                .as_deref()
+                .ok_or_else(|| Error::mismatch("a directory entry with no tops"))?;
+            let mut key = value::Reader::new(&entry.key);
+            let path = Step::read(&mut key)?;
+            match data.split_first() {
+                Some((&CONTAINER, rest)) => {
+                    key.finish()?;
+                    field.restore(nodes, path, rest)?;
+                }
+                Some((&SIBLING_ENTRY, rest)) => {
+                    if key.byte()? != SIBLING {
+                        return Err(Error::mismatch("a sibling entry keyed by no list"));
+                    }
+                    let parent = key.option(&mut |key| super::codec::read_id(key))?;
+                    key.finish()?;
+                    siblings.push((path, parent, Roots::decode(rest)?));
+                }
+                _ => return Err(Error::mismatch("a directory entry of no kind")),
             }
         }
+        for (path, parent, roots) in siblings {
+            let handle = field.handle(&path)?;
+            let next = &mut field.next;
+            let Container::List(list) = &mut field.nodes[handle as usize].body else {
+                return Err(Error::mismatch("a sibling entry of no list"));
+            };
+            list.restore(parent, nodes, &roots, next)?;
+        }
+        Ok(field)
+    }
+
+    /// A container a directory entry names: `kind ‖ tops` at `path`, under the container its
+    /// path's prefix names, which the directory's order (shorter paths first) made already.
+    fn restore(&mut self, nodes: &dyn Nodes, path: Path, data: &[u8]) -> Result<(), Error> {
+        let kind = Kind::at(&self.kind, &path)
+            .cloned()
+            .ok_or_else(|| Error::mismatch("a directory entry the schema does not hold"))?;
+        let (tag, rest) = data
+            .split_first()
+            .ok_or_else(|| Error::mismatch("a directory entry with no kind"))?;
+        if *tag != kind.tag() {
+            return Err(Error::mismatch("a directory entry of another kind"));
+        }
+        let mut fresh = || {
+            self.next += 1;
+            self.next - 1
+        };
+        let mut reader = value::Reader::new(rest);
+        let body = match &kind {
+            Kind::Text | Kind::Rich => {
+                let roots = Roots::decode(rest)?;
+                let container = roots
+                    .order
+                    .as_ref()
+                    .map(|top| top.key.position.container)
+                    .or_else(|| roots.view.as_ref().and_then(super::view::Item::container))
+                    .unwrap_or_else(&mut fresh);
+                let mut text = Text::open(
+                    container,
+                    nodes,
+                    &roots,
+                    (Vec::new(), Vec::new()),
+                    matches!(kind, Kind::Rich),
+                )?;
+                let (overrides, marks) = super::lane::Lane::indexed(&text.order)?;
+                text.overrides = overrides;
+                text.marks = marks;
+                Container::Text(Box::new(text))
+            }
+            Kind::List(item) => Container::List(Box::new(List::new(
+                fresh(),
+                false,
+                matches!(**item, Kind::Value),
+            ))),
+            Kind::Tree(_) => Container::List(Box::new(List::new(fresh(), true, false))),
+            Kind::Map(fields) => {
+                let roots = Roots::decode(rest)?;
+                let container = roots
+                    .view
+                    .as_ref()
+                    .and_then(super::view::Item::container)
+                    .unwrap_or_else(&mut fresh);
+                let view = View::open(container, nodes, roots.view.as_ref())?;
+                Container::Map(Map::open(view, Self::nested(fields))?)
+            }
+            Kind::Set => {
+                let roots = Roots::decode(rest)?;
+                let container = roots
+                    .view
+                    .as_ref()
+                    .and_then(super::view::Item::container)
+                    .unwrap_or_else(&mut fresh);
+                Container::Set(Set::open(View::open(
+                    container,
+                    nodes,
+                    roots.view.as_ref(),
+                )?))
+            }
+            Kind::Count => Container::Count(reader.f64()?),
+            Kind::Cell => Container::Cell(reader.option(&mut |reader| value::Value::read(reader))?),
+            Kind::Value => return Err(Error::mismatch("a directory entry for a plain value")),
+        };
+        let handle = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
+        let parent = match path.split_last() {
+            None => None,
+            Some((step, above)) => {
+                let above = self.handle(above)?;
+                Some(match step {
+                    Step::Key(key) => {
+                        self.node(above).keys.insert(key.clone(), handle);
+                        (above, Link::Key(key.clone()))
+                    }
+                    Step::Item(item) => {
+                        self.items.insert((above, *item), handle);
+                        (above, Link::Item(*item))
+                    }
+                })
+            }
+        };
+        self.nodes.push(Node {
+            path,
+            kind: Arc::new(kind),
+            body,
+            parent,
+            keys: BTreeMap::new(),
+            dirty: true,
+            unsaved: false,
+            root: [0; 32],
+        });
         Ok(())
     }
 

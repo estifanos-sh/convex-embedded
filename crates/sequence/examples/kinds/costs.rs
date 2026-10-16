@@ -369,6 +369,7 @@ impl Forest {
         store.memory.stamp(self.seq);
         self.field
             .persist(store, &mut Hashes::default())
+            .map(drop)
             .map_err(|error| error.to_string())
     }
 

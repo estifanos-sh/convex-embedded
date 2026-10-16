@@ -974,6 +974,15 @@ impl View {
 }
 
 impl Item {
+    /// The container its pages are written under, when it names a page.
+    #[must_use]
+    pub fn container(&self) -> Option<u32> {
+        match &self.node {
+            Node::Page(key) => Some(key.position.container),
+            Node::Leaf(_) => None,
+        }
+    }
+
     /// `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key u64(bytes) opt(lp(first)))
     /// opt(digest) u8(lvl) u64(weight) u64(leaves)`.
     pub fn write(&self, out: &mut value::Writer) {

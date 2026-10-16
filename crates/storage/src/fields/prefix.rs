@@ -18,7 +18,7 @@ impl Prefix {
     fn tree(&self, tree: Tree) -> &[u8] {
         match tree {
             Tree::Order => &self.order,
-            Tree::View | Tree::Marks => &self.view,
+            Tree::View | Tree::Marks | Tree::Directory => &self.view,
         }
     }
 

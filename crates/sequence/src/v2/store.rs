@@ -22,6 +22,8 @@ pub enum Tree {
     View,
     /// A rich text's mark view (§4.2), the same pages as a view.
     Marks,
+    /// A field's directory of its containers and sibling lists by path, the same pages as a view.
+    Directory,
 }
 
 /// A node's place: its tree, its container (a handle the field numbers its containers by), its
@@ -49,6 +51,7 @@ impl Position {
             Tree::Order => 0,
             Tree::View => 1,
             Tree::Marks => 2,
+            Tree::Directory => 3,
         });
         out.u32(self.container);
         out.byte(self.level);
@@ -56,10 +59,11 @@ impl Position {
     }
 
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
-        let tree = match reader.tag(3)? {
+        let tree = match reader.tag(4)? {
             0 => Tree::Order,
             1 => Tree::View,
-            _ => Tree::Marks,
+            2 => Tree::Marks,
+            _ => Tree::Directory,
         };
         Ok(Self {
             tree,

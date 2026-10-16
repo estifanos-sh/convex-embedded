@@ -36,6 +36,33 @@ pub struct Landed {
 }
 
 impl Lane<'_> {
+    /// The overrides and own-authored-delete marks an order's runs carry, which a container
+    /// opened from its pages indexes for its frames and its expiry.
+    pub fn indexed(order: &Order) -> Result<(Vec<Override>, Vec<Mark>), Error> {
+        let mut overrides = Vec::new();
+        let mut marks = Vec::new();
+        for run in order.runs()? {
+            if let Some(under) = run.under() {
+                overrides.push(Override {
+                    writer: run.author(),
+                    first: run.first,
+                    under,
+                    placed: run.placed,
+                    pin: run.extra.as_ref().map_or(0, |extra| extra.pin),
+                });
+            }
+            for (writer, seq) in run.authored() {
+                marks.push(Mark {
+                    writer: *writer,
+                    seq: *seq,
+                    first: run.first,
+                    last: run.last(),
+                });
+            }
+        }
+        Ok((overrides, marks))
+    }
+
     /// `placing.writer`'s branch as the record reads it.
     pub fn frame(&self, placing: &Placing) -> Result<Frame, Error> {
         Frame::standing(self.order, placing.writer, self.overrides, placing.pin)

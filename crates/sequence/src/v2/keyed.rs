@@ -112,7 +112,11 @@ impl KeyedEdit {
 
 /// The leaf at the place `name` orders at among `view`'s leaves, by the key each leaf's name
 /// spells (`spelled`): its index, and whether it is that leaf.
-fn find(view: &View, name: &[u8], spelled: fn(&[u8]) -> &[u8]) -> Result<(u64, bool), Error> {
+pub(super) fn find(
+    view: &View,
+    name: &[u8],
+    spelled: fn(&[u8]) -> &[u8],
+) -> Result<(u64, bool), Error> {
     let (mut low, mut high) = (0, view.leaves());
     while low < high {
         let mid = low + (high - low) / 2;
@@ -139,11 +143,11 @@ fn spelled(name: &[u8]) -> &[u8] {
     name.get(4..).unwrap_or(&[])
 }
 
-fn whole(name: &[u8]) -> &[u8] {
+pub(super) fn whole(name: &[u8]) -> &[u8] {
     name
 }
 
-fn leaf(name: Vec<u8>, bytes: Vec<u8>) -> Leaf {
+pub(super) fn leaf(name: Vec<u8>, bytes: Vec<u8>) -> Leaf {
     Leaf {
         key: Arc::from(name),
         weight: 1,
@@ -188,11 +192,12 @@ impl Map {
         self.stale.insert(key.to_owned());
     }
 
-    fn put(&mut self, key: &str, bytes: Vec<u8>) -> Result<(), Error> {
+    fn put(&mut self, key: &str, bytes: Vec<u8>, value: Option<&Value>) -> Result<(), Error> {
         let name = named(key);
         let (at, held) = find(&self.view, &name, spelled)?;
-        self.view
-            .replace(at, at + u64::from(held), vec![leaf(name, bytes)])
+        let mut put = leaf(name, bytes);
+        put.data = value.map(|value| Arc::from(value.encode()));
+        self.view.replace(at, at + u64::from(held), vec![put])
     }
 
     fn slot(key: &str, value: &Value) -> Vec<u8> {
@@ -205,7 +210,7 @@ impl Map {
     pub fn apply(&mut self, edit: &KeyedEdit) -> Result<(), Error> {
         match edit {
             KeyedEdit::Assign { key, value } if !self.nested.contains_key(key) => {
-                self.put(key, Self::slot(key, value))?;
+                self.put(key, Self::slot(key, value), Some(value))?;
                 self.plain.insert(key.clone(), value.clone());
                 Ok(())
             }
@@ -236,12 +241,35 @@ impl Map {
             if let Some(slot) = slots.get(&key) {
                 bytes.raw(slot);
             }
-            self.put(&key, bytes.0)?;
+            self.put(&key, bytes.0, None)?;
         }
         let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
         parts.byte(0x05).raw(&tree);
         Ok(Digest::root(&parts.0))
+    }
+
+    /// The map a persisted view holds: its plain keys' values beside their leaves.
+    pub fn open(view: View, nested: BTreeMap<String, u8>) -> Result<Self, Error> {
+        let mut plain = BTreeMap::new();
+        for held in view.all() {
+            let key = String::from_utf8(spelled(&held.key).to_vec())
+                .map_err(|_| Error::mismatch("a map leaf whose key is not UTF-8"))?;
+            if nested.contains_key(&key) {
+                continue;
+            }
+            let data = held
+                .data
+                .as_deref()
+                .ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
+            plain.insert(key, Value::decode(data)?);
+        }
+        Ok(Self {
+            view,
+            plain,
+            nested,
+            stale: BTreeSet::new(),
+        })
     }
 
     /// The nested keys whose leaves a root must rebuild.
@@ -264,6 +292,12 @@ impl Set {
         Self {
             view: View::new(container),
         }
+    }
+
+    /// The set a persisted view holds.
+    #[must_use]
+    pub const fn open(view: View) -> Self {
+        Self { view }
     }
 
     /// The members in order.
