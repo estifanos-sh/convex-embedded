@@ -6,7 +6,7 @@
 //! overlay a handler reads is the canonical version with every pending record folded on, in
 //! memory only, as the deployment folds a writer's in-flight records for `B`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::v2::{Field, Hashes, Mint, Placing, Tag, FOLD};
 use sequence::{v2, Diff, Entry, Own, Writer};
@@ -50,6 +50,9 @@ pub(crate) struct Composite {
     stage: Option<Stage>,
     /// The meta as the store last held it: an operation that leaves it writes nothing of it.
     saved: Vec<u8>,
+    /// After-images rendered for a read, by the pending record that has no after-image kept:
+    /// an after-image never changes while its record is pending, so each is replayed once.
+    shown: BTreeMap<u64, Option<Value>>,
 }
 
 impl Composite {
@@ -77,6 +80,7 @@ impl Composite {
             canonical,
             stage: None,
             saved,
+            shown: BTreeMap::new(),
         };
         field.fold(writer)?;
         Ok(field)
@@ -119,47 +123,74 @@ impl Composite {
         }
     }
 
-    /// What the device showed once it authored pending record `counter`: the canonical version it
-    /// was authored on, read from its pages when the field has moved past it, with every record
-    /// pending then folded on through it. A record placed since was pending then; one placed at
-    /// or before that version is in it. None when its own fold no longer holds, or its render
-    /// crosses Convex's nesting bound (`rendered`).
+    /// What the device showed once it authored each pending record of `counters`, oldest first:
+    /// the canonical version it was authored on, read from its pages when the field has moved
+    /// past it, with every record pending then folded on through it. A record placed since was
+    /// pending then; one placed at or before that version is in it. None when its own fold no
+    /// longer holds, or its render crosses Convex's nesting bound (`rendered`). The records
+    /// authored on one version share one replay, so a record is folded once a version, never
+    /// once for each record after it.
     fn showed(
         &self,
-        keys: &Keys<'_>,
-        prefix: &Prefix,
+        (keys, prefix): (&Keys<'_>, &Prefix),
         writer: Writer,
-        counter: u64,
-    ) -> Result<Option<Value>, StorageError> {
-        let Some(record) = self.records.pending(counter) else {
-            return Ok(None);
-        };
-        let on = record.authored;
-        let mut field = if on == self.meta.version {
-            self.canonical.clone()
-        } else if record.tops.is_empty() {
-            Field::new(&self.meta.kind).map_err(engine)?
-        } else {
-            let paged = Paged::new(keys, prefix, self.meta.generation);
-            Field::open(&self.meta.kind, &paged, &record.tops).map_err(engine)?
-        };
-        for (at, held) in self.records.all() {
-            if at > counter {
-                break;
-            }
-            if held.settled.is_some_and(|settled| settled <= on) {
+        counters: &[u64],
+    ) -> Result<Vec<Option<Value>>, StorageError> {
+        let mut out = Vec::with_capacity(counters.len());
+        let mut from = 0;
+        while from < counters.len() {
+            let Some(first) = self.records.pending(counters[from]) else {
+                out.push(None);
+                from += 1;
                 continue;
+            };
+            let on = first.authored;
+            let mut to = from + 1;
+            while counters.get(to).is_some_and(|counter| {
+                self.records
+                    .pending(*counter)
+                    .is_some_and(|held| held.authored == on)
+            }) {
+                to += 1;
             }
-            let mut next = field.clone();
-            let placing = Self::placing(writer, at, held);
-            match next.place(&held.resolved, &placing, &mut Mint::new(writer, held.clock)) {
-                Ok(_) => field = next,
-                Err(sequence::Error::Mismatch(_)) if at < counter => {}
-                Err(sequence::Error::Mismatch(_)) => return Ok(None),
-                Err(error) => return Err(engine(error)),
+            let group = &counters[from..to];
+            let mut field = if on == self.meta.version {
+                self.canonical.clone()
+            } else if first.tops.is_empty() {
+                Field::new(&self.meta.kind).map_err(engine)?
+            } else {
+                let paged = Paged::new(keys, prefix, self.meta.generation);
+                Field::open(&self.meta.kind, &paged, &first.tops).map_err(engine)?
+            };
+            let mut wanted = group.iter().peekable();
+            for (at, held) in self.records.all() {
+                let Some(next) = wanted.peek() else {
+                    break;
+                };
+                if held.settled.is_some_and(|settled| settled <= on) {
+                    continue;
+                }
+                let shown = at == **next;
+                let mut placed = field.clone();
+                let placing = Self::placing(writer, at, held);
+                match placed.place(&held.resolved, &placing, &mut Mint::new(writer, held.clock)) {
+                    Ok(_) => {
+                        field = placed;
+                        if shown {
+                            out.push(Self::rendered(&field)?);
+                        }
+                    }
+                    Err(sequence::Error::Mismatch(_)) if shown => out.push(None),
+                    Err(sequence::Error::Mismatch(_)) => {}
+                    Err(error) => return Err(engine(error)),
+                }
+                if shown {
+                    wanted.next();
+                }
             }
+            from = to;
         }
-        Self::rendered(&field)
+        Ok(out)
     }
 
     /// Before a step that a lazy after-image cannot stand across (a record that leaves, a reclaim
@@ -180,8 +211,9 @@ impl Composite {
             .filter(|(counter, held)| held.pending() && held.image.is_none() && !gone(*counter))
             .map(|(counter, _)| counter)
             .collect();
+        self.render((keys, prefix), writer, &lacking)?;
         for counter in lacking {
-            if let Some(image) = self.showed(keys, prefix, writer, counter)? {
+            if let Some(Some(image)) = self.shown.remove(&counter) {
                 self.records.update(prefix, staged, counter, &mut |held| {
                     held.image = Some(image.clone());
                 });
@@ -215,6 +247,12 @@ impl Composite {
         for counter in gone {
             self.records.remove(prefix, staged, counter);
         }
+        let records = &self.records;
+        self.shown.retain(|counter, _| {
+            records
+                .pending(*counter)
+                .is_some_and(|held| held.image.is_none())
+        });
     }
 
     /// The placements and scalars the canonical version holds that no longer render.
@@ -287,24 +325,54 @@ impl Composite {
         Ok(Some(resolved))
     }
 
-    /// Pending record `counter`'s after-image (§2.7): the one kept with it, else what the device
-    /// showed (`showed`), read only when it is archived.
-    pub(crate) fn image(
-        &self,
+    /// Each pending record of `counters`' after-image (§2.7), oldest first: the one kept with it,
+    /// else what the device showed (`showed`), read only when it is archived; `None` for one
+    /// the field holds no such pending record for.
+    pub(crate) fn images(
+        &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
         writer: Option<Writer>,
-        counter: u64,
-    ) -> Result<Option<Value>, StorageError> {
-        let Some(held) = self.records.pending(counter) else {
-            return Ok(None);
-        };
-        if let Some(image) = &held.image {
-            return Ok(Some(image.clone()));
+        counters: &[u64],
+    ) -> Result<Vec<Option<Value>>, StorageError> {
+        if let Some(writer) = writer {
+            self.render((keys, prefix), writer, counters)?;
         }
-        match writer {
-            Some(writer) => self.showed(keys, prefix, writer, counter),
-            None => Ok(None),
-        }
+        Ok(counters
+            .iter()
+            .map(|counter| match self.records.pending(*counter) {
+                Some(Pending {
+                    image: Some(image), ..
+                }) => Some(image.clone()),
+                Some(_) => self.shown.get(counter).cloned().flatten(),
+                None => None,
+            })
+            .collect())
+    }
+
+    /// Renders into `shown` the after-image of each pending record of `counters` that has none
+    /// kept or rendered, all in one pass (`showed`).
+    fn render(
+        &mut self,
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        writer: Writer,
+        counters: &[u64],
+    ) -> Result<(), StorageError> {
+        let lacking: Vec<u64> = counters
+            .iter()
+            .copied()
+            .filter(|counter| {
+                !self.shown.contains_key(counter)
+                    && self
+                        .records
+                        .pending(*counter)
+                        .is_some_and(|held| held.image.is_none())
+            })
+            .collect::<BTreeSet<u64>>()
+            .into_iter()
+            .collect();
+        let rendered = self.showed((keys, prefix), writer, &lacking)?;
+        self.shown.extend(lacking.into_iter().zip(rendered));
+        Ok(())
     }
 
     /// What `field` renders, none when its render crosses Convex's nesting bound, which merges of

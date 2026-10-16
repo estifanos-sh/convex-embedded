@@ -91,6 +91,8 @@ struct Run {
     events: [(u64, u64); 3],
     /// After-images held against what the device showed, and those that differed.
     images: (u64, u64),
+    /// The after-image checks' nanoseconds and heap blocks.
+    cost: (u128, u64),
     converged: bool,
     first: Option<String>,
 }
@@ -193,7 +195,11 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
     let mut run = Run::default();
     for step in 0..ops {
         for device in &mut devices {
-            let (checked, differs) = device.images()?;
+            let start = std::time::Instant::now();
+            let (usage, checked) = HEAP.measure(|| device.images());
+            let (checked, differs) = checked?;
+            run.cost.0 += start.elapsed().as_nanos();
+            run.cost.1 += usage.blocks;
             run.images.0 += checked;
             if let Some(differs) = differs {
                 run.images.1 += 1;
@@ -290,7 +296,7 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
     println!(
         "frame k={k:<2} seed={seed} events={events}: records={} merged={} heads={} (empty after a merge {}) differ={} errors={} \
          mismatches={} waits={} drops={} purges={} held-max={} (bound {}) converged={} \
-         images={}/{} (checked/differing) \
+         images={}/{} (checked/differing; {} µs, {} blocks an image) \
          snapshot={}/{} reopen={}/{} reclaim={}/{} (events/at risk) \
          tombstones device {}/{} deployment {}/{} (first half/second){}",
         counts.records,
@@ -308,6 +314,8 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
         run.converged,
         run.images.0,
         run.images.1,
+        run.cost.0 / 1000 / u128::from(run.images.0.max(1)),
+        run.cost.1 / run.images.0.max(1),
         run.events[0].0,
         run.events[0].1,
         run.events[1].0,

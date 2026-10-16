@@ -173,8 +173,10 @@ impl Device {
         let mut checked = 0;
         let mut differs = None;
         let mut gone = Vec::new();
-        for (counter, shown) in &self.shown {
-            match self.store.fields().image(&field(), *counter)? {
+        let counters: Vec<u64> = self.shown.keys().copied().collect();
+        let images = self.store.fields().images(&field(), &counters)?;
+        for ((counter, shown), image) in self.shown.iter().zip(images) {
+            match image {
                 Some(image) => {
                     checked += 1;
                     if image != *shown && differs.is_none() {

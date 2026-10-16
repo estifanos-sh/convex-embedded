@@ -101,17 +101,17 @@ impl Held {
         self.records().pending(counter).map(|held| held.pin)
     }
 
-    /// Pending record `counter`'s after-image, as the device rendered the field once it wrote it:
-    /// `None` when the field holds no such pending record.
-    pub(crate) fn image(
+    /// Each pending record of `counters`' after-image, oldest first, as the device rendered the
+    /// field once it wrote it: `None` for one the field holds no such pending record for.
+    pub(crate) fn images(
         &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
         writer: Option<Writer>,
-        counter: u64,
-    ) -> Result<Option<Value>, StorageError> {
+        counters: &[u64],
+    ) -> Result<Vec<Option<Value>>, StorageError> {
         match self {
-            Self::Text(text) => text.image((keys, prefix), writer, counter),
-            Self::Composite(field) => field.image((keys, prefix), writer, counter),
+            Self::Text(text) => text.images((keys, prefix), writer, counters),
+            Self::Composite(field) => field.images((keys, prefix), writer, counters),
         }
     }
 

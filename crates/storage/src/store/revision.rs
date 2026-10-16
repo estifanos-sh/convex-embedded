@@ -357,9 +357,10 @@ impl Txn<'_> {
                     });
                     let image = match (left, archive.counter) {
                         (Some((_, image)), _) => Some(image.clone()),
-                        (None, Some(counter)) => {
-                            self.fields_image((table, local_id, field), counter)?
-                        }
+                        (None, Some(counter)) => self
+                            .fields_images((table, local_id, field), &[counter])?
+                            .pop()
+                            .flatten(),
                         (None, None) => None,
                     };
                     if let Some(mut image) = image {

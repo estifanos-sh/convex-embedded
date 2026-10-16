@@ -369,20 +369,20 @@ impl Txn<'_> {
         })
     }
 
-    /// Record `counter`'s after-image of the field at `place` (§2.7), rendered by the field store
-    /// while the record is pending there: `None` when it is not.
-    pub(crate) fn fields_image(
+    /// Each record of `counters`' after-image of the field at `place` (§2.7), rendered by the
+    /// field store while the record is pending there: `None` for one that is not.
+    pub(crate) fn fields_images(
         &self,
         place: (&str, &str, &str),
-        counter: u64,
-    ) -> Result<Option<Value>, StorageError> {
+        counters: &[u64],
+    ) -> Result<Vec<Option<Value>>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
             let writer = keys.field_replica_read(&identity)?.writer;
             let prefix = Self::prefix(keys, &identity, place)?;
             match txn.take(keys, touched, &identity, place, &prefix)? {
-                Some(held) => held.image((keys, &prefix), writer, counter),
-                None => Ok(None),
+                Some(held) => held.images((keys, &prefix), writer, counters),
+                None => Ok(vec![None; counters.len()]),
             }
         })
     }
@@ -742,7 +742,7 @@ impl Txn<'_> {
         let Some(writer) = author else {
             return Ok(Vec::new());
         };
-        let mut out = Vec::new();
+        let mut late = Vec::new();
         let seq = held.meta().seq;
         for entry in entries.iter().filter(|entry| entry.seq > seq) {
             let Some((_, counter)) = entry.head_of.filter(|(of, _)| *of == writer) else {
@@ -752,10 +752,16 @@ impl Txn<'_> {
                 continue;
             };
             if unsent.kept.is_some() {
-                out.push((unsent, held.image((keys, prefix), Some(writer), counter)?));
+                late.push((counter, unsent));
             }
         }
-        Ok(out)
+        let counters: Vec<u64> = late.iter().map(|(counter, _)| *counter).collect();
+        let images = held.images((keys, prefix), Some(writer), &counters)?;
+        Ok(late
+            .into_iter()
+            .zip(images)
+            .map(|((_, unsent), image)| (unsent, image))
+            .collect())
     }
 
     /// Archive a merged record the deployment wrote a Head for: each row its write changed, as its

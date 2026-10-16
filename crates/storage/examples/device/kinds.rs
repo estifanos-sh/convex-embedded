@@ -709,8 +709,10 @@ impl Device {
         let mut checked = 0;
         let mut differs = None;
         let mut gone = Vec::new();
-        for (counter, shown) in &self.shown {
-            match self.store.fields().image(&self.field(), *counter)? {
+        let counters: Vec<u64> = self.shown.keys().copied().collect();
+        let images = self.store.fields().images(&self.field(), &counters)?;
+        for ((counter, shown), image) in self.shown.iter().zip(images) {
+            match image {
                 // An image nested past what a value holds is kept in memory alone (it is no row
                 // a revision can hold), so a reopen or a reclaim renders it again.
                 Some(_) if shown.nesting() > value::Limits::VALUE_NESTING => {}
@@ -899,6 +901,8 @@ struct Run {
     waits: u64,
     events: [(u64, u64); 3],
     images: (u64, u64),
+    /// The after-image checks' nanoseconds and heap blocks.
+    cost: (u128, u64),
     tombstones: [[u64; 2]; 2],
     converged: bool,
     first: Option<String>,
@@ -1065,14 +1069,13 @@ fn frame(
     }
     deployment.diverging = diverge > 0 || empty > 0;
     let mut run = Run::default();
-    // Only the device a step touched can answer its after-images otherwise.
-    let mut stepped: Option<usize> = None;
     for step in 0..ops {
-        for (index, device) in devices.iter_mut().enumerate() {
-            if stepped.is_some_and(|stepped| stepped != index) {
-                continue;
-            }
-            let (checked, differs) = device.images()?;
+        for device in &mut devices {
+            let start = std::time::Instant::now();
+            let (usage, checked) = super::HEAP.measure(|| device.images());
+            let (checked, differs) = checked?;
+            run.cost.0 += start.elapsed().as_nanos();
+            run.cost.1 += usage.blocks;
             run.images.0 += checked;
             if let Some(differs) = differs {
                 run.images.1 += 1;
@@ -1080,7 +1083,6 @@ fn frame(
             }
         }
         let at = random.below(devices.len());
-        stepped = Some(at);
         let device = &mut devices[at];
         match random.below(100) {
             0..60 => {
@@ -1149,7 +1151,7 @@ fn frame(
         "{name:<8} k={k:<2} seed={seed} events={events:<5} unpinned={unpinned}: records={} \
          merged={} heads={} (empty {}) differ={} errors={} mismatches={} waits={} drops={} \
          purges={} lifted={}/{} (headed) held-max={} (over 2k+10 and the moves in flight: {}) \
-         converged={} refused={} images={}/{} \
+         converged={} refused={} images={}/{} ({} µs, {} blocks an image) \
          snapshot={}/{} reopen={}/{} reclaim={}/{} (events/at risk) tombstones device {}/{} \
          deployment {}/{}{}",
         counts.records,
@@ -1170,6 +1172,8 @@ fn frame(
         devices.iter().map(|device| device.refusals).sum::<u64>(),
         run.images.0,
         run.images.1,
+        run.cost.0 / 1000 / u128::from(run.images.0.max(1)),
+        run.cost.1 / run.images.0.max(1),
         run.events[0].0,
         run.events[0].1,
         run.events[1].0,

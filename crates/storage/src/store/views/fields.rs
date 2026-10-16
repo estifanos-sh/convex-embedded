@@ -123,12 +123,16 @@ impl Fields<'_> {
         self.store.lock().fields_tombstones(field)
     }
 
-    /// Record `counter`'s after-image of `field` (§2.7), what an archive of it holds: `None` once
-    /// it is not pending there.
-    pub fn image(&self, field: &Field<'_>, counter: u64) -> Result<Option<Value>, StorageError> {
+    /// Each record of `counters`' after-image of `field` (§2.7), what an archive of it holds:
+    /// `None` for one that is not pending there.
+    pub fn images(
+        &self,
+        field: &Field<'_>,
+        counters: &[u64],
+    ) -> Result<Vec<Option<Value>>, StorageError> {
         self.store
             .lock()
-            .fields_image((field.at.table, field.at.row_id, field.at.field), counter)
+            .fields_images((field.at.table, field.at.row_id, field.at.field), counters)
     }
 
     /// Whether the store holds the field at all, disclosed or created.
