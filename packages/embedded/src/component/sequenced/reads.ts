@@ -6,7 +6,8 @@ import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
 import { type Based, baseValidator } from "./answers";
 import type { Span } from "./folds";
-import { Base, type Batched, batchedKey } from "./base";
+import { Base } from "./base";
+import type { Folded } from "./branch";
 import { Fields } from "./fields";
 import { Lineage } from "./lineage";
 
@@ -50,7 +51,7 @@ export class Reads {
     private readonly bases: ReadonlyMap<string, number>,
     private readonly pending: readonly number[],
     /** The records of the batch read before, as they merge when their pushes run. */
-    private readonly batch: Map<string, Batched> = new Map(),
+    private readonly batch: Map<string, Folded[]> = new Map(),
     /** Each row's lineage id the batch read before, by table and row id. */
     private readonly lineages: Map<string, string> = new Map(),
     /** The head's seq of each field the batch read at its head, by `fieldRef`. */
@@ -136,21 +137,20 @@ export class Reads {
     for (const write of record.fields) {
       const ref = new TextDecoder().decode(write.field);
       const held = based.get(ref);
-      const key = batchedKey(record.counter, ref);
       // A write is resolved whether or not the record read the field (a blind write, or the
       // insert that starts it), and a later batch-mate's `B` folds it either way.
-      if (write.edits.kind === "resolved")
-        this.batch.set(key, {
-          kind: "text",
-          folded: {
-            counter: record.counter,
-            base: write.base,
-            pin: held?.pin ?? write.base,
-            edits: write.edits.edits,
-            clock,
-            merged: true,
-          },
+      if (write.edits.kind === "resolved") {
+        const mates = this.batch.get(ref) ?? [];
+        mates.push({
+          counter: record.counter,
+          base: write.base,
+          pin: held?.pin ?? write.base,
+          edits: write.edits.edits,
+          clock,
+          merged: true,
         });
+        this.batch.set(ref, mates);
+      }
       clock += writeMinted(write);
     }
   }

@@ -15,13 +15,11 @@ import { Texts } from "./texts";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
 
-/** A record of the batch whose `B` is read, as it merges when its push runs, by field. */
-export type Batched = { readonly kind: "text"; readonly folded: Folded };
-
-/** The key a batched record's write of one field is held under. */
-export function batchedKey(counter: number, field: string): string {
-  return `${counter}\u0000${field}`;
-}
+/**
+ * The batch's records whose `B` were read, by field: each one's write of the field as it merges
+ * when its push runs, in counter order.
+ */
+export type Batched = ReadonlyMap<string, readonly Folded[]>;
 
 /**
  * `B` for a record queued for the sequencer (protocol §4.2, §4.4): canonical at its authored base,
@@ -103,7 +101,7 @@ export class Base {
     writer: Uint8Array,
     base: number,
     pending: readonly number[],
-    batch: ReadonlyMap<string, Batched>,
+    batch: Batched,
     rooted = false,
     span?: Span,
     whole = false,
@@ -138,7 +136,7 @@ export class Base {
     writer: Uint8Array,
     base: number,
     span: Span | undefined,
-    batch: ReadonlyMap<string, Batched>,
+    batch: Batched,
     whole: boolean,
   ): Promise<Omit<Based, "token">> {
     const author = new Writer(writer);
@@ -151,10 +149,7 @@ export class Base {
       author,
       standing,
       span,
-      (counter) => {
-        const mate = batch.get(batchedKey(counter, field));
-        return mate?.kind === "text" ? mate.folded : undefined;
-      },
+      batch.get(field) ?? [],
     );
     if (cursor !== undefined)
       throw new EmbeddedInvariantError("sequencer: a fold cursor of a field of another kind");
@@ -180,7 +175,7 @@ export class Base {
     writer: Uint8Array,
     base: number,
     span: Span | undefined,
-    batch: ReadonlyMap<string, Batched>,
+    batch: Batched,
   ): Promise<Omit<Based, "token">> {
     const author = new Writer(writer);
     const branch = this.#branches.get(field) ?? new Branch(this.db, field);
@@ -194,10 +189,7 @@ export class Base {
       author,
       standing,
       span,
-      (counter) => {
-        const mate = batch.get(batchedKey(counter, field));
-        return mate?.kind === "text" ? mate.folded : undefined;
-      },
+      batch.get(field) ?? [],
     );
     const read = await branch.read(author, standing, folds, cursor, stand);
     return {

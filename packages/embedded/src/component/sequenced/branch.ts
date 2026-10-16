@@ -172,29 +172,22 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       .map(([from, to, key, value]) => ({ from, to, key, value }));
   }
 
-  /** The writer's records `counters` as their rows hold them, one range a run of counters. */
-  async folds(writer: Writer, counters: readonly number[]): Promise<Folded[]> {
+  /** The writer's records `from..to` (exclusive) that wrote the field, as their rows hold them. */
+  async folds(writer: Writer, from: number, to: number): Promise<Folded[]> {
     const out: Folded[] = [];
-    const sorted = [...counters].sort((a, b) => a - b);
-    for (let at = 0; at < sorted.length;) {
-      const low = sorted[at] as number;
-      let high = low;
-      while (sorted[at + 1] === high + 1) high = sorted[++at] as number;
-      at++;
-      for await (const row of this.db
-        .query("records")
-        .withIndex("by_field_and_hex_and_counter", (q) =>
-          q.eq("field", this.field).eq("hex", writer.hex).gte("counter", low).lte("counter", high),
-        ))
-        out.push({
-          counter: row.counter,
-          base: row.base,
-          pin: row.pin ?? row.base,
-          edits: decodeResolved(Buffers.of(row.changes)),
-          clock: row.merged ? row.clock : 0,
-          merged: row.merged,
-        });
-    }
+    for await (const row of this.db
+      .query("records")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", this.field).eq("hex", writer.hex).gte("counter", from).lt("counter", to),
+      ))
+      out.push({
+        counter: row.counter,
+        base: row.base,
+        pin: row.pin ?? row.base,
+        edits: decodeResolved(Buffers.of(row.changes)),
+        clock: row.merged ? row.clock : 0,
+        merged: row.merged,
+      });
     return out;
   }
 

@@ -48,8 +48,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return `fold:${writer.hex}`;
   }
 
-  /** The record rows read, by counter: none where the record wrote no row of the field. */
-  readonly #read = new Map<number, Folded | null>();
+  /**
+   * The writer's record rows of the field read, in counter order, and the counters they cover:
+   * every row in `#covered`, once a `Folds`.
+   */
+  #rows: Folded[] = [];
+  #covered: readonly [number, number] | undefined;
   /** The cursor read, once a read asked for it. */
   #held: Doc<"folds"> | null | undefined;
 
@@ -63,8 +67,9 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * The writer's `O` at `base` for a record with `span`: its records from `since` up to its own
-   * counter, each a batch-mate `mates` holds or a row read (a record that wrote the field and
-   * merged or was Head'ed; any other has none), once a `Folds`. Past its cursor when the cursor
+   * counter, each a batch-mate of `mates` (the batch's writes of the field, in counter order) or a
+   * row read (a record that wrote the field and merged or was Head'ed; any other has none), once a
+   * `Folds`. Past its cursor when the cursor
    * stands at `base` from the same `since` and folded records before this one only, else whole.
    * Its pin is the record's floor, `min(base, bases of O)`. A write no record carries (a hosted
    * one) folds nothing.
@@ -73,7 +78,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     writer: Writer,
     base: number,
     span: Span | undefined,
-    mates: (counter: number) => Folded | undefined,
+    mates: readonly Folded[],
   ): Promise<Resumed<D>> {
     if (span === undefined) return { cursor: undefined, folds: [], pin: base };
     const succeeded = await this.#succeeded(writer, base);
@@ -248,7 +253,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     writer: Writer,
     from: number,
     to: number,
-    mates: (counter: number) => Folded | undefined,
+    mates: readonly Folded[],
   ): Promise<number[]> {
     const range = () =>
       this.db
@@ -258,34 +263,65 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         );
     const [first, last] = await Promise.all([range().first(), range().order("desc").first()]);
     const out = [first, last].flatMap((row) => (row === null ? [] : [row.pin ?? row.base]));
-    for (let counter = from; counter < to; counter++) {
-      const mate = mates(counter);
-      if (mate !== undefined) out.push(mate.pin);
-    }
+    for (const mate of Folds.#within(mates, from, to)) out.push(mate.pin);
     return out;
   }
 
-  /** The records `from..to` (exclusive), in order: a batch-mate as it will merge, else its row. */
+  /**
+   * The records `from..to` (exclusive), in order: a batch-mate as it will merge, else its row. Rows
+   * are read once a `Folds`, only past the counters an earlier read covered.
+   */
   async #folds(
     writer: Writer,
     from: number,
     to: number,
-    mates: (counter: number) => Folded | undefined,
+    mates: readonly Folded[],
   ): Promise<Folded[]> {
-    const unread: number[] = [];
-    for (let counter = from; counter < to; counter++)
-      if (mates(counter) === undefined && !this.#read.has(counter)) {
-        unread.push(counter);
-        this.#read.set(counter, null);
-      }
-    for (const folded of await new Branch(this.db, this.field).folds(writer, unread))
-      this.#read.set(folded.counter, folded);
+    if (from < to) await this.#cover(writer, from, to);
+    const rows = Folds.#within(this.#rows, from, to);
+    const batched = Folds.#within(mates, from, to);
     const out: Folded[] = [];
-    for (let counter = from; counter < to; counter++) {
-      const folded = mates(counter) ?? this.#read.get(counter);
-      if (folded !== undefined && folded !== null) out.push(folded);
+    let at = 0;
+    for (const mate of batched) {
+      for (; at < rows.length && (rows[at] as Folded).counter < mate.counter; at++)
+        out.push(rows[at] as Folded);
+      if (at < rows.length && (rows[at] as Folded).counter === mate.counter) at++;
+      out.push(mate);
     }
+    for (; at < rows.length; at++) out.push(rows[at] as Folded);
     return out;
+  }
+
+  /** Read the writer's record rows of `from..to` that no earlier read covered. */
+  async #cover(writer: Writer, from: number, to: number): Promise<void> {
+    const branch = new Branch(this.db, this.field);
+    const covered = this.#covered;
+    if (covered === undefined) {
+      this.#rows = await branch.folds(writer, from, to);
+      this.#covered = [from, to];
+      return;
+    }
+    const [low, high] = covered;
+    if (from < low) this.#rows = [...(await branch.folds(writer, from, low)), ...this.#rows];
+    if (to > high) this.#rows.push(...(await branch.folds(writer, high, to)));
+    this.#covered = [Math.min(from, low), Math.max(to, high)];
+  }
+
+  /** The records of `held`, in counter order, whose counters fall in `from..to`. */
+  static #within(this: void, held: readonly Folded[], from: number, to: number): readonly Folded[] {
+    const first = Folds.#search(held, from);
+    return held.slice(first, Folds.#search(held, to, first));
+  }
+
+  /** The index of the first of `held`, in counter order, at or past `counter`. */
+  static #search(this: void, held: readonly Folded[], counter: number, low = 0): number {
+    let high = held.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if ((held[middle] as Folded).counter < counter) low = middle + 1;
+      else high = middle;
+    }
+    return low;
   }
 
   #cursor(writer: Writer, row: Doc<"folds">): Cursor<D> {
@@ -328,7 +364,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       writer,
       base,
       { since, counter: through + 1 },
-      () => undefined,
+      [],
     );
     if (cursor === undefined && old !== null) await Folds.#delete(db, field, old);
     const branch = new Branch(db, field, Folds.space(writer));

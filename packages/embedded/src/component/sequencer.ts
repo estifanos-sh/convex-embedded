@@ -17,7 +17,8 @@ import {
   errorValidator,
 } from "./sequenced/answers";
 import { Ancestry } from "./sequenced/ancestry";
-import { Base, type Batched } from "./sequenced/base";
+import { Base } from "./sequenced/base";
+import type { Folded } from "./sequenced/branch";
 import { Batch } from "./sequenced/batch";
 import { Bytes } from "./sequenced/bytes";
 import { Capabilities, capabilityValidator } from "./sequenced/capabilities";
@@ -116,7 +117,7 @@ export const prepare = query({
     const base = new Base(ctx.db, secret);
     const author = new Writer(Bytes.of(writer));
     const meter = new Meter(ctx);
-    const batch = new Map<string, Batched>();
+    const batch = new Map<string, Folded[]>();
     const reads: Read[] = [];
     // One list for the batch, grown by each record once read: a record's pending are the batch's
     // and the records before it, and a field's `B` folds on only the batch-mates since its last.
