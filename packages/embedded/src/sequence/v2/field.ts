@@ -318,7 +318,7 @@ export class Field {
     } else if (form.kind === "keyed") {
       const reached = Field.#keyed(body, form.edit, true);
       op.next += 1;
-      placed = [{ op: { kind: "keyed", op: reached }, rank: 0, len: 0 }];
+      placed = [{ op: { kind: "keyed", op: reached }, rank: 0, len: 0, scanned: 0 }];
     } else return invariant("an edit its container does not take");
     this.#touch(handle);
     return placed;

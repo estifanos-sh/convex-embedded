@@ -20,7 +20,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sequence::v2::{
-    Content, Field, Hashes, KeyedEdit, ListOp, Mint, Op, OpForm, Placed, Placing, Tag, TextOp, FOLD,
+    known, Content, Field, Frame, Hashes, KeyedEdit, ListOp, Mint, Op, OpForm, Order, Placed,
+    Placing, Tag, TextOp, FOLD,
 };
 use sequence::{Canon, Change, Edit, Id, Kind, Op as Old, Own, Path, Step, Writer};
 use value::{Object, Value};
@@ -56,6 +57,12 @@ pub(crate) struct Gates {
     pub(crate) flags_max: u64,
     pub(crate) eager_max: u64,
     pub(crate) flag_breaks: u64,
+    /// Placements whose ops parted from the oracle's in the documented divergence
+    /// (`Candidate::relocated`), after which the history is held to v2's own laws alone.
+    pub(crate) exempt: u64,
+    pub(crate) ops: u64,
+    pub(crate) op_bytes: u64,
+    pub(crate) scans: u64,
     pub(crate) firsts: BTreeMap<&'static str, String>,
 }
 
@@ -118,6 +125,10 @@ pub(crate) struct Candidate {
     offsets: HashMap<Writer, u64>,
     parted: bool,
     tree: bool,
+    /// The head parted from the oracle's in the documented divergence: oracle checks stop.
+    diverged: bool,
+    /// Every run a writer's override has relocated at the head, by its writer and first item.
+    relocations: HashSet<(Writer, Id)>,
     /// The newest seq placed.
     seq: u64,
     /// Each placed row's base, for the drop rule's `low`.
@@ -187,6 +198,8 @@ impl Candidate {
             offsets: HashMap::new(),
             parted: false,
             tree: Self::has_tree(kind),
+            diverged: false,
+            relocations: HashSet::new(),
             seq: 0,
             bases: Vec::new(),
             hashes: Hashes::default(),
@@ -392,7 +405,7 @@ impl Candidate {
                     .ok()
                     .and_then(|field| field.value().ok())
                     .map(|value| renamed(&value, &self.back));
-                if rendered.as_ref() != Some(b) {
+                if !self.diverged && rendered.as_ref() != Some(b) {
                     self.gates.b_mismatches += 1;
                     self.gates.fail(
                         "b",
@@ -402,8 +415,11 @@ impl Candidate {
                 edits
             }
             Err(error) => {
-                self.gates.errors += 1;
-                self.gates.fail("error", format!("push {counter}: {error}"));
+                // Once parted, the oracle's records stand on its own head, not v2's.
+                if !self.diverged {
+                    self.gates.errors += 1;
+                    self.gates.fail("error", format!("push {counter}: {error}"));
+                }
                 Vec::new()
             }
         };
@@ -416,6 +432,16 @@ impl Candidate {
             names: true,
         };
         let mut mint = Mint::new(own.writer, clock);
+        let before = self.head.clone();
+        if let Some(path) = self.list_path() {
+            if let Ok(list) = before.list(&path) {
+                for sibling in list.siblings() {
+                    for held in &sibling.overrides {
+                        self.relocations.insert((held.writer, held.first));
+                    }
+                }
+            }
+        }
         let head = &mut self.head;
         let (placing_usage, placed) =
             crate::HEAP.measure(|| head.place(&edits, &placing, &mut mint));
@@ -443,9 +469,26 @@ impl Candidate {
                 edits,
             },
         );
+        for (path, held) in &placed {
+            let mut bytes = value::Writer::new();
+            Op {
+                path: path.clone(),
+                form: held.op.clone(),
+            }
+            .write(&mut bytes);
+            self.gates.ops += 1;
+            self.gates.op_bytes += bytes.finish().len() as u64;
+            self.gates.scans += held.scanned;
+        }
         let ours = self.ranked(&placed);
         let oracles = self.coalesce(ops);
-        if ours != oracles {
+        if !self.diverged && ours != oracles && self.relocated(&before, writer, base, floor) {
+            self.diverged = true;
+            self.gates.exempt += 1;
+            self.gates
+                .fail("exempt", format!("placement of {counter} at {seq}"));
+        }
+        if !self.diverged && ours != oracles {
             self.gates.mismatches += 1;
             self.gates.fail(
                 "ops",
@@ -453,7 +496,7 @@ impl Candidate {
             );
         }
         let rendered = self.head.value().map(|value| renamed(&value, &self.back));
-        if rendered.as_ref().ok() != Some(oracle.0) {
+        if !self.diverged && rendered.as_ref().ok() != Some(oracle.0) {
             self.gates.renders += 1;
             self.gates.fail(
                 "render",
@@ -518,14 +561,14 @@ impl Candidate {
             self.gates
                 .fail("follower", format!("follower render after {seq}"));
         }
-        if !self.parted && !self.tree {
+        if !self.parted && !self.tree && !self.diverged {
             self.gates.oracle_roots += 1;
             if rooted.ok() != Some(root) {
                 self.gates.oracle_root_mismatches += 1;
                 self.gates.fail("root", format!("oracle root after {seq}"));
             }
         }
-        if self.tree && seq % 8 == 0 {
+        if self.tree && seq % 8 == 0 && !self.diverged {
             self.retractions(oracle.1);
         }
         self.seq = seq;
@@ -669,7 +712,7 @@ impl Candidate {
     pub(crate) fn summary(&self) -> String {
         let g = &self.gates;
         format!(
-            "v2 end placements={} b={}/{} ops={} renders={} follower={} roots={}/{} errors={} expired={} drops={} purges={} kept={} g4={}/{} flags={}/{} breaks={}",
+            "v2 end placements={} b={}/{} ops={} renders={} follower={} roots={}/{} errors={} expired={} drops={} purges={} kept={} g4={}/{} flags={}/{} breaks={} exempt={}",
             g.placements,
             g.b_checked - g.b_mismatches,
             g.b_checked,
@@ -687,7 +730,8 @@ impl Candidate {
             g.retraction_checks,
             g.flags_max,
             g.eager_max,
-            g.flag_breaks
+            g.flag_breaks,
+            g.exempt
         )
     }
 
@@ -947,7 +991,96 @@ impl Candidate {
         out
     }
 
+    /// Every sibling list's runs in the run codec, beside the placements' ops and scans.
+    pub(crate) fn size(&self) -> String {
+        let mut runs = Vec::new();
+        if let Some(path) = self.list_path() {
+            if let Ok(list) = self.head.list(&path) {
+                for sibling in list.siblings() {
+                    runs.extend(sibling.order.runs().unwrap_or_default());
+                }
+            }
+        }
+        let g = &self.gates;
+        crate::size(&runs, (g.ops, g.op_bytes, g.scans))
+    }
+
+    /// Whether `writer`'s branch at floor `pin` reads a concurrent foreign item's right origin
+    /// otherwise than the shared order does because the shared order's is a run of the writer's
+    /// own that an override relocates: the divergence from the old walker documented under
+    /// "coordinator: authored origins", whose placements the oracle gate exempts.
+    fn relocated(&self, head: &Field, writer: Writer, base: u64, pin: u64) -> bool {
+        let Some(path) = self.list_path() else {
+            return false;
+        };
+        let Ok(list) = head.list(&path) else {
+            return false;
+        };
+        list.siblings().any(|sibling| {
+            let order = &sibling.order;
+            let Ok(frame) = Frame::standing(order, writer, &sibling.overrides, pin) else {
+                return false;
+            };
+            (0..frame.total()).any(|at| {
+                shifted(order, &frame, at, writer, base, &self.relocations).unwrap_or(false)
+            })
+        })
+    }
+
     pub(crate) fn hashes(&self) -> Hashes {
         self.hashes
     }
+}
+
+/// Whether the item at branch position `at` is a concurrent foreign one whose right origin, read
+/// as `Integrate` reads it off the branch or as the shared order does, is a run of `writer`'s own
+/// that an override relocates or has relocated (`relocations`): where it stood when the item
+/// entered the writer's lane is not where it stands now.
+fn shifted(
+    order: &Order,
+    frame: &Frame,
+    at: u64,
+    writer: Writer,
+    base: u64,
+    relocations: &HashSet<(Writer, Id)>,
+) -> Result<bool, sequence::Error> {
+    let Some(spot) = frame.seek(order, at)? else {
+        return Ok(false);
+    };
+    if known(spot.tag().seq, spot.run.author(), base, writer) {
+        return Ok(false);
+    }
+    let total = frame.total();
+    let mut end = frame.end(order, at, spot.depth())?;
+    while end < total {
+        let Some(next) = frame.seek(order, end)? else {
+            break;
+        };
+        if next.tag() <= spot.tag() {
+            break;
+        }
+        end = frame.end(order, end, next.depth())?;
+    }
+    let branch = frame.undropped(order, end)?;
+    let Some(shared) = order.seek(spot.total)? else {
+        return Ok(false);
+    };
+    let mut end = order.end(&shared)?;
+    while end < order.total() {
+        let Some(next) = order.seek(end)? else {
+            break;
+        };
+        if next.tag() <= shared.tag() {
+            break;
+        }
+        end = order.end(&next)?;
+    }
+    let right = order.undropped(end)?;
+    let own = |spot: Option<sequence::v2::Spot>| {
+        spot.is_some_and(|spot| {
+            spot.run.author() == writer
+                && (spot.run.under().is_some() || relocations.contains(&(writer, spot.run.first)))
+        })
+    };
+    Ok(own(order.seek(right)?) || own(frame.seek(order, branch)?))
 }

@@ -504,6 +504,7 @@ export class List {
       op: { kind: "list", op: { kind: "place", parent, left: canon, items: placed } },
       rank: placement.rank,
       len,
+      scanned: placement.scanned,
     };
   }
 
@@ -520,6 +521,7 @@ export class List {
       op: { kind: "list", op: { kind: "unplace", target: key, retract, fixup } },
       rank: spot.visible,
       len: 1,
+      scanned: 0,
     };
   }
 
@@ -599,6 +601,7 @@ export class List {
         op: { kind: "list", op: { kind: "retract", interval } },
         rank: from,
         len: to - from,
+        scanned: 0,
       });
     }
     for (const [key, item] of moved)
@@ -721,6 +724,7 @@ export class List {
       },
       rank,
       len: 1,
+      scanned: 0,
     });
     return out;
   }

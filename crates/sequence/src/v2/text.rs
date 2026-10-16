@@ -78,6 +78,8 @@ pub struct Placed {
     pub op: OpForm,
     pub rank: u64,
     pub len: u64,
+    /// The items integration compared it with: its placement's cost, for the cost report.
+    pub scanned: u64,
 }
 
 /// How an edit is placed: on whose branch, against what base, at what seq, whether the edit is
@@ -715,6 +717,7 @@ impl Text {
         self.content.insert(placement.rank, text);
         self.touch(placement.rank, 0, u64::from(len));
         Ok(vec![Placed {
+            scanned: placement.scanned,
             op: OpForm::Text(TextOp::Insert {
                 left: canon,
                 first,
@@ -756,6 +759,7 @@ impl Text {
                 .visible;
             self.mark(&interval, &edit.key, edit.value.as_ref())?;
             out.push(Placed {
+                scanned: 0,
                 op: OpForm::Mark(MarkOp {
                     interval,
                     key: edit.key.clone(),
@@ -792,6 +796,7 @@ impl Text {
             };
             let (rank, len) = self.delete(&low, &high, tag)?;
             out.push(Placed {
+                scanned: 0,
                 op: OpForm::Text(TextOp::Delete(interval)),
                 rank,
                 len,

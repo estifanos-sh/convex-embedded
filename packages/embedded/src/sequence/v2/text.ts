@@ -80,6 +80,8 @@ export interface Placed {
   readonly op: OpForm;
   readonly rank: number;
   readonly len: number;
+  /** The items integration compared it with: its placement's cost, for the cost report. */
+  readonly scanned: number;
 }
 
 /**
@@ -601,6 +603,7 @@ export class Text {
         op: { kind: "text", op: { kind: "insert", left: canon, first, text } },
         rank: placement.rank,
         len,
+        scanned: placement.scanned,
       },
     ];
   }
@@ -631,6 +634,7 @@ export class Text {
         op: { kind: "mark", op: new MarkOp(interval, edit.key, edit.value) },
         rank,
         len: last + 1 - rank,
+        scanned: 0,
       });
     }
     return out;
@@ -676,7 +680,7 @@ export class Text {
           ? read
           : this.#ends(interval.first, interval.last);
       const [rank, len] = this.#delete(low, high, tag);
-      out.push({ op: { kind: "text", op: { kind: "delete", interval } }, rank, len });
+      out.push({ op: { kind: "text", op: { kind: "delete", interval } }, rank, len, scanned: 0 });
     }
     return out;
   }

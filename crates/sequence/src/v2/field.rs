@@ -312,6 +312,7 @@ impl Field {
                 let reached = Self::keyed(body, edit, true)?;
                 *op += 1;
                 vec![Placed {
+                    scanned: 0,
                     op: OpForm::Keyed(reached),
                     rank: 0,
                     len: 0,

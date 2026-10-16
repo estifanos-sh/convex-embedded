@@ -390,6 +390,10 @@ pub(crate) struct Gates {
     /// Placements of records whose base is a drop's seq.
     pub(crate) at_drop: u64,
     pub(crate) codec_differ: u64,
+    /// Head placements' canonical ops, their bytes, and the items integration compared.
+    pub(crate) ops: u64,
+    pub(crate) op_bytes: u64,
+    pub(crate) scans: u64,
     pub(crate) first: Option<String>,
     pub(crate) firsts: BTreeMap<&'static str, String>,
 }
@@ -457,6 +461,15 @@ impl Candidate {
             gates: Gates::default(),
             spent: crate::Spent::default(),
         }
+    }
+
+    /// The head's runs in the run codec, beside its placements' ops and scans.
+    pub(crate) fn size(&self) -> String {
+        let runs = self.text.order.runs().unwrap_or_default();
+        crate::size(
+            &runs,
+            (self.gates.ops, self.gates.op_bytes, self.gates.scans),
+        )
     }
 
     pub(crate) fn hashes(&self) -> Hashes {
@@ -675,6 +688,17 @@ impl Candidate {
             self.gates.errors += 1;
             self.gates
                 .fail("error", format!("place {counter}: {error}"));
+        }
+        for held in &placed {
+            let mut bytes = value::Writer::new();
+            sequence::v2::Op {
+                path: Vec::new(),
+                form: held.op.clone(),
+            }
+            .write(&mut bytes);
+            self.gates.ops += 1;
+            self.gates.op_bytes += bytes.finish().len() as u64;
+            self.gates.scans += held.scanned;
         }
         let mine = positional(&placed);
         let theirs = coalesce(ops);

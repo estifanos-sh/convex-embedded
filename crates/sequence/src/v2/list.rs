@@ -645,6 +645,7 @@ impl List {
         };
         self.show(parent, placement.rank, &items)?;
         Ok(Placed {
+            scanned: placement.scanned,
             op: OpForm::List(ListOp::Place {
                 parent,
                 left: canon,
@@ -672,6 +673,7 @@ impl List {
             .take(&spot, &spot, tag, retract)?;
         self.hide(parent, spot.visible, spot.visible + 1)?;
         Ok(Some(Placed {
+            scanned: 0,
             op: OpForm::List(ListOp::Unplace {
                 target: *key,
                 retract,
@@ -778,6 +780,7 @@ impl List {
             sibling.lane().take(&low, &high, tag, true)?;
             self.hide(parent, from, to)?;
             out.push(Placed {
+                scanned: 0,
                 op: OpForm::List(ListOp::Retract(interval)),
                 rank: from,
                 len: to - from,
@@ -931,6 +934,7 @@ impl List {
         self.link(item, &revert)?;
         self.show(back, rank, &[*item])?;
         out.push(Placed {
+            scanned: 0,
             op: OpForm::List(ListOp::Place {
                 parent: back,
                 left: canon,

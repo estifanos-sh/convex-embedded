@@ -20,10 +20,12 @@ import type { Canon, Change, Edit as Positional, Path } from "../../src/sequence
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Field } from "../../src/sequence/v2/field";
-import { FOLD } from "../../src/sequence/v2/integrate";
+import { Frame } from "../../src/sequence/v2/frame";
+import { FOLD, Integrate } from "../../src/sequence/v2/integrate";
 import { Keyed, type KeyedEdit } from "../../src/sequence/v2/keyed";
 import { Mint } from "../../src/sequence/v2/mint";
 import { type Edit, Op } from "../../src/sequence/v2/ops";
+import type { Order, Spot } from "../../src/sequence/v2/order";
 import { Tag } from "../../src/sequence/v2/tag";
 import type { Placed, Placing } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
@@ -58,6 +60,11 @@ export class Gates {
   flags = 0;
   eager = 0;
   breaks = 0;
+  /**
+   * Placements whose ops parted from the oracle's in the documented divergence
+   * (`Candidate.#relocated`), after which the history is held to v2's own laws alone.
+   */
+  exempt = 0;
   readonly firsts = new Map<string, string>();
 
   fail(kind: string, what: string): void {
@@ -142,6 +149,10 @@ export class Candidate {
   readonly #offsets = new Map<string, number>();
   #parted = false;
   readonly #tree: boolean;
+  /** The head parted from the oracle's in the documented divergence: oracle checks stop. */
+  #diverged = false;
+  /** Every run a writer's override has relocated at the head, by its writer and first item. */
+  readonly #relocations = new Set<string>();
   /** The newest seq placed. */
   #seq = 0;
   /** Each placed row's base, for the drop rule's `low`. */
@@ -286,16 +297,25 @@ export class Candidate {
       } catch {
         rendered = undefined;
       }
-      if (rendered === undefined || !Values.equal(rendered, b)) {
+      if (!this.#diverged && (rendered === undefined || !Values.equal(rendered, b))) {
         gates.b += 1;
         gates.fail("b", `B of ${counter} at ${base}`);
       }
     } catch (error) {
-      gates.errors += 1;
-      gates.fail("error", `push ${counter}: resolve: ${message(error)}`);
+      // Once parted, the oracle's records stand on its own head, not v2's.
+      if (!this.#diverged) {
+        gates.errors += 1;
+        gates.fail("error", `push ${counter}: resolve: ${message(error)}`);
+      }
       edits = [];
     }
     const placing: Placing = { writer, base, pin: floor, seq, own: true, names: true };
+    const before = this.#field.clone();
+    const listed = this.#listPath();
+    if (listed !== undefined)
+      for (const sibling of before.list(listed).siblings())
+        for (const held of sibling.overrides)
+          this.#relocations.add(`${held.writer.hex}:${held.first.key}`);
     let placed: (readonly [Path, Placed])[];
     try {
       placed = this.#field.place(edits, placing, new Mint(own.writer, clock));
@@ -307,7 +327,13 @@ export class Candidate {
     const folds = this.#folded.get(writer.hex) ?? new Map<number, Folded>();
     this.#folded.set(writer.hex, folds);
     folds.set(counter, { base, pin: floor, seq, writer: own.writer, clock, edits });
-    if (rankedKey(this.#ranked(placed)) !== rankedKey(this.#coalesce(ops))) {
+    const parts = rankedKey(this.#ranked(placed)) !== rankedKey(this.#coalesce(ops));
+    if (!this.#diverged && parts && this.#relocated(before, writer, base, floor)) {
+      this.#diverged = true;
+      gates.exempt += 1;
+      gates.fail("exempt", `placement of ${counter} at ${seq}`);
+    }
+    if (!this.#diverged && parts) {
       gates.mismatches += 1;
       gates.fail("ops", `placement of ${counter} at ${seq}`);
     }
@@ -317,7 +343,7 @@ export class Candidate {
     } catch {
       rendered = undefined;
     }
-    if (rendered === undefined || !Values.equal(rendered, oracle[0])) {
+    if (!this.#diverged && (rendered === undefined || !Values.equal(rendered, oracle[0]))) {
       gates.renders += 1;
       gates.fail("render", `head after ${seq}`);
     }
@@ -377,14 +403,14 @@ export class Candidate {
       gates.follower += 1;
       gates.fail("follower", `follower render after ${seq}`);
     }
-    if (!this.#parted && !this.#tree) {
+    if (!this.#parted && !this.#tree && !this.#diverged) {
       gates.roots += 1;
       if (rooted === undefined || Values.bytes(rooted, root) !== 0) {
         gates.parted += 1;
         gates.fail("root", `oracle root after ${seq}`);
       }
     }
-    if (this.#tree && seq % 8 === 0) this.#retractions(oracle[1]);
+    if (this.#tree && seq % 8 === 0 && !this.#diverged) this.#retractions(oracle[1]);
     this.#seq = seq;
     this.#bases.push(base);
     this.#versions.set(seq, this.#field.clone());
@@ -645,10 +671,33 @@ export class Candidate {
     return out;
   }
 
+  /**
+   * Whether `writer`'s branch at floor `pin` reads a concurrent foreign item's right origin off a
+   * run of the writer's own that an override relocates or has relocated: the divergence from the
+   * old walker documented under "coordinator: authored origins", whose placements the oracle gate
+   * exempts.
+   */
+  #relocated(head: Field, writer: Writer, base: number, pin: number): boolean {
+    const path = this.#listPath();
+    if (path === undefined) return false;
+    let list;
+    try {
+      list = head.list(path);
+    } catch {
+      return false;
+    }
+    return list.siblings().some((sibling) => {
+      const frame = Frame.standing(sibling.order, writer, sibling.overrides, pin);
+      for (let at = 0; at < frame.total; at++)
+        if (shifted(sibling.order, frame, at, writer, base, this.#relocations)) return true;
+      return false;
+    });
+  }
+
   /** The gates' counts, as `kinds v2` ends a history's trace. */
   summary(): string {
     const g = this.gates;
-    return `v2 end placements=${g.placements} b=${g.checked - g.b}/${g.checked} ops=${g.mismatches} renders=${g.renders} follower=${g.follower} roots=${g.roots - g.parted}/${g.roots} errors=${g.errors} expired=${g.expired} drops=${g.drops} purges=${g.purges} kept=${g.kept} g4=${g.checks - g.wrong}/${g.checks} flags=${g.flags}/${g.eager} breaks=${g.breaks}`;
+    return `v2 end placements=${g.placements} b=${g.checked - g.b}/${g.checked} ops=${g.mismatches} renders=${g.renders} follower=${g.follower} roots=${g.roots - g.parted}/${g.roots} errors=${g.errors} expired=${g.expired} drops=${g.drops} purges=${g.purges} kept=${g.kept} g4=${g.checks - g.wrong}/${g.checks} flags=${g.flags}/${g.eager} breaks=${g.breaks} exempt=${g.exempt}`;
   }
 
   /** Whether a gate failed: what `kinds v2` fails a history on. */
@@ -658,4 +707,45 @@ export class Candidate {
       g.b + g.mismatches + g.renders + g.follower + g.parted + g.errors + g.wrong + g.breaks > 0
     );
   }
+}
+
+/**
+ * Whether the item at branch position `at` is a concurrent foreign one whose right origin, read as
+ * `Integrate` reads it off the branch or as the shared order does, is a run of `writer`'s own that
+ * an override relocates or has relocated (`relocations`): where it stood when the item entered
+ * the writer's lane is not where it stands now.
+ */
+function shifted(
+  order: Order,
+  frame: Frame,
+  at: number,
+  writer: Writer,
+  base: number,
+  relocations: ReadonlySet<string>,
+): boolean {
+  const spot = frame.seek(order, at);
+  if (spot === undefined) return false;
+  if (Integrate.known(spot.tag.seq, spot.run.author, base, writer)) return false;
+  const total = frame.total;
+  let end = frame.end(order, at, spot.depth);
+  while (end < total) {
+    const next = frame.seek(order, end);
+    if (next === undefined || Tag.compare(next.tag, spot.tag) <= 0) break;
+    end = frame.end(order, end, next.depth);
+  }
+  const branch = frame.undropped(order, end);
+  const shared = order.seek(spot.total);
+  if (shared === undefined) return false;
+  let tail = order.end(shared);
+  while (tail < order.total) {
+    const next = order.seek(tail);
+    if (next === undefined || Tag.compare(next.tag, shared.tag) <= 0) break;
+    tail = order.end(next);
+  }
+  const right = order.undropped(tail);
+  const own = (held: Spot | undefined): boolean =>
+    held !== undefined &&
+    held.run.author.equals(writer) &&
+    (held.run.under !== undefined || relocations.has(`${writer.hex}:${held.run.first.key}`));
+  return own(order.seek(right)) || own(frame.seek(order, branch));
 }

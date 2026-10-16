@@ -407,6 +407,23 @@ fn run(path: &str) -> Result<Vec<String>, Fail> {
     Ok(state.lines)
 }
 
+/// The size line: a head's runs and their bytes in the run codec, its placements' ops and their
+/// bytes, and the items integration compared an op.
+pub(crate) fn size(runs: &[sequence::v2::Run], (ops, op_bytes, scans): (u64, u64, u64)) -> String {
+    let mut bytes = value::Writer::new();
+    for run in runs {
+        run.write(&mut bytes);
+    }
+    let run_bytes = bytes.finish().len() as f64;
+    let count = runs.len() as u64;
+    format!(
+        "size runs={count} bytes/run={:.1} ops={ops} bytes/op={:.1} scans/op={:.2}",
+        run_bytes / count.max(1) as f64,
+        op_bytes as f64 / ops.max(1) as f64,
+        scans as f64 / ops.max(1) as f64
+    )
+}
+
 /// Placements between two collections in a `kinds v2` run.
 const COLLECT: u64 = 8;
 
@@ -1514,7 +1531,11 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
             first.chars().take(1500).collect::<String>()
         ));
     }
+    if let Some(candidate) = &run.candidate {
+        out.push(candidate.size());
+    }
     if let Some(candidate) = &run.fields {
+        out.push(candidate.size());
         let g = &candidate.gates;
         let hashes = candidate.hashes();
         out.push(format!(
