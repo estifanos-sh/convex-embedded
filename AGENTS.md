@@ -1465,9 +1465,11 @@ revision of the row is kept ("Settlement and durability", Retention). The row's 
 A replica pins each field its device holds (`pins`, `component/sequenced/pins.ts`): every push
 carries, for each field whose pin the deployment holds otherwise, the lowest floor among the
 device's unresolved records of the field (a record's floor is its base, and a text record's the
-lowest base among its writer's records pending when it was authored, which its `B` folds), or the
-seq it holds the field at when it has none, so no record the device may still push, offline or
-behind a slow push, stands below it. The pins are a table of their own that only the replica's
+lowest base among its writer's records pending when it was authored, which its `B` folds) and the
+lowest floor a queued mutation's read of it folds (its envelope's `bases`: the lowest pin of the
+field's pending records when it ran, held until the mutation is answered, whether or not those
+records resolved on the device since), or the seq it holds the field at when it has none, so no
+record the device may still push, offline or behind a slow push, stands below it. The pins are a table of their own that only the replica's
 pushes write, and a batch reads them only below where its floor would move, so no push meets a
 batch. A pin moves only up, and only by an event, never by
 time: its device raises it once the feed's `kept` (the oldest seq the field keeps but for pins)

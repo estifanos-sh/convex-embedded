@@ -124,8 +124,10 @@ impl Txn<'_> {
     }
 
     /// The seq each collaborative field of the rows `reads` names, and each field `writes`
-    /// writes, stands at, by `fieldRef`: the bases the push's run reads its fields at. A field of a
-    /// row this commit inserts has none, since the deployment starts it.
+    /// writes, stands at, by `fieldRef`: the bases the push's run reads its fields at, each with
+    /// the lowest pin of the field's pending records, since the deployment's `B` at that seq folds
+    /// them from where each stood. A field of a row this commit inserts has none, since the
+    /// deployment starts it.
     pub(super) fn fields_bases(
         &self,
         reads: &[crate::push::Read],
@@ -154,17 +156,24 @@ impl Txn<'_> {
                 continue;
             }
             if let Some(meta) = self.fields_meta(&table, &row, &field)? {
+                let floor = self
+                    .fields_pin_at((&table, &row, &field))?
+                    .map_or(meta.seq, |pin| pin.min(meta.seq));
                 bases.insert(
                     String::from_utf8_lossy(&meta.name).into_owned(),
-                    i64::try_from(meta.seq).unwrap_or(i64::MAX),
+                    (
+                        i64::try_from(meta.seq).unwrap_or(i64::MAX),
+                        i64::try_from(floor).unwrap_or(i64::MAX),
+                    ),
                 );
             }
         }
         Ok(bases
             .into_iter()
-            .map(|(reference, seq)| crate::push::Base {
+            .map(|(reference, (seq, floor))| crate::push::Base {
                 r#ref: reference,
                 seq,
+                floor,
             })
             .collect())
     }

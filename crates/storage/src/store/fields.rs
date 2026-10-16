@@ -493,8 +493,14 @@ impl Txn<'_> {
     }
 
     pub(crate) fn fields_pin(&self, field: &Field<'_>) -> Result<Option<u64>, StorageError> {
+        self.fields_pin_at(Self::place(field))
+    }
+
+    pub(crate) fn fields_pin_at(
+        &self,
+        place: (&str, &str, &str),
+    ) -> Result<Option<u64>, StorageError> {
         let identity = self.identity();
-        let place = Self::place(field);
         self.fields_run(&mut |txn, keys, touched| {
             let prefix = Self::prefix(keys, &identity, place)?;
             Ok(txn

@@ -20,6 +20,7 @@ export interface Read {
 export interface Base {
   ref: string;
   seq: number;
+  floor: number;
 }
 export type Image =
   | {
@@ -98,11 +99,13 @@ function readRead(input: Reader): Read {
 function writeBase(out: Writer, value: Base): void {
   out.str(value.ref);
   out.i64(value.seq);
+  out.i64(value.floor);
 }
 function readBase(input: Reader): Base {
   const $ref = input.str();
   const $seq = input.i64();
-  const result: Base = { ref: $ref, seq: $seq };
+  const $floor = input.i64();
+  const result: Base = { ref: $ref, seq: $seq, floor: $floor };
   return result;
 }
 function writeImage(out: Writer, value: Image): void {

@@ -70,18 +70,21 @@ impl Read {
 pub struct Base {
     pub r#ref: String,
     pub seq: i64,
+    pub floor: i64,
 }
 
 impl Base {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.r#ref);
         out.i64(self.seq);
+        out.i64(self.floor);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             r#ref: input.str()?,
             seq: input.i64()?,
+            floor: input.i64()?,
         })
     }
 }
