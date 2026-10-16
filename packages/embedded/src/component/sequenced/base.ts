@@ -178,13 +178,21 @@ export class Base {
     this.#branches.set(field, branch);
     const cursors = this.#cursors.get(field) ?? new Folds(this.db, field);
     this.#cursors.set(field, cursors);
-    const { cursor, folds, pin } = await cursors.resume(author, base, span, (counter) => {
-      const mate = batch.get(batchedKey(counter, field));
-      return mate?.kind === "text" ? mate.folded : undefined;
-    });
-    const read = await branch.read(author, base, folds, cursor);
+    // A record below the floor stands on the floor's state (§8.3): the oldest version held, which
+    // its compile and placement read from too (`Folds.resume` stands its folds and pin there).
+    const standing = Math.max(base, await cursors.version(base));
+    const { cursor, folds, pin, stand } = await cursors.resume(
+      author,
+      standing,
+      span,
+      (counter) => {
+        const mate = batch.get(batchedKey(counter, field));
+        return mate?.kind === "text" ? mate.folded : undefined;
+      },
+    );
+    const read = await branch.read(author, standing, folds, cursor, stand);
     return {
-      base,
+      base: standing,
       text: read.text,
       ...(read.marks === undefined ? {} : { marks: read.marks }),
       frame: Bytes.buffer(read.frame),

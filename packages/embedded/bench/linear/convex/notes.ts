@@ -80,6 +80,8 @@ export const edit = replicated.mutation({
       id,
       plain === true ? { plain: after } : { body: { text: after, marks: note.body.marks } },
     );
+    if (plain === true && removed.length > 0 && note.run !== undefined)
+      await ctx.db.insert("removals", { run: note.run, removed: removed.join("") });
     return { after, removed: removed.join("") };
   },
 });
@@ -138,6 +140,18 @@ export const text = replicated.query({
     const note = await ctx.db.get(id);
     return (plain === true ? note?.plain : note?.body.text) ?? null;
   },
+});
+
+/** The scalars the plain-text keystrokes of `run` removed, as the runs that stand removed them. */
+export const removals = replicated.query({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) =>
+    (
+      await ctx.db
+        .query("removals")
+        .withIndex("by_run", (q) => q.eq("run", run))
+        .collect()
+    ).map((row) => row.removed),
 });
 
 /** One item appended to the note's list. */

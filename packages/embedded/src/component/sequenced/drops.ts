@@ -1,4 +1,4 @@
-import type { Id } from "../../sequence/id";
+import type { Id, Writer } from "../../sequence/id";
 import { Collect } from "../../sequence/v2/collect";
 import type { Run } from "../../sequence/v2/run";
 import type { Text } from "../../sequence/v2/text";
@@ -86,6 +86,17 @@ export class Drops {
     }
   }
 
+  /**
+   * Take every writer's overrides and FIX 4 marks placed at or below `floor` out of `text` (§3.5):
+   * no record standing on the floor frames them.
+   */
+  static expire(this: void, text: Text, floor: number): void {
+    const writers = new Map<string, Writer>();
+    for (const held of [...text.overrides, ...text.marks])
+      writers.set(held.writer.hex, held.writer);
+    for (const writer of writers.values()) Collect.expire(text, writer, floor);
+  }
+
   /** Drop `runs` at `seq`. */
   static drop(this: void, text: Text, runs: readonly [Id, number][], seq: number): void {
     for (const [first, len] of runs) Collect.drop(text.order, first, len, seq);
@@ -100,6 +111,9 @@ export class Drops {
       if (override.under.kind === "after") held.push(override.under.id);
     }
     const holds = (run: Run) => held.some((id) => run.offset(id) !== undefined);
+    // A writer's frame reaches down to its overrides' floors, below the field's floor for a writer
+    // that stood below it (§8.3): a run dropped past the lowest of them may still be read through.
+    const reach = Math.min(floor, ...text.overrides.map((override) => override.pin));
     let purged = 0;
     let at = 0;
     for (;;) {
@@ -108,7 +122,7 @@ export class Drops {
         order.total,
         (summary) => summary.undropped < summary.total,
         (run) =>
-          run.dropped !== undefined && run.dropped <= floor && run.named <= floor && !holds(run),
+          run.dropped !== undefined && run.dropped <= reach && run.named <= floor && !holds(run),
         true,
       );
       if (found === undefined) break;

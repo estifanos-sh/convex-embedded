@@ -152,6 +152,8 @@ export class Simulation {
   readonly digest = createHash("sha256");
   /** The counters whose run on the deployment writes otherwise than its device did. */
   otherwise = new Set<number>();
+  /** Devices away with their pins released, which hold no floor. */
+  readonly away = new Set<number>();
   /** Bytes of the frames the pushes' tokens carried. */
   frame = 0;
   batches = 0;
@@ -510,14 +512,16 @@ export class Simulation {
   /** Every device's pin, as its push carries it: the lowest base it still stands on. */
   async pins(): Promise<void> {
     await this.deployment.run("pin", async (ctx: MutationCtx) => {
-      for (const device of this.devices) {
+      for (const [w, device] of this.devices.entries()) {
         const held = await ctx.db
           .query("pins")
           .withIndex("by_writer_and_field", (q) =>
             q.eq("writer", device.writer.hex).eq("field", FIELD),
           )
           .unique();
-        if (held === null)
+        if (this.away.has(w)) {
+          if (held !== null) await ctx.db.delete(held._id);
+        } else if (held === null)
           await ctx.db.insert("pins", { field: FIELD, writer: device.writer.hex, seq: device.pin });
         else if (held.seq !== device.pin) await ctx.db.patch(held._id, { seq: device.pin });
       }
@@ -731,6 +735,64 @@ export class Simulation {
       });
     }
     return out;
+  }
+
+  /**
+   * A device that stood below the floor (§8.3): device 1 types `records` of the trace offline on a
+   * seed, its pins released, while device 0 rewrites the whole text three times, so the floor
+   * passes device 1's base and the tombstones it read are dropped and purged. Device 1 then pushes
+   * a call of `call` records at a time, each placed before the next, so its later records fold
+   * records the floor has already passed. Every placement must hold, and device 0, which learns
+   * every entry, must agree with the head.
+   */
+  static async below(
+    path: string,
+    records: number,
+    call: number,
+  ): Promise<Record<string, unknown>> {
+    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const simulation = new Simulation(2, 1);
+    await simulation.start();
+    await simulation.author(0, [[0, 0, "the seed text of a note. ".repeat(8)]]);
+    await simulation.drain();
+    const device = simulation.devices[1] as Device;
+    const recs: Rec[] = [];
+    for (const txn of read.txns.slice(0, records)) {
+      const rec = Simulation.#record(device, txn.patches);
+      if (rec === undefined) continue;
+      device.take(rec);
+      recs.push(rec);
+    }
+    simulation.away.add(1);
+    await simulation.pins();
+    const typist = simulation.devices[0] as Device;
+    for (let at = 0; at < 3; at++) {
+      const len = typist.overlay().order.visible;
+      await simulation.author(0, [[0, len, String.fromCodePoint(0x61 + at).repeat(len + 1)]]);
+      await simulation.sequence(0);
+    }
+    // Device 0 learns every entry, its own and device 1's Heads as the deployment wrote them.
+    let thrown: string | undefined;
+    for (let at = 0; at < recs.length && thrown === undefined; at += call) {
+      await simulation.deployment.run("call", async (ctx: MutationCtx) => {
+        const base = new Base(ctx.db, SECRET);
+        for (const rec of recs.slice(at, at + call)) await simulation.#push(ctx, base, device, rec);
+      });
+      try {
+        await simulation.sequence(0);
+      } catch (error) {
+        thrown = String(error).slice(0, 200);
+      }
+    }
+    const head = await simulation.head();
+    return {
+      trace: path,
+      records: recs.length,
+      call,
+      ...simulation.outcomes,
+      thrown: thrown ?? null,
+      agreed: shown(typist.text) === head.text,
+    };
   }
 
   /**

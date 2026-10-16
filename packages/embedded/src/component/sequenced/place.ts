@@ -7,7 +7,6 @@ import { Edit as Op2Edit } from "../../sequence/v2/ops";
 import { type Id as Ident, Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
-import { Collect } from "../../sequence/v2/collect";
 import { Hashes } from "../../sequence/v2/view";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
@@ -70,9 +69,15 @@ export class Place {
     }
     if (rows.length === 0) return;
     const kept = await new Floors(this.ctx.db).of(doc.field);
-    const floor = await Retention.floor(this.ctx.db, doc, kept, seq);
+    const floor = await Retention.settle(
+      this.ctx.db,
+      doc.field,
+      await Retention.floor(this.ctx.db, doc, kept, seq),
+      kept,
+      meter,
+    );
     const due = await head.run((text) => {
-      Place.#expire(text, floor);
+      Drops.expire(text, floor);
       return Drops.due(text, floor);
     });
     const dropped = await named.free(doc.field, due);
@@ -88,17 +93,6 @@ export class Place {
       await Floors.move(this.ctx.db, doc.field, floor);
       await Retention.sweep(this.ctx, doc.field, floor);
     }
-  }
-
-  /**
-   * Take every writer's overrides and FIX 4 marks placed at or below `floor` out of the head
-   * (§3.5): no record still to be placed has its floor below it, so none frames them.
-   */
-  static #expire(this: void, text: Text, floor: number): void {
-    const writers = new Map<string, Writer>();
-    for (const held of [...text.overrides, ...text.marks])
-      writers.set(held.writer.hex, held.writer);
-    for (const writer of writers.values()) Collect.expire(text, writer, floor);
   }
 
   /**

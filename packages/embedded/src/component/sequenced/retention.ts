@@ -1,5 +1,5 @@
 import { internal } from "../_generated/api";
-import type { Meter } from "../meter";
+import { Meter } from "../meter";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 import { Floors } from "./floors";
@@ -46,7 +46,13 @@ export class Retention {
       .first();
     if (queued !== null) return;
     const kept = await new Floors(db).of(doc.field);
-    const floor = await Retention.floor(db, doc, kept, doc.seq);
+    const floor = await Retention.settle(
+      db,
+      doc.field,
+      await Retention.floor(db, doc, kept, doc.seq),
+      kept,
+      new Meter(this.ctx),
+    );
     if (floor <= kept) return;
     await Floors.move(db, doc.field, floor);
     await Retention.sweep(this.ctx, doc.field, floor);
@@ -101,6 +107,43 @@ export class Retention {
       .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", bound))
       .first();
     return Math.max(kept, Math.min(bound, needed?.needs ?? bound));
+  }
+
+  /**
+   * Stand a text's floor, moving from `kept` to `floor`, on a version: the newest at or below it,
+   * every version below that deleted in the transaction that moves it, so a `B` read below the
+   * floor, which reads the oldest version held, reads the floor's state (§8.3) and never a
+   * version whose runs the head has since dropped and purged. Where `meter` leaves versions below,
+   * the floor stands on the oldest of them.
+   */
+  static async settle(
+    this: void,
+    db: MutationCtx["db"],
+    field: string,
+    floor: number,
+    kept: number,
+    meter: Meter,
+  ): Promise<number> {
+    if (floor <= kept) return kept;
+    const newest = await db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field).lte("seq", floor))
+      .order("desc")
+      .first();
+    const target = newest?.seq ?? kept;
+    if (target <= kept) return kept;
+    const room = await meter.room(Number.POSITIVE_INFINITY);
+    const below = await db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", target))
+      .take(room);
+    for (const row of below) await db.delete(row._id);
+    if (below.length < room) return target;
+    const left = await db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", target))
+      .first();
+    return left === null ? target : Math.max(kept, left.seq);
   }
 
   /**

@@ -25,6 +25,8 @@
  *   device of every `every`-th record taking a fresh writer under its root once it is placed (G2);
  * - `v2 drain <online> <records> <every> <call,...> <trace.json>...` types `online` records, then
  *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
+ * - `v2 below <records> <call> <trace.json>...` has a device push records that stood below the
+ *   floor, a call at a time, after the text they read was rewritten, dropped and purged (§8.3);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
  *   `walker/chains.ts`);
@@ -94,6 +96,12 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
       (calls ?? "").split(",").map(Number),
     ))
       process.stdout.write(`${JSON.stringify(row)}\n`);
+} else if (command === "v2" && rest[0] === "below" && rest.length > 3) {
+  const [, records, call, ...paths] = rest;
+  for (const path of paths)
+    process.stdout.write(
+      `${JSON.stringify(await Simulation.below(path, Number(records), Number(call)))}\n`,
+    );
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
 } else if (command === "v2" && rest[0] === "marks") {

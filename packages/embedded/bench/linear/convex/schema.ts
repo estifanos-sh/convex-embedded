@@ -67,6 +67,10 @@ export default defineEmbeddedSchema({
   flags: replicatedTable({ run: v.string() }).index("by_run", ["run"]),
   // Rows a keystroke's handler reads on the deployment, so a push of a few spends its read budget.
   pad: replicatedTable({ run: v.string(), n: v.number() }).index("by_run", ["run"]),
+  // The scalars each plain-text keystroke removed, as the run that stands removed them: drain-text
+  // counts a backspace a returning device's record replays on the deployment's text as removing
+  // what it removed there, which its device may never have seen.
+  removals: replicatedTable({ run: v.string(), removed: v.string() }).index("by_run", ["run"]),
   // The `parts` check's list, whose value grows past a Convex document's bytes.
   parts: replicatedTable({
     run: v.string(),

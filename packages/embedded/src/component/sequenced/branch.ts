@@ -10,6 +10,7 @@ import { type Roots as Tops2, Text } from "../../sequence/v2/text";
 import type { Doc, QueryCtx } from "../server";
 import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
+import { Drops } from "./drops";
 import { Frame } from "./frame";
 import { Overlay } from "./overlay";
 import { Ids } from "./ids";
@@ -59,6 +60,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   #held:
     | {
         base: number;
+        stand: number | undefined;
         cursor: string | undefined;
         folded: number;
         descent: Descent<D>;
@@ -85,12 +87,13 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     base: number,
     folds: readonly Folded[],
     cursor?: Cursor<D>,
+    stand?: number,
   ): Promise<{
     readonly text: string;
     readonly frame: Uint8Array;
     readonly marks: Rendered[] | undefined;
   }> {
-    const { descent } = await this.branch(writer, base, folds, cursor);
+    const { descent } = await this.branch(writer, base, folds, cursor, stand);
     const marks = await descent.run((text) => Branch.marks(text));
     return {
       text: descent.text.render(),
@@ -101,19 +104,23 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * The branch `read` answers: from `cursor` when given (the writer's records it folded first),
-   * else canonical at `base`, then `folds` folded on, each at its own floor.
+   * else canonical at `base`, then `folds` folded on, each at its own floor. A record standing on
+   * the floor's state (`stand`, §8.3) reads it with every override and FIX 4 mark at or below the
+   * floor taken out, as the head takes them out, so its frame never reaches below the floor.
    */
   async branch(
     writer: Writer,
     base: number,
     folds: readonly Folded[],
     cursor?: Cursor<D>,
+    stand?: number,
   ): Promise<{ readonly descent: Descent<D> }> {
     let held = this.#held;
     const start = cursor?.folded ?? 0;
     if (
       held === undefined ||
       held.base !== base ||
+      held.stand !== stand ||
       held.cursor !== cursor?.key ||
       held.folded > start + folds.length
     ) {
@@ -121,8 +128,9 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         cursor === undefined
           ? await this.canonical(writer, base, this.space)
           : { descent: await cursor.open(), ancestors: [] };
-      held = { base, cursor: cursor?.key, folded: start, moved: false, ...opened };
+      held = { base, stand, cursor: cursor?.key, folded: start, moved: false, ...opened };
       this.#held = held;
+      if (stand !== undefined) await held.descent.run((text) => Drops.expire(text, stand));
     }
     for (; held.folded < start + folds.length; held.folded++) {
       const folded = folds[held.folded - start] as Folded;

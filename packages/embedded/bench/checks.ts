@@ -197,6 +197,7 @@ const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kindsSeed = makeFunctionReference<"mutation">("kinds:seed");
 const stats = makeFunctionReference<"query">("sequencer:stats");
+const removals = makeFunctionReference<"query">("notes:removals");
 const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
@@ -942,6 +943,14 @@ async function parent(): Promise<void> {
   for (const held of final) for (const ch of held) finalCodes.add(ch.codePointAt(0)!);
   const writes = hostedTyped === undefined ? typed : [...typed, hostedTyped];
   const removed = new Set(writes.flatMap((report) => report.removed));
+  // A replayed backspace removes what the deployment's text held where it ran, not what its
+  // device showed: the runs that stand answer for every plain-text keystroke.
+  if (spec!.plain === true)
+    for (const chars of (await hosted.query(removals, { run })) as string[])
+      for (const ch of chars) {
+        const was = marker(ch);
+        if (was !== undefined) removed.add(was);
+      }
   const kept = new Set(shown.flatMap((report) => report.kept));
   const struck = new Set(shown.flatMap((report) => report.struck));
   const shouted = new Set(typed.flatMap((report) => report.shouted));
