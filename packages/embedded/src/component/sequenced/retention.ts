@@ -154,7 +154,7 @@ export class Retention {
    */
   async collect(field: string, floor: number, meter: Meter): Promise<boolean> {
     const db = this.ctx.db;
-    const kept = (await new Tops(db, field).at(floor)).seq;
+    const kept = await new Tops(db, field).seq(floor);
     for (;;) {
       const room = await meter.room(Number.POSITIVE_INFINITY);
       if (room < 2) return true;

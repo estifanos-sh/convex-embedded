@@ -1,16 +1,14 @@
 import { type Infer, v } from "convex/values";
 
 import { Writer } from "../../sequence/id";
-import { positionalEdits, type Record, writeMinted } from "../../sequence/op";
+import { type Record, writeMinted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
 import { type Based, baseValidator } from "./answers";
 import type { Span } from "./folds";
 import { Base, type Batched, batchedKey } from "./base";
-import { Bytes } from "./bytes";
 import { Fields } from "./fields";
 import { Lineage } from "./lineage";
-import { Owns } from "./owns";
 
 /** Rows whose collaborative fields a handler reads, each field with its declared kind. */
 export const rowsValidator = v.array(
@@ -131,8 +129,8 @@ export class Reads {
       const ref = new TextDecoder().decode(write.field);
       const held = based.get(ref);
       const key = batchedKey(record.counter, ref);
-      // A text's write is resolved whether or not the record read the field (a blind write, or
-      // the insert that starts it), and a later batch-mate's `B` folds it either way.
+      // A write is resolved whether or not the record read the field (a blind write, or the
+      // insert that starts it), and a later batch-mate's `B` folds it either way.
       if (write.edits.kind === "resolved")
         this.batch.set(key, {
           kind: "text",
@@ -141,18 +139,8 @@ export class Reads {
             base: write.base,
             pin: held?.pin ?? write.base,
             edits: write.edits.edits,
-          },
-        });
-      else if (held !== undefined && held.text === undefined)
-        this.batch.set(key, {
-          kind: "state",
-          own: {
-            counter: record.counter,
-            base: write.base,
             clock,
-            writer: this.writer,
-            edits: positionalEdits(write.edits),
-            fixes: held.fixes === undefined ? [] : Owns.parse(Bytes.of(held.fixes)),
+            merged: true,
           },
         });
       clock += writeMinted(write);

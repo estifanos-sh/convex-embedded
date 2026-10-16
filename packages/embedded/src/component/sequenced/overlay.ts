@@ -30,6 +30,11 @@ export class Overlay implements Nodes {
 
   drop(): void {}
 
+  /** Every page written, with its key. */
+  written(): (readonly [Key, Page])[] {
+    return [...this.#pages.values()].map((page) => [new Key(page.position, FRAME), page]);
+  }
+
   /** The order pages written. */
   pages(): OrderPage[] {
     return [...this.#pages.values()].flatMap((page) => (page.tree === "order" ? [page] : []));

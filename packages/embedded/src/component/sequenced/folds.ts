@@ -139,7 +139,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   async version(seq: number): Promise<number> {
     const held = this.#versions.get(seq);
     if (held !== undefined) return held;
-    const read = (await new Tops(this.db, this.field).at(seq)).seq;
+    const read = await new Tops(this.db, this.field).seq(seq);
     this.#versions.set(seq, read);
     return read;
   }
@@ -213,6 +213,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         pin: row.pin ?? row.base,
         edits: decodeResolved(Bytes.of(row.changes)),
         writer: owner,
+        clock: row.clock ?? 0,
+        merged: row.head === undefined,
       });
     }
     return out;

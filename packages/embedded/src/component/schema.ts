@@ -300,6 +300,11 @@ export default defineSchema({
         changes: v.optional(v.bytes()),
         /** A text record's floor, at which its writer's branch places it as its own. */
         pin: v.optional(v.number()),
+        /**
+         * A record of a kind other than text's first clock (0 for a Head), from which its writer's
+         * branch mints the items it places as its own.
+         */
+        clock: v.optional(v.number()),
         removed: v.optional(v.string()),
         entry: v.bytes(),
         /** An old-engine text's: what the entry erased and the text's length after it. */

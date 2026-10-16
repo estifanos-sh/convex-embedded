@@ -27,6 +27,9 @@
  *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
  * - `v2 below <records> <call> <trace.json>...` has a device push records that stood below the
  *   floor, a call at a time, after the text they read was rewritten, dropped and purged (§8.3);
+ * - `v2 kinds3 <kind> <writers> <steps> <every> <seed>...` types a field of another kind through the
+ *   component's path (`Base`, `Compile`, `Composite`) over an in-memory deployment, devices on the
+ *   v2 `Field`; every device must end on the head (`walker/composite.ts`);
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
  *   `walker/chains.ts`);
@@ -46,6 +49,7 @@ import { cost as kindsCost, Kinds } from "./walker/kinds";
 import { Chains } from "./walker/chains";
 import { MarkCost } from "./walker/markcost";
 import { Simulation } from "./walker/component";
+import { Kinds3 } from "./walker/composite";
 import { LazyB } from "./walker/lazyb";
 import { Head } from "./walker/head";
 import { Race } from "./walker/v2";
@@ -101,6 +105,12 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   for (const path of paths)
     process.stdout.write(
       `${JSON.stringify(await Simulation.below(path, Number(records), Number(call)))}\n`,
+    );
+} else if (command === "v2" && rest[0] === "kinds3" && rest.length > 5) {
+  const [, kind, writers, steps, every, ...seeds] = rest;
+  for (const seed of seeds)
+    process.stdout.write(
+      `${JSON.stringify(await Kinds3.run(kind ?? "", Number(writers), Number(steps), Number(every), Number(seed), Number(process.env.EMBEDDED_DIVERGE ?? 0)))}\n`,
     );
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);

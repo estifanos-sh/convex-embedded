@@ -29,6 +29,13 @@ export interface Folded {
   readonly edits: readonly Edit[];
   /** A writer the branch's writer succeeded by a reclaim, which placed it past the base. */
   readonly writer?: Writer;
+  /**
+   * The clock its ids are minted from, and whether it merged as authored (else a Head, minted
+   * under its Head writer from 0): a field of any kind but text mints its list items as it
+   * places them, from this walk.
+   */
+  readonly clock?: number;
+  readonly merged?: boolean;
 }
 
 /** A mark as a rich text renders it. */
@@ -184,6 +191,8 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
             base: row.base,
             pin: row.pin ?? row.base,
             edits: decodeResolved(Buffers.of(row.changes)),
+            clock: row.merged ? row.clock : 0,
+            merged: row.merged,
           });
     }
     return out;

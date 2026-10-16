@@ -22,7 +22,7 @@ import { Deployment, Device, field, type Outcome, short } from "./sim";
 const compareBytes = Values.bytes;
 
 /** The schemas the harness drives, by name, as the Rust half names them. */
-function named(name: string): Kind | undefined {
+export function named(name: string): Kind | undefined {
   const rich: Kind = { kind: "rich" };
   switch (name) {
     case "text":

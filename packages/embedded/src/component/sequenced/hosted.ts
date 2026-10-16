@@ -3,7 +3,8 @@ import type { Value } from "convex/values";
 import { Hasher } from "../../lib/digest";
 import { Domain } from "../../lib/domain";
 import { Writer } from "../../sequence/id";
-import { editBytes, minted } from "../../sequence/op";
+import { resolvedBytes } from "../../sequence/op";
+import { Mint } from "../../sequence/v2/mint";
 import type { Kind } from "../../sequence/schema";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Based } from "./answers";
@@ -130,10 +131,11 @@ export class Hosted {
       await this.#admit(ctx.db, admission, counter, clock + minted);
       return;
     } else {
-      const edits = Compile.edits(write, this.writer, clock);
-      changes = editBytes(edits);
+      const mint = new Mint(this.writer, clock);
+      const edits = await Compile.field(ctx.db, write, this.writer, mint);
+      changes = resolvedBytes(edits);
       count = edits.length;
-      mints = edits.reduce((sum, edit) => sum + minted(edit), 0);
+      mints = mint.clock - clock;
     }
     if (count === 0) return;
     await this.#admit(ctx.db, admission, counter, clock + mints);
@@ -146,7 +148,7 @@ export class Hosted {
       clock,
       merged: true,
       changes: Bytes.buffer(changes),
-      ...(read.fixes === undefined ? {} : { fixes: read.fixes }),
+      pin: read.base,
     });
   }
 }

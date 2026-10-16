@@ -31,6 +31,26 @@ export class Tops {
     return row.pages + (commands + 1) * (height + Segments.LEVELS);
   }
 
+  /**
+   * The seq of the newest version at or below `seq`, or of the oldest held when none is (the
+   * floor's, for a seq below it), of a field of any kind: its tops are not read.
+   */
+  async seq(seq: number): Promise<number> {
+    const row =
+      (await this.db
+        .query("versions")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
+        .order("desc")
+        .first()) ??
+      (await this.db
+        .query("versions")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
+        .first());
+    if (row === null)
+      throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
+    return row.seq;
+  }
+
   /** The newest version at or below `seq`: its seq and tops. */
   async at(seq: number): Promise<{
     readonly seq: number;

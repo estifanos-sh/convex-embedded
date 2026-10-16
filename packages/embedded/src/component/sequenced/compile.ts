@@ -21,9 +21,9 @@ import { Mint } from "../../sequence/v2/mint";
 import { Edit as Edit2 } from "../../sequence/v2/ops";
 import type { QueryCtx } from "../server";
 import type { Based } from "./answers";
+import { Composite } from "./composite";
 import { Frame } from "./frame";
 import { Bytes } from "./bytes";
-import { States } from "./states";
 
 /** The run's write of one field, and the `B` it read there. */
 export interface Written {
@@ -107,9 +107,11 @@ export class Compile {
       clock += writeMinted(write);
     }
     const compile = async (write: Written, author: Writer, from: number): Promise<Bytes2> =>
-      write.base.text === undefined
-        ? Compile.#state(Compile.edits(write, author, from))
-        : Compile.#text(await Compile.text(db, write, writer, new Mint(author, from)));
+      Compile.#text(
+        write.base.text === undefined
+          ? await Compile.field(db, write, writer, new Mint(author, from))
+          : await Compile.text(db, write, writer, new Mint(author, from)),
+      );
     const compiled: { readonly write: Written; readonly bytes: Bytes2 }[] = [];
     for (const write of writes)
       compiled.push({
@@ -128,8 +130,8 @@ export class Compile {
       authored.every(({ write, bytes }) => {
         const held = carried.get(write.field);
         if (held === undefined || held.base !== write.base.base) return false;
-        if (write.base.text !== undefined)
-          return held.text !== undefined && Bytes.equal(bytes.changes, held.text);
+        // A resolved record's edits name ids, which mean one place on every `B`, whatever its kind.
+        if (held.text !== undefined) return Bytes.equal(bytes.changes, held.text);
         const root = write.base.root;
         return (
           (!held.edits.some(positional) ||
@@ -154,9 +156,7 @@ export class Compile {
           Compile.#queued(
             write,
             0,
-            bytes.count === 0
-              ? Compile.#empty(write.base.text !== undefined)
-              : (await compile(write, head, 0)).changes,
+            bytes.count === 0 ? resolvedBytes([]) : (await compile(write, head, 0)).changes,
           ),
         );
     const run = new Set(writes.map((write) => write.field));
@@ -166,25 +166,15 @@ export class Compile {
           field,
           base: held.base,
           clock: 0,
-          changes: Compile.#empty(held.text !== undefined),
+          changes: resolvedBytes([]),
           removed: "",
           needs: held.base,
         });
     return { outcome: "head", queued };
   }
 
-  /** A field's edits as its row holds them, with how many commands they are. */
-  static #state(this: void, edits: readonly Edit[]): Bytes2 {
-    return { count: edits.length, changes: editBytes(edits) };
-  }
-
   static #text(this: void, edits: readonly Edit2[]): Bytes2 {
     return { count: edits.length, changes: resolvedBytes(edits) };
-  }
-
-  /** No edits, as a text's or any other kind's row holds them. */
-  static #empty(this: void, text: boolean): Uint8Array {
-    return text ? resolvedBytes([]) : editBytes([]);
   }
 
   /**
@@ -231,6 +221,48 @@ export class Compile {
       mint.clock = walk.clock;
       return edits;
     });
+  }
+
+  /**
+   * A write of a field of any kind but text compiled against its `B` (wave 3, model A): the run's
+   * value diffed against `B`'s field by the write law, its positions resolved to ids on the field
+   * the token's frame names under the record's writer, minting from `mint`. `B` folds `folded` of
+   * the writer's records, which the record stands after.
+   */
+  static async field(
+    this: void,
+    db: QueryCtx["db"],
+    write: Written,
+    writer: Writer,
+    mint: Mint,
+  ): Promise<Edit2[]> {
+    const { state, folded, base } = write.base;
+    if (write.kind === undefined || state === undefined)
+      throw new ConvexError({
+        code: "EMBEDDED_INVALID_ARGUMENT",
+        message: `the base of ${write.field} holds no field`,
+      });
+    const field = await Composite.open(db, write.field, write.kind, Bytes.of(state));
+    const placing = {
+      writer,
+      base,
+      pin: write.base.pin ?? base,
+      seq: FOLD + (folded ?? 0),
+      own: true,
+      names: false,
+    };
+    try {
+      const changes = Diff.edits(field, write.written, mint.writer, mint.clock);
+      return field.resolve(changes, placing, mint);
+    } catch (error) {
+      if (error instanceof EmbeddedError)
+        throw new ConvexError({
+          code: error.code,
+          message: error.message,
+          ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+        });
+      throw error;
+    }
   }
 
   /** The write law's changes: a plain text's hunk, or a rich text's hunk and then its marks. */
@@ -282,39 +314,5 @@ export class Compile {
       pin: write.base.pin,
       needs: write.base.needs,
     };
-  }
-
-  /**
-   * The run's write of one field compiled against its `B`, minting `writer`'s clock from `clock`.
-   * A write past a bound the record cannot hold (its commands, `fits`) is refused
-   * `EMBEDDED_INADMISSIBLE` `limitExceeded`, which the push settles the record as.
-   */
-  static edits(this: void, write: Written, writer: Writer, clock: number): Edit[] {
-    try {
-      const text = write.base.text;
-      if (text !== undefined) {
-        if (typeof write.written !== "string")
-          throw new ConvexError({
-            code: "EMBEDDED_INVALID_ARGUMENT",
-            message: `a text field ${write.field} was written a value that is not a string`,
-          });
-        return Diff.textChanges(text, write.written).map((change) => ({ path: [], change }));
-      }
-      if (write.kind === undefined || write.base.state === undefined)
-        throw new ConvexError({
-          code: "EMBEDDED_INVALID_ARGUMENT",
-          message: `the base of ${write.field} holds no state`,
-        });
-      const state = States.decode(write.kind, Bytes.of(write.base.state));
-      return Diff.edits(state, write.written, writer, clock);
-    } catch (error) {
-      if (error instanceof EmbeddedError)
-        throw new ConvexError({
-          code: error.code,
-          message: error.message,
-          ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
-        });
-      throw error;
-    }
   }
 }
