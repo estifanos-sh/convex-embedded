@@ -108,6 +108,10 @@ pub(crate) struct Feeds {
     /// deployment's record under this writer and counter is this store's only the answer tells.
     /// The answer stays unread until then, and the push lane sends meanwhile.
     waiting: BTreeSet<String>,
+    /// The fields whose snapshot the deployment refused to open under the capability named (its
+    /// log moved past it before the open landed): each opens again once a page discloses it
+    /// under another.
+    reopening: BTreeMap<String, Capability>,
 }
 
 impl Feeds {
@@ -450,6 +454,7 @@ impl Feeds {
         self.due.remove(reference);
         self.draining.remove(reference);
         self.redisclosing.remove(reference);
+        self.reopening.remove(reference);
         self.waiting.remove(reference);
         if let Some(feed) = self.held.remove(reference) {
             self.pinning.insert(reference.to_owned());
@@ -734,15 +739,28 @@ impl Feeds {
                 continue;
             }
             self.waiting.remove(&reference);
+            let current = self
+                .held
+                .get(&reference)
+                .and_then(|feed| feed.capability.as_ref());
+            if current.is_some() && self.reopening.get(&reference) == current {
+                deferred.insert(reference);
+                continue;
+            }
+            self.reopening.remove(&reference);
             self.installing = true;
             let installed = self.install_one(session, pushes, &reference).await;
             self.installing = false;
             match installed {
-                Ok(installed) => {
+                Ok((installed, true)) => {
                     tick.merge(installed);
                     self.due.remove(&reference);
                     self.subscribe(session, &reference)?;
                     tick.merge(self.drain(session, Some(&reference))?);
+                }
+                Ok((refused, false)) => {
+                    tick.merge(refused);
+                    deferred.insert(reference);
                 }
                 Err(error) if error.is_transient() => return Ok(tick),
                 Err(error) => {
@@ -752,6 +770,18 @@ impl Feeds {
             }
         }
         Ok(tick)
+    }
+
+    /// The deployment refused `reference`'s snapshot under `capability`: it opens again once a
+    /// page discloses the field under another, and the pages that disclose it are read again.
+    fn refuse(&mut self, reference: &str, capability: Capability) {
+        self.reopening.insert(reference.to_owned(), capability);
+        self.stale.extend(
+            self.pages
+                .iter()
+                .filter(|(_, references)| references.contains(reference))
+                .map(|(page, _)| page.clone()),
+        );
     }
 
     /// Whether a record of this replica pending in `reference` is one its push has not answered:
@@ -784,14 +814,14 @@ impl Feeds {
         session: &mut Session,
         pushes: &mut PushLane,
         reference: &str,
-    ) -> RemoteResult<RemoteTick> {
+    ) -> RemoteResult<(RemoteTick, bool)> {
         self.unsubscribe(session, reference);
         let Some((place, Some(capability))) = self
             .held
             .get(reference)
             .map(|feed| (feed.place.clone(), feed.capability.clone()))
         else {
-            return Ok(RemoteTick::default());
+            return Ok((RemoteTick::default(), true));
         };
         let held = place.clone();
         let pending = session.store.read(move |store| {
@@ -817,11 +847,21 @@ impl Feeds {
                 snapshot.open(&deployment, &replica, &pending, &capability),
             )
             .await?;
-        let FunctionResult::Value(opened) = opened else {
-            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &opened));
+        let opened = match opened {
+            FunctionResult::Value(opened) => opened,
+            // The log moved past the capability the open showed before it landed: as a refused
+            // feed read does, it waits for the page that discloses the field again.
+            refused @ FunctionResult::ConvexError(_) => {
+                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).describe());
+                self.refuse(reference, capability);
+                return Ok((tick, false));
+            }
+            failed @ FunctionResult::ErrorMessage(_) => {
+                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
+            }
         };
         let opened = Opened::decode(opened)?;
-        let installed = Self::stage(session, pushes, &mut tick, &snapshot, &opened, &place).await?;
+        let staged = Self::stage(session, pushes, &mut tick, &snapshot, &opened, &place).await?;
         let (closed, closing, at_close) = session
             .mutation_at(
                 pushes,
@@ -830,10 +870,21 @@ impl Feeds {
             )
             .await?;
         tick.merge(closing);
-        if !matches!(closed, FunctionResult::Value(_)) {
-            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &closed));
+        match closed {
+            FunctionResult::Value(_) => {}
+            // A hold the deployment refuses to close is one its next open, or a reset, ends.
+            refused @ FunctionResult::ConvexError(_) => {
+                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).describe());
+            }
+            failed @ FunctionResult::ErrorMessage(_) => {
+                return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
+            }
         }
         pushes.wait_for(at_close);
+        let Some(installed) = staged else {
+            self.refuse(reference, capability);
+            return Ok((tick, false));
+        };
         if let Err(what) = installed {
             tick.diagnostic(format!(
                 "field {reference}: its snapshot's root did not check: {what}"
@@ -853,7 +904,7 @@ impl Feeds {
             }
             tick.row(feed.place.changed());
         }
-        Ok(tick)
+        Ok((tick, true))
     }
 
     /// Reads the snapshot `opened` holds a page at a time, each staged in a transaction of its
@@ -866,7 +917,7 @@ impl Feeds {
         snapshot: &Snapshot<'_>,
         opened: &Opened,
         place: &Place,
-    ) -> RemoteResult<Result<Option<Vec<u64>>, String>> {
+    ) -> RemoteResult<Option<Result<Option<Vec<u64>>, String>>> {
         let mut after = 0;
         loop {
             let (page, read) = session
@@ -877,8 +928,15 @@ impl Feeds {
                 )
                 .await?;
             tick.merge(read);
-            let FunctionResult::Value(page) = page else {
-                return Err(function_result_error(WIRE_ENDPOINT_PULL, &page));
+            let page = match page {
+                FunctionResult::Value(page) => page,
+                refused @ FunctionResult::ConvexError(_) => {
+                    tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).describe());
+                    return Ok(None);
+                }
+                failed @ FunctionResult::ErrorMessage(_) => {
+                    return Err(function_result_error(WIRE_ENDPOINT_PULL, &failed));
+                }
             };
             let SnapshotPage { pages, next, done } = SnapshotPage::decode(page)?;
             if !done && next <= after {
@@ -906,7 +964,7 @@ impl Feeds {
                 )?)
             })?;
             if done {
-                return Ok(staged);
+                return Ok(Some(staged));
             }
         }
     }

@@ -786,10 +786,10 @@ const holdArgs = {
 /**
  * Open a snapshot: pin the head's tree under the opening replica's hold of the field, in place of
  * any its earlier open left, so collection keeps its pages and the log from its seq until the
- * device closes it or opens the field again. Its caller shows a capability of the field at or past
- * the log's floor; it answers the hold, its seq, its root, the pinned version's tops (a text's
- * `Roots`, empty for any other kind), the hold's capability, and which of the opener's `pending`
- * records it holds.
+ * device closes it or opens the field again. Its caller shows a capability of the field, at any
+ * seq, since the open serves the head and not the log; it answers the hold, its seq, its root, the
+ * pinned version's tops (a text's `Roots`, empty for any other kind), the hold's capability, and
+ * which of the opener's `pending` records it holds.
  */
 export const open = mutation({
   args: {
@@ -813,7 +813,9 @@ export const open = mutation({
     const doc = await new Fields(ctx.db).row(field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
     const capabilities = await Capabilities.open(ctx.db);
-    capabilities.check(identity, field, seq, cap, await new Floors(ctx.db).of(field));
+    // An open serves the head, not the log below it, so a capability of this caller and field
+    // discloses it at any seq: only a feed read past the floor is stale.
+    capabilities.check(identity, field, seq, cap);
     const hex = new Writer(Bytes.of(writer)).hex;
     const hold = await Snapshots.open(ctx.db, doc, hex);
     const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));

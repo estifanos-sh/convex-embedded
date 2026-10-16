@@ -955,11 +955,13 @@ vocabulary both sides share (`ADMISSION_CODES`, `lib/refusal.ts`: `limitExceeded
 `EmbeddedError.refusal` and the deployment's `data.refusal` name the same bound for the same
 write, a value past the inline bounds and a record past 256 commands among them; a value no
 record could spell (one its kind refuses, a set member outside its validator, an `_id` its base
-does not hold) is the caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A feed or
-snapshot read whose capability the deployment did not mint for the caller, field and seq, or
-minted at a seq the field's log no longer keeps, is that too, as is a first pin whose capability it
-did not mint for the caller and field (answered beside the push, never thrown), and carries its `refusal` from
-`CAPABILITY_CODES` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`). A write the
+does not hold) is the caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A feed read or a
+snapshot whose capability the deployment did not mint for the caller, field and seq, a feed read
+under one minted at a seq the field's log no longer keeps (a snapshot serves the head, not the log,
+so a capability of the caller and field at any seq discloses it), and a first pin whose capability
+it did not mint for the caller and field (answered beside the push, never thrown) are that too, and
+carry their `refusal` from `CAPABILITY_CODES` (`capabilityMissing`, `capabilityForeign`,
+`capabilityStale`, the last a feed read's alone). A write the
 deployment settled without applying rejects a same-id retry with its settlement code
 (`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
 `EMBEDDED_REPLAY_RECLAIMED`). An application error the deployment catches to settle a record or
@@ -1322,10 +1324,12 @@ lazy manifest (no seq, no capability) for a field no run read. Opening a page re
 their page membership whatever their fields hold. A device follows each field a held page discloses
 through the field's feed (`embedded:pull` `feed`): the canonical entries past the seq it holds, one
 answer page at a time, under the newest capability a page or a feed answer handed it, each answer
-handing the capability of the seq it reaches. A feed or snapshot read under no capability, another
-caller's or field's, or one minted at a seq below the log's floor is `EMBEDDED_INVALID_ARGUMENT`
-(`capabilityMissing`, `capabilityForeign`, `capabilityStale`), and a fresh page answer discloses the
-field again. A field the device never held, or one whose log is collected past the seq it holds,
+handing the capability of the seq it reaches. A feed read or a snapshot under no capability or
+another caller's or field's, and a feed read under one minted at a seq below the log's floor, is
+`EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`), and a
+fresh page answer discloses the field again; a device refused so reports it, keeps the field's
+snapshot owed and opens it again once a page discloses the field under another capability, and no
+refusal ends its replication. A field the device never held, or one whose log is collected past the seq it holds,
 installs a snapshot instead, as does one it holds at seq 0 and one whose feed answers nothing past
 the seq it holds under a capability past it, since the log keeps every entry from the floor up:
 `embedded:push` `open` pins the head's version under a hold (its seq, root and tops, and which of
