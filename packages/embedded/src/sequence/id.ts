@@ -11,7 +11,9 @@ export const WRITER = 17;
 export const ID = 25;
 
 const URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-const DIGITS = new Map(Array.from(URL, (digit, at) => [digit, at]));
+/** Each base64url digit's value by its character code, −1 for any other character. */
+const DIGITS = new Int8Array(128).fill(-1);
+for (let at = 0; at < URL.length; at++) DIGITS[URL.charCodeAt(at)] = at;
 
 export class Writer {
   readonly hex: string;
@@ -132,16 +134,20 @@ export class Id {
   /** The id an application's `_id` spells, in its one spelling, or `undefined`. */
   static parse(text: string): Id | undefined {
     if (text.length !== 34) return undefined;
+    const digit = (at: number): number => DIGITS[text.charCodeAt(at)] ?? -1;
     const bytes = new Uint8Array(ID);
     let at = 0;
     for (let index = 0; index < text.length; index += 4) {
-      const digits = Array.from(text.slice(index, index + 4), (digit) => DIGITS.get(digit));
-      if (digits.some((digit) => digit === undefined)) return undefined;
-      const [a = 0, b = 0, c = 0, d = 0] = digits.map((digit) => digit ?? 0);
+      const count = Math.min(4, text.length - index);
+      const a = digit(index);
+      const b = digit(index + 1);
+      const c = count > 2 ? digit(index + 2) : 0;
+      const d = count > 3 ? digit(index + 3) : 0;
+      if (a < 0 || b < 0 || c < 0 || d < 0) return undefined;
       bytes[at++] = (a << 2) | (b >> 4);
-      if (digits.length > 2) bytes[at++] = ((b & 15) << 4) | (c >> 2);
+      if (count > 2) bytes[at++] = ((b & 15) << 4) | (c >> 2);
       else if ((b & 15) !== 0) return undefined;
-      if (digits.length > 3) bytes[at++] = ((c & 3) << 6) | d;
+      if (count > 3) bytes[at++] = ((c & 3) << 6) | d;
     }
     return Id.decode(bytes);
   }

@@ -1188,6 +1188,14 @@ export class List {
     }
   }
 
+  /** Visit the items list `parent` renders, in order, building nothing. */
+  each(parent: Id | undefined, visit: (item: Id) => void): void {
+    this.list(parent)?.view.each((leaf) => {
+      const id = Id.decode(leaf.key);
+      if (id !== undefined) visit(id);
+    });
+  }
+
   /** The items list `parent` renders, in order. */
   items(parent: Id | undefined): Id[] {
     const held = this.list(parent);

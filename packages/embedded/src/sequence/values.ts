@@ -114,6 +114,11 @@ export class Values {
 
   static equal(a: Value | undefined, b: Value | undefined): boolean {
     if (a === undefined || b === undefined) return a === b;
+    // A string, a boolean, null or an int64 is equal exactly when its one encoding is.
+    if (typeof a === "string" || typeof a === "boolean" || typeof a === "bigint" || a === null)
+      return a === b;
+    // A number's encoding is its float64 bits: zero's sign counts, and only a NaN needs its bits.
+    if (typeof a === "number" && !Number.isNaN(a)) return Object.is(a, b);
     return Values.bytes(Values.encode(a), Values.encode(b)) === 0;
   }
 

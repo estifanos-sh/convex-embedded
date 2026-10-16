@@ -843,6 +843,20 @@ export class View {
     return Digest.tree({ id, level: held instanceof Block ? held.level : 0 });
   }
 
+  /** Visit every leaf in order, building nothing. */
+  each(visit: (leaf: Leaf) => void): void {
+    const stack: Slot[] = this.#top === undefined ? [] : [this.#top];
+    for (;;) {
+      const slot = stack.pop();
+      if (slot === undefined) return;
+      const held = slot.held;
+      if (held instanceof Block) {
+        const items = held.items;
+        for (let at = items.length - 1; at >= 0; at--) stack.push(items[at] as Slot);
+      } else visit(held);
+    }
+  }
+
   /** Every leaf in order: a whole-value read. */
   all(): Leaf[] {
     const out: Leaf[] = [];

@@ -12,7 +12,7 @@ import { CommitTsPlaceholder, type Value } from "convex/values";
 import { EmbeddedInadmissibleError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import { type Kind, Schema } from "./schema";
-import { Values } from "./values";
+import { type Fields, Values } from "./values";
 
 /** `,"_id":"…"`: a comma, the quoted key and its colon, and 34 base64url characters quoted. */
 const ID = 1 + 5 + 1 + 36;
@@ -41,7 +41,7 @@ export class Fits {
         for (const held of value) {
           const fields = Values.object(held);
           if (item?.kind === "map" && fields !== undefined) {
-            let count = Values.entries(fields).length;
+            let count = Fits.#present(fields);
             if (fields._id === undefined) {
               bytes += ID;
               count++;
@@ -95,10 +95,21 @@ export class Fits {
     if (value instanceof ArrayBuffer) return Fits.#tagged("$bytes", value.byteLength);
     if (value instanceof CommitTsPlaceholder) return 2 + Fits.#quoted("$commitTs") + 1 + 4;
     if (Array.isArray(value)) return 2 + Math.max(0, value.length - 1);
-    const keys = Values.entries(value).map(([key]) => key);
-    return (
-      2 + Math.max(0, keys.length - 1) + keys.reduce((sum, key) => sum + Fits.#quoted(key) + 1, 0)
-    );
+    let count = 0;
+    let bytes = 2;
+    for (const key in value)
+      if (value[key] !== undefined) {
+        count += 1;
+        bytes += Fits.#quoted(key) + 1;
+      }
+    return bytes + Math.max(0, count - 1);
+  }
+
+  /** How many of an object's fields are present. */
+  static #present(fields: Fields): number {
+    let count = 0;
+    for (const key in fields) if (fields[key] !== undefined) count += 1;
+    return count;
   }
 
   /** `{"<tag>":"<base64 of len bytes>"}`. */

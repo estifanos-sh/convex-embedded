@@ -129,7 +129,7 @@ function wrote(
 ): Value | undefined {
   let rendered: Value;
   try {
-    const changes = Diff.edits(field.project(), value, writer, clock.at);
+    const changes = Diff.edits(field, value, writer, clock.at);
     line(`field.${name}.diff`, editBytes(changes));
     const renumbered = Mint.renumber(changes, writer, clock.at);
     line(`field.${name}.renumbered`, editBytes(renumbered));

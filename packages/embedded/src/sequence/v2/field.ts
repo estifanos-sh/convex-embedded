@@ -19,17 +19,10 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar } from "../digest";
 import type { Id, Writer } from "../id";
 import { Key } from "../key";
-import {
-  type Change,
-  child,
-  type Edit as Positional,
-  type Path,
-  pathKey,
-  readPath,
-  writePath,
-} from "../op";
+import { type Change, child, type Edit as Positional, type Path, readPath, writePath } from "../op";
+import type { Base } from "../diff";
 import { type Kind, Schema } from "../schema";
-import { type Container as Held, Seq, State } from "../state";
+import type { Char, Member } from "../state";
 import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
@@ -139,6 +132,8 @@ class Node {
   /** Changed since it was last written, and so every container above it. */
   unsaved = true;
   root: Uint8Array = new Uint8Array(32);
+  /** What it renders, kept once read; never kept for one that holds a list. */
+  shown: Value | undefined;
 
   constructor(
     readonly path: Path,
@@ -163,12 +158,13 @@ class Node {
     out.dirty = this.dirty;
     out.unsaved = this.unsaved;
     out.root = this.root;
+    out.shown = this.shown;
     return out;
   }
 }
 
 /** A field's containers in tables a clone shares, so a version or a `B` costs a count. */
-export class Field {
+export class Field implements Base {
   #nodes = new Slots<Node>();
   /** Each list item's or tree node's container, by its id; its node names its list. */
   #items = new Ids();
@@ -259,6 +255,17 @@ export class Field {
     return at;
   }
 
+  /** The container at `path`, or none the field holds there. */
+  #find(path: Path): number | undefined {
+    let at = 0;
+    for (const step of path) {
+      const next = "key" in step ? this.#held(at).keys.get(step.key) : this.#item(at, step.item);
+      if (next === undefined) return undefined;
+      at = next;
+    }
+    return at;
+  }
+
   /** The container of list `handle`'s item `item`. */
   #item(handle: number, item: Id): number | undefined {
     const at = this.#items.floor(item);
@@ -291,6 +298,12 @@ export class Field {
 
   /** Mark `handle` changed, and the slot it fills in each container above it. */
   #touch(handle: number): void {
+    for (let at: number | undefined = handle; at !== undefined;) {
+      const node = this.#node(at);
+      if (Field.#lists(node.kind)) break;
+      node.shown = undefined;
+      at = node.parent?.[0];
+    }
     let at: number | undefined = handle;
     while (at !== undefined) {
       const node = this.#node(at);
@@ -861,64 +874,6 @@ export class Field {
     this.#nodes.push(node);
   }
 
-  /**
-   * The field as the write law reads a base (`Diff`): each container's visible content with its
-   * ids, at its path. A whole-value read, as the handler's is.
-   */
-  project(): State {
-    const state = new State(this.kind, false);
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
-      const node = this.#held(handle);
-      const body = node.body;
-      let held: Held;
-      switch (body.kind) {
-        case "text":
-          held = { kind: "text", chars: body.text.chars() };
-          break;
-        case "list": {
-          const seq = new Seq();
-          for (const sibling of body.list.siblings()) {
-            const items = body.list.items(sibling.parent);
-            for (const item of items) {
-              const at = seq.at.get(item.key);
-              if (at === undefined) seq.at.set(item.key, [sibling.parent]);
-              else at.push(sibling.parent);
-              const value = body.list.value(item);
-              if (value !== undefined) seq.values.set(item.key, value);
-            }
-            seq.lists.set(
-              sibling.parent?.key ?? "",
-              items.map((id) => ({ id, tag: [0, 0] as const })),
-            );
-          }
-          held = { kind: "seq", seq };
-          break;
-        }
-        case "map":
-          held = { kind: "map", fields: new Map(body.map.plain) };
-          break;
-        case "set":
-          held = {
-            kind: "set",
-            members: new Map(
-              body.set
-                .members()
-                .map((member) => [Key.text(member), { key: Key.of(member), value: member }]),
-            ),
-          };
-          break;
-        case "count":
-          held = { kind: "count", value: body.count };
-          break;
-        case "cell":
-          held = { kind: "cell", value: body.cell };
-          break;
-      }
-      state.boxes.set(pathKey(node.path), held);
-    }
-    return state;
-  }
-
   /** The value the field renders: a whole-value read. */
   value(): Value {
     return this.#render(0, 0);
@@ -996,6 +951,99 @@ export class Field {
       out.push(node);
     }
     return out;
+  }
+
+  /** Whether a container of `kind` holds a list, whose render is never kept. */
+  static #lists(this: void, kind: Kind): boolean {
+    if (kind.kind === "list" || kind.kind === "tree") return true;
+    return kind.kind === "map" && kind.fields.some(([, nested]) => Field.#lists(nested));
+  }
+
+  /** What container `handle` renders, kept once read: none for one that holds a list. */
+  #shown(handle: number): Value | undefined {
+    const node = this.#held(handle);
+    if (Field.#lists(node.kind)) return undefined;
+    if (node.shown !== undefined) return node.shown;
+    // A render past a bound is no render to compare with: the law runs and refuses the write.
+    try {
+      node.shown = this.#render(handle, 0);
+    } catch (error) {
+      if (error instanceof EmbeddedInadmissibleError) return undefined;
+      throw error;
+    }
+    return node.shown;
+  }
+
+  /** The container at `path`'s content, as the write law reads it (`Base`). */
+  #read(path: Path): Container | undefined {
+    const handle = this.#find(path);
+    return handle === undefined ? undefined : this.#held(handle).body;
+  }
+
+  chars(path: Path): readonly Char[] {
+    const body = this.#read(path);
+    return body?.kind === "text" ? body.text.chars() : [];
+  }
+
+  count(path: Path): number {
+    const body = this.#read(path);
+    return body?.kind === "count" ? body.count : 0;
+  }
+
+  cell(path: Path): Value | undefined {
+    const body = this.#read(path);
+    return body?.kind === "cell" ? body.cell : undefined;
+  }
+
+  set(path: Path): readonly Member[] {
+    const body = this.#read(path);
+    return body?.kind === "set"
+      ? body.set.members().map((value) => ({ key: Key.of(value), value }))
+      : [];
+  }
+
+  map(path: Path): ReadonlyMap<string, Value> {
+    const body = this.#read(path);
+    return body?.kind === "map" ? body.map.plain : new Map();
+  }
+
+  each(path: Path, parent: Id | undefined, visit: (item: Id) => void): void {
+    const body = this.#read(path);
+    if (body?.kind === "list") body.list.each(parent, visit);
+  }
+
+  item(path: Path, item: Id): Value | undefined {
+    const body = this.#read(path);
+    return body?.kind === "list" ? body.list.value(item) : undefined;
+  }
+
+  same(path: Path, written: Value): boolean {
+    const handle = this.#find(path);
+    const shown = handle === undefined ? undefined : this.#shown(handle);
+    return shown !== undefined && Values.equal(shown, written);
+  }
+
+  sameItem(path: Path, item: Id, written: Value): boolean {
+    const list = this.#find(path);
+    const handle = list === undefined ? undefined : this.#item(list, item);
+    const shown = handle === undefined ? undefined : this.#shown(handle);
+    return shown !== undefined && Field.#sameItem(shown, written);
+  }
+
+  /**
+   * Whether `written`, an item's value, holds what `shown` renders: its `_id` and `children` are
+   * the list's, never the item's own.
+   */
+  static #sameItem(this: void, shown: Value, written: Value): boolean {
+    if (!isObject(shown) || !isObject(written)) return false;
+    let held = 0;
+    for (const [key, value] of Object.entries(written)) {
+      if (key === "_id" || key === "children") continue;
+      held += 1;
+      const mine = shown[key];
+      if (mine === undefined || !Values.equal(mine, value)) return false;
+    }
+    return held === Object.keys(shown).length;
   }
 
   /** The list or tree at `path`, this field's own to change (to collect). */

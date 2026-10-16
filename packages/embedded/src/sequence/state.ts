@@ -9,6 +9,7 @@
 import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../lib/error";
+import type { Base } from "./diff";
 import { Id } from "./id";
 import { Key } from "./key";
 import { type Canon, child, type Path, pathKey } from "./op";
@@ -154,7 +155,7 @@ const mismatch = (what: string, path: Path): never => {
   );
 };
 
-export class State {
+export class State implements Base {
   readonly boxes = new Map<string, Container>();
   readonly retracted = new Set<string>();
 
@@ -195,6 +196,46 @@ export class State {
   text(path: Path): readonly Char[] {
     const container = this.get(path);
     return container?.kind === "text" ? container.chars : [];
+  }
+
+  chars(path: Path): readonly Char[] {
+    return this.text(path);
+  }
+
+  count(path: Path): number {
+    const container = this.get(path);
+    return container?.kind === "count" ? container.value : 0;
+  }
+
+  cell(path: Path): Value | undefined {
+    const container = this.get(path);
+    return container?.kind === "cell" ? container.value : undefined;
+  }
+
+  set(path: Path): readonly Member[] {
+    const container = this.get(path);
+    return container?.kind === "set" ? [...container.members.values()] : [];
+  }
+
+  map(path: Path): ReadonlyMap<string, Value> {
+    const container = this.get(path);
+    return container?.kind === "map" ? container.fields : new Map();
+  }
+
+  each(path: Path, parent: Id | undefined, visit: (item: Id) => void): void {
+    for (const atom of this.seq(path)?.list(parent) ?? []) visit(atom.id);
+  }
+
+  item(path: Path, item: Id): Value | undefined {
+    return this.seq(path)?.values.get(item.key);
+  }
+
+  same(): boolean {
+    return false;
+  }
+
+  sameItem(): boolean {
+    return false;
   }
 
   seq(path: Path): Seq | undefined {
