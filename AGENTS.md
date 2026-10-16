@@ -294,7 +294,7 @@ mutation found it, per kind:
 | Kind                | Value                                                                        | A write authors                                                                                                                                                                                                                                                                                                                                                                         |
 | ------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `text`              | a string                                                                     | a scalar diff: the common prefix and suffix are trimmed, and the window between is one hunk, a `Delete` of the base's scalars there and then an `Insert` of the value's, at the prefix's rank                                                                                                                                                                                           |
-| `text` with marks   | `{ text, marks: { from, to, key, value }[] }`, `from`/`to` character offsets | the text diff, then per key each maximal run of characters whose written mark differs from what renders there after the text diff (the base's marks on the characters it keeps, none on those it inserts): a `Mark` of the written value, or of none, which retracts the key, naming the scalars it covers (`covers`)                                                                   |
+| `text` with marks   | `{ text, marks: { from, to, key, value }[] }`, `from`/`to` character offsets | the text diff, then per key each maximal run of characters whose written mark differs from what renders there after the text diff (the base's marks on the characters it keeps, none on those it inserts): a `Mark` of the written value, or of none, which retracts the key, over a framed range of those characters                                                                   |
 | `count`             | a number                                                                     | a `Count` of the written value minus the base, an integer (`EMBEDDED_INVALID_ARGUMENT` otherwise); nothing when equal                                                                                                                                                                                                                                                                   |
 | `set`               | an array of members                                                          | a `Remove` of each member the base held that the value drops, then an `Add` of each member the base lacks, members compared by Convex's index key (`crates/sequence/src/key.rs`, convex-backend `crates/value/src/sorting.rs`), in Convex's value order, which is the order a set renders in                                                                                            |
 | `map`, `doc`        | an object                                                                    | per plain key: an `Assign` of each key whose value changed (compared by its one encoding, `Value::encode`), an `Unset` of each key the value drops; a plain value is replaced whole, and a key the schema declares a nested kind is diffed by that kind's law (a nested cell the value drops is cleared)                                                                                |
@@ -303,10 +303,12 @@ mutation found it, per kind:
 | `tree`              | an array of plain objects with `children`                                    | each node carries `_id` and nests its children under the reserved key `children`: the list law per sibling array, where a node whose parent changed is a move under its new parent, and a dropped `_id` retracts its subtree                                                                                                                                                            |
 
 This diff law has two implementations, held to one output byte for byte: the device's, in Rust
-(`crates/sequence/src/diff.rs`), which the device's field store (`crates/storage/src/fields`) runs
-against the overlay it holds when a mutation authors its record, and the deployment's, in TypeScript
-(`packages/embedded/src/sequence/diff.ts`), which compiles the run of a device's record against the
-same base (model A, below). A change to either is a change to both, and `tool bench --race merge`
+(`crates/sequence/src/diff.rs`), which reads the field itself, a container at a time by path
+(`Base`), and which the device's field store (`crates/storage/src/fields`) runs against the overlay
+it holds when a mutation authors its record, and the deployment's, in TypeScript
+(`packages/embedded/src/sequence/diff.ts`), which reads its `B` the same way (`Base`, which a text's
+folded view and any other kind's v2 `Field` implement) and compiles the run of a device's record
+against the same base (model A, below, `component/sequenced/compile.ts`). A change to either is a change to both, and `tool bench --race merge`
 holds the two ports to one output, line for line, over every kind's generated histories.
 
 A list of plain values (`e.list(v.id("blocks"))`, a row order) is its own identity: a dropped
@@ -335,17 +337,27 @@ list items with nested containers; rows hold the rest.
 
 The base `B` is the field as the mutation found it, read or not: a write with no read (a blind
 `patch`) compiles against the same `B` as a read-then-write. On the device it is the overlay the
-mutation runs on: canonical(S) and the replica's own pending records, ordered by the rank law. On
-the deployment it is canonical(S) read from the field's immutable copy (a plain text's) or bases
-(any other kind's), S the seq the device's run read the field at, with the replica's earlier
-records past it folded on as they settled by the walker on its branch: a merged record as authored,
-a Head'ed one as the deployment wrote it (its Head entry, queued or placed), a `none` or rejected
-one not at all, which is Convex's in-order mutation semantics (protocol §4.2, §4.4,
-`component/sequenced/base.ts`, `view.ts`), handed to the compile sealed by the deployment's secret, so the compile stands on
-exactly what the handler read. A mutation that writes a field more than once authors one record of
-it, from the base to the last value written, and a read of the row later in the same mutation
-returns the value written (Convex's read-your-writes). A write that leaves the value equal to its
-base authors nothing. A field the device holds only as a manifest, which no held query discloses,
+mutation runs on: canonical(S) with the replica's own pending records folded on in counter order,
+in memory only (`crates/storage/src/fields`). On the deployment a text's is `C_w(S) ⊕ fold(O)`
+(`component/sequenced/branch.ts`, `base.ts`): `C_w(S)` is the newest version at or below S
+(`versions`) with the entries of the batch S falls inside through S, the writer's own placed as
+they were placed and every other writer's applied, under the writer's own overrides; `O` is the
+writer's records from the record's `since` that canonical(S) lacks, each folded once, in counter
+order, at its own floor: a merged record as authored, a Head'ed one as the deployment wrote it (its
+Head entry, queued or placed), a `none` or rejected one not at all, which is Convex's in-order
+mutation semantics. Nothing recurses: no record is replayed at its own base. A base the floor has
+passed (a record its device authored before its pin landed, or after its pin was released) stands
+on the oldest version the field keeps, the floor's, and folds only what that version lacks. Any
+other kind's is the same law on its v2 `Field` (`component/sequenced/composite.ts`, `kinds.ts`):
+the newest version at or below S, read whole, with the log's entries through S stepped on (the
+writer's own placed as they were placed, every other writer's applied) and `O` folded on at each
+record's own floor. `B` is handed to the compile sealed by the deployment's secret, so the compile
+stands on exactly what the handler read: a text's as its folded view, any other kind's as a frame
+of the pages its folds changed over the version, which the compile opens, and as the value it
+renders, which the handler reads. A mutation that
+writes a field more than once authors one record of it, from the base to the last value written,
+and a read of the row later in the same mutation returns the value written (Convex's
+read-your-writes). A write that leaves the value equal to its base authors nothing. A field the device holds only as a manifest, which no held query discloses,
 has no base on the device, so a write to it is refused `EMBEDDED_FIELD_PENDING` ("Disclosure"): the
 query that reads it is what authorizes the device to hold it. A `replace` names every collaborative
 field (`EMBEDDED_INVALID_ARGUMENT` otherwise, as Convex refuses a missing field), so no field is
@@ -354,25 +366,25 @@ under the row's lineage, the value it seeds being that field's first write. A re
 256 commands on the device and the deployment alike (`EMBEDDED_INADMISSIBLE` `limitExceeded` past
 that). A mutation that throws on the device authors nothing.
 
-A device's record carries, for each field it writes, its `fieldRef`, the seq S its edits stand on,
-the root of the view it authored them on, and its edits; the batch it is pushed in
-(`embedded:push`) runs its replicated mutation once on the deployment, and the run decides it
-(model A, protocol §2.2, §4.4). A positional edit is a place in that view, so the same edit on
-another state is another write. The view's root names its identity-bearing visible state: any kind but a
-plain text's is its visible root (§2.5), which the device's store reads through a pager that
-remembers what it hashed, so it rehashes only what changed; a plain text's is its view as pieces
-of canonical(S), each named by its position there, and runs of the ids its pending records minted,
-under canonical(S)'s visible root (`text::pieces`, `text/pieces.ts`), which the device reads off
-the walker's merge of its pending records and the deployment off its fold, at the cost of those
-records, never the text:
+A device's record carries its counter, its first clock and `since` (the oldest of its replica's
+records unresolved when it was authored), and for each field it writes its `fieldRef`, the seq S
+its edits stand on and its edits; the batch it is pushed in (`embedded:push`) runs its replicated
+mutation once on the deployment, and the run decides it (model A, protocol §2.2, §4.4). Edits are
+in resolved-identity form (`crates/sequence/src/v2/ops.rs`, `sequence/v2/ops.ts`), resolved on the
+view they were authored on: an insert names its left and right origins and mints its ids, a list
+or tree placement names its origins by placement key and a move mints its new placement's key in
+the same walk, and a delete, mark or retraction is a framed range, exactly the identities visible
+in that view between its first and last, two ids however fragmented what lies between. An id names
+one place on every state, so a record carries no view root, and the same bytes on another `B` are
+the same write:
 
-| Law     | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Base    | The run's reads of a collaborative field answer its `B` at the seq the device's run read it at: the record's for a field it writes, the push's for one it only read, and the head for one the device did not name, with `B`'s root, sealed with it: canonical(S)'s as its log entry carries it where nothing folds on it, and otherwise its fold's, a plain text's pieces and any other kind's hashed by a pager the batch's later reads carry on from. Plain reads answer the deployment's state.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| Merge   | When every field the record writes with a positional edit (an insertion, deletion, mark, placement, retraction or move) has a `B` whose root is the root of the view the record was authored on, the run's compile of it against that `B` (the write law under the record's writer and clock) is the record's edits for that field byte for byte, and the run writes no field the record does not carry, the record's edits become canonical as authored: its field's sequencer places them on the record's writer's branch, merged with every other writer's entry since S. Equal positional edits on a `B` of another root (an own record Head'ed, a record its device dropped as doomed that merged, a push Convex retried after a batch placed its writer's records) are a Head, never a merge at a shifted place; a keyed edit (an assignment, a set's member, a count's difference, a cell's value) means the same on any `B`, so key-addressed kinds merge across bases as before (protocol §2.2). |
-| Head    | Otherwise the run's writes stand: each field's compile, its ids minted at the push under the record's Head writer (`0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0 and never renamed, is placed on the record's writer's branch as that writer's own, as an entry the deployment names that carries `headOf` (the record's writer and counter); every field the record wrote gets one, empty where the run left it as `B` held it, and the device archives the version it showed as a `rejected` revision once the entry lands. A run that writes nothing a field does not already hold is `none`: its plain writes apply, and the device archives the same way.                                                                                                                                                                                                                                                                                                               |
-| Refusal | A handler that throws settles its record `rejected`, and a run that crosses a Convex limit or a record bound alone `EMBEDDED_INADMISSIBLE` `limitExceeded`: either writes nothing but the receipt, spends the record's counter, and the device archives its version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| Hosted  | A mutation no device ran (internal, scheduled, cron, a client's direct call) writes with the same `patch`: each field it writes is compiled against the head (`sequencer.hosted`), and authored as a record of that field's hosted writer (`0x02 ‖ H(author, lp("hosted") ‖ lp(field))`) that the field's sequencer places at the head in the mutation's own transaction (`sequencer.write`), so every query run after the mutation reads its write, as Convex's read-your-writes holds. That placement writes no queue entry or record row, and collects below the floor only when it writes a new base of the copy, leaving collection to the batches and to the floor pass it schedules otherwise, so a hosted write reads and writes what moves the field's value (its head row, tree and rendered value) and its writer's admission row, and nothing a push or a pin writes. A device's record never authors as it.                                                                                  |
+| Law     | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Base    | The run's reads of a collaborative field answer its `B` at the seq the device's run read it at: the record's for a field it writes, the push's for one it only read, and the head for one the device did not name. A text's `B` carries its frame, sealed with it (`component/sequenced/frame.ts`): the version it stands on, its order's top, the order pages `B` changed, and its overrides, own-authored-delete marks and aliases, which the compile opens, reading every other order page by its exact key or through `ids` at that version. Plain reads answer the deployment's state.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Merge   | When the run's compile of every field the record writes against that field's `B` (the write law, its changes resolved on `B` under the record's writer and clock) is the record's edits for that field byte for byte, and the run writes no field the record does not carry, the record's edits become canonical as authored: its field's sequencer places them on the record's writer's branch, merged with every other writer's entry since S. Ids never move between states, so the same bytes on another `B` are the same write, and a record that stood on a state the deployment does not hold (an own record Head'ed, a record its device dropped as doomed) resolves to other ids there and Heads. A keyed edit (an assignment, a set's member, a count's difference, a cell's value) means the same on any `B`, so key-addressed kinds merge across bases as before (protocol §2.2).                                                                                                           |
+| Head    | Otherwise the run's writes stand: each field's compile, its ids minted at the push under the record's Head writer (`0x02 ‖ H(author, lp("head") ‖ lp(writer) ‖ u64be(counter))`) from clock 0 and never renamed, is placed on the record's writer's branch as that writer's own, as an entry the deployment names that carries `headOf` (the record's writer and counter); every field the record wrote gets one, empty where the run left it as `B` held it, and the device archives the version it showed as a `rejected` revision once the entry lands. A run that writes nothing a field does not already hold is `none`: its plain writes apply, and the device archives the same way.                                                                                                                                                                                                                                                                                                             |
+| Refusal | A handler that throws settles its record `rejected`, and a run that crosses a Convex limit or a record bound alone `EMBEDDED_INADMISSIBLE` `limitExceeded`: either writes nothing but the receipt, spends the record's counter, and the device archives its version. A text record whose placement alone crosses a Convex limit at the head is placed as a Head of its Head writer that writes nothing (`component/sequenced/place.ts`), never in part: its plain writes stand, and its device archives its version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Hosted  | A mutation no device ran (internal, scheduled, cron, a client's direct call) writes with the same `patch`: each field it writes is compiled against the head (`sequencer.hosted`), and authored as a record of that field's hosted writer (`0x02 ‖ H(author, lp("hosted") ‖ lp(field))`) that the field's sequencer places at the head in the mutation's own transaction (`sequencer.write`), so every query run after the mutation reads its write, as Convex's read-your-writes holds. A text's write resolves on the head itself, opened lazily, so its hosted read loads none of its order. That placement writes no queue entry or record row and collects nothing below the floor, leaving the floor to the floor pass it schedules (`sequencer.floor`), so a hosted write reads and writes what moves the field's value (its head row and version, and another kind's rendered value) and its writer's admission row, and nothing a push or a pin writes. A device's record never authors as it. |
 
 The hosted write laws:
 
@@ -388,13 +400,26 @@ The hosted write laws:
 A write's cost is linear in the value, never quadratic: the handler holds and writes the whole
 value, as Convex rewrites the whole row, so the compile scans the base and the value, and the
 engine work (ops, ids, bytes) is bounded by the scalars, members or keys that changed. A keystroke in
-a large plain text is one scan and one hunk. A push reads `B` from immutable documents: the newest
-base at or below S and the log past it (a plain text's copy composes a cover of its spans), with
-the writer's own records it authored the record on (those pending on its device then, from their
-rows) folded on; a batch names the replica's pending records once, and each record's
-`B` folds on only the batch-mates since the record before it read the field. A field of any kind
-but plain text is held whole on the deployment, within the inline bounds (`fits`), so its `B` and
-compile cost the value (finding 49).
+a large plain text is one scan and one hunk. A text's `B` reads immutable documents, never anything
+a batch writes: one `versions` row; its view pages (and a rich text's mark view pages) whole, a
+level at a time, since the handler reads the whole value; its order lazily (`Descent`), each
+position a step, a fold or the compile resolves costing the order path to it, read by exact key or
+through `ids` at the version, never the whole order; at most one log page; and `O`, the writer's
+own records it authored the record on (those pending on its device then), from their `records`
+rows by field, writer and counter, or the writer's fold cursor. A push reserves each record's reads
+by that law before it runs it (`Tops.reserve`): the version's stored view pages, plus
+`(commands + 1) × (h + LEVELS)`, `h` the order's height and `LEVELS` the `ids` levels. A call its
+meter cut hands its fold on as the writer's fold cursor (`folds`, `sequencer.fold`): a root over
+the pages the fold changed, in the writer's own space over the shared tree, so a drain folds each
+record once, whatever the calls it is cut into. A field of any other kind is read whole, within the
+inline bounds (`fits`): its `B` is the newest version at or below S (`Kinds`), every page it
+reaches read a level of its trees at a time, the log past it stepped on (the writer's own entries
+placed as its own, every other applied) and `O` folded on (`Composite.read`), handed to the compile
+as a frame of the pages it changed and to the handler as the value it renders; a push reserves the
+version's pages for it. Its pages pack its small containers into its directory's rows ("App tables
+and the component"), so it costs about its stored bytes over the page budget in documents. A batch
+names the replica's pending records once, and each record's `B` folds on only the batch-mates since
+the record before it read the field.
 
 Authorization is ordinary code in the application's query and mutation handlers: a query returns
 the fields it may, and every write is the application's own mutation, which checks access again.
@@ -408,19 +433,28 @@ There is no conflict inspection surface. A read of a collaborative field returns
 and nothing else: no listing of concurrent writes, no `basis` and no resolution that names one. An
 application that wants to show or settle a conflict keeps the facts it needs in its own rows. A
 field's sequencer orders every record it places once, in the field's log (the canonical order, by
-`seq`), and these laws decide the merged value from it (`crates/sequence/src/lanes.rs`,
-`state.rs`):
+`seq`), and these laws decide the merged value from it (`crates/sequence/src/v2`,
+`src/sequence/v2`):
 
 - Keyed slots: a cell, a map key and a set member render the last write the canonical order places
   on them, an `Assign`, `Unset`, `Add`, `Remove`, `Cell` or `Clear`, whichever writer authored it;
   an unset key and a cleared nested cell render absent. A count sums the differences its records
   carry: each is placed at the head as the count it reaches there.
-- Positions: a text's scalars and a list's or tree's items are placed by Eg-walker's replay of the
-  field's log with `FugueMax` placement, and two writes into one gap are ordered by the rank law
-  (protocol §2.8): canonical events by `seq`, a replica's own unsequenced records after every
-  sequenced event, in their author's order, and an own record once answered at its `seq`. A
-  replica may re-key an event as it learns its place and never reorders two. A scalar or item
-  deleted renders nothing and still anchors its neighbours.
+- Positions: a text's scalars and a list's or tree's placements are integrated into the field's
+  order tree by FugueMax from the origins their records resolved, and two writes into one gap are
+  ordered by the rank law (protocol §2.8): canonical entries by `seq`, a replica's own unsequenced
+  records after every sequenced entry, in their author's order, and an own record once answered at
+  its `seq`. A replica may re-key a record as it learns its place and never reorders two. A
+  scalar or item deleted renders nothing and still anchors its neighbours, a tombstone in the order
+  until collection drops it ("Retention and recovery").
+- Branches: a writer's branch is the shared order with its own overrides. Where FugueMax put one of
+  its items after a tombstone the shared order puts after it, the item's run carries its place in
+  its author's branch (`under`), and a delete the writer authored is kept on the runs it took
+  (`authored`), even one another writer's delete got to first; its later records resolve and place
+  on that branch (`sequence/v2/frame.ts`). Both expire at the floor of the record that reads them,
+  the lowest base among its writer's records pending when it was authored, so the device and the
+  deployment frame every record alike, and a run an override carries or names is never purged while
+  the override stands.
 - Placements: the sequencer then applies the laws no position states, as fixup ops of the same
   entry (`fixup`): an item two moves placed renders at the newest placement and the others are
   taken out; a retracted item is taken out of every placement and never renders again, a tree node
@@ -428,9 +462,11 @@ field's sequencer orders every record it places once, in the field's log (the ca
   reverted, the node placed back where it stood before it (at the root when that is now under it).
   A device's view makes the same repairs on its own records and keeps each with the record it
   authored on it (`Fix`), so a later replay stands where the record did.
-- Marks: a mark covers exactly the scalars its author marked, named by id (`covers`): a scalar
-  deleted since renders nowhere, and one inserted among them since is not covered. Per scalar and
-  key, the mark latest in canonical order renders, and one of no value renders the key absent.
+- Marks: a mark covers exactly the scalars visible in its `B` between its range's first and last:
+  a scalar deleted since renders nowhere, and one any writer inserts among them later is not
+  covered. Per scalar and key, the mark latest in canonical order renders, and one of no value
+  renders the key absent. A rich text holds them as a view tree of runs beside its text's
+  (`sequence/v2/marks.ts`).
 - Retired containers: an edit of a retracted item's fields applies to its container, which is kept
   for its life, and renders nothing, as the item does not.
 
@@ -455,7 +491,8 @@ they hold, so no op lands by position alone.
   `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(lineage) ‖ lp(field)))`, where the row's lineage is the id the replica that inserted it
   offline minted for it, else its hosted id. A replica that inserts a row names its fields itself,
   in the commit that inserts it; any other field it holds only once a page discloses it, under the
-  name the page gives. There are no aliases.
+  name the page gives. A `fieldRef` has no aliases; the writer aliases a reclaim adds live inside a
+  field's state ("Retention and recovery").
 - Row lineage: an id inside a collaborative value (a `v.id` its validator declares, in a cell, a
   list, a set, a nested object, or a tree node's `children`) is written into the record's bytes as
   the row's lineage id: the id the replica that inserted the row offline minted for it, else its
@@ -657,22 +694,41 @@ the deployment, never of delivery order or of the path it arrives by (`component
 ### App tables and the component
 
 An app row holds only the fields the application declared. Every piece of protocol state lives
-in the component: each collaborative field's head, log and copy, keyed by its `fieldRef`; the
+in the component: each collaborative field's head, log and versions, keyed by its `fieldRef`; the
 lineage id of a row a replica inserted offline; each replica's admission row; pages and holders.
 Nothing is added to an app table's schema.
 
 - A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
-  its kind, its seq, its sequencer's state, and for a plain text its visible tree's top page. Its
-  log (`logPages`, one immutable page a sequencer batch), its immutable copy (a text's `bases` and
-  `spans`, any other kind's whole-state `states`) and a text's other pages (`treePages`) are
-  documents of their own. Only a placement writes a field's head row: a sequencer batch, or a
-  hosted write in its own transaction; a push writes its own records and queue rows and its
-  replica's admission row, and reads only what no other push or batch writes. A hosted write's
-  record has no row or queue entry; a replica's record, merged or Head, stays, since that replica's later pushes fold on it
-  while its device names it pending: once a push moves the replica's release point (the lowest counter its device still
-  names, kept on the admission row), the push's wake (or, when the push wakes nothing, a job of
-  its own) deletes the records below it, a metered slice at a time, so a push spends
-  nothing on it but that point.
+  its kind and seq, the row and name it renders under, and its version's tops: a text's `roots`
+  (the order's, the view's, a rich text's mark view's, and the field's aliases), its standing
+  overrides and marks (`tracks`) and the view pages its tops reach; any other kind's `tops`
+  (`Field.persist`: its directory's top and the next page container) and every page they reach.
+  Everything else is documents of its own, written once and never changed: each version
+  (`versions`, one a batch: a text's `roots`, any other kind's `tops`); its order and view pages
+  (`orderPages`, `viewPages`), each version of a
+  node a row at its tree position, `(field, space, position, from)`, a parent naming its children's
+  exact keys, so a reader follows keys from a root and reads no range a batch writes; its id index
+  (`ids`), a row a writer's bucket of clocks at one level as a version left it, naming the page that
+  holds each piece (`component/sequenced/segments.ts`, `ids.ts`), so an id at version V is one read
+  a level; each version's retirement entry, naming the rows it replaced (`pageRetirements`); and each
+  writer's fold cursor (`folds`); and every field's log (`logPages`, one page a sequencer batch).
+  A field of any other kind is its containers' trees under a directory, a view tree of one entry a
+  container or sibling list, keyed by its path, whose level-0 pages close about every page budget
+  (24 KiB) by their entries' bytes (`Digest.sized`). A container whose level-0 pages fit the budget
+  lives in its entry, a map's or set's as its leaves and top digest, a text's or sibling list's as
+  its pages, so the directory's rows pack small containers as they pack its entries; past the
+  budget it takes rows of its own, and moves back as it shrinks. A view leaf's bytes that its data
+  or its nested container gives back (a value's digest, a nested container's slot root, a tree
+  node's children's tree) are left out of every stored page and restored on open, so a field's
+  stored bytes are about its values, ids and keys. Only a placement writes a field's head row and its
+  version: a sequencer batch, or a hosted write in its own transaction; a push writes its own
+  records and queue rows and its replica's admission row, and reads only what no other push or
+  batch writes. A hosted write's record has no row or queue entry; a replica's record, merged or
+  Head, stays, since that replica's later pushes fold on it while its device names it pending: a
+  push that moves the replica's release point (the lowest counter its device still names, kept on
+  the admission row) carries it on its first queue row, and the batch that places that row deletes
+  the replica's records below it as far as its meter allows (`component/sequenced/release.ts`), a
+  later move taking the rest, so a push spends nothing on it but that point.
 - A snapshot hold (`snapshots`) is one a replica and field: a replica's open of a field replaces
   the hold its earlier open left, so a retried or abandoned open pins collection no further than
   the replica's newest.
@@ -688,24 +744,28 @@ Nothing is added to an app table's schema.
   wrote that nothing placed. A record of
   any other field writes nothing to the app row, so it runs again no query that reads only the
   row.
-- Beside each field's head, the component keeps what a hosted read of its row renders
-  (`rendered`, `component/sequenced/rendered.ts`): the field's `fieldRef`, its head's seq and its
-  value, filed under its row's table, hosted id and field name, and, for a row a replica inserted,
-  the lineage id it minted. The value is a string (a text's own, any other kind's Convex JSON)
-  held in the documents of a tree (`sequenced/rope.ts`): leaves of at most 1,024 scalars under
-  interior nodes naming at most 32 children and their scalar counts, every leaf at one depth, so no
+- A text's value is its head's view: the view tree holds the visible content and its digest
+  together, so a placement splices the view leaves it changes and rehashes their path, and nothing
+  holds the value a second time. Beside the head of a field of any other kind, the component keeps
+  what a hosted read of its row renders (`rendered`, `component/sequenced/rendered.ts`): the
+  field's `fieldRef`, its head's seq and its value, filed under its row's table, hosted id and field
+  name; and for a row a replica inserted, whatever its fields, the lineage id it minted. The value is
+  a string (Convex JSON) held in the documents of a tree (`sequenced/rope.ts`): leaves of at most
+  1,024 scalars under interior nodes naming at most 32 children and their scalar counts, every
+  leaf at one depth, so no
   value is bounded by a document. The transaction that starts a field writes its first (empty at
-  seq 0), and every placement that moves it splices what changed in its transaction: a text's own change, any other kind's the splices between its JSON before and after
-  (content-defined chunks matched by patience diff, `sequenced/splices.ts`), each reading the
-  nodes on its path and rewriting those it changes, so a batch writes what it changed and a
-  logarithmic path, never the whole value. A batch reads every node only where it needs the whole
-  text (a new base of the text's copy, a searched text's copy). The insert of a minted row files
-  its lineage. No push reads them, so they meet only the placements of their own field and the
-  hosted reads.
+  seq 0), and every placement that moves it splices what changed in its transaction: the splices
+  between its JSON before and after (content-defined chunks matched by patience diff,
+  `sequenced/splices.ts`), each reading the nodes on its path and rewriting those it changes, so a
+  batch writes what it changed and a logarithmic path, never the whole value. The insert of a
+  minted row files its lineage. No push reads them, so they meet only the placements of their own
+  field and the hosted reads.
 - A hosted read of replicated rows (a query, a page run) reads every collaborative field of its
-  rows at its head from those documents, one call a read batch of rows (`sequencer.render`) and
-  one index range a row whatever its fields: each row's lineage, and each field's `fieldRef`,
-  seq, value and the capability the page discloses. A mutation's reads answer
+  rows at its head, one call a read batch of rows (`sequencer.render`): each row's lineage and its
+  other kinds' fields in one index range of `rendered`, its texts' heads in one range of `heads`
+  (`by_table_and_rowid_and_name`), and each text's view pages from its head's tops by their exact
+  keys, a level at a time (a rich text's marks also read the order pages its marks' ends stand in):
+  each field's `fieldRef`, seq, value and the capability the page discloses. A mutation's reads answer
   each field's `B` ("Fields"), read ahead for a batch's records in the call that admits them
   (`sequencer.prepare`). A push names the seq of every field its device's run read (every field
   of each row it read, as a mutation builds them all) or wrote blindly, and each is read at that
@@ -798,7 +858,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   titles agree once the device holds what the deployment does (`tool bench --venue backend
 --workloads search`). A plain text's edit is indexed by what it changed: each insertion or
   removal the overlay takes records its window, the text before and after it widened on either
-  side to the nearest character that is not alphanumeric (`Chars`, `fields/text.rs`), and only
+  side to the nearest character that is not alphanumeric (`window`, `fields/shared.rs`), and only
   the terms whose count those windows moved, the row's length and the totals are read and
   written. So indexing an edit reads and writes keys bounded by the words it changed, never by
   the text's length or its terms; a text built whole (a snapshot, a repair that replaced a
@@ -870,16 +930,17 @@ seq it read each one at, which its run on the deployment reads as `B`.
 ### Read cost laws
 
 A collaborative field is read whole, as Convex reads a column: a read costs the value it returns
-and a logarithmic factor, never the field's hidden or deleted history. On the device a plain text's
-overlay is resident and its canonical text is read from its copy, and a field of any other kind is
-held whole, within the inline bounds (`crates/storage/src/fields`). A decoded field is a cache over
-its pages, as a block is: the device holds both within one budget, the block cache's (8 MiB on a
-phone and in the browser, 32 MiB elsewhere), least recently used first, and a field that leaves is
-read again from its pages; one with a record pending or a snapshot installing never leaves, and the
-one in use stays even alone past the budget. On the deployment a query
-reads a field's rendered value from its rope at the head ("App tables and the component"), and a
-mutation's run its `B` ("Fields"). A rich text's marks are held per scalar as they render, so a
-read of one renders the runs it returns and no mark history.
+and a logarithmic factor, never the field's hidden or deleted history. On the device every field is
+held on the v2 engine as the pages of its canonical version under a generation
+(`crates/storage/src/fields`, `paged.rs`), and a mutation's overlay folds the pending records on in
+memory. A decoded field is a cache over its pages, as a block is: the device holds both within one
+budget, the block cache's (8 MiB on a phone and in the browser, 32 MiB elsewhere), least recently
+used first, and a field that leaves is read again from its pages; one with a record pending or a
+snapshot installing never leaves, and the one in use stays even alone past the budget. On the
+deployment a hosted read reads a text's view pages at the head and any other kind's rendered value
+from its rope ("App tables and the component"), and a mutation's run its `B` ("Fields"). A rich
+text's marks are a view tree of runs beside its text's, so a read of one renders the runs it
+returns and no mark history.
 
 ### Errors
 
@@ -1182,7 +1243,7 @@ contract): `control`, which every worker hears, carries only a term's `lead` and
 task that opened it; and each follower's pair (`worker:<id>`), one handle on each side, carries
 everything else. A `MessagePort` cannot cross a `BroadcastChannel`, and a `SharedWorker` hub would
 need a fallback where it is missing, so the pairs are named channels. Nor can a `SharedWorker` hold
-the store: measured (`audit/sharedworker.md`, 2026-10-08), Chromium exposes no `Worker` in a
+the store: measured (2026-10-08), Chromium exposes no `Worker` in a
 `SharedWorker`, and WebKit's nested store worker dies with the page whose connection started it.
 
 | Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -1238,6 +1299,16 @@ transaction, so a reopened entry's result never shrinks before it grows. The pag
 only whether it answered and where a later page continues it, never a second copy of its part. A
 page that arrives costs that page, never the whole list; a read costs the result it returns.
 
+A result holds a collaborative value by reference: any value of it equal to a collaborative value
+the run read at seq S, or to a member of one, is answered as where it stands in the result and the
+field and seq it names (`resultFields`), never its bytes, which the field's feed already carries;
+the device reads it from its own field store at exactly S (`field.read`, the canonical version
+without its pending records), and its watch loads until the field reaches S, so the answer is still
+the deployment's copy at its snapshot. A device's own write reads back at once, online and offline,
+as a Convex optimistic update does: a watch whose run read a field holding a record of this replica
+the deployment has not placed back answers from its local evaluation, as it does for a plain field
+its pending write changed (`field.ahead`, read for every field the run read in one call).
+
 A page answers from its rows and each collaborative field's head ("App tables and the component"),
 read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica
 inserted offline, and each field's `fieldRef`, the seq its head stands at and, for a field the run
@@ -1252,11 +1323,15 @@ handing the capability of the seq it reaches. A feed or snapshot read under no c
 caller's or field's, or one minted at a seq below the log's floor is `EMBEDDED_INVALID_ARGUMENT`
 (`capabilityMissing`, `capabilityForeign`, `capabilityStale`), and a fresh page answer discloses the
 field again. A field the device never held, or one whose log is collected past the seq it holds,
-installs a snapshot instead: `embedded:push` `open` pins the head under a hold (its seq and root,
-and which of the device's pending records it already holds), `embedded:pull` `snapshot` pages its
-visible state (a plain text's leaf pages, any other kind's state as the canonical ops that build it
-from an empty field), and `close` releases it once installed; the device then follows the feed from
-the hold's seq.
+installs a snapshot instead, as does one it holds at seq 0 and one whose feed answers nothing past
+the seq it holds under a capability past it, since the log keeps every entry from the floor up:
+`embedded:push` `open` pins the head's version under a hold (its seq, root and tops, and which of
+the device's pending records it already holds), `embedded:pull` `snapshot` pages it, each page
+`key ‖ page` in the engine's page codec, an order page carrying only the opener's own writers'
+overrides and marks (a text's order, view and mark view pages; any other kind's directory pages and
+the pages of each container that has rows of its own, the rest travelling in its directory's
+entries, `Kinds.snapshot`), and `close` releases it once installed; the device then follows the
+feed from the hold's seq.
 
 A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is
 a Convex query subscription, which Convex runs again at a snapshot whenever what it read changes,
@@ -1323,34 +1398,54 @@ a call: its first record to queue a write schedules it for every record the call
 running under a term (`Driver`, `component/sequenced/driver.ts`), places every field's queue in
 batches: a query lists every queue at once (a snapshot read that meets no push), each field with
 records and no batch running starts one, and each batch is one transaction that places its records
-at the head, each merged on its writer's branch, and writes one immutable log page, the field's own
-state and its head row once for the batch. The driver stops only by clearing its row under its
+at the head, each merged on its writer's branch, writes one immutable log page, the field's own
+state and its head row once for the batch, and deletes the replica records below a release point
+its records carried ("App tables and the component"). The driver stops only by clearing its row under its
 term, then lists once more, and resumes for a record queued before its stop; a record queued after
 it wakes a fresh driver. No push reads anything a batch writes, so pushes conflict with nothing.
 The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:
 `sequencerBatch`, `sequencerListing`, `sequencerRelay`, `snapshotPages`, `snapshotBytes`,
 `copyRebase`, `copySpan`); everything else is metered against Convex's own limits (`Meter`).
 
-Each batch keeps what a later push needs to read its `B` from immutable documents: a plain text's
-copy (`bases` of its whole text, written once the spans since the newest weigh as much as the text,
-and level-L `spans` composing `copySpan` batches each), and any other kind's whole canonical state
-(`states`, written once the entries logged since the newest base weigh as much as it). Two bases are
-kept; the log is kept from the oldest, never past a queued record's `needs` (the oldest seq its
-placement reads), an open snapshot's seq, or the lowest pin a replica holds of the field; the floor
-then stands on the newest base at or below it (a text's copy base, any other kind's state), which is
-kept with the spans and log past it, so canonical state at every seq from the floor up is built. A
-batch collects the log pages, spans and bases below that floor as much as its meter leaves room for.
-A field's floor is a row of its own (`floors`), which only a batch and the floor pass write: the
-pass runs on an event that may let the floor move with no batch to move it (a pin released, a hold
-closed, a hosted write) and writes nothing while a record of the field is queued, so no hosted
-write or push meets the floor. A batch reads the queue only below where the pins and holds let
-its floor go, since a pinned replica's records need nothing below its pin, so a push of one meets
-no batch's floor read; a text's collection below a floor runs in slices of its own, handed the
-floor, reading no head, pin or queue.
+Each batch writes its field's version, once for the batch: the pages its placements changed, as
+new rows of their positions at its seq, one `versions` row, one log page, the head row, and one
+retirement entry naming the page rows (and a text's `ids` rows) the version replaced; nothing
+written is changed again, so a later push reads its `B` from documents a batch only adds to past
+its head. A text's batch places on its order and view (`component/sequenced/place.ts`), any other
+kind's on its v2 `Field` opened whole (`composite.ts`, `Kinds.write`), a hosted write the same in its
+own transaction. A field keeps the newest version at or below its floor and everything past it, so
+canonical state at every seq from the floor up is built: the floor is the lowest of its pins, its open snapshots' seqs and its queued records'
+`needs` (the oldest seq a placement reads), and never moves down. A field's floor is a row of its
+own (`floors`), which only a batch and the floor pass write: the pass (`sequencer.floor`) runs on an
+event that may let the floor move with no batch to move it (a pin released, a hold closed, a hosted
+write) and writes nothing while a record of the field is queued, so no hosted write or push meets
+the floor. A batch reads the queue only below where the pins and holds let its floor go, since a
+pinned replica's records need nothing below its pin, so a push of one meets no batch's floor read.
+A field's collection below a floor runs in metered slices of its own (`sequencer.collect`,
+`component/sequenced/retention.ts`), handed the floor and reading no head, pin or queue: the rows
+the retirement entries at or below the floor's version name, then those entries, the versions and
+log pages below it, and the fold cursors standing below the floor. A row a version replaced is read
+by no version from that one on, so collection never takes a row a retained version reads.
+
+Inside a text, a list or a tree, collection is a causal event (`component/sequenced/drops.ts`,
+`sequence/v2/collect.ts`). When a batch moves the floor, every writer's overrides and marks at or
+below it expire, and a tombstone whose delete and `named` watermark the floor has passed, and that
+no queued record names (`named`: an insert's origins and a range's ends, filed when the record is
+queued and unfiled when it is placed), is dropped by an entry of the deployment's writer at its own
+seq, which takes it out of every view from that seq on, on every replica. A record standing below
+the drop reads through it: its right origin is the first placement after it that no drop took out.
+A dropped run's bytes are purged once the floor has passed its drop and its `named` watermark (the
+newest seq a placement made it readable at as an origin, or as a tombstone in the gap an insertion
+point opens), unless an override carries or names it: the items it parents take its place under its
+parent, and no origin naming it is rewritten. A device applies drops from its feed and purges on
+its own events, once no pending record of its own stands below; when either side purges changes
+no result.
 
 A deleted row's fields are collected whole (`detached`, `component/sequenced/detached.ts`): each
 field its row's deletion detached is deleted by a pass of its own, its head first, so every path
-that finds a field by its head reads it as gone from the first slice, then its log, copy, bases, tree pages and garbage, rendered rope, and its hosted writer's admission row. Each
+that finds a field by its head reads it as gone from the first slice, then its floor, log,
+versions, fold cursors, id index, pages and retirement entries, the ids its queued records named,
+rendered rope, and its hosted writer's admission row. Each
 slice is one mutation, bounded by its meter, that schedules the next with `ctx.scheduler`; nothing
 collects them from a caller. The pass never runs while a pin or a snapshot hold of the field
 stands or a record of it waits in the queue: it waits, with nothing scheduled, for the event that
@@ -1361,11 +1456,13 @@ revision of the row is kept ("Settlement and durability", Retention). The row's 
 (`insertions`, `mints`) is kept, so no later row claims it.
 
 A replica pins each field its device holds (`pins`, `component/sequenced/pins.ts`): every push
-carries, for each field whose pin the deployment holds otherwise, the lowest base among the
-device's unresolved records of the field, or the seq it holds the field at when it has none, so no
-record the device may still push, offline or behind a slow push, stands below it. The pins are a
-table of their own that only the replica's pushes write, and a batch reads them only below where
-its floor would move, so no push meets a batch. A pin moves only up, and only by an event, never by
+carries, for each field whose pin the deployment holds otherwise, the lowest floor among the
+device's unresolved records of the field (a record's floor is its base, and a text record's the
+lowest base among its writer's records pending when it was authored, which its `B` folds), or the
+seq it holds the field at when it has none, so no record the device may still push, offline or
+behind a slow push, stands below it. The pins are a table of their own that only the replica's
+pushes write, and a batch reads them only below where its floor would move, so no push meets a
+batch. A pin moves only up, and only by an event, never by
 time: its device raises it once the feed's `kept` (the oldest seq the field keeps but for pins)
 passes it, a field leaving the device releases it, and every pin of a replica that will never push
 again goes with it: one a push of whose writer is answered `reclaimed` or `acked`, and one its device retired
@@ -1379,37 +1476,38 @@ device keeps only the pins the deployment took, in its store (`FieldPins`), so a
 raises or releases a pin of a field it no longer holds, and no pin stays behind its replica; a
 replica the store takes on (a clear, a partition move) holds none of another's and pins every field
 it holds. A refused first pin is held nowhere: as a refused feed read does, its device reads the
-pages that disclose the field again and pins it once one discloses it under another capability. A pin covers the branch a
-later `B` loads: each of the device's pending records holds it at its floor: its own base, or lower, the
-floor of a record pending when it was authored, which its `B` places at that floor (the device's
-`floor`, the deployment's `Folds.resume`), so no frame a pending record's `B` folds falls below it. An
-offline replica so holds the floor where it left it: the field keeps the log, spans and bases
-written past its pin until it returns. A `B` reads its writer's own records from their rows, kept
-while a record its device may still send names them, never the other writers' entries between
-them, and a batch places a
+pages that disclose the field again and pins it once one discloses it under another capability. A
+pin covers the branch a later `B` loads: each of the device's pending records holds it at its
+floor, the lowest of its own base and the floors of the records pending when it was authored, which
+its `B` places at those floors (the device's `floor`, the deployment's `Folds.resume`), so no
+record a pending record's `B` folds falls below the pin. An offline replica so holds the floor where
+it left it: the field keeps every version, page and log entry written past its pin until it
+returns. A `B` reads its writer's own records from their rows, kept while a record its device may
+still send names them, never the other writers' entries between them, and a batch places a
 writer's consecutive records on one branch, replaying the log past the branch's floor once. A
-branch never loads below the floor: a writer's entry standing on an older base,
-or a record whose pin was released or never landed, stands on the floor's state, so a device naming
-its pending records wrongly changes only its own outcome, never what the sequencer can place. A plain text's visible tree is content-addressed
-pages (`treePages`, its top page inline in the head row): a batch writes the pages its records
-dirty and deletes the ones it supersedes, or queues them as `garbage` while a snapshot holds the
-tree, collected once the last hold closes. A snapshot hold (`snapshots`) is ended by an event,
-never a timer: its device's `close`, its next `open`, or a reset.
+branch never loads below the floor: a writer's entry standing on an older base, or a record whose
+pin was released or never landed, stands on the floor's state, so a device naming its pending
+records wrongly changes only its own outcome, never what the sequencer can place. A snapshot hold
+(`snapshots`) pins its version's rows, and is ended by an event, never a timer: its device's
+`close`, its next `open`, or a reset.
 
-The device holds one lineage per field: its canonical branch, verified per answer page (each op's
-expected ids, then the root), its own pending records, and for a plain text its copy; it installs a
-snapshot page by page under the field's next generation and swaps it in once the root checks,
-carrying its pending records over (the ones the open holds leave, the rest are authored again on
-the snapshot), and re-roots whenever nothing is pending (`crates/storage/src/fields`). A field of
-every kind is stored as one checkpoint of its canonical version (its pages and tops) and the steps
-past it (`[FieldSteps]`, `fields/steps.rs`): each answer page's entries as they changed the
-canonical version (another writer's ops by id, an own record or Head with the placing and mint it
-was placed with) and the pin its expiry and purge ran at, which an open replays on the
-checkpoint. A new checkpoint is written once the steps since the last weigh as much as it wrote,
-so an answer page stores what its entries changed, never the pages they dirty, and an open replays
-at most one checkpoint's weight. A pending record's lazy after-image reads the checkpoint its
-version stood on and the steps through that version; that checkpoint's pages and steps stay until
-no such record names it.
+The device holds one lineage per field (`crates/storage/src/fields`): its canonical version, the
+shared tree its feed builds with its replica's own unexpired overrides and marks, verified per answer
+page (each op's expected ids, then the root); and its own pending records, each its resolved edits
+on its base and the records before it, folded on in memory into the overlay a handler reads. A
+field of every kind is stored as one checkpoint of its canonical version (its pages and tops, under
+the field's generation, `paged.rs`) and the steps past it (`[FieldSteps]`, `fields/steps.rs`): each
+answer page's entries as they changed the canonical version (another writer's ops by id, an own
+record or Head with the placing and mint it was placed with) and the pin its expiry and purge ran
+at, which an open replays on the checkpoint. A new checkpoint is written once the steps since the
+last weigh as much as it wrote, so an answer page stores what its entries changed, never the pages
+they dirty, and an open replays at most one checkpoint's weight. It installs a snapshot page by
+page under the field's next generation and swaps it in once the root checks, carrying its pending
+records over (the ones the open holds leave, the rest are authored again on the snapshot); a
+snapshot's switch or a reclaim writes a checkpoint. A pending record's after-image is rendered only
+when an archive asks for it, from the checkpoint its version stood on and the steps through that
+version, one replay serving every record authored on it; that checkpoint's pages and steps stay
+until no such record names it.
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row as the restoring mutation's record, and the field's log keeps every
@@ -1436,9 +1534,18 @@ one way, and none is lost or pushed twice:
   state, and held for the next batch. The device keeps counting its records where it was; the wire
   counts the fresh writer's from 0 (`Replica.base`, the counter of its first record, which a push,
   a snapshot's `pending` and `held`, and a feed's entries of the writer are translated by). A
-  moved record whose view named the old writer's ids of the records before it settles Head when
-  its base no longer reads as that view: the deployment's run of its handler stands and its
-  after-image is archived.
+  moved record whose renamed ids resolve otherwise on its `B` on the deployment settles Head: the
+  deployment's run of its handler stands and its after-image is archived.
+- The fresh writer takes the old one's frame, and no run moves. A field's reclaims are a map from
+  each retired writer to the writer holding its frame now (`Aliases`, `sequence/v2/aliases.ts`,
+  `crates/sequence/src/v2/aliases.rs`), resolved as each pair is added, so a chain of reclaims is
+  one lookup; every own-run test reads a run's author through it, and a version's tops carry it, so
+  the head, every version and snapshot, and the device's canonical version hold the same. The
+  retired writer's overrides and marks become the fresh writer's. The device adds its pair in the
+  rotation's transaction; the deployment adds it to the head at the first batch placing a record
+  of the fresh writer, and to every `B` of it, from the writers its root pushed as before
+  (`ancestry`, filed by each writer's first admitted push). A reclaim costs its overrides, marks and
+  pairs, never the order.
 - The replica it left is retired: the rows lane opens every page again under the fresh one and asks
   the deployment to remove the old one's pages, holders and pins (`rows.remove`, which the
   deployment also starts at the answer). The store holds no pin of the fresh replica (`FieldPins`
@@ -1564,11 +1671,12 @@ sizes (history × marks, table × lookups, keys × pages), including the distinc
 as well as the history. A quadratic path found in existing code is a bug, never a slow path to
 live with.
 
-Each behaviour has one implementation. Placing records is the sequencer's (`Sequencer`, `Placer`,
-in the batch that places them); the device applies canonical entries and snapshots and compiles
+Each behaviour has one implementation. Placing records is the sequencer's (`Place` for a text,
+`Composite` for any other kind, in the batch that places them); the device applies canonical entries and snapshots and compiles
 nothing for any other writer. The engine has two ports and no third, `crates/sequence` on the
 device and `src/sequence` on the deployment, held to one output line for line by `tool bench
---race merge` (the walker over every trace and generated history, and model A over every kind's).
+--race merge` (the v2 engine over every trace and generated history, and model A and the v2 field
+over every kind's).
 A second implementation standing beside the product one as a "reference" or "oracle" is dead
 code, and dead code is deleted.
 
