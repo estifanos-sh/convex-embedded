@@ -833,8 +833,8 @@ class Bench(Command):
         for table in stats.health():
             if table.rows:
                 self.output.table(table)
-        checks = Checks.open(ran.written, stats)
-        if checks.rows:
+        checks = Checks.open(ran.written, stats, ran.red)
+        if checks.rows or checks.silent:
             self.output.table(checks.table())
         return checks
 
@@ -890,6 +890,9 @@ class Bench(Command):
                 # counted result: the next workload still runs, and the race fails once every one
                 # has.
                 check = workload in self.CHECKS or bool(self.TYPISTS.fullmatch(workload))
+                report = prefix.with_name(f"{prefix.name}.backend.{scale}.{workload}.json")
+                # An earlier run's report would stand in for one this run never wrote.
+                report.unlink(missing_ok=True)
                 runner = build / (
                     "revisions.mjs"
                     if workload == "revisions"
@@ -911,7 +914,6 @@ class Bench(Command):
                 if code:
                     red.append(f"{scale} {workload}")
                 name = f"{scale} {workload}"
-                report = prefix.with_name(f"{prefix.name}.backend.{scale}.{workload}.json")
                 windows.append((name, *self.timed(report, (started, time.time()))))
                 if target.database is not None and counted is not None:
                     revisions[name] = Revisions.read(target.database).since(counted)

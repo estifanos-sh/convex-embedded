@@ -22,11 +22,16 @@ class Checks:
     # (window, report) for every report that carries a check.
     rows: tuple[tuple[str, dict[str, Any]], ...]
     functions: Functions
+    # The checks whose process failed, by window: each is red whatever its report says.
+    red: frozenset[str]
+    # The red checks that wrote no report.
+    silent: tuple[str, ...]
 
     @classmethod
-    def open(cls, written: list[Path], functions: Functions) -> Checks:
-        """Read the check reports among `written`; a check that wrote none is skipped."""
+    def open(cls, written: list[Path], functions: Functions, red: list[str]) -> Checks:
+        """Read the check reports among `written`; a red check that wrote none is kept as such."""
         rows: list[tuple[str, dict[str, Any]]] = []
+        named: set[str] = set()
         for path in written:
             try:
                 report = json.loads(path.read_text())
@@ -34,17 +39,23 @@ class Checks:
                 continue
             if isinstance(report, dict) and isinstance(report.get("check"), dict):
                 row = report["rows"][0]
-                rows.append((f"{row['scale']} {row['workload']}", report))
-        return cls(tuple(rows), functions)
+                name = f"{row['scale']} {row['workload']}"
+                named.add(name)
+                rows.append((name, report))
+        silent = tuple(name for name in red if name not in named)
+        return cls(tuple(rows), functions, frozenset(red), silent)
+
+    def passed(self, name: str, report: dict[str, Any]) -> bool:
+        return bool(report["check"]["pass"]) and name not in self.red
 
     @property
     def failures(self) -> list[str]:
         """Return each red check's first failures."""
         return [
-            f"{name}: {', '.join(report['check']['failures'][:3])}"
+            f"{name}: {', '.join(report['check']['failures'][:3]) or 'its process failed'}"
             for name, report in self.rows
-            if not report["check"]["pass"]
-        ]
+            if not self.passed(name, report)
+        ] + [f"{name}: it wrote no report" for name in self.silent]
 
     def window(self, name: str) -> tuple[float, float] | None:
         return next(
@@ -94,7 +105,7 @@ class Checks:
             rows.append(
                 (
                     (name, "label"),
-                    ("pass", "green") if check["pass"] else ("red", "red"),
+                    ("pass", "green") if self.passed(name, report) else ("red", "red"),
                     (self.ms(visible.get("p50")), ""),
                     (self.ms(visible.get("p99")), "dim"),
                     (f"{calls:.1f}", ""),
@@ -109,6 +120,9 @@ class Checks:
                     (str(idle), ""),
                 ),
             )
+        rows.extend(
+            ((name, "label"), ("red", "red"), *(("-", "dim"),) * 12) for name in self.silent
+        )
         return Table(
             (
                 "check",

@@ -17,6 +17,8 @@ import { WsDialer } from "../src/node/socket";
 import type { Incoming, Outgoing, Transfer } from "../src/storage/transfer";
 import type { FileSurface } from "../src/storage/types";
 import type { Setting } from "./search";
+import { Device } from "./device";
+import { Verdict } from "./verdict";
 
 const attach = makeFunctionReference<"mutation">("attachments:attach");
 const list = makeFunctionReference<"query">("attachments:list");
@@ -69,7 +71,8 @@ type Report =
   | { done: "stored"; files: { n: number; id: string }[]; errors: string[] }
   | { done: "settled"; idle: boolean; state: string; posts: number }
   | { done: "read"; rows: Listed[]; digests: (string | null)[]; errors: string[] }
-  | { done: "closed" };
+  | { done: "closed" }
+  | { done: "failed"; error: string };
 
 /**
  * The `files` product check (AGENTS.md "Files"), on three devices, each a process of its own on
@@ -134,6 +137,8 @@ export class FilesCheck {
       network,
       posts,
     );
+    const me = new Device(replica, settleMs);
+    me.watch();
     await replica.open(true);
     const stops = [replica.watch<Listed[]>(list, { run }, () => {})];
     const seen = new Map<number, number>();
@@ -232,7 +237,7 @@ export class FilesCheck {
           send({
             done: "settled",
             idle,
-            state: JSON.stringify(replica.state()).slice(0, 600),
+            state: me.reason ?? JSON.stringify(replica.state()).slice(0, 600),
             posts: tripped,
           });
         } else if (order.go === "read") {
@@ -262,10 +267,11 @@ export class FilesCheck {
   async parent(script: string, fileBytes: number): Promise<void> {
     const { url, scale, out, settleMs, guardMs } = this.setting;
     let stage = "start";
-    const guard = setTimeout(() => {
-      console.error(`bench stalled past its guard at: ${stage}`);
-      process.exit(2);
-    }, guardMs);
+    const verdict = new Verdict(out, scale, "files");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     const children = Array.from({ length: DEVICES }, (_, index) =>
@@ -285,12 +291,11 @@ export class FilesCheck {
     const waiting: (() => void)[] = [];
     for (const [index, child] of children.entries()) {
       child.on("exit", (code) => {
-        if (code !== 0) {
-          console.error(`device ${index} exited ${code} at ${stage}`);
-          process.exit(1);
-        }
+        if (code !== 0) verdict.fail(`device ${index} exited ${code} at ${stage}`);
       });
       child.on("message", (report: Report) => {
+        if (report.done === "failed")
+          verdict.fail(`device ${index} failed at ${stage}: ${report.error}`);
         reports[index]!.push(report);
         for (const wake of waiting.splice(0)) wake();
       });

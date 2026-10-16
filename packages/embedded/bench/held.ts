@@ -10,6 +10,7 @@ import * as files from "./linear/local/files";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
+import { Verdict } from "./verdict";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -75,10 +76,11 @@ export class HeldCheck {
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     let stage = "start";
-    const guard = setTimeout(() => {
-      console.error(`bench stalled past its guard at: ${stage}`);
-      process.exit(2);
-    }, guardMs);
+    const verdict = new Verdict(out, scale, "held");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
@@ -163,7 +165,10 @@ export class HeldCheck {
       device.idle().then(() => true),
       new Promise<false>((resolve) => setTimeout(() => resolve(false), settleMs)),
     ]);
-    if (!idle) failures.push(`pending: the device to settle its writes within ${settleMs} ms`);
+    if (!idle)
+      failures.push(
+        `pending: the device to settle its writes within ${settleMs} ms${device.fault === undefined ? "" : `: ${device.fault}`}`,
+      );
     const keystrokes = device.settled.filter(
       (settled) => String(settled.function).endsWith(":edit") && settled.outcome === "applied",
     );
@@ -239,7 +244,9 @@ export class HeldCheck {
         device.idle().then(() => true),
       )) === undefined
     )
-      failures.push(`unmade: the device to settle its writes within ${settleMs} ms`);
+      failures.push(
+        `unmade: the device to settle its writes within ${settleMs} ms${device.fault === undefined ? "" : `: ${device.fault}`}`,
+      );
     const expected = JSON.stringify([10, 11]);
     const numbers = (rows: Attached) => JSON.stringify(rows.map((row) => row.n));
     const deployed = numbers((await hosted.query(attachments, { run: jotted })) as Attached);

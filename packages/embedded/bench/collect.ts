@@ -10,6 +10,7 @@ import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
 import type { Setting } from "./search";
+import { Verdict } from "./verdict";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const edit = makeFunctionReference<"mutation">("notes:edit");
@@ -56,10 +57,11 @@ export class CollectCheck {
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     let stage = "start";
-    const guard = setTimeout(() => {
-      console.error(`bench stalled past its guard at: ${stage}`);
-      process.exit(2);
-    }, guardMs);
+    const verdict = new Verdict(out, scale, "collect");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();
@@ -109,7 +111,10 @@ export class CollectCheck {
     const saved = (await device.mutation(save, { id: first })) as Shape & { revId: string };
     const other = (await device.mutation(save, { id: second })) as Shape & { revId: string };
     const settled = await idle();
-    if (!settled) failures.push("write: the device never went idle");
+    if (!settled)
+      failures.push(
+        `write: the device never went idle${device.fault === undefined ? "" : `: ${device.fault}`}`,
+      );
     await wait("the device's writes to land", async () => {
       const shown = (await hosted.query(get, { id: first })) as Shape | null;
       return shown?.text === saved.text && shown.plain === saved.plain;

@@ -75,6 +75,9 @@ export class Replica {
   /** Totals of the spans the client published, by `name` and `name.attribute`. */
   readonly split = new Map<string, number>();
 
+  /** The latest refusal a watch answered, for a workload that reports why it stalled. */
+  refused: string | undefined;
+
   /** Each `settled` event the client's ticks published, in order. */
   readonly settled: Attributes[] = [];
 
@@ -126,8 +129,9 @@ export class Replica {
         let answer: T | undefined;
         try {
           answer = watch.localQueryResult();
-        } catch {
+        } catch (error) {
           // A refused page is reported to its watch and asked again until it lands.
+          this.refused = String(error).slice(0, 300);
           return false;
         }
         if (answer === undefined || !settled(answer)) return false;
@@ -151,7 +155,8 @@ export class Replica {
       let answer: T | undefined;
       try {
         answer = watch.localQueryResult();
-      } catch {
+      } catch (error) {
+        this.refused = String(error).slice(0, 300);
         return;
       }
       if (answer !== undefined) answered(answer);
@@ -181,6 +186,17 @@ export class Replica {
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
     return this.opened().connection.get();
+  }
+
+  /**
+   * Why the device is not replicating, read off its connection: the error its local runtime
+   * failed with, or its replication blocked or ended with.
+   */
+  get fault(): string | undefined {
+    if (this.client === undefined) return undefined;
+    const { local, replication } = this.client.connection.get();
+    const held = local.status === "failed" ? local : replication;
+    return "error" in held ? `${held.error.code}: ${held.error.message}` : undefined;
   }
 
   /** Resolves once replication is online with nothing queued: every write has settled. */

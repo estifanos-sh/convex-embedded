@@ -10,6 +10,8 @@ import type { GenericId } from "convex/values";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { Device } from "./device";
+import { Verdict } from "./verdict";
 
 /**
  * The `revisions` product check: AGENTS.md's recovery laws ("Settlement and durability") on three
@@ -98,9 +100,11 @@ type Report =
   | { done: "dropped"; errors: string[] }
   | { done: "appended"; errors: string[] }
   | { done: "restored"; revId: string; note: Note | null; errors: string[] }
-  | { done: "settled"; idle: boolean }
+  | { done: "settled"; idle: boolean; fault?: string | undefined }
   | { done: "read"; note: Note | null; revisions: Listed[]; errors: string[] }
-  | { done: "closed" };
+  | { done: "closed" }
+  /** The device could not go on: what it was doing, and why it is not replicating. */
+  | { done: "failed"; error: string };
 
 const now = () => performance.timeOrigin + performance.now();
 const sorted = (_: string, held: unknown): unknown =>
@@ -120,21 +124,29 @@ async function device(index: number): Promise<void> {
   const run = env.EMBEDDED_CHECKS_RUN!;
   const replica = new Replica(join(stores, `revisions-${run}-d${index}`, "store.db"), url!);
   const send = (report: Report) => process.send!(report);
+  const me = new Device(replica, settleMs);
+  me.watch();
   await replica.open(true);
-  const held = await replica.until<{ page: { _id: GenericId<"notes"> }[] }>(
-    list,
-    { run, paginationOpts: { numItems: 1, cursor: null } },
-    (answer) => answer.page.length === 1,
+  const held = await me.within(
+    () => "the run's note to land",
+    replica.until<{ page: { _id: GenericId<"notes"> }[] }>(
+      list,
+      { run, paginationOpts: { numItems: 1, cursor: null } },
+      (answer) => answer.page.length === 1,
+    ),
   );
   const id = held.page[0]!._id;
   let shown = "";
   replica.watch<Note | null>(get, { id }, (note) => (shown = note?.text ?? ""));
   // The device holds the note's revisions as it holds its rows: through a page that reads them.
   replica.watch<Listed[]>(revisions, { id }, () => {});
-  await replica.until<Note | null>(
-    get,
-    { id },
-    (note) => note !== null && Array.from(note.text).length >= scale,
+  await me.within(
+    () => `the note's text to land (it shows ${Array.from(shown).length} of ${scale} characters)`,
+    replica.until<Note | null>(
+      get,
+      { id },
+      (note) => note !== null && Array.from(note.text).length >= scale,
+    ),
   );
   let random = 7 + index * 7919;
   const pick = (bound: number) => {
@@ -221,7 +233,7 @@ async function device(index: number): Promise<void> {
           replica.idle().then(() => true),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
         ]);
-        send({ done: "settled", idle });
+        send({ done: "settled", idle, ...(idle ? {} : { fault: me.reason }) });
       } else if (order.go === "read") {
         let note: Note | null = null;
         let listed: Listed[] = [];
@@ -248,10 +260,12 @@ async function parent(): Promise<void> {
     stage.at = at;
     console.error(`revisions: ${at} at ${Math.round(now() - began)} ms`);
   };
-  const guard = setTimeout(() => {
-    console.error(`bench stalled past its guard at: ${stage.at}`);
-    process.exit(2);
-  }, guardMs);
+  const verdict = new Verdict(out, scale, "revisions");
+  verdict.watch();
+  const guard = setTimeout(
+    () => verdict.fail(`the check stalled past its guard at ${stage.at}`),
+    guardMs,
+  );
   const run = crypto.randomUUID().slice(0, 8);
   const hosted = new ConvexHttpClient(url!);
   step("seed");
@@ -284,12 +298,11 @@ async function parent(): Promise<void> {
       env: { ...env, EMBEDDED_CHECKS_DEVICE: String(index), EMBEDDED_CHECKS_RUN: run },
     });
     child.on("exit", (code) => {
-      if (code !== 0) {
-        console.error(`device ${index} exited ${code} at ${stage.at}`);
-        process.exit(1);
-      }
+      if (code !== 0) verdict.fail(`device ${index} exited ${code} at ${stage.at}`);
     });
     child.on("message", (report: Report) => {
+      if (report.done === "failed")
+        verdict.fail(`device ${index} failed at ${stage.at}: ${report.error}`);
       reports[index]!.push(report);
       for (const listener of listeners.slice()) listener(index, report);
     });
@@ -349,7 +362,9 @@ async function parent(): Promise<void> {
     for (const [index, held] of settled.entries())
       if (!held.idle) {
         busy.add(index);
-        failures.push(`${step}: device ${index} never went idle`);
+        failures.push(
+          `${step}: device ${index} never went idle${held.fault === undefined ? "" : `: ${held.fault}`}`,
+        );
       }
     let read: Extract<Report, { done: "read" }>[] = [];
     let target = await deployed();

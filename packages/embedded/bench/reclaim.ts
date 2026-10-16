@@ -11,6 +11,7 @@ import { Replica } from "./linear/replica";
 import { WsDialer } from "../src/node/socket";
 import type { Dialer } from "../src/storage/socket";
 import type { Setting } from "./search";
+import { Verdict } from "./verdict";
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
@@ -68,10 +69,11 @@ export class ReclaimCheck {
   async run(): Promise<void> {
     const { url, scale, out, stores, settleMs, guardMs } = this.setting;
     let stage = "start";
-    const guard = setTimeout(() => {
-      console.error(`bench stalled past its guard at: ${stage}`);
-      process.exit(2);
-    }, guardMs);
+    const verdict = new Verdict(out, scale, "reclaim");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
     const hosted = new ConvexHttpClient(url);
     const failures: string[] = [];
     const started = performance.now();

@@ -22,6 +22,8 @@ import { PinsCheck } from "./pins";
 import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
 import { UnreadCheck } from "./unread";
+import { Device } from "./device";
+import { Verdict } from "./verdict";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
@@ -101,8 +103,11 @@ import { UnreadCheck } from "./unread";
  * deployment's, every rejected revision a device archived equals an after-image it showed, every
  * intended Head and rejection happened (each record's after-image archived, and no refused
  * keystroke applied), every typed keystroke is in the final value, deleted, or in an archived
- * image, and every device went idle. The field's root is not one the product exposes, so it is
- * reported as such. It writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
+ * image, every device went idle, and the devices committed writes at all. A device that cannot go
+ * on (a throw, or a wait its bound ended) or a run past its guard ends the check red with the
+ * reason, the device's replication error among it, in the report the run owes (`verdict.ts`,
+ * `device.ts`). The field's root is not one the product exposes, so it is reported as such. It
+ * writes `PREFIX.backend.SCALE.WORKLOAD.json` and exits 1 when red.
  */
 const env = process.env;
 const url = env.EMBEDDED_BENCH_URL;
@@ -259,7 +264,7 @@ type Report =
     }
   | { done: "offline"; replicaId: string | undefined }
   | { done: "online" }
-  | { done: "settled"; idle: boolean; state: unknown }
+  | { done: "settled"; idle: boolean; state: unknown; fault: string | undefined }
   | { done: "showing"; shown: string[]; seen: [number, number][] }
   | {
       done: "shown";
@@ -275,9 +280,13 @@ type Report =
       /** Every marker an archive that matched holds, as typed. */
       kept: number[];
     }
-  | { done: "closed" };
+  | { done: "closed" }
+  /** The device could not go on: what it was doing, and why it is not replicating. */
+  | { done: "failed"; error: string };
 
 const role = env.EMBEDDED_CHECKS_DEVICE;
+const verdict = new Verdict(out, scale, workload);
+if (role === undefined) verdict.watch();
 if (workload === "search") {
   const check = new SearchCheck({ url, scale, operations, out, stores, settleMs, guardMs });
   if (role === undefined) await check.parent(fileURLToPath(import.meta.url));
@@ -325,6 +334,8 @@ async function device(index: number): Promise<void> {
   };
   const replica = new Replica(join(stores, `checks-${run}-d${index}`, "store.db"), url!, dialer);
   const send = (report: Report) => process.send!(report);
+  const me = new Device(replica, settleMs);
+  me.watch();
   const seen = new Map<number, number>();
   let ids: GenericId<"notes">[] = [];
   let shown: string[] = [];
@@ -333,54 +344,66 @@ async function device(index: number): Promise<void> {
   /** Hold the run's notes and watch what this device shows, until the prefill has landed. */
   const attach = async () => {
     for (const stop of stops.splice(0)) stop();
-    const held = await replica.until<{ page: { _id: GenericId<"notes"> }[] }>(
-      list,
-      { run, paginationOpts: { numItems: spec!.notes, cursor: null } },
-      (answer) => answer.page.length === spec!.notes,
+    const held = await me.within(
+      () => "the run's notes to land",
+      replica.until<{ page: { _id: GenericId<"notes"> }[] }>(
+        list,
+        { run, paginationOpts: { numItems: spec!.notes, cursor: null } },
+        (answer) => answer.page.length === spec!.notes,
+      ),
     );
     ids = held.page.map((note) => note._id);
     if (spec!.kinds) {
       // An `ids` edit reads the run's notes, and a mutation builds every field of a row it reads:
       // the device holds them, fields loaded, for as long as it edits.
-      await new Promise<void>((ready) => {
-        stops.push(
-          replica.watch<unknown[]>(kindsNotes, { run }, (answer) => {
-            if (answer.length === spec!.notes) ready();
-          }),
-        );
-      });
-      await new Promise<void>((ready) => {
-        stops.push(
-          replica.watch<unknown>(kindsGet, { run }, (row) => {
-            if (row === null) return;
-            shown = [JSON.stringify(row)];
-            if (showing) send({ done: "showing", shown, seen: [] });
-            ready();
-          }),
-        );
-      });
+      await me.within(
+        () => "the run's notes to load",
+        new Promise<void>((ready) => {
+          stops.push(
+            replica.watch<unknown[]>(kindsNotes, { run }, (answer) => {
+              if (answer.length === spec!.notes) ready();
+            }),
+          );
+        }),
+      );
+      await me.within(
+        () => "the kinds row to land",
+        new Promise<void>((ready) => {
+          stops.push(
+            replica.watch<unknown>(kindsGet, { run }, (row) => {
+              if (row === null) return;
+              shown = [JSON.stringify(row)];
+              if (showing) send({ done: "showing", shown, seen: [] });
+              ready();
+            }),
+          );
+        }),
+      );
       return;
     }
     shown = ids.map(() => "");
-    await Promise.all(
-      into.map(
-        (note) =>
-          new Promise<void>((ready) => {
-            stops.push(
-              replica.watch<string | null>(text, { id: ids[note]!, ...on }, (answer) => {
-                if (answer === null) return;
-                const at = now();
-                shown[note] = answer;
-                for (const ch of answer) {
-                  const typed = marker(ch);
-                  if (typed === undefined || seen.has(typed)) continue;
-                  if (Math.floor((typed - MARKS) / operations) !== index) seen.set(typed, at);
-                }
-                if (showing) send({ done: "showing", shown, seen: [] });
-                if (Array.from(answer).length >= (spec!.late ? 0 : scale)) ready();
-              }),
-            );
-          }),
+    await me.within(
+      () => "the notes' text to land",
+      Promise.all(
+        into.map(
+          (note) =>
+            new Promise<void>((ready) => {
+              stops.push(
+                replica.watch<string | null>(text, { id: ids[note]!, ...on }, (answer) => {
+                  if (answer === null) return;
+                  const at = now();
+                  shown[note] = answer;
+                  for (const ch of answer) {
+                    const typed = marker(ch);
+                    if (typed === undefined || seen.has(typed)) continue;
+                    if (Math.floor((typed - MARKS) / operations) !== index) seen.set(typed, at);
+                  }
+                  if (showing) send({ done: "showing", shown, seen: [] });
+                  if (Array.from(answer).length >= (spec!.late ? 0 : scale)) ready();
+                }),
+              );
+            }),
+        ),
       ),
     );
   };
@@ -593,7 +616,7 @@ async function device(index: number): Promise<void> {
           replica.idle().then(() => true),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
         ]);
-        send({ done: "settled", idle, state: replica.state() });
+        send({ done: "settled", idle, state: replica.state(), fault: me.reason });
       } else if (order.go === "show") {
         showing = true;
         send({ done: "showing", shown, seen: [...seen] });
@@ -612,9 +635,8 @@ async function device(index: number): Promise<void> {
 async function parent(): Promise<void> {
   const stage = { at: "start", detail: (): string => "" };
   const guard = setTimeout(() => {
-    console.error(`bench stalled past its guard at: ${stage.at}`);
     console.error(stage.detail());
-    process.exit(2);
+    verdict.fail(`the check stalled past its guard at ${stage.at}`);
   }, guardMs);
   const { devices: count, notes } = spec!;
   const run = crypto.randomUUID().slice(0, 8);
@@ -658,12 +680,11 @@ async function parent(): Promise<void> {
       env: { ...env, EMBEDDED_CHECKS_DEVICE: String(index), EMBEDDED_CHECKS_RUN: run },
     });
     child.on("exit", (code) => {
-      if (code !== 0) {
-        console.error(`device ${index} exited ${code} at ${stage.at}`);
-        process.exit(1);
-      }
+      if (code !== 0) verdict.fail(`device ${index} exited ${code} at ${stage.at}`);
     });
     child.on("message", (report: Report) => {
+      if (report.done === "failed")
+        verdict.fail(`device ${index} failed at ${stage.at}: ${report.error}`);
       reports[index]!.push(report);
       for (const listener of listeners.slice()) listener(index, report);
     });
@@ -982,12 +1003,17 @@ async function parent(): Promise<void> {
       localErrors: typed[index]!.errors.length,
       readErrors: report.errors.length,
       bounded: report.bounded,
+      fault: settled[index]!.idle ? undefined : settled[index]!.fault,
       ...(settled[index]!.idle ? {} : { state: settled[index]!.state }),
     };
   });
   const failures = [
     ...checks.flatMap((check) => [
-      ...(check.idle ? [] : [`device ${check.device} never went idle`]),
+      ...(check.idle
+        ? []
+        : [
+            `device ${check.device} never went idle${check.fault === undefined ? "" : `: ${check.fault}`}`,
+          ]),
       ...(check.valuesMatch ? [] : [`device ${check.device}'s value parts from the deployment's`]),
       ...(check.unmatched === 0
         ? []
@@ -1010,6 +1036,8 @@ async function parent(): Promise<void> {
           `${failed.size - happened.rejected} of ${failed.size} intended rejections never happened`,
         ]),
     ...(lost === 0 ? [] : [`${lost} keystrokes lost`]),
+    // A check whose devices committed nothing checked nothing.
+    ...(records === 0 ? ["the devices committed no write"] : []),
     // The returning device's records stand on a base below the field's floor, which passed it
     // while the device was away: a run where it never did checked nothing of that.
     ...(spec!.plain === true && !collected

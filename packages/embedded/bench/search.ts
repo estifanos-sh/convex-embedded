@@ -9,6 +9,8 @@ import type { GenericId } from "convex/values";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
+import { Device } from "./device";
+import { Verdict } from "./verdict";
 
 const seed = makeFunctionReference<"mutation">("titles:seed");
 const list = makeFunctionReference<"query">("titles:list");
@@ -55,10 +57,11 @@ type Order =
 type Report =
   | { done: "ready" }
   | { done: "typed"; local: number[]; errors: string[] }
-  | { done: "settled"; idle: boolean }
+  | { done: "settled"; idle: boolean; fault: string | undefined }
   | { done: "shown"; titles: string[] }
   | { done: "searched"; answers: string[]; errors: string[] }
-  | { done: "closed" };
+  | { done: "closed" }
+  | { done: "failed"; error: string };
 
 /** Where a check runs and how far it goes, as `bench/checks.ts` reads it from the environment. */
 export interface Setting {
@@ -92,11 +95,16 @@ export class SearchCheck {
     const { url, stores, operations, settleMs } = this.setting;
     const replica = new Replica(join(stores, `search-${run}-d${index}`, "store.db"), url);
     const send = (report: Report) => process.send!(report);
+    const me = new Device(replica, settleMs);
+    me.watch();
     await replica.open(true);
-    await replica.until<Titled[]>(
-      list,
-      {},
-      (rows) => rows.filter((row) => row.run === run).length === TITLES,
+    await me.within(
+      () => "the run's titles to land",
+      replica.until<Titled[]>(
+        list,
+        {},
+        (rows) => rows.filter((row) => row.run === run).length === TITLES,
+      ),
     );
     let held: { id: GenericId<"titles">; title: string }[] = [];
     const stop = replica.watch<{ id: GenericId<"titles">; title: string }[]>(
@@ -159,7 +167,7 @@ export class SearchCheck {
             replica.idle().then(() => true),
             new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
           ]);
-          send({ done: "settled", idle });
+          send({ done: "settled", idle, fault: idle ? undefined : me.reason });
         } else if (order.go === "show") {
           const rows = (await replica.query(list, {})) as Titled[];
           send({ done: "shown", titles: SearchCheck.#titles(rows, run) });
@@ -193,10 +201,11 @@ export class SearchCheck {
   async parent(script: string): Promise<void> {
     const { url, scale, operations, out, settleMs, guardMs } = this.setting;
     let stage = "start";
-    const guard = setTimeout(() => {
-      console.error(`bench stalled past its guard at: ${stage}`);
-      process.exit(2);
-    }, guardMs);
+    const verdict = new Verdict(out, scale, "search");
+    const guard = setTimeout(
+      () => verdict.fail(`the check stalled past its guard at ${stage}`),
+      guardMs,
+    );
     const run = crypto.randomUUID().slice(0, 8);
     const hosted = new ConvexHttpClient(url);
     stage = "seed";
@@ -221,12 +230,11 @@ export class SearchCheck {
     const waiting: (() => void)[] = [];
     for (const [index, child] of children.entries()) {
       child.on("exit", (code) => {
-        if (code !== 0) {
-          console.error(`device ${index} exited ${code} at ${stage}`);
-          process.exit(1);
-        }
+        if (code !== 0) verdict.fail(`device ${index} exited ${code} at ${stage}`);
       });
       child.on("message", (report: Report) => {
+        if (report.done === "failed")
+          verdict.fail(`device ${index} failed at ${stage}: ${report.error}`);
         reports[index]!.push(report);
         for (const wake of waiting.splice(0)) wake();
       });
@@ -294,6 +302,7 @@ export class SearchCheck {
       return {
         device: index,
         idle: settled[index]!.idle,
+        fault: settled[index]!.fault,
         valuesMatch: JSON.stringify(shown[index]) === JSON.stringify(target),
         searches: queries.length,
         parted: parted.length,
@@ -306,7 +315,11 @@ export class SearchCheck {
     const matches = expected.filter((answer) => answer !== "[]").length;
     const failures = [
       ...devices.flatMap((device) => [
-        ...(device.idle ? [] : [`device ${device.device} never went idle`]),
+        ...(device.idle
+          ? []
+          : [
+              `device ${device.device} never went idle${device.fault === undefined ? "" : `: ${device.fault}`}`,
+            ]),
         ...(device.valuesMatch
           ? []
           : [`device ${device.device}'s titles part from the deployment's`]),
@@ -318,6 +331,10 @@ export class SearchCheck {
         ...(device.localErrors === 0
           ? []
           : [`device ${device.device}'s own run failed ${device.localErrors} edits`]),
+        // A device that held no title to edit typed nothing, and checked nothing.
+        ...(typed[device.device]!.local.length === 0
+          ? [`device ${device.device} committed no edit`]
+          : []),
         ...(device.readErrors === 0
           ? []
           : [`device ${device.device} could not search what it holds`]),
