@@ -176,7 +176,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /** The text whose version is `roots`, its pages read through `store`, with its overrides and marks. */
   static async open(this: void, store: Store, roots: Tops2, held: Held): Promise<Text> {
-    const text = Text.open(0, roots, [...held.overrides], [...held.marks]);
+    const text = Text.open(0, roots, [...held.overrides], [...held.marks], false);
     let level = Store.tops(roots);
     while (level.length > 0) {
       const pages = await Promise.all(level.map((key) => store.fetch(key)));
@@ -225,7 +225,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       for (const edit of decodeResolved(Buffers.of(row.changes)))
         if (edit.form.kind === "text")
           text.place(
-            edit.form.edit,
+            edit.form,
             {
               writer: owner,
               base: row.base,
@@ -242,7 +242,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       if (op.form.kind === "drop")
         for (const [first, len] of op.form.runs) Collect.drop(text.order, first, len, entry.seq);
       if (op.form.kind === "text")
-        text.apply(op.form.op, new Tag(entry.seq, index), entry.headOf?.writer);
+        text.apply(op.form, new Tag(entry.seq, index), entry.headOf?.writer);
     });
   }
 
@@ -252,7 +252,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     for (const edit of folded.edits)
       if (edit.form.kind === "text")
         text.place(
-          edit.form.edit,
+          edit.form,
           {
             writer,
             base: folded.base,

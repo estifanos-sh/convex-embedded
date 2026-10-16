@@ -195,11 +195,11 @@ export class Place {
     for (const edit of decodeResolved(Bytes.of(record.changes)))
       if (edit.form.kind === "text")
         for (const placed of text.place(
-          edit.form.edit,
+          edit.form,
           { writer, base: record.base, pin, seq, own: true, names: true },
           op,
         ))
-          ops.push(new Op(edit.container, { kind: "text", op: placed.op }));
+          ops.push(new Op(edit.container, placed.op));
     const head = record.merged ? undefined : { writer, counter: record.counter };
     const author = head === undefined ? writer : Writer.head(writer, record.counter);
     const counter = head === undefined ? record.counter : 0;
@@ -242,13 +242,15 @@ export class Place {
     await store.flush();
     const text = head.text;
     const held = { overrides: text.overrides, marks: text.marks };
-    await Tops.write(db, doc.field, seq, roots, held);
+    const pages = (doc.pages ?? 0) + store.pages;
+    await Tops.write(db, doc.field, seq, roots, held, pages);
     await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
     await db.patch(doc._id, {
       seq,
       floor,
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
+      pages,
       ...(moved === undefined ? {} : { moved }),
     });
     if (doc.search !== undefined)

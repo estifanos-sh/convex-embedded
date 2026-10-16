@@ -49,6 +49,8 @@ export default defineSchema({
     ),
     /** A text's: the writers whose runs a reclaim has moved to their successors (hex). */
     moved: v.optional(v.array(v.string())),
+    /** A text's: the stored pages its head's roots reach. */
+    pages: v.optional(v.number()),
     /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
     roots: v.optional(v.bytes()),
     /** A text's standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
@@ -168,6 +170,8 @@ export default defineSchema({
     roots: v.bytes(),
     /** Its standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
     tracks: v.bytes(),
+    /** The stored pages its roots reach, order and view: what a `B` at it reads, a read each. */
+    pages: v.number(),
   }).index("by_field_and_seq", ["field", "seq"]),
   /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
   states: defineTable({

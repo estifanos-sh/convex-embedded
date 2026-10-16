@@ -101,7 +101,7 @@ class Device {
       for (const edit of rec.edits)
         if (edit.form.kind === "text")
           overlay.text.place(
-            edit.form.edit,
+            edit.form,
             {
               writer: this.writer,
               base: rec.base,
@@ -197,7 +197,7 @@ export class Simulation {
         },
         device.mint,
       )
-      .map((edit) => new Edit(0, { kind: "text", edit }));
+      .map((form) => new Edit(0, form));
     if (edits.length === 0) return undefined;
     return {
       since: device.inflight[0]?.counter ?? device.next,
@@ -438,7 +438,7 @@ export class Simulation {
         for (const edit of decodeResolved(Bytes.of(row.changes ?? new ArrayBuffer(0))))
           if (edit.form.kind === "text")
             device.text.place(
-              edit.form.edit,
+              edit.form,
               { writer: device.writer, base: row.base, pin, seq: row.seq, own: true, names: true },
               op,
             );
@@ -449,7 +449,7 @@ export class Simulation {
             for (const [first, len] of op.form.runs)
               Collect.drop(device.text.order, first, len, row.seq);
           if (op.form.kind === "text")
-            device.text.apply(op.form.op, new Tag(row.seq, index), entry.headOf?.writer);
+            device.text.apply(op.form, new Tag(row.seq, index), entry.headOf?.writer);
         });
       device.known = row.seq;
     }
@@ -523,10 +523,12 @@ export class Simulation {
     reached: number;
     rows: number;
     unreadable: number;
+    miscounted: number;
   }> {
     const { result } = await this.deployment.run("g7", async (ctx: MutationCtx) => {
       const reached = new Set<string>();
       let unreadable = 0;
+      let miscounted = 0;
       const versions = await ctx.db
         .query("versions")
         .withIndex("by_field_and_seq", (q) => q.eq("field", FIELD))
@@ -535,6 +537,24 @@ export class Simulation {
         .query("folds")
         .withIndex("by_field_and_writer", (q) => q.eq("field", FIELD))
         .collect();
+      // Each version's own count of its stored pages, against the pages its roots reach.
+      for (const version of versions) {
+        const store = new Store(ctx.db, FIELD, "", version.seq);
+        const mine = new Set<string>();
+        const stack = Store.tops(decodeRoots(Bytes.of(version.roots)));
+        for (;;) {
+          const key = stack.pop();
+          if (key === undefined) break;
+          if (mine.has(key.key)) continue;
+          mine.add(key.key);
+          try {
+            stack.push(...Store.children(await store.fetch(key)));
+          } catch {
+            unreadable += 1;
+          }
+        }
+        if (mine.size !== version.pages) miscounted += 1;
+      }
       const roots = [
         ...versions.map((version) => ({
           store: new Store(ctx.db, FIELD, "", version.seq),
@@ -568,6 +588,7 @@ export class Simulation {
         reached: reached.size,
         rows,
         unreadable,
+        miscounted,
       };
     });
     return result;

@@ -102,6 +102,8 @@ interface Prepared {
   readonly from: number;
   readonly answers: readonly (Answered | null)[];
   readonly reads: readonly Read[];
+  /** Each record's `B` reads by their stored pages (`sequencer.prepare`). */
+  readonly pages: readonly number[];
   readonly crossed?: string;
 }
 
@@ -179,7 +181,7 @@ export class Push {
     const meter = new Meter(ctx);
     const pinned = await this.#pin(ctx, writer, request, meter);
     if (request.records.length === 0) return { answers: [], pinned };
-    let prepared: Prepared = { from: 0, answers: [], reads: [] };
+    let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [] };
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
     let predicted = true;
@@ -203,23 +205,7 @@ export class Push {
       );
       const short = await meter.shortfall(worst);
       if (short !== undefined) {
-        // The first record of a call settles refused, since no fresher call would hold it; a
-        // later one ends the call at its boundary and goes again in the next.
-        if (at === 0) {
-          const refused = await ctx.runMutation(component.sequencer.refuse, {
-            writer,
-            record: pushed.record,
-            push,
-            acked,
-            outcome: "limitExceeded",
-            error: {
-              code: "EMBEDDED_INADMISSIBLE",
-              refusal: "limitExceeded",
-              reason: Push.#bounded(short),
-            },
-          });
-          answers.push({ ...refused, rows: [] });
-        }
+        if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, short));
         break;
       }
       if (due) {
@@ -228,23 +214,8 @@ export class Push {
         prepared = await this.#prepare(ctx, request, writer, envelopes, meter, at, predicted);
       }
       if (prepared.crossed !== undefined) {
-        // The first record of a call settles refused, since no fresher call would hold it; a
-        // later one ends the call at its boundary and goes again in the next.
-        if (at === 0) {
-          const refused = await ctx.runMutation(component.sequencer.refuse, {
-            writer,
-            record: pushed.record,
-            push,
-            acked,
-            outcome: "limitExceeded",
-            error: {
-              code: "EMBEDDED_INADMISSIBLE",
-              refusal: "limitExceeded",
-              reason: Push.#bounded(prepared.crossed),
-            },
-          });
-          answers.push({ ...refused, rows: [] });
-        }
+        if (at === 0)
+          answers.push(await this.#refuse(ctx, writer, pushed, push, acked, prepared.crossed));
         break;
       }
       const answered = prepared.answers[at - prepared.from];
@@ -258,6 +229,19 @@ export class Push {
       if (reclaimed !== undefined) {
         answers.push({ outcome: "out-of-order", seq: 0, readyThrough: reclaimed, rows: [] });
         continue;
+      }
+      // A record whose `B` the read-ahead did not read reads it in its run, a read a stored page:
+      // it starts only while the call holds those reads back too.
+      const read = predicted && at - prepared.from < prepared.reads.length;
+      const pages = read ? 0 : (prepared.pages[at - prepared.from] ?? 0);
+      if (pages > 0) {
+        const exact = await meter.shortfall(
+          Meter.plus(Meter.plus(Meter.SETTLE, Meter.record(fields)), { databaseQueries: pages }),
+        );
+        if (exact !== undefined) {
+          if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, exact));
+          break;
+        }
       }
       const limits = await meter.residual(Meter.SETTLE);
       if (pushed.oversize !== undefined) {
@@ -349,7 +333,13 @@ export class Push {
     to: number,
   ): Promise<number> {
     const last = request.records[to - 1];
-    if (last === undefined) return from;
+    // It runs under half of what is left, which must still hold a call's load.
+    if (
+      last === undefined ||
+      (await meter.shortfall(Meter.plus(Meter.SETTLE, Meter.plus(Meter.CALL, Meter.CALL)))) !==
+        undefined
+    )
+      return from;
     const counters = envelopes.slice(from, to).map((envelope) => envelope.mutationId);
     const { since } = decodeRecord(new Uint8Array(last.record));
     try {
@@ -362,6 +352,33 @@ export class Push {
     } catch {
       return from;
     }
+  }
+
+  /**
+   * Refuse a call's first record `limitExceeded` for `reason`, since no fresher call would hold
+   * it; a later record that does not fit ends the call at its boundary and goes in the next.
+   */
+  async #refuse(
+    ctx: Ctx,
+    writer: ArrayBuffer,
+    pushed: Batch["records"][number],
+    push: ReturnType<typeof Envelopes.of>,
+    acked: number,
+    reason: string,
+  ): Promise<RecordAnswer> {
+    const refused = await ctx.runMutation(this.installation.component.sequencer.refuse, {
+      writer,
+      record: pushed.record,
+      push,
+      acked,
+      outcome: "limitExceeded",
+      error: {
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+        reason: Push.#bounded(reason),
+      },
+    });
+    return { ...refused, rows: [] };
   }
 
   /** The batch's pins, as many as half of what the call has left holds, so its records keep the rest. */
@@ -445,7 +462,7 @@ export class Push {
       } catch (error) {
         const crossed = await meter.refuse(error);
         if (crossed === undefined) throw error;
-        return { from, answers: [], reads: [], crossed: crossed.data.message };
+        return { from, answers: [], reads: [], pages: [], crossed: crossed.data.message };
       }
     }
   }

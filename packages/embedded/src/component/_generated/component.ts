@@ -684,6 +684,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             readyThrough: number;
             seq: number;
           }>;
+          pages: Array<number>;
           reads: Array<
             Array<{
               fields: Array<{

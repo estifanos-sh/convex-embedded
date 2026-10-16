@@ -37,6 +37,7 @@ export class Descent {
       decodeRoots(Bytes.of(doc.roots)),
       [...held.overrides],
       [...held.marks],
+      false,
       ids,
     );
     return new Descent(store, ids, text);

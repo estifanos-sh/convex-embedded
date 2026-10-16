@@ -47,6 +47,8 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   readonly #drops: Key[] = [];
   /** The shared rows this version retired, until `flush` journals them. */
   readonly #journal: Id<Table>[] = [];
+  /** How many stored pages the last `flush` added to the version, less those it retired. */
+  pages = 0;
   /** Documents read and written, and bytes read. */
   reads = 0;
   bytes = 0;
@@ -139,6 +141,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const out: Key[] = [];
     if (roots.order !== undefined) out.push(roots.order.key);
     if (roots.view?.node.kind === "page") out.push(roots.view.node.key);
+    if (roots.marks?.node.kind === "page") out.push(roots.marks.node.key);
     return out;
   }
 
@@ -300,6 +303,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
         await this.#file(key.position, replaced.get(key.position.key), []);
     }
     for (const key of this.#drops) await this.#drop(key, filed);
+    this.pages = this.#written.size - this.#journal.length;
     // One entry a version, but for one past a document's bound.
     for (let at = 0; at < this.#journal.length; at += Store.#CHUNK) {
       this.writes += 1;

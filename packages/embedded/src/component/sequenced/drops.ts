@@ -13,11 +13,22 @@ import type { Text } from "../../sequence/v2/text";
  * passed costs a descent each time it is passed over, so the runs retained, which the floor keeps
  * few (§8.2), bound the work.
  */
+/** A run a drop may take, and the gap before it a queued insert may read through. */
+export interface Due {
+  readonly run: [Id, number];
+  readonly gap: [Id, number][];
+}
+
 export class Drops {
-  /** The tombstones the floor has passed, which a drop may take: each run's first id and length. */
-  static due(this: void, text: Text, floor: number): [Id, number][] {
+  /**
+   * The tombstones the floor has passed, which a drop may take: each run's first id and length,
+   * with the stretch before it back to the visible item it follows (that item, then every
+   * tombstone between), where a queued insert's left origin would put the run in the gap its
+   * placement reads through.
+   */
+  static due(this: void, text: Text, floor: number): Due[] {
     const order = text.order;
-    const runs: [Id, number][] = [];
+    const out: Due[] = [];
     let at = 0;
     for (;;) {
       const found = order.find(
@@ -36,10 +47,31 @@ export class Drops {
       const spot = order.seek(found);
       if (spot === undefined) break;
       const len = spot.run.len - spot.offset;
-      runs.push([spot.id, len]);
+      out.push({ run: [spot.id, len], gap: Drops.#gap(text, found) });
       at = found + len;
     }
-    return runs;
+    return out;
+  }
+
+  /** The items from the visible item before position `at` up to it, as runs of ids. */
+  static #gap(this: void, text: Text, at: number): [Id, number][] {
+    const order = text.order;
+    const rank = order.visibleBefore(at);
+    const visible = rank > 0 ? order.seekVisible(rank - 1) : undefined;
+    const out: [Id, number][] = [];
+    let from = 0;
+    if (visible !== undefined) {
+      out.push([visible.id, 1]);
+      from = visible.total + 1;
+    }
+    while (from < at) {
+      const spot = order.seek(from);
+      if (spot === undefined) break;
+      const len = Math.min(spot.run.len - spot.offset, at - from);
+      out.push([spot.id, len]);
+      from += len;
+    }
+    return out;
   }
 
   /** Drop `runs` at `seq`. */

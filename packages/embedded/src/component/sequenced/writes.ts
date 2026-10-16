@@ -58,15 +58,16 @@ export class Writes extends Fields {
       floor: 0,
     };
     if (kind === undefined || kind.kind === "text") {
-      const empty = { order: undefined, view: undefined };
+      const empty = { order: undefined, view: undefined, marks: undefined };
       await this.db.insert("heads", {
         ...head,
         table: place.table,
         rowId: place.rowId,
         name: place.field,
         roots: Bytes.buffer(encodeRoots(empty)),
+        pages: 0,
       });
-      await Tops.write(this.db, field, 0, empty, { overrides: [], marks: [] });
+      await Tops.write(this.db, field, 0, empty, { overrides: [], marks: [] }, 0);
     } else {
       const empty = new State(kind);
       const bytes = await new Bases(this.db, field, kind).write(0, empty);

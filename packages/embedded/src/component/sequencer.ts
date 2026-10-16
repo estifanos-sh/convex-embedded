@@ -43,6 +43,7 @@ import { searchValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Texts } from "./sequenced/texts";
+import { Tops } from "./sequenced/tops";
 import { Unfold } from "./sequenced/unfold";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
@@ -87,6 +88,8 @@ export const prepare = query({
   returns: v.object({
     answers: v.array(v.union(v.null(), answerValidator)),
     reads: v.array(readValidator),
+    /** Each record's `B` reads by their stored pages, a read each: its run's own cost to reserve. */
+    pages: v.array(v.number()),
   }),
   handler: async (ctx, { writer, identity, pending: before, records }) => {
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
@@ -135,7 +138,23 @@ export const prepare = query({
       reader.merged(record, read);
       pending.push(record.counter);
     }
-    return { answers, reads };
+    // The versions are immutable rows a batch only adds past these seqs: no batch meets this.
+    const counted = new Map<string, number>();
+    const pages: number[] = [];
+    for (const { bases } of records) {
+      let sum = 0;
+      for (const { ref, base } of bases) {
+        const key = `${ref}\u0000${base}`;
+        let held = counted.get(key);
+        if (held === undefined) {
+          held = await new Tops(ctx.db, ref).pages(base);
+          counted.set(key, held);
+        }
+        sum += held;
+      }
+      pages.push(sum);
+    }
+    return { answers, reads, pages };
   },
 });
 

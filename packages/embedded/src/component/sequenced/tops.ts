@@ -12,6 +12,19 @@ export class Tops {
     private readonly field: string,
   ) {}
 
+  /**
+   * The stored pages a `B` at `seq` reads: its version's, from the one row the bounded lookup
+   * reads; none for a field with no version, a kind other than text.
+   */
+  async pages(seq: number): Promise<number> {
+    const row = await this.db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
+      .order("desc")
+      .first();
+    return row?.pages ?? 0;
+  }
+
   /** The newest version at or below `seq`: its seq and tops. */
   async at(
     seq: number,
@@ -45,12 +58,14 @@ export class Tops {
     seq: number,
     roots: Tops2,
     held: Held,
+    pages: number,
   ): Promise<void> {
     await db.insert("versions", {
       field,
       seq,
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
+      pages,
     });
   }
 }
