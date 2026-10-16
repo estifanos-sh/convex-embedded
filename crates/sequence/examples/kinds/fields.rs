@@ -440,7 +440,7 @@ impl Candidate {
             let mut b = self.base(writer, base, counter)?;
             let mut mint = Mint::new(own.writer, clock);
             let edits = b
-                .resolve(&changes, &placing, &mut mint)
+                .resolve(changes.clone(), &placing, &mut mint)
                 .map_err(|error| format!("resolve: {error}"))?;
             Ok((b, edits))
         });

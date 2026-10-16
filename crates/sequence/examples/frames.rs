@@ -155,7 +155,7 @@ fn wrote(
             names: false,
         };
         let mut mint = v2::Mint::new(writer, *clock);
-        let edits = field.resolve(&changes, &placing, &mut mint)?;
+        let edits = field.resolve(changes.clone(), &placing, &mut mint)?;
         *clock = mint.clock;
         let mut bytes = value::Writer::new();
         for edit in &edits {

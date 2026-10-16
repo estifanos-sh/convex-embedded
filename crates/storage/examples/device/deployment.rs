@@ -335,13 +335,13 @@ impl Deployment {
             };
             let start = b.clone();
             let mut mint = Mint::new(writer, clock);
-            let resolved = b.resolve(&changes, &placing, &mut mint)?;
+            let resolved = b.resolve(changes.clone(), &placing, &mut mint)?;
             if resolved == edits && read == base {
                 return Ok((b, resolved));
             }
             let mut b = start;
             let mut mint = Mint::new(Writer::head(writer, counter), 0);
-            let head = b.resolve(&changes, &placing, &mut mint)?;
+            let head = b.resolve(changes, &placing, &mut mint)?;
             Ok((b, head))
         })();
         let (merged, placed_edits) = match compiled {

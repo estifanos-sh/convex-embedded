@@ -371,18 +371,18 @@ impl Text {
             .render(&self.order)?
             .into_iter()
             .map(|(from, to, key, value)| {
-                Value::Object(Object::from([
-                    ("from", Value::Float64(from as f64)),
-                    ("key", Value::String(key)),
-                    ("to", Value::Float64(to as f64)),
-                    ("value", value),
-                ]))
+                let mut mark = Object::with_capacity(4);
+                mark.insert("from", Value::Float64(from as f64));
+                mark.insert("key", Value::String(key));
+                mark.insert("to", Value::Float64(to as f64));
+                mark.insert("value", value);
+                Value::Object(mark)
             })
             .collect();
-        Ok(Value::Object(Object::from([
-            ("marks", Value::Array(marks)),
-            ("text", text),
-        ])))
+        let mut out = Object::with_capacity(2);
+        out.insert("marks", Value::Array(marks));
+        out.insert("text", text);
+        Ok(Value::Object(out))
     }
 
     /// The text's view root: `H(root, 0x01 ‖ tree(L))`, or a rich text's
@@ -862,7 +862,7 @@ impl Text {
     /// in-flight records folded), applying each as it goes: the record's edits.
     pub fn resolve(
         &mut self,
-        changes: &[Change],
+        changes: Vec<Change>,
         placing: &Placing,
         mint: &mut Mint,
     ) -> Result<Vec<EditForm>, Error> {
@@ -874,11 +874,12 @@ impl Text {
         Ok(out)
     }
 
-    /// Resolve the record's `index`-th change, numbering its ops on from `op`.
+    /// Resolve the record's `index`-th change, numbering its ops on from `op`: an insert's text
+    /// moves into its edit.
     pub fn resolve_one(
         &mut self,
         index: u32,
-        change: &Change,
+        change: Change,
         placing: &Placing,
         mint: &mut Mint,
         op: &mut u32,
@@ -894,20 +895,20 @@ impl Text {
                     writer: placing.writer,
                     base: placing.base,
                 }
-                .gap(&frame, u64::from(*rank))?;
+                .gap(&frame, u64::from(rank))?;
                 let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
                 let first = mint.take(len);
                 let (left, right) = (ends.0.as_ref().map(Spot::id), ends.1.as_ref().map(Spot::id));
-                self.insert(&frame, ends, first, text, placing, op)?;
+                self.insert(&frame, ends, first, &text, placing, op)?;
                 Ok(Some(EditForm::Text(TextEdit::Insert {
                     left,
                     right,
                     first,
-                    text: text.clone(),
+                    text,
                 })))
             }
             Change::Delete { rank, len } => {
-                if *len == 0 {
+                if len == 0 {
                     return Ok(None);
                 }
                 let ends = Resolve {
@@ -915,7 +916,7 @@ impl Text {
                     writer: placing.writer,
                     base: placing.base,
                 }
-                .range(u64::from(*rank), u64::from(*len))?;
+                .range(u64::from(rank), u64::from(len))?;
                 let range = Range {
                     first: ends.0.id(),
                     last: ends.1.id(),
@@ -939,15 +940,15 @@ impl Text {
                     writer: placing.writer,
                     base: placing.base,
                 }
-                .range(u64::from(*from), u64::from(to - from))?;
+                .range(u64::from(from), u64::from(to - from))?;
                 let edit = MarkEdit {
                     range: Range {
                         first: ends.0.id(),
                         last: ends.1.id(),
                         frame: index,
                     },
-                    key: key.clone(),
-                    value: value.clone(),
+                    key,
+                    value,
                 };
                 self.marking(&edit, &ends, placing, op)?;
                 Ok(Some(EditForm::Mark(edit)))

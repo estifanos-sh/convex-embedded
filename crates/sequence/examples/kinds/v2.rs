@@ -579,7 +579,7 @@ impl Candidate {
                 own: true,
                 names: false,
             };
-            b.resolve(&changes, &placing, &mut mint)
+            b.resolve(changes.clone(), &placing, &mut mint)
                 .map(|_| ())
                 .map_err(|error| error.to_string())
         });
@@ -608,7 +608,7 @@ impl Candidate {
                 names: false,
             };
             let edits = text
-                .resolve(&changes, &placing, &mut mint)
+                .resolve(changes.clone(), &placing, &mut mint)
                 .map_err(|error| format!("resolve: {error}"))?;
             let mut full = self.full_base(writer, base, counter);
             full.follow(&branch);
@@ -634,7 +634,7 @@ impl Candidate {
                 let mut text = self.base(writer, base, counter, true)?;
                 let mut mint = Mint::new(own.writer, own.clock);
                 let device = text
-                    .resolve(&changes, &placing, &mut mint)
+                    .resolve(changes.clone(), &placing, &mut mint)
                     .map_err(|error| format!("device resolve: {error}"))?;
                 if device != edits {
                     self.gates.dev_differ += 1;

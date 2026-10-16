@@ -201,11 +201,7 @@ fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
         len: u32::try_from(len).unwrap_or(0),
     };
     let resolved = view
-        .resolve(
-            std::slice::from_ref(&change),
-            &placing,
-            &mut Mint::new(editor, 0),
-        )
+        .resolve(vec![change], &placing, &mut Mint::new(editor, 0))
         .map_err(|error| error.to_string())?;
     let device = view.order.reads() - device;
     let before = text.order.reads();
@@ -290,7 +286,7 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
                 };
                 let mut mint = Mint::new(editor, clock);
                 let resolved: Vec<EditForm> = view
-                    .resolve(std::slice::from_ref(&change), &placing, &mut mint)
+                    .resolve(vec![change], &placing, &mut mint)
                     .map_err(|error| error.to_string())?;
                 clock = mint.clock;
                 seq += 1;
@@ -364,7 +360,7 @@ pub(crate) fn dropcase() -> Result<Vec<String>, String> {
     let mut mint = Mint::new(author, 0);
     let edits = text
         .resolve(
-            &[Change::Insert {
+            vec![Change::Insert {
                 rank: 1,
                 text: "X".to_owned(),
             }],

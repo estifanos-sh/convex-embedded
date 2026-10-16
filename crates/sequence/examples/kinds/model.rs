@@ -143,7 +143,7 @@ impl Deployment {
             names: false,
         };
         let mut mint = mint;
-        text.resolve(changes, &placing, &mut mint)
+        text.resolve(changes.to_vec(), &placing, &mut mint)
             .map_err(|error| format!("resolve: {error}"))
     }
 
@@ -349,7 +349,7 @@ impl Device {
         };
         let mut mint = Mint::new(self.writer, self.clock);
         let edits = text
-            .resolve(&changes, &placing, &mut mint)
+            .resolve(changes, &placing, &mut mint)
             .map_err(|error| format!("author: {error}"))?;
         let pin = self.pin().min(self.seq);
         let record = Record {

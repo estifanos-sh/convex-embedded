@@ -37,6 +37,7 @@ pub mod pack;
 pub mod resolve;
 pub mod rope;
 pub mod run;
+pub mod shapes;
 pub mod store;
 pub mod summary;
 pub mod tag;

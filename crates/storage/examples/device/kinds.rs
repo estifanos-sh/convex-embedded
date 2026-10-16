@@ -254,7 +254,7 @@ impl Deployment {
             return Ok(Vec::new());
         }
         Mint::renumber(&mut changes, minter, clock);
-        b.resolve(&changes, placing, &mut Mint::new(minter, clock))
+        b.resolve(changes.clone(), placing, &mut Mint::new(minter, clock))
     }
 
     /// One record of `writer` (its wire counter): its run on `B`, placed as the device wrote it

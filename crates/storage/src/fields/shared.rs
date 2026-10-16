@@ -455,7 +455,7 @@ impl Shared {
         self.tip = None;
         let edits = self
             .overlay
-            .resolve(&changes, &placing, &mut mint)
+            .resolve(changes, &placing, &mut mint)
             .map_err(engine)?;
         if edits.is_empty() {
             return Ok(None);

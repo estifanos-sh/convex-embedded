@@ -169,7 +169,7 @@ impl<T: Clone> Slab<T> for Slots<T> {
     fn push(&mut self, value: T) -> usize {
         let chunks = Arc::make_mut(&mut self.chunks);
         if self.len.is_multiple_of(CHUNK) {
-            chunks.push(Arc::new(Vec::with_capacity(CHUNK)));
+            chunks.push(Arc::new(Vec::new()));
         }
         if let Some(chunk) = chunks.last_mut() {
             Arc::make_mut(chunk).push(Arc::new(value));

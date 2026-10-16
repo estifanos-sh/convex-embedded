@@ -6,10 +6,9 @@
 //! reaches at the head.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use value::{Reader, Refusal, Value, Writer as Bytes};
+use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 
 use crate::digest::{Digest, Grammar};
 use crate::error::Error;
@@ -161,35 +160,46 @@ pub(super) fn leaf(name: Vec<u8>, bytes: Vec<u8>) -> Leaf {
 #[derive(Clone, Debug)]
 pub struct Map {
     pub view: View,
-    pub plain: BTreeMap<String, Value>,
-    /// Each nested key's kind tag.
-    pub nested: BTreeMap<String, u8>,
-    /// Nested keys whose leaf must be rebuilt before a root is read.
-    stale: BTreeSet<String>,
+    pub plain: Object,
+    /// Each nested key with its kind's tag, in byte order: its schema position's, shared.
+    pub nested: Arc<[(Arc<str>, u8)]>,
+    /// Nested keys whose leaf must be rebuilt before a root is read: a bit each, by its place in
+    /// `nested`, empty once none is.
+    stale: Vec<u64>,
 }
 
 impl Map {
     /// A map whose schema declares `nested` keys, each with its kind's tag.
-    pub fn new(container: u32, nested: BTreeMap<String, u8>) -> Result<Self, Error> {
+    pub fn new(container: u32, nested: Arc<[(Arc<str>, u8)]>) -> Result<Self, Error> {
         let mut map = Self {
             view: View::new(container),
-            plain: BTreeMap::new(),
-            nested: BTreeMap::new(),
-            stale: BTreeSet::new(),
+            plain: Object::new(),
+            stale: Vec::new(),
+            nested,
         };
-        for (key, tag) in nested {
-            let name = named(&key);
+        for (index, (key, _)) in (0u32..).zip(&*Arc::clone(&map.nested)) {
+            map.touch(index);
+            let name = named(key);
             let (at, _) = find(&map.view, &name, spelled)?;
             map.view.replace(at, at, vec![leaf(name, Vec::new())])?;
-            map.stale.insert(key.clone());
-            map.nested.insert(key, tag);
         }
         Ok(map)
     }
 
-    /// A nested key's container changed: its leaf names the container's root.
-    pub fn touch(&mut self, key: &str) {
-        self.stale.insert(key.to_owned());
+    /// Where nested key `key` stands in `nested`.
+    fn place(&self, key: &str) -> Option<usize> {
+        self.nested
+            .binary_search_by(|(held, _)| (**held).cmp(key))
+            .ok()
+    }
+
+    /// The nested key at `index` changed: its leaf names its container's root.
+    pub fn touch(&mut self, index: u32) {
+        let word = index as usize / 64;
+        if self.stale.len() <= word {
+            self.stale.resize(word + 1, 0);
+        }
+        self.stale[word] |= 1 << (index % 64);
     }
 
     fn put(&mut self, key: &str, bytes: Vec<u8>, value: Option<&Value>) -> Result<(), Error> {
@@ -206,15 +216,21 @@ impl Map {
         bytes.0
     }
 
+    /// Assign plain key `key`, its name kept as given.
+    pub fn assign(&mut self, key: Arc<str>, value: Value) -> Result<(), Error> {
+        if self.place(&key).is_some() {
+            return Err(Error::mismatch("an op a map does not take"));
+        }
+        self.put(&key, Self::slot(&key, &value), Some(&value))?;
+        self.plain.insert(key, value);
+        Ok(())
+    }
+
     /// Apply an assignment or an unset of a plain key.
     pub fn apply(&mut self, edit: &KeyedEdit) -> Result<(), Error> {
         match edit {
-            KeyedEdit::Assign { key, value } if !self.nested.contains_key(key) => {
-                self.put(key, Self::slot(key, value), Some(value))?;
-                self.plain.insert(key.clone(), value.clone());
-                Ok(())
-            }
-            KeyedEdit::Unset { key } if !self.nested.contains_key(key) => {
+            KeyedEdit::Assign { key, value } => self.assign(Arc::from(key.as_str()), value.clone()),
+            KeyedEdit::Unset { key } if self.place(key).is_none() => {
                 if self.plain.remove(key).is_some() {
                     let name = named(key);
                     let (at, held) = find(&self.view, &name, spelled)?;
@@ -229,19 +245,21 @@ impl Map {
     }
 
     /// Rebuild the stale nested keys' leaves from their containers' slots (`0x01 ‖ kind ‖
-    /// root`), then the map's root, `H(root, 0x05 ‖ tree(L))`.
+    /// root`, by their place in `nested`), then the map's root, `H(root, 0x05 ‖ tree(L))`.
     pub fn root(
         &mut self,
-        slots: &HashMap<String, Vec<u8>>,
+        slots: &[(u32, Vec<u8>)],
         hashes: &mut Hashes,
     ) -> Result<[u8; 32], Error> {
-        for key in std::mem::take(&mut self.stale) {
+        self.stale = Vec::new();
+        for (index, slot) in slots {
+            let nested = Arc::clone(&self.nested);
+            let (key, _) = nested
+                .get(*index as usize)
+                .ok_or_else(|| Error::mismatch("a nested key the map does not hold"))?;
             let mut bytes = Grammar::default();
-            bytes.byte(0x05).lp(key.as_bytes());
-            if let Some(slot) = slots.get(&key) {
-                bytes.raw(slot);
-            }
-            self.put(&key, bytes.0, None)?;
+            bytes.byte(0x05).lp(key.as_bytes()).raw(slot);
+            self.put(key, bytes.0, None)?;
         }
         let tree = self.view.digest(hashes);
         let mut parts = Grammar::default();
@@ -250,32 +268,40 @@ impl Map {
     }
 
     /// The map a persisted view holds: its plain keys' values beside their leaves.
-    pub fn open(view: View, nested: BTreeMap<String, u8>) -> Result<Self, Error> {
-        let mut plain = BTreeMap::new();
-        for held in view.all() {
-            let key = String::from_utf8(spelled(&held.key).to_vec())
+    pub fn open(view: View, nested: Arc<[(Arc<str>, u8)]>) -> Result<Self, Error> {
+        let mut map = Self {
+            view,
+            plain: Object::new(),
+            nested,
+            stale: Vec::new(),
+        };
+        for held in map.view.all() {
+            let key = std::str::from_utf8(spelled(&held.key))
                 .map_err(|_| Error::mismatch("a map leaf whose key is not UTF-8"))?;
-            if nested.contains_key(&key) {
+            if map.place(key).is_some() {
                 continue;
             }
             let data = held
                 .data
                 .as_deref()
                 .ok_or_else(|| Error::mismatch("a map leaf with no value"))?;
-            plain.insert(key, Value::decode(data)?);
+            map.plain.insert(key, Value::decode(data)?);
         }
-        Ok(Self {
-            view,
-            plain,
-            nested,
-            stale: BTreeSet::new(),
-        })
+        Ok(map)
     }
 
-    /// The nested keys whose leaves a root must rebuild.
+    /// The nested keys whose leaves a root must rebuild, by their place in `nested`, each once.
     #[must_use]
-    pub fn stale(&self) -> Vec<String> {
-        self.stale.iter().cloned().collect()
+    pub fn stale(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        for (word, bits) in (0u32..).zip(&self.stale) {
+            let mut bits = *bits;
+            while bits != 0 {
+                out.push(word * 64 + bits.trailing_zeros());
+                bits &= bits - 1;
+            }
+        }
+        out
     }
 }
 

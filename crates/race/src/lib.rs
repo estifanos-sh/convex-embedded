@@ -61,7 +61,7 @@ impl V2 {
                 text: insert.to_owned(),
             }),
         ];
-        for (number, change) in (0u32..).zip(changes.iter().flatten()) {
+        for (number, change) in (0u32..).zip(changes.into_iter().flatten()) {
             let edit =
                 match self
                     .text

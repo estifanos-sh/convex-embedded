@@ -24,6 +24,7 @@ use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
+use super::shapes::{Shapes, NONE};
 use super::store::{Nodes, Tree};
 use super::tag::Tag;
 use super::text::{Placed, Placing, Roots, Text};
@@ -34,8 +35,8 @@ use super::view::{Hashes, View};
 pub enum Container {
     Text(Box<Text>),
     List(Box<List>),
-    Map(Map),
-    Set(Set),
+    Map(Box<Map>),
+    Set(Box<Set>),
     Count(f64),
     /// `None` until assigned: its map renders the key only once it is.
     Cell(Option<Value>),
@@ -44,18 +45,19 @@ pub enum Container {
 /// The slot a container fills in its parent: a map's key, or a list item's or tree node's.
 #[derive(Clone, Debug)]
 enum Link {
-    Key(String),
+    /// A nested key, by its place in its map's shape.
+    Key(u32),
     Item(Id),
 }
 
 #[derive(Clone, Debug)]
 struct Node {
-    path: Path,
-    kind: Arc<Kind>,
+    /// Its schema position (`Shapes`).
+    shape: u32,
     body: Container,
     parent: Option<(u32, Link)>,
-    /// A map's nested keys' containers.
-    keys: BTreeMap<String, u32>,
+    /// A map's nested keys' containers, in its shape's order; `NONE` for a plain value's.
+    keys: Box<[u32]>,
     /// Changed since its root was last read, and so every container above it.
     dirty: bool,
     /// Changed since it was last written, and so every container above it.
@@ -72,6 +74,7 @@ struct Node {
 #[derive(Clone, Debug)]
 pub struct Field {
     pub kind: Kind,
+    shapes: Arc<Shapes>,
     nodes: Slots<Node>,
     /// Each list item's or tree node's container, by its list's handle and its id.
     items: Sorted<(u32, Id), u32>,
@@ -101,29 +104,49 @@ impl Field {
     pub fn new(kind: &Kind) -> Result<Self, Error> {
         let mut field = Self {
             kind: kind.clone(),
+            shapes: Arc::new(Shapes::new(kind)),
             nodes: Slots::default(),
             items: Sorted::default(),
             next: 0,
             directory: View::of(0, Tree::Directory),
         };
-        field.create(&[], kind, None)?;
+        field.create(if matches!(kind, Kind::Value) { NONE } else { 0 }, None)?;
         Ok(field)
     }
 
-    /// Make the container `kind` declares at `path`, and a map's nested keys with it.
-    fn create(
-        &mut self,
-        path: &[Step],
-        kind: &Kind,
-        parent: Option<(u32, Link)>,
-    ) -> Result<Option<u32>, Error> {
-        if matches!(kind, Kind::Value) {
+    /// Make the container of schema position `shape`, and a map's nested keys with it.
+    fn create(&mut self, shape: u32, parent: Option<(u32, Link)>) -> Result<Option<u32>, Error> {
+        if shape == NONE {
             return Ok(None);
         }
+        let shapes = Arc::clone(&self.shapes);
+        let held = shapes.get(shape);
         let handle = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
         let page = self.next;
         self.next += 1;
-        let body = match kind {
+        let body = Self::body(&held.kind, page, &held.nested)?;
+        self.link(handle, parent.as_ref());
+        self.nodes.push(Node {
+            shape,
+            body,
+            parent,
+            keys: vec![NONE; held.children.len()].into_boxed_slice(),
+            dirty: true,
+            unsaved: true,
+            root: [0; 32],
+            shown: OnceLock::new(),
+            inline: false,
+        });
+        for index in &*held.declared {
+            let child = held.children.get(*index as usize).copied().unwrap_or(NONE);
+            self.create(child, Some((handle, Link::Key(*index))))?;
+        }
+        Ok(Some(handle))
+    }
+
+    /// A fresh container's content.
+    fn body(kind: &Kind, page: u32, nested: &Arc<[(Arc<str>, u8)]>) -> Result<Container, Error> {
+        Ok(match kind {
             Kind::Value | Kind::Text => Container::Text(Box::new(Text::new(page))),
             Kind::Rich => Container::Text(Box::new(Text::rich(page))),
             Kind::List(item) => Container::List(Box::new(List::new(
@@ -132,40 +155,48 @@ impl Field {
                 matches!(**item, Kind::Value),
             ))),
             Kind::Tree(_) => Container::List(Box::new(List::new(page, true, false))),
-            Kind::Map(fields) => Container::Map(Map::new(page, Self::nested(fields))?),
-            Kind::Set => Container::Set(Set::new(page)),
+            Kind::Map(_) => Container::Map(Box::new(Map::new(page, Arc::clone(nested))?)),
+            Kind::Set => Container::Set(Box::new(Set::new(page))),
             Kind::Count => Container::Count(0.0),
             Kind::Cell => Container::Cell(None),
-        };
-        match &parent {
-            Some((above, Link::Key(key))) => {
-                self.node(*above).keys.insert(key.clone(), handle);
+        })
+    }
+
+    /// File container `handle` in the slot it fills in its parent.
+    fn link(&mut self, handle: u32, parent: Option<&(u32, Link)>) {
+        match parent {
+            Some((above, Link::Key(index))) => {
+                if let Some(key) = self.node(*above).keys.get_mut(*index as usize) {
+                    *key = handle;
+                }
             }
             Some((above, Link::Item(item))) => self.items.insert((*above, *item), handle),
             None => {}
         }
-        self.nodes.push(Node {
-            path: path.to_vec(),
-            kind: Arc::new(kind.clone()),
-            body,
-            parent,
-            keys: BTreeMap::new(),
-            dirty: true,
-            unsaved: true,
-            root: [0; 32],
-            shown: OnceLock::new(),
-            inline: false,
-        });
-        if let Kind::Map(fields) = kind {
-            for (key, nested) in fields {
-                self.create(
-                    &Step::child(path, Step::Key(key.clone())),
-                    nested,
-                    Some((handle, Link::Key(key.clone()))),
-                )?;
-            }
+    }
+
+    /// Container `handle`'s kind's tag.
+    fn tag(&self, handle: u32) -> u8 {
+        self.shapes.get(self.held(handle).shape).kind.tag()
+    }
+
+    /// Container `handle`'s path: its parents' slots, from the field's root.
+    fn path(&self, handle: u32) -> Path {
+        let mut steps = Vec::new();
+        let mut at = handle;
+        while let Some((above, link)) = &self.held(at).parent {
+            steps.push(match link {
+                Link::Key(index) => Step::Key(
+                    self.shapes.get(self.held(*above).shape).nested[*index as usize]
+                        .0
+                        .to_string(),
+                ),
+                Link::Item(item) => Step::Item(*item),
+            });
+            at = *above;
         }
-        Ok(Some(handle))
+        steps.reverse();
+        steps
     }
 
     /// The container at `path`: a step at a time, a map's key or a list's item.
@@ -173,7 +204,14 @@ impl Field {
         let mut at = 0;
         for step in path {
             let next = match step {
-                Step::Key(key) => self.held(at).keys.get(key).copied(),
+                Step::Key(key) => {
+                    let node = self.held(at);
+                    self.shapes
+                        .get(node.shape)
+                        .key(key)
+                        .and_then(|index| node.keys.get(index).copied())
+                        .filter(|handle| *handle != NONE)
+                }
                 Step::Item(item) => self.item(at, item),
             };
             at = next.ok_or_else(|| Error::mismatch("a container the field does not hold"))?;
@@ -197,21 +235,14 @@ impl Field {
         &mut self.nodes[handle as usize]
     }
 
-    fn nested(fields: &[(String, Kind)]) -> BTreeMap<String, u8> {
-        fields
-            .iter()
-            .map(|(key, kind)| (key.clone(), kind.tag()))
-            .collect()
-    }
-
     /// Mark `handle` changed, and the slot it fills in each container above it.
     fn touch(&mut self, handle: u32) {
         let mut at = Some(handle);
         while let Some(handle) = at {
-            let node = self.node(handle);
-            if holds_list(&node.kind) {
+            if self.shapes.get(self.held(handle).shape).lists {
                 break;
             }
+            let node = self.node(handle);
             node.shown = OnceLock::new();
             at = node.parent.as_ref().map(|(above, _)| *above);
         }
@@ -224,7 +255,7 @@ impl Field {
             let parent = node.parent.clone();
             let Some((above, link)) = parent else { break };
             match (&mut self.node(above).body, &link) {
-                (Container::Map(map), Link::Key(key)) => map.touch(key),
+                (Container::Map(map), Link::Key(index)) => map.touch(*index),
                 (Container::List(list), Link::Item(item)) => list.touch(item),
                 _ => {}
             }
@@ -241,25 +272,17 @@ impl Field {
         if fresh.is_empty() {
             return Ok(());
         }
-        let (path, kind) = {
-            let node = self.held(handle);
-            (node.path.clone(), node.kind.item().cloned())
-        };
-        let Some(kind) = kind else {
+        let Some(shape) = self.shapes.get(self.held(handle).shape).item else {
             return Err(Error::mismatch("items placed outside a list"));
         };
         for (item, value) in fresh {
-            let at = Step::child(&path, Step::Item(item));
-            let Some(made) = self.create(&at, &kind, Some((handle, Link::Item(item))))? else {
+            let Some(made) = self.create(shape, Some((handle, Link::Item(item))))? else {
                 continue;
             };
             if let (Container::Map(map), Value::Object(fields)) = (&mut self.node(made).body, value)
             {
                 for (key, value) in fields {
-                    map.apply(&KeyedEdit::Assign {
-                        key: key.to_string(),
-                        value,
-                    })?;
+                    map.assign(key, value)?;
                 }
             }
         }
@@ -365,7 +388,7 @@ impl Field {
         out: &mut Vec<(Path, Placed)>,
     ) -> Result<(), Error> {
         for (handle, settle) in settles {
-            let path = self.node(handle).path.clone();
+            let path = self.path(handle);
             let Container::List(list) = &mut self.node(handle).body else {
                 continue;
             };
@@ -382,22 +405,20 @@ impl Field {
     /// in-flight records folded), applying each as it goes: the record's edits.
     pub fn resolve(
         &mut self,
-        changes: &[Positional],
+        changes: Vec<Positional>,
         placing: &Placing,
         mint: &mut Mint,
     ) -> Result<Vec<Edit>, Error> {
         let mut op = 0u32;
         let mut settles: BTreeMap<u32, Settle> = BTreeMap::new();
         let mut out = Vec::with_capacity(changes.len());
-        for (index, change) in (0u32..).zip(changes) {
-            let handle = self.handle(&change.path)?;
+        for (index, Positional { path, change }) in (0u32..).zip(changes) {
+            let handle = self.handle(&path)?;
             let form = match &mut self.node(handle).body {
-                Container::Text(text) => {
-                    text.resolve_one(index, &change.change, placing, mint, &mut op)?
-                }
+                Container::Text(text) => text.resolve_one(index, change, placing, mint, &mut op)?,
                 Container::List(list) => {
                     let settle = settles.entry(handle).or_default();
-                    match list.resolve(index, &change.change, placing, (mint, &mut op), settle)? {
+                    match list.resolve(index, &change, placing, (mint, &mut op), settle)? {
                         Some((edit, fresh)) => {
                             self.items(handle, fresh)?;
                             Some(EditForm::List(edit))
@@ -406,7 +427,7 @@ impl Field {
                     }
                 }
                 body => {
-                    let edit = Self::change(&change.change)?;
+                    let edit = Self::change(change)?;
                     Self::keyed(body, &edit, true)?;
                     op += 1;
                     Some(EditForm::Keyed(edit))
@@ -414,10 +435,7 @@ impl Field {
             };
             self.touch(handle);
             if let Some(form) = form {
-                out.push(Edit {
-                    path: change.path.clone(),
-                    form,
-                });
+                out.push(Edit { path, form });
             }
         }
         let mut scratch = Vec::new();
@@ -425,25 +443,16 @@ impl Field {
         Ok(out)
     }
 
-    fn change(change: &Change) -> Result<KeyedEdit, Error> {
+    fn change(change: Change) -> Result<KeyedEdit, Error> {
         Ok(match change {
-            Change::Assign { key, value } => KeyedEdit::Assign {
-                key: key.clone(),
-                value: value.clone(),
-            },
-            Change::Unset { key } => KeyedEdit::Unset { key: key.clone() },
-            Change::Add { value } => KeyedEdit::Add {
-                value: value.clone(),
-            },
-            Change::Remove { value } => KeyedEdit::Remove {
-                value: value.clone(),
-            },
+            Change::Assign { key, value } => KeyedEdit::Assign { key, value },
+            Change::Unset { key } => KeyedEdit::Unset { key },
+            Change::Add { value } => KeyedEdit::Add { value },
+            Change::Remove { value } => KeyedEdit::Remove { value },
             Change::Count { delta } => KeyedEdit::Count {
-                value: float(*delta),
+                value: float(delta),
             },
-            Change::Cell { value } => KeyedEdit::Cell {
-                value: value.clone(),
-            },
+            Change::Cell { value } => KeyedEdit::Cell { value },
             Change::Clear => KeyedEdit::Clear,
             _ => return Err(Error::invalid("a change a keyed container does not take")),
         })
@@ -482,7 +491,7 @@ impl Field {
     fn slot(&mut self, handle: u32, hashes: &mut Hashes) -> Result<Vec<u8>, Error> {
         let root = self.rooted(handle, hashes)?;
         let mut bytes = Grammar::default();
-        bytes.byte(1).byte(self.held(handle).kind.tag()).raw(&root);
+        bytes.byte(1).byte(self.tag(handle)).raw(&root);
         Ok(bytes.0)
     }
 
@@ -504,15 +513,16 @@ impl Field {
                 list.root(&slots, hashes)?
             }
             Container::Map(map) => {
-                let mut slots = HashMap::new();
-                for key in map.stale() {
+                let mut slots = Vec::new();
+                for index in map.stale() {
                     let child = self
                         .held(handle)
                         .keys
-                        .get(&key)
+                        .get(index as usize)
                         .copied()
+                        .filter(|child| *child != NONE)
                         .ok_or_else(|| Error::mismatch("a nested key the map does not hold"))?;
-                    slots.insert(key, self.slot(child, hashes)?);
+                    slots.push((index, self.slot(child, hashes)?));
                 }
                 let Container::Map(map) = &mut self.node(handle).body else {
                     return Err(Error::mismatch("a map that is not one"));
@@ -520,7 +530,7 @@ impl Field {
                 map.root(&slots, hashes)?
             }
             Container::Text(_) | Container::Set(_) | Container::Count(_) | Container::Cell(_) => {
-                let tag = self.held(handle).kind.tag();
+                let tag = self.tag(handle);
                 match &mut self.node(handle).body {
                     Container::Text(text) => text.root(hashes)?,
                     Container::Set(set) => set.root(hashes),
@@ -617,7 +627,7 @@ impl Field {
             }
             if !runs.is_empty() {
                 out.push(Op {
-                    path: node.path.clone(),
+                    path: self.path(u32::try_from(handle).unwrap_or(u32::MAX)),
                     form: OpForm::Drop(runs),
                 });
             }
@@ -723,13 +733,34 @@ impl Field {
         out.finish()
     }
 
-    /// Set the directory's entry `key` to `data`.
-    fn file(&mut self, key: Vec<u8>, data: Vec<u8>) -> Result<(), Error> {
-        let (at, held) = super::keyed::find(&self.directory, &key, super::keyed::whole)?;
-        let mut entry = super::keyed::leaf(key.clone(), key);
-        entry.data = Some(Arc::from(data));
-        self.directory
-            .replace(at, at + u64::from(held), vec![entry])
+    /// Set each directory entry `key` to its `data`: the entries that stand together in the
+    /// directory, held or new, replaced as one run, so a run of fresh containers rebuilds the
+    /// pages it lands in once rather than once an entry.
+    fn file(&mut self, mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), Error> {
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut runs: Vec<(u64, u64, Vec<super::view::Leaf>)> = Vec::new();
+        for (key, data) in entries {
+            let (at, held) = super::keyed::find(&self.directory, &key, super::keyed::whole)?;
+            let key: Arc<[u8]> = Arc::from(key);
+            let entry = super::view::Leaf {
+                bytes: Arc::clone(&key),
+                key,
+                weight: 1,
+                data: Some(Arc::from(data)),
+            };
+            let to = at + u64::from(held);
+            match runs.last_mut() {
+                Some((_, end, leaves)) if *end == at => {
+                    *end = to;
+                    leaves.push(entry);
+                }
+                _ => runs.push((at, to, vec![entry])),
+            }
+        }
+        for (from, to, leaves) in runs.into_iter().rev() {
+            self.directory.replace(from, to, leaves)?;
+        }
+        Ok(())
     }
 
     /// Write every container's pages changed since, its stale slots rebuilt first, and file each
@@ -752,12 +783,14 @@ impl Field {
             if !self.nodes[handle].unsaved {
                 continue;
             }
+            let path = self.path(u32::try_from(handle).unwrap_or(u32::MAX));
+            let tag = self.tag(u32::try_from(handle).unwrap_or(u32::MAX));
             let next = &mut self.next;
             let node = &mut self.nodes[handle];
             node.unsaved = false;
             let mut data = value::Writer::new();
             data.byte(CONTAINER);
-            data.byte(node.kind.tag());
+            data.byte(tag);
             let view = |item: Option<super::view::Item>| Roots {
                 order: None,
                 view: item,
@@ -789,7 +822,7 @@ impl Field {
                         tops.byte(SIBLING_ENTRY);
                         tops.raw(&roots.encode());
                         Inline::write(&mut tops, inline.as_ref());
-                        entries.push((Self::sibling(&node.path, parent), tops.finish()));
+                        entries.push((Self::sibling(&path, parent), tops.finish()));
                     }
                 }
                 Container::Map(map) => node.inline = paged(&mut map.view, &mut data)?,
@@ -799,11 +832,9 @@ impl Field {
                     value.write(out);
                 }),
             }
-            entries.push((Step::bytes(&node.path), data.finish()));
+            entries.push((Step::bytes(&path), data.finish()));
         }
-        for (key, data) in entries {
-            self.file(key, data)?;
-        }
+        self.file(entries)?;
         let top = self.directory.persist(nodes, hashes)?;
         let mut out = value::Writer::new();
         out.option(top.as_ref(), &mut |out, top| top.write(out));
@@ -821,6 +852,7 @@ impl Field {
         let directory = View::open_of(0, Tree::Directory, nodes, top.as_ref())?;
         let mut field = Self {
             kind: kind.clone(),
+            shapes: Arc::new(Shapes::new(kind)),
             nodes: Slots::default(),
             items: Sorted::default(),
             next,
@@ -838,7 +870,7 @@ impl Field {
             match data.split_first() {
                 Some((&CONTAINER, rest)) => {
                     key.finish()?;
-                    field.restore(nodes, path, rest)?;
+                    field.restore(nodes, &path, rest)?;
                 }
                 Some((&SIBLING_ENTRY, rest)) => {
                     if key.byte()? != SIBLING {
@@ -869,10 +901,11 @@ impl Field {
     /// A container a directory entry names: `kind ‖ tops`, and for a text, map or set the pages
     /// the entry holds, at `path`, under the container its path's prefix names, which the
     /// directory's order (shorter paths first) made already.
-    fn restore(&mut self, nodes: &dyn Nodes, path: Path, data: &[u8]) -> Result<(), Error> {
-        let kind = Kind::at(&self.kind, &path)
-            .cloned()
-            .ok_or_else(|| Error::mismatch("a directory entry the schema does not hold"))?;
+    fn restore(&mut self, nodes: &dyn Nodes, path: &[Step], data: &[u8]) -> Result<(), Error> {
+        let (parent, at) = self.placed(path)?;
+        let shapes = Arc::clone(&self.shapes);
+        let shape = shapes.get(at);
+        let kind = &shape.kind;
         let (tag, rest) = data
             .split_first()
             .ok_or_else(|| Error::mismatch("a directory entry with no kind"))?;
@@ -885,7 +918,7 @@ impl Field {
         };
         let mut reader = value::Reader::new(rest);
         let mut inline = None;
-        let body = match &kind {
+        let body = match kind {
             Kind::Text | Kind::Rich => {
                 let roots = Self::paged(&mut reader, &mut inline)?;
                 let nodes = Self::source(nodes, inline.as_ref());
@@ -913,43 +946,27 @@ impl Field {
                 matches!(**item, Kind::Value),
             ))),
             Kind::Tree(_) => Container::List(Box::new(List::new(fresh(), true, false))),
-            Kind::Map(fields) => Container::Map(Map::open(
+            Kind::Map(_) => Container::Map(Box::new(Map::open(
                 Self::viewed(nodes, &mut reader, &mut inline, &mut fresh)?,
-                Self::nested(fields),
-            )?),
-            Kind::Set => Container::Set(Set::open(Self::viewed(
+                Arc::clone(&shape.nested),
+            )?)),
+            Kind::Set => Container::Set(Box::new(Set::open(Self::viewed(
                 nodes,
                 &mut reader,
                 &mut inline,
                 &mut fresh,
-            )?)),
+            )?))),
             Kind::Count => Container::Count(reader.f64()?),
             Kind::Cell => Container::Cell(reader.option(&mut |reader| value::Value::read(reader))?),
             Kind::Value => return Err(Error::mismatch("a directory entry for a plain value")),
         };
         let handle = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
-        let parent = match path.split_last() {
-            None => None,
-            Some((step, above)) => {
-                let above = self.handle(above)?;
-                Some(match step {
-                    Step::Key(key) => {
-                        self.node(above).keys.insert(key.clone(), handle);
-                        (above, Link::Key(key.clone()))
-                    }
-                    Step::Item(item) => {
-                        self.items.insert((above, *item), handle);
-                        (above, Link::Item(*item))
-                    }
-                })
-            }
-        };
+        self.link(handle, parent.as_ref());
         self.nodes.push(Node {
-            path,
-            kind: Arc::new(kind),
+            shape: at,
             body,
             parent,
-            keys: BTreeMap::new(),
+            keys: vec![NONE; shape.children.len()].into_boxed_slice(),
             dirty: true,
             unsaved: false,
             root: [0; 32],
@@ -957,6 +974,44 @@ impl Field {
             inline: inline.is_some(),
         });
         Ok(())
+    }
+
+    /// The slot a directory entry's container at `path` fills, and its schema position.
+    fn placed(&self, path: &[Step]) -> Result<(Option<(u32, Link)>, u32), Error> {
+        let parent = match path.split_last() {
+            None => None,
+            Some((step, above)) => {
+                let above = self.handle(above)?;
+                let shape = self.shapes.get(self.held(above).shape);
+                Some(match step {
+                    Step::Key(key) => (
+                        above,
+                        Link::Key(
+                            shape
+                                .key(key)
+                                .and_then(|index| u32::try_from(index).ok())
+                                .ok_or_else(|| {
+                                    Error::mismatch("a directory entry the schema does not hold")
+                                })?,
+                        ),
+                    ),
+                    Step::Item(item) => (above, Link::Item(*item)),
+                })
+            }
+        };
+        let at = match &parent {
+            None => Some(0),
+            Some((above, Link::Key(index))) => self
+                .shapes
+                .get(self.held(*above).shape)
+                .children
+                .get(*index as usize)
+                .copied(),
+            Some((above, Link::Item(_))) => self.shapes.get(self.held(*above).shape).item,
+        }
+        .filter(|at| *at != NONE)
+        .ok_or_else(|| Error::mismatch("a directory entry the schema does not hold"))?;
+        Ok((parent, at))
     }
 
     /// A text's, map's or set's tops and the pages its entry holds.
@@ -998,7 +1053,7 @@ impl Field {
 
     /// The value the field renders: a whole-value read.
     pub fn value(&self) -> Result<Value, Error> {
-        self.render(0, 0)
+        self.render(0, 0, 0)
     }
 
     /// Whether a value of nesting `nesting` fits at `depth`: a render that crosses Convex's bound
@@ -1014,8 +1069,9 @@ impl Field {
         Ok(())
     }
 
-    /// The value container `handle` renders, nested `depth` levels down.
-    fn render(&self, handle: u32, depth: usize) -> Result<Value, Error> {
+    /// The value container `handle` renders, nested `depth` levels down; a map's with `room` for
+    /// the fields its list adds (an item's `_id`, a node's `children`).
+    fn render(&self, handle: u32, depth: usize, room: usize) -> Result<Value, Error> {
         let node = self.held(handle);
         let plain = |value: Value| -> Result<Value, Error> {
             Self::fits(depth, value.nesting())?;
@@ -1023,37 +1079,45 @@ impl Field {
         };
         Ok(match &node.body {
             Container::Text(text) => plain(text.value()?)?,
-            Container::List(list) if list.plain => plain(Value::Array(
-                list.items(None)
-                    .iter()
-                    .map(|item| list.value(item).cloned().unwrap_or(Value::Null))
-                    .collect(),
-            ))?,
+            Container::List(list) if list.plain => {
+                let mut out = Vec::with_capacity(list.count(None));
+                list.each(None, &mut |item| {
+                    out.push(list.value(&item).cloned().unwrap_or(Value::Null));
+                });
+                plain(Value::Array(out))?
+            }
             Container::List(list) if list.tree => {
                 Self::fits(depth, 1)?;
-                let mut seen = std::collections::HashSet::new();
+                let mut seen = std::collections::HashSet::with_capacity(
+                    list.siblings()
+                        .map(|sibling| usize::try_from(sibling.view.leaves()).unwrap_or_default())
+                        .sum(),
+                );
                 Value::Array(self.forest(handle, list, None, &mut seen, depth + 1)?)
             }
             Container::List(list) => {
                 Self::fits(depth, 1)?;
-                let mut out = Vec::new();
-                for item in list.items(None) {
-                    out.push(self.rendered(handle, &item, depth + 1)?);
+                let items = list.items(None);
+                let mut out = Vec::with_capacity(items.len());
+                for item in &items {
+                    out.push(self.rendered(handle, item, depth + 1, 1)?);
                 }
                 Value::Array(out)
             }
             Container::Map(map) => {
                 Self::fits(depth, 1)?;
-                let mut out = Object::new();
-                for (key, value) in &map.plain {
+                for (_, value) in &map.plain {
                     Self::fits(depth + 1, value.nesting())?;
-                    out.insert(key.as_str(), value.clone());
                 }
-                for (key, child) in &node.keys {
-                    if matches!(self.held(*child).body, Container::Cell(None)) {
+                let mut out = Object::with_capacity(map.plain.len() + node.keys.len() + room);
+                for (key, value) in map.plain.entries() {
+                    out.insert(Arc::clone(key), value.clone());
+                }
+                for ((key, _), child) in map.nested.iter().zip(&*node.keys) {
+                    if *child == NONE || matches!(self.held(*child).body, Container::Cell(None)) {
                         continue;
                     }
-                    out.insert(key.as_str(), self.render(*child, depth + 1)?);
+                    out.insert(Arc::clone(key), self.render(*child, depth + 1, 0)?);
                 }
                 Value::Object(out)
             }
@@ -1063,14 +1127,15 @@ impl Field {
         })
     }
 
-    /// A list item or tree node as it renders at `depth`: its map and its `_id`.
-    fn rendered(&self, handle: u32, item: &Id, depth: usize) -> Result<Value, Error> {
+    /// A list item or tree node as it renders at `depth`: its map and its `_id`, with `room`
+    /// for the fields its list adds besides.
+    fn rendered(&self, handle: u32, item: &Id, depth: usize, room: usize) -> Result<Value, Error> {
         let child = self
             .item(handle, item)
             .ok_or_else(|| Error::mismatch("an item with no container"))?;
-        let mut value = self.render(child, depth)?;
+        let mut value = self.render(child, depth, room)?;
         if let Value::Object(fields) = &mut value {
-            fields.insert("_id", Value::String(item.text()));
+            fields.insert(Arc::clone(&self.shapes.id), Value::String(item.text()));
         }
         Ok(value)
     }
@@ -1085,16 +1150,17 @@ impl Field {
         seen: &mut std::collections::HashSet<Id>,
         depth: usize,
     ) -> Result<Vec<Value>, Error> {
-        let mut out = Vec::new();
-        for item in list.items(parent) {
+        let items = list.items(parent);
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
             if !seen.insert(item) {
                 continue;
             }
-            let mut node = self.rendered(handle, &item, depth)?;
+            let mut node = self.rendered(handle, &item, depth, 2)?;
             Self::fits(depth + 1, 1)?;
             let children = self.forest(handle, list, Some(item), seen, depth + 2)?;
             if let Value::Object(fields) = &mut node {
-                fields.insert("children", Value::Array(children));
+                fields.insert(Arc::clone(&self.shapes.children), Value::Array(children));
             }
             out.push(node);
         }
@@ -1119,27 +1185,17 @@ impl Field {
     }
 }
 
-/// Whether `kind` holds a list or a tree: what it renders then costs its items, so it is never
-/// kept whole.
-fn holds_list(kind: &Kind) -> bool {
-    match kind {
-        Kind::List(_) | Kind::Tree(_) => true,
-        Kind::Map(fields) => fields.iter().any(|(_, kind)| holds_list(kind)),
-        _ => false,
-    }
-}
-
 impl Field {
     /// What container `handle` renders, kept once read: none for one that holds a list.
     fn shown(&self, handle: u32) -> Option<&Value> {
         let node = self.held(handle);
-        if holds_list(&node.kind) {
+        if self.shapes.get(node.shape).lists {
             return None;
         }
         if let Some(shown) = node.shown.get() {
             return Some(shown);
         }
-        let rendered = self.render(handle, 0).ok()?;
+        let rendered = self.render(handle, 0, 0).ok()?;
         Some(node.shown.get_or_init(|| rendered))
     }
 }
@@ -1206,16 +1262,10 @@ impl crate::diff::Base for Field {
     }
 
     fn map(&self, path: &[Step]) -> Cow<'_, Object> {
-        Cow::Owned(
-            match self.handle(path).map(|handle| &self.held(handle).body) {
-                Ok(Container::Map(map)) => map
-                    .plain
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value.clone()))
-                    .collect(),
-                _ => Object::new(),
-            },
-        )
+        match self.handle(path).map(|handle| &self.held(handle).body) {
+            Ok(Container::Map(map)) => Cow::Borrowed(&map.plain),
+            _ => Cow::Owned(Object::new()),
+        }
     }
 
     fn list(&self, path: &[Step], parent: Option<&Id>, each: &mut dyn FnMut(Id)) {
@@ -1270,6 +1320,7 @@ impl Field {
             .sum()
     }
 
-    /// A container's heap beside its body's contents: its node, path, view and directory leaf.
-    pub const NODE: usize = 2304;
+    /// A container's heap beside its body's contents: its node, view and directory leaf, and
+    /// its slot in its list.
+    pub const NODE: usize = 1536;
 }

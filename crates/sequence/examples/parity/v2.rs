@@ -255,7 +255,7 @@ impl Race {
             names: false,
         };
         let edits = text
-            .resolve(&changes, &placing, &mut device.mint)
+            .resolve(changes.clone(), &placing, &mut device.mint)
             .map_err(|error| error.to_string())?;
         if edits.is_empty() {
             return Ok(());

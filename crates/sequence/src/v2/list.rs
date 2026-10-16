@@ -1572,16 +1572,23 @@ impl List {
         }
     }
 
+    /// How many items list `parent` renders.
+    #[must_use]
+    pub fn count(&self, parent: Option<Id>) -> usize {
+        self.list(parent).map_or(0, |sibling| {
+            usize::try_from(sibling.view.leaves()).unwrap_or_default()
+        })
+    }
+
     /// The items list `parent` renders, in order.
     #[must_use]
     pub fn items(&self, parent: Option<Id>) -> Vec<Id> {
         self.list(parent).map_or_else(Vec::new, |sibling| {
+            let mut out = Vec::with_capacity(self.count(parent));
             sibling
                 .view
-                .all()
-                .iter()
-                .filter_map(|leaf| Id::decode(&leaf.key))
-                .collect()
+                .each(&mut |leaf| out.extend(Id::decode(&leaf.key)));
+            out
         })
     }
 }

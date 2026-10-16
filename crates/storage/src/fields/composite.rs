@@ -337,7 +337,7 @@ impl Composite {
         self.tip = None;
         let resolved = self
             .overlay
-            .resolve(&changes, &placing, &mut Mint::new(writer, clock))
+            .resolve(changes, &placing, &mut Mint::new(writer, clock))
             .map_err(engine)?;
         if resolved.is_empty() {
             return Ok(None);

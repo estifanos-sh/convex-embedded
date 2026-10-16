@@ -414,7 +414,15 @@ impl View {
 
     /// Replace leaves `from..to` by `leaves`. Nothing is hashed here: the pages it makes carry
     /// no digest until a root is read (`digest`), which hashes each of them once.
-    pub fn replace(&mut self, from: u64, to: u64, leaves: Vec<Leaf>) -> Result<(), Error> {
+    pub fn replace(&mut self, from: u64, to: u64, mut leaves: Vec<Leaf>) -> Result<(), Error> {
+        if to == from + 1 && leaves.len() == 1 {
+            if let Some(leaf) = leaves.pop() {
+                match self.update(from, leaf)? {
+                    None => return Ok(()),
+                    Some(leaf) => leaves.push(leaf),
+                }
+            }
+        }
         let old = match &self.top {
             Some(Slot {
                 held: Held::Page(block),
@@ -478,6 +486,80 @@ impl View {
             below = taken;
             level += 1;
         }
+    }
+
+    /// Leaf `index` replaced in place by `leaf` of the same key, which draws the same level, so
+    /// every page keeps its bounds: only the pages on its path change, and they leave their rows
+    /// as `take` leaves them. Answers `leaf` back when its key differs.
+    fn update(&mut self, index: u64, leaf: Leaf) -> Result<Option<Leaf>, Error> {
+        let Some(top) = &self.top else {
+            return Ok(Some(leaf));
+        };
+        if index >= top.leaves {
+            return Ok(Some(leaf));
+        }
+        let mut slot = top;
+        let mut left = index;
+        let old = loop {
+            match &slot.held {
+                Held::Leaf(held) if held.key == leaf.key => break held.weight,
+                Held::Leaf(_) => return Ok(Some(leaf)),
+                Held::Page(block) => {
+                    let mut next = None;
+                    for child in &block.slots {
+                        if left < child.leaves {
+                            next = Some(child);
+                            break;
+                        }
+                        left -= child.leaves;
+                    }
+                    slot =
+                        next.ok_or_else(|| Error::mismatch("a view page short of its leaves"))?;
+                }
+            }
+        };
+        let (mut gone, mut loose) = (Vec::new(), Vec::new());
+        let Some(mut slot) = self.top.as_mut() else {
+            return Ok(Some(leaf));
+        };
+        let mut left = index;
+        loop {
+            slot.digest = None;
+            slot.weight = slot.weight - old + leaf.weight;
+            match &mut slot.held {
+                Held::Leaf(held) => {
+                    *held = leaf;
+                    break;
+                }
+                Held::Page(block) => {
+                    let block = Arc::make_mut(block);
+                    let stored = block
+                        .stored
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    if let Some(stored) = stored {
+                        if block.level == 0 {
+                            loose.push(stored.key);
+                        } else {
+                            gone.push(stored.key);
+                        }
+                    }
+                    let mut next = 0;
+                    for (at, child) in block.slots.iter().enumerate() {
+                        if left < child.leaves {
+                            next = at;
+                            break;
+                        }
+                        left -= child.leaves;
+                    }
+                    slot = &mut block.slots[next];
+                }
+            }
+        }
+        self.loose.append(&mut loose);
+        self.gone.append(&mut gone);
+        Ok(None)
     }
 
     /// The old tree's pages above `level`, which a tree that now tops out at `level` drops, and
@@ -1095,16 +1177,32 @@ impl Item {
 
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
         let (node, bytes, first) = match reader.tag(2)? {
-            0 => (
-                Node::Leaf(Leaf {
-                    key: Arc::from(reader.bytes()?),
-                    weight: reader.u64()?,
-                    bytes: Arc::from(reader.bytes()?),
-                    data: reader.option(&mut |reader| reader.bytes())?.map(Arc::from),
-                }),
-                0,
-                None,
-            ),
+            0 => {
+                let key: Arc<[u8]> = Arc::from(reader.slice()?);
+                let weight = reader.u64()?;
+                let bytes = reader.slice()?;
+                // A directory entry's bytes are its key: one buffer holds both.
+                let bytes = if *bytes == *key {
+                    Arc::clone(&key)
+                } else {
+                    Arc::from(bytes)
+                };
+                let data = if reader.bool()? {
+                    Some(Arc::from(reader.slice()?))
+                } else {
+                    None
+                };
+                (
+                    Node::Leaf(Leaf {
+                        key,
+                        weight,
+                        bytes,
+                        data,
+                    }),
+                    0,
+                    None,
+                )
+            }
             _ => (
                 Node::Page(Key::read(reader)?),
                 reader.u64()?,
