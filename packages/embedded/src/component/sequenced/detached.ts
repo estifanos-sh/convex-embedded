@@ -212,7 +212,9 @@ export class Detached {
         (take) =>
           db
             .query("ids")
-            .withIndex("by_field_and_position", (q) => q.eq("field", field))
+            .withIndex("by_field_and_writer_and_level_and_bucket_and_from", (q) =>
+              q.eq("field", field),
+            )
             .take(take),
       ],
       [

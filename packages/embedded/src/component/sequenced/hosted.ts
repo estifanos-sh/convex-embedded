@@ -14,6 +14,7 @@ import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
 import { Branch } from "./branch";
 import { Fields } from "./fields";
+import { Ids } from "./ids";
 import { Store } from "./store";
 import { Texts } from "./texts";
 
@@ -59,17 +60,19 @@ export class Hosted {
       const roots = decodeRoots(Bytes.of(doc.roots));
       let unsealed: Omit<Based, "token">;
       if (Texts.of(this.kind) === "rich") {
-        // A rich text's marks render by the order's ranks: its every tree is read.
-        const text = await Branch.open(
+        // A rich text's marks render by the order's ranks: the order pages each mark's ends
+        // stand in are read.
+        const descent = await Branch.open(
           new Store(db, this.field, "", doc.seq),
           roots,
           { overrides: [], marks: [] },
           true,
+          new Ids(db, this.field, doc.seq),
         );
         unsealed = {
           base: doc.seq,
-          text: text.render(),
-          marks: Branch.marks(text) ?? [],
+          text: descent.text.render(),
+          marks: (await descent.run((text) => Branch.marks(text))) ?? [],
           needs: doc.seq,
         };
       } else {

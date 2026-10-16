@@ -47,7 +47,7 @@ export default defineSchema({
     ),
     /** A text's: the writers whose runs a reclaim has moved to their successors (hex). */
     moved: v.optional(v.array(v.string())),
-    /** A text's: the stored pages its head's roots reach. */
+    /** A text's: the stored view pages its head's roots reach, which a `B` at it reads whole. */
     pages: v.optional(v.number()),
     /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
     roots: v.optional(v.bytes()),
@@ -95,20 +95,29 @@ export default defineSchema({
     .index("by_table_and_rowid_and_field_and_part", ["table", "rowId", "field", "part"])
     .index("by_ref_and_part", ["ref", "part"]),
   /**
-   * The head's id index of a text (architecture v2 §3.4, D13): one row per run of each of the
-   * head's order leaf pages, its writer, first clock and length, filed under the leaf's position,
-   * so a batch finds the leaf holding an id by one range read and descends to it from its parents.
-   * A leaf written refiles its position's rows; a leaf the head stops holding unfiles them.
+   * A text's id index (architecture v2 §3.4, D13), one for every version: a row is one bucket of a
+   * writer's clocks at one level (`sequenced/segments.ts`) as the version `from` left it, every
+   * piece of the writer's clocks there and the position of the order leaf page holding it. A
+   * version writes a row for each bucket whose pieces it changed and never changes one; the row
+   * it replaced is named in its retirement entry. So the id at version V is in the page the newest
+   * row at or below V of its bucket names, one read a level (`sequenced/ids.ts`), and collection
+   * deletes only rows a newer one at or below the floor's version replaced, which no read of a
+   * retained version reaches.
    */
   ids: defineTable({
     field: v.string(),
     writer: v.string(),
-    clock: v.number(),
-    len: v.number(),
-    position: v.bytes(),
-  })
-    .index("by_field_and_writer_and_clock", ["field", "writer", "clock"])
-    .index("by_field_and_position", ["field", "position"]),
+    level: v.number(),
+    bucket: v.number(),
+    from: v.number(),
+    pieces: v.bytes(),
+  }).index("by_field_and_writer_and_level_and_bucket_and_from", [
+    "field",
+    "writer",
+    "level",
+    "bucket",
+    "from",
+  ]),
   /**
    * A text's pages (architecture v2 §3, D13): every version of a node of its order tree
    * (`orderPages`) or view tree (`viewPages`) is a row at its tree position, written once at the
@@ -132,15 +141,16 @@ export default defineSchema({
     data: v.bytes(),
   }).index("by_field_and_space_and_position_and_from", ["field", "space", "position", "from"]),
   /**
-   * The page rows each version of a text replaced, retired at its seq (`retiredAt`): insert-only,
-   * one document a batch but for a batch past one document's bound (`chunk`). Only collection
-   * reads it, deleting the rows and the entry once no retained version reads below `retiredAt`.
+   * The page rows and `ids` rows each version of a text replaced, retired at its seq
+   * (`retiredAt`): insert-only, one document a batch but for a batch past one document's bound
+   * (`chunk`). Only collection reads it, deleting the rows and the entry once no retained version
+   * reads below `retiredAt`.
    */
   pageRetirements: defineTable({
     field: v.string(),
     retiredAt: v.number(),
     chunk: v.number(),
-    pages: v.array(v.union(v.id("orderPages"), v.id("viewPages"))),
+    pages: v.array(v.union(v.id("orderPages"), v.id("viewPages"), v.id("ids"))),
   }).index("by_field_and_retiredAt", ["field", "retiredAt"]),
   /**
    * A writer's fold cursor of a text (architecture v2 §2.5): its `B` at `base` with its pending
@@ -169,7 +179,7 @@ export default defineSchema({
     roots: v.bytes(),
     /** Its standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
     tracks: v.bytes(),
-    /** The stored pages its roots reach, order and view: what a `B` at it reads, a read each. */
+    /** The stored view pages its roots reach: what a `B` at it reads whole, a read each. */
     pages: v.number(),
     /** A rich text's: its roots name a mark view too. */
     rich: v.optional(v.boolean()),

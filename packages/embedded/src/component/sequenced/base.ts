@@ -8,11 +8,11 @@ import type { Own } from "../../sequence/lanes";
 import { decodeEdits, decodeEntry } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { State } from "../../sequence/state";
-import { Order } from "../../sequence/v2/order";
 import type { Doc, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Branch, type Folded } from "./branch";
 import { Folds, type Span } from "./folds";
+import { Frame } from "./frame";
 import { Texts } from "./texts";
 import { Bytes } from "./bytes";
 import { Owns } from "./owns";
@@ -275,7 +275,7 @@ export class Base {
         base: 0,
         text: "",
         ...(Texts.of(kind) === "rich" ? { marks: [] } : {}),
-        frame: Bytes.buffer(Branch.frame(new Order(0))),
+        frame: Bytes.buffer(Frame.empty()),
         folded: 0,
         needs: 0,
         token: "",

@@ -3,7 +3,7 @@ import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { Writer } from "../sequence/id";
-import { decodeResolved, encodeHead } from "../sequence/op";
+import { decodeResolved, encodeHead, recordCommands } from "../sequence/op";
 import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
 import type { Canon } from "../sequence/op";
 import { api, internal } from "./_generated/api";
@@ -140,19 +140,12 @@ export const prepare = query({
       pending.push(record.counter);
     }
     // The versions are immutable rows a batch only adds past these seqs: no batch meets this.
-    const counted = new Map<string, number>();
     const pages: number[] = [];
-    for (const { bases } of records) {
+    for (const [at, { bases }] of records.entries()) {
+      const record = claimed[at]?.record;
+      const commands = record === undefined ? 0 : recordCommands(record);
       let sum = 0;
-      for (const { ref, base } of bases) {
-        const key = `${ref}\u0000${base}`;
-        let held = counted.get(key);
-        if (held === undefined) {
-          held = await new Tops(ctx.db, ref).pages(base);
-          counted.set(key, held);
-        }
-        sum += held;
-      }
+      for (const { ref, base } of bases) sum += await new Tops(ctx.db, ref).reserve(base, commands);
       pages.push(sum);
     }
     return { answers, reads, pages };
@@ -256,7 +249,7 @@ export const enqueue = mutation({
       else base.verify(writer, field, read);
       writes.push({ field, kind, base: read ?? Base.empty(kind), written });
     }
-    const compiled = Compile.of(replicas.record, new Writer(writer), writes);
+    const compiled = await Compile.of(ctx.db, replicas.record, new Writer(writer), writes);
     const merged = compiled.outcome === "merge";
     // The writes are independent: each field's record and queue row, and the job after them.
     const queue = compiled.queued.map(async (queued) => {

@@ -3,6 +3,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Roots as Tops2 } from "../../sequence/v2/text";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
+import { Segments } from "./segments";
 import { type Held, Tracks } from "./tracks";
 
 /** A text's version roots (architecture v2 §3.3, `versions`): one a batch, by seq. */
@@ -13,16 +14,21 @@ export class Tops {
   ) {}
 
   /**
-   * The stored pages a `B` at `seq` reads: its version's, from the one row the bounded lookup
-   * reads; none for a field with no version, a kind other than text.
+   * The reads a `B` at `seq` for a record of `commands` costs, by law: its version's stored view
+   * pages, which it reads whole, and for each position the record's compile resolves (at most
+   * one a command, and its last), the order path to it (its height, the leaf included) and its
+   * `ids` lookup (one range a level). None for a field with no version, a kind other than text.
    */
-  async pages(seq: number): Promise<number> {
+  async reserve(seq: number, commands: number): Promise<number> {
     const row = await this.db
       .query("versions")
       .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
       .order("desc")
       .first();
-    return row?.pages ?? 0;
+    if (row === null) return 0;
+    const top = decodeRoots(Bytes.of(row.roots)).order;
+    const height = top === undefined ? 0 : top.key.position.level + 1;
+    return row.pages + (commands + 1) * (height + Segments.LEVELS);
   }
 
   /** The newest version at or below `seq`: its seq and tops. */

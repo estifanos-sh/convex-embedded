@@ -456,6 +456,17 @@ export class Order {
     return this.#spot(at, found.before, found.tag);
   }
 
+  /** The keys of the pages the tree names and holds unloaded, each once. */
+  unloaded(): Key[] {
+    const out = new Map<string, Key>();
+    for (const slots of this.#where.values())
+      for (const slot of slots) {
+        const key = this.#stored(slot)?.key;
+        if (key !== undefined && !this.#tree.loaded(slot)) out.set(key.key, key);
+      }
+    return [...out.values()];
+  }
+
   /** Whether the tree holds the page at a stored position loaded. */
   knows(position: Position): boolean {
     const slots = this.#where.get(position.key);
@@ -470,6 +481,9 @@ export class Order {
     const slots = this.#where.get(key.position.key);
     const first = slots?.[0];
     if (slots === undefined || first === undefined || this.#tree.loaded(first)) return;
+    // A page read by its position (`Need.leaf`) is the version's only where its parent names it.
+    if (this.#stored(first)?.key.key !== key.key)
+      throw new EmbeddedInvariantError("sequence: a page its parent names otherwise");
     const body = page.body;
     if (body.kind === "leaf") {
       const leaves = body.leaves ?? [body.runs.length];

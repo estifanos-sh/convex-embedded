@@ -3,7 +3,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
 import { Text } from "../../sequence/v2/text";
 import type { Meter } from "../meter";
-import type { MutationCtx } from "../server";
+import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Head } from "./fields";
 import { Ids, Lookup } from "./ids";
@@ -12,26 +12,29 @@ import { Texts } from "./texts";
 import { Tracks } from "./tracks";
 
 /**
- * A text's head as a placement descends into it (architecture v2 §5.2, D13): opened from its tops
- * with every page unloaded, each step run on a clone and run again once the page it signalled for
- * is loaded, so a batch reads the pages its records touch and the path above each, O(h) a
- * placement, never the whole text. An id no loaded leaf holds is found through `ids`.
+ * A text's version as a placement or a read descends into it (architecture v2 §5.2, D13): opened
+ * from its tops with its order unloaded, each step run on a clone and run again once the page it
+ * signalled for is loaded, so a batch or a `B` reads the order pages its steps touch and the path
+ * above each, O(h) a position, never the whole order. An id no loaded leaf holds is found through
+ * `ids` at the version; a leaf found that way is read at the version, with each parent above it up
+ * to one the tree holds.
  */
-export class Descent {
+export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
   /** The last load signalled, so a placement asking for one twice breaks rather than spins. */
   #last: string | undefined;
 
-  private constructor(
-    readonly store: Store<MutationCtx["db"]>,
+  constructor(
+    readonly store: Store<D>,
     readonly ids: Ids,
     public text: Text,
   ) {}
 
+  /** The head of `doc`, its order unloaded. */
   static open(this: void, db: MutationCtx["db"], doc: Head): Descent {
     if (doc.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text with no roots");
     const store = new Store(db, doc.field, "", doc.seq);
-    const ids = new Ids(db, doc.field);
+    const ids = new Ids(db, doc.field, doc.seq);
     const held = Tracks.decode(doc.tracks);
     const text = Text.open(
       0,
@@ -82,6 +85,19 @@ export class Descent {
     }
   }
 
+  /**
+   * Load every order page the tree names, a level at a time: what a reclaim's walk of the whole
+   * order reads (`Lane.reattribute`), once rather than a page a run.
+   */
+  async whole(): Promise<void> {
+    for (;;) {
+      const keys = this.text.order.unloaded();
+      if (keys.length === 0) return;
+      const pages = await Promise.all(keys.map((key) => this.store.fetch(key)));
+      pages.forEach((page, at) => this.text.load(page, keys[at] as Key));
+    }
+  }
+
   /** Load what `error` signals for, when it is a load signal; a signal asked for twice breaks. */
   async #signalled(error: unknown): Promise<boolean> {
     const lookup = Lookup.decode(error);
@@ -110,7 +126,7 @@ export class Descent {
     const chain: (readonly [Page, Key])[] = [];
     let position: Position | undefined = need.position;
     while (position !== undefined && !this.text.knows(position)) {
-      const { page, key } = await this.store.head(position);
+      const { page, key } = await this.store.at(position, this.ids.version);
       chain.push([page, key]);
       position = Pages.order(page).parent;
     }

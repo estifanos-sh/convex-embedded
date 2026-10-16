@@ -19,6 +19,9 @@
  *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
  * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the component's text path
  *   over an in-memory deployment that counts every transaction (`walker/component.ts`);
+ * - `v2 lazyb <size> <edits> <sequential|random|multi|tombstones>...` reads a push's `B` over a text
+ *   of each shape at `size` characters while `edits` versions land, and the `ids` rows each lookup
+ *   reads (`walker/lazyb.ts`);
  * - `v2 richcost <marks> <size>...` places `marks` single-mark records on a rich text of each size
  *   and counts the pages each batch reads (G18 on the deployment, with `EMBEDDED_RICH=1`);
  * - `v2 select <size> <excluded>...` places one offline select-all delete over a text others
@@ -51,6 +54,7 @@ import { order } from "./walker/order";
 import { Chains } from "./walker/chains";
 import { MarkCost } from "./walker/markcost";
 import { Simulation } from "./walker/component";
+import { LazyB } from "./walker/lazyb";
 import { Head } from "./walker/head";
 import { Race } from "./walker/v2";
 
@@ -231,6 +235,10 @@ if (command === "replay") {
     process.stdout.write(
       `${JSON.stringify(await Simulation.replay(path, Number(writers), Number(k), limit === "all" ? Number.POSITIVE_INFINITY : Number(limit)))}\n`,
     );
+} else if (command === "v2" && rest[0] === "lazyb" && rest.length > 3) {
+  const [, size, edits, ...kinds] = rest;
+  for (const kind of kinds)
+    process.stdout.write(`${JSON.stringify(await LazyB.run(kind, Number(size), Number(edits)))}\n`);
 } else if (command === "v2" && rest[0] === "richcost" && rest.length > 2) {
   const [, marks, ...sizes] = rest;
   for (const size of sizes)

@@ -10,6 +10,7 @@ import { Hashes, type Item, type Leaf } from "../../sequence/v2/view";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
 import { Branch } from "./branch";
+import { Ids } from "./ids";
 import { Store } from "./store";
 
 const decoder = new TextDecoder();
@@ -51,8 +52,18 @@ export class Texts {
     rich: boolean,
   ): Promise<Value> {
     const store = new Store(db, field, "", seq);
-    // A rich text's marks render by the order's ranks, so its read loads every tree.
-    if (rich) return (await Branch.open(store, roots, { overrides: [], marks: [] }, true)).value();
+    // A rich text's marks render by the order's ranks: the order pages each mark's ends stand in
+    // are read.
+    if (rich) {
+      const descent = await Branch.open(
+        store,
+        roots,
+        { overrides: [], marks: [] },
+        true,
+        new Ids(db, field, seq),
+      );
+      return await descent.run((text) => text.value());
+    }
     const top = roots.view;
     if (top === undefined) return "";
     let level = Store.tops(roots).filter((key) => key.position.tree === "view");

@@ -19,9 +19,9 @@ import type { Kind } from "../../sequence/schema";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Mint } from "../../sequence/v2/mint";
 import { Edit as Edit2 } from "../../sequence/v2/ops";
-import { Text as Text2 } from "../../sequence/v2/text";
+import type { QueryCtx } from "../server";
 import type { Based } from "./answers";
-import { Branch } from "./branch";
+import { Frame } from "./frame";
 import { Bytes } from "./bytes";
 import { States } from "./states";
 
@@ -77,7 +77,13 @@ export interface Compiled {
  * settles the record as.
  */
 export class Compile {
-  static of(this: void, record: Record, writer: Writer, writes: readonly Written[]): Compiled {
+  static async of(
+    this: void,
+    db: QueryCtx["db"],
+    record: Record,
+    writer: Writer,
+    writes: readonly Written[],
+  ): Promise<Compiled> {
     Compile.#bound(recordCommands(record));
     const carried = new Map<
       string,
@@ -100,14 +106,16 @@ export class Compile {
       });
       clock += writeMinted(write);
     }
-    const compile = (write: Written, author: Writer, from: number): Bytes2 =>
+    const compile = async (write: Written, author: Writer, from: number): Promise<Bytes2> =>
       write.base.text === undefined
         ? Compile.#state(Compile.edits(write, author, from))
-        : Compile.#text(Compile.text(write, writer, new Mint(author, from)));
-    const compiled = writes.map((write) => ({
-      write,
-      bytes: compile(write, writer, carried.get(write.field)?.clock ?? clock),
-    }));
+        : Compile.#text(await Compile.text(db, write, writer, new Mint(author, from)));
+    const compiled: { readonly write: Written; readonly bytes: Bytes2 }[] = [];
+    for (const write of writes)
+      compiled.push({
+        write,
+        bytes: await compile(write, writer, carried.get(write.field)?.clock ?? clock),
+      });
     Compile.#bound(compiled.reduce((sum, { bytes }) => sum + bytes.count, 0));
     const authored = compiled.filter(({ bytes }) => bytes.count > 0);
     if (authored.length === 0) return { outcome: "none", queued: [] };
@@ -139,17 +147,18 @@ export class Compile {
         ),
       };
     const head = Writer.head(writer, record.counter);
-    const queued = compiled
-      .filter(({ write, bytes }) => bytes.count > 0 || carried.has(write.field))
-      .map(({ write, bytes }) =>
-        Compile.#queued(
-          write,
-          0,
-          bytes.count === 0
-            ? Compile.#empty(write.base.text !== undefined)
-            : compile(write, head, 0).changes,
-        ),
-      );
+    const queued: Queued[] = [];
+    for (const { write, bytes } of compiled)
+      if (bytes.count > 0 || carried.has(write.field))
+        queued.push(
+          Compile.#queued(
+            write,
+            0,
+            bytes.count === 0
+              ? Compile.#empty(write.base.text !== undefined)
+              : (await compile(write, head, 0)).changes,
+          ),
+        );
     const run = new Set(writes.map((write) => write.field));
     for (const [field, held] of carried)
       if (!run.has(field))
@@ -181,24 +190,28 @@ export class Compile {
   /**
    * A text's write compiled against its `B` (architecture v2 §2.1, model A): the run's write diffed
    * against `B`'s text by the write law, its positions resolved to ids on `B`'s order (the token's
-   * frame) under the record's writer, minting from `mint`: the record's clock for its own, its Head
-   * writer's from 0 for a Head. `B` folds `folded` of the writer's records, which the record
-   * stands after.
+   * frame, descended into for the order pages the positions stand in) under the record's writer,
+   * minting from `mint`: the record's clock for its own, its Head writer's from 0 for a Head. `B`
+   * folds `folded` of the writer's records, which the record stands after.
    */
-  static text(this: void, write: Written, writer: Writer, mint: Mint): Edit2[] {
+  static async text(
+    this: void,
+    db: QueryCtx["db"],
+    write: Written,
+    writer: Writer,
+    mint: Mint,
+  ): Promise<Edit2[]> {
     const { text, frame, folded, base, marks: rendered } = write.base;
     if (text === undefined || frame === undefined)
       throw new EmbeddedInvariantError("sequencer: a text's base with no frame");
     const changes = Compile.changes(write.field, text, rendered, write.written);
     if (changes.length === 0) return [];
-    const resolved = rendered === undefined ? new Text2(0) : Text2.rich(0);
-    resolved.order = Branch.order(Bytes.of(frame));
-    const { overrides, marks } = Branch.tracks(resolved.order);
-    resolved.overrides = overrides;
-    resolved.marks = marks;
-    // `B`'s marks are the ones it renders, laid over its order: the stretches a mark resolves on.
-    for (const mark of rendered ?? [])
-      resolved.rich?.assign(resolved.order, mark.from, mark.to, mark.key, mark.value);
+    const descent = await Frame.decode(Bytes.of(frame)).open(
+      db,
+      write.field,
+      writer,
+      rendered !== undefined,
+    );
     const placing = {
       writer,
       base,
@@ -207,7 +220,17 @@ export class Compile {
       own: true,
       names: false,
     };
-    return resolved.resolve(changes, placing, mint).map((form) => new Edit2([], form));
+    // `B`'s marks are the ones it renders, laid over its order: the stretches a mark resolves on.
+    // A run cut by a load runs again on the text as it stood, the mint's walk with it.
+    const start = mint.clock;
+    return await descent.run((resolved) => {
+      for (const mark of rendered ?? [])
+        resolved.rich?.assign(resolved.order, mark.from, mark.to, mark.key, mark.value);
+      const walk = new Mint(mint.writer, start);
+      const edits = resolved.resolve(changes, placing, walk).map((form) => new Edit2([], form));
+      mint.clock = walk.clock;
+      return edits;
+    });
   }
 
   /** The write law's changes: a plain text's hunk, or a rich text's hunk and then its marks. */

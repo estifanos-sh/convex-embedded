@@ -29,6 +29,7 @@ import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Folds } from "../../src/component/sequenced/folds";
+import { Ids } from "../../src/component/sequenced/ids";
 import { Named } from "../../src/component/sequenced/named";
 import { Place } from "../../src/component/sequenced/place";
 import { Floors } from "../../src/component/sequenced/floors";
@@ -404,7 +405,9 @@ export class Simulation {
       this.otherwise.has(rec.counter) && typeof rec.written === "string"
         ? `${rec.written}!`
         : rec.written;
-    const compiled = Compile.of(record, device.writer, [{ field: FIELD, base: read, written }]);
+    const compiled = await Compile.of(ctx.db, record, device.writer, [
+      { field: FIELD, base: read, written },
+    ]);
     this.outcomes[compiled.outcome] += 1;
     this.frame += read.frame?.byteLength ?? 0;
     for (const write of compiled.queued) {
@@ -542,12 +545,24 @@ export class Simulation {
         .withIndex("by_field", (q) => q.eq("field", FIELD))
         .unique();
       if (doc?.roots === undefined) throw new Error("no head");
-      const text = await Branch.open(
-        new Store(ctx.db, FIELD, "", doc.seq),
-        decodeRoots(Bytes.of(doc.roots)),
+      // The check reads the head whole: every order page too, top down.
+      const store = new Store(ctx.db, FIELD, "", doc.seq);
+      const roots = decodeRoots(Bytes.of(doc.roots));
+      const { text } = await Branch.open(
+        store,
+        roots,
         Tracks.decode(doc.tracks),
         Texts.of(doc.kind) === "rich",
+        new Ids(ctx.db, FIELD, doc.seq),
       );
+      const stack = Store.tops(roots).filter((key) => key.position.tree === "order");
+      for (;;) {
+        const key = stack.pop();
+        if (key === undefined) break;
+        const page = await store.fetch(key);
+        text.load(page, key);
+        stack.push(...Store.children(page));
+      }
       const runs = text.order.runs();
       return {
         text: shown(text),
@@ -594,7 +609,7 @@ export class Simulation {
           const key = stack.pop();
           if (key === undefined) break;
           if (mine.has(key.key)) continue;
-          mine.add(key.key);
+          if (key.position.tree !== "order") mine.add(key.key);
           try {
             stack.push(...Store.children(await store.fetch(key)));
           } catch {

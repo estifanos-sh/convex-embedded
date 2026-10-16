@@ -10,6 +10,8 @@ import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Log } from "./log";
 import { Store } from "./store";
+import { Ids } from "./ids";
+import { Tops } from "./tops";
 import { Tracks } from "./tracks";
 
 /** A record's place among its writer's: the oldest it may fold (`since`) and its own counter. */
@@ -143,13 +145,14 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       folded: row.folded,
       open: async () => {
         const store = new Store(this.db, this.field, Folds.space(writer), FOLD + row.through, "");
-        const text = await Branch.open(
+        const version = await new Tops(this.db, this.field).at(row.base);
+        return await Branch.open(
           store,
           decodeRoots(Bytes.of(row.roots)),
           Tracks.decode(row.tracks),
           row.rich === true,
+          new Ids(this.db, this.field, version.seq),
         );
-        return { text, store };
       },
     };
   }
@@ -180,9 +183,11 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     );
     if (cursor === undefined && old !== null) await Folds.#delete(db, field, old);
     const branch = new Branch(db, field, Folds.space(writer));
-    const { text, store } = await branch.branch(writer, base, folds, cursor);
+    const { descent } = await branch.branch(writer, base, folds, cursor);
+    const store = descent.store;
     store.stamp(FOLD + through);
-    const roots = text.persist(store, new Hashes());
+    const roots = await descent.run((text) => text.persist(store, new Hashes()));
+    const text = descent.text;
     await store.flush();
     const row = {
       field,

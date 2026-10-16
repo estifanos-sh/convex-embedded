@@ -123,6 +123,7 @@ export class Place {
       seen.add(writer.hex);
       for (const ancestor of await ancestry.of(writer)) {
         if (moved.has(ancestor.hex)) continue;
+        await head.whole();
         await head.run((text) => text.reattribute(ancestor, writer));
         moved.add(ancestor.hex);
         changed = true;
