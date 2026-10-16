@@ -99,6 +99,24 @@ export class Writer {
     this.varint(value);
   }
 
+  /** A nonnegative integer below 2^53 as eight big-endian bytes. */
+  u64be(value: number): void {
+    this.reserve(8);
+    const buffer = this.buffer;
+    const at = this.at;
+    const high = Math.floor(value / TWO_POW_32);
+    const low = value >>> 0;
+    buffer[at] = high >>> 24;
+    buffer[at + 1] = (high >>> 16) & 0xff;
+    buffer[at + 2] = (high >>> 8) & 0xff;
+    buffer[at + 3] = high & 0xff;
+    buffer[at + 4] = low >>> 24;
+    buffer[at + 5] = (low >>> 16) & 0xff;
+    buffer[at + 6] = (low >>> 8) & 0xff;
+    buffer[at + 7] = low & 0xff;
+    this.at = at + 8;
+  }
+
   /**
    * A safe integer, zigzag encoded; a fraction is truncated toward zero, as N-API reads a number
    * as an integer. Its zigzag value can pass 2^53, so the low group is written from the halved

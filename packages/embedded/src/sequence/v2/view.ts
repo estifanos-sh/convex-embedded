@@ -527,6 +527,8 @@ export class View {
   #took: Block | undefined;
   /** The hash every leaf, level and page digest is taken in, made when first needed. */
   #hashing: Hasher | undefined;
+  /** A changed level-0 page's encoded size, measured once a persist: its grouping and its row read it. */
+  #sizes: Map<Block, number> | undefined;
 
   /** Which of the container's views this is: its content, or a rich text's marks. */
   constructor(
@@ -1021,6 +1023,15 @@ export class View {
    * joins brings in that stands unloaded is a `Need`, raised before anything is written.
    */
   persist(nodes: Nodes, hashes: Hashes, budget = BUDGET): Item | undefined {
+    this.#sizes = new Map();
+    try {
+      return this.#persist(nodes, hashes, budget);
+    } finally {
+      this.#sizes = undefined;
+    }
+  }
+
+  #persist(nodes: Nodes, hashes: Hashes, budget: number): Item | undefined {
     this.digest(hashes);
     const top = this.#top;
     if (top !== undefined) this.#check(top, budget);
@@ -1158,7 +1169,9 @@ export class View {
   /** A level-0 page's encoded size: its row's while it has not changed. */
   #bytes(block: Block): number {
     if (block.stored !== undefined) return block.bytes;
-    return ViewPage.size(
+    const measured = this.#sizes?.get(block);
+    if (measured !== undefined) return measured;
+    const size = ViewPage.size(
       block.items.map((slot) => {
         const held = slot.held;
         if (held instanceof Block)
@@ -1168,6 +1181,8 @@ export class View {
       }),
       this.tree !== "directory",
     );
+    this.#sizes?.set(block, size);
+    return size;
   }
 
   /** A leaf's item, as a page's row holds it. */

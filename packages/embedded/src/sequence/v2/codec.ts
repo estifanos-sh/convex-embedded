@@ -14,16 +14,7 @@ export class Codec {
   /** `writer ‖ u64be(clock)`, written in place. */
   static id(this: void, out: Bytes, id: Id): void {
     out.raw(id.writer.bytes);
-    const high = Math.floor(id.clock / 0x1_0000_0000);
-    const low = id.clock >>> 0;
-    out.byte(high >>> 24);
-    out.byte((high >>> 16) & 0xff);
-    out.byte((high >>> 8) & 0xff);
-    out.byte(high & 0xff);
-    out.byte(low >>> 24);
-    out.byte((low >>> 16) & 0xff);
-    out.byte((low >>> 8) & 0xff);
-    out.byte(low & 0xff);
+    out.u64be(id.clock);
   }
 
   static readId(this: void, reader: Reader): Id {

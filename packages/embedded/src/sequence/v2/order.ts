@@ -289,6 +289,8 @@ export class Order {
   #shared = false;
   /** The top as last opened or persisted, which a version that loaded nothing keeps. */
   #top: Child | undefined;
+  /** A changed leaf's encoded size, measured once a persist: its grouping and its page read it. */
+  #sizes: Map<number, number> | undefined;
   /** The field's reclaims, which a run's author is read through (`author`). */
   aliases = Aliases.empty;
 
@@ -713,6 +715,15 @@ export class Order {
     const root = nodeSlot(this.#tree.root);
     if (!this.#tree.loaded(root)) return this.#top;
     const level = this.#tree.height() - 1;
+    this.#sizes = new Map();
+    try {
+      return this.#persist(nodes, root, level, budget);
+    } finally {
+      this.#sizes = undefined;
+    }
+  }
+
+  #persist(nodes: Nodes, root: Slot, level: number, budget: number): Child | undefined {
     this.#check(root, level, undefined, budget);
     // A key this persist writes again (a group at the position and version it retires) stays.
     const retired = new Map<string, Key>();
@@ -781,7 +792,11 @@ export class Order {
     const slot = leafSlot(leaf);
     const stored = this.#stored(slot);
     if (stored !== undefined && !this.#tree.dirty(slot)) return stored.bytes;
-    return Pack.size(this.#tree.leaf(leaf));
+    const held = this.#sizes?.get(leaf);
+    if (held !== undefined) return held;
+    const size = Pack.size(this.#tree.leaf(leaf));
+    this.#sizes?.set(leaf, size);
+    return size;
   }
 
   /**
