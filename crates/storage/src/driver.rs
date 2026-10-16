@@ -13,9 +13,11 @@ fn not_run() -> StorageError {
     StorageError::Unsatisfiable("keyspace work did not run".to_owned())
 }
 
-// The engine's resident memory is its block cache, `CACHE` bytes of blocks as they lie, and its
-// memtables: the keys and values of the current log and of one frozen while it folds, with some
-// 45 bytes an entry beside them, at most about twice `BACKLOG` of them.
+// The device's resident memory is one budget, `CACHE` bytes of what it derives from its files and
+// keeps: the engine's blocks as they lie and the fields its field store holds decoded, least
+// recently used first (`Driver::charge`); beside it the engine's memtables, the keys and values of
+// the current log and of one frozen while it folds, with some 45 bytes an entry beside them, at
+// most about twice `BACKLOG` of them.
 // Maintenance scales with the backlog and holds its laws at any size: a step is a sixteenth of
 // it, a store of `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a
 // level, and a commit accrues twice the levels in work a byte, so each threefold shrink of the
@@ -206,6 +208,22 @@ impl Driver {
     }
 
     /// The engine's version, which every commit moves: two reads under one read one state.
+    /// Holds `bytes` the store derived from its pages and keeps resident under `key`, in the
+    /// block cache's budget: the one budget for every derived byte the device holds, blocks and
+    /// resident fields alike. `pinned` while it cannot leave.
+    pub(crate) fn charge(&self, key: usize, bytes: usize, pinned: bool) {
+        self.engine.charge(key, bytes, pinned);
+    }
+
+    pub(crate) fn release(&self, key: usize) {
+        self.engine.release(key);
+    }
+
+    /// The keys of the charges the budget evicted since the last call.
+    pub(crate) fn evicted(&self) -> Vec<usize> {
+        self.engine.evicted()
+    }
+
     pub(crate) fn version(&self) -> Result<u64, StorageError> {
         self.live()?;
         self.engine.version().map_err(|error| self.failed(error))

@@ -58,6 +58,12 @@ impl Fields<'_> {
         self.store.lock().fields_hold(field, seq, cap)
     }
 
+    /// Whether the field is resident, so a read of it opens nothing from its pages.
+    #[must_use]
+    pub fn resident(&self, field: &Field<'_>) -> bool {
+        self.store.lock().fields_resident(field)
+    }
+
     /// The overlay: canonical(S) and the pending records, by the rank law. `FieldPending` when the
     /// device does not hold the field, or has not reached the seq its page disclosed.
     pub fn read(&self, field: &Field<'_>) -> Result<Value, StorageError> {

@@ -56,6 +56,9 @@ pub(crate) struct Composite {
     /// The newest pending record when the overlay holds it as authored, on the canonical version
     /// it was authored on: the overlay is its after-image.
     tip: Option<u64>,
+    /// The canonical version's weight (`Field::weight`) and the containers it counted, kept as
+    /// containers come and go rather than walked again each operation.
+    weighed: (usize, usize),
 }
 
 impl Composite {
@@ -85,7 +88,9 @@ impl Composite {
             saved,
             shown: BTreeMap::new(),
             tip: None,
+            weighed: (0, 0),
         };
+        field.weighed = (field.canonical.weight(), field.canonical.containers());
         field.fold(writer)?;
         Ok(field)
     }
@@ -263,6 +268,20 @@ impl Composite {
                 .pending(*counter)
                 .is_some_and(|held| held.image.is_none())
         });
+    }
+
+    /// What the field holds resident: the canonical version's weight, the containers it gained
+    /// or lost since it was weighed at `Field::NODE` each; the overlay shares its nodes.
+    pub(crate) fn weight(&mut self) -> usize {
+        let containers = self.canonical.containers();
+        let (weight, counted) = &mut self.weighed;
+        *weight = (*weight + containers * Field::NODE).saturating_sub(*counted * Field::NODE);
+        *counted = containers;
+        *weight
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        self.records.count() == 0 && self.stage.is_none()
     }
 
     /// The placements and scalars the canonical version holds that no longer render.
@@ -728,6 +747,7 @@ impl Composite {
         staging.drop_generation(old);
         staging.finish(staged, None)?;
         self.canonical = field;
+        self.weighed = (self.canonical.weight(), self.canonical.containers());
         let mut out = Vec::new();
         for counter in held {
             if self.records.pending(*counter).is_some() {

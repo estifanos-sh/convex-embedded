@@ -872,7 +872,11 @@ seq it read each one at, which its run on the deployment reads as `B`.
 A collaborative field is read whole, as Convex reads a column: a read costs the value it returns
 and a logarithmic factor, never the field's hidden or deleted history. On the device a plain text's
 overlay is resident and its canonical text is read from its copy, and a field of any other kind is
-held whole, within the inline bounds (`crates/storage/src/fields`). On the deployment a query
+held whole, within the inline bounds (`crates/storage/src/fields`). A decoded field is a cache over
+its pages, as a block is: the device holds both within one budget, the block cache's (8 MiB on a
+phone and in the browser, 32 MiB elsewhere), least recently used first, and a field that leaves is
+read again from its pages; one with a record pending or a snapshot installing never leaves, and the
+one in use stays even alone past the budget. On the deployment a query
 reads a field's rendered value from its rope at the head ("App tables and the component"), and a
 mutation's run its `B` ("Fields"). A rich text's marks are held per scalar as they render, so a
 read of one renders the runs it returns and no mark history.

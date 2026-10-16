@@ -1192,3 +1192,30 @@ impl crate::diff::Base for Field {
             .is_some_and(|shown| same_item(shown, written))
     }
 }
+
+impl Field {
+    /// Its containers: one per path it holds.
+    #[must_use]
+    pub fn containers(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// An estimate of the heap the field holds once decoded, for a store that weighs what it
+    /// keeps resident against one budget: `NODE` a container, as the device harness's memory
+    /// mode measures them, and each text container's own weight beside it.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        (0..self.nodes.len())
+            .map(|handle| {
+                Self::NODE
+                    + match &self.nodes[handle].body {
+                        Container::Text(text) => text.weight(),
+                        _ => 0,
+                    }
+            })
+            .sum()
+    }
+
+    /// A container's heap beside its body's contents: its node, path, view and directory leaf.
+    pub const NODE: usize = 2304;
+}

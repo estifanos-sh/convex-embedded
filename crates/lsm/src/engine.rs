@@ -1220,6 +1220,24 @@ impl Engine {
         Maintenance::new(self)
     }
 
+    /// Holds `bytes` the engine's owner derived from the store and keeps resident, under its own
+    /// `key`, within the block cache's budget: one budget for every derived byte held, blocks and
+    /// the owner's alike, least recently used first. `pinned` while the owner cannot let them go;
+    /// what the budget then pushes out, the owner takes from `evicted`.
+    pub fn charge(&self, key: usize, bytes: usize, pinned: bool) {
+        self.cache.charge(key, bytes, pinned);
+    }
+
+    /// Drops the charge under `key`: the owner no longer holds it.
+    pub fn release(&self, key: usize) {
+        self.cache.release(key);
+    }
+
+    /// The keys of the charges the budget evicted since the last call, which the owner drops.
+    pub fn evicted(&self) -> Vec<usize> {
+        self.cache.evicted()
+    }
+
     #[must_use]
     pub fn options(&self) -> Options {
         self.options

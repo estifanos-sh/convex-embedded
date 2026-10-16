@@ -1030,3 +1030,14 @@ impl TextOp {
         }
     }
 }
+
+impl Text {
+    /// An estimate of the heap the text holds once decoded, for a store that weighs what it keeps
+    /// resident against one budget: about 4 bytes a scalar for a plain text and 12 for one with
+    /// marks, beside a base, as the device harness's memory mode measures them.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        let per = if self.rich.is_some() { 12 } else { 4 };
+        4096 + per * usize::try_from(self.content.len()).unwrap_or(usize::MAX / per)
+    }
+}

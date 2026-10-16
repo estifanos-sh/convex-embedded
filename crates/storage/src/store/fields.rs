@@ -13,6 +13,7 @@ use sequence::{Answer, Edits, Entry, Kind, Own, Record, Write, Writer};
 use value::{Limits, Value};
 
 use super::Txn;
+use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::fields::{
     Authored, Disclosed, Fed, Field, Held, Kinds, Meta, Pinned, Prefix, Renames, Replica, Status,
@@ -26,8 +27,70 @@ use crate::types::AuthoritativeApplyResult;
 /// A resident field's key: its identity, table, row and field.
 pub(crate) type Resident = (Arc<str>, String, String, String);
 
-/// The fields resident in one store instance.
-pub(crate) type Residents = FxHashMap<Resident, Held>;
+/// The fields resident in one store instance: a cache over the fields its pages hold, each
+/// charged to the block cache's budget (`Driver::charge`) under a key of its own, never reused, so
+/// a field that left and is read again is a new charge. A field the budget evicts leaves at the
+/// end of the operation that pushed it out, unless an operation holds it; one with a record
+/// pending or a snapshot installing is pinned, and never leaves.
+#[derive(Default)]
+pub(crate) struct Residents {
+    held: FxHashMap<Resident, (usize, Held)>,
+    keys: FxHashMap<usize, Resident>,
+    next: usize,
+}
+
+impl Residents {
+    pub(crate) fn get(&self, key: &Resident) -> Option<&Held> {
+        self.held.get(key).map(|(_, field)| field)
+    }
+
+    /// Takes the field at `key` out for an operation, its charge kept.
+    fn take(&mut self, key: &Resident) -> Option<(usize, Held)> {
+        self.held.remove(key)
+    }
+
+    /// Puts a field an operation used back, charged at its weight as just used.
+    fn put(&mut self, driver: &Driver, key: Resident, charge: Option<usize>, mut field: Held) {
+        let charge = charge.unwrap_or_else(|| {
+            self.next += 1;
+            self.next
+        });
+        driver.charge(charge, field.weight(), !field.idle());
+        self.keys.insert(charge, key.clone());
+        self.held.insert(key, (charge, field));
+    }
+
+    /// Drops the resident fields the budget evicted. One an operation holds out is not among
+    /// them, and its charge comes back when it is put back.
+    fn evict(&mut self, driver: &Driver) {
+        for charge in driver.evicted() {
+            let Some(key) = self.keys.get(&charge) else {
+                continue;
+            };
+            if self.held.get(key).is_some_and(|(held, _)| *held == charge) {
+                self.held.remove(key);
+                self.keys.remove(&charge);
+            }
+        }
+    }
+
+    /// Drops the field at `key`, its charge with it.
+    fn remove(&mut self, driver: &Driver, key: &Resident) {
+        if let Some((charge, _)) = self.held.remove(key) {
+            self.keys.remove(&charge);
+            driver.release(charge);
+        }
+    }
+
+    /// Drops every field.
+    pub(crate) fn clear(&mut self, driver: &Driver) {
+        for (charge, _) in self.held.values() {
+            driver.release(*charge);
+        }
+        self.held.clear();
+        self.keys.clear();
+    }
+}
 
 /// A field's table, row and field, owned.
 pub(crate) type Owned = (String, String, String);
@@ -70,17 +133,17 @@ fn advance(at: u64, by: u64) -> Result<u64, StorageError> {
         .ok_or_else(exhausted)
 }
 
-/// What one operation touched: the fields it took from the residents, put back once its
-/// transaction commits.
+/// What one operation touched: the fields it took from the residents, each with its charge
+/// when it was resident, put back once its transaction commits.
 #[derive(Default)]
-struct Touched(Vec<(Resident, Held)>);
+struct Touched(Vec<(Resident, Option<usize>, Held)>);
 
 impl Touched {
     fn held(&mut self, key: &Resident) -> Option<&mut Held> {
         self.0
             .iter_mut()
-            .find(|(held, _)| held == key)
-            .map(|(_, field)| field)
+            .find(|(held, _, _)| held == key)
+            .map(|(_, _, field)| field)
     }
 }
 
@@ -119,9 +182,9 @@ impl Txn<'_> {
     ) -> Result<Option<&'t mut Held>, StorageError> {
         let key = Self::resident(identity, place);
         if touched.held(&key).is_none() {
-            let held = self.store().fields.lock().remove(&key);
-            let field = if let Some(field) = held {
-                field
+            let held = self.store().fields.lock().take(&key);
+            let (charge, field) = if let Some((charge, field)) = held {
+                (Some(charge), field)
             } else {
                 let Some(bytes) = keys.read(&prefix.meta)? else {
                     return Ok(None);
@@ -132,9 +195,9 @@ impl Txn<'_> {
                     got: refusal.to_string(),
                 })?;
                 let writer = keys.field_replica_read(identity)?.writer;
-                Held::open(keys, prefix, meta, writer)?
+                (None, Held::open(keys, prefix, meta, writer)?)
             };
-            touched.0.push((key.clone(), field));
+            touched.0.push((key.clone(), charge, field));
         }
         Ok(touched.held(&key))
     }
@@ -147,10 +210,14 @@ impl Txn<'_> {
     ) -> Result<T, StorageError> {
         let mut touched = Touched::default();
         let out = self.atomic(|| self.driver.keys(&mut |keys| work(self, keys, &mut touched)))?;
+        let driver = &self.store().driver;
         let mut residents = self.store().fields.lock();
-        for (key, field) in touched.0 {
-            residents.insert(key, field);
+        // What the operation's reads pushed out leaves first; a field it held is charged again.
+        residents.evict(driver);
+        for (key, charge, field) in touched.0 {
+            residents.put(driver, key, charge, field);
         }
+        residents.evict(driver);
         Ok(out)
     }
 
@@ -336,7 +403,7 @@ impl Txn<'_> {
                 let writer = keys.field_replica_read(&identity)?.writer;
                 touched
                     .0
-                    .push((key.clone(), Held::open(keys, &prefix, meta, writer)?));
+                    .push((key.clone(), None, Held::open(keys, &prefix, meta, writer)?));
             }
             let held = touched
                 .held(&key)
@@ -354,6 +421,11 @@ impl Txn<'_> {
             staged.apply(keys);
             Ok(at)
         })
+    }
+
+    pub(crate) fn fields_resident(&self, field: &Field<'_>) -> bool {
+        let key = Self::resident(&self.identity(), Self::place(field));
+        self.store().fields.lock().get(&key).is_some()
     }
 
     pub(crate) fn fields_read(&self, field: &Field<'_>) -> Result<Value, StorageError> {
@@ -565,7 +637,7 @@ impl Txn<'_> {
     /// Forgets every resident field: a transaction that settled a record inside a larger one
     /// rolled back, so what it put back among the residents may be ahead of the store.
     pub(crate) fn fields_forget(&self) {
-        self.store().fields.lock().clear();
+        self.store().fields.lock().clear(&self.store().driver);
     }
 
     /// Every record not in flight, oldest first, as it goes now, with the newest capability its
@@ -725,7 +797,7 @@ impl Txn<'_> {
             self.store()
                 .fields
                 .lock()
-                .remove(&Self::resident(&identity, place));
+                .remove(&self.store().driver, &Self::resident(&identity, place));
         }
         Ok(fed)
     }
@@ -1100,7 +1172,7 @@ impl Txn<'_> {
             self.store()
                 .fields
                 .lock()
-                .remove(&Self::resident(&identity, place));
+                .remove(&self.store().driver, &Self::resident(&identity, place));
         }
         Ok(staged)
     }

@@ -9,8 +9,9 @@ use std::time::Instant;
 use storage::{Fed, StorageError};
 
 use super::deployment::{Deployment, Intent};
+use super::device::field_at;
 use super::device::Device;
-use super::{catch_up, fresh, Run, HEAP};
+use super::{catch_up, fresh, Random, Run, HEAP};
 
 /// `bytes` in MiB, for a report.
 #[expect(clippy::cast_precision_loss, reason = "a reading in MiB")]
@@ -241,6 +242,82 @@ fn snapshot(dir: &Path, chars: usize) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// A store of `count` texts of `chars` scalars, each pushed and caught up, and their
+/// deployments.
+fn many(dir: &Path, count: usize, chars: usize) -> Result<(Device, Vec<Deployment>), StorageError> {
+    let path = fresh(dir, &format!("memory-many-{count}"));
+    let mut device = Device::open(&path)?;
+    let mut run = Run::default();
+    let body: String = (0..chars)
+        .map(|at| if at % 7 == 6 { ' ' } else { 'a' })
+        .collect();
+    let mut deployments = Vec::with_capacity(count);
+    for row in 0..count {
+        let mut deployment = Deployment::new();
+        device.add(row)?;
+        device.write(intent([0; 4], 0, body.clone()))?;
+        device.push(&mut deployment, usize::MAX)?;
+        catch_up(&mut device, &mut deployment, &mut run, 64)?;
+        deployments.push(deployment);
+    }
+    let device = reopened(device)?;
+    Ok((device, deployments))
+}
+
+/// The one budget over resident fields: `count` texts read in turn stay within it; a read-heavy
+/// mix's reopens (reads of a field the budget let go); and a field typed into while other fields
+/// are read, which never leaves while it is typed in.
+fn budget(dir: &Path, count: usize, chars: usize) -> Result<(), StorageError> {
+    let (mut device, mut deployments) = many(dir, count, chars)?;
+    let before = live();
+    for row in 0..count {
+        device.field = field_at(row);
+        device.value()?;
+    }
+    let read = live() - before;
+    let mut random = Random(41);
+    let (mut reads, mut reopens) = (0u64, 0u64);
+    for _ in 0..10_000 {
+        // Nine reads in ten go to a twentieth of the fields.
+        let row = if random.below(10) < 9 {
+            random.below(count / 20)
+        } else {
+            random.below(count)
+        };
+        device.field = field_at(row);
+        reads += 1;
+        reopens += u64::from(!device.store.fields().resident(&device.field));
+        device.value()?;
+    }
+    let typed = count / 2;
+    let mut run = Run::default();
+    let mut left = 0;
+    for at in 0..200 {
+        device.field = field_at(typed);
+        if at > 0 && !device.store.fields().resident(&device.field) {
+            left += 1;
+        }
+        keystroke(&mut device, at)?;
+        device.push(&mut deployments[typed], usize::MAX)?;
+        catch_up(&mut device, &mut deployments[typed], &mut run, 64)?;
+        for _ in 0..5 {
+            device.field = field_at(random.below(count));
+            device.value()?;
+        }
+    }
+    let resident = held(device.store);
+    println!(
+        "budget fields={count} chars={chars}: every field read leaves {:.2} MiB resident; a \
+         read-heavy mix reopens {reopens} of {reads} reads ({:.1}%); a field typed into while \
+         others are read left {left} times in 200 keystrokes; {:.2} MiB resident at the end",
+        mib(read),
+        100.0 * f64::from(u32::try_from(reopens).unwrap_or(u32::MAX))
+            / f64::from(u32::try_from(reads).unwrap_or(u32::MAX)),
+        mib(resident),
+    );
+    Ok(())
+}
+
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
     let (_, _, device) = seeded(dir, "memory-empty", (0, 0))?;
     let device = reopened(device)?;
@@ -263,6 +340,7 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
             store(dir, count, 10_000)?;
         }
         snapshot(dir, 1_000_000)?;
+        budget(dir, 1_000, 10_000)?;
         super::kinds::memory(dir)?;
     }
     Ok(())

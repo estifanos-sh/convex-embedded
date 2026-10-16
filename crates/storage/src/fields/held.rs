@@ -59,6 +59,23 @@ impl Held {
         }
     }
 
+    /// What the field holds resident, as the store's one budget weighs it.
+    pub(crate) fn weight(&mut self) -> usize {
+        match self {
+            Self::Text(text) => text.weight(),
+            Self::Composite(field) => field.weight(),
+        }
+    }
+
+    /// Whether the field can leave memory and be read again from its pages: no record of it is
+    /// pending and no snapshot of it is being installed.
+    pub(crate) fn idle(&self) -> bool {
+        match self {
+            Self::Text(text) => text.idle(),
+            Self::Composite(field) => field.idle(),
+        }
+    }
+
     /// The writes an operation leaves once it succeeds: its meta.
     pub(crate) fn finish(&mut self, prefix: &Prefix, staged: &mut Writes) {
         match self {

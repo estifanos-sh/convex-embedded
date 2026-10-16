@@ -40,7 +40,7 @@ use storage::{Fed, StorageError, Value};
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap::new();
 
-struct Random(u64);
+pub(crate) struct Random(u64);
 
 impl Random {
     fn next(&mut self) -> u64 {

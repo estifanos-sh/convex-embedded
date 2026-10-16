@@ -368,6 +368,16 @@ impl Shared {
         self.canonical.order.total() - self.canonical.order.visible()
     }
 
+    /// What the text holds resident: its canonical version's weight; the overlay shares its
+    /// pages but for what pending records change.
+    pub(crate) fn weight(&self) -> usize {
+        self.canonical.weight()
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        self.records.count() == 0 && self.stage.is_none()
+    }
+
     /// The overlay: what a handler reads.
     pub(crate) fn overlay(&self) -> Result<Value, StorageError> {
         self.overlay.value().map_err(engine)
