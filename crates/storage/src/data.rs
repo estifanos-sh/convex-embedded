@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use value::{Entries, Parts, Reader, Refusal, Shape, Tag, Value, Writer};
 
+use crate::chunks::{Chunks, Mark};
 use crate::keyspace::documents::Doc;
 use crate::types::{ColValue, TableDef};
 use crate::StorageError;
@@ -381,18 +382,20 @@ const TEXT_LENGTH: usize = 4;
 ///
 /// The text's length and each row's have a fixed width so each is written where the page ends
 /// up: a row is copied into the rows once, its length filled in after it, finishing the page fills
-/// in the text's, and the answer writes the text and then the rows from the buffers they were
-/// built in.
+/// in the text's, and the answer writes the text and then the rows from the chunks they were
+/// built in, the text in [`Chunks`], so growing it copies nothing and the answer is its one copy.
 pub(crate) struct Records {
     /// The text's length, then the text.
-    text: Vec<u8>,
+    text: Chunks,
     rows: Vec<u8>,
 }
 
 impl Default for Records {
     fn default() -> Self {
+        let mut text = Chunks::default();
+        text.push(&[0; TEXT_LENGTH]);
         Self {
-            text: vec![0; TEXT_LENGTH],
+            text,
             rows: Vec::new(),
         }
     }
@@ -442,12 +445,12 @@ impl Records {
     }
 
     /// Where the rows end now, which [`Self::truncate`] cuts back to.
-    pub(crate) fn mark(&self) -> (usize, usize) {
-        (self.text.len(), self.rows.len())
+    pub(crate) fn mark(&self) -> (Mark, usize) {
+        (self.text.mark(), self.rows.len())
     }
 
     /// Drops every row appended since `mark`.
-    pub(crate) fn truncate(&mut self, (text, rows): (usize, usize)) {
+    pub(crate) fn truncate(&mut self, (text, rows): (Mark, usize)) {
         self.text.truncate(text);
         self.rows.truncate(rows);
     }
@@ -457,16 +460,17 @@ impl Records {
         self.rows.is_empty()
     }
 
-    /// The page's rows: the text, length first, then the rows, each in the buffer it was built
+    /// The page's rows: the text, length first, then the rows, each in the chunks it was built
     /// in, which the answer writes as one field.
     pub(crate) fn finish(self) -> Parts {
-        let Self { mut text, rows, .. } = self;
+        let Self { text, rows } = self;
         let length = u32::try_from(text.len() - TEXT_LENGTH).unwrap_or(u32::MAX);
-        text[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
-        Parts {
-            head: text,
-            tail: rows,
+        let mut pieces = text.finish();
+        if let Some(first) = pieces.first_mut() {
+            first[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
         }
+        pieces.push(rows);
+        Parts { pieces }
     }
 
     /// Copies one value from `input` to `out`, each string's text moved to `text`: every other
@@ -476,7 +480,7 @@ impl Records {
         input: &mut Reader<'_>,
         bytes: &[u8],
         out: &mut Vec<u8>,
-        text: &mut Vec<u8>,
+        text: &mut Chunks,
     ) -> Result<usize, Refusal> {
         let at = input.at();
         let (size, opened) = Self::item(input, bytes, out, text, at)?;
@@ -513,7 +517,7 @@ impl Records {
         input: &mut Reader<'_>,
         bytes: &[u8],
         out: &mut Vec<u8>,
-        text: &mut Vec<u8>,
+        text: &mut Chunks,
         at: usize,
     ) -> Result<(usize, Option<(bool, usize)>), Refusal> {
         let tag_at = input.at();
@@ -551,10 +555,10 @@ impl Records {
     }
 
     /// Writes a string's lengths to `out` and its text to `text`.
-    fn text(out: &mut Vec<u8>, text: &mut Vec<u8>, string: &[u8]) {
+    fn text(out: &mut Vec<u8>, text: &mut Chunks, string: &[u8]) {
         Self::count(out, string.len());
         Self::count(out, Self::units(string));
-        text.extend_from_slice(string);
+        text.push(string);
     }
 
     /// The UTF-16 code units of UTF-8 text: one for each scalar, two for one past the BMP.
