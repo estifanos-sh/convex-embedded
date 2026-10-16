@@ -503,6 +503,29 @@ impl Txn<'_> {
         })
     }
 
+    /// Whether any field `places` names holds a record of this replica its feed has not brought
+    /// back: what the device shows of it is its own, ahead of the deployment. A count the field's
+    /// records keep, one transaction for all of them.
+    pub(crate) fn fields_ahead(
+        &self,
+        places: &[(String, String, String)],
+    ) -> Result<bool, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |txn, keys, touched| {
+            for (table, row, field) in places {
+                let place = (table.as_str(), row.as_str(), field.as_str());
+                let prefix = Self::prefix(keys, &identity, place)?;
+                if txn
+                    .take(keys, touched, &identity, place, &prefix)?
+                    .is_some_and(|held| held.records().count() > 0)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
     pub(crate) fn fields_pending(&self, field: &Field<'_>) -> Result<Vec<u64>, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);

@@ -70,6 +70,12 @@ impl Fields<'_> {
         self.store.lock().fields_read(field)
     }
 
+    /// Whether any field `places` names (table, row, field) holds a record of this replica its
+    /// feed has not brought back.
+    pub fn ahead(&self, places: &[(String, String, String)]) -> Result<bool, StorageError> {
+        self.store.lock().fields_ahead(places)
+    }
+
     /// The field of row `row` named `field` as the deployment renders it at exactly `seq`, which a
     /// retained result names by reference: none while the device holds it at another seq.
     pub fn canonical(

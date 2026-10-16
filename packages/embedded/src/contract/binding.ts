@@ -332,6 +332,7 @@ export const BINDING_DECLARATION = {
     MaintenanceWake: { values: ["commit", "idle"] },
     MaintenanceStep: { fields: { frames: "u32", remaining: "u32", next: "u32" } },
     ResultRow: { fields: { path: "str", table: "str", rowId: "str" } },
+    FieldPlace: { fields: { table: "str", id: "str", field: "str" } },
     /** A collaborative value a retained result names: the field's value at `at`, rendered at `seq`. */
     ResultField: {
       fields: { path: "str", table: "str", rowId: "str", field: "str", seq: "i64", at: "str" },
@@ -571,6 +572,7 @@ export const BINDING_DECLARATION = {
       args: { table: "str", id: "str", field: "str", seq: "i64" },
       returns: "value?",
     },
+    "field.ahead": { args: { places: "FieldPlace[]" }, returns: "bool" },
     "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
     "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },

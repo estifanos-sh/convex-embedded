@@ -1458,6 +1458,23 @@ impl ResultRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct FieldPlace {
+    pub table: String,
+    pub id: String,
+    pub field: String,
+}
+
+impl FieldPlace {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            id: input.str()?,
+            field: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ResultField {
     pub path: String,
     pub table: String,
@@ -2141,6 +2158,7 @@ pub trait Handler {
         field: String,
         seq: i64,
     ) -> Result<Option<Value>, Failure>;
+    fn field_ahead(&self, places: Vec<FieldPlace>) -> Result<bool, Failure>;
     fn result_since(
         &self,
         key: String,
@@ -2218,9 +2236,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 4..=22 | 27..=29 | 31..=34 | 36..=49 | 53..=73 => Mode::Lane,
-        3 | 23..=26 | 30 | 35 | 50..=52 => Mode::Sync,
-        74..=83 => Mode::Remote,
+        0..=2 | 4..=22 | 27..=29 | 31..=34 | 36..=50 | 54..=74 => Mode::Lane,
+        3 | 23..=26 | 30 | 35 | 51..=53 => Mode::Sync,
+        75..=84 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2275,36 +2293,37 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
             41 => answer_maintenance_step(handler, &mut input),
             42 => answer_result_read(handler, &mut input),
             43 => answer_field_read(handler, &mut input),
-            44 => answer_result_since(handler, &mut input),
-            45 => answer_result_delete(handler, &mut input),
-            46 => answer_id_write(handler, &mut input),
-            47 => answer_id_read(handler, &mut input),
-            48 => answer_id_pending(handler, &mut input),
-            49 => answer_id_hosted_read(handler, &mut input),
-            50 => answer_id_hosted_peek(handler, &mut input),
-            51 => answer_id_hosted_any(handler, &mut input),
-            52 => answer_id_hosted_length(handler, &mut input),
-            53 => answer_id_list(handler, &mut input),
-            54 => answer_file_stage(handler, &mut input),
-            55 => answer_file_append(handler, &mut input),
-            56 => answer_file_discard(handler, &mut input),
-            57 => answer_file_write(handler, &mut input),
-            58 => answer_file_body(handler, &mut input),
-            59 => answer_file_chunk(handler, &mut input),
-            60 => answer_file_read(handler, &mut input),
-            61 => answer_file_delete(handler, &mut input),
-            62 => answer_file_list(handler, &mut input),
-            63 => answer_file_waiting(handler, &mut input),
-            64 => answer_upload_list(handler, &mut input),
-            65 => answer_schedule_write(handler, &mut input),
-            66 => answer_schedule_list(handler, &mut input),
-            67 => answer_schedule_job_read(handler, &mut input),
-            68 => answer_schedule_wake_read(handler, &mut input),
-            69 => answer_schedule_lease_write(handler, &mut input),
-            70 => answer_schedule_complete(handler, &mut input),
-            71 => answer_schedule_fail(handler, &mut input),
-            72 => answer_schedule_cancel(handler, &mut input),
-            73 => answer_fence_write(handler, &mut input),
+            44 => answer_field_ahead(handler, &mut input),
+            45 => answer_result_since(handler, &mut input),
+            46 => answer_result_delete(handler, &mut input),
+            47 => answer_id_write(handler, &mut input),
+            48 => answer_id_read(handler, &mut input),
+            49 => answer_id_pending(handler, &mut input),
+            50 => answer_id_hosted_read(handler, &mut input),
+            51 => answer_id_hosted_peek(handler, &mut input),
+            52 => answer_id_hosted_any(handler, &mut input),
+            53 => answer_id_hosted_length(handler, &mut input),
+            54 => answer_id_list(handler, &mut input),
+            55 => answer_file_stage(handler, &mut input),
+            56 => answer_file_append(handler, &mut input),
+            57 => answer_file_discard(handler, &mut input),
+            58 => answer_file_write(handler, &mut input),
+            59 => answer_file_body(handler, &mut input),
+            60 => answer_file_chunk(handler, &mut input),
+            61 => answer_file_read(handler, &mut input),
+            62 => answer_file_delete(handler, &mut input),
+            63 => answer_file_list(handler, &mut input),
+            64 => answer_file_waiting(handler, &mut input),
+            65 => answer_upload_list(handler, &mut input),
+            66 => answer_schedule_write(handler, &mut input),
+            67 => answer_schedule_list(handler, &mut input),
+            68 => answer_schedule_job_read(handler, &mut input),
+            69 => answer_schedule_wake_read(handler, &mut input),
+            70 => answer_schedule_lease_write(handler, &mut input),
+            71 => answer_schedule_complete(handler, &mut input),
+            72 => answer_schedule_fail(handler, &mut input),
+            73 => answer_schedule_cancel(handler, &mut input),
+            74 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3123,6 +3142,25 @@ fn answer_field_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
 }
 
 #[inline(never)]
+fn answer_field_ahead<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    let places = input.list(&mut |input| FieldPlace::decode(input))?;
+    input.finish()?;
+    Ok(match handler.field_ahead(places) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.bool(value);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
+}
+
+#[inline(never)]
 fn answer_result_since<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
@@ -3756,29 +3794,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            74 => Self::RemoteStart {
+            75 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            75 => Self::RemoteClose,
-            76 => Self::RemotePull {
+            76 => Self::RemoteClose,
+            77 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            77 => Self::RemoteIdentity,
-            78 => Self::RemoteScopeWrite {
+            78 => Self::RemoteIdentity,
+            79 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            79 => Self::RemoteNext,
-            80 => Self::RemoteAnswer {
+            80 => Self::RemoteNext,
+            81 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            81 => Self::RemoteFrame {
+            82 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            82 => Self::RemoteClosed {
+            83 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            83 => Self::RemoteWake,
+            84 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;

@@ -472,6 +472,8 @@ export interface FieldSurface {
    * the device's pending records: `undefined` while the device holds it at another seq.
    */
   read(table: string, id: string, field: string, seq: number): Promise<ConvexValue | undefined>;
+  /** Whether any of `places` holds a record of this replica its feed has not brought back. */
+  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean>;
 }
 
 export interface ResultSurface {

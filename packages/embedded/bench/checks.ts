@@ -212,6 +212,9 @@ const BULK = 4096;
 const SHIFT = 0x10000;
 const PAD = 4000;
 const KINDS = ["text", "rich", "list", "tree", "map", "set", "count", "cell", "doc", "ids"];
+/** The collaborative fields of the tables the devices hold. */
+const NOTE_FIELDS = ["body", "plain", "doc"];
+const KIND_FIELDS = ["text", "rich", "count", "set", "map", "nested", "page"];
 /** Every writer that types markers: the devices, and the deployment's own writer when it types. */
 const writers = spec.devices + (spec.hosted ? 1 : 0);
 if (writers * operations > 0x9fff - MARKS)
@@ -266,7 +269,7 @@ type Report =
   | { done: "offline"; replicaId: string | undefined }
   | { done: "online" }
   | { done: "settled"; idle: boolean; state: unknown; fault: string | undefined }
-  | { done: "showing"; shown: string[]; seen: [number, number][] }
+  | { done: "showing"; shown: string[]; seen: [number, number][]; owes: boolean }
   | {
       done: "shown";
       values: string[];
@@ -339,6 +342,21 @@ async function device(index: number): Promise<void> {
   me.watch();
   const seen = new Map<number, number>();
   let ids: GenericId<"notes">[] = [];
+  let kindsRow: string | undefined;
+  let reporting: ReturnType<typeof setInterval> | undefined;
+  /**
+   * What the device shows, and whether it still owes a write: a record of its own in a field it
+   * holds that the deployment has not placed back, or one not yet sent or answered.
+   */
+  const report = async (seenNow: [number, number][]) => {
+    const places = spec!.kinds
+      ? kindsRow === undefined
+        ? []
+        : KIND_FIELDS.map((field) => ({ table: "kinds", id: kindsRow!, field }))
+      : ids.flatMap((id) => NOTE_FIELDS.map((field) => ({ table: "notes", id, field })));
+    const owes = await replica.ahead(places);
+    send({ done: "showing", shown, seen: seenNow, owes });
+  };
   let shown: string[] = [];
   let showing = false;
   const stops: (() => void)[] = [];
@@ -374,7 +392,8 @@ async function device(index: number): Promise<void> {
             replica.watch<unknown>(kindsGet, { run }, (row) => {
               if (row === null) return;
               shown = [JSON.stringify(row)];
-              if (showing) send({ done: "showing", shown, seen: [] });
+              kindsRow = (row as { _id: string })._id;
+              if (showing) void report([]);
               ready();
             }),
           );
@@ -399,7 +418,7 @@ async function device(index: number): Promise<void> {
                     if (typed === undefined || seen.has(typed)) continue;
                     if (Math.floor((typed - MARKS) / operations) !== index) seen.set(typed, at);
                   }
-                  if (showing) send({ done: "showing", shown, seen: [] });
+                  if (showing) void report([]);
                   if (Array.from(answer).length >= (spec!.late ? 0 : scale)) ready();
                 }),
               );
@@ -620,8 +639,12 @@ async function device(index: number): Promise<void> {
         send({ done: "settled", idle, state: replica.state(), fault: me.reason });
       } else if (order.go === "show") {
         showing = true;
-        send({ done: "showing", shown, seen: [...seen] });
+        await report([...seen]);
+        // Whether the device still owes a write changes without its watch answering again (its own
+        // record's entries land as it already shows them), so it reports again until it closes.
+        reporting = setInterval(() => void report([]), 250);
       } else if (order.go === "close") {
+        clearInterval(reporting);
         await show();
         await replica.destroy();
         send({ done: "closed" });
@@ -886,6 +909,7 @@ async function parent(): Promise<void> {
   };
   const ready = await all("ready");
   const latest = new Map<number, string[]>();
+  const owing = new Map<number, boolean>();
   let target = await deployed();
   let poll: ReturnType<typeof setInterval> | undefined;
   // A device is idle once every push it sent is answered; the sequencer may still be placing
@@ -900,18 +924,34 @@ async function parent(): Promise<void> {
         (hostedLast.present
           ? shows(hostedLast.code) || taken.has(hostedLast.code)
           : !shows(hostedLast.code));
-      const agreed = children.every((_, index) =>
+      const agreed = children.every(
+        (_, index) =>
+          owing.get(index) === false &&
+          (spec!.kinds
+            ? latest.get(index)?.[0] !== undefined &&
+              normalize(latest.get(index)![0]!, ready[index]!.ids) ===
+                normalize(target[0]!, hostedIds)
+            : spec!.into(index).every((note) => latest.get(index)?.[note] === target[note])),
+      );
+      if (!landed || !agreed) return;
+      // No device owes a write: the deployment's value is read again, so a poll older than the
+      // writes the devices settled can pass none of them.
+      void deployed().then((read) => {
+        target = read;
+        if (sameTarget()) resolve(true);
+      });
+    };
+    const sameTarget = () =>
+      children.every((_, index) =>
         spec!.kinds
-          ? latest.get(index)?.[0] !== undefined &&
-            normalize(latest.get(index)![0]!, ready[index]!.ids) ===
-              normalize(target[0]!, hostedIds)
+          ? normalize(latest.get(index)![0]!, ready[index]!.ids) ===
+            normalize(target[0]!, hostedIds)
           : spec!.into(index).every((note) => latest.get(index)?.[note] === target[note]),
       );
-      if (landed && agreed) resolve(true);
-    };
     listeners.push((index, report) => {
       if (report.done !== "showing") return;
       latest.set(index, [...report.shown]);
+      owing.set(index, report.owes);
       check();
     });
     // The deployment may still move after the devices settle: read it again until they agree.

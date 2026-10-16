@@ -6,8 +6,8 @@ use storage::{EmbeddedStore, StorageError};
 use crate::Value;
 use crate::{
     Bound, CommitOptions, CommitResult, CountSpec, DispositionWrite, DocReadAnswer, DocReadRequest,
-    Failure, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping,
-    IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate, MigrationStep,
+    Failure, FieldPlace, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler,
+    IdMapping, IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate, MigrationStep,
     MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
     PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultField, ResultMember,
     ResultRow, ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
@@ -1195,6 +1195,14 @@ impl Handler for EmbeddedStore {
     ) -> Result<Option<Value>, Failure> {
         let seq = u64::try_from(seq).map_err(|_| invalid("a field's seq"))?;
         Ok(self.fields().canonical(&table, &id, &field, seq)?)
+    }
+
+    fn field_ahead(&self, places: Vec<FieldPlace>) -> Result<bool, Failure> {
+        let places: Vec<_> = places
+            .into_iter()
+            .map(|place| (place.table, place.id, place.field))
+            .collect();
+        Ok(self.fields().ahead(&places)?)
     }
 
     fn result_since(

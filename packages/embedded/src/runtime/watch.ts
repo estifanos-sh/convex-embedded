@@ -808,6 +808,9 @@ export class Watch {
       const local = key === undefined && watcher.described !== undefined;
       return { value, cache: false, complete: local };
     }
+    // A field the run read that holds the device's own record ahead of the deployment is an
+    // optimistic edit, as a changed plain field is: the device shows its own write.
+    if (await this.ahead(reads)) return { value, cache: false, complete: true };
     const retained = new Retained(entry, store);
     const standing = await retained.stands(authority, visibleDocIds(value), core.mergeFields);
     watcher.coveredMemo = standing.covered ? entry.skeletonHash : undefined;
@@ -837,6 +840,16 @@ export class Watch {
         );
       return { value, cache: false, complete: false };
     }
+  }
+
+  /** Whether a collaborative field the run read holds a record the deployment has not placed back. */
+  private async ahead(reads: Reads): Promise<boolean> {
+    const places = [...reads.docs].flatMap(([table, ids]) => {
+      const fields = reads.disclosed.get(table);
+      if (fields === undefined) return [];
+      return [...ids].flatMap((id) => [...fields].map((field) => ({ table, id, field })));
+    });
+    return places.length > 0 && (await this.core.store.field.ahead(places));
   }
 
   /**

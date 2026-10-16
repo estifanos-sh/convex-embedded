@@ -239,6 +239,7 @@ export class NativeStore implements StoreBinding {
     };
     this.field = {
       read: async (table, id, name, seq) => await field.read(table, id, name, seq),
+      ahead: async (places) => await field.ahead([...places]),
     };
     this.result = {
       read: async (key) => maybe(await result.read(key)),

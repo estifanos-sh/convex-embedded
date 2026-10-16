@@ -183,6 +183,12 @@ export class Replica {
     return this.store.doc.read(table, [id])[0] !== undefined;
   }
 
+  /** Whether any of `places` holds a record of this device the deployment has not placed back. */
+  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean> {
+    if (this.store === undefined) throw new Error("replica is not open");
+    return this.store.field.ahead(places);
+  }
+
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
     return this.opened().connection.get();
