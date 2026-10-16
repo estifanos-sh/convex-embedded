@@ -50,6 +50,13 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   readonly #journal: Id<Table | "ids">[] = [];
   /** How many stored view pages the last `flush` added to the version, less those it retired. */
   pages = 0;
+  /** How many stored pages of every tree the last `flush` added to the version, less those it retired. */
+  rows = 0;
+  /**
+   * Whether a flush files its order leaves in `ids`: a text's, whose order a reader loads a path
+   * at a time; never a field read whole, which no lookup reads.
+   */
+  indexed = true;
   /** Documents read and written, and bytes read. */
   reads = 0;
   bytes = 0;
@@ -308,12 +315,18 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     const before = new Map<string, { position: Position; runs: readonly Run[] }>();
     const after = new Map<string, { position: Position; runs: readonly Run[] }>();
     for (const key of this.#retired.values())
-      if (this.space === "" && key.position.tree === "order" && key.position.level === 0) {
+      if (
+        this.indexed &&
+        this.space === "" &&
+        key.position.tree === "order" &&
+        key.position.level === 0
+      ) {
         const page = await this.fetch(key);
         if (page.tree === "order" && page.body.kind === "leaf")
           before.set(key.position.key, { position: key.position, runs: page.body.runs });
       }
     let views = 0;
+    let rows = 0;
     for (const page of this.#written.values()) {
       const data = page.encode();
       this.writes += 1;
@@ -324,6 +337,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
         from: this.version,
         data: Buffers.buffer(data),
       });
+      rows += 1;
       if (page.tree === "order") {
         if (page.body.kind === "leaf")
           after.set(page.position.key, { position: page.position, runs: page.body.runs });
@@ -331,11 +345,17 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     }
     for (const key of this.#retired.values()) {
       await this.#retire(key);
+      rows -= 1;
       if (key.position.tree !== "order") views -= 1;
     }
-    for (const key of this.#drops) views -= await this.#drop(key);
-    await this.#file(before, after);
+    for (const key of this.#drops) {
+      const dropped = await this.#drop(key);
+      views -= dropped;
+      rows -= dropped;
+    }
+    if (this.indexed) await this.#file(before, after);
     this.pages = views;
+    this.rows = rows;
     // One entry a version, but for one past a document's bound.
     for (let at = 0; at < this.#journal.length; at += Store.#CHUNK) {
       this.writes += 1;

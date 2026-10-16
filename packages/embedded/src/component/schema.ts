@@ -45,10 +45,15 @@ export default defineSchema({
         fixed: v.number(),
       }),
     ),
-    /** A text's: the stored view pages its head's roots reach, which a `B` at it reads whole. */
+    /**
+     * The stored pages a `B` at its head reads whole: a text's view pages, any other kind's every
+     * page its tops reach.
+     */
     pages: v.optional(v.number()),
     /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
     roots: v.optional(v.bytes()),
+    /** Any other kind's version tops at its seq (`Field.persist`), whose pages it reads whole. */
+    tops: v.optional(v.bytes()),
     /** A text's standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
     tracks: v.optional(v.bytes()),
     /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
@@ -177,7 +182,10 @@ export default defineSchema({
     roots: v.bytes(),
     /** Its standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
     tracks: v.bytes(),
-    /** The stored view pages its roots reach: what a `B` at it reads whole, a read each. */
+    /**
+     * The stored pages a `B` at it reads whole, a read each: a text's view pages, any other kind's
+     * every page its tops reach.
+     */
     pages: v.number(),
     /** A rich text's: its roots name a mark view too. */
     rich: v.optional(v.boolean()),
@@ -266,6 +274,8 @@ export default defineSchema({
     seq: v.number(),
     /** A text's version tops at `seq` (`sequence/v2/roots.ts`). */
     roots: v.optional(v.bytes()),
+    /** Any other kind's version tops at `seq` (`Field.persist`). */
+    tops: v.optional(v.bytes()),
     count: v.number(),
   })
     .index("by_field_and_writer", ["field", "writer"])

@@ -1,4 +1,5 @@
 import { Aliases } from "../../sequence/v2/aliases";
+import { Field } from "../../sequence/v2/field";
 import { encodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
@@ -8,9 +9,11 @@ import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head } from "./fields";
 import { Floors } from "./floors";
+import { Kinds } from "./kinds";
 import { type Place, Rendered } from "./rendered";
 import type { Searched } from "./search";
 import { Secret } from "./secret";
+import { Store } from "./store";
 import { Texts } from "./texts";
 import { Tops } from "./tops";
 import { Bases } from "./versions";
@@ -82,9 +85,17 @@ export class Writes extends Fields {
     } else {
       const empty = new State(kind);
       const bytes = await new Bases(this.db, field, kind).write(0, empty);
+      const store = new Store(this.db, field, "", 0);
+      store.indexed = false;
+      const version = await Kinds.write(this.db, field, store, new Field(kind), 0, 0);
       await this.db.insert("heads", {
         ...head,
         kind,
+        table: place.table,
+        rowId: place.rowId,
+        name: place.field,
+        tops: Bytes.buffer(version.tops),
+        pages: version.pages,
         state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
       });
       await new Rendered(this.db).start(place, field, empty.render([]), false);

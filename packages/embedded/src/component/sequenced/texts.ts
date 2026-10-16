@@ -90,24 +90,25 @@ export class Texts {
   }
 
   /**
-   * One answer page of a snapshot of the version `roots` at `seq`, from its `after`-th node: its
-   * order and view pages in depth-first order, at most `snapshotPages` of them and stopping past
-   * `snapshotBytes`, each `key ‖ page`. An order page keeps only the overrides and FIX 4 marks the
-   * writer `writer` (hex) authored (its own, its Heads'): nothing another writer authored is
-   * disclosed (§3.5).
+   * One answer page of a snapshot of the version at `seq` whose trees' tops are `tops`, from its
+   * `after`-th node: its pages in depth-first order, at most `snapshotPages` of them and stopping
+   * past `snapshotBytes`, each `key ‖ page`. An order page keeps only the overrides and FIX 4 marks
+   * the writer `writer` (hex) authored (its own, its Heads', read through the field's `aliases`):
+   * nothing another writer authored is disclosed (§3.5). A text's and any other kind's alike.
    */
   static async snapshot(
     this: void,
     db: QueryCtx["db"],
     field: string,
     seq: number,
-    roots: Tops,
+    tops: readonly Key[],
+    aliases: Aliases,
     writer: string,
     after: number,
   ): Promise<{ pages: Uint8Array[]; next: number; done: boolean }> {
     const store = new Store(db, field, "", seq);
     const keys: Key[] = [];
-    const stack = Store.tops(roots).reverse();
+    const stack = [...tops].reverse();
     for (;;) {
       const key = stack.pop();
       if (key === undefined) break;
@@ -126,7 +127,7 @@ export class Texts {
       bytes < LIMITS.snapshotBytes
     ) {
       const key = keys[next] as Key;
-      const page = Texts.#own(await store.fetch(key), writer, roots.aliases);
+      const page = Texts.#own(await store.fetch(key), writer, aliases);
       const encoded = Bytes2.encode((out) => {
         key.write(out);
         out.raw(page.encode());

@@ -762,6 +762,46 @@ export class Field implements Base {
     });
   }
 
+  /** The key of the directory's top page a field's tops name: none while the directory is inline. */
+  static directory(this: void, held: Uint8Array): PageKey | undefined {
+    const reader = new Reader(held);
+    const top = Codec.readOption(reader, () => Item.read(reader));
+    reader.u32();
+    reader.finish();
+    return top?.node.kind === "page" ? top.node.key : undefined;
+  }
+
+  /**
+   * The roots of every container and sibling list a field's tops name that keeps pages, read off
+   * its directory, whose pages `nodes` holds: what a reader fetches, a level at a time, before
+   * `open`, and what a snapshot pages.
+   */
+  static roots(this: void, nodes: Nodes, held: Uint8Array): Roots[] {
+    const reader = new Reader(held);
+    const top = Codec.readOption(reader, () => Item.read(reader));
+    reader.u32();
+    reader.finish();
+    const out: Roots[] = [];
+    for (const entry of opened(0, nodes, top, "directory").all()) {
+      const data = entry.data;
+      if (data === undefined) return invariant("a directory entry with no tops");
+      if (data[0] === SIBLING_ENTRY) out.push(decodeRoots(data.subarray(1)));
+      else if (data[0] === CONTAINER && Field.#paged(data[1]))
+        out.push(decodeRoots(data.subarray(2)));
+    }
+    return out;
+  }
+
+  /** Whether a container of kind tag `tag` keeps its tops as roots: a text, a map or a set. */
+  static #paged(this: void, tag: number | undefined): boolean {
+    return (
+      tag === Schema.tag({ kind: "text" }) ||
+      tag === Schema.tag({ kind: "rich" }) ||
+      tag === Schema.tag({ kind: "map", fields: [] }) ||
+      tag === Schema.tag({ kind: "set" })
+    );
+  }
+
   /**
    * The field of `kind` its tops name, read whole from its pages: every container its directory
    * holds, made under its path, then every sibling list into its list.

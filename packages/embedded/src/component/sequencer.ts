@@ -42,6 +42,7 @@ import { Retention } from "./sequenced/retention";
 import { searchValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
+import { Store } from "./sequenced/store";
 import { Texts } from "./sequenced/texts";
 import { Tops } from "./sequenced/tops";
 import { Unfold } from "./sequenced/unfold";
@@ -875,11 +876,13 @@ export const read = query({
     }
     if (hold.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text's snapshot with no roots");
+    const roots = decodeRoots(Bytes.of(hold.roots));
     const page = await Texts.snapshot(
       ctx.db,
       hold.field,
       hold.seq,
-      decodeRoots(Bytes.of(hold.roots)),
+      Store.tops(roots),
+      roots.aliases,
       hold.writer,
       args.after,
     );
