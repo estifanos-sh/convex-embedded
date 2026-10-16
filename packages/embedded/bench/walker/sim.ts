@@ -11,12 +11,11 @@ import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Diff } from "../../src/sequence/diff";
 import { Pager } from "../../src/sequence/digest";
 import { Writer } from "../../src/sequence/id";
-import { direct, type Fix, Lanes, type Own, type Row } from "../../src/sequence/lanes";
+import { direct, type Fix, Lanes, type Own, type Row, rowOf } from "../../src/sequence/lanes";
 import {
   type Canon,
   editBytes,
   type Entry,
-  minted,
   positional,
   positionalEdits,
   type Record,
@@ -36,6 +35,10 @@ export function field(record: Record): Write {
   return record.fields[0] ?? invariant("a record with no field");
 }
 
+/**
+ * How a push settled. A Head is its writer's own on its branch, as a merged record is: a later
+ * record's `B` folds it as the deployment wrote it (protocol §4.4, `component/sequenced/base.ts`).
+ */
 export type Outcome = "merge" | "head" | "none";
 
 /** What the deployment's pushes did over a run. */
@@ -59,7 +62,6 @@ export class Deployment {
   readonly rows: Row[] = [];
   head: State;
   readonly #checkpoints = new Map<number, State>();
-  #clock = 0;
   work: Work = { rows: 0, events: 0 };
   readonly tally: Tally = { rebuilt: 0, fixups: 0, cycles: 0, depth: 0 };
 
@@ -83,11 +85,17 @@ export class Deployment {
     return state;
   }
 
+  /** The deployment's write a Head entry at `seq` carries, as its writer's branch replays it. */
+  written(seq: number): Own | undefined {
+    const row = this.rows[seq - 1];
+    return row?.headOf === undefined ? undefined : row.own;
+  }
+
   /** Sequence `record` from replica `writer`, whose handler `run` writes from the `B` it reads. */
   push(writer: Writer, record: Record, run: (value: Value) => Value): [Outcome, Entry | undefined] {
     const base = field(record).base;
     const head = this.seq;
-    const mine = (row: Row): boolean => row.writer.hex === writer.hex;
+    const mine = (row: Row): boolean => rowOf(row, writer);
     const past: Own[] = [];
     for (const row of this.rows.slice(base))
       if (mine(row) && row.own !== undefined) past.push(row.own);
@@ -132,14 +140,15 @@ export class Deployment {
       !authored.some(positional) ||
       (held.kind === "positional" && Values.bytes(new Pager().root(view), held.view) === 0);
     const merged = placed && Values.bytes(editBytes(compiled), editBytes(authored)) === 0;
+    const author = Writer.head(writer, record.counter);
     const own: Own = merged
       ? { counter: record.counter, base, clock: record.clock, writer, edits: compiled, fixes }
       : {
-          counter: head + 1,
+          counter: record.counter,
           base,
-          clock: this.#clock,
-          writer: Writer.deployment(),
-          edits: Diff.edits(view, written, Writer.deployment(), this.#clock),
+          clock: 0,
+          writer: author,
+          edits: Diff.edits(view, written, author, 0),
           fixes,
         };
     const ops: Canon[] = [];
@@ -147,15 +156,7 @@ export class Deployment {
       const lanes = new Lanes(pinned, writer);
       for (const row of this.rows.slice(floor - 1)) lanes.row(row);
       this.work.rows += head + 1 - floor;
-      lanes.integrate(
-        this.head,
-        own,
-        head + 1,
-        false,
-        merged ? { seq: head + 1 } : undefined,
-        ops,
-        [],
-      );
+      lanes.integrate(this.head, own, head + 1, false, { seq: head + 1 }, ops, []);
       this.work.events += lanes.events;
     } else direct(this.head, own, head + 1, ops);
     if (!alone) {
@@ -177,14 +178,13 @@ export class Deployment {
       ops,
       resolved: [],
     };
-    if (!merged) this.#clock += own.edits.reduce((sum, edit) => sum + minted(edit), 0);
     this.rows.push({
       seq,
       writer: own.writer,
       counter: own.counter,
       headOf: entry.headOf,
       ops,
-      own: merged ? own : undefined,
+      own,
     });
     if (seq % CHECKPOINT === 0) this.#checkpoints.set(seq, this.head.clone());
     return [merged ? "merge" : "head", entry];
@@ -206,6 +206,8 @@ export class Device {
   #counter = 0;
   #clock = 0;
   readonly #refused = new Set<number>();
+  /** Records answered Head whose entry has not landed, by counter: their bases stay pinned. */
+  readonly #awaiting = new Map<number, number>();
   archived = 0;
 
   constructor(
@@ -242,7 +244,11 @@ export class Device {
 
   #chain(pending: readonly Pending[]): number | undefined {
     if (pending.length === 0) return undefined;
-    let chain = Math.min(...pending.map((held) => field(held.record).base));
+    return this.#reach(Math.min(...pending.map((held) => field(held.record).base)));
+  }
+
+  #reach(from: number): number {
+    let chain = from;
     for (let at = this.#rows.length - 1; at >= 0; at--) {
       const row = this.#rows[at] as Row;
       if (row.seq <= chain) break;
@@ -300,8 +306,12 @@ export class Device {
     return record;
   }
 
-  /** Apply a canonical entry by visible rank, its ids checked, and check its root. */
-  receive(entry: Entry): void {
+  /**
+   * Apply a canonical entry by visible rank, its ids checked, and check its root. `head` is the
+   * deployment's write a Head entry of this device's record carries, which the device's branch
+   * replays as its own.
+   */
+  receive(entry: Entry, head?: Own): void {
     if (entry.seq !== this.seq + 1) invariant(`entry ${entry.seq} after ${this.seq}`);
     entry.ops.forEach((canon, index) => this.canonical.apply(canon, [entry.seq, index]));
     if (Values.bytes(new Pager().root(this.canonical), entry.root) !== 0)
@@ -312,6 +322,10 @@ export class Device {
       if (at < 0) invariant("an own entry no record is pending for");
       const [pending] = this.#pending.splice(at, 1);
       own = this.#own(pending as Pending);
+    } else if (entry.headOf !== undefined && entry.headOf.writer.hex === this.writer.hex) {
+      this.#awaiting.delete(entry.headOf.counter);
+      this.#refuse(entry.headOf.counter);
+      own = head ?? invariant("an own Head entry without its write");
     }
     this.#rows.push({
       seq: entry.seq,
@@ -328,19 +342,35 @@ export class Device {
   /** A settlement: a record that did not merge leaves the pending set, archived. */
   settle(counter: number, outcome: Outcome): void {
     if (outcome === "merge") return;
+    if (outcome === "head") {
+      const held = this.#pending.find((pending) => pending.record.counter === counter);
+      if (held !== undefined) this.#awaiting.set(counter, field(held.record).base);
+    }
+    this.#refuse(counter);
+    this.#forget();
+  }
+
+  #refuse(counter: number): void {
     const at = this.#pending.findIndex((held) => held.record.counter === counter);
     if (at >= 0) {
       this.#pending.splice(at, 1);
       this.#refused.add(counter);
       this.archived++;
     }
-    this.#forget();
   }
 
+  /** Drop the canonical states no branch can start from again. */
   #forget(): void {
-    const floor = this.#chain(this.#pending);
-    if (floor === undefined) this.#bases.clear();
-    else for (const base of this.#bases.keys()) if (base < floor) this.#bases.delete(base);
+    const bases = [
+      ...this.#pending.map((held) => field(held.record).base),
+      ...this.#awaiting.values(),
+    ];
+    if (bases.length === 0) {
+      this.#bases.clear();
+      return;
+    }
+    const floor = this.#reach(Math.min(...bases));
+    for (const base of this.#bases.keys()) if (base < floor) this.#bases.delete(base);
   }
 }
 

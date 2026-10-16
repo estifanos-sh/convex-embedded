@@ -11,6 +11,7 @@ import type { Value } from "convex/values";
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import { Pager } from "../../src/sequence/digest";
 import { Writer } from "../../src/sequence/id";
+import type { Own } from "../../src/sequence/lanes";
 import { encodeEntry, encodeRecord, type Entry, type Record } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
@@ -65,7 +66,9 @@ function named(name: string): Kind | undefined {
 
 type Params = readonly [number, number, number, number];
 
-type Message = { readonly entry: Entry } | { readonly counter: number; readonly outcome: Outcome };
+type Message =
+  | { readonly entry: Entry; readonly head: Own | undefined }
+  | { readonly counter: number; readonly outcome: Outcome };
 
 const writer = (index: number): Writer => Writer.replica(`kinds replica-${index}`);
 
@@ -118,7 +121,8 @@ class Run {
       this.lines.push(
         `push d=${device} c=${record.counter} ${outcome} seq=${entry.seq} entry=${short(encodeEntry(entry))} root=${short(entry.root)}`,
       );
-      for (const inbox of this.#inbox) inbox.push({ entry });
+      const head = this.deployment.written(entry.seq);
+      for (const inbox of this.#inbox) inbox.push({ entry, head });
     } else this.lines.push(`push d=${device} c=${record.counter} ${outcome}`);
     (this.#inbox[device] as Message[]).push({ counter: record.counter, outcome });
   }
@@ -129,7 +133,7 @@ class Run {
     for (let at = 0; at < count; at++) {
       const message = inbox.shift();
       if (message === undefined) break;
-      if ("entry" in message) held.receive(message.entry);
+      if ("entry" in message) held.receive(message.entry, message.head);
       else held.settle(message.counter, message.outcome);
     }
     const [view] = held.view();
@@ -318,8 +322,8 @@ export function cost(
   if (record === undefined) throw new EmbeddedInvariantError("an empty seed");
   const [, first] = deployment.push(a.writer, record, () => value);
   if (first === undefined) throw new EmbeddedInvariantError("the seed wrote nothing");
-  a.receive(first);
-  b.receive(first);
+  a.receive(first, deployment.written(first.seq));
+  b.receive(first, deployment.written(first.seq));
   const random = new Random(seed);
   const samples = new Map<string, Sample>();
   const micros = (start: number): number => (performance.now() - start) * 1000;
@@ -370,9 +374,9 @@ export function cost(
     }
     for (const [entry, outcome, counter, device, name] of entries) {
       start = performance.now();
-      a.receive(entry);
+      a.receive(entry, deployment.written(entry.seq));
       const receiveUs = micros(start);
-      b.receive(entry);
+      b.receive(entry, deployment.written(entry.seq));
       device.settle(counter, outcome);
       const sample = samples.get(name);
       if (sample !== undefined) sample.receiveUs += receiveUs;
