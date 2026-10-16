@@ -61,7 +61,7 @@ impl Txn<'_> {
             let at = layout
                 .filters
                 .iter()
-                .position(|held| held == field)
+                .position(|held| held.field == *field)
                 .ok_or_else(|| unsatisfiable("no search filter field", field))?;
             let name = format!("f{nth}");
             let value = spec
@@ -69,7 +69,10 @@ impl Txn<'_> {
                 .and_then(|values| value::Entries::new(values).ok())
                 .and_then(|mut values| values.find(|(held, _)| *held == name))
                 .map(|(_, value)| value);
-            wanted.push((at, search::filter_key(value)));
+            wanted.push((
+                at,
+                search::filter_key(value, layout.filters[at].ids.as_deref()),
+            ));
         }
         let mut entries = Vec::with_capacity(spec.staged.len());
         for row in &spec.staged {

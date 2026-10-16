@@ -13,6 +13,7 @@
 
 use std::cmp::Ordering;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use super::key::{Fields, Key};
 use super::Keys;
@@ -44,8 +45,16 @@ const PREFIX_BOOST: f32 = 0.5;
 pub(crate) struct Layout {
     pub(crate) name: String,
     pub(crate) field: String,
-    pub(crate) filters: Vec<String>,
+    pub(crate) filters: Vec<Filter>,
     pub(crate) merged: bool,
+}
+
+/// A search index's filter field, and the table whose ids the schema types its values as, which
+/// its keys pack as an index column's do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Filter {
+    pub(crate) field: String,
+    pub(crate) ids: Option<Arc<str>>,
 }
 
 /// How a searched collaborative text's rendered text moved in one transaction: by the windows
@@ -128,8 +137,8 @@ impl Layout {
                 text = Data::at(&self.field, value).ok().flatten();
             }
             for (filter, held) in self.filters.iter().zip(&mut filters) {
-                if Data::head(filter) == name {
-                    *held = Data::at(filter, value).ok().flatten();
+                if Data::head(&filter.field) == name {
+                    *held = Data::at(&filter.field, value).ok().flatten();
                 }
             }
         }
@@ -137,7 +146,11 @@ impl Layout {
         Entry::new(
             text,
             creation_time,
-            filters.into_iter().map(filter_key).collect(),
+            filters
+                .into_iter()
+                .zip(&self.filters)
+                .map(|(value, filter)| filter_key(value, filter.ids.as_deref()))
+                .collect(),
         )
     }
 }
@@ -165,14 +178,14 @@ impl Entry {
     }
 }
 
-/// The order key of a filter value, encoded as `value` or missing; one no filter can name is a key
-/// no scalar encodes to.
-pub(crate) fn filter_key(value: Option<&[u8]>) -> Vec<u8> {
+/// The order key of a filter value, encoded as `value` or missing, in a filter field whose text is
+/// keyed as `ids` says; one no filter can name is a key no scalar encodes to.
+pub(crate) fn filter_key(value: Option<&[u8]>, ids: Option<&str>) -> Vec<u8> {
     let mut key = Vec::new();
     match value {
         None => crate::types::ColValue::Undefined.write_key(&mut key),
         Some(value) => {
-            if Data::key(value, &mut key, None).is_err() {
+            if Data::key(value, &mut key, ids).is_err() {
                 return vec![0xFF, 0xFF];
             }
         }

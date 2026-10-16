@@ -118,7 +118,7 @@ impl Data {
     /// The table whose ids the validator `document` types the field at the dotted `path` as:
     /// an id of one table, alone or beside null. A missing field keys as undefined, so an
     /// optional one is typed as its value is.
-    fn ids(document: &Value, path: &str) -> Option<Arc<str>> {
+    pub(crate) fn ids(document: &Value, path: &str) -> Option<Arc<str>> {
         let mut validator = document;
         for name in path.split('.') {
             if validator.get("type").and_then(Value::as_str) != Some("object") {

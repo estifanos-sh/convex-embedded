@@ -270,7 +270,18 @@ impl Layout {
                         held.field == field && held.kind == crate::types::MergeFieldKind::Text
                     }),
                     field,
-                    filters: index.fields.iter().skip(1).cloned().collect(),
+                    filters: index
+                        .fields
+                        .iter()
+                        .skip(1)
+                        .map(|filter| super::search::Filter {
+                            field: filter.clone(),
+                            ids: def
+                                .document
+                                .as_ref()
+                                .and_then(|document| Data::ids(document, filter)),
+                        })
+                        .collect(),
                 }
             })
             .collect();

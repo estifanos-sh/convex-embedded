@@ -528,7 +528,7 @@ fn table() -> TableDef {
         ],
         search_indexes: vec![IndexDef {
             name: "search_title".to_owned(),
-            fields: vec!["title".to_owned(), "status".to_owned()],
+            fields: vec!["title".to_owned(), "status".to_owned(), "parent".to_owned()],
             columns: None,
         }],
     }
