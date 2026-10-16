@@ -63,6 +63,9 @@ pub(crate) struct Shared {
     /// After-images rendered for a read, by the pending record that has no after-image kept:
     /// an after-image never changes while its record is pending, so each is replayed once.
     shown: BTreeMap<u64, Option<Value>>,
+    /// The newest pending record when the overlay holds it as authored, on the canonical version
+    /// it was authored on: the overlay is its after-image.
+    tip: Option<u64>,
 }
 
 /// The overrides and own-authored-delete marks a text's order holds, which its container index
@@ -145,6 +148,7 @@ impl Shared {
             stage: None,
             saved,
             shown: BTreeMap::new(),
+            tip: None,
         };
         field.fold(writer)?;
         Ok(field)
@@ -156,9 +160,11 @@ impl Shared {
     /// record that left; it stays out.
     fn fold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
         self.overlay = self.canonical.clone();
+        self.tip = None;
         let Some(writer) = writer else {
             return Ok(());
         };
+        let mut tip = None;
         for (counter, held) in self.records.all() {
             if !held.pending() {
                 continue;
@@ -169,11 +175,15 @@ impl Shared {
                 &held.resolved,
                 &Self::placing(writer, counter, held),
             ) {
-                Ok(_) => self.overlay = next,
-                Err(sequence::Error::Mismatch(_)) => {}
+                Ok(_) => {
+                    self.overlay = next;
+                    tip = (held.authored == self.meta.version).then_some(counter);
+                }
+                Err(sequence::Error::Mismatch(_)) => tip = None,
                 Err(error) => return Err(engine(error)),
             }
         }
+        self.tip = tip;
         Ok(())
     }
 
@@ -428,6 +438,7 @@ impl Shared {
             names: false,
         };
         let mut mint = Mint::new(writer, clock);
+        self.tip = None;
         let edits = self
             .overlay
             .resolve(&changes, &placing, &mut mint)
@@ -456,6 +467,7 @@ impl Shared {
                 ..Pending::default()
             },
         );
+        self.tip = Some(counter);
         Ok(Some(resolved))
     }
 
@@ -504,6 +516,12 @@ impl Shared {
             .collect::<BTreeSet<u64>>()
             .into_iter()
             .collect();
+        let mut lacking = lacking;
+        if let Some(tip) = self.tip.filter(|tip| lacking.last() == Some(tip)) {
+            lacking.pop();
+            self.shown
+                .insert(tip, Some(self.overlay.value().map_err(engine)?));
+        }
         let rendered = self.showed((keys, prefix), writer, &lacking)?;
         self.shown.extend(lacking.into_iter().zip(rendered));
         Ok(())

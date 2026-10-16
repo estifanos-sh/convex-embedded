@@ -53,6 +53,9 @@ pub(crate) struct Composite {
     /// After-images rendered for a read, by the pending record that has no after-image kept:
     /// an after-image never changes while its record is pending, so each is replayed once.
     shown: BTreeMap<u64, Option<Value>>,
+    /// The newest pending record when the overlay holds it as authored, on the canonical version
+    /// it was authored on: the overlay is its after-image.
+    tip: Option<u64>,
 }
 
 impl Composite {
@@ -81,6 +84,7 @@ impl Composite {
             stage: None,
             saved,
             shown: BTreeMap::new(),
+            tip: None,
         };
         field.fold(writer)?;
         Ok(field)
@@ -92,9 +96,11 @@ impl Composite {
     /// record that left; it stays out.
     fn fold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
         self.overlay = self.canonical.clone();
+        self.tip = None;
         let Some(writer) = writer else {
             return Ok(());
         };
+        let mut tip = None;
         for (counter, held) in self.records.all() {
             if !held.pending() {
                 continue;
@@ -102,11 +108,15 @@ impl Composite {
             let mut next = self.overlay.clone();
             let placing = Self::placing(writer, counter, held);
             match next.place(&held.resolved, &placing, &mut Mint::new(writer, held.clock)) {
-                Ok(_) => self.overlay = next,
-                Err(sequence::Error::Mismatch(_)) => {}
+                Ok(_) => {
+                    self.overlay = next;
+                    tip = (held.authored == self.meta.version).then_some(counter);
+                }
+                Err(sequence::Error::Mismatch(_)) => tip = None,
                 Err(error) => return Err(engine(error)),
             }
         }
+        self.tip = tip;
         Ok(())
     }
 
@@ -301,6 +311,7 @@ impl Composite {
             own: true,
             names: false,
         };
+        self.tip = None;
         let resolved = self
             .overlay
             .resolve(&changes, &placing, &mut Mint::new(writer, clock))
@@ -322,6 +333,7 @@ impl Composite {
                 ..Pending::default()
             },
         );
+        self.tip = Some(counter);
         Ok(Some(resolved))
     }
 
@@ -370,6 +382,11 @@ impl Composite {
             .collect::<BTreeSet<u64>>()
             .into_iter()
             .collect();
+        let mut lacking = lacking;
+        if let Some(tip) = self.tip.filter(|tip| lacking.last() == Some(tip)) {
+            lacking.pop();
+            self.shown.insert(tip, Self::rendered(&self.overlay)?);
+        }
         let rendered = self.showed((keys, prefix), writer, &lacking)?;
         self.shown.extend(lacking.into_iter().zip(rendered));
         Ok(())
