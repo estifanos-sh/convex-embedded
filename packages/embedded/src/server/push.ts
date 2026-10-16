@@ -22,6 +22,7 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
+import { decodeRecord } from "../sequence/op";
 import {
   type Batch,
   type BatchAnswer,
@@ -148,12 +149,13 @@ export class Push {
    * clock-refused counter) and reads ahead the `B` of every field each reads, as it stands once the
    * records before it merged (finding 62). A handler that throws settles its record rejected, which
    * still spends its counter. Each record runs under what the transaction has left less a refusal's
-   * reserve (`Meter.SETTLE`), and a record after the first starts only while the transaction holds
-   * that reserve and as much again as the costliest record before it spent, by every metric Convex
-   * counts; otherwise, or once a record after the first crosses a Convex limit within it, the call
-   * answers the records it ran and the device sends the rest in the next, so a batch splits at a
-   * record boundary. The first record of a call that crosses a limit is refused `limitExceeded`,
-   * since no fresher transaction would hold it. A record's run starts no nested call past what
+   * reserve (`Meter.SETTLE`), and starts only while the transaction holds that reserve and the most
+   * its run can spend before its handler's own reads (`Meter.record`, from the fields it names), as
+   * a segment's read-ahead starts only while it holds a call's load besides; otherwise, or once a
+   * record after the first crosses a Convex limit within it, the call answers the records it ran and
+   * the device sends the rest in the next, so a batch splits at a record boundary. The first record
+   * of a call that cannot fit, or that crosses a limit, is refused `limitExceeded`, since no fresher
+   * transaction would hold it. A record's run starts no nested call past what
    * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed. The
    * replica's pins go first, under half of what the call has left, each answered taken or refused
    * in order. A record answered `reclaimed` or `acked` was pushed by a copy of its device's store
@@ -184,18 +186,42 @@ export class Push {
     const first = envelopes[0]?.mutationId ?? 0;
     /** Whether a record of this call queued a write, whose wake starts the sequencer after it. */
     let woken = false;
-    /** The most any record of this call spent, by metric. */
-    let costliest: Partial<Usage> = {};
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
     let reclaimed: number | undefined;
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
-      if (
-        at >= prepared.from + prepared.answers.length ||
-        (predicted && prepared.reads.length > 0 && at === prepared.from + prepared.reads.length)
-      )
-        prepared = await this.#prepare(ctx, request, writer, envelopes, meter, at, predicted);
       if (push === undefined) break;
+      const due =
+        at >= prepared.from + prepared.answers.length ||
+        (predicted && prepared.reads.length > 0 && at === prepared.from + prepared.reads.length);
+      const fields = decodeRecord(new Uint8Array(pushed.record)).fields.length;
+      const worst = Meter.plus(
+        Meter.plus(Meter.SETTLE, Meter.record(fields)),
+        due ? Meter.CALL : {},
+      );
+      const short = await meter.shortfall(worst);
+      if (short !== undefined) {
+        // The first record of a call settles refused, since no fresher call would hold it; a
+        // later one ends the call at its boundary and goes again in the next.
+        if (at === 0) {
+          const refused = await ctx.runMutation(component.sequencer.refuse, {
+            writer,
+            record: pushed.record,
+            push,
+            acked,
+            outcome: "limitExceeded",
+            error: {
+              code: "EMBEDDED_INADMISSIBLE",
+              refusal: "limitExceeded",
+              reason: Push.#bounded(short),
+            },
+          });
+          answers.push({ ...refused, rows: [] });
+        }
+        break;
+      }
+      if (due)
+        prepared = await this.#prepare(ctx, request, writer, envelopes, meter, at, predicted);
       if (prepared.crossed !== undefined) {
         // The first record of a call settles refused, since no fresher call would hold it; a
         // later one ends the call at its boundary and goes again in the next.
@@ -228,9 +254,7 @@ export class Push {
         answers.push({ outcome: "out-of-order", seq: 0, readyThrough: reclaimed, rows: [] });
         continue;
       }
-      if (at > 0 && !(await meter.reserve(Meter.plus(Meter.SETTLE, costliest)))) break;
       const limits = await meter.residual(Meter.SETTLE);
-      const before = await meter.used();
       if (pushed.oversize !== undefined) {
         predicted = false;
         const refused = await ctx.runMutation(component.sequencer.refuse, {
@@ -298,7 +322,6 @@ export class Push {
         });
         answers.push({ ...refused, rows: [] });
       }
-      costliest = Meter.most(costliest, before, await meter.used());
     }
     if (reclaimed !== undefined) await ctx.runMutation(component.sequencer.unpin, { replicaId });
     return { answers, pinned };

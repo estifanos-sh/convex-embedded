@@ -66,6 +66,28 @@ export class Meter {
   static readonly CALL: Partial<Usage> = { databaseQueries: 128 };
 
   /**
+   * The index ranges a record's run reads for each collaborative field it names, beyond its nested
+   * calls' loads: `B` (its version root, two ranges for each of a text's trees, its batch's log
+   * page, the writer's records past the base or its fold cursor, the field's head) and the rows
+   * its enqueue writes and reads (its record, queue entry, named ids and admission), held back
+   * twice over.
+   */
+  static readonly FIELD: Partial<Usage> = { databaseQueries: 32 };
+
+  /**
+   * The most a record's run of `fields` collaborative fields can spend before its handler's own
+   * reads, which a crossing within the handler refuses catchably: three nested calls (the
+   * replicated mutation itself, the `B` it reads when the push did not read it ahead, and its
+   * enqueue), each held back as {@link CALL}, and {@link FIELD} for each field. A run starts only
+   * while the transaction holds this back, so none of its nested calls crosses a limit before its
+   * handler, which no caller could catch.
+   */
+  static record(this: void, fields: number): Partial<Usage> {
+    const calls = 3 * (Meter.CALL.databaseQueries ?? 0);
+    return { databaseQueries: calls + fields * (Meter.FIELD.databaseQueries ?? 0) };
+  }
+
+  /**
    * The ceilings a nested call ran under once handed {@link residual} as its `transactionLimits`,
    * which Convex adds to what the transaction had spent (convex-backend `database/src/transaction.rs`
    * `set_transaction_limits`): they name a refusal only the call's text names.
@@ -148,16 +170,22 @@ export class Meter {
   }
 
   async #call(): Promise<void> {
+    const message = await this.shortfall(Meter.CALL);
+    if (message === undefined) return;
+    throw new ConvexError({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
+  }
+
+  /**
+   * Convex's text for the limit the transaction would cross were it to spend `reserve` now, or
+   * nothing while it holds `reserve` back.
+   */
+  async shortfall(reserve: Partial<Usage>): Promise<string | undefined> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
-    const left = Meter.#left(metrics, Meter.CALL);
+    const left = Meter.#left(metrics, reserve);
     const short = Limit.METRICS.find((metric) => left[metric] < 0);
-    if (short === undefined) return;
+    if (short === undefined) return undefined;
     const { used, remaining } = metrics[short];
-    throw new ConvexError({
-      code: "EMBEDDED_INADMISSIBLE",
-      refusal: "limitExceeded",
-      message: Limit.text(short, used + remaining),
-    });
+    return Limit.text(short, used + remaining);
   }
 
   /** Whether the transaction still holds `reserve` back: false once it read into it. */
