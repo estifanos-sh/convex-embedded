@@ -148,6 +148,8 @@ impl Roots {
                 key: super::store::Key::read(reader)?,
                 summary: super::summary::Summary::read(reader)?,
                 lazy: Lazy::read(reader)?,
+                bytes: 0,
+                anchor: None,
             })
         })?;
         let view = reader.option(&mut |reader| Item::read(reader))?;

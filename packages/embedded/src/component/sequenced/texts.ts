@@ -51,12 +51,15 @@ export class Texts {
     }
     let out = "";
     const stack: Item[] = [top];
+    // A group's level-0 pages share one row, named once a page: the first expands every one.
+    let expanded: string | undefined;
     for (;;) {
       const item = stack.pop();
       if (item === undefined) return out;
       const node = item.node;
       if (node.kind === "leaf") out += Texts.leaf(node.leaf);
-      else {
+      else if (node.key.key !== expanded) {
+        expanded = node.key.key;
         const page = Pages.view(store.read(node.key));
         for (let at = page.items.length - 1; at >= 0; at--) stack.push(page.items[at] as Item);
       }
@@ -132,6 +135,6 @@ export class Texts {
       run.settle();
       return run;
     });
-    return new OrderPage(page.position, page.parent, { kind: "leaf", runs });
+    return new OrderPage(page.position, page.parent, { ...page.body, runs });
   }
 }

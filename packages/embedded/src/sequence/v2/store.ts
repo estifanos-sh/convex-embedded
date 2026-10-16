@@ -80,6 +80,13 @@ export class Key {
 export type Page = OrderPage | ViewPage;
 
 /**
+ * Bytes a stored page holds about, once grouped: consecutive sibling leaves (order leaves, view
+ * level-0 pages) share a page up to this many bytes, so a version is tens to hundreds of pages
+ * even near the value bound, while each leaf in memory stays as small as a write wants it.
+ */
+export const BUDGET = 24 * 1024;
+
+/**
  * What a read of a tree a version opened lazily must load before it can go on: the page at an exact
  * key, or the order leaf a `Locator` placed an id in, which the tree does not reach yet (load the
  * head's row there and each `parent` above it up to a position the text `knows`, top down).
@@ -194,10 +201,14 @@ export class Memory implements Nodes {
 
   drop(key: Key): void {
     const page = this.read(key);
-    if (page.tree === "view")
-      for (const item of page.items) if (item.node.kind === "page") this.drop(item.node.key);
+    // A group's leaves share their page's key, so each child page is dropped once.
+    const children = new Map<string, Key>();
     if (page.tree === "order" && page.body.kind === "branch")
-      for (const child of page.body.children) this.drop(child.key);
+      for (const child of page.body.children) children.set(child.key.key, child.key);
+    if (page.tree !== "order")
+      for (const item of page.items)
+        if (item.node.kind === "page") children.set(item.node.key.key, item.node.key);
+    for (const child of children.values()) this.drop(child);
     this.retire(key);
   }
 

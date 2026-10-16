@@ -543,16 +543,24 @@ fn pages(store: &dyn Nodes, tops: &[Key]) -> Result<Vec<std::sync::Arc<Page>>, S
         let mut stack = vec![top.clone()];
         while let Some(key) = stack.pop() {
             let page = store.read(&key).map_err(|error| error.to_string())?;
+            // A group's pages share its key, which their parent names once a page.
+            let mut push = |child: &Key| {
+                if stack.last() != Some(child) {
+                    stack.push(child.clone());
+                }
+            };
             match &*page {
                 Page::Order(order) => {
                     if let sequence::v2::Body::Branch(children) = &order.body {
-                        stack.extend(children.iter().map(|child| child.key.clone()));
+                        for child in children {
+                            push(&child.key);
+                        }
                     }
                 }
                 Page::View(view) => {
                     for item in &view.items {
                         if let Node::Page(child) = &item.node {
-                            stack.push(child.clone());
+                            push(child);
                         }
                     }
                 }

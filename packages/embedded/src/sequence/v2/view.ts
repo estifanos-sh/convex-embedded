@@ -20,7 +20,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest } from "../digest";
 import { Codec } from "./codec";
-import { Key, Need, type Nodes, Position, type Tree } from "./store";
+import { BUDGET, Key, Need, type Nodes, Position, type Tree } from "./store";
 
 /**
  * A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
@@ -61,7 +61,11 @@ export type Node =
   | { readonly kind: "leaf"; readonly leaf: Leaf }
   | { readonly kind: "page"; readonly key: Key };
 
-/** One item of a page's row, with what its parent knows of it. */
+/**
+ * One item of a page's row, with what its parent knows of it: for a level-0 page, its encoded size
+ * (`bytes`), which groups pages without reading them, and its first leaf's key where its key's
+ * position is anchored elsewhere (a page after the first of its group).
+ */
 export class Item {
   constructor(
     readonly node: Node,
@@ -69,11 +73,13 @@ export class Item {
     readonly lvl: number,
     readonly weight: number,
     readonly leaves: number,
+    readonly bytes = 0,
+    readonly first: Uint8Array | undefined = undefined,
   ) {}
 
   /**
-   * `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key) opt(digest) u8(lvl) u64(weight)
-   * u64(leaves)`.
+   * `(0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key u64(bytes) opt(lp(first)))
+   * opt(digest) u8(lvl) u64(weight) u64(leaves)`.
    */
   write(out: Bytes): void {
     const node = this.node;
@@ -86,6 +92,8 @@ export class Item {
     } else {
       out.byte(1);
       node.key.write(out);
+      out.count(this.bytes);
+      Codec.option(out, this.first, (first) => out.bytes(first));
     }
     Codec.option(out, this.digest, (digest) => out.raw(digest));
     out.byte(this.lvl);
@@ -95,37 +103,52 @@ export class Item {
 
   static read(this: void, reader: Reader): Item {
     let node: Node;
+    let size = 0;
+    let first: Uint8Array | undefined;
     if (reader.tag(2) === 0) {
       const key = reader.bytes().slice();
       const weight = Codec.number(reader, "a weight");
       const bytes = reader.bytes().slice();
       const data = Codec.readOption(reader, () => reader.bytes().slice());
       node = { kind: "leaf", leaf: new Row(key, weight, bytes, data) };
-    } else node = { kind: "page", key: Key.read(reader) };
+    } else {
+      node = { kind: "page", key: Key.read(reader) };
+      size = Codec.number(reader, "a page's bytes");
+      first = Codec.readOption(reader, () => reader.bytes().slice());
+    }
     const digest = Codec.readOption(reader, () => reader.take(32).slice());
     const lvl = reader.byte();
     const weight = Codec.number(reader, "a weight");
-    return new Item(node, digest, lvl, weight, Codec.number(reader, "a leaf count"));
+    const leaves = Codec.number(reader, "a leaf count");
+    return new Item(node, digest, lvl, weight, leaves, size, first);
   }
 }
 
+/**
+ * A stored page: one page's items, or a group of consecutive level-0 pages' (`blocks`, how many
+ * items each holds; one page when absent), their items in order.
+ */
 export class ViewPage {
   readonly tree = "view";
 
   constructor(
     readonly position: Position,
     readonly items: readonly Item[],
+    readonly blocks?: readonly number[],
   ) {}
 
-  /**
-   * `position count item*`, `item := (0x00 lp(key) u64(weight) lp(bytes) opt(lp(data)) | 0x01 key)
-   * opt(digest) u8(lvl) u64(weight) u64(leaves)`.
-   */
+  /** `position count (count item*)*`: each page's items (`Item.write`). */
   encode(): Uint8Array {
     return Bytes.encode((out) => {
       this.position.write(out);
-      out.count(this.items.length);
-      for (const item of this.items) item.write(out);
+      const blocks = this.blocks ?? [this.items.length];
+      out.count(blocks.length);
+      let at = 0;
+      for (const count of blocks) {
+        out.count(count);
+        for (let item = at; item < at + count; item++) (this.items[item] as Item).write(out);
+        at += count;
+      }
     });
   }
 
@@ -134,9 +157,14 @@ export class ViewPage {
     const position = Position.read(reader);
     const count = reader.count();
     const items: Item[] = [];
-    for (let at = 0; at < count; at++) items.push(Item.read(reader));
+    const blocks: number[] = [];
+    for (let block = 0; block < count; block++) {
+      const held = reader.count();
+      blocks.push(held);
+      for (let at = 0; at < held; at++) items.push(Item.read(reader));
+    }
     reader.finish();
-    return new ViewPage(position, items);
+    return new ViewPage(position, items, blocks);
   }
 }
 
@@ -148,15 +176,18 @@ export class Hashes {
 
 /**
  * A page in memory: its level, the key of its first leaf (its position's anchor), its items, the
- * version its row was written at (none before it is), the view that may change it in place, and
- * what names it while it stands unloaded.
+ * key of the stored page that holds it (its own, or a level-0 page's group's; none until it is
+ * written), its encoded size there and how many pages that row holds, the view that may change it
+ * in place, and what names it while it stands unloaded.
  */
 class Block {
   constructor(
     readonly level: number,
     public anchor: Uint8Array,
     public slots: Slot[],
-    public written: number | undefined,
+    public stored: Key | undefined,
+    public bytes: number,
+    public group: number,
     public owner: object,
     public need: Need | undefined,
   ) {}
@@ -169,6 +200,12 @@ class Block {
     if (this.need !== undefined) throw new EmbeddedUnloadedError(this.need);
     return this.slots;
   }
+}
+
+/** Level-0 pages of one stored row, and the row that still stands for them. */
+interface Group {
+  readonly blocks: readonly Block[];
+  readonly kept: Key | undefined;
 }
 
 /** One item of a page in memory. */
@@ -197,6 +234,9 @@ class Slot {
 }
 
 const EMPTY = new Uint8Array(0);
+
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean =>
+  a.length === b.length && a.every((byte, at) => byte === b[at]);
 /** No items, shared, never changed. */
 const NONE: readonly Slot[] = [];
 
@@ -209,8 +249,13 @@ export class View {
   #dropped: Key[] = [];
   /** What the pages this view may change in place carry as their owner. */
   #owner: object = {};
-  /** Every page that stood unloaded, by position: loading fills it in place, for every clone. */
-  #where = new Map<string, Block>();
+  /**
+   * Every page that stood unloaded, by its stored page's position (a group's level-0 pages in
+   * order): loading fills them in place, for every clone.
+   */
+  #where = new Map<string, Block[]>();
+  /** Group rows a level-0 page left, retired by the next persist unless a group stands on them. */
+  #loose = new Map<string, Key>();
   /** What `#pageAt` and `#region` answer beside the page or items: its first leaf, the weight before it, the end of a region. */
   #start = 0;
   #weight = 0;
@@ -244,6 +289,7 @@ export class View {
     out.#top = this.#top?.copy();
     out.#gone = [...this.#gone];
     out.#dropped = [...this.#dropped];
+    out.#loose = new Map(this.#loose);
     out.#where = this.#where;
     this.#owner = {};
     return out;
@@ -277,7 +323,9 @@ export class View {
       held.level,
       held.anchor,
       held.items.map((child) => child.copy()),
-      held.written,
+      held.stored,
+      held.bytes,
+      held.group,
       this.#owner,
       undefined,
     );
@@ -422,8 +470,7 @@ export class View {
       block = this.#own(slots[index] as Slot);
     }
     const slots = block.slots;
-    if (block.written !== undefined)
-      this.#gone.push(new Key(this.#position(level, block.anchor), block.written));
+    this.#leave(block);
     block.took = edit;
     this.#took = block;
     this.#start = start;
@@ -507,10 +554,15 @@ export class View {
     }
   }
 
-  /** A page the tree stops holding: its row is retired once written. */
+  /**
+   * A page the tree stops holding: its row is retired once written. A level-0 page's row is its
+   * group's, which the persist that regroups its siblings retires unless a group still stands on it.
+   */
   #leave(block: Block): void {
-    if (block.written !== undefined)
-      this.#gone.push(new Key(this.#position(block.level, block.anchor), block.written));
+    const stored = block.stored;
+    if (stored === undefined) return;
+    if (block.level === 0) this.#loose.set(stored.key, stored);
+    else this.#gone.push(stored);
   }
 
   /** A subtree the tree stops holding, every row of it retired. */
@@ -519,9 +571,10 @@ export class View {
     for (;;) {
       const block = stack.pop();
       if (block === undefined) return;
-      if (block.written === undefined) continue;
+      if (block.stored === undefined) continue;
       if (block.need !== undefined) {
-        this.#dropped.push(new Key(this.#position(block.level, block.anchor), block.written));
+        if (block.level === 0) this.#leave(block);
+        else this.#dropped.push(block.stored);
         continue;
       }
       this.#leave(block);
@@ -624,11 +677,11 @@ export class View {
     let block = this.#spare;
     this.#spare = undefined;
     if (block === undefined)
-      block = new Block(level, anchor, slots, undefined, this.#owner, undefined);
+      block = new Block(level, anchor, slots, undefined, 0, 1, this.#owner, undefined);
     else {
       block.slots = slots;
       block.anchor = anchor;
-      block.written = undefined;
+      block.stored = undefined;
     }
     return new Slot(block, undefined, lvl, weight, leaves);
   }
@@ -678,32 +731,155 @@ export class View {
 
   /**
    * Write every page made since the last persist as a row at the store's version (each hashed
-   * first), and retire the rows the tree stopped holding: the top item as a parent would name it.
+   * first), consecutive level-0 pages grouped into rows of about `budget` bytes, and retire the rows
+   * the tree stopped holding: the top item as a parent would name it. A level-0 page a group it
+   * joins brings in that stands unloaded is a `Need`, raised before anything is written.
    */
-  persist(nodes: Nodes, hashes: Hashes): Item | undefined {
+  persist(nodes: Nodes, hashes: Hashes, budget = BUDGET): Item | undefined {
+    this.digest(hashes);
+    const top = this.#top;
+    if (top !== undefined) this.#check(top, budget);
     for (const key of this.#gone) nodes.retire(key);
     this.#gone = [];
     for (const key of this.#dropped) nodes.drop(key);
     this.#dropped = [];
-    this.digest(hashes);
-    const top = this.#top;
-    return top === undefined ? undefined : this.#store(nodes, top);
+    const stands = new Set<string>();
+    const out = top === undefined ? undefined : this.#store(nodes, top, budget, stands);
+    for (const [name, key] of this.#loose) if (!stands.has(name)) nodes.retire(key);
+    this.#loose = new Map();
+    return out;
   }
 
-  #store(nodes: Nodes, slot: Slot): Item {
+  /** A level-0 page's encoded size: its row's while it has not changed. */
+  #bytes(block: Block): number {
+    if (block.stored !== undefined) return block.bytes;
+    return Bytes.encode((out) => {
+      for (const slot of block.items) View.#item(slot).write(out);
+    }).length;
+  }
+
+  /** A leaf's item, as a page's row holds it. */
+  static #item(this: void, slot: Slot): Item {
     const held = slot.held;
-    let node: Node;
-    if (held instanceof Block) {
-      const position = this.#position(held.level, held.anchor);
-      let key: Key;
-      if (held.written === undefined) {
-        const items = held.slots.map((child) => this.#store(nodes, child));
-        key = nodes.write(new ViewPage(position, items));
-        held.written = key.version;
-      } else key = new Key(position, held.written);
-      node = { kind: "page", key };
-    } else node = { kind: "leaf", leaf: held };
-    return new Item(node, slot.digest, slot.lvl, slot.weight, slot.leaves);
+    if (held instanceof Block)
+      throw new EmbeddedInvariantError("sequence: a level-0 view page holding a page");
+    return new Item({ kind: "leaf", leaf: held }, slot.digest, slot.lvl, slot.weight, slot.leaves);
+  }
+
+  /**
+   * A level-1 page's children in stored rows: consecutive pages, each row as many as fit `budget`
+   * bytes (one at least), and whether a group's row still stands for it: every page of it
+   * unchanged, and all of that row.
+   */
+  #groups(slots: readonly Slot[], budget: number): Group[] {
+    const blocks = slots.map((slot) => {
+      const held = slot.held;
+      if (!(held instanceof Block))
+        throw new EmbeddedInvariantError("sequence: a view page level out of order");
+      return held;
+    });
+    const out: Group[] = [];
+    let open: Block[] = [];
+    let bytes = 0;
+    const close = (): void => {
+      if (open.length === 0) return;
+      const first = open[0]?.stored;
+      const kept =
+        first !== undefined &&
+        open[0]?.group === open.length &&
+        open.every((block) => block.stored?.key === first.key)
+          ? first
+          : undefined;
+      out.push({ blocks: open, kept });
+      open = [];
+      bytes = 0;
+    };
+    for (const block of blocks) {
+      const size = this.#bytes(block);
+      if (open.length > 0 && bytes + size > budget) close();
+      open.push(block);
+      bytes += size;
+    }
+    close();
+    return out;
+  }
+
+  /** Raise the `Need` of the first level-0 page a group `#store` writes would bring in unloaded. */
+  #check(slot: Slot, budget: number): void {
+    const held = slot.held;
+    if (!(held instanceof Block) || held.stored !== undefined) return;
+    if (held.level === 0) return;
+    if (held.level > 1) {
+      for (const child of held.items) this.#check(child, budget);
+      return;
+    }
+    for (const group of this.#groups(held.items, budget))
+      if (group.kept === undefined)
+        for (const block of group.blocks)
+          if (block.need !== undefined) throw new EmbeddedUnloadedError(block.need);
+  }
+
+  #store(nodes: Nodes, slot: Slot, budget: number, stands: Set<string>): Item {
+    const held = slot.held;
+    if (!(held instanceof Block))
+      return new Item(
+        { kind: "leaf", leaf: held },
+        slot.digest,
+        slot.lvl,
+        slot.weight,
+        slot.leaves,
+      );
+    if (held.stored === undefined) {
+      if (held.level === 0) this.#group(nodes, [held]);
+      else {
+        const items: Item[] = [];
+        if (held.level === 1)
+          for (const group of this.#groups(held.slots, budget)) {
+            if (group.kept === undefined) this.#group(nodes, group.blocks);
+            else stands.add(group.kept.key);
+          }
+        for (const child of held.slots) items.push(this.#store(nodes, child, budget, stands));
+        const key = nodes.write(new ViewPage(this.#position(held.level, held.anchor), items));
+        held.stored = key;
+        held.bytes = 0;
+      }
+    }
+    const stored = held.stored;
+    if (stored === undefined)
+      throw new EmbeddedInvariantError("sequence: a view page its persist did not write");
+    if (held.level === 0) stands.add(stored.key);
+    return new Item(
+      { kind: "page", key: stored },
+      slot.digest,
+      slot.lvl,
+      slot.weight,
+      slot.leaves,
+      held.level === 0 ? held.bytes : 0,
+      sameBytes(held.anchor, stored.position.anchor) ? undefined : held.anchor,
+    );
+  }
+
+  /** Write `blocks`, consecutive level-0 pages, as one row: each takes its key and its size. */
+  #group(nodes: Nodes, blocks: readonly Block[]): void {
+    const items: Item[] = [];
+    const counts: number[] = [];
+    const sizes: number[] = [];
+    for (const block of blocks) {
+      const own = block.items.map((slot) => View.#item(slot));
+      counts.push(own.length);
+      sizes.push(this.#bytes(block));
+      for (const item of own) items.push(item);
+    }
+    const first = blocks[0];
+    if (first === undefined) throw new EmbeddedInvariantError("sequence: an empty view group");
+    const key = nodes.write(new ViewPage(this.#position(0, first.anchor), items, counts));
+    blocks.forEach((block, at) => {
+      if (block.stored !== undefined && block.stored.key !== key.key)
+        this.#loose.set(block.stored.key, block.stored);
+      block.stored = key;
+      block.bytes = sizes[at] as number;
+      block.group = blocks.length;
+    });
   }
 
   /**
@@ -712,25 +888,27 @@ export class View {
    */
   static open(container: number, top: Item | undefined, tree: Tree = "view"): View {
     const view = new View(container, tree);
-    if (top !== undefined) view.#top = view.#slot(top);
+    if (top !== undefined) view.#top = view.#slot(top, 1);
     return view;
   }
 
   /** A slot for an item a page names: a leaf, or a page that stands unloaded. */
-  #slot(item: Item): Slot {
+  #slot(item: Item, group: number): Slot {
     const node = item.node;
     let held: Leaf | Block;
     if (node.kind === "page") {
       const position = node.key.position;
       const block = new Block(
         position.level,
-        position.anchor,
+        item.first ?? position.anchor,
         [],
-        node.key.version,
+        node.key,
+        item.bytes,
+        group,
         this.#owner,
         Need.page(node.key),
       );
-      this.#where.set(position.key, block);
+      this.#where.set(position.key, [...(this.#where.get(position.key) ?? []), block]);
       held = block;
     } else held = node.leaf;
     return new Slot(held, item.digest, item.lvl, item.weight, item.leaves);
@@ -738,15 +916,30 @@ export class View {
 
   /** Fill the unloaded page at `key`'s position with its row. Nothing any read answers changes. */
   load(page: ViewPage, key: Key): void {
-    const block = this.#where.get(key.position.key);
-    if (block === undefined || block.need === undefined) return;
-    block.slots = page.items.map((item) => this.#slot(item));
-    block.need = undefined;
+    const blocks = this.#where.get(key.position.key);
+    if (blocks === undefined || blocks[0]?.need === undefined) return;
+    const counts = page.blocks ?? [page.items.length];
+    if (counts.length !== blocks.length)
+      throw new EmbeddedInvariantError("sequence: a view row that its parent names otherwise");
+    let at = 0;
+    counts.forEach((count, index) => {
+      const block = blocks[index] as Block;
+      const items = page.items.slice(at, at + count);
+      const groups = new Map<string, number>();
+      for (const item of items)
+        if (item.node.kind === "page")
+          groups.set(item.node.key.key, (groups.get(item.node.key.key) ?? 0) + 1);
+      block.slots = items.map((item) =>
+        this.#slot(item, item.node.kind === "page" ? (groups.get(item.node.key.key) ?? 1) : 1),
+      );
+      block.need = undefined;
+      at += count;
+    });
   }
 
   /** Whether the tree holds the page at a position loaded. */
   knows(position: Position): boolean {
-    const block = this.#where.get(position.key);
-    return block !== undefined && block.need === undefined;
+    const blocks = this.#where.get(position.key);
+    return blocks !== undefined && blocks.every((block) => block.need === undefined);
   }
 }

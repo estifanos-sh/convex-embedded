@@ -145,11 +145,15 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     return out;
   }
 
-  /** The keys a page names below it. */
+  /** The keys a page names below it, each once: a group's pages share their stored page's key. */
   static children(this: void, page: Page): Key[] {
-    if (page.tree === "order")
-      return page.body.kind === "branch" ? page.body.children.map((child) => child.key) : [];
-    return page.items.flatMap((item) => (item.node.kind === "page" ? [item.node.key] : []));
+    const keys =
+      page.tree === "order"
+        ? page.body.kind === "branch"
+          ? page.body.children.map((child) => child.key)
+          : []
+        : page.items.flatMap((item) => (item.node.kind === "page" ? [item.node.key] : []));
+    return keys.filter((key, at) => at === 0 || keys[at - 1]?.key !== key.key);
   }
 
   read(key: Key): Page {

@@ -85,6 +85,11 @@ impl Key {
     }
 }
 
+/// Bytes a stored page holds about, once grouped: consecutive sibling leaves (order leaves, view
+/// level-0 pages) share a page up to this many bytes, so a version is tens to hundreds of pages
+/// even near the value bound, while each leaf in memory stays as small as a write wants it.
+pub const BUDGET: u64 = 24 * 1024;
+
 #[derive(Clone)]
 pub enum Page {
     Order(OrderPage),

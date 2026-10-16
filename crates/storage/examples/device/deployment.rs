@@ -440,16 +440,24 @@ impl Deployment {
                 self.counts.fail("a snapshot page".to_owned());
                 continue;
             };
+            // A group's pages share its key, which their parent names once a page.
+            let mut push = |child: &v2::Key| {
+                if keys.last() != Some(child) {
+                    keys.push(child.clone());
+                }
+            };
             match &*page {
                 v2::Page::Order(order) => {
                     if let v2::Body::Branch(children) = &order.body {
-                        keys.extend(children.iter().map(|child| child.key.clone()));
+                        for child in children {
+                            push(&child.key);
+                        }
                     }
                 }
                 v2::Page::View(view) => {
                     for item in &view.items {
                         if let v2::Node::Page(key) = &item.node {
-                            keys.push(key.clone());
+                            push(key);
                         }
                     }
                 }

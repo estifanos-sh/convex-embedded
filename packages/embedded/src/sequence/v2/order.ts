@@ -20,15 +20,19 @@ import { Starts } from "../starts";
 import { type At, type Index, type Kind, type Slot, Tree } from "../tree";
 import { Codec } from "./codec";
 import { Run } from "./run";
-import { Key, type Locator, Need, type Nodes, Position } from "./store";
+import { BUDGET, Key, type Locator, Need, type Nodes, Position } from "./store";
 import { DEEPEST, Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
 
 /** Children a page names at most, as the tree's leaves and nodes hold them. */
 export const CAP = 32;
 
+/**
+ * A page's body: a group of consecutive sibling leaves (their runs in order, and how many runs
+ * each holds: one leaf when `leaves` is absent), or a node's children.
+ */
 export type Body =
-  | { readonly kind: "leaf"; readonly runs: Run[] }
+  | { readonly kind: "leaf"; readonly runs: Run[]; readonly leaves?: readonly number[] }
   | { readonly kind: "branch"; readonly children: Child[] };
 
 export class OrderPage {
@@ -41,7 +45,10 @@ export class OrderPage {
     readonly body: Body,
   ) {}
 
-  /** `position opt(parent) (0x00 count run* | 0x01 count (key summary lazy)*)`. */
+  /**
+   * `position opt(parent) (0x00 count (count run*)* | 0x01 count (key summary lazy u64(bytes)
+   * opt(anchor))*)`: a group's leaves, each its runs, or a node's children.
+   */
   encode(): Uint8Array {
     return Bytes.encode((out) => {
       this.position.write(out);
@@ -49,8 +56,14 @@ export class OrderPage {
       const body = this.body;
       if (body.kind === "leaf") {
         out.byte(0);
-        out.count(body.runs.length);
-        for (const run of body.runs) run.write(out);
+        const leaves = body.leaves ?? [body.runs.length];
+        out.count(leaves.length);
+        let at = 0;
+        for (const count of leaves) {
+          out.count(count);
+          for (let run = at; run < at + count; run++) (body.runs[run] as Run).write(out);
+          at += count;
+        }
       } else {
         out.byte(1);
         out.count(body.children.length);
@@ -58,6 +71,8 @@ export class OrderPage {
           child.key.write(out);
           child.summary.write(out);
           child.lazy.write(out);
+          out.count(child.bytes);
+          Codec.optId(out, child.anchor);
         }
       }
     });
@@ -71,15 +86,22 @@ export class OrderPage {
     if (reader.tag(2) === 0) {
       const count = reader.count();
       const runs: Run[] = [];
-      for (let at = 0; at < count; at++) runs.push(Run.read(reader));
-      body = { kind: "leaf", runs };
+      const leaves: number[] = [];
+      for (let leaf = 0; leaf < count; leaf++) {
+        const held = reader.count();
+        leaves.push(held);
+        for (let at = 0; at < held; at++) runs.push(Run.read(reader));
+      }
+      body = { kind: "leaf", runs, leaves };
     } else {
       const count = reader.count();
       const children: Child[] = [];
       for (let at = 0; at < count; at++) {
         const key = Key.read(reader);
         const summary = Summary.read(reader);
-        children.push(new Child(key, summary, Lazy.read(reader)));
+        const lazy = Lazy.read(reader);
+        const bytes = Codec.number(reader, "a page's bytes");
+        children.push(new Child(key, summary, lazy, bytes, Codec.readOptId(reader)));
       }
       body = { kind: "branch", children };
     }
@@ -88,12 +110,19 @@ export class OrderPage {
   }
 }
 
-/** A child as its parent's page names it: its exact key, its summary and the tags pending over it. */
+/**
+ * A child as its parent's page names it: its exact key (a leaf's, its group's), its summary, the
+ * tags pending over it, a leaf's encoded size (none for a node), which groups leaves without
+ * reading them, and the item it is anchored on where its key's position is anchored elsewhere (a
+ * leaf after the first of its group).
+ */
 export class Child {
   constructor(
     readonly key: Key,
     readonly summary: Summary,
     readonly lazy: Lazy,
+    readonly bytes = 0,
+    readonly anchor: Id | undefined = undefined,
   ) {}
 }
 
@@ -235,11 +264,23 @@ interface Under {
   readonly anchor: Id;
 }
 
-/** A slot's last page: its key, the item its position is anchored on, and the parent it named. */
+/**
+ * A slot's last page: its key (a leaf's group's), the item it is anchored on (its own: a leaf's
+ * group is anchored on its first leaf's), the parent it named, a leaf's encoded size, and how many
+ * leaves its page holds.
+ */
 interface Stored {
   readonly key: Key;
   readonly anchor: Id;
   readonly under: Under | undefined;
+  readonly bytes: number;
+  readonly group: number;
+}
+
+/** The leaves of one stored page, and whether its last page still stands for them. */
+interface Group {
+  readonly leaves: readonly number[];
+  readonly kept: Key | undefined;
 }
 
 const sameUnder = (a: Under | undefined, b: Under | undefined): boolean =>
@@ -263,8 +304,8 @@ export class Order {
   #tree: Runs;
   #leaves: (Stored | undefined)[] = [];
   #nodes: (Stored | undefined)[] = [];
-  /** The slot each stored position names. */
-  #where = new Map<string, Slot>();
+  /** The slots each stored position names: a node, or a group's leaves in order. */
+  #where = new Map<string, Slot[]>();
   /** Whether a clone shares the records of the pages last written, so a write copies them. */
   #shared = false;
   /** The top as last opened or persisted, which a version that loaded nothing keeps. */
@@ -427,10 +468,10 @@ export class Order {
     if (at === undefined) {
       const position = this.locator?.leaf(this.container, id);
       if (position === undefined) return undefined;
-      const slot = this.#where.get(position.key);
-      if (slot === undefined) throw new EmbeddedUnloadedError(Need.leaf(position));
-      // A leaf the tree holds loaded that the index did not find the id in holds it no longer.
-      if (slot.leaf) this.#tree.leaf(slot.handle);
+      const slots = this.#where.get(position.key);
+      if (slots === undefined) throw new EmbeddedUnloadedError(Need.leaf(position));
+      // Leaves the tree holds loaded that the index did not find the id in hold it no longer.
+      for (const slot of slots) if (slot.leaf) this.#tree.leaf(slot.handle);
       return undefined;
     }
     const found = this.#tree.prefix(at);
@@ -439,40 +480,56 @@ export class Order {
 
   /** Whether the tree holds the page at a stored position loaded. */
   knows(position: Position): boolean {
-    const slot = this.#where.get(position.key);
-    return slot !== undefined && this.#tree.loaded(slot);
+    const slots = this.#where.get(position.key);
+    return slots !== undefined && slots.every((slot) => this.#tree.loaded(slot));
   }
 
-  /** Fill the unloaded slot at `key`'s position with its page. Nothing any read answers changes. */
+  /**
+   * Fill the unloaded slots at `key`'s position with its page: a node, or every leaf of a group.
+   * Nothing any read answers changes.
+   */
   load(page: OrderPage, key: Key): void {
-    const slot = this.#where.get(key.position.key);
-    if (slot === undefined || this.#tree.loaded(slot)) return;
+    const slots = this.#where.get(key.position.key);
+    const first = slots?.[0];
+    if (slots === undefined || first === undefined || this.#tree.loaded(first)) return;
     const body = page.body;
     if (body.kind === "leaf") {
-      this.#tree.fill(
-        slot.handle,
-        body.runs.map((run) => run.clone()),
-      );
+      const leaves = body.leaves ?? [body.runs.length];
+      if (leaves.length !== slots.length)
+        throw new EmbeddedInvariantError("sequence: a group page that its parent names otherwise");
+      let at = 0;
+      leaves.forEach((count, index) => {
+        const slot = slots[index] as Slot;
+        this.#tree.fill(
+          slot.handle,
+          body.runs.slice(at, at + count).map((run) => run.clone()),
+        );
+        at += count;
+      });
       return;
     }
     const level = page.position.level;
     const leaves = level === 1;
     const children = this.#tree.fillNode(
-      slot.handle,
+      first.handle,
       body.children.map((child) => child.summary.clone()),
       body.children.map((child) => child.lazy.clone()),
       leaves,
       body.children.map((child) => Need.page(child.key)),
     );
     const under = { level, anchor: anchorOf(page.position) };
+    const groups = new Map<string, number>();
+    for (const child of body.children)
+      groups.set(child.key.key, (groups.get(child.key.key) ?? 0) + 1);
     children.forEach((handle, at) => {
       const child = body.children[at];
       if (child === undefined) return;
-      const position = child.key.position;
       this.#keep(leaves ? leafSlot(handle) : nodeSlot(handle), {
         key: child.key,
-        anchor: anchorOf(position),
+        anchor: child.anchor ?? anchorOf(child.key.position),
         under,
+        bytes: child.bytes,
+        group: groups.get(child.key.key) ?? 1,
       });
     });
   }
@@ -562,12 +619,17 @@ export class Order {
     while (table.length <= slot.handle) table.push(undefined);
     const old = table[slot.handle]?.key.position.key;
     if (old !== undefined) {
-      const held = this.#where.get(old);
-      if (held !== undefined && held.leaf === slot.leaf && held.handle === slot.handle)
-        this.#where.delete(old);
+      const rest = (this.#where.get(old) ?? []).filter(
+        (held) => held.leaf !== slot.leaf || held.handle !== slot.handle,
+      );
+      if (rest.length === 0) this.#where.delete(old);
+      else this.#where.set(old, rest);
     }
     table[slot.handle] = stored;
-    if (stored !== undefined) this.#where.set(stored.key.position.key, slot);
+    if (stored !== undefined) {
+      const position = stored.key.position.key;
+      this.#where.set(position, [...(this.#where.get(position) ?? []), slot]);
+    }
   }
 
   /**
@@ -593,31 +655,36 @@ export class Order {
   }
 
   /**
-   * Write every node changed since the last persist as a page at the store's version, and retire
-   * the pages the tree stopped holding: the tree's top as its parent would name it. A node it
-   * must write that stands unloaded (one whose parent's position moved) is a `Need`, raised before
-   * anything is written.
+   * Write every node changed since the last persist as a page at the store's version, consecutive
+   * sibling leaves grouped into pages of about `budget` bytes, and retire the pages the tree stopped
+   * holding: the tree's top as its parent would name it. A node or leaf it must write that stands
+   * unloaded (one whose parent's position moved, or a leaf a group it joins brings in) is a `Need`,
+   * raised before anything is written.
    */
-  persist(nodes: Nodes): Child | undefined {
+  persist(nodes: Nodes, budget = BUDGET): Child | undefined {
     const root = nodeSlot(this.#tree.root);
     if (!this.#tree.loaded(root)) return this.#top;
     const level = this.#tree.height() - 1;
-    this.#check(root, level, undefined);
+    this.#check(root, level, undefined, budget);
+    // A key this persist writes again (a group at the position and version it retires) stays.
+    const retired = new Map<string, Key>();
+    const written = new Set<string>();
     for (const slot of this.#tree.freed()) {
       const stored = this.#stored(slot);
       if (stored !== undefined) {
-        nodes.retire(stored.key);
+        retired.set(stored.key.key, stored.key);
         this.#keep(slot, undefined);
       }
     }
     const total = this.#tree.total();
-    if (total.total === 0) {
-      this.#top = undefined;
-      return undefined;
+    let top: Child | undefined;
+    if (total.total > 0) {
+      const key = this.#store(nodes, root, level, undefined, budget, retired, written);
+      top = new Child(key, total.clone(), this.#tree.tag.clone());
     }
-    const key = this.#store(nodes, root, level, undefined);
-    this.#top = new Child(key, total.clone(), this.#tree.tag.clone());
-    return this.#top;
+    for (const key of retired.values()) if (!written.has(key.key)) nodes.retire(key);
+    this.#top = top;
+    return top;
   }
 
   /** Whether `slot`'s last page still stands for it under `parent`. */
@@ -631,58 +698,171 @@ export class Order {
       : undefined;
   }
 
-  /** Raise the `Need` of the first node `#store` would write that stands unloaded. */
-  #check(slot: Slot, level: number, parent: Under | undefined): void {
-    const anchor = this.#anchor(slot);
-    if (anchor === undefined || this.#kept(slot, anchor, parent) !== undefined) return;
-    if (slot.leaf) {
-      this.#tree.leaf(slot.handle);
-      return;
-    }
-    const branch = this.#tree.node(slot.handle);
-    for (const child of branch.children)
-      this.#check(branch.leaves ? leafSlot(child) : nodeSlot(child), level - 1, {
-        level,
-        anchor,
-      });
+  /** A leaf's encoded size: its last page's while it has not changed. */
+  #bytes(leaf: number): number {
+    const slot = leafSlot(leaf);
+    const stored = this.#stored(slot);
+    if (stored !== undefined && !this.#tree.dirty(slot)) return stored.bytes;
+    return Bytes.encode((out) => {
+      for (const run of this.#tree.leaf(leaf)) run.write(out);
+    }).length;
   }
 
-  #store(nodes: Nodes, slot: Slot, level: number, parent: Under | undefined): Key {
+  /**
+   * A node's leaves in stored pages: consecutive leaves, each page as many as fit `budget` bytes
+   * (one at least), and whether a group's last page still stands for it: every leaf of it unchanged,
+   * all of that page and nothing else, under the same parent.
+   */
+  #groups(leaves: readonly number[], under: Under, budget: number): Group[] {
+    const out: Group[] = [];
+    let open: number[] = [];
+    let bytes = 0;
+    const close = (): void => {
+      if (open.length === 0) return;
+      let kept: Key | undefined;
+      const first = this.#stored(leafSlot(open[0] as number));
+      if (
+        first !== undefined &&
+        first.group === open.length &&
+        sameUnder(first.under, under) &&
+        open.every((leaf) => {
+          const slot = leafSlot(leaf);
+          return !this.#tree.dirty(slot) && this.#stored(slot)?.key.key === first.key.key;
+        })
+      )
+        kept = first.key;
+      out.push({ leaves: open, kept });
+      open = [];
+      bytes = 0;
+    };
+    for (const leaf of leaves) {
+      const size = this.#bytes(leaf);
+      if (open.length > 0 && bytes + size > budget) close();
+      open.push(leaf);
+      bytes += size;
+    }
+    close();
+    return out;
+  }
+
+  /** Raise the `Need` of the first node or leaf `#store` would write that stands unloaded. */
+  #check(slot: Slot, level: number, parent: Under | undefined, budget: number): void {
+    const anchor = this.#anchor(slot);
+    if (anchor === undefined || this.#kept(slot, anchor, parent) !== undefined) return;
+    const branch = this.#tree.node(slot.handle);
+    const under = { level, anchor };
+    if (!branch.leaves) {
+      for (const child of branch.children) this.#check(nodeSlot(child), level - 1, under, budget);
+      return;
+    }
+    for (const group of this.#groups(branch.children, under, budget))
+      if (group.kept === undefined) for (const leaf of group.leaves) this.#tree.leaf(leaf);
+  }
+
+  #store(
+    nodes: Nodes,
+    slot: Slot,
+    level: number,
+    parent: Under | undefined,
+    budget: number,
+    retired: Map<string, Key>,
+    written: Set<string>,
+  ): Key {
     const anchor = this.#anchor(slot);
     if (anchor === undefined)
       throw new EmbeddedInvariantError("sequence: an order node with no item to anchor on");
     const kept = this.#kept(slot, anchor, parent);
     if (kept !== undefined) return kept.key;
-    let body: Body;
-    if (slot.leaf)
-      body = { kind: "leaf", runs: this.#tree.leaf(slot.handle).map((run) => run.clone()) };
-    else {
-      const branch = this.#tree.node(slot.handle);
-      const leaves = branch.leaves;
-      const held = branch.children.map(
-        (child, at) =>
-          [child, (branch.sums[at] as Summary).clone(), (branch.tags[at] as Lazy).clone()] as const,
-      );
-      const children: Child[] = [];
-      for (const [child, summary, lazy] of held) {
-        const key = this.#store(nodes, leaves ? leafSlot(child) : nodeSlot(child), level - 1, {
-          level,
-          anchor,
-        });
-        children.push(new Child(key, summary, lazy));
+    const branch = this.#tree.node(slot.handle);
+    const sums = branch.sums.map((sum) => sum.clone());
+    const tags = branch.tags.map((tag) => tag.clone());
+    const handles = [...branch.children];
+    const under = { level, anchor };
+    const children: Child[] = [];
+    if (branch.leaves)
+      for (const group of this.#groups(handles, under, budget)) {
+        const key = group.kept ?? this.#group(nodes, group.leaves, under, retired, written);
+        for (const leaf of group.leaves) {
+          const stored = this.#stored(leafSlot(leaf));
+          const at = children.length;
+          const own = stored?.anchor;
+          children.push(
+            new Child(
+              key,
+              sums[at] as Summary,
+              tags[at] as Lazy,
+              stored?.bytes ?? 0,
+              own === undefined || own.equals(anchorOf(key.position)) ? undefined : own,
+            ),
+          );
+        }
       }
-      body = { kind: "branch", children };
-    }
+    else
+      handles.forEach((child, at) => {
+        const key = this.#store(nodes, nodeSlot(child), level - 1, under, budget, retired, written);
+        children.push(new Child(key, sums[at] as Summary, tags[at] as Lazy));
+      });
     const page = new OrderPage(
       this.#position(level, anchor),
       parent === undefined ? undefined : this.#position(parent.level, parent.anchor),
-      body,
+      { kind: "branch", children },
     );
     const key = nodes.write(page);
+    written.add(key.key);
     const old = this.#stored(slot)?.key;
-    if (old !== undefined && old.key !== key.key) nodes.retire(old);
-    this.#keep(slot, { key, anchor, under: parent });
+    if (old !== undefined) retired.set(old.key, old);
+    this.#keep(slot, { key, anchor, under: parent, bytes: 0, group: 1 });
     this.#tree.clean(slot);
+    return key;
+  }
+
+  /** Write `leaves` as one page under `under`: the group's key. */
+  #group(
+    nodes: Nodes,
+    leaves: readonly number[],
+    under: Under,
+    retired: Map<string, Key>,
+    written: Set<string>,
+  ): Key {
+    const runs: Run[] = [];
+    const counts: number[] = [];
+    const sizes: number[] = [];
+    const anchors: Id[] = [];
+    for (const leaf of leaves) {
+      const units = this.#tree.leaf(leaf);
+      const own = this.#anchor(leafSlot(leaf));
+      if (own === undefined)
+        throw new EmbeddedInvariantError("sequence: an order leaf with no item to anchor on");
+      anchors.push(own);
+      counts.push(units.length);
+      sizes.push(this.#bytes(leaf));
+      for (const run of units) runs.push(run.clone());
+    }
+    const anchor = anchors[0] as Id;
+    const key = nodes.write(
+      new OrderPage(this.#position(0, anchor), this.#position(under.level, under.anchor), {
+        kind: "leaf",
+        runs,
+        leaves: counts,
+      }),
+    );
+    written.add(key.key);
+    // Every leaf leaves its last page first, so the group's slots are filed in order.
+    for (const leaf of leaves) {
+      const old = this.#stored(leafSlot(leaf))?.key;
+      if (old !== undefined) retired.set(old.key, old);
+      this.#keep(leafSlot(leaf), undefined);
+    }
+    leaves.forEach((leaf, at) => {
+      this.#keep(leafSlot(leaf), {
+        key,
+        anchor: anchors[at] as Id,
+        under,
+        bytes: sizes[at] as number,
+        group: leaves.length,
+      });
+      this.#tree.clean(leafSlot(leaf));
+    });
     return key;
   }
 
@@ -700,6 +880,8 @@ export class Order {
       key: top.key,
       anchor: anchorOf(position),
       under: undefined,
+      bytes: 0,
+      group: 1,
     });
     return order;
   }

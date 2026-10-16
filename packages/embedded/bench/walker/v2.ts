@@ -379,12 +379,16 @@ export class Race {
         const key = stack.pop();
         if (key === undefined) break;
         const page = store.read(key);
+        // A group's pages share its key, which their parent names once a page.
+        const push = (child: Key): void => {
+          if (stack.at(-1)?.key !== child.key) stack.push(child);
+        };
         if (page.tree === "order") {
           const body = Pages.order(page).body;
-          if (body.kind === "branch") for (const child of body.children) stack.push(child.key);
+          if (body.kind === "branch") for (const child of body.children) push(child.key);
         } else
           for (const item of Pages.view(page).items)
-            if (item.node.kind === "page") stack.push(item.node.key);
+            if (item.node.kind === "page") push(item.node.key);
         out.push(page);
       }
     }

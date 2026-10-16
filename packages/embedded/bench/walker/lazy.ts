@@ -86,10 +86,13 @@ class Rows implements Nodes, Locator {
 
   drop(key: Key): void {
     const page = this.read(key);
-    if (page.tree === "view")
-      for (const item of page.items) if (item.node.kind === "page") this.drop(item.node.key);
+    const children = new Map<string, Key>();
     if (page.tree === "order" && page.body.kind === "branch")
-      for (const child of page.body.children) this.drop(child.key);
+      for (const child of page.body.children) children.set(child.key.key, child.key);
+    if (page.tree !== "order")
+      for (const item of page.items)
+        if (item.node.kind === "page") children.set(item.node.key.key, item.node.key);
+    for (const child of children.values()) this.drop(child);
     this.retire(key);
   }
 

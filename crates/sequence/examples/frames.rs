@@ -109,16 +109,24 @@ fn pages(writer: Writer) {
             };
             line(&format!("page.{tree}.{at}"), &page.encode());
             at += 1;
+            // A group's pages share its key, which their parent names once a page.
+            let mut push = |child: &v2::Key| {
+                if stack.last() != Some(child) {
+                    stack.push(child.clone());
+                }
+            };
             match &*page {
                 v2::Page::Order(order) => {
                     if let v2::Body::Branch(children) = &order.body {
-                        stack.extend(children.iter().rev().map(|child| child.key.clone()));
+                        for child in children.iter().rev() {
+                            push(&child.key);
+                        }
                     }
                 }
                 v2::Page::View(view) => {
                     for item in view.items.iter().rev() {
                         if let v2::Node::Page(child) = &item.node {
-                            stack.push(child.clone());
+                            push(child);
                         }
                     }
                 }
