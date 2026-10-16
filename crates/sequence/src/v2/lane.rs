@@ -75,11 +75,13 @@ impl Lane<'_> {
         if placing.own && placement.pred != canon {
             let under = placement.pred.map_or(Under::Start, Under::After);
             run.extra().under = Some(under);
+            run.extra().pin = placing.pin;
             self.overrides.push(Override {
                 writer: placing.writer,
                 first,
                 under,
                 placed: tag,
+                pin: placing.pin,
             });
         }
         let under = run.under();

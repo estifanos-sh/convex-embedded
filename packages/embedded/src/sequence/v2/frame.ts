@@ -5,8 +5,14 @@
  * has was placed before it, since `under` was a tombstone when the run was placed and tombstones
  * take no canonical children. So the branch is the shared order cut into a few segments, each a
  * shared interval at a depth offset, and every branch read is the order's own read per segment. A
- * writer with no overrides reads the shared order as it is. `crates/sequence/src/v2/frame.rs` is
- * the same.
+ * writer with no overrides reads the shared order as it is.
+ *
+ * An override was placed on its record's branch: the writer's overrides placed past that record's
+ * floor, its `pin`. So a branch stands on the lowest floor among the overrides it holds
+ * (`Frame.floor`), as the full branch replays from the lowest base its records' chain reaches:
+ * holding one override without those its run was placed among would carry the run past visible
+ * items, which a list's moves and retractions put there, and the branch would show another
+ * visible order than the shared one. `crates/sequence/src/v2/frame.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
@@ -19,13 +25,14 @@ import { Tag, type Under } from "./tag";
 
 /**
  * One override, as the container's index holds it: its writer, its run's first item, where its
- * branch holds the run, and when the run was placed.
+ * branch holds the run, when the run was placed, and the floor of the record that placed it.
  */
 export interface Override {
   readonly writer: Writer;
   readonly first: Id;
   readonly under: Under;
   readonly placed: Tag;
+  readonly pin: number;
 }
 
 /** A shared interval at its branch position, its depths shifted by `shift`. */
@@ -87,12 +94,29 @@ export class Frame {
    * `writer`'s branch as a record of floor `pin` reads it: with the writer's overrides placed past
    * the floor alone (`Placing.pin`).
    */
+  /**
+   * The floor `writer`'s branch stands on for a record of floor `pin`: lowered to the floor of
+   * every override it holds, until it holds none placed on a lower one (§3.5).
+   */
+  static floor(this: void, overrides: readonly Override[], writer: Writer, pin: number): number {
+    let floor = pin;
+    for (;;) {
+      let lower = floor;
+      for (const held of overrides)
+        if (held.writer.equals(writer) && held.placed.seq > floor)
+          lower = Math.min(lower, held.pin);
+      if (lower === floor) return floor;
+      floor = lower;
+    }
+  }
+
   static standing(
     order: Order,
     writer: Writer,
     overrides: readonly Override[],
-    pin: number,
+    standing: number,
   ): Frame {
+    const pin = Frame.floor(overrides, writer, standing);
     const total = order.total;
     let own = false;
     for (const held of overrides)

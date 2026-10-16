@@ -1,13 +1,20 @@
 /**
- * Map, set, count and cell (architecture v2 §4.6): a view tree only, one leaf a key, member or slot
- * (protocol §2.5's grammar), replaced and rehashed on its path. Their records and ops are the same
- * forms and mean the same on any `B`. Wave 3 (`trees-keyed`) builds placement and the nested doc
- * composition (§4.7) here. `crates/sequence/src/v2/keyed.rs` is the same.
+ * Map, set, count and cell (architecture v2 §4.6): a view tree only, one leaf a key or member
+ * (protocol §2.5's grammar: map `0x05 ‖ lp(key) ‖ slot` keyed `lp(key)` in the key's byte order,
+ * set `0x06 ‖ lp(memberKey) ‖ val(member)` keyed by the member's index key), replaced on its path,
+ * and a count's or cell's root over its one slot. Their records and ops are the same forms and mean
+ * the same on any `B`, but a count's: a record carries its difference, an op the count it reaches.
+ * `crates/sequence/src/v2/keyed.rs` is the same (its `Map` is `Mapping` here, its `Set` `Members`).
  */
 import type { Value } from "convex/values";
 
-import type { Reader } from "../../lib/reader";
+import { EmbeddedInvariantError } from "../../lib/error";
+import { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
+import { Digest, Grammar } from "../digest";
+import { Key } from "../key";
+import { Values } from "../values";
+import { type Hashes, type Leaf, Row, View } from "./view";
 
 export const ASSIGN = 0x08;
 export const UNSET = 0x09;
@@ -81,5 +88,168 @@ export class Keyed {
       default:
         return { kind: "clear" };
     }
+  }
+}
+
+const encoder = new TextEncoder();
+
+/** A map key's leaf name, `lp(key)`. */
+const named = (key: string): Uint8Array => new Grammar().lp(encoder.encode(key)).bytes;
+
+/** The key a map leaf's name spells. */
+const spelled = (name: Uint8Array): Uint8Array => name.subarray(4);
+
+const whole = (name: Uint8Array): Uint8Array => name;
+
+/**
+ * The leaf at the place `name` orders at among `view`'s leaves, by the key each leaf's name spells
+ * (`spell`): its index, and whether it is that leaf.
+ */
+function find(
+  view: View,
+  name: Uint8Array,
+  spell: (name: Uint8Array) => Uint8Array,
+): readonly [number, boolean] {
+  const sought = spell(name);
+  const at = view.search((key) => Values.bytes(spell(key), sought) < 0);
+  const out: Leaf[] = [];
+  if (at < view.leaves) view.span(at, at + 1, out);
+  const held = out[0];
+  return [at, held !== undefined && Values.bytes(spell(held.key), sought) === 0];
+}
+
+/**
+ * A map: its plain keys' values, and the keys its schema declares nested, whose slots are their
+ * containers' roots.
+ */
+export class Mapping {
+  plain = new Map<string, Value>();
+  /** Nested keys whose leaf must be rebuilt before a root is read. */
+  #stale = new Set<string>();
+
+  constructor(
+    public view: View,
+    /** Each nested key's kind tag. */
+    readonly nested: ReadonlyMap<string, number>,
+  ) {}
+
+  /** A map whose schema declares `nested` keys, each with its kind's tag. */
+  static of(this: void, container: number, nested: ReadonlyMap<string, number>): Mapping {
+    const map = new Mapping(new View(container), nested);
+    for (const key of nested.keys()) {
+      const name = named(key);
+      const [at] = find(map.view, name, spelled);
+      map.view.replace(at, at, [new Row(name, 1, new Uint8Array(0), undefined)]);
+      map.#stale.add(key);
+    }
+    return map;
+  }
+
+  /** The same map, its view shared until either changes it. */
+  clone(): Mapping {
+    const out = new Mapping(this.view.clone(), this.nested);
+    out.plain = new Map(this.plain);
+    out.#stale = new Set(this.#stale);
+    return out;
+  }
+
+  /** A nested key's container changed: its leaf names the container's root. */
+  touch(key: string): void {
+    this.#stale.add(key);
+  }
+
+  #put(key: string, bytes: Uint8Array): void {
+    const name = named(key);
+    const [at, held] = find(this.view, name, spelled);
+    this.view.replace(at, at + (held ? 1 : 0), [new Row(name, 1, bytes, undefined)]);
+  }
+
+  /** Apply an assignment or an unset of a plain key. */
+  apply(edit: KeyedEdit): void {
+    if (edit.kind === "assign" && !this.nested.has(edit.key)) {
+      this.#put(
+        edit.key,
+        new Grammar().byte(0x05).lp(encoder.encode(edit.key)).byte(0).value(edit.value).bytes,
+      );
+      this.plain.set(edit.key, edit.value);
+      return;
+    }
+    if (edit.kind === "unset" && !this.nested.has(edit.key)) {
+      if (this.plain.delete(edit.key)) {
+        const [at, held] = find(this.view, named(edit.key), spelled);
+        if (held) this.view.replace(at, at + 1, []);
+      }
+      return;
+    }
+    throw new EmbeddedInvariantError("sequence: an op a map does not take");
+  }
+
+  /**
+   * Rebuild the stale nested keys' leaves from their containers' slots (`0x01 ‖ kind ‖ root`), then
+   * the map's root, `H(root, 0x05 ‖ tree(L))`.
+   */
+  root(slots: ReadonlyMap<string, Uint8Array>, hashes: Hashes): Uint8Array {
+    for (const key of this.#stale) {
+      const bytes = new Grammar().byte(0x05).lp(encoder.encode(key));
+      const slot = slots.get(key);
+      if (slot !== undefined) bytes.raw(slot);
+      this.#put(key, bytes.bytes);
+    }
+    this.#stale = new Set();
+    return Digest.root(new Grammar().byte(0x05).raw(this.view.digest(hashes)));
+  }
+
+  /** The nested keys whose leaves a root must rebuild. */
+  stale(): string[] {
+    return [...this.#stale];
+  }
+}
+
+/**
+ * A set: its members' leaves by their index key, in Convex's value order, each member kept beside
+ * its leaf's bytes, so the view is the set and a clone of it costs a count.
+ */
+export class Members {
+  constructor(public view: View) {}
+
+  /** The same set, its view shared until either changes it. */
+  clone(): Members {
+    return new Members(this.view.clone());
+  }
+
+  /** The members in order. */
+  members(): Value[] {
+    return this.view.all().map((leaf) => {
+      if (leaf.data === undefined)
+        throw new EmbeddedInvariantError("sequence: a set leaf with no member");
+      const reader = new Reader(leaf.data);
+      const value = reader.value();
+      reader.finish();
+      return value;
+    });
+  }
+
+  /** Apply an add or a remove. */
+  apply(edit: KeyedEdit): void {
+    if (edit.kind === "add") {
+      const key = Key.of(edit.value);
+      const [at, held] = find(this.view, key, whole);
+      const bytes = new Grammar().byte(0x06).lp(key).value(edit.value).bytes;
+      this.view.replace(at, at + (held ? 1 : 0), [
+        new Row(key, 1, bytes, Values.encode(edit.value)),
+      ]);
+      return;
+    }
+    if (edit.kind === "remove") {
+      const [at, held] = find(this.view, Key.of(edit.value), whole);
+      if (held) this.view.replace(at, at + 1, []);
+      return;
+    }
+    throw new EmbeddedInvariantError("sequence: an op a set does not take");
+  }
+
+  /** `H(root, 0x06 ‖ tree(L))`. */
+  root(hashes: Hashes): Uint8Array {
+    return Digest.root(new Grammar().byte(0x06).raw(this.view.digest(hashes)));
   }
 }

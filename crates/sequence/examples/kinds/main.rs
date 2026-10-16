@@ -7,6 +7,10 @@
 //!   prints one line per event: every record's and entry's bytes and every root, then whether
 //!   every device converged on the deployment's root. `bench/walker.ts kinds` prints the same
 //!   lines from the TypeScript port;
+//! - `kinds v2 <script.json>...` runs each history with the v2 field held to the deployment
+//!   record for record (`fields.rs`), collecting every eighth push, and prints a line per
+//!   placement (its ops, root and value), collection and expiry, then the gates' counts.
+//!   `bench/walker.ts kinds v2` prints the same lines from the TypeScript port;
 //! - `kinds cost <kind> <size> <edits> <seed>` measures one writer's edits on a field of `size`
 //!   elements, alone and against a concurrent entry, as JSON lines per edit kind.
 
@@ -401,6 +405,66 @@ fn run(path: &str) -> Result<Vec<String>, Fail> {
         state.lines.push(format!("error {error}"));
     }
     Ok(state.lines)
+}
+
+/// Placements between two collections in a `kinds v2` run.
+const COLLECT: u64 = 8;
+
+/// Run a history as `run` does with the v2 field beside the deployment, record for record
+/// (`fields::Candidate`), every eighth push expiring each writer's overrides at its pin and
+/// collecting at the lowest: the candidate's lines, then its gates, and whether a gate failed.
+fn run_v2(path: &str) -> Result<(Vec<String>, bool), Fail> {
+    let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
+    let loaded: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+    let kind = loaded["kind"].as_str().unwrap_or("text");
+    let writers = usize::try_from(loaded["writers"].as_u64().unwrap_or(2)).unwrap_or(2);
+    let mut state = Run::new(kind, writers).ok_or_else(|| format!("{path}: no schema {kind}"))?;
+    let mut candidate = fields::Candidate::new(&named(kind).ok_or("no schema")?)?;
+    candidate.trace = Some(Vec::new());
+    state.fields = Some(candidate);
+    let steps = loaded["steps"].as_array().cloned().unwrap_or_default();
+    let mut pushes = 0u64;
+    let mut failed = None;
+    for (index, step) in steps.iter().enumerate() {
+        let step = step.as_array().map_or(&[][..], Vec::as_slice);
+        if let Err(error) = state.step(step) {
+            eprintln!("{path} step {index}: {error}");
+            failed = Some(index);
+            break;
+        }
+        if step.first().and_then(Json::as_u64) != Some(1) {
+            continue;
+        }
+        pushes += 1;
+        if pushes.is_multiple_of(COLLECT) && std::env::var("NOCOLLECT").is_err() {
+            let pins: std::collections::HashMap<Writer, u64> = state
+                .devices
+                .iter()
+                .map(|device| (device.writer, device.pin()))
+                .collect();
+            let floor = pins.values().copied().min().unwrap_or(0);
+            if let Some(candidate) = &mut state.fields {
+                candidate.expire(&pins);
+                candidate.collect(floor);
+            }
+        }
+    }
+    if failed.is_none() {
+        if let Err(error) = state.finish() {
+            eprintln!("{path} finish: {error}");
+            failed = Some(steps.len());
+        }
+    }
+    let candidate = state.fields.take().ok_or("no candidate")?;
+    let mut lines = candidate.trace.clone().unwrap_or_default();
+    if let Some(index) = failed {
+        lines.push(format!("error step {index}"));
+    }
+    lines.push(candidate.summary());
+    for (gate, first) in &candidate.gates.firsts {
+        eprintln!("{path} {gate}: {first}");
+    }
+    Ok((lines, failed.is_some() || candidate.failed()))
 }
 
 /// The value a cost run seeds its field with: `size` elements of the schema's main sequence.
@@ -993,6 +1057,28 @@ fn main() -> ExitCode {
                     Ok(lines) => {
                         for line in lines {
                             failed |= line.starts_with("error") || line.contains("converged=false");
+                            println!("{path} {line}");
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("{error}");
+                        failed = true;
+                    }
+                }
+            }
+            if failed {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Some("v2") => {
+            let mut failed = false;
+            for path in &args[1..] {
+                match run_v2(path) {
+                    Ok((lines, broke)) => {
+                        failed |= broke;
+                        for line in lines {
                             println!("{path} {line}");
                         }
                     }

@@ -799,11 +799,12 @@ impl Candidate {
                 .iter()
                 .filter(|mark| mark.writer == *writer && mark.seq <= *pin)
                 .count();
+            let floor = sequence::v2::Override::floor(&self.text.overrides, *writer, *pin);
             let newest = self
                 .text
                 .overrides
                 .iter()
-                .filter(|held| held.writer == *writer && held.placed.seq <= *pin)
+                .filter(|held| held.writer == *writer && held.placed.seq <= floor)
                 .map(|held| held.placed.seq)
                 .max();
             match self.text.expire(*writer, *pin) {

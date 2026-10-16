@@ -5,6 +5,13 @@
 //! and tombstones take no canonical children. So the branch is the shared order cut into a few
 //! segments, each a shared interval at a depth offset, and every branch read is the order's own
 //! read per segment. A writer with no overrides reads the shared order as it is.
+//!
+//! An override was placed on its record's branch: the writer's overrides placed past that
+//! record's floor, its `pin`. So a branch stands on the lowest floor among the overrides it holds
+//! (`Override::floor`), as the full branch replays from the lowest base its records' chain
+//! reaches: holding one override without those its run was placed among would carry the run
+//! past visible items, which a list's moves and retractions put there, and the branch would show
+//! another visible order than the shared one.
 
 use crate::error::Error;
 use crate::id::{Id, Writer};
@@ -17,13 +24,34 @@ use super::tag::{Tag, Under};
 type Search<'a> = dyn FnMut(&Order, u64, u64, i64) -> Result<Option<u64>, Error> + 'a;
 
 /// One override, as the container's index holds it: its writer, its run's first item, where its
-/// branch holds the run, and when the run was placed.
+/// branch holds the run, when the run was placed, and the floor of the record that placed it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Override {
     pub writer: Writer,
     pub first: Id,
     pub under: Under,
     pub placed: Tag,
+    pub pin: u64,
+}
+
+impl Override {
+    /// The floor `writer`'s branch stands on for a record of floor `pin`: lowered to the floor of
+    /// every override it holds, until it holds none placed on a lower one (§3.5).
+    #[must_use]
+    pub fn floor(overrides: &[Self], writer: Writer, pin: u64) -> u64 {
+        let mut floor = pin;
+        loop {
+            let lower = overrides
+                .iter()
+                .filter(|held| held.writer == writer && held.placed.seq > floor)
+                .map(|held| held.pin)
+                .fold(floor, u64::min);
+            if lower == floor {
+                return floor;
+            }
+            floor = lower;
+        }
+    }
 }
 
 /// A shared interval at its branch position, its depths shifted by `shift`.
@@ -74,6 +102,7 @@ impl Frame {
         pin: u64,
     ) -> Result<Self, Error> {
         let total = order.total();
+        let pin = Override::floor(overrides, writer, pin);
         let mut blocks = Vec::new();
         let mut unders: Vec<(i64, i64, usize)> = Vec::new();
         for held in overrides

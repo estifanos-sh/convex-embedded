@@ -28,6 +28,9 @@
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
  *   `walker/chains.ts`);
+ * - `kinds v2 <script.json>...` runs each kinds history with the v2 field held to the deployment
+ *   record for record, as `crates/sequence/examples/kinds v2` does (`walker/fields.ts`), one line
+ *   per placement, collection and expiry, then the gates' counts: every line must match;
  * - `frames` prints the wire fixtures, as `crates/sequence/examples/frames.rs` does;
  * - `wasi <parity.wasm> <argument>...` runs the Rust half built for `wasm32-wasip1`, so the walker
  *   compiled for a 32-bit WebAssembly target is held to the same digests as the native build.
@@ -265,6 +268,8 @@ if (command === "replay") {
     process.stdout.write(
       `${JSON.stringify(Race.replay(path, Number(writers), Number(k), false))}\n`,
     );
+} else if (command === "kinds" && rest[0] === "v2") {
+  if (!Kinds.v2(rest.slice(1))) process.exitCode = 1;
 } else if (command === "kinds" && rest[0] === "run") {
   if (!Kinds.run(rest.slice(1))) process.exitCode = 1;
 } else if (command === "kinds" && rest[0] === "cost") {
@@ -293,7 +298,7 @@ if (command === "replay") {
   process.exitCode = wasi.start(instance);
 } else {
   process.stderr.write(
-    "usage: walker replay [--list] <trace.json>... | walker kinds run <script.json>... | walker cost <out.json> | walker wasi <parity.wasm> <argument>...\n",
+    "usage: walker replay [--list] <trace.json>... | walker kinds run|v2 <script.json>... | walker cost <out.json> | walker wasi <parity.wasm> <argument>...\n",
   );
   process.exitCode = 1;
 }

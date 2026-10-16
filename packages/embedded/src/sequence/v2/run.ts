@@ -2,8 +2,8 @@
  * One order-tree entry (architecture v2 §3.1): a run of key-consecutive placements with one parent
  * and one placing entry. Item `i` of a run is a child of item `i - 1`, so a run is a chain in the
  * origin tree and its items' depths rise by one. What few runs carry (a move's item, an override, a
- * retraction, FIX 4 marks) is held apart, so a page of runs stays small to copy along a write's
- * path.
+ * retraction, FIX 4 marks) is held apart and shared by a run's copies until one of them writes it,
+ * so a page of runs stays small to copy along a write's path and a copy shares it.
  *
  * A run keeps no origins: an author's own items are known to every record of its writer, so its
  * resolved origins are never read, and every other branch derives them from the tree. What drop
@@ -20,6 +20,9 @@ import { Tag, type Under } from "./tag";
 const NONE: readonly (readonly [Writer, number])[] = [];
 
 export class Extra {
+  /** With `under`: the floor of the record that placed the run, which its override stands on. */
+  pin = 0;
+
   constructor(
     /** The item a move's placement places; absent when the placement is keyed by its item. */
     public item?: Id,
@@ -32,6 +35,10 @@ export class Extra {
      * Head written for that writer's record, minted under the record's Head writer.
      */
     public owner?: Writer,
+    /** A list or tree placement's successor: the item's next placement, in placement order. */
+    public next?: Id,
+    /** On an item's first placement, once it has others: its newest placement. */
+    public latest?: Id,
   ) {}
 
   get empty(): boolean {
@@ -40,12 +47,24 @@ export class Extra {
       this.under === undefined &&
       this.retracted === undefined &&
       this.authored.length === 0 &&
-      this.owner === undefined
+      this.owner === undefined &&
+      this.next === undefined &&
+      this.latest === undefined
     );
   }
 
   clone(): Extra {
-    return new Extra(this.item, this.under, this.retracted, this.authored, this.owner);
+    const out = new Extra(
+      this.item,
+      this.under,
+      this.retracted,
+      this.authored,
+      this.owner,
+      this.next,
+      this.latest,
+    );
+    out.pin = this.pin;
+    return out;
   }
 }
 
@@ -67,6 +86,8 @@ export class Run {
   /** The newest seq a placement made the run readable at (§8.3). */
   named = 0;
   extra: Extra | undefined;
+  /** Whether `extra` is shared with a copy, so a write copies it first. */
+  #shared = false;
 
   constructor(
     public first: Id,
@@ -87,7 +108,11 @@ export class Run {
     out.slope = this.slope;
     out.dropped = this.dropped;
     out.named = this.named;
-    out.extra = this.extra?.clone();
+    out.extra = this.extra;
+    if (this.extra !== undefined) {
+      out.#shared = true;
+      this.#shared = true;
+    }
     return out;
   }
 
@@ -139,9 +164,11 @@ export class Run {
     return this.deleted === undefined && this.retracted === undefined;
   }
 
-  /** The held-apart fields, made when first written. */
+  /** The held-apart fields to write: made when first written, copied while a copy shares them. */
   held(): Extra {
-    this.extra ??= new Extra();
+    if (this.extra === undefined) this.extra = new Extra();
+    else if (this.#shared) this.extra = this.extra.clone();
+    this.#shared = false;
     return this.extra;
   }
 
@@ -267,8 +294,12 @@ export class Run {
       next.dropped === this.dropped &&
       next.named === this.named &&
       this.extra?.item === undefined &&
+      this.extra?.next === undefined &&
+      this.extra?.latest === undefined &&
       next.extra?.item === undefined &&
       next.extra?.under === undefined &&
+      next.extra?.next === undefined &&
+      next.extra?.latest === undefined &&
       same(next.retracted, this.retracted) &&
       sameAuthored(next.authored, this.authored) &&
       next.author.equals(this.author)
@@ -277,8 +308,8 @@ export class Run {
 
   /**
    * `first u32(len) u32(depth) opt(parent) tag(placed) opt(tag(deleted)) opt(u64(dropped))
-   * u64(named) opt(extra)`, `extra := opt(item) opt(under) opt(tag(retracted))
-   * count (writer u64(seq))* opt(writer)`, `under := 0x00 | 0x01 id`.
+   * u64(named) opt(extra)`, `extra := opt(item) opt(under u64(pin)) opt(tag(retracted))
+   * count (writer u64(seq))* opt(writer) opt(next) opt(latest)`, `under := 0x00 | 0x01 id`.
    */
   write(out: Bytes): void {
     Codec.id(out, this.first);
@@ -301,6 +332,7 @@ export class Run {
           out.byte(1);
           Codec.id(out, under.id);
         }
+        out.count(extra.pin);
       });
       Codec.option(out, extra.retracted, (held) => held.write(out));
       out.count(extra.authored.length);
@@ -309,6 +341,8 @@ export class Run {
         out.count(seq);
       }
       Codec.option(out, extra.owner, (owner) => out.raw(owner.bytes));
+      Codec.optId(out, extra.next);
+      Codec.optId(out, extra.latest);
     });
   }
 
@@ -331,9 +365,13 @@ export class Run {
     run.named = Codec.number(reader, "a named seq");
     run.extra = Codec.readOption(reader, () => {
       const item = Codec.readOptId(reader);
-      const under = Codec.readOption(reader, (): Under =>
-        reader.tag(2) === 0 ? { kind: "start" } : { kind: "after", id: Codec.readId(reader) },
-      );
+      let pin = 0;
+      const under = Codec.readOption(reader, (): Under => {
+        const held: Under =
+          reader.tag(2) === 0 ? { kind: "start" } : { kind: "after", id: Codec.readId(reader) };
+        pin = Codec.number(reader, "an override's floor");
+        return held;
+      });
       const retracted = Codec.readOption(reader, () => Tag.read(reader));
       const count = reader.count();
       const authored: (readonly [Writer, number])[] = [];
@@ -342,7 +380,18 @@ export class Run {
         authored.push([writer, Codec.number(reader, "an authored seq")]);
       }
       const owner = Codec.readOption(reader, () => new Writer(reader.take(WRITER).slice()));
-      return new Extra(item, under, retracted, authored, owner);
+      const next = Codec.readOptId(reader);
+      const extra = new Extra(
+        item,
+        under,
+        retracted,
+        authored,
+        owner,
+        next,
+        Codec.readOptId(reader),
+      );
+      extra.pin = pin;
+      return extra;
     });
     return run;
   }

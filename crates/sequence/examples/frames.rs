@@ -28,6 +28,105 @@ fn line(name: &str, bytes: &[u8]) {
     println!("{name} {}", Hex::encode(bytes));
 }
 
+/// Snapshot pages cross the wire: a rich text's order, view and mark pages as one version writes
+/// them, its runs carrying every field the run codec holds, an override with the floor it stands
+/// on among them. Each page is a line, its tree's pages top down.
+fn pages(writer: Writer) {
+    let id = |clock: u64| Id { writer, clock };
+    let mut text = v2::Text::rich(3);
+    let ops = [
+        OpForm::Text(TextOp::Insert {
+            left: None,
+            first: id(1),
+            text: "héllo".to_owned(),
+        }),
+        OpForm::Text(TextOp::Insert {
+            left: Some(id(2)),
+            first: id(10),
+            text: "ab".to_owned(),
+        }),
+        OpForm::Mark(MarkOp {
+            interval: Interval {
+                first: id(1),
+                last: id(2),
+            },
+            key: "b".to_owned(),
+            value: Some(Value::Boolean(true)),
+        }),
+        OpForm::Text(TextOp::Delete(Interval {
+            first: id(4),
+            last: id(4),
+        })),
+    ];
+    for (seq, op) in (1u64..).zip(&ops) {
+        if text.apply(op, v2::Tag::new(seq, 0), None).is_err() {
+            println!("pages.v2 refused");
+            return;
+        }
+    }
+    let owned = text.order.update(0, 1, &mut |run| {
+        let extra = run.extra();
+        extra.under = Some(v2::Under::After(id(9)));
+        extra.pin = 7;
+        extra.owner = Some(Writer::deployment());
+        extra.authored.push((writer, 3));
+    });
+    let moved = text.order.update(5, 6, &mut |run| {
+        let extra = run.extra();
+        extra.under = Some(v2::Under::Start);
+        extra.pin = 3;
+        extra.item = Some(id(30));
+        extra.next = Some(id(31));
+        extra.latest = Some(id(32));
+        extra.retracted = Some(v2::Tag::new(5, 1));
+    });
+    let mut memory = v2::Memory::new();
+    memory.stamp(1);
+    let (Ok(()), Ok(())) = (owned, moved) else {
+        println!("pages.v2 refused");
+        return;
+    };
+    let Ok(roots) = text.persist(&mut memory, &mut v2::Hashes::default()) else {
+        println!("pages.v2 refused");
+        return;
+    };
+    let top = |item: Option<&v2::Item>| match item.map(|item| &item.node) {
+        Some(v2::Node::Page(key)) => Some(key.clone()),
+        _ => None,
+    };
+    let trees = [
+        ("order", roots.order.as_ref().map(|child| child.key.clone())),
+        ("view", top(roots.view.as_ref())),
+        ("marks", top(roots.marks.as_ref())),
+    ];
+    for (tree, key) in trees {
+        let mut stack: Vec<v2::Key> = key.into_iter().collect();
+        let mut at = 0;
+        while let Some(key) = stack.pop() {
+            let Ok(page) = v2::Nodes::read(&memory, &key) else {
+                println!("page.{tree} refused");
+                return;
+            };
+            line(&format!("page.{tree}.{at}"), &page.encode());
+            at += 1;
+            match &*page {
+                v2::Page::Order(order) => {
+                    if let v2::Body::Branch(children) = &order.body {
+                        stack.extend(children.iter().rev().map(|child| child.key.clone()));
+                    }
+                }
+                v2::Page::View(view) => {
+                    for item in view.items.iter().rev() {
+                        if let v2::Node::Page(child) = &item.node {
+                            stack.push(child.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one fixture per message form, spelled out"
@@ -499,6 +598,7 @@ fn main() {
         Ok(read) => line("roots.read", &read.encode()),
         Err(_) => println!("roots.read refused"),
     }
+    pages(writer);
     let answers = [
         Answer::Merge { counter: 1 },
         Answer::Head { counter: 2 },

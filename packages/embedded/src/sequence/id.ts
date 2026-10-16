@@ -54,6 +54,19 @@ export class Writer {
     return new Writer(bytes);
   }
 
+  /**
+   * The writer a tree move's placement `key` is put back under when the cycle law reverts it, at
+   * clock 0: `0x02 ‖ H(author, lp("revert") ‖ lp(key))[..16]`. A placement is reverted at most
+   * once, so the key it puts back is fresh.
+   */
+  static revert(key: Id): Writer {
+    const digest = new Hasher(Domain.AUTHOR).text("revert").bytes(key.bytes).finish();
+    const bytes = new Uint8Array(WRITER);
+    bytes[0] = 0x02;
+    bytes.set(digest.subarray(0, 16), 1);
+    return new Writer(bytes);
+  }
+
   static decode(bytes: Uint8Array): Writer | undefined {
     return bytes.length === WRITER ? new Writer(bytes.slice()) : undefined;
   }

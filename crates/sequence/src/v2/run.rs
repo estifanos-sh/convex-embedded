@@ -21,6 +21,8 @@ pub struct Extra {
     /// The item a move's placement places; absent when the placement is keyed by its item.
     pub item: Option<Id>,
     pub under: Option<Under>,
+    /// With `under`: the floor of the record that placed the run, which its override stands on.
+    pub pin: u64,
     pub retracted: Option<Tag>,
     /// Per writer, the seq of a placed record of that writer that deleted the run (FIX 4).
     pub authored: Vec<(Writer, u64)>,
@@ -183,6 +185,7 @@ impl Run {
             tail.extra = Some(Arc::new(Extra {
                 item: extra.item.map(|item| item.add(at)),
                 under: None,
+                pin: 0,
                 retracted: extra.retracted,
                 authored: extra.authored.clone(),
                 owner: extra.owner,
@@ -308,7 +311,7 @@ impl Run {
 
 impl Run {
     /// `first u32(len) u32(depth) opt(parent) tag(placed) opt(tag(deleted)) opt(u64(dropped))
-    /// u64(named) opt(extra)`, `extra := opt(item) opt(under) opt(tag(retracted))
+    /// u64(named) opt(extra)`, `extra := opt(item) opt(under u64(pin)) opt(tag(retracted))
     /// count (writer u64(seq))* opt(writer) opt(next) opt(latest)`, `under := 0x00 | 0x01 id`.
     pub fn write(&self, out: &mut value::Writer) {
         codec::id(out, &self.first);
@@ -329,12 +332,15 @@ impl Run {
         out.u64(self.named);
         out.option(self.extra.as_deref(), &mut |out, extra| {
             codec::opt_id(out, extra.item.as_ref());
-            out.option(extra.under.as_ref(), &mut |out, under| match under {
-                Under::Start => out.byte(0),
-                Under::After(id) => {
-                    out.byte(1);
-                    codec::id(out, id);
+            out.option(extra.under.as_ref(), &mut |out, under| {
+                match under {
+                    Under::Start => out.byte(0),
+                    Under::After(id) => {
+                        out.byte(1);
+                        codec::id(out, id);
+                    }
                 }
+                out.u64(extra.pin);
             });
             out.option(extra.retracted.as_ref(), &mut |out, held| held.write(out));
             out.count(extra.authored.len());
@@ -376,11 +382,14 @@ impl Run {
         run.extra = reader
             .option(&mut |reader| {
                 let item = codec::read_opt_id(reader)?;
+                let mut pin = 0;
                 let under = reader.option(&mut |reader| {
-                    Ok(match reader.tag(2)? {
+                    let under = match reader.tag(2)? {
                         0 => Under::Start,
                         _ => Under::After(codec::read_id(reader)?),
-                    })
+                    };
+                    pin = reader.u64()?;
+                    Ok(under)
                 })?;
                 let retracted = reader.option(&mut |reader| Tag::read(reader))?;
                 let count = reader.count()?;
@@ -404,6 +413,7 @@ impl Run {
                 Ok(Extra {
                     item,
                     under,
+                    pin,
                     retracted,
                     authored,
                     owner,

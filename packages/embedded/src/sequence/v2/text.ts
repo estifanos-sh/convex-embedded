@@ -31,7 +31,7 @@ import { Values } from "../values";
 import { Codec } from "./codec";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
-import { Integrate } from "./integrate";
+import { Lane } from "./lane";
 import { MarkEdit, MarkOp, Marks } from "./marks";
 import type { Mint } from "./mint";
 import type { EditForm, OpForm } from "./ops";
@@ -40,7 +40,7 @@ import { type Interval, type Range, Resolve } from "./resolve";
 import { Run } from "./run";
 import type { Key, Locator, Nodes, Page, Position } from "./store";
 import { Lazy } from "./summary";
-import { Tag, type Under } from "./tag";
+import { Tag } from "./tag";
 import { type Hashes, type Item, type Leaf, View } from "./view";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -98,12 +98,6 @@ export interface Placing {
   readonly seq: number;
   readonly own: boolean;
   readonly names: boolean;
-}
-
-/** A delete expanded at the head: the runs its FIX 4 marks covered and its intervals, in order. */
-interface Selection {
-  readonly passed: number;
-  readonly intervals: Interval[];
 }
 
 /** A FIX 4 mark as the container's index holds it, for expiry. */
@@ -442,58 +436,14 @@ export class Text {
     else this.view.load(page, key);
   }
 
-  /**
-   * A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4 marks
-   * become `to`'s, and every run `from` owns is owned by `to`: a moved record's `B` folds `from`'s
-   * records placed past its base, which stand on bases of their own, as far back as the writer's
-   * first, so no seq bounds the runs it must read as its own. A reclaim is rare, and this walks the
-   * order once.
-   */
+  /** A reclaim (§3.5) of this text: `Lane.reattribute`. */
   reattribute(from: Writer, to: Writer): void {
-    this.overrides = this.overrides.map((held) =>
-      held.writer.equals(from) ? { ...held, writer: to } : held,
-    );
-    const moved: Mark[] = [];
-    this.marks = this.marks.map((mark) => {
-      if (!mark.writer.equals(from)) return mark;
-      moved.push(mark);
-      return { ...mark, writer: to };
-    });
-    for (const mark of moved) {
-      const low = this.order.locate(mark.first);
-      const high = this.order.locate(mark.last);
-      if (low !== undefined && high !== undefined)
-        this.order.update(low.total, high.total + 1, (run) => {
-          const extra = run.extra;
-          if (extra !== undefined)
-            extra.authored = extra.authored.map((held): readonly [Writer, number] =>
-              held[0].equals(from) && held[1] === mark.seq ? [to, held[1]] : held,
-            );
-        });
-    }
-    const total = this.order.total;
-    let at = 0;
-    for (;;) {
-      const found = this.order.find(
-        at,
-        total,
-        () => true,
-        (run) => run.author.equals(from),
-        false,
-      );
-      if (found === undefined) break;
-      const spot = this.order.seek(found);
-      if (spot === undefined)
-        throw new EmbeddedInvariantError("sequence: a found run past the order");
-      const end = found + spot.run.len - spot.offset;
-      this.order.update(found, end, (run) => {
-        if (run.first.writer.equals(to)) {
-          if (run.extra !== undefined) run.extra.owner = undefined;
-        } else run.held().owner = to;
-        run.settle();
-      });
-      at = end;
-    }
+    new Lane(this).reattribute(from, to);
+  }
+
+  /** Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5). */
+  expire(writer: Writer, pin: number): number {
+    return new Lane(this).expire(writer, pin);
   }
 
   /** Whether either tree holds the page at `position` loaded. */
@@ -552,21 +502,14 @@ export class Text {
   }
 
   #ends(first: Id, last: Id): readonly [Spot, Spot] {
-    const low = this.order.locate(first);
-    const high = this.order.locate(last);
-    if (low === undefined || high === undefined)
-      throw new EmbeddedInvariantError("sequence: a delete of an id the text does not hold");
-    return [low, high];
+    return Lane.ends(this.order, first, last);
   }
 
   /** Take out the items from `low` through `high`, two reads of this version. */
   #delete(low: Spot, high: Spot, tag: Tag): readonly [number, number] {
-    const from = low.visible;
-    const to = high.visible + (high.run.visible ? 1 : 0);
-    if (!low.run.visible || !high.run.visible || to <= from)
-      throw new EmbeddedInvariantError("sequence: a delete interval whose ends do not render");
+    const [from, to] = Lane.ranks(low, high);
     const lifted = this.rich?.removing(this.order, from, to);
-    this.order.tag(low.total, high.total + 1, new Lazy(tag));
+    new Lane(this).take(low, high, tag, false);
     if (lifted !== undefined) this.rich?.removed(this.order, from, to, lifted);
     this.#splice(from, to - from, undefined);
     return [from, to - from];
@@ -616,7 +559,7 @@ export class Text {
       const ends = this.#ends(edit.range.first, edit.range.last);
       return this.#select(edit.range, ends, placing, op);
     }
-    const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
+    const frame = new Lane(this).frame(placing);
     const spot = (id: Id | undefined): Spot | undefined => {
       if (id === undefined) return undefined;
       const found = this.order.locate(id);
@@ -642,27 +585,17 @@ export class Text {
     placing: Placing,
     op: { next: number },
   ): Placed[] {
-    const placement = new Integrate(this.order, frame, placing.base).place(left, right);
+    const lane = new Lane(this);
+    const placement = lane.integrate(frame, left, right, placing);
     const tag = new Tag(placing.seq, op.next);
     op.next += 1;
     const len = scalars(text);
     const canon = placement.cursor?.id;
     const run = new Run(first, len, canon, placement.depth, tag);
-    if (placing.own && !first.writer.equals(placing.writer)) run.held().owner = placing.writer;
-    if (placing.own && !same(placement.pred, canon)) {
-      const under: Under =
-        placement.pred === undefined ? { kind: "start" } : { kind: "after", id: placement.pred };
-      run.held().under = under;
-      this.overrides.push({ writer: placing.writer, first, under, placed: tag });
-    }
-    const under = run.under;
-    const at = placement.cursor === undefined ? 0 : placement.cursor.total + 1;
     const cut = this.rich?.inserting(this.order, placement.rank) ?? [];
-    this.order.insertAfter(placement.cursor, run);
+    lane.insert(placement, run, [left?.id, right?.id], placing);
     this.rich?.inserted(this.order, placement.rank, len, cut);
     this.#splice(placement.rank, 0, new Chars(first, text, len));
-    if (placing.names)
-      this.#name(at, len, placement.rank, [left?.id, right?.id], under, placing.seq);
     return [
       {
         op: { kind: "text", op: { kind: "insert", left: canon, first, text } },
@@ -682,7 +615,7 @@ export class Text {
     placing: Placing,
     op: { next: number },
   ): Placed[] {
-    const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
+    const frame = new Lane(this).frame(placing);
     const intervals = new Resolve(this.order, placing.writer, placing.base).intervals(
       frame,
       ends[0],
@@ -718,33 +651,10 @@ export class Text {
     placing: Placing,
     op: { next: number },
   ): Placed[] {
-    const selection = this.#expand(range, ends, placing);
+    const [intervals, passed] = new Lane(this).select(range, ends, placing);
     // The range's own ends stand where the read found them until a write moves them.
-    const held = selection.passed === 0 && selection.intervals.length === 1 ? ends : undefined;
-    return this.#take(selection.intervals, placing, op, held);
-  }
-
-  /**
-   * A record's delete expanded at this text into the intervals it takes out (D12): the visible items
-   * between its ends that its record knew, split by those it did not; its FIX 4 marks are left as
-   * it expands.
-   */
-  #expand(range: Range, ends: readonly [Spot, Spot], placing: Placing): Selection {
-    const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
-    const resolve = new Resolve(this.order, placing.writer, placing.base);
-    const passed = placing.own ? resolve.passed(frame, ends[0], ends[1]) : [];
-    const intervals = resolve.intervals(frame, ends[0], ends[1]);
-    if (passed.length > 0) {
-      const writer = placing.writer;
-      const seq = placing.seq;
-      for (const [from, to] of passed)
-        this.order.update(from, to, (run) => {
-          const extra = run.held();
-          extra.authored = [...extra.authored, [writer, seq]];
-        });
-      this.marks.push({ writer, seq, first: range.first, last: range.last });
-    }
-    return { passed: passed.length, intervals };
+    const held = passed.length === 0 && intervals.length === 1 ? ends : undefined;
+    return this.#take(intervals, placing, op, held);
   }
 
   /** Take out `intervals` as canonical deletes numbered on from `op.next`. */
@@ -772,78 +682,66 @@ export class Text {
   }
 
   /**
-   * Raise `named` to `seq` (§8.3) on what the placement at `at` can be read through: its resolved
-   * origins, the tombstones between it and the next visible item, and its override's target. Each
-   * is one lazy raise.
-   */
-  #name(
-    at: number,
-    len: number,
-    rank: number,
-    origins: readonly (Id | undefined)[],
-    under: Under | undefined,
-    seq: number,
-  ): void {
-    const raise = new Lazy(undefined, undefined, seq);
-    const gap = at + len;
-    const next = this.order.seekVisible(rank + len)?.total ?? this.order.total;
-    if (next > gap) this.order.tag(gap, next, raise);
-    const named: Id[] = [];
-    for (const id of origins) if (id !== undefined) named.push(id);
-    if (under?.kind === "after") named.push(under.id);
-    for (const id of named) {
-      const spot = this.order.locate(id);
-      if (spot !== undefined) this.order.tag(spot.total, spot.total + 1, raise);
-    }
-  }
-
-  /**
    * Resolve a record's positional changes on this `B` (its writer's branch at `base`, its in-flight
    * records folded), applying each as it goes: the record's edits.
    */
   resolve(changes: readonly Change[], placing: Placing, mint: Mint): EditForm[] {
     const out: EditForm[] = [];
     const op = { next: 0 };
-    for (let index = 0; index < changes.length; index++) {
-      const change = changes[index] as Change;
-      if (change.kind === "insert") {
-        if (change.text === "") continue;
-        const frame = Frame.standing(this.order, placing.writer, this.overrides, placing.pin);
-        const [left, right] = new Resolve(this.order, placing.writer, placing.base).gap(
-          frame,
-          change.rank,
-        );
-        const first = mint.take(scalars(change.text));
-        this.#insert(frame, left, right, first, change.text, placing, op);
-        out.push({
-          kind: "text",
-          edit: { kind: "insert", left: left?.id, right: right?.id, first, text: change.text },
-        });
-      } else if (change.kind === "delete") {
-        if (change.len === 0) continue;
-        const ends = new Resolve(this.order, placing.writer, placing.base).range(
-          change.rank,
-          change.len,
-        );
-        const range = { first: ends[0].id, last: ends[1].id, frame: index };
-        this.#select(range, ends, placing, op);
-        out.push({ kind: "text", edit: { kind: "delete", range } });
-      } else if (change.kind === "mark" && this.rich !== undefined) {
-        if (change.to <= change.from) continue;
-        const ends = new Resolve(this.order, placing.writer, placing.base).range(
-          change.from,
-          change.to - change.from,
-        );
-        const edit = new MarkEdit(
-          { first: ends[0].id, last: ends[1].id, frame: index },
-          change.key,
-          change.value,
-        );
-        this.#marking(edit, ends, placing, op);
-        out.push({ kind: "mark", edit });
-      } else throw new EmbeddedInvalidArgumentError("a change a text does not take");
-    }
+    changes.forEach((change, index) => {
+      const form = this.resolveOne(index, change, placing, mint, op);
+      if (form !== undefined) out.push(form);
+    });
     return out;
+  }
+
+  /** Resolve the record's `index`-th change, numbering its ops on from `op.next`. */
+  resolveOne(
+    index: number,
+    change: Change,
+    placing: Placing,
+    mint: Mint,
+    op: { next: number },
+  ): EditForm | undefined {
+    if (change.kind === "insert") {
+      if (change.text === "") return undefined;
+      const frame = new Lane(this).frame(placing);
+      const [left, right] = new Resolve(this.order, placing.writer, placing.base).gap(
+        frame,
+        change.rank,
+      );
+      const first = mint.take(scalars(change.text));
+      this.#insert(frame, left, right, first, change.text, placing, op);
+      return {
+        kind: "text",
+        edit: { kind: "insert", left: left?.id, right: right?.id, first, text: change.text },
+      };
+    }
+    if (change.kind === "delete") {
+      if (change.len === 0) return undefined;
+      const ends = new Resolve(this.order, placing.writer, placing.base).range(
+        change.rank,
+        change.len,
+      );
+      const range = { first: ends[0].id, last: ends[1].id, frame: index };
+      this.#select(range, ends, placing, op);
+      return { kind: "text", edit: { kind: "delete", range } };
+    }
+    if (change.kind === "mark" && this.rich !== undefined) {
+      if (change.to <= change.from) return undefined;
+      const ends = new Resolve(this.order, placing.writer, placing.base).range(
+        change.from,
+        change.to - change.from,
+      );
+      const edit = new MarkEdit(
+        { first: ends[0].id, last: ends[1].id, frame: index },
+        change.key,
+        change.value,
+      );
+      this.#marking(edit, ends, placing, op);
+      return { kind: "mark", edit };
+    }
+    throw new EmbeddedInvalidArgumentError("a change a text does not take");
   }
 
   /** `0x01 opt(left) opt(right) first lp(utf8)` or `0x02 range`. */
@@ -896,8 +794,4 @@ export class Text {
     }
     return { kind: "delete", interval: Codec.readInterval(reader) };
   }
-}
-
-function same(a: Id | undefined, b: Id | undefined): boolean {
-  return a === undefined ? b === undefined : a.equals(b);
 }

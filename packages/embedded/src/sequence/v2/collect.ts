@@ -78,36 +78,6 @@ export class Collect {
 
   /** Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5). */
   static expire(this: void, text: Text, writer: Writer, pin: number): number {
-    let gone = 0;
-    const kept = [];
-    for (const held of text.overrides) {
-      if (held.writer.equals(writer) && held.placed.seq <= pin) {
-        const spot = text.order.locate(held.first);
-        if (spot !== undefined)
-          text.order.update(spot.total, spot.total + 1, (run) => {
-            if (run.extra !== undefined) run.extra.under = undefined;
-            run.settle();
-          });
-        gone += 1;
-      } else kept.push(held);
-    }
-    text.overrides = kept;
-    const marks = [];
-    for (const mark of text.marks) {
-      if (mark.writer.equals(writer) && mark.seq <= pin) {
-        const low = text.order.locate(mark.first);
-        const high = text.order.locate(mark.last);
-        if (low !== undefined && high !== undefined)
-          text.order.update(low.total, high.total + 1, (run) => {
-            if (run.extra !== undefined)
-              run.extra.authored = run.extra.authored.filter(
-                ([author, seq]) => !(author.equals(mark.writer) && seq === mark.seq),
-              );
-            run.settle();
-          });
-      } else marks.push(mark);
-    }
-    text.marks = marks;
-    return gone;
+    return text.expire(writer, pin);
   }
 }

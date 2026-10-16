@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::id::{Id, Writer};
 
+use super::frame::Override;
 use super::lane::Lane;
 use super::order::Order;
 use super::summary::Lazy;
@@ -90,16 +91,19 @@ impl Order {
 }
 
 impl Lane<'_> {
-    /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5).
+    /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5): its overrides
+    /// at or below the floor its branch stands on for that pin (`Override::floor`).
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let mut gone = 0;
         let mut kept = Vec::with_capacity(self.overrides.len());
+        let floor = Override::floor(self.overrides, writer, pin);
         for held in std::mem::take(self.overrides) {
-            if held.writer == writer && held.placed.seq <= pin {
+            if held.writer == writer && held.placed.seq <= floor {
                 if let Some(spot) = self.order.locate(&held.first)? {
                     self.order.update(spot.total, spot.total + 1, &mut |run| {
                         if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
                             extra.under = None;
+                            extra.pin = 0;
                         }
                         run.settle();
                     })?;

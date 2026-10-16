@@ -224,7 +224,7 @@ export class View {
 
   /** Which of the container's views this is: its content, or a rich text's marks. */
   constructor(
-    readonly container: number,
+    public container: number,
     readonly tree: Tree = "view",
   ) {}
 

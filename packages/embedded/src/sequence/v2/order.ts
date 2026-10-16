@@ -151,7 +151,7 @@ export class Spot implements At {
 }
 
 /** Each run's first id, and the leaf holding it: one writer's clocks at a time. */
-class Ids implements Index<Id> {
+export class Ids implements Index<Id> {
   readonly #writers: Map<string, Starts>;
 
   constructor(writers = new Map<string, Starts>()) {
@@ -271,7 +271,7 @@ export class Order {
   #top: Child | undefined;
 
   constructor(
-    readonly container = 0,
+    public container = 0,
     readonly locator?: Locator,
   ) {
     this.#tree = new Tree(RUNS);

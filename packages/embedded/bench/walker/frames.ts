@@ -27,6 +27,7 @@ import {
   encodeRecord,
   type Entry,
   type Op,
+  type Path,
   type Record,
   recordCommands,
   resolvedBytes,
@@ -41,10 +42,75 @@ import { Values } from "../../src/sequence/values";
 import { Edit as Resolved, Op as Canonical } from "../../src/sequence/v2/ops";
 import { decodeRoots, encodeRoots } from "../../src/sequence/v2/roots";
 import { MarkEdit, MarkOp } from "../../src/sequence/v2/marks";
+import { OrderPage } from "../../src/sequence/v2/order";
+import { type Key as Spot, Memory as Pages } from "../../src/sequence/v2/store";
+import { Tag } from "../../src/sequence/v2/tag";
+import { Text } from "../../src/sequence/v2/text";
+import { Hashes, type Item } from "../../src/sequence/v2/view";
 import type { EditForm, OpForm } from "../../src/sequence/v2/ops";
 import { Writer as Bytes } from "../../src/lib/writer";
 
 const encoder = new TextEncoder();
+
+/**
+ * Snapshot pages cross the wire: a rich text's order, view and mark pages as one version writes
+ * them, its runs carrying every field the run codec holds, an override with the floor it stands on
+ * among them. Each page is a line, its tree's pages top down.
+ */
+function pages(writer: Writer, line: (name: string, bytes: Uint8Array) => void): void {
+  const id = (clock: number) => new Id(writer, clock);
+  const text = Text.rich(3);
+  const ops: OpForm[] = [
+    { kind: "text", op: { kind: "insert", left: undefined, first: id(1), text: "héllo" } },
+    { kind: "text", op: { kind: "insert", left: id(2), first: id(10), text: "ab" } },
+    { kind: "mark", op: new MarkOp({ first: id(1), last: id(2) }, "b", true) },
+    { kind: "text", op: { kind: "delete", interval: { first: id(4), last: id(4) } } },
+  ];
+  ops.forEach((op, at) => text.apply(op, new Tag(at + 1, 0), undefined));
+  text.order.update(0, 1, (run) => {
+    const extra = run.held();
+    extra.under = { kind: "after", id: id(9) };
+    extra.pin = 7;
+    extra.owner = Writer.deployment();
+    extra.authored = [...extra.authored, [writer, 3]];
+  });
+  text.order.update(5, 6, (run) => {
+    const extra = run.held();
+    extra.under = { kind: "start" };
+    extra.pin = 3;
+    extra.item = id(30);
+    extra.next = id(31);
+    extra.latest = id(32);
+    extra.retracted = new Tag(5, 1);
+  });
+  const memory = new Pages();
+  memory.stamp(1);
+  const roots = text.persist(memory, new Hashes());
+  const top = (item: Item | undefined): Spot | undefined =>
+    item?.node.kind === "page" ? item.node.key : undefined;
+  const trees: (readonly [string, Spot | undefined])[] = [
+    ["order", roots.order?.key],
+    ["view", top(roots.view)],
+    ["marks", top(roots.marks)],
+  ];
+  for (const [tree, key] of trees) {
+    const stack: Spot[] = key === undefined ? [] : [key];
+    let at = 0;
+    for (;;) {
+      const next = stack.pop();
+      if (next === undefined) break;
+      const page = memory.read(next);
+      line(`page.${tree}.${at}`, page.encode());
+      at += 1;
+      if (page instanceof OrderPage) {
+        if (page.body.kind === "branch")
+          for (const child of [...page.body.children].reverse()) stack.push(child.key);
+      } else
+        for (const item of [...page.items].reverse())
+          if (item.node.kind === "page") stack.push(item.node.key);
+    }
+  }
+}
 
 export async function frames(): Promise<string[]> {
   const lines: string[] = [];
@@ -102,11 +168,11 @@ export async function frames(): Promise<string[]> {
   ];
   // A text's edits in the v2 record form: an insert by its origins, a framed range.
   const resolved = [
-    new Resolved(0, {
+    new Resolved([], {
       kind: "text",
       edit: { kind: "insert", left: id(1), right: id(4), first: id(100), text: "hé" },
     }),
-    new Resolved(0, {
+    new Resolved([], {
       kind: "text",
       edit: { kind: "delete", range: { first: id(1), last: id(3), frame: 1 } },
     }),
@@ -189,15 +255,15 @@ export async function frames(): Promise<string[]> {
     root: new Uint8Array(32).fill(9),
     ops: [],
     resolved: [
-      new Canonical(0, {
+      new Canonical([], {
         kind: "text",
         op: { kind: "insert", left: undefined, first: id(1), text: "ab" },
       }),
-      new Canonical(0, {
+      new Canonical([], {
         kind: "text",
         op: { kind: "delete", interval: { first: id(2), last: id(2) } },
       }),
-      new Canonical(0, { kind: "drop", runs: [[id(9), 3]] }),
+      new Canonical([], { kind: "drop", runs: [[id(9), 3]] }),
     ],
   };
   line("entry.text", encodeEntry(decodeEntry(encodeEntry(typed))));
@@ -211,8 +277,11 @@ export async function frames(): Promise<string[]> {
   });
   line("head.text", head);
   line("head.resolved", resolvedBytes(decodeHead(head).resolved));
-  // Every other kind's v2 forms, each in a container of its own: what a record and an entry
-  // carry once every kind is resolved (wave 3).
+  // Every other kind's v2 forms, each in a container of its own, named by its path: a map's
+  // key, or a key under a tree node, what a record and an entry carry once every kind is
+  // resolved (wave 3).
+  const path = (at: number): Path =>
+    at % 2 === 1 ? [{ key: `c${at}` }] : [{ key: "blocks" }, { item: id(at) }, { key: "content" }];
   const kinds: EditForm[] = [
     { kind: "mark", edit: new MarkEdit({ first: id(1), last: id(2), frame: 0 }, "b", true) },
     { kind: "mark", edit: new MarkEdit({ first: id(3), last: id(3), frame: 1 }, "b", undefined) },
@@ -246,7 +315,9 @@ export async function frames(): Promise<string[]> {
     { kind: "keyed", edit: { kind: "cell", value: null } },
     { kind: "keyed", edit: { kind: "clear" } },
   ];
-  const read = decodeResolved(resolvedBytes(kinds.map((form, at) => new Resolved(at + 1, form))));
+  const read = decodeResolved(
+    resolvedBytes(kinds.map((form, at) => new Resolved(path(at + 1), form))),
+  );
   line("edits.kinds", resolvedBytes(read));
   lines.push(`minted.kinds ${read.reduce((sum, edit) => sum + edit.minted, 0)}`);
   const forms: OpForm[] = [
@@ -258,8 +329,8 @@ export async function frames(): Promise<string[]> {
         parent: item,
         left: id(5),
         items: [
-          [id(20), 2n],
-          [id(5), undefined],
+          [id(20), { kind: "value", value: 2n }],
+          [id(5), { kind: "item", item: id(4) }],
         ],
       },
     },
@@ -286,7 +357,7 @@ export async function frames(): Promise<string[]> {
           headOf: undefined,
           root: new Uint8Array(32).fill(8),
           ops: [],
-          resolved: forms.map((form, at) => new Canonical(at + 1, form)),
+          resolved: forms.map((form, at) => new Canonical(path(at + 1), form)),
         }),
       ),
     ),
@@ -335,6 +406,7 @@ export async function frames(): Promise<string[]> {
   });
   line("roots", roots);
   line("roots.read", encodeRoots(decodeRoots(roots)));
+  pages(writer, line);
   const answers: Answer[] = [
     { kind: "merge", counter: 1 },
     { kind: "head", counter: 2 },

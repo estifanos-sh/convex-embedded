@@ -64,6 +64,11 @@ export class Deployment {
   readonly #checkpoints = new Map<number, State>();
   work: Work = { rows: 0, events: 0 };
   readonly tally: Tally = { rebuilt: 0, fixups: 0, cycles: 0, depth: 0 };
+  /**
+   * The last push's settled record, whether it merged, and the value of the `B` it ran on: what
+   * the v2 candidate is held to.
+   */
+  last: readonly [Own, boolean, Value] | undefined;
 
   constructor(readonly kind: Kind) {
     this.head = new State(kind);
@@ -129,8 +134,10 @@ export class Deployment {
       pinned = start;
       view = state;
     }
-    const written = run(view.render([]));
+    const rendered = view.render([]);
+    const written = run(rendered);
     const compiled = Diff.edits(view, written, writer, record.clock);
+    this.last = undefined;
     if (compiled.length === 0) return ["none", undefined];
     // A positional edit names a place in the view it was authored on: it merges only on a `B`
     // with that view's root (§4.4).
@@ -151,6 +158,7 @@ export class Deployment {
           edits: Diff.edits(view, written, author, 0),
           fixes,
         };
+    this.last = [own, merged, rendered];
     const ops: Canon[] = [];
     if (pinned !== undefined) {
       const lanes = new Lanes(pinned, writer);
@@ -219,6 +227,13 @@ export class Device {
 
   get pending(): number {
     return this.#pending.length;
+  }
+
+  /** The device's pin: the lowest base among its unresolved records, or the seq it holds. */
+  get pin(): number {
+    let pin = this.seq;
+    for (const held of this.#pending) pin = Math.min(pin, field(held.record).base);
+    return pin;
   }
 
   #own(pending: Pending): Own {

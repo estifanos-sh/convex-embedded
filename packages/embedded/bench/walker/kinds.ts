@@ -16,6 +16,7 @@ import { encodeEntry, encodeRecord, type Entry, type Record } from "../../src/se
 import type { Kind } from "../../src/sequence/schema";
 import { Values } from "../../src/sequence/values";
 import { Apps } from "./apps";
+import { Candidate } from "./fields";
 import { Deployment, Device, field, type Outcome, short } from "./sim";
 
 const compareBytes = Values.bytes;
@@ -74,6 +75,8 @@ const writer = (index: number): Writer => Writer.replica(`kinds replica-${index}
 
 class Run {
   readonly lines: string[] = [];
+  /** The v2 field held to the deployment record for record (`kinds v2`). */
+  fields: Candidate | undefined;
   readonly #tally = new Map<Outcome, number>();
   readonly deployment: Deployment;
   readonly devices: Device[];
@@ -117,6 +120,17 @@ class Run {
       (value) => Apps.mutate(this.kind, value, used),
     );
     this.#tally.set(outcome, (this.#tally.get(outcome) ?? 0) + 1);
+    const last = this.deployment.last;
+    if (this.fields !== undefined && entry !== undefined && last !== undefined)
+      this.fields.push(
+        (this.devices[device] as Device).writer,
+        record.counter,
+        field(record).base,
+        last[0],
+        last[2],
+        [entry.seq, entry.ops, entry.root, entry.headOf !== undefined],
+        [this.deployment.head.render([]), this.deployment.head.retracted],
+      );
     if (entry !== undefined) {
       this.lines.push(
         `push d=${device} c=${record.counter} ${outcome} seq=${entry.seq} entry=${short(encodeEntry(entry))} root=${short(entry.root)}`,
@@ -179,7 +193,70 @@ class Run {
   }
 }
 
+/** Placements between two collections in a `kinds v2` run. */
+const COLLECT = 8;
+
 export class Kinds {
+  /**
+   * Run each history as `run` does with the v2 field beside the deployment, record for record
+   * (`fields.ts`), every eighth push expiring each writer's overrides at its pin and collecting at
+   * the lowest: the candidate's lines, then its gates, as the Rust half prints them.
+   */
+  static v2(paths: readonly string[]): boolean {
+    let failed = false;
+    for (const path of paths) {
+      const loaded = JSON.parse(readFileSync(path, "utf8")) as {
+        readonly kind: string;
+        readonly writers: number;
+        readonly steps: readonly (readonly number[])[];
+      };
+      const schema = named(loaded.kind);
+      if (schema === undefined) throw new EmbeddedInvariantError(`no schema ${loaded.kind}`);
+      const run = new Run(loaded.kind, loaded.writers);
+      const candidate = new Candidate(schema);
+      candidate.trace = [];
+      run.fields = candidate;
+      let pushes = 0;
+      let broke: number | undefined;
+      for (let at = 0; at < loaded.steps.length; at++) {
+        const step = loaded.steps[at] ?? [];
+        try {
+          run.step(step);
+        } catch (error) {
+          process.stderr.write(
+            `${path} step ${at}: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+          broke = at;
+          break;
+        }
+        if (step[0] !== 1) continue;
+        pushes += 1;
+        if (pushes % COLLECT === 0 && process.env["NOCOLLECT"] === undefined) {
+          const pins = run.devices.map((device) => [device.writer, device.pin] as const);
+          candidate.expire(pins);
+          candidate.collect(Math.min(...pins.map(([, pin]) => pin)));
+        }
+      }
+      if (broke === undefined)
+        try {
+          run.finish();
+        } catch (error) {
+          process.stderr.write(
+            `${path} finish: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+          broke = loaded.steps.length;
+        }
+      const lines = [...(candidate.trace ?? [])];
+      if (broke !== undefined) lines.push(`error step ${broke}`);
+      lines.push(candidate.summary());
+      for (const [gate, first] of candidate.gates.firsts)
+        process.stderr.write(`${path} ${gate}: ${first}\n`);
+      failed ||= broke !== undefined || candidate.failed;
+      for (const line of lines) process.stdout.write(`${path} ${line}\n`);
+    }
+    return !failed;
+  }
+
   /** Run each history; every line prefixed with its path, as the Rust half prints it. */
   static run(paths: readonly string[]): boolean {
     let failed = false;

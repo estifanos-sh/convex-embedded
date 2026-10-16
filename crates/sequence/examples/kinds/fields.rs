@@ -125,6 +125,9 @@ pub(crate) struct Candidate {
     hashes: Hashes,
     pub(crate) gates: Gates,
     pub(crate) spent: crate::Spent,
+    /// One line per placement, collection and expiry (`kinds v2`), which `bench/walker.ts kinds
+    /// v2` prints the same.
+    pub(crate) trace: Option<Vec<String>>,
 }
 
 fn mapped(ids: &HashMap<Id, Id>, id: &Id) -> Id {
@@ -189,6 +192,7 @@ impl Candidate {
             hashes: Hashes::default(),
             gates: Gates::default(),
             spent: crate::Spent::default(),
+            trace: None,
         })
     }
 
@@ -469,6 +473,28 @@ impl Candidate {
             }
         }
         let rooted = self.head.root(&mut self.hashes);
+        if let Some(trace) = &mut self.trace {
+            let mut bytes = value::Writer::new();
+            for (path, placed) in &placed {
+                Op {
+                    path: path.clone(),
+                    form: placed.op.clone(),
+                }
+                .write(&mut bytes);
+            }
+            let value = self
+                .head
+                .value()
+                .map_or_else(|_| Vec::new(), |value| value.encode());
+            trace.push(format!(
+                "v2 seq={seq} ops={} root={} value={}",
+                crate::sim::short(&bytes.finish()),
+                rooted
+                    .as_ref()
+                    .map_or_else(|_| "error".to_owned(), |root| crate::sim::short(root)),
+                crate::sim::short(&value)
+            ));
+        }
         let follows = self.follower.root(&mut Hashes::default());
         match (&rooted, &follows) {
             (Ok(ours), Ok(followed)) if ours == followed => {}
@@ -588,6 +614,7 @@ impl Candidate {
         let Ok(list) = self.head.list_mut(&path) else {
             return;
         };
+        let before = (self.gates.drops, self.gates.purges, self.gates.kept);
         for (first, len) in drops {
             if let Err(error) = list.drop_ids(&first, len, head) {
                 self.gates.errors += 1;
@@ -605,11 +632,20 @@ impl Candidate {
                 }
             }
         }
+        if let Some(trace) = &mut self.trace {
+            trace.push(format!(
+                "v2 collect head={head} floor={floor} drops={} purges={} kept={}",
+                self.gates.drops - before.0,
+                self.gates.purges - before.1,
+                self.gates.kept - before.2
+            ));
+        }
         self.versions.insert(head, self.head.clone());
     }
 
     /// Expire each writer's overrides and FIX 4 marks its pin has reached.
     pub(crate) fn expire(&mut self, pins: &HashMap<Writer, u64>) {
+        let before = self.gates.expired;
         for (writer, pin) in pins {
             match self.head.expire(*writer, *pin) {
                 Ok(gone) => self.gates.expired += gone as u64,
@@ -619,7 +655,54 @@ impl Candidate {
                 }
             }
         }
+        if let Some(trace) = &mut self.trace {
+            trace.push(format!(
+                "v2 expire seq={} gone={}",
+                self.seq,
+                self.gates.expired - before
+            ));
+        }
         self.versions.insert(self.seq, self.head.clone());
+    }
+
+    /// The gates' counts, as `kinds v2` ends a history's trace.
+    pub(crate) fn summary(&self) -> String {
+        let g = &self.gates;
+        format!(
+            "v2 end placements={} b={}/{} ops={} renders={} follower={} roots={}/{} errors={} expired={} drops={} purges={} kept={} g4={}/{} flags={}/{} breaks={}",
+            g.placements,
+            g.b_checked - g.b_mismatches,
+            g.b_checked,
+            g.mismatches,
+            g.renders,
+            g.follower,
+            g.oracle_roots - g.oracle_root_mismatches,
+            g.oracle_roots,
+            g.errors,
+            g.expired,
+            g.drops,
+            g.purges,
+            g.kept,
+            g.retraction_checks - g.wrong,
+            g.retraction_checks,
+            g.flags_max,
+            g.eager_max,
+            g.flag_breaks
+        )
+    }
+
+    /// Whether a gate failed: what `kinds v2` fails a history on.
+    pub(crate) fn failed(&self) -> bool {
+        let g = &self.gates;
+        g.b_mismatches
+            + g.mismatches
+            + g.renders
+            + g.follower
+            + g.oracle_root_mismatches
+            + g.errors
+            + g.wrong
+            + g.flag_breaks
+            > 0
     }
 
     /// G4: every item a tree holds against the oracle's eager retracted set.

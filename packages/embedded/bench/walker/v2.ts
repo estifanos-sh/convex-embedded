@@ -349,7 +349,7 @@ export class Race {
         const other = b[at];
         return (
           other !== undefined &&
-          Hex.encode(new Op(0, op).encode()) === Hex.encode(new Op(0, other).encode())
+          Hex.encode(new Op([], op).encode()) === Hex.encode(new Op([], other).encode())
         );
       })
     );
@@ -429,7 +429,7 @@ export class Race {
     let ops = 0;
     for (const entry of race.entries) {
       for (const op of entry.ops) {
-        digest.bytes(new Op(0, op).encode());
+        digest.bytes(new Op([], op).encode());
         ops += 1;
       }
       digest.bytes([0xff]);
@@ -438,7 +438,7 @@ export class Race {
         digest.bytes([len >>> 24, (len >>> 16) & 0xff, (len >>> 8) & 0xff, len & 0xff]);
       }
       for (const edit of entry.rec.edits)
-        edits.bytes(Bytes.encode((out) => new Edit(0, edit).write(out)));
+        edits.bytes(Bytes.encode((out) => new Edit([], edit).write(out)));
       edits.bytes([0xff]);
     }
     const head = rich ? Race.#value(race.text.value()) : race.text.render();

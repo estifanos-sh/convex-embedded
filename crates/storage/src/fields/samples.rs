@@ -1,4 +1,4 @@
-use sequence::v2::{EditForm, Hashes, Interval, OpForm, Range, Tag, TextEdit, TextOp};
+use sequence::v2::{EditForm, Hashes, Interval, OpForm, Range, Tag, TextEdit, TextOp, Under};
 use sequence::{direct, v2, Diff, Edit, Fix, Id, Kind, Own, Record, Row, State, Step, Writer};
 use value::{Object, Value};
 
@@ -132,6 +132,14 @@ impl Samples {
             text: "héllo".to_owned(),
         };
         text.apply(&OpForm::Text(insert), Tag::new(1, 0), None)
+            .map_err(engine)?;
+        // An override's branch of the run's codec, with the floor it stands on.
+        text.order
+            .update(0, 1, &mut |run| {
+                let extra = run.extra();
+                extra.under = Some(Under::Start);
+                extra.pin = 1;
+            })
             .map_err(engine)?;
         let mut paged = Paged::new(keys, &prefix, 1);
         paged.stamp(1);

@@ -1,6 +1,7 @@
 /**
  * The record and canonical forms of every kind (architecture v2 §4, §7): an edit or op names its
- * container by the field's handle for it, then its kind's form. A record's edits are resolved
+ * container by its path (`step*`, protocol §2.1; the field's root is the empty path, so a text's
+ * bytes are a container varint of 0, as before), then its kind's form. A record's edits are resolved
  * identities; an entry's ops are id form, with ranks gone from the wire. A drop
  * (`0x0F count (first u64(len))*`) takes id runs out of every view at its entry's seq (§8.3).
  * `crates/sequence/src/v2/ops.rs` is the same.
@@ -8,6 +9,7 @@
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import type { Id } from "../id";
+import { type Path, readPath, writePath } from "../op";
 import { Codec } from "./codec";
 import { ADD, ASSIGN, CELL, CLEAR, COUNT, Keyed, type KeyedEdit, REMOVE, UNSET } from "./keyed";
 import { List, type ListEdit, type ListOp, MOVE, PLACE, RETRACT, UNPLACE } from "./list";
@@ -32,12 +34,12 @@ const KEYED = [ASSIGN, UNSET, ADD, REMOVE, COUNT, CELL, CLEAR];
 
 export class Edit {
   constructor(
-    readonly container: number,
+    readonly path: Path,
     readonly form: EditForm,
   ) {}
 
   write(out: Bytes): void {
-    out.count(this.container);
+    writePath(out, this.path);
     const form = this.form;
     switch (form.kind) {
       case "text":
@@ -55,15 +57,15 @@ export class Edit {
   }
 
   static read(reader: Reader): Edit {
-    const container = Codec.u32(reader, "a container");
+    const path = readPath(reader);
     const tag = reader.byte();
     if (tag === INSERT || tag === DELETE)
-      return new Edit(container, { kind: "text", edit: Text.readEdit(tag, reader) });
-    if (tag === MARK) return new Edit(container, { kind: "mark", edit: MarkEdit.read(reader) });
+      return new Edit(path, { kind: "text", edit: Text.readEdit(tag, reader) });
+    if (tag === MARK) return new Edit(path, { kind: "mark", edit: MarkEdit.read(reader) });
     if (tag === PLACE || tag === RETRACT || tag === MOVE)
-      return new Edit(container, { kind: "list", edit: List.readEdit(tag, reader) });
+      return new Edit(path, { kind: "list", edit: List.readEdit(tag, reader) });
     if (KEYED.includes(tag))
-      return new Edit(container, { kind: "keyed", edit: Keyed.read(tag, reader) });
+      return new Edit(path, { kind: "keyed", edit: Keyed.read(tag, reader) });
     return reader.refuse("an edit");
   }
 
@@ -78,12 +80,12 @@ export class Edit {
 
 export class Op {
   constructor(
-    readonly container: number,
+    readonly path: Path,
     readonly form: OpForm,
   ) {}
 
   write(out: Bytes): void {
-    out.count(this.container);
+    writePath(out, this.path);
     const form = this.form;
     switch (form.kind) {
       case "text":
@@ -109,15 +111,14 @@ export class Op {
   }
 
   static read(reader: Reader): Op {
-    const container = Codec.u32(reader, "a container");
+    const path = readPath(reader);
     const tag = reader.byte();
     if (tag === INSERT || tag === DELETE)
-      return new Op(container, { kind: "text", op: Text.readOp(tag, reader) });
-    if (tag === MARK) return new Op(container, { kind: "mark", op: MarkOp.read(reader) });
+      return new Op(path, { kind: "text", op: Text.readOp(tag, reader) });
+    if (tag === MARK) return new Op(path, { kind: "mark", op: MarkOp.read(reader) });
     if (tag === PLACE || tag === RETRACT || tag === UNPLACE)
-      return new Op(container, { kind: "list", op: List.readOp(tag, reader) });
-    if (KEYED.includes(tag))
-      return new Op(container, { kind: "keyed", op: Keyed.read(tag, reader) });
+      return new Op(path, { kind: "list", op: List.readOp(tag, reader) });
+    if (KEYED.includes(tag)) return new Op(path, { kind: "keyed", op: Keyed.read(tag, reader) });
     if (tag === DROP) {
       const count = reader.count();
       const runs: (readonly [Id, number])[] = [];
@@ -125,7 +126,7 @@ export class Op {
         const first = Codec.readId(reader);
         runs.push([first, Codec.u32(reader, "a run length")]);
       }
-      return new Op(container, { kind: "drop", runs });
+      return new Op(path, { kind: "drop", runs });
     }
     return reader.refuse("an op");
   }

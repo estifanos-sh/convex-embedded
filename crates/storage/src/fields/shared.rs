@@ -74,6 +74,7 @@ fn index(text: &mut Text) -> Result<(), StorageError> {
                 first: run.first,
                 under,
                 placed: run.placed,
+                pin: run.extra.as_ref().map_or(0, |extra| extra.pin),
             });
         }
         for (writer, seq) in run.authored() {
