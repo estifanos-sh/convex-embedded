@@ -102,7 +102,11 @@ impl Rows {
         while input.at() < rows.len() {
             let id = text.string(&mut input)?;
             let creation_time = input.f64()?;
-            let part = input.slice()?;
+            let length = u32::from_le_bytes(input.array::<4>()?);
+            let part = input.take(
+                usize::try_from(length)
+                    .map_err(|_| input.refusal_at(input.at(), "a row's length"))?,
+            )?;
             let mut row = Reader::new(part);
             slots.clear();
             let width = shape.len().div_ceil(8);

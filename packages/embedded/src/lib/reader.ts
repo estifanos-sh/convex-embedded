@@ -94,6 +94,17 @@ export class Reader {
     return this.at + length;
   }
 
+  /** The length of a part framed in four little-endian bytes, read, and where it ends. */
+  framed(): number {
+    const start = this.at;
+    if (start + 4 > this.message.length) this.fault("truncated", "a part's length");
+    const length = this.view.getUint32(start, true);
+    this.at = start + 4;
+    if (length > this.message.length - this.at)
+      this.fault("truncated", "a part within the message");
+    return this.at + length;
+  }
+
   /** Refuses unless the nested part ending at `end` was read to exactly there. */
   reach(end: number): void {
     if (this.at !== end) this.refuse("the end of a nested part");

@@ -375,18 +375,18 @@ const TEXT_LENGTH: usize = 4;
 /// row's id and string values, its length first as four little-endian bytes, which a JavaScript
 /// reader decodes in one call where one call a string costs it several times as much; then each
 /// row, its id as its length in bytes and in UTF-16 units, its creation time, and its fields as
-/// its table's [`Shape`] writes them, length first, but each string value as its tag and those
-/// two lengths, its text in the page's, in the order the row holds them.
+/// its table's [`Shape`] writes them, their length first as four little-endian bytes, but each
+/// string value as its tag and those two lengths, its text in the page's, in the order the row
+/// holds them.
 ///
-/// The text's length has a fixed width so the text is written where the page ends up: finishing
-/// the page fills in the length, and the answer writes the text and then the rows from the
-/// buffers they were built in.
+/// The text's length and each row's have a fixed width so each is written where the page ends
+/// up: a row is copied into the rows once, its length filled in after it, finishing the page fills
+/// in the text's, and the answer writes the text and then the rows from the buffers they were
+/// built in.
 pub(crate) struct Records {
     /// The text's length, then the text.
     text: Vec<u8>,
     rows: Vec<u8>,
-    /// The row being written, whose length frames it: one buffer every row reuses.
-    row: Vec<u8>,
 }
 
 impl Default for Records {
@@ -394,7 +394,6 @@ impl Default for Records {
         Self {
             text: vec![0; TEXT_LENGTH],
             rows: Vec::new(),
-            row: Vec::new(),
         }
     }
 }
@@ -409,34 +408,36 @@ impl Records {
         creation_time: f64,
         bytes: &[u8],
     ) -> Result<usize, Refusal> {
-        let Self { text, rows, row } = self;
+        let Self { text, rows } = self;
         Self::text(rows, text, id.as_bytes());
         rows.extend_from_slice(&creation_time.to_le_bytes());
-        row.clear();
+        let framed = rows.len();
+        rows.extend_from_slice(&[0; 4]);
         let width = names.len().div_ceil(8);
         let bitmap = bytes.get(..width).unwrap_or_default();
         let mut input = Reader::new(bytes);
         for _ in 0..width {
-            row.push(input.byte()?);
+            rows.push(input.byte()?);
         }
         let mut size = 2;
         for (index, name) in names.iter().enumerate() {
             if bitmap[index / 8] & (1 << (index % 8)) != 0 {
-                size += name.len() + 1 + Self::value(&mut input, bytes, row, text)?;
+                size += name.len() + 1 + Self::value(&mut input, bytes, rows, text)?;
             }
         }
         let at = input.at();
         let extras = input.count()?;
-        row.extend_from_slice(&bytes[at..input.at()]);
+        rows.extend_from_slice(&bytes[at..input.at()]);
         for _ in 0..extras {
             let at = input.at();
             size += input.slice()?.len() + 1;
-            row.extend_from_slice(&bytes[at..input.at()]);
-            size += Self::value(&mut input, bytes, row, text)?;
+            rows.extend_from_slice(&bytes[at..input.at()]);
+            size += Self::value(&mut input, bytes, rows, text)?;
         }
         input.finish()?;
-        Self::count(rows, row.len());
-        rows.extend_from_slice(row);
+        let length = u32::try_from(rows.len() - framed - 4)
+            .map_err(|_| input.refusal_at(0, "a row within four gigabytes"))?;
+        rows[framed..framed + 4].copy_from_slice(&length.to_le_bytes());
         Ok(size)
     }
 

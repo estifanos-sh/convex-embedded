@@ -642,14 +642,17 @@ impl Block {
             }
             previous = entry.shared + entry.suffix.len();
             if entry.shared <= matched {
+                // One scan finds both the bytes the entry shares with `key` past its prefix and
+                // the first byte they differ at, which orders them.
                 let rest = key.get(entry.shared..).unwrap_or_default();
-                match entry.suffix.cmp(rest) {
+                let same = common(entry.suffix, rest);
+                match entry.suffix.get(same).cmp(&rest.get(same)) {
                     Ordering::Equal => {
                         visit(entry.value.map(|value| &self.entries()[value]));
                         return Ok(true);
                     }
                     Ordering::Greater => return Ok(false),
-                    Ordering::Less => matched = entry.shared + common(entry.suffix, rest),
+                    Ordering::Less => matched = entry.shared + same,
                 }
             }
             at = next;
