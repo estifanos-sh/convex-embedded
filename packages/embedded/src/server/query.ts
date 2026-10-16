@@ -22,7 +22,7 @@ import {
 } from "convex/values";
 
 import { changeValidator, mergeKindValidator, pullMergeValidator } from "../component/model";
-import { hashDocument } from "../lib/hash";
+import { hashDocument, omitFields } from "../lib/hash";
 import { Value } from "../runtime/value";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
@@ -605,7 +605,7 @@ export async function completeQueryRows(
     ));
   return {
     members: rows.map(({ table, rowId }) => ({ table, rowId })),
-    ...answerRows(hashed),
+    ...answerRows(rows, hashed),
     result: skeleton.result,
     resultRows: skeleton.resultRows,
   };
@@ -645,21 +645,25 @@ function matchResult(
 
 /**
  * A page's rows as the replica receives them, read from the rows alone: each row's lineage id and
- * each collaborative field's manifest are the sync state the row keeps.
+ * each collaborative field's manifest are the sync state the row keeps. Only the `sent` rows go,
+ * plain: the device renders a collaborative value from its own field store, which the feed keeps.
  */
-function answerRows(sent: readonly { row: QueryRow; plainHash: string }[]) {
+function answerRows(
+  rows: readonly QueryRow[],
+  sent: readonly { row: QueryRow; plainHash: string }[],
+) {
   const changes = sent.map(({ row, plainHash }) => {
     const lineage = row.sync?.lineage;
     return {
       op: "put" as const,
       table: row.table,
       rowId: row.rowId,
-      fields: row.fields,
+      fields: omitFields(row.fields, row.mergeFields),
       plainHash,
       ...(lineage === undefined || lineage === row.rowId ? {} : { lineage }),
     };
   });
-  const merge = sent.flatMap(({ row }) => {
+  const merge = rows.flatMap((row) => {
     const synced = new Map(row.sync?.fields.map((entry) => [entry.field, entry]));
     const disclosed = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
     return row.mergeFields.flatMap((field, index): Infer<typeof pullMergeValidator>[] => {

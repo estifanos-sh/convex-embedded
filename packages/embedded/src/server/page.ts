@@ -905,8 +905,7 @@ export class Page {
     const changed = run.rows.flatMap((row, index) => {
       const plainHash = members[index]?.hash;
       return plainHash !== undefined &&
-        (row.mergeFields.length > 0 ||
-          prior.get(memberKey(row.table, row.rowId))?.hash !== plainHash)
+        prior.get(memberKey(row.table, row.rowId))?.hash !== plainHash
         ? [{ row, plainHash }]
         : [];
     });
