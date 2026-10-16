@@ -1408,6 +1408,12 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
     let started = Instant::now();
     for step in 0..steps {
         let d = usize::try_from(random.below(writers))?;
+        if let (Some(kind), Some(candidate)) = (&event, &mut run.fields) {
+            if step % 10 == 5 && kind == "reopen" {
+                candidate.reopen();
+                fired += 1;
+            }
+        }
         if let Some(kind) = &event {
             if step % 10 == 5 {
                 for who in 0..run.devices.len() {
@@ -1539,7 +1545,7 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
         let g = &candidate.gates;
         let hashes = candidate.hashes();
         out.push(format!(
-            "g1 placements={} oracle-mismatches={} render-mismatches={} b={}/{} errors={} follower-mismatches={} oracle-roots={}/{} expired={} drops={} purges={} kept-latest={} g4 checks={} wrong={} flags-max={} eager-max={} flag-breaks={} hashes(leaves/pages)={}/{} ({:.1} s)",
+            "g1 placements={} oracle-mismatches={} render-mismatches={} b={}/{} errors={} follower-mismatches={} oracle-roots={}/{} expired={} drops={} purges={} kept-latest={} reopens={fired} pages-written={} reopen-differing={} g4 checks={} wrong={} flags-max={} eager-max={} flag-breaks={} hashes(leaves/pages)={}/{} ({:.1} s)",
             g.placements,
             g.mismatches,
             g.renders,
@@ -1553,6 +1559,8 @@ fn pipe(kind: &str, seed: u64, steps: u64, writers: u64, k: u64) -> Result<Vec<S
             g.drops,
             g.purges,
             g.kept,
+            g.pages,
+            g.reopen_differ,
             g.retraction_checks,
             g.wrong,
             g.flags_max,

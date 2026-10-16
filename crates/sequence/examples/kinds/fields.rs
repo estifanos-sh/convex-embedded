@@ -20,11 +20,51 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sequence::v2::{
-    known, Content, Field, Frame, Hashes, KeyedEdit, ListOp, Mint, Op, OpForm, Order, Placed,
-    Placing, Tag, TextOp, FOLD,
+    known, Content, Field, Frame, Hashes, KeyedEdit, ListOp, Memory, Mint, Op, OpForm, Order,
+    Placed, Placing, Tag, TextOp, FOLD,
 };
 use sequence::{Canon, Change, Edit, Id, Kind, Op as Old, Own, Path, Step, Writer};
 use value::{Object, Value};
+
+/// A page store that keeps each page as its bytes decode, and counts the pages whose bytes do
+/// not come back the same.
+#[derive(Default)]
+struct Coded {
+    memory: Memory,
+    differ: u64,
+}
+
+impl sequence::v2::Nodes for Coded {
+    fn read(
+        &self,
+        key: &sequence::v2::Key,
+    ) -> Result<std::sync::Arc<sequence::v2::Page>, sequence::Error> {
+        self.memory.read(key)
+    }
+
+    fn write(&mut self, page: sequence::v2::Page) -> Result<sequence::v2::Key, sequence::Error> {
+        let bytes = page.encode();
+        let read = match &page {
+            sequence::v2::Page::Order(_) => {
+                sequence::v2::OrderPage::decode(&bytes).map(sequence::v2::Page::Order)
+            }
+            sequence::v2::Page::View(_) => {
+                sequence::v2::ViewPage::decode(&bytes).map(sequence::v2::Page::View)
+            }
+        };
+        match read {
+            Ok(read) if read.encode() == bytes => self.memory.write(read),
+            _ => {
+                self.differ += 1;
+                self.memory.write(page)
+            }
+        }
+    }
+
+    fn retire(&mut self, key: &sequence::v2::Key) -> Result<(), sequence::Error> {
+        self.memory.retire(key)
+    }
+}
 
 /// A merged record as the candidate keeps it for later folds.
 #[derive(Clone)]
@@ -52,6 +92,9 @@ pub(crate) struct Gates {
     pub(crate) drops: u64,
     pub(crate) purges: u64,
     pub(crate) kept: u64,
+    /// Pages the reopens wrote, and reopened fields that did not hold what the head did.
+    pub(crate) pages: u64,
+    pub(crate) reopen_differ: u64,
     pub(crate) retraction_checks: u64,
     pub(crate) wrong: u64,
     pub(crate) flags_max: u64,
@@ -133,6 +176,8 @@ pub(crate) struct Candidate {
     seq: u64,
     /// Each placed row's base, for the drop rule's `low`.
     bases: Vec<u64>,
+    /// The pages the head's reopens wrote, every version kept, each through its codec.
+    store: Coded,
     hashes: Hashes,
     pub(crate) gates: Gates,
     pub(crate) spent: crate::Spent,
@@ -202,6 +247,7 @@ impl Candidate {
             relocations: HashSet::new(),
             seq: 0,
             bases: Vec::new(),
+            store: Coded::default(),
             hashes: Hashes::default(),
             gates: Gates::default(),
             spent: crate::Spent::default(),
@@ -574,6 +620,61 @@ impl Candidate {
         self.seq = seq;
         self.bases.push(base);
         self.versions.insert(seq, self.head.clone());
+    }
+
+    /// The head written to pages (the pages changed since its last reopen, at the head's seq)
+    /// and opened from them again, as a reopened store opens its field: the reopened field
+    /// must render, root and hold its lists as the head did, and it carries on as the head.
+    pub(crate) fn reopen(&mut self) {
+        self.store.memory.stamp(self.seq);
+        let (_, writes) = self.store.memory.counts();
+        let mut hashes = Hashes::default();
+        let tops = match self.head.persist(&mut self.store, &mut hashes) {
+            Ok(tops) => tops,
+            Err(error) => {
+                self.gates.errors += 1;
+                self.gates.fail("error", format!("persist: {error}"));
+                return;
+            }
+        };
+        self.gates.pages += self.store.memory.counts().1 - writes;
+        self.gates.reopen_differ += std::mem::take(&mut self.store.differ);
+        let mut opened = match Field::open(&self.kind, &self.store, &tops) {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.gates.reopen_differ += 1;
+                self.gates
+                    .fail("reopen", format!("open at {}: {error}", self.seq));
+                return;
+            }
+        };
+        let same = opened.value().ok() == self.head.value().ok()
+            && opened.root(&mut Hashes::default()).ok()
+                == self.head.root(&mut Hashes::default()).ok()
+            && self.list_path().is_none_or(|path| {
+                let runs = |field: &Field| {
+                    field.list(&path).ok().map(|list| {
+                        list.siblings()
+                            .map(|sibling| {
+                                (
+                                    sibling.parent,
+                                    (sibling.order.runs().ok(), sibling.overrides.len()),
+                                )
+                            })
+                            .collect::<BTreeMap<_, _>>()
+                    })
+                };
+                runs(&opened) == runs(&self.head)
+            });
+        if same {
+            self.head = opened;
+        } else {
+            self.gates.reopen_differ += 1;
+            self.gates.fail(
+                "reopen",
+                format!("a reopen at {} holds otherwise", self.seq),
+            );
+        }
     }
 
     /// The list or tree a schema holds, where it does.
