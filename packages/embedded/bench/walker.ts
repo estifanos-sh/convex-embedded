@@ -29,6 +29,8 @@
  *   after that one resolved, and answers whether it merged (§3.5);
  * - `v2 below <records> <call> <trace.json>...` has a device push records that stood below the
  *   floor, a call at a time, after the text they read was rewritten, dropped and purged (§8.3);
+ * - `v2 kindcost <list|tree|doc> <size>...` seeds a field of each size and counts what one write of
+ *   each shape spends reading its `B`, compiling, placing and collecting (`walker/kindcost.ts`);
  * - `v2 kinds3 <kind> <writers> <steps> <every> <seed>...` types a field of another kind through the
  *   component's path (`Base`, `Compile`, `Composite`) over an in-memory deployment, devices on the
  *   v2 `Field`; every device must end on the head (`walker/composite.ts`);
@@ -49,6 +51,7 @@ import { WASI } from "node:wasi";
 import { frames } from "./walker/frames";
 import { cost as kindsCost, Kinds } from "./walker/kinds";
 import { Chains } from "./walker/chains";
+import { KindCost } from "./walker/kindcost";
 import { MarkCost } from "./walker/markcost";
 import { Simulation } from "./walker/component";
 import { Kinds3 } from "./walker/composite";
@@ -116,6 +119,11 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
     process.stdout.write(
       `${JSON.stringify(await Kinds3.run(kind ?? "", Number(writers), Number(steps), Number(every), Number(seed), Number(process.env.EMBEDDED_DIVERGE ?? 0)))}\n`,
     );
+} else if (command === "v2" && rest[0] === "kindcost" && rest.length > 2) {
+  const [, kind, ...sizes] = rest;
+  for (const size of sizes)
+    for (const row of await KindCost.run(kind ?? "", Number(size)))
+      process.stdout.write(`${JSON.stringify(row)}\n`);
 } else if (command === "v2" && rest[0] === "chains") {
   for (const line of Chains.lines()) process.stdout.write(`${line}\n`);
 } else if (command === "v2" && rest[0] === "marks") {

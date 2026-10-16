@@ -165,6 +165,7 @@ export class Mutation {
           first: replay.first,
           since: record.since,
           counter: Number(counter),
+          writes: record.fields.map(({ field }) => new TextDecoder().decode(field)),
         }),
       replay.ahead,
     );

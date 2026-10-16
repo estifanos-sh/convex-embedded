@@ -107,6 +107,7 @@ export class Base {
     batch: ReadonlyMap<string, Batched>,
     rooted = false,
     span?: Span,
+    whole = false,
   ): Promise<Based> {
     if (kind === undefined || Texts.of(kind) !== undefined) {
       // A field's reads share its branch and fold, which a read carries on from the last: reads of
@@ -122,7 +123,7 @@ export class Base {
     const before = this.#reading.get(field) ?? Promise.resolve();
     const read = before
       .catch(() => undefined)
-      .then(async () => await this.#field(field, kind, writer, base, span, batch));
+      .then(async () => await this.#field(field, kind, writer, base, span, batch, whole));
     this.#reading.set(field, read);
     const unsealed = await read;
     return { ...unsealed, token: this.seal(writer, field, unsealed) };
@@ -139,6 +140,7 @@ export class Base {
     base: number,
     span: Span | undefined,
     batch: ReadonlyMap<string, Batched>,
+    whole: boolean,
   ): Promise<Omit<Based, "token">> {
     const author = new Writer(writer);
     const composite = this.#composites.get(field) ?? new Composite(this.db, field, kind);
@@ -157,7 +159,7 @@ export class Base {
     );
     if (cursor !== undefined)
       throw new EmbeddedInvariantError("sequencer: a fold cursor of a field of another kind");
-    const { frame, field: held } = await composite.read(author, standing, folds, stand);
+    const { frame, field: held } = await composite.read(author, standing, folds, stand, whole);
     return {
       base: standing,
       state: Bytes.buffer(frame),

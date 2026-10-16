@@ -357,6 +357,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           since: number;
           writer: ArrayBuffer;
+          writes: Array<string>;
         },
         Array<{
           fields: Array<{

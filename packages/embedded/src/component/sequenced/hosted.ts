@@ -82,7 +82,17 @@ export class Hosted {
       }
       return { ...unsealed, token: base.seal(this.writer.bytes, this.field, unsealed) };
     }
-    return await base.read(this.field, this.kind, this.writer.bytes, doc.seq, [], new Map());
+    return await base.read(
+      this.field,
+      this.kind,
+      this.writer.bytes,
+      doc.seq,
+      [],
+      new Map(),
+      false,
+      undefined,
+      true,
+    );
   }
 
   /** Move the writer's admission past `counter` and the scalars it minted. */

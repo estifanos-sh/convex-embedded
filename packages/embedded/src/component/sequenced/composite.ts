@@ -52,6 +52,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         folded: number;
         readonly version: number;
         readonly field: Field;
+        /** The version's pages, every one read. */
+        readonly store: Store<D>;
         /**
          * The pages its frames wrote: a persist keeps the keys it wrote in the field's nodes, so a
          * later frame of the same `B` names them, and carries them too.
@@ -78,6 +80,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     standing: number,
     folds: readonly Folded[],
     stand: number | undefined,
+    whole: boolean,
   ): Promise<{ readonly frame: Uint8Array; readonly field: Field }> {
     let held = this.#held;
     if (
@@ -88,18 +91,31 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     ) {
       const kinds = new Kinds(this.db, this.name, this.kind);
       const version = await kinds.version(standing);
-      const { field } = await kinds.open(version);
+      const { field, store } = await kinds.open(version);
       const ancestors = await new Ancestry(this.db).of(writer);
       for (const row of await new Log(this.db, this.name).rows(version.seq, standing))
         Composite.step(field, writer, row, ancestors);
       if (stand !== undefined) Composite.expire(field, stand);
-      held = { standing, stand, folded: 0, version: version.seq, field, overlay: new Overlay() };
+      held = {
+        standing,
+        stand,
+        folded: 0,
+        version: version.seq,
+        field,
+        store,
+        overlay: new Overlay(),
+      };
       this.#held = held;
     }
     for (; held.folded < folds.length; held.folded++)
       Composite.fold(held.field, writer, folds[held.folded] as Folded, held.folded);
     return {
-      frame: Composite.frame(held.version, held.field, held.overlay),
+      frame: Composite.frame(
+        held.version,
+        held.field,
+        held.overlay,
+        whole ? held.store : undefined,
+      ),
       field: held.field,
     };
   }
@@ -166,16 +182,19 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * `B` as the compile receives it: the version it stands on, its tops once the pages it changed
    * are written to memory, and those pages, `u64(version) lp(tops) count (key ‖ lp(page))*`. Every
-   * other page is the version's, read by its key.
+   * other page is the version's: carried too when `store` holds them, the `B` of a field its record
+   * writes, so its compile reads none of them again in the push that read them; read by its key
+   * otherwise.
    */
   static frame(
     this: void,
     version: number,
     field: Field,
     overlay: Overlay = new Overlay(),
+    store?: Store,
   ): Uint8Array {
     const tops = field.clone().persist(overlay, new Hashes());
-    const written = overlay.written();
+    const written = [...overlay.written(), ...(store?.held() ?? [])];
     return Bytes2.encode((out) => {
       out.count(version);
       out.bytes(tops);

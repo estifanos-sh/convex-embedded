@@ -22,7 +22,7 @@ import { Retention } from "../../src/component/sequenced/retention";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Meter } from "../../src/component/meter";
 import { Apps } from "./apps";
-import { Deployment } from "./deployment";
+import { Deployment, type Spent } from "./deployment";
 import { named } from "./kinds";
 
 /** A device's record of the field, as it authored it on its overlay. */
@@ -136,9 +136,18 @@ export class Kinds3 {
 
   /** Device `w` authors `params`' mutation as a record, held until pushed. */
   author(w: number, params: readonly [number, number, number, number]): void {
+    this.write(w, (value) => Apps.mutate(this.name, value, params), params);
+  }
+
+  /** Device `w` authors `mutate`'s write of the value it shows as a record, held until pushed. */
+  write(
+    w: number,
+    mutate: (value: Value) => Value,
+    params: readonly [number, number, number, number] = [0, 0, 0, 0],
+  ): void {
     const device = this.devices[w] as Device;
     const overlay = device.overlay();
-    const written = Apps.mutate(this.name, overlay.value(), params);
+    const written = mutate(overlay.value());
     const changes = Diff.edits(overlay, written, device.writer, device.clock);
     const mint = new Mint(device.writer, device.clock);
     const edits = overlay.resolve(
@@ -169,16 +178,27 @@ export class Kinds3 {
   }
 
   /** Device `w` pushes every record it holds unpushed, one call. */
-  async push(w: number, from: number): Promise<void> {
+  async push(w: number, from: number): Promise<Spent> {
     const device = this.devices[w] as Device;
-    await this.deployment.run("push", async (ctx: MutationCtx) => {
+    const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) => {
       const base = new Base(ctx.db, SECRET);
       for (const rec of device.inflight.slice(from)) await this.#push(ctx, base, device, rec);
     });
+    return spent;
   }
 
-  async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
-    const read = await base.read(
+  /** What reading the `B` of every record device `w` holds unpushed spends, alone in a call. */
+  async base(w: number, from: number): Promise<Spent> {
+    const device = this.devices[w] as Device;
+    const { spent } = await this.deployment.run("B", async (ctx: MutationCtx) => {
+      const base = new Base(ctx.db, SECRET);
+      for (const rec of device.inflight.slice(from)) await this.#read(base, device, rec);
+    });
+    return spent;
+  }
+
+  async #read(base: Base, device: Device, rec: Rec): ReturnType<Base["read"]> {
+    return base.read(
       FIELD,
       this.kind,
       device.writer.bytes,
@@ -186,11 +206,13 @@ export class Kinds3 {
       [],
       new Map(),
       true,
-      {
-        since: rec.since,
-        counter: rec.counter,
-      },
+      { since: rec.since, counter: rec.counter },
+      true,
     );
+  }
+
+  async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
+    const read = await this.#read(base, device, rec);
     const record: Pushed = {
       counter: rec.counter,
       clock: rec.clock,
@@ -245,12 +267,14 @@ export class Kinds3 {
     }
   }
 
-  /** The sequencer places what is queued, collecting as it goes. */
-  async sequence(): Promise<void> {
+  /** The sequencer places what is queued, collecting as it goes; what each batch and collection spent. */
+  async sequence(): Promise<{ readonly batches: Spent[]; readonly collects: Spent[] }> {
+    const batches: Spent[] = [];
+    const collects: Spent[] = [];
     for (;;) {
       const queued = [...this.deployment.tables.table("queue").docs.values()];
-      if (queued.length === 0) return;
-      await this.deployment.run("batch", async (ctx: MutationCtx) => {
+      if (queued.length === 0) return { batches, collects };
+      const batch = await this.deployment.run("batch", async (ctx: MutationCtx) => {
         const doc = await ctx.db
           .query("heads")
           .withIndex("by_field", (q) => q.eq("field", FIELD))
@@ -264,11 +288,13 @@ export class Kinds3 {
         }
         await Composite.place(ctx, doc, this.kind, waiting, false);
       });
+      batches.push(batch.spent);
       this.deployment.jobs.length = 0;
       for (;;) {
-        const { result } = await this.deployment.run("collect", async (ctx: MutationCtx) =>
+        const { result, spent } = await this.deployment.run("collect", async (ctx: MutationCtx) =>
           new Retention(ctx).collect(FIELD, await new Floors(ctx.db).of(FIELD), new Meter(ctx)),
         );
+        collects.push(spent);
         if (!result) break;
       }
     }

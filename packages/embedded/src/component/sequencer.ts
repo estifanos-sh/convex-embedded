@@ -2,6 +2,7 @@ import { type Value, v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
+import { DocumentSize } from "../lib/size";
 import { Writer } from "../sequence/id";
 import { decodeResolved, encodeHead, recordCommands } from "../sequence/op";
 import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
@@ -121,18 +122,32 @@ export const prepare = query({
     const lineages = new Map<string, string>();
     const heads = new Map<string, number | null>();
     let costliest: Partial<Usage> = {};
+    // Each read travels in this answer and again as its record's run's argument: the reads ahead
+    // stay within half of what Convex takes as a function's arguments, and the rest are read in a
+    // later call.
+    let carried = 0;
     for (const [at, { rows, bases }] of records.entries()) {
       const record = claimed[at]?.record;
       if (answers[at] !== null || record === undefined) break;
       if (at > 0 && !(await meter.reserve(Meter.plus(Meter.STEP, costliest)))) break;
       const bound = new Map(bases.map(({ ref, base: seq }) => [ref, seq]));
-      const reader = new Reads(ctx.db, base, author, bound, pending, batch, lineages, heads, {
-        since: record.since,
-        counter: record.counter,
-      });
+      const reader = new Reads(
+        ctx.db,
+        base,
+        author,
+        bound,
+        pending,
+        batch,
+        lineages,
+        heads,
+        { since: record.since, counter: record.counter },
+        Reads.writes(record),
+      );
       const before = await meter.used();
       const read = await reader.read(rows);
       costliest = Meter.most(costliest, before, await meter.used());
+      carried += DocumentSize.value(read);
+      if (at > 0 && carried > LIMITS.functionArgumentBytes / 2) break;
       reads.push(read);
       reader.merged(record, read);
       pending.push(record.counter);
@@ -161,9 +176,11 @@ export const ahead = query({
     first: v.number(),
     since: v.number(),
     counter: v.number(),
+    /** The fields the record writes, by `fieldRef`. */
+    writes: v.array(v.string()),
   },
   returns: readValidator,
-  handler: async (ctx, { writer, rows, bases, pending, first, since, counter }) => {
+  handler: async (ctx, { writer, rows, bases, pending, first, since, counter, writes }) => {
     const bound = new Map(bases.map(({ ref, base }) => [ref, base]));
     const author = new Writer(Bytes.of(writer));
     const mates = Array.from({ length: Math.max(0, counter - first) }, (_, at) => first + at);
@@ -177,6 +194,7 @@ export const ahead = query({
       new Map(),
       new Map(),
       { since, counter },
+      new Set(writes),
     ).read(rows);
   },
 });

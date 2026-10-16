@@ -21,6 +21,7 @@ export class Missing extends Error {
 
 /** A row read, by its key: its page, and the row to stamp when a write replaces it. */
 interface Held {
+  readonly key: Key;
   readonly page: Page;
   readonly id: Id<Table>;
   /** Whether the row is the store's own space's, not the space it reads over. */
@@ -122,7 +123,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     this.bytes += row.data.byteLength;
     const data = Buffers.of(row.data);
     const page = key.position.tree === "order" ? OrderPage.decode(data) : ViewPage.decode(data);
-    this.#rows.set(key.key, { page, id: row._id, own });
+    this.#rows.set(key.key, { key, page, id: row._id, own });
     return page;
   }
 
@@ -173,6 +174,11 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
           : []
         : page.items.flatMap((item) => (item.node.kind === "page" ? [item.node.key] : []));
     return keys.filter((key, at) => at === 0 || keys[at - 1]?.key !== key.key);
+  }
+
+  /** Every row read, with its key. */
+  held(): (readonly [Key, Page])[] {
+    return [...this.#rows.values()].map(({ key, page }) => [key, page]);
   }
 
   read(key: Key): Page {
