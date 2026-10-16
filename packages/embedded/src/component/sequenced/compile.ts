@@ -1,6 +1,6 @@
 import { ConvexError, type Value } from "convex/values";
 
-import { EmbeddedError, EmbeddedInvariantError } from "../../lib/error";
+import { EmbeddedError, EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
@@ -16,6 +16,7 @@ import {
   writeMinted,
 } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
+import { Logged } from "../../sequence/logged";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Mint } from "../../sequence/v2/mint";
 import { Edit as Edit2 } from "../../sequence/v2/ops";
@@ -106,12 +107,14 @@ export class Compile {
       });
       clock += writeMinted(write);
     }
-    const compile = async (write: Written, author: Writer, from: number): Promise<Bytes2> =>
-      Compile.#text(
-        write.base.text === undefined
-          ? await Compile.field(db, write, writer, new Mint(author, from))
-          : await Compile.text(db, write, writer, new Mint(author, from)),
-      );
+    const compile = async (write: Written, author: Writer, from: number): Promise<Bytes2> => {
+      const text = write.base.text !== undefined;
+      const edits = text
+        ? await Compile.text(db, write, writer, new Mint(author, from))
+        : await Compile.field(db, write, writer, new Mint(author, from));
+      Compile.logged(text, edits);
+      return Compile.#text(edits);
+    };
     const compiled: { readonly write: Written; readonly bytes: Bytes2 }[] = [];
     for (const write of writes)
       compiled.push({
@@ -291,6 +294,20 @@ export class Compile {
           ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
         });
       throw error;
+    }
+  }
+
+  /** Refuses a write whose log row could pass a document, as the device refuses it (`Logged`). */
+  static logged(this: void, text: boolean, edits: readonly Edit2[]): void {
+    try {
+      Logged.check(text, edits);
+    } catch (error) {
+      if (!(error instanceof EmbeddedInadmissibleError)) throw error;
+      throw new ConvexError({
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+        message: error.message,
+      });
     }
   }
 

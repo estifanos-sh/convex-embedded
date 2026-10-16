@@ -159,6 +159,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    set: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     text: {
       kind: "query",
       placement: "replicated",

@@ -40,6 +40,11 @@ export const LIMITS_DECLARATION = {
    * `udf/src/helpers.rs`): what bounds a device's batch push.
    */
   functionArgumentBytes: 16_777_216,
+  /**
+   * What one function call answers, as Convex measures it (https://docs.convex.dev/production/
+   * state/limits, "Function return value size"): what bounds a feed answer.
+   */
+  functionResultBytes: 16_777_216,
   /** The rows a search ranks and the filters it takes (convex-backend `MAX_CANDIDATE_REVISIONS`). */
   searchResults: 1024,
   searchFilters: 8,

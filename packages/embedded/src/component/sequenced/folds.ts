@@ -1,6 +1,5 @@
 import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
 import { Writer } from "../../sequence/id";
-import { decodeResolved } from "../../sequence/op";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Hashes } from "../../sequence/v2/view";
 import type { Meter } from "../meter";
@@ -9,6 +8,7 @@ import { Branch, type Cursor, type Folded } from "./branch";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Log } from "./log";
+import { Rows } from "./rows";
 import { Store } from "./store";
 import { Ids } from "./ids";
 import { Tops } from "./tops";
@@ -216,7 +216,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         counter: row.head?.counter ?? row.counter,
         base: row.base,
         pin: row.pin ?? row.base,
-        edits: decodeResolved(Bytes.of(row.changes)),
+        edits: Rows.changes(row),
         writer: owner,
         clock: row.clock ?? 0,
         merged: row.head === undefined,

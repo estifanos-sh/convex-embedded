@@ -17,6 +17,7 @@ export const LIMITS = {
   functionsScheduled: 1000,
   scheduledArgumentBytes: 16777216,
   functionArgumentBytes: 16777216,
+  functionResultBytes: 16777216,
   searchResults: 1024,
   searchFilters: 8,
   recordCommands: 256,

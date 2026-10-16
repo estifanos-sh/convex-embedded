@@ -12,6 +12,7 @@ import { Diff } from "../../src/sequence/diff";
 import { Digest, Pager } from "../../src/sequence/digest";
 import { Id, Writer } from "../../src/sequence/id";
 import { Key } from "../../src/sequence/key";
+import { Logged } from "../../src/sequence/logged";
 import { direct } from "../../src/sequence/lanes";
 import {
   type Answer,
@@ -57,6 +58,48 @@ const encoder = new TextEncoder();
  * them, its runs carrying every field the run codec holds, an override with the floor it stands on
  * among them. Each page is a line, its tree's pages top down.
  */
+/**
+ * The log-row bound both ports refuse a write past (`Logged`): for a text and for another kind,
+ * the longest insert of each width of character that passes, found by halving.
+ */
+function logged(writer: Writer, line: (name: string, bytes: Uint8Array) => void): void {
+  for (const [name, ch, text] of [
+    ["text.ascii", "a", true],
+    ["text.wide", "é", true],
+    ["kinds.ascii", "a", false],
+  ] as const) {
+    const passes = (count: number): boolean => {
+      try {
+        Logged.check(text, [
+          new Resolved([], {
+            kind: "text",
+            edit: {
+              kind: "insert",
+              left: undefined,
+              right: undefined,
+              first: new Id(writer, 1),
+              text: ch.repeat(count),
+            },
+          }),
+        ]);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let low = 0;
+    let high = 2 ** 21;
+    while (low + 1 < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (passes(mid)) low = mid;
+      else high = mid;
+    }
+    const out = new Uint8Array(8);
+    new DataView(out.buffer).setBigUint64(0, BigInt(low));
+    line(`logged.${name}`, out);
+  }
+}
+
 function pages(writer: Writer, line: (name: string, bytes: Uint8Array) => void): void {
   const id = (clock: number) => new Id(writer, clock);
   const text = Text.rich(3);
@@ -523,6 +566,7 @@ export async function frames(): Promise<string[]> {
   line("roots", roots);
   line("roots.read", encodeRoots(decodeRoots(roots)));
   pages(writer, line);
+  logged(writer, line);
   const answers: Answer[] = [
     { kind: "merge", counter: 1 },
     { kind: "head", counter: 2 },

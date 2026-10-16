@@ -67,15 +67,21 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
   }
 
   /**
-   * `run`, while the transaction holds `meter`'s step back: `undefined`, the head as it was, once a
-   * load would read into it. A placement is metered by the work it does, never by a constant.
+   * `run`, while the transaction holds `meter`'s step back and `keep` takes what it answers:
+   * `undefined`, the head as it was, once a load would read into the step or `keep` refuses. A
+   * placement is metered by the work it does, never by a constant.
    */
-  async fit<T>(work: (text: Text) => T, meter: Meter): Promise<T | undefined> {
+  async fit<T>(
+    work: (text: Text) => T,
+    meter: Meter,
+    keep: (out: T) => boolean,
+  ): Promise<T | undefined> {
     for (;;) {
       if (await meter.spent()) return undefined;
       const trial = this.text.clone();
       try {
         const out = work(trial);
+        if (!keep(out)) return undefined;
         this.text = trial;
         this.#last = undefined;
         return out;

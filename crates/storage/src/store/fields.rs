@@ -583,11 +583,15 @@ impl Txn<'_> {
                     .filter(|held| held.meta().ready)
                     .ok_or_else(|| pending(field))?;
                 let searched = txn.searched(held, place.0, place.2)?;
+                let text = matches!(held, Held::Text(_));
                 let edited = held.edit(&prefix, &mut staged, counter, value, writer, clock)?;
                 txn.index(keys, &identity, place, held, &searched)?;
                 let Some(edits) = edited else {
                     continue;
                 };
+                if let Edits::Resolved(resolved) = &edits {
+                    sequence::Logged::check(text, resolved).map_err(crate::fields::engine)?;
+                }
                 commands += edits.len();
                 if commands > Limits::RECORD_COMMANDS {
                     return Err(exhausted());

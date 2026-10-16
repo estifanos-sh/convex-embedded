@@ -1,0 +1,112 @@
+//! A record's write of one field as the deployment logs it (AGENTS.md "Bounds"): one row of its
+//! batch's log page, which is one Convex document, measured as Convex measures it
+//! (`DocumentSize`). The row holds the entry (its envelope and the ops placed, none larger than the
+//! edits they place) and the record's edits, a text's insert texts left to the entry. A write whose
+//! row could pass `documentBytes` on a page of its own is refused when it is authored, on the
+//! device and in the deployment's compile alike. `src/sequence/logged.ts` is the same.
+
+use value::Limits;
+
+use crate::error::Error;
+use crate::v2::text::TextEdit;
+use crate::v2::{Edit, EditForm};
+
+/// A key and its terminator, as a document holds it.
+const fn key(name: &str) -> u64 {
+    name.len() as u64 + 1
+}
+
+const NUMBER: u64 = 9;
+const OBJECT: u64 = 2;
+const fn bytes(len: u64) -> u64 {
+    2 + len
+}
+/// A writer's bytes.
+const WRITER: u64 = 17;
+/// A field's lineage name: 32 bytes in hex.
+const FIELD: u64 = 64;
+
+/// A log page holding no rows: `field`, `first`, `last`, `rows`, its `_id` (the longest a hosted
+/// id takes) and `_creationTime`.
+const PAGE: u64 = OBJECT
+    + key("field")
+    + bytes(FIELD)
+    + key("first")
+    + NUMBER
+    + key("last")
+    + NUMBER
+    + key("rows")
+    + OBJECT
+    + 4
+    + 2
+    + Limits::LONGEST_ID as u64
+    + 14
+    + NUMBER;
+
+/// A row with every key a record's row takes, its `changes` and `entry` empty.
+const ROW: u64 = OBJECT
+    + key("seq")
+    + NUMBER
+    + key("base")
+    + NUMBER
+    + key("writer")
+    + bytes(WRITER)
+    + key("counter")
+    + NUMBER
+    + key("head")
+    + OBJECT
+    + key("writer")
+    + bytes(WRITER)
+    + key("counter")
+    + NUMBER
+    + key("changes")
+    + bytes(0)
+    + key("pin")
+    + NUMBER
+    + key("clock")
+    + NUMBER
+    + key("entry")
+    + bytes(0);
+
+/// An entry's envelope: seq, writer, counter, a Head's record, its root, and its count of
+/// old-form ops; its ops' count and bytes are the edits'.
+const ENTRY: u64 = 8 + WRITER + 8 + (1 + WRITER + 8) + (1 + 32) + 1;
+
+/// The bytes a length prefix of `len` takes.
+fn prefix(len: u64) -> u64 {
+    let mut bytes = 1;
+    let mut rest = len >> 7;
+    while rest > 0 {
+        bytes += 1;
+        rest >>= 7;
+    }
+    bytes
+}
+
+pub struct Logged;
+
+impl Logged {
+    /// Refuses `edits`, a record's write of one field of a text (`text`) or another kind, whose
+    /// log row could pass `documentBytes`: `limitExceeded`, naming the bound.
+    pub fn check(text: bool, edits: &[Edit]) -> Result<(), Error> {
+        let written =
+            u64::try_from(crate::op::Edits::resolved_bytes(edits).len()).unwrap_or(u64::MAX);
+        let mut kept = written;
+        if text {
+            for edit in edits {
+                if let EditForm::Text(TextEdit::Insert { text, .. }) = &edit.form {
+                    let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+                    kept = kept.saturating_sub(prefix(len) + len - 1);
+                }
+            }
+        }
+        let row = PAGE + ROW + ENTRY + written.saturating_add(kept);
+        if row > Limits::DOCUMENT_BYTES as u64 {
+            return Err(Error::limit(format!(
+                "a record's write of a field is more than {} bytes as the log keeps it",
+                Limits::DOCUMENT_BYTES
+            )));
+        }
+        Ok(())
+    }
+}

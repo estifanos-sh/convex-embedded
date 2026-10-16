@@ -59,6 +59,7 @@ import type * as sequenced_rendered from "../sequenced/rendered.js";
 import type * as sequenced_replicas from "../sequenced/replicas.js";
 import type * as sequenced_retention from "../sequenced/retention.js";
 import type * as sequenced_rope from "../sequenced/rope.js";
+import type * as sequenced_rows from "../sequenced/rows.js";
 import type * as sequenced_search from "../sequenced/search.js";
 import type * as sequenced_secret from "../sequenced/secret.js";
 import type * as sequenced_segments from "../sequenced/segments.js";
@@ -133,6 +134,7 @@ const fullApi: ApiFromModules<{
   "sequenced/replicas": typeof sequenced_replicas;
   "sequenced/retention": typeof sequenced_retention;
   "sequenced/rope": typeof sequenced_rope;
+  "sequenced/rows": typeof sequenced_rows;
   "sequenced/search": typeof sequenced_search;
   "sequenced/secret": typeof sequenced_secret;
   "sequenced/segments": typeof sequenced_segments;

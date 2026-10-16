@@ -16,6 +16,15 @@ export const create = replicated.mutation({
 });
 
 /** One keystroke: `text` typed at the end of the note's rich text, or its plain text. */
+/** Write a note's plain text whole: the `large` check's pastes. */
+export const set = replicated.mutation({
+  args: { id: v.id("notes"), plain: v.string() },
+  handler: async (ctx, { id, plain }) => {
+    await ctx.db.patch(id, { plain });
+    return null;
+  },
+});
+
 export const type = replicated.mutation({
   args: { id: v.id("notes"), text: v.string(), plain: v.optional(v.boolean()) },
   handler: async (ctx, { id, text, plain }) => {

@@ -143,6 +143,7 @@ export class Hosted {
     } else {
       const mint = new Mint(this.writer, clock);
       const edits = await Compile.field(ctx.db, write, this.writer, mint);
+      Compile.logged(false, edits);
       changes = resolvedBytes(edits);
       count = edits.length;
       mints = mint.clock - clock;

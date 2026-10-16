@@ -25,6 +25,39 @@ fn line(name: &str, bytes: &[u8]) {
     println!("{name} {}", Hex::encode(bytes));
 }
 
+/// The log-row bound both ports refuse a write past (`Logged`): for a text and for another
+/// kind, the longest insert of each width of character that passes, found by halving.
+fn logged(writer: Writer) {
+    for (name, ch, text) in [
+        ("text.ascii", "a", true),
+        ("text.wide", "é", true),
+        ("kinds.ascii", "a", false),
+    ] {
+        let passes = |count: u64| {
+            let edits = [v2::Edit {
+                path: Vec::new(),
+                form: EditForm::Text(TextEdit::Insert {
+                    left: None,
+                    right: None,
+                    first: Id { writer, clock: 1 },
+                    text: ch.repeat(usize::try_from(count).unwrap_or(usize::MAX)),
+                }),
+            }];
+            sequence::Logged::check(text, &edits).is_ok()
+        };
+        let (mut low, mut high) = (0u64, 1u64 << 21);
+        while low + 1 < high {
+            let mid = u64::midpoint(low, high);
+            if passes(mid) {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        line(&format!("logged.{name}"), &low.to_be_bytes());
+    }
+}
+
 /// Snapshot pages cross the wire: a rich text's order, view and mark pages as one version writes
 /// them, its runs carrying every field the run codec holds, an override with the floor it stands
 /// on among them. Each page is a line, its tree's pages top down.
@@ -744,6 +777,7 @@ fn main() {
         Err(_) => println!("roots.read refused"),
     }
     pages(writer);
+    logged(writer);
     let answers = [
         Answer::Merge { counter: 1 },
         Answer::Head { counter: 2 },

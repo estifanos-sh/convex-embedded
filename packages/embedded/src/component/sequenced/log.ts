@@ -1,3 +1,5 @@
+import { LIMITS } from "../../lib/limits";
+import { DocumentSize } from "../../lib/size";
 import type { Meter } from "../meter";
 import type { QueryCtx } from "../server";
 import type { Row } from "./fields";
@@ -47,15 +49,36 @@ export class Log {
   }
 
   /**
-   * The entries past `after`, at most `limit`, as the feed answers them: a page at least, and no
-   * page once the transaction cannot read a whole document more.
+   * The entries past `after` as the feed answers them, whole pages so an answer ends at a batch's
+   * last entry: the first page always, and each next one while the answer holds at most `limit`
+   * entries and twice its page's bytes (its entries, and a Head's record form beside each) stay
+   * within a function's answer, and the transaction can read a whole document more.
    */
   async after(after: number, limit: number, meter: Meter): Promise<Row[]> {
     const out: Row[] = [];
+    let bytes = 0;
     for await (const page of this.#pages(after)) {
-      for (const row of page.rows) if (row.seq > after && out.length < limit) out.push(row);
-      if (out.length >= limit || (await meter.spent())) break;
+      const rows = page.rows.filter((row) => row.seq > after);
+      const size = 2 * DocumentSize.measure(page, LIMITS.longestId);
+      if (
+        out.length > 0 &&
+        (out.length + rows.length > limit || bytes + size > LIMITS.functionResultBytes)
+      )
+        break;
+      out.push(...rows);
+      bytes += size;
+      if (await meter.spent()) break;
     }
     return out;
+  }
+
+  /** What a log page of `field` holding no rows weighs as a document. */
+  static page(this: void, field: string): number {
+    return DocumentSize.measure({ field, first: 0, last: 0, rows: [] }, LIMITS.longestId);
+  }
+
+  /** What `row` adds to its log page's document. */
+  static row(this: void, row: Row): number {
+    return DocumentSize.value(row);
   }
 }

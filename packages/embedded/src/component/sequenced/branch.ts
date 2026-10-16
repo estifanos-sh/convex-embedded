@@ -16,6 +16,7 @@ import { Overlay } from "./overlay";
 import { Ids } from "./ids";
 import { Bytes as Buffers } from "./bytes";
 import { Log } from "./log";
+import { Rows } from "./rows";
 import { Store } from "./store";
 import { Tops } from "./tops";
 import type { Held } from "./tracks";
@@ -262,7 +263,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const own = owner.equals(writer) || ancestors.some((ancestor) => ancestor.equals(owner));
     if (own && row.changes !== undefined) {
       const op = { next: 0 };
-      for (const edit of decodeResolved(Buffers.of(row.changes)))
+      for (const edit of Rows.changes(row))
         if (edit.form.kind === "text" || edit.form.kind === "mark")
           text.place(
             edit.form,

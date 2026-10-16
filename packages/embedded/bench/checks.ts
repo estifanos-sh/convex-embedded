@@ -16,6 +16,7 @@ import type { Dialer } from "../src/storage/socket";
 import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
+import { LargeCheck } from "./large";
 import { linearSizes } from "./linear/sizes";
 import { PartsCheck } from "./parts";
 import { PinsCheck } from "./pins";
@@ -171,6 +172,7 @@ const SPECS: Record<string, Spec> = {
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
   collect: { devices: 1, notes: 0, into: one },
+  large: { devices: 1, notes: 0, into: one },
 };
 const spec: Spec | undefined =
   spread === null
@@ -310,6 +312,8 @@ if (workload === "search") {
   await new ReclaimCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "held") {
   await new HeldCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "large") {
+  await new LargeCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "collect") {
   await new CollectCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (role === undefined) await parent();

@@ -1,8 +1,9 @@
 import { EmbeddedInvariantError } from "../../lib/error";
+import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes2 } from "../../lib/writer";
 import { Writer } from "../../sequence/id";
-import { decodeEntry, decodeResolved, encodeEntry } from "../../sequence/op";
+import { decodeEntry, decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Codec } from "../../sequence/v2/codec";
 import { Field } from "../../sequence/v2/field";
@@ -270,16 +271,47 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const meter = new Meter(ctx);
     const kinds = new Kinds(db, doc.field, kind);
     const version = Kinds.head(doc);
-    const { field: head, store } = await kinds.open(version);
+    const opened = await kinds.open(version);
+    const store = opened.store;
+    let head = opened.field;
     const before = Rendered.encode(head.value());
     await Composite.#reclaim(db, head, waiting);
     const hashes = new Hashes();
+    // The batch's log page is one document: the records are placed on a copy first, and those
+    // whose rows would carry the page past Convex's bound wait for the next batch, the head then
+    // taking the ones before them. A first record that cannot fit alone is refused (D12).
+    const trial = head.clone();
+    const placed: Row[] = [];
+    let bytes = Log.page(doc.field);
+    let over = false;
+    for (const [at, { record }] of waiting.entries()) {
+      if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
+      const row = Composite.#place(trial, record, doc.seq + at + 1, hashes);
+      if (bytes + Log.row(row) > LIMITS.documentBytes) {
+        over = true;
+        break;
+      }
+      bytes += Log.row(row);
+      placed.push(row);
+    }
+    // Only a record past the page left the copy ahead of what the batch takes.
+    const first = waiting[0];
+    if (!over) head = trial;
+    else if (placed.length === 0 && first !== undefined) {
+      const refused = Composite.#refuse(head, first.record, doc.seq + 1, hashes);
+      bytes += Log.row(refused);
+      placed.push(refused);
+    } else
+      for (const [at, { record }] of waiting.slice(0, placed.length).entries())
+        Composite.#place(head, record, doc.seq + at + 1, hashes);
     const rows: Row[] = [];
     let seq = doc.seq;
     for (const [at, { record, entry }] of waiting.entries()) {
-      if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
+      if (at >= placed.length) break;
       seq += 1;
-      rows.push(Composite.#place(head, record, seq, hashes));
+      const row = placed[at];
+      if (row === undefined) break;
+      rows.push(row);
       if (entry === undefined) continue;
       await db.insert("placements", {
         field: doc.field,
@@ -306,7 +338,14 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         .query("queue")
         .withIndex("by_field_and_needs", (q) => q.eq("field", doc.field))
         .first();
-      const ops = head.drops(floor, queued?.needs ?? Number.POSITIVE_INFINITY);
+      const due = head.drops(floor, queued?.needs ?? Number.POSITIVE_INFINITY);
+      // As many of the drops due as the page has room for: the rest drop in a later batch.
+      const room = LIMITS.documentBytes - bytes;
+      const weigh = (count: number): number =>
+        Log.row(Composite.#drop(head, seq + 1, due.slice(0, count), hashes));
+      let count = due.length;
+      while (count > 0 && weigh(count) > room) count = Math.floor((count * room) / weigh(count));
+      const ops = due.slice(0, count);
       if (ops.length > 0) {
         seq += 1;
         const at = seq;
@@ -378,6 +417,35 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       changes: record.changes,
       pin,
       clock,
+      entry: Bytes.buffer(entry),
+    };
+  }
+
+  /**
+   * `record` refused at `seq` for a row no log page can hold: a Head entry of its Head writer that
+   * writes nothing, so its writer's branch holds none of it and its device archives its version.
+   */
+  static #refuse(this: void, head: Field, record: Placing, seq: number, hashes: Hashes): Row {
+    const writer = new Writer(Bytes.of(record.writer));
+    const author = Writer.head(writer, record.counter);
+    const entry = encodeEntry({
+      seq,
+      writer: author,
+      counter: 0,
+      headOf: { writer, counter: record.counter },
+      root: head.root(hashes),
+      ops: [],
+      resolved: [],
+    });
+    return {
+      seq,
+      base: record.base,
+      writer: Bytes.buffer(author.bytes),
+      counter: 0,
+      head: { writer: Bytes.buffer(writer.bytes), counter: record.counter },
+      changes: Bytes.buffer(resolvedBytes([])),
+      pin: record.pin ?? record.base,
+      clock: 0,
       entry: Bytes.buffer(entry),
     };
   }

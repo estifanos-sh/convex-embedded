@@ -8,6 +8,7 @@ import { type Id as Ident, Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
 import { Hashes } from "../../sequence/v2/view";
+import { LIMITS } from "../../lib/limits";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
 import type { Based } from "./answers";
@@ -15,7 +16,9 @@ import { Bytes } from "./bytes";
 import { Compile } from "./compile";
 import type { Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
+import { Log } from "./log";
 import { Retention } from "./retention";
+import { Rows } from "./rows";
 import { Drops } from "./drops";
 import { Named } from "./named";
 import { Search } from "./search";
@@ -54,14 +57,19 @@ export class Place {
     const named = new Named(this.ctx.db);
     const rows: Row[] = [];
     let seq = doc.seq;
+    // The batch's log page is one document: a record whose row would carry it past Convex's
+    // bound waits for the next batch.
+    let bytes = Log.page(doc.field);
+    const fits = (row: Row): boolean => bytes + Log.row(row) <= LIMITS.documentBytes;
     for (const [at, { record, entry }] of waiting.entries()) {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       const placed = seq + 1;
-      let row = await head.fit((text) => Place.#place(text, record, placed), meter);
+      let row = await head.fit((text) => Place.#place(text, record, placed), meter, fits);
       // A record whose placement alone crosses a Convex limit is refused (D12): a Head that
       // writes nothing, which its device archives, never placed in part. A later one waits.
       if (row === undefined && at > 0) break;
       row ??= await head.run((text) => Place.#refuse(text, record, placed));
+      bytes += Log.row(row);
       seq = placed;
       rows.push(row);
       await this.ctx.db.insert("placements", {
@@ -86,7 +94,13 @@ export class Place {
       Drops.expire(text, floor);
       return Drops.due(text, floor);
     });
-    const dropped = await named.free(doc.field, due);
+    const free = await named.free(doc.field, due);
+    // As many of the runs due as the page has room for: the rest drop in a later batch.
+    const room = LIMITS.documentBytes - bytes;
+    let count = free.length;
+    while (count > 0 && Log.row(Place.#dropRow(seq + 1, free.slice(0, count))) > room)
+      count = Math.floor((count * room) / Log.row(Place.#dropRow(seq + 1, free.slice(0, count))));
+    const dropped = free.slice(0, count);
     if (dropped.length > 0) await head.run((text) => Drops.drop(text, dropped, seq + 1));
     if (dropped.length > 0) {
       seq += 1;
@@ -120,15 +134,25 @@ export class Place {
 
   /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
   static #drop(this: void, text: Text, seq: number, runs: [Ident, number][]): Row {
+    return Place.#dropRow(seq, runs, text.root(new Hashes()));
+  }
+
+  /** A drop's row, its root `root`: a root's 32 bytes when only its size is asked. */
+  static #dropRow(
+    this: void,
+    seq: number,
+    runs: readonly [Ident, number][],
+    root: Uint8Array = new Uint8Array(32),
+  ): Row {
     const writer = Writer.deployment();
     const entry = encodeEntry({
       seq,
       writer,
       counter: 0,
       headOf: undefined,
-      root: text.root(new Hashes()),
+      root,
       ops: [],
-      resolved: [new Op([], { kind: "drop", runs })],
+      resolved: [new Op([], { kind: "drop", runs: [...runs] })],
     });
     return {
       seq,
@@ -201,6 +225,7 @@ export class Place {
         .resolve(changes, resolving, new Mint(writer, clock))
         .map((form) => new Op2Edit([], form));
       if (edits.length === 0) return undefined;
+      Compile.logged(true, edits);
       const record: Placing = {
         field: doc.field,
         writer: Bytes.buffer(writer.bytes),
@@ -256,7 +281,7 @@ export class Place {
       ...(head === undefined
         ? {}
         : { head: { writer: Bytes.buffer(writer.bytes), counter: record.counter } }),
-      changes: record.changes,
+      changes: Rows.strip(record.changes),
       pin,
       entry: Bytes.buffer(entry),
     };

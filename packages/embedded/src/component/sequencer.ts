@@ -4,7 +4,7 @@ import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import { Writer } from "../sequence/id";
-import { decodeResolved, encodeHead, recordCommands } from "../sequence/op";
+import { encodeHead, recordCommands } from "../sequence/op";
 import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
@@ -32,6 +32,7 @@ import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
+import { Rows } from "./sequenced/rows";
 import { Named } from "./sequenced/named";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
@@ -760,7 +761,7 @@ export const feed = query({
           clock: 0,
           edits: [],
           fixes: Owns.fixes([]),
-          resolved: decodeResolved(Bytes.of(row.changes)),
+          resolved: Rows.changes(row),
         });
         return [{ seq: row.seq, own: Bytes.buffer(own) }];
       }),
