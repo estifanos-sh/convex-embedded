@@ -9,7 +9,7 @@ use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges};
-use crate::segment::{Builder, Segment};
+use crate::segment::{Builder, Reader, Segment};
 use crate::version::{Mem, Version};
 use crate::{Error, Io};
 
@@ -152,6 +152,8 @@ struct Job {
     /// Whether the run reaches the oldest segment, so its deletions go.
     oldest: bool,
     ranges: Ranges,
+    /// What each member's scan read ahead, kept from one slice to the next.
+    readers: Vec<Reader>,
     builder: Builder,
     after: Option<Vec<u8>>,
     /// Bytes of the run's entries read so far.
@@ -747,12 +749,14 @@ impl Engine {
                 read: 0,
             },
         );
+        let readers = members.iter().map(|_| Reader::new(members.len())).collect();
         work.jobs.insert(
             0,
             Job {
                 members,
                 oldest,
                 ranges,
+                readers,
                 builder,
                 after: None,
                 read: 0,
@@ -832,11 +836,11 @@ impl Engine {
         let finished = job.exhausted || {
             let resume = job.after.take();
             let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-            let readahead = Segment::readahead(members.len());
             let sources = members
                 .iter()
-                .map(|segment| {
-                    segment.range(lower, Bound::Unbounded, false, readahead, Admit::Pass)
+                .zip(job.readers.iter_mut())
+                .map(|(segment, reader)| {
+                    segment.range(lower, Bound::Unbounded, false, reader, Admit::Pass)
                 })
                 .collect();
             let shadows = members.iter().map(|segment| segment.ranges()).collect();

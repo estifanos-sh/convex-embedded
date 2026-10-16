@@ -11,7 +11,7 @@ use crate::frame::{Item, Source};
 use crate::memtable::Memtable;
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges};
-use crate::segment::{Reach, Run, Segment};
+use crate::segment::{Reach, Reader, Run, Segment};
 use crate::Error;
 
 /// What a fold's walk hands each entry to, its value `None` for a deletion: whether to go on.
@@ -268,15 +268,19 @@ impl Version {
             return Ok(());
         }
         let descending = order == Order::Desc;
+        let mut readers: Vec<Reader> = self
+            .segments
+            .iter()
+            .map(|_| Reader::new(self.segments.len()))
+            .collect();
         let mut sources = vec![ordered(overlay, lower, upper, descending)];
         let mut ranges = vec![&overlay.ranges];
         for mem in self.mems() {
             sources.push(mem.source(lower, upper, descending, self.stamp));
             ranges.push(&mem.ranges.merged);
         }
-        let readahead = Segment::readahead(self.segments.len());
-        for segment in self.segments.iter() {
-            sources.push(segment.range(lower, upper, descending, readahead, admit));
+        for (segment, reader) in self.segments.iter().zip(readers.iter_mut()) {
+            sources.push(segment.range(lower, upper, descending, reader, admit));
             ranges.push(segment.ranges());
         }
         let mut visited = 0;

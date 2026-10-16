@@ -1129,7 +1129,7 @@ commit, fold and merge, and takes no engine lock: the memtable has one writer an
 thread (LevelDB's contract), and holds its values, about twice the backlog at most, so no read
 touches the log; a segment a merge replaces is deleted once no pinned version reads it. Each appended byte is written about once
 per level of the store; a merge orders its sources by a heap, a logarithm of them in comparisons per
-entry; and it caches each block it writes over blocks reads were hitting, so a merge keeps the hot
+entry, and reads each byte of them once, however many steps it spans; and it caches each block it writes over blocks reads were hitting, so a merge keeps the hot
 set cached.
 
 A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
