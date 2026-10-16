@@ -55,10 +55,10 @@ class Device {
     this.field = new Field(kind);
   }
 
-  /** The pin it would send: its lowest in-flight base, or the seq it holds. */
+  /** The pin it would send: the lowest floor of its records in flight, or the seq it holds. */
   get pin(): number {
     let pin = this.known;
-    for (const rec of this.inflight) pin = Math.min(pin, rec.base);
+    for (const rec of this.inflight) pin = Math.min(pin, rec.pin);
     return pin;
   }
 

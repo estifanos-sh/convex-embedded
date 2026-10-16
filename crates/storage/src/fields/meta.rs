@@ -12,9 +12,9 @@ use crate::types::push::Image;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
     pub(crate) base: u64,
-    /// The lowest base among the field's pending records when it was authored, itself included.
-    /// Its `B` folds those records, so an override placed past it can decide where they sit, and
-    /// the replica's pin holds the field there until it resolves.
+    /// Its floor: its own base, or lower, the floor of a pending record its `B` folds when it was
+    /// authored, since each is placed at its own floor. An override placed past it can decide
+    /// where they sit, and the replica's pin holds the field there until it resolves.
     pub(crate) pin: u64,
     pub(crate) clock: u64,
     pub(crate) resolved: Vec<v2::Edit>,

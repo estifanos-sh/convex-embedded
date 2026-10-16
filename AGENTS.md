@@ -1380,8 +1380,9 @@ raises or releases a pin of a field it no longer holds, and no pin stays behind 
 replica the store takes on (a clear, a partition move) holds none of another's and pins every field
 it holds. A refused first pin is held nowhere: as a refused feed read does, its device reads the
 pages that disclose the field again and pins it once one discloses it under another capability. A pin covers the branch a
-later `B` loads: each of the device's pending records holds it at the lowest base among the records
-pending when it was authored, itself included, which is every base its `B` folds a record from. An
+later `B` loads: each of the device's pending records holds it at its floor: its own base, or lower, the
+floor of a record pending when it was authored, which its `B` places at that floor (the device's
+`floor`, the deployment's `Folds.resume`), so no frame a pending record's `B` folds falls below it. An
 offline replica so holds the floor where it left it: the field keeps the log, spans and bases
 written past its pin until it returns. A `B` reads its writer's own records from their rows, kept
 while a record its device may still send names them, never the other writers' entries between

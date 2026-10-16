@@ -525,13 +525,14 @@ impl Composite {
         self.fold(writer)
     }
 
-    /// The floor a record authored now takes: the lowest base among the pending records, else the
-    /// seq the device holds, which its own base is.
+    /// The floor a record authored now takes: the seq the device holds, which its own base is, or
+    /// lower, the floor of a pending record its `B` folds, since that record is placed at its own
+    /// floor (§3.5).
     fn floor(&self) -> u64 {
         self.records
             .all()
             .filter(|(_, held)| held.pending())
-            .map(|(_, held)| held.base)
+            .map(|(_, held)| held.pin)
             .min()
             .unwrap_or(self.meta.seq)
             .min(self.meta.seq)

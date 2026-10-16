@@ -61,7 +61,7 @@ interface Rec {
   readonly base: number;
   /** The oldest of its device's records in flight when it was authored, or its own counter. */
   readonly since: number;
-  /** Its floor: the lowest base among it and the records in flight when it was authored. */
+  /** Its floor: its base, or lower, the floor of a record in flight when it was authored. */
   readonly pin: number;
   readonly clock: number;
   readonly edits: readonly Edit[];
@@ -93,10 +93,10 @@ class Device {
     this.root = writer.hex;
   }
 
-  /** The pin it would send: its lowest in-flight base, or the seq it holds. */
+  /** The pin it would send: the lowest floor of its records in flight, or the seq it holds. */
   get pin(): number {
     let pin = this.known;
-    for (const rec of this.inflight) pin = Math.min(pin, rec.base);
+    for (const rec of this.inflight) pin = Math.min(pin, rec.pin);
     return pin;
   }
 
@@ -795,6 +795,70 @@ export class Simulation {
       ...simulation.outcomes,
       thrown: thrown ?? null,
       agreed: shown(typist.text) === head.text,
+    };
+  }
+
+  /**
+   * A record whose `B` folds one standing on a floor below its own base (§3.5): device 0 authors
+   * z, then a while z is in flight (a's floor is z's base), pushes z and learns it, authors b while
+   * a is in flight, then pushes a and learns it. Device 1 types between each step, so every base
+   * differs, in the gap device 0 writes in, so where its records sit depends on their frames, and
+   * the floor would pass z's base once a resolves. Every record must merge: b's device's pin holds
+   * the field at a's floor, at which b's `B` places a.
+   */
+  static async transitive(): Promise<Record<string, unknown>> {
+    const simulation = new Simulation(2, 1_000);
+    await simulation.start();
+    await simulation.author(1, [[0, 0, "the seed text of a note, long enough to edit. "]]);
+    await simulation.sequence(1);
+    const device = simulation.devices[0] as Device;
+    const typist = simulation.devices[1] as Device;
+    const type = async (count: number): Promise<void> => {
+      for (let at = 0; at < count; at++) {
+        await simulation.author(1, [[4, 0, String.fromCodePoint(0x41 + at)]]);
+        await simulation.sequence(1);
+      }
+      simulation.learn(0);
+      await simulation.pins();
+    };
+    const write = (text: string): Rec => {
+      const rec = Simulation.#record(device, [[4, 0, text]]);
+      if (rec === undefined) throw new Error("an empty record");
+      device.take(rec);
+      return rec;
+    };
+    const sent: string[] = [];
+    const send = async (rec: Rec): Promise<void> => {
+      const held = simulation.outcomes.merge;
+      await simulation.deployment.run("push", async (ctx: MutationCtx) =>
+        simulation.#push(ctx, new Base(ctx.db, SECRET), device, rec),
+      );
+      sent.push(simulation.outcomes.merge > held ? "merge" : "head");
+      await simulation.sequence(0);
+    };
+    await type(2);
+    const z = write("z");
+    await type(2);
+    const a = write("a");
+    await send(z);
+    await type(3);
+    const b = write("b");
+    await send(a);
+    await type(3);
+    const floor = await simulation.deployment.run("floor", async (ctx: MutationCtx) =>
+      new Floors(ctx.db).of(FIELD),
+    );
+    await send(b);
+    await type(1);
+    simulation.learn(0);
+    const head = await simulation.head();
+    return {
+      bases: [z.base, a.base, b.base],
+      pins: [z.pin, a.pin, b.pin],
+      floor: floor.result,
+      sent,
+      ...simulation.outcomes,
+      agreed: [device, typist].every((held) => shown(held.text) === head.text),
     };
   }
 

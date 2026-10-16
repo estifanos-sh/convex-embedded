@@ -25,6 +25,8 @@
  *   device of every `every`-th record taking a fresh writer under its root once it is placed (G2);
  * - `v2 drain <online> <records> <every> <call,...> <trace.json>...` types `online` records, then
  *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
+ * - `v2 transitive` pushes a record whose `B` folds one standing on a floor below its own base,
+ *   after that one resolved, and answers whether it merged (§3.5);
  * - `v2 below <records> <call> <trace.json>...` has a device push records that stood below the
  *   floor, a call at a time, after the text they read was rewritten, dropped and purged (§8.3);
  * - `v2 kinds3 <kind> <writers> <steps> <every> <seed>...` types a field of another kind through the
@@ -100,6 +102,8 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
       (calls ?? "").split(",").map(Number),
     ))
       process.stdout.write(`${JSON.stringify(row)}\n`);
+} else if (command === "v2" && rest[0] === "transitive") {
+  process.stdout.write(`${JSON.stringify(await Simulation.transitive())}\n`);
 } else if (command === "v2" && rest[0] === "below" && rest.length > 3) {
   const [, records, call, ...paths] = rest;
   for (const path of paths)

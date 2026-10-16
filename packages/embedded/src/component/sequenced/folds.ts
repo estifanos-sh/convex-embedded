@@ -79,7 +79,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const succeeded = await this.#succeeded(writer, base);
     if (succeeded !== undefined) {
       const folds = [...succeeded, ...(await this.#folds(writer, span.since, span.counter, mates))];
-      return { cursor: undefined, folds, pin: Math.min(base, ...folds.map((held) => held.base)) };
+      return { cursor: undefined, folds, pin: Math.min(base, ...folds.map((held) => held.pin)) };
     }
     const row = await this.#row(writer);
     const cursor =
@@ -87,19 +87,26 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         ? row
         : undefined;
     const start = cursor === undefined ? span.since : cursor.through + 1;
-    // A writer's records stand on bases that rise with their counters, so the first it folds has
-    // the lowest: whether the record stands below the floor is known before its `O` is read.
-    const pin = Math.min(
+    // The record's floor is the lowest of its base and the floors of the records it folds, each
+    // placed at its own (§3.5). Those floors fall from the first of `O` to the last, but for a
+    // record that resolved between two authorings, so the two ends bound it from above: a record
+    // below the floor is known before its `O` is read, and one above it reads `O` whole anyway.
+    const bound = Math.min(
       cursor?.pin ?? base,
-      await this.#lowest(writer, start, span.counter, mates),
+      ...(await this.#ends(writer, start, span.counter, mates)),
     );
-    const stand = await this.version(pin);
-    if (stand <= pin)
-      return {
-        cursor: cursor === undefined ? undefined : this.#cursor(writer, cursor),
-        folds: await this.#folds(writer, start, span.counter, mates),
-        pin,
-      };
+    let stand = await this.version(bound);
+    if (stand <= bound) {
+      const folds = await this.#folds(writer, start, span.counter, mates);
+      const pin = Math.min(bound, ...folds.map((folded) => folded.pin));
+      stand = await this.version(pin);
+      if (stand <= pin)
+        return {
+          cursor: cursor === undefined ? undefined : this.#cursor(writer, cursor),
+          folds,
+          pin,
+        };
+    }
     // Below the floor the log no longer holds what the record and its folds stood on: they stand
     // on the floor's state (§8.3), each at the floor at least, so no frame reads through a run the
     // head has since dropped and purged. canonical(stand) already holds the writer's records placed
@@ -223,25 +230,26 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return out;
   }
 
-  /** The base of the first of the records `from..to` that wrote the field, or none. */
-  async #lowest(
+  /** The floors of the first and the last of the records `from..to` that wrote the field. */
+  async #ends(
     writer: Writer,
     from: number,
     to: number,
     mates: (counter: number) => Folded | undefined,
-  ): Promise<number> {
-    const record = await this.db
-      .query("records")
-      .withIndex("by_field_and_hex_and_counter", (q) =>
-        q.eq("field", this.field).eq("hex", writer.hex).gte("counter", from).lt("counter", to),
-      )
-      .first();
-    const bound = record?.counter ?? to;
-    for (let counter = from; counter < bound; counter++) {
+  ): Promise<number[]> {
+    const range = () =>
+      this.db
+        .query("records")
+        .withIndex("by_field_and_hex_and_counter", (q) =>
+          q.eq("field", this.field).eq("hex", writer.hex).gte("counter", from).lt("counter", to),
+        );
+    const [first, last] = await Promise.all([range().first(), range().order("desc").first()]);
+    const out = [first, last].flatMap((row) => (row === null ? [] : [row.pin ?? row.base]));
+    for (let counter = from; counter < to; counter++) {
       const mate = mates(counter);
-      if (mate !== undefined) return mate.base;
+      if (mate !== undefined) out.push(mate.pin);
     }
-    return record?.base ?? Number.POSITIVE_INFINITY;
+    return out;
   }
 
   /** The records `from..to` (exclusive), in order: a batch-mate as it will merge, else its row. */
