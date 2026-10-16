@@ -519,9 +519,9 @@ impl View {
         }
         let mut slot = top;
         let mut left = index;
-        let old = loop {
+        let (old, lvl) = loop {
             match &slot.held {
-                Held::Leaf(held) if held.key == leaf.key => break held.weight,
+                Held::Leaf(held) if held.key == leaf.key => break (held.weight, slot.lvl),
                 Held::Leaf(_) => return Ok(Some(leaf)),
                 Held::Page(block) => {
                     let mut next = None;
@@ -537,6 +537,10 @@ impl View {
                 }
             }
         };
+        // A directory's leaf takes a level its bytes size, which a new value can change.
+        if Self::level(self.tree, &leaf) != lvl {
+            return Ok(Some(leaf));
+        }
         let (mut gone, mut loose) = (Vec::new(), Vec::new());
         let Some(mut slot) = self.top.as_mut() else {
             return Ok(Some(leaf));
