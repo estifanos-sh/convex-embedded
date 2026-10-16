@@ -112,11 +112,10 @@ export class Pins {
       // and the branch loads from the oldest base among them: the pin covers those too.
       const floor = await new Placements(db).floor(field, writer, seq, meter);
       if (floor === undefined) break;
+      // A raise wakes no floor pass: the field's next placement, a batch's or a hosted write's,
+      // moves its floor past it, so a pin raised on every push schedules nothing.
       if (held === null) await db.insert("pins", { field, writer, seq: floor });
-      else if (floor > held.seq) {
-        await db.patch(held._id, { seq: floor });
-        await Retention.wake(ctx, field);
-      }
+      else if (floor > held.seq) await db.patch(held._id, { seq: floor });
       answers.push(null);
     }
     return answers;

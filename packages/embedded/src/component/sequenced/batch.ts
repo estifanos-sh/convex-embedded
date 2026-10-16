@@ -11,6 +11,7 @@ import type { Doc, Id, MutationCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import type { Head, Placing, Row } from "./fields";
+import { Floors } from "./floors";
 import { Pins } from "./pins";
 import { Place } from "./place";
 import { Placer } from "./placer";
@@ -122,9 +123,10 @@ export class Batch {
     const rope = await Rope.open(ctx.db, doc.field);
     const kind: Kind | undefined = doc.kind;
     if (kind === undefined) throw new EmbeddedInvariantError("sequencer: a state with no kind");
-    const placed = await this.#state(doc, kind, rope, waiting, meter);
+    const kept = await new Floors(ctx.db).of(doc.field);
+    const placed = await this.#state(doc, kept, kind, rope, waiting, meter);
     const log =
-      collect || placed.rolled ? await this.#collect(writes, doc, placed.oldest, meter) : {};
+      collect || placed.rolled ? await this.#collect(writes, doc, kept, placed.oldest, meter) : {};
     await ctx.db.patch(doc._id, { ...placed.patch, ...log });
     await rope.write(placed.seq);
     if (doc.search !== undefined) {
@@ -144,20 +146,31 @@ export class Batch {
    * Only a floor that would move asks, and only below where it would move to, so the reads meet no
    * push but one standing that far behind.
    */
-  async #collect(writes: Writes, doc: Head, oldest: number, meter: Meter): Promise<Partial<Head>> {
+  async #collect(
+    writes: Writes,
+    doc: Head,
+    kept: number,
+    oldest: number,
+    meter: Meter,
+  ): Promise<Partial<Head>> {
     const ctx = this.ctx;
     const field = doc.field;
     const kind: Kind | undefined = doc.kind;
-    let floor = Math.max(doc.floor, Math.min(oldest, doc.pinned ?? Infinity));
-    if (floor > doc.floor) {
-      const [needed, pinned] = await Promise.all([
-        ctx.db
-          .query("queue")
-          .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
-          .first(),
-        new Pins(ctx.db).lowest(field, floor),
-      ]);
-      floor = Math.max(doc.floor, Math.min(floor, needed?.needs ?? floor, pinned ?? floor));
+    let floor = Math.max(kept, Math.min(oldest, doc.pinned ?? Infinity));
+    if (floor > kept) {
+      // The queue is read below where the pins let the floor go, as `Retention.floor` reads it.
+      floor = Math.max(
+        kept,
+        Math.min(floor, (await new Pins(ctx.db).lowest(field, floor)) ?? floor),
+      );
+      const needed =
+        floor > kept
+          ? await ctx.db
+              .query("queue")
+              .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", floor))
+              .first()
+          : null;
+      floor = Math.max(kept, Math.min(floor, needed?.needs ?? floor));
     }
     if (kind === undefined) throw new EmbeddedInvariantError("sequencer: a state with no kind");
     // A kind other than text builds canonical(floor) from the newest base at or below it and the
@@ -214,6 +227,7 @@ export class Batch {
 
   async #state(
     doc: Head,
+    floor: number,
     kind: Kind,
     rope: Rope,
     waiting: readonly Waiting[],
@@ -227,7 +241,7 @@ export class Batch {
     const head = await bases.state(doc.seq);
     if (head === undefined) throw new EmbeddedInvariantError("sequencer: the head's state");
     const before = Rendered.encode(head.render([]));
-    const placer = new Placer(doc, bases, head);
+    const placer = new Placer(doc, floor, bases, head);
     const appended = await this.#each(waiting, meter, (record) => placer.place(record));
     const { seq, last, prior, fixed } = placer;
     await ctx.db.insert("logPages", { field, first: doc.seq + 1, last: seq, rows: appended });

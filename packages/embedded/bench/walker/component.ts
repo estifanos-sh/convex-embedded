@@ -31,6 +31,7 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Folds } from "../../src/component/sequenced/folds";
 import { Named } from "../../src/component/sequenced/named";
 import { Place } from "../../src/component/sequenced/place";
+import { Floors } from "../../src/component/sequenced/floors";
 import { Retention } from "../../src/component/sequenced/retention";
 import { Meter } from "../../src/component/meter";
 import { Store } from "../../src/component/sequenced/store";
@@ -457,13 +458,9 @@ export class Simulation {
   async collect(): Promise<void> {
     this.deployment.jobs.length = 0;
     for (;;) {
-      const { result } = await this.deployment.run("collect", async (ctx: MutationCtx) => {
-        const doc = await ctx.db
-          .query("heads")
-          .withIndex("by_field", (q) => q.eq("field", FIELD))
-          .unique();
-        return doc !== null && (await new Retention(ctx).collect(FIELD, doc.floor, new Meter(ctx)));
-      });
+      const { result } = await this.deployment.run("collect", async (ctx: MutationCtx) =>
+        new Retention(ctx).collect(FIELD, await new Floors(ctx.db).of(FIELD), new Meter(ctx)),
+      );
       if (!result) return;
     }
   }

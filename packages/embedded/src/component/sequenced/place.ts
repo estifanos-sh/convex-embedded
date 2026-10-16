@@ -9,13 +9,13 @@ import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
 import { Collect } from "../../sequence/v2/collect";
 import { Hashes } from "../../sequence/v2/view";
-import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
 import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import { Compile } from "./compile";
 import type { Head, Placing, Row } from "./fields";
+import { Floors } from "./floors";
 import { Retention } from "./retention";
 import { Drops } from "./drops";
 import { Named } from "./named";
@@ -70,8 +70,8 @@ export class Place {
       await named.unfile(record._id);
     }
     if (rows.length === 0) return;
-    const retention = new Retention(this.ctx);
-    const floor = await retention.floor(doc, seq);
+    const kept = await new Floors(this.ctx.db).of(doc.field);
+    const floor = await Retention.floor(this.ctx.db, doc, kept, seq);
     const due = await head.run((text) => {
       Place.#expire(text, floor);
       return Drops.due(text, floor);
@@ -84,9 +84,11 @@ export class Place {
       rows.push(await head.run((text) => Place.#drop(text, at, dropped)));
     }
     await head.run((text) => Drops.purge(text, floor));
-    await this.#publish(doc, head, { seq, rows }, floor, moved);
-    if (floor > doc.floor)
-      await this.ctx.scheduler.runAfter(0, internal.sequencer.collect, { field: doc.field });
+    await this.#publish(doc, head, { seq, rows }, moved);
+    if (floor > kept) {
+      await Floors.move(this.ctx.db, doc.field, floor);
+      await Retention.sweep(this.ctx, doc.field, floor);
+    }
   }
 
   /**
@@ -155,9 +157,8 @@ export class Place {
     const head = Descent.open(this.ctx.db, doc);
     const seq = doc.seq + 1;
     const row = await head.run((text) => Place.#place(text, record, seq));
-    // A hosted write reads nothing a push or a batch writes but the field's value: the floor moves
-    // at a batch, or at the event that lets it (`Retention.wake`).
-    await this.#publish(doc, head, { seq, rows: [row] }, doc.floor);
+    await this.#publish(doc, head, { seq, rows: [row] });
+    await Retention.wake(this.ctx, doc.field);
   }
 
   /**
@@ -227,7 +228,10 @@ export class Place {
       return { row, mints: edits.reduce((sum, edit) => sum + edit.minted, 0) };
     });
     if (placed === undefined) return undefined;
-    await this.#publish(doc, head, { seq, rows: [placed.row] }, doc.floor);
+    // A hosted write reads nothing a push or a batch writes but the field's value: its floor
+    // moves by a pass of its own, past the pins its devices raised since the last placement.
+    await this.#publish(doc, head, { seq, rows: [placed.row] });
+    await Retention.wake(this.ctx, doc.field);
     return placed.mints;
   }
 
@@ -272,13 +276,7 @@ export class Place {
   }
 
   /** Write the version the placements reached: its rows, its root, its log page and the head. */
-  async #publish(
-    doc: Head,
-    head: Descent,
-    { seq, rows }: Placed,
-    floor: number,
-    moved?: string[],
-  ): Promise<void> {
+  async #publish(doc: Head, head: Descent, { seq, rows }: Placed, moved?: string[]): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
     const store = head.store;
@@ -292,7 +290,6 @@ export class Place {
     await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
     await db.patch(doc._id, {
       seq,
-      floor,
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
       pages,

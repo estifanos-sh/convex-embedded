@@ -2,6 +2,7 @@ import { internal } from "../_generated/api";
 import type { Meter } from "../meter";
 import type { Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
+import { Floors } from "./floors";
 import { Folds } from "./folds";
 import { Pins } from "./pins";
 import { Tops } from "./tops";
@@ -14,18 +15,41 @@ type Swept = "versions" | "logPages";
  * fold cursors standing at or past the floor. A row the version at `r` replaced is read by no
  * version past `r`, so the rows retired at or below the version the floor stands on, which their
  * retirement entries name, go without any retained version losing a row. Collection runs in
- * metered slices of its own (`sequencer.collect`), never in a batch.
+ * metered slices of its own (`sequencer.collect`), never in a batch, below a floor it is handed.
  */
 export class Retention {
   constructor(private readonly ctx: MutationCtx) {}
 
   /**
-   * Have `field`'s floor moved and collected below in a slice of its own (`sequencer.collect`):
-   * an event that may let it pass (a pin released or raised, a hold closed), on a field only
-   * hosted writes may reach, which read neither pins nor queue.
+   * Have `field`'s floor moved past an event that may let it pass (a pin released, a hold closed,
+   * a hosted write) by a pass of its own (`sequencer.floor`): a field only hosted writes reach has
+   * no batch to move it, since a hosted write reads neither pins nor queue.
    */
   static async wake(this: void, ctx: MutationCtx, field: string): Promise<void> {
-    await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
+    await ctx.scheduler.runAfter(0, internal.sequencer.floor, { field });
+  }
+
+  /** Collect below `floor`, which a batch or the floor pass just moved, in slices of its own. */
+  static async sweep(this: void, ctx: MutationCtx, field: string, floor: number): Promise<void> {
+    await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field, floor });
+  }
+
+  /**
+   * The floor pass: move `doc`'s floor to where its pins, holds and queued records let it, unless a
+   * record is queued, whose batch moves it, and sweep below it.
+   */
+  async pass(doc: Head): Promise<void> {
+    const db = this.ctx.db;
+    const queued = await db
+      .query("queue")
+      .withIndex("by_field", (q) => q.eq("field", doc.field))
+      .first();
+    if (queued !== null) return;
+    const kept = await new Floors(db).of(doc.field);
+    const floor = await Retention.floor(db, doc, kept, doc.seq);
+    if (floor <= kept) return;
+    await Floors.move(db, doc.field, floor);
+    await Retention.sweep(this.ctx, doc.field, floor);
   }
 
   /**
@@ -33,7 +57,7 @@ export class Retention {
    * needs and its open holds, never below its floor. A device whose pin stands below it raises the
    * pin to it, so the floor passes a base no record of it still needs.
    */
-  static async kept(this: void, db: QueryCtx["db"], doc: Head): Promise<number> {
+  static async kept(this: void, db: QueryCtx["db"], doc: Head, floor: number): Promise<number> {
     const field = doc.field;
     const [needed, held] = await Promise.all([
       db
@@ -45,33 +69,38 @@ export class Retention {
         .withIndex("by_field_and_seq", (q) => q.eq("field", field))
         .first(),
     ]);
-    return Math.max(doc.floor, Math.min(doc.seq, needed?.needs ?? doc.seq, held?.seq ?? doc.seq));
+    return Math.max(floor, Math.min(doc.seq, needed?.needs ?? doc.seq, held?.seq ?? doc.seq));
   }
 
   /**
    * `doc`'s floor once its head reaches `seq`: the lowest pin, open snapshot and queued record's
-   * base, never below the floor it had. Only a floor that would move asks, and only below where it
-   * would move to, so the reads meet no push but one standing that far behind.
+   * base, never below `kept`, the floor it had. Only a floor that would move asks, and only below
+   * where it would move to. The queue is read below where the pins and holds let the floor go: a
+   * pinned replica's records need no seq below its pin, so a push of one meets no floor read.
    */
-  async floor(doc: Head, seq: number): Promise<number> {
-    const db = this.ctx.db;
+  static async floor(
+    this: void,
+    db: QueryCtx["db"],
+    doc: Head,
+    kept: number,
+    seq: number,
+  ): Promise<number> {
     const field = doc.field;
-    if (seq <= doc.floor) return doc.floor;
-    const [needed, pinned, held] = await Promise.all([
-      db
-        .query("queue")
-        .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", seq))
-        .first(),
+    if (seq <= kept) return kept;
+    const [pinned, held] = await Promise.all([
       new Pins(db).lowest(field, seq),
       db
         .query("snapshots")
         .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", seq))
         .first(),
     ]);
-    return Math.max(
-      doc.floor,
-      Math.min(seq, needed?.needs ?? seq, pinned ?? seq, held?.seq ?? seq),
-    );
+    const bound = Math.min(seq, pinned ?? seq, held?.seq ?? seq);
+    if (bound <= kept) return kept;
+    const needed = await db
+      .query("queue")
+      .withIndex("by_field_and_needs", (q) => q.eq("field", field).lt("needs", bound))
+      .first();
+    return Math.max(kept, Math.min(bound, needed?.needs ?? bound));
   }
 
   /**

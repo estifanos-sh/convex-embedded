@@ -26,6 +26,7 @@ import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
+import { Floors } from "./sequenced/floors";
 import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
@@ -276,21 +277,17 @@ export const enqueue = mutation({
         await new Named(ctx.db).file(queued.field, record, Bytes.buffer(queued.changes));
       await ctx.db.insert("queue", { field: queued.field, record, needs: queued.needs });
     });
-    // A moved release point hands the record rows below it to a job: the call's wake, when this
-    // record wakes the sequencer, so a push schedules one job for both.
+    // A moved release point hands the record rows below it to a job of its own, so the call's wake
+    // writes nothing when the driver runs, and meets nothing.
     const release = replicas.releases(args.released) ? { hex, released: args.released } : undefined;
-    const jobs =
-      args.wake && compiled.queued.length > 0
-        ? [
-            ctx.scheduler.runAfter(
-              0,
-              internal.sequencer.wake,
-              release === undefined ? {} : { release },
-            ),
-          ]
-        : release === undefined
-          ? []
-          : [ctx.scheduler.runAfter(0, internal.sequencer.release, release)];
+    const jobs = [
+      ...(args.wake && compiled.queued.length > 0
+        ? [ctx.scheduler.runAfter(0, internal.sequencer.wake, {})]
+        : []),
+      ...(release === undefined
+        ? []
+        : [ctx.scheduler.runAfter(0, internal.sequencer.release, release)]),
+    ];
     await Promise.all([...queue, ...jobs]);
     return await follow(await replicas.settle(compiled.outcome, args.effects));
   },
@@ -369,23 +366,33 @@ export const fold = mutation({
 });
 
 /**
- * One metered slice of collecting a text below its floor (architecture v2 §8.4): the page rows
- * retired at or below the version the floor stands on, the versions and log pages below it, and
- * the fold cursors past it. A batch that moves the floor schedules it, and a slice that leaves
- * any schedules the next, so no batch collects and no push meets it.
+ * The floor pass of a text (`Retention.pass`): an event that may let its floor move (a pin
+ * released, a hold closed, a hosted write) on a field no queued record will move it for. A pass
+ * that finds a record queued, or a floor that would not move, writes nothing to the field.
  */
-export const collect = internalMutation({
+export const floor = internalMutation({
   args: { field: v.string() },
   returns: v.null(),
   handler: async (ctx, { field }) => {
     const doc = await new Fields(ctx.db).row(field);
     if (doc === null || !Batch.text(doc)) return null;
-    // The floor moves here too, for a field only hosted writes reach, which never move it.
-    const retention = new Retention(ctx);
-    const floor = await retention.floor(doc, doc.seq);
-    if (floor > doc.floor) await ctx.db.patch(doc._id, { floor });
-    if (await retention.collect(field, floor, new Meter(ctx)))
-      await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
+    await new Retention(ctx).pass(doc);
+    return null;
+  },
+});
+
+/**
+ * One metered slice of collecting a text below `floor`, which a batch or the floor pass moved it
+ * to (architecture v2 §8.4): the page rows retired at or below the version the floor stands on,
+ * the versions and log pages below it, and the fold cursors past it. It reads no head, pin or
+ * queue, so no placement or push meets it, and a slice that leaves any schedules the next.
+ */
+export const collect = internalMutation({
+  args: { field: v.string(), floor: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { field, floor }) => {
+    if (await new Retention(ctx).collect(field, floor, new Meter(ctx)))
+      await Retention.sweep(ctx, field, floor);
     return null;
   },
 });
@@ -506,20 +513,15 @@ export const named = query({
 // batches, started by a push's wake and stopped, resumed and relayed under a term.
 
 /**
- * A push's wake: start the sequencer driver unless it runs, and collect the record rows below a
- * release point the push moved (`Release`), which nothing else reads. A wake that finds the driver
- * running writes nothing else, so it conflicts with nothing; the driver reads every queue before
- * it stops, so a record queued while it ran is placed by it.
+ * A push's wake: start the sequencer driver unless it runs. A wake that finds the driver running
+ * writes nothing, and a transaction that writes nothing never conflicts (convex-backend
+ * `committer.rs`, `is_readonly`), so it meets no stop, resume or job change; the driver reads every
+ * queue before it stops, so a record queued while it ran is placed by it.
  */
 export const wake = internalMutation({
-  args: { release: v.optional(v.object({ hex: v.string(), released: v.number() })) },
+  args: {},
   returns: v.null(),
-  handler: async (ctx, { release }) => {
-    if (
-      release !== undefined &&
-      (await new Release(ctx.db).run(release.hex, release.released, new Meter(ctx)))
-    )
-      await ctx.scheduler.runAfter(0, internal.sequencer.release, release);
+  handler: async (ctx) => {
     const driver = await ctx.db.query("sequencers").first();
     if (driver === null) return null;
     if (driver.running) {
@@ -737,7 +739,8 @@ export const feed = query({
     // holds, so the feed runs again then.
     const doc = await new Fields(ctx.db).row(field);
     const capabilities = await Capabilities.open(ctx.db);
-    capabilities.check(identity, field, seq, cap, doc?.floor ?? 0);
+    const floor = await new Floors(ctx.db).of(field);
+    capabilities.check(identity, field, seq, cap, floor);
     const rows = await new Log(ctx.db, field).after(
       after,
       Math.min(limit, LIMITS.arrayItems),
@@ -766,7 +769,7 @@ export const feed = query({
       kept:
         doc?.roots === undefined
           ? ((doc?.state?.bases ?? [])[0]?.seq ?? 0)
-          : await Retention.kept(ctx.db, doc),
+          : await Retention.kept(ctx.db, doc, floor),
     };
   },
 });
@@ -810,7 +813,7 @@ export const open = mutation({
     const doc = await new Fields(ctx.db).row(field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
     const capabilities = await Capabilities.open(ctx.db);
-    capabilities.check(identity, field, seq, cap, doc.floor);
+    capabilities.check(identity, field, seq, cap, await new Floors(ctx.db).of(field));
     const hex = new Writer(Bytes.of(writer)).hex;
     const hold = await Snapshots.open(ctx.db, doc, hex);
     const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
@@ -981,7 +984,7 @@ export const stats = query({
       seq: doc.seq,
       count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
       level: view === undefined ? null : view.kind === "page" ? view.key.position.level : 0,
-      floor: doc.floor,
+      floor: await new Floors(ctx.db).of(field),
       pin:
         (
           await ctx.db

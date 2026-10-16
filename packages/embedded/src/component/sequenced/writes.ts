@@ -6,6 +6,7 @@ import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Fields, type Head } from "./fields";
+import { Floors } from "./floors";
 import { type Place, Rendered } from "./rendered";
 import type { Searched } from "./search";
 import { Secret } from "./secret";
@@ -56,7 +57,6 @@ export class Writes extends Fields {
       prior: 0,
       dropped: 0,
       holds: 0,
-      floor: 0,
     };
     if (kind === undefined || Texts.of(kind) !== undefined) {
       const empty = { order: undefined, view: undefined, marks: undefined };
@@ -123,6 +123,7 @@ export class Writes extends Fields {
       rows += page.rows.length;
       await this.db.delete(page._id);
     }
-    return { floor, dropped: doc.dropped + rows };
+    await Floors.move(this.db, doc.field, floor);
+    return { dropped: doc.dropped + rows };
   }
 }

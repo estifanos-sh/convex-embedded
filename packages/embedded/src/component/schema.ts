@@ -33,8 +33,6 @@ export default defineSchema({
     /** Open snapshot holds, and the lowest seq any of them pins. */
     holds: v.number(),
     pinned: v.optional(v.number()),
-    /** The log is kept from the floor: the oldest base the copy keeps, and below no held seq. */
-    floor: v.number(),
     /**
      * A kind other than text: entry bytes logged since the newest base, the bases kept, oldest
      * first, each with its size (`states`), and the newest seq whose entry holds a fixup, past which
@@ -241,6 +239,11 @@ export default defineSchema({
    * (`sequenced/detached.ts`): whether a step of the pass is scheduled, or it waits for the last
    * pin, snapshot hold or queued record of the field to go.
    */
+  /**
+   * A field's floor (`Floors`): the log is kept from it, the oldest base the copy keeps, and below
+   * no held seq. A row of its own, so moving it meets no hosted write or push; absent is 0.
+   */
+  floors: defineTable({ field: v.string(), floor: v.number() }).index("by_field", ["field"]),
   detached: defineTable({ field: v.string(), running: v.boolean() }).index("by_field", ["field"]),
   /**
    * A snapshot's pinned tree, read a page range at a time until the device closes it: one a

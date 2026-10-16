@@ -39,11 +39,12 @@ export class Placer {
 
   constructor(
     doc: Head,
+    kept: number,
     private readonly versions: Versions,
     readonly head: State,
   ) {
     ({ seq: this.seq, last: this.last, prior: this.prior } = doc);
-    this.#kept = doc.floor;
+    this.#kept = kept;
     this.fixed = doc.state?.fixed ?? 0;
   }
 
