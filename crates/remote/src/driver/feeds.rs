@@ -170,6 +170,19 @@ impl Feeds {
         Some((feed.seq, feed.kept, feed.capability.as_ref()?))
     }
 
+    /// The highest seq the store lets the replica pin `reference` at: the lowest floor of its
+    /// pending records there, else the seq the store holds it at (`fields().pin`). The feed's own
+    /// seq can run ahead of the store's, so a pin never stands on it. None once the field left.
+    pub(crate) fn ceiling(&self, session: &Session, reference: &str) -> RemoteResult<Option<u64>> {
+        let Some(feed) = self.held.get(reference) else {
+            return Ok(None);
+        };
+        let place = feed.place.clone();
+        session
+            .store
+            .read(move |store| Ok(store.fields().pin(&place.field())?))
+    }
+
     /// Whether a field waits for its snapshot.
     pub(crate) fn owed(&self) -> bool {
         !self.due.is_empty()

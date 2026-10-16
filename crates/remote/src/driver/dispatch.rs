@@ -486,9 +486,11 @@ impl PushLane {
     /// The pins the next call carries, each field the lane looks at whose pin the deployment holds
     /// otherwise and may move: one a page newly disclosed, one that left the device (released),
     /// and one standing below the oldest seq the field keeps but for pins, raised to the lowest
-    /// floor of the device's unresolved records of it (`Authored::floors`), or the seq the device
-    /// holds it at when it has none: no record the device may still push reads below that. A rise the field's records
-    /// hold back waits until they resolve.
+    /// floor of the device's unresolved records of it (`Authored::floors`, and the store's pending
+    /// records', `Feeds::ceiling`) and the lowest seq a queued mutation read it at (its envelope's
+    /// `bases`), or the seq the store holds it at when it has none, never the feed's: no record
+    /// the device may still push, or author on what it holds, reads below that.
+    /// A rise the field's records hold back waits until they resolve.
     fn carry(&mut self, session: &Session, feeds: &Feeds) -> RemoteResult<Vec<Pin>> {
         self.unpinned.append(&mut self.blocked);
         if self.unpinned.is_empty() {
@@ -501,6 +503,18 @@ impl PushLane {
                     .entry(String::from_utf8_lossy(&write.field).into_owned())
                     .or_insert(floor);
                 *base = (*base).min(floor);
+            }
+        }
+        // A queued mutation's run read every field it names at the seq its commit found it at,
+        // and the deployment reads it there too: the field's pin holds it at that seq as well.
+        for queued in session
+            .store
+            .read(|store| Ok(store.remote().envelope().list(usize::MAX)?))?
+        {
+            for base in queued.push.bases {
+                let seq = u64::try_from(base.seq).unwrap_or(0);
+                let held = lowest.entry(base.r#ref).or_insert(seq);
+                *held = (*held).min(seq);
             }
         }
         let mut pins = Vec::new();
@@ -516,7 +530,14 @@ impl PushLane {
                 }
                 continue;
             };
-            let want = lowest.get(&field).copied().unwrap_or(seq);
+            let ceiling = feeds.ceiling(session, &field)?;
+            let want = lowest
+                .get(&field)
+                .copied()
+                .into_iter()
+                .chain(ceiling)
+                .min()
+                .unwrap_or(seq);
             match held {
                 Some(held) if held >= kept => {}
                 Some(held) if want <= held => {

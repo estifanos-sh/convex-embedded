@@ -114,8 +114,8 @@ pub struct Authored {
     pub record: Record,
     pub answered: bool,
     /// Each field the record writes, the seq the replica's pin holds it at while the record is
-    /// unresolved: its base, or for a plain text the lowest base among the field's pending
-    /// records when it was authored (architecture v2 §3.5).
+    /// unresolved: its floor (`Pending.pin`), the lowest of its base and the floors of the
+    /// field's records pending when it was authored (architecture v2 §3.5).
     pub floors: Vec<u64>,
 }
 

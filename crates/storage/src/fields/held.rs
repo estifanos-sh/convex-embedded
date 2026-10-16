@@ -122,6 +122,17 @@ impl Held {
         }
     }
 
+    /// The seq the replica's pin may hold the field at: the lowest floor of its pending records,
+    /// else the seq it holds, never past either.
+    pub(crate) fn pin(&self) -> u64 {
+        let seq = self.meta().seq;
+        self.records()
+            .all()
+            .filter(|(_, held)| held.pending())
+            .map(|(_, held)| held.pin)
+            .fold(seq, u64::min)
+    }
+
     /// The seq pending record `counter` holds the field's pin at: its floor.
     pub(crate) fn floor(&self, counter: u64) -> Option<u64> {
         self.records().pending(counter).map(|held| held.pin)

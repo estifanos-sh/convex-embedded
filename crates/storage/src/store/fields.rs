@@ -492,6 +492,17 @@ impl Txn<'_> {
         })
     }
 
+    pub(crate) fn fields_pin(&self, field: &Field<'_>) -> Result<Option<u64>, StorageError> {
+        let identity = self.identity();
+        let place = Self::place(field);
+        self.fields_run(&mut |txn, keys, touched| {
+            let prefix = Self::prefix(keys, &identity, place)?;
+            Ok(txn
+                .take(keys, touched, &identity, place, &prefix)?
+                .map(|held| held.pin()))
+        })
+    }
+
     pub(crate) fn fields_tombstones(&self, field: &Field<'_>) -> Result<u64, StorageError> {
         let identity = self.identity();
         let place = Self::place(field);

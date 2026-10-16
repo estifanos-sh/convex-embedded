@@ -187,6 +187,13 @@ impl Fields<'_> {
         self.store.lock().fields_seq(field)
     }
 
+    /// The highest seq the replica's pin of the field may stand at: the lowest floor of its
+    /// pending records there, else the seq the store holds it at. None when the store holds no
+    /// such field.
+    pub fn pin(&self, field: &Field<'_>) -> Result<Option<u64>, StorageError> {
+        self.store.lock().fields_pin(field)
+    }
+
     /// One feed answer page, with each Head entry's record as the deployment wrote it, by seq.
     pub fn answer(
         &self,
