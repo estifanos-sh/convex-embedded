@@ -427,7 +427,13 @@ export class Simulation {
       });
       if (write.pin !== undefined)
         await new Named(ctx.db).file(write.field, id, Bytes.buffer(write.changes));
-      await ctx.db.insert("queue", { field: write.field, record: id, needs: write.needs });
+      await ctx.db.insert("queue", {
+        field: write.field,
+        record: id,
+        hex: device.writer.hex,
+        counter: rec.counter,
+        needs: write.needs,
+      });
     }
     this.pushes += 1;
   }

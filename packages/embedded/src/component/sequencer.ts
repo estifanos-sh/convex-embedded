@@ -292,6 +292,8 @@ export const enqueue = mutation({
       await ctx.db.insert("queue", {
         field: queued.field,
         record,
+        hex,
+        counter: replicas.record.counter,
         needs: queued.needs,
         ...(at === 0 && released !== undefined ? { released } : {}),
       });
@@ -818,27 +820,35 @@ export const open = mutation({
     // A record that has left the queue, merged or Head'ed, was placed by a batch this transaction
     // reads past, so the snapshot holds its entry; every other one the device holds pending is
     // authored again on it (§2.7). The device's pushes run in order before this, so each of
-    // `pending` has been pushed.
-    // The pending counters' rows are read a run of consecutive counters a range, so the open costs
-    // a range a run and one a record of this field, never one a pending record.
+    // `pending` has been pushed. Their rows and queue entries are read a range each, from the
+    // lowest counter to the highest: a writer's records of one field are placed, and so resolved,
+    // in counter order, so every row the range holds is one the device holds pending.
     const kept: number[] = [];
-    const sorted = [...pending].sort((a, b) => a - b);
-    for (let at = 0; at < sorted.length;) {
-      const low = sorted[at] as number;
+    if (pending.length > 0) {
+      let low = pending[0] as number;
       let high = low;
-      while (sorted[at + 1] === high + 1) high = sorted[++at] as number;
-      at++;
-      for await (const record of ctx.db
-        .query("records")
-        .withIndex("by_field_and_hex_and_counter", (q) =>
-          q.eq("field", field).eq("hex", hex).gte("counter", low).lte("counter", high),
-        )) {
-        const queued = await ctx.db
-          .query("queue")
-          .withIndex("by_record", (q) => q.eq("record", record._id))
-          .first();
-        if (queued === null) kept.push(record.counter);
+      for (const counter of pending) {
+        low = Math.min(low, counter);
+        high = Math.max(high, counter);
       }
+      const [records, queued] = await Promise.all([
+        ctx.db
+          .query("records")
+          .withIndex("by_field_and_hex_and_counter", (q) =>
+            q.eq("field", field).eq("hex", hex).gte("counter", low).lte("counter", high),
+          )
+          .collect(),
+        ctx.db
+          .query("queue")
+          .withIndex("by_field_and_hex_and_counter", (q) =>
+            q.eq("field", field).eq("hex", hex).gte("counter", low).lte("counter", high),
+          )
+          .collect(),
+      ]);
+      const asked = new Set(pending);
+      const waiting = new Set(queued.map((entry) => entry.counter));
+      for (const { counter } of records)
+        if (asked.has(counter) && !waiting.has(counter)) kept.push(counter);
     }
     return {
       hold,

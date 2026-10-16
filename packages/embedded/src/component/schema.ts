@@ -229,6 +229,9 @@ export default defineSchema({
   queue: defineTable({
     field: v.string(),
     record: v.id("records"),
+    /** The record's writer, in hex, and counter: a snapshot's open reads a writer's in one range. */
+    hex: v.string(),
+    counter: v.number(),
     /** The oldest seq its placement reads the log from: the log is kept down to it. */
     needs: v.number(),
     /** The release point its push moved its replica's to, which the batch placing it collects below. */
@@ -236,7 +239,8 @@ export default defineSchema({
   })
     .index("by_field", ["field"])
     .index("by_field_and_needs", ["field", "needs"])
-    .index("by_record", ["record"]),
+    .index("by_record", ["record"])
+    .index("by_field_and_hex_and_counter", ["field", "hex", "counter"]),
   /**
    * A field whose row was deleted, until its pass has deleted what the field holds
    * (`sequenced/detached.ts`): whether a step of the pass is scheduled, or it waits for the last

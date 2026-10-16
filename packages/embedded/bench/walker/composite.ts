@@ -263,7 +263,13 @@ export class Kinds3 {
         changes: Bytes.buffer(write.changes),
         ...(write.pin === undefined ? {} : { pin: write.pin }),
       });
-      await ctx.db.insert("queue", { field: write.field, record: id, needs: write.needs });
+      await ctx.db.insert("queue", {
+        field: write.field,
+        record: id,
+        hex: device.writer.hex,
+        counter: rec.counter,
+        needs: write.needs,
+      });
     }
   }
 
