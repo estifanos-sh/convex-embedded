@@ -6,7 +6,7 @@
  * convergence, outcomes, and what pushes and batches read and wrote.
  */
 import { decodeRoots } from "../../src/sequence/v2/roots";
-import { decodeEntry, decodeResolved } from "../../src/sequence/op";
+import { decodeEntry } from "../../src/sequence/op";
 import { convexToJson, type Value } from "convex/values";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -34,6 +34,8 @@ import { Named } from "../../src/component/sequenced/named";
 import { Place } from "../../src/component/sequenced/place";
 import { Floors } from "../../src/component/sequenced/floors";
 import { Retention } from "../../src/component/sequenced/retention";
+import { Rows } from "../../src/component/sequenced/rows";
+import type { Row } from "../../src/component/sequenced/fields";
 import { Meter } from "../../src/component/meter";
 import { Store } from "../../src/component/sequenced/store";
 import { Texts } from "../../src/component/sequenced/texts";
@@ -480,10 +482,7 @@ export class Simulation {
   learn(w: number): void {
     const device = this.devices[w] as Device;
     const rows = [...this.deployment.tables.table("logPages").docs.values()]
-      .flatMap(
-        (page) =>
-          page.rows as { seq: number; base: number; changes?: ArrayBuffer; entry: ArrayBuffer }[],
-      )
+      .flatMap((page) => page.rows as Row[])
       .filter((row) => row.seq > device.known)
       .sort((a, b) => a.seq - b.seq);
     for (const row of rows) {
@@ -493,7 +492,7 @@ export class Simulation {
         const op = { next: 0 };
         // Its own entry is placed at the floor its record was authored at, as the sequencer did.
         const pin = device.inflight[0]?.pin ?? row.base;
-        for (const edit of decodeResolved(Bytes.of(row.changes ?? new ArrayBuffer(0))))
+        for (const edit of Rows.changes(row))
           if (edit.form.kind === "text" || edit.form.kind === "mark")
             device.text.place(
               edit.form,
@@ -865,6 +864,57 @@ export class Simulation {
       sent,
       ...simulation.outcomes,
       agreed: [device, typist].every((held) => shown(held.text) === head.text),
+    };
+  }
+
+  /**
+   * A record whose `since` names records of its writer the field placed at or below its base, as a
+   * record of another field still unresolved holds its replica's `since` back: device 0 inserts a
+   * run and deletes it, each placed and learned, and device 1 types until the head has dropped and
+   * purged the run. Device 0 then writes into the gap the run stood in, its `since` at the insert.
+   * canonical(base) holds both records, so its `B` folds neither: the record must merge, place,
+   * and every device agree with the head.
+   */
+  static async refold(): Promise<Record<string, unknown>> {
+    const seed = "the seed text of a note, long enough to edit. ";
+    const simulation = new Simulation(2, 1);
+    await simulation.start();
+    await simulation.author(1, [[0, 0, seed]]);
+    const device = simulation.devices[0] as Device;
+    simulation.learn(0);
+    const since = device.next;
+    await simulation.author(0, [[4, 0, "zzzz"]]);
+    await simulation.author(0, [[4, 4, ""]]);
+    let typed = 0;
+    const purged = async (): Promise<boolean> =>
+      (await simulation.head()).items === seed.length + typed;
+    for (; typed < 64 && !(await purged());) {
+      await simulation.author(1, [[30, 0, String.fromCodePoint(0x61 + (typed % 26))]]);
+      typed += 1;
+      simulation.learn(0);
+      await simulation.pins();
+    }
+    const rec = Simulation.#record(device, [[4, 0, "y"]]);
+    if (rec === undefined) throw new Error("an empty record");
+    const held = simulation.outcomes.merge;
+    let thrown: string | undefined;
+    try {
+      await simulation.deployment.run("push", async (ctx: MutationCtx) =>
+        simulation.#push(ctx, new Base(ctx.db, SECRET), device, { ...rec, since }),
+      );
+      device.take(rec);
+      await simulation.sequence(0);
+    } catch (error) {
+      thrown = String(error).slice(0, 200);
+    }
+    simulation.learn(1);
+    const head = await simulation.head();
+    return {
+      typed,
+      purged: head.items === seed.length + typed + 1,
+      merged: simulation.outcomes.merge > held,
+      thrown: thrown ?? null,
+      agreed: simulation.devices.every((each) => shown(each.text) === head.text),
     };
   }
 

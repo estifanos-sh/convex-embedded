@@ -27,6 +27,8 @@
  *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
  * - `v2 transitive` pushes a record whose `B` folds one standing on a floor below its own base,
  *   after that one resolved, and answers whether it merged (§3.5);
+ * - `v2 refold` pushes a record whose `since` names records of its writer placed at or below its
+ *   base, one of them a run the head has since dropped and purged, and answers whether it merged;
  * - `v2 below <records> <call> <trace.json>...` has a device push records that stood below the
  *   floor, a call at a time, after the text they read was rewritten, dropped and purged (§8.3);
  * - `v2 kindcost <list|tree|doc> <size>...` seeds a field of each size and counts what one write of
@@ -107,6 +109,8 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
       process.stdout.write(`${JSON.stringify(row)}\n`);
 } else if (command === "v2" && rest[0] === "transitive") {
   process.stdout.write(`${JSON.stringify(await Simulation.transitive())}\n`);
+} else if (command === "v2" && rest[0] === "refold") {
+  process.stdout.write(`${JSON.stringify(await Simulation.refold())}\n`);
 } else if (command === "v2" && rest[0] === "below" && rest.length > 3) {
   const [, records, call, ...paths] = rest;
   for (const path of paths)

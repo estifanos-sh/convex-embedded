@@ -86,7 +86,14 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       row !== null && row.base === base && row.since === span.since && row.through < span.counter
         ? row
         : undefined;
-    const start = cursor === undefined ? span.since : cursor.through + 1;
+    // canonical(base) already holds the writer's records placed at or below it: they fold nothing,
+    // and their floors, which may stand below the field's, bound nothing.
+    const start = await this.#lacking(
+      writer,
+      cursor === undefined ? span.since : cursor.through + 1,
+      span.counter,
+      base,
+    );
     // The record's floor is the lowest of its base and the floors of the records it folds, each
     // placed at its own (§3.5). Those floors fall from the first of `O` to the last, but for a
     // record that resolved between two authorings, so the two ends bound it from above: a record
