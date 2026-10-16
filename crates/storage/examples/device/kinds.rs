@@ -12,6 +12,8 @@
 //!   on (G6). `DIVERGE` and `EMPTY` as for the text.
 //! - `kinds-crash` (G10): a crash image of the device's store after every store operation,
 //!   reopened.
+//! - `kinds-cost`: a write's heap in the store, on a field grown by 1,500 writes, at 0, 1 and 8
+//!   records pending.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1362,5 +1364,67 @@ pub(crate) fn crashes(dir: &Path) -> Result<(), StorageError> {
         }
     }
     println!("kinds-crash: {red} red runs");
+    Ok(())
+}
+
+/// One kind's writes on a field grown by `grow` writes, with `keep` records pending at each: the
+/// store's write alone is measured, each write's value computed before it.
+fn cost(dir: &Path, name: &'static str, grow: usize, keep: usize) -> Result<(), StorageError> {
+    let mut random = Random(17);
+    let mut deployment =
+        Deployment::new(name).map_err(|error| StorageError::Invariant(error.to_string()))?;
+    let mut device = Device::open(&fresh(dir, &format!("cost-{name}-{keep}")), name)?;
+    let mut run = Run::default();
+    for _ in 0..grow {
+        device.write(name, params(&mut random))?;
+        device.push(&mut deployment, usize::MAX)?;
+        catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    }
+    let (mut blocks, mut bytes, mut writes) = (0, 0, 0u64);
+    for at in 0..400 + keep {
+        let shown = device.value()?;
+        let written = apps::mutate(name, &shown, params(&mut random));
+        if written == shown || shown == refused() {
+            continue;
+        }
+        let counter = device.store.fields().replica()?.next;
+        let field = device.field();
+        let (usage, wrote) = super::HEAP.measure(|| {
+            device
+                .store
+                .fields()
+                .author(counter, "m", &[(field, written)])
+        });
+        wrote?;
+        if at >= keep {
+            blocks += usage.blocks;
+            bytes += usage.allocated;
+            writes += 1;
+        }
+        while device.store.fields().records()?.len() > keep {
+            device.push(&mut deployment, 1)?;
+            catch_up(&mut device, &mut deployment, &mut run, 64)?;
+        }
+    }
+    let writes = writes.max(1);
+    println!(
+        "cost {name:<8} grown {grow} pending={keep}: {} blocks, {} bytes a write",
+        blocks / writes,
+        bytes / writes
+    );
+    Ok(())
+}
+
+/// A write's heap in the store, for every kind (or `KIND`) at 0, 1 and 8 records pending.
+pub(crate) fn costs(dir: &Path) -> Result<(), StorageError> {
+    let only = std::env::var("KIND").ok();
+    for name in KINDS {
+        if only.as_deref().is_some_and(|only| only != name) {
+            continue;
+        }
+        for keep in [0, 1, 8] {
+            cost(dir, name, 1500, keep)?;
+        }
+    }
     Ok(())
 }
