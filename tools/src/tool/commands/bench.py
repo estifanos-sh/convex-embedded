@@ -17,7 +17,6 @@ import typer
 
 from tool.bench.checks import Checks
 from tool.bench.engine import Engine
-from tool.bench.fields import Fields
 from tool.bench.functions import Functions
 from tool.bench.kinds import Kinds
 from tool.bench.linear import Linear
@@ -707,9 +706,9 @@ class Bench(Command):
 
         The Rust harness writes each schema's histories (two to eight writers authoring, pushing
         and catching up at random, some pushes run by a handler that writes otherwise); both ports
-        run them, and every line they print (record and entry bytes, roots) must match, and every
-        device must converge on the deployment's root. Then both ports run every non-text history
-        with the v2 field beside the deployment (`Fields`), line by line, its gates clean.
+        run them through model A on the v2 field, and every line they print (record and entry
+        bytes, roots, collections, reopens) must match, every device must converge on the
+        deployment's root and no check may fail.
         """
         histories = self.workspace.scratch / "bench/kinds"
         histories.mkdir(parents=True, exist_ok=True)
@@ -737,17 +736,6 @@ class Bench(Command):
             raise FailureError(
                 what="model A's kinds parity",
                 detail=f"its ports part or do not converge on {', '.join(kinds.failures)}",
-            )
-        held = [path for path in paths if path.name.rsplit("-", 1)[0] in Fields.SCHEMAS]
-        rust = self.shell.read(harness, "v2", *held, check=False)
-        typescript = self.shell.read("node", runner, "kinds", "v2", *held, check=False)
-        prefix.with_name(f"{prefix.name}.fields.txt").write_text(rust)
-        fields = Fields.decode(rust, typescript)
-        self.output.table(fields.table())
-        if fields.failures:
-            raise FailureError(
-                what="the v2 field's kinds parity",
-                detail=f"its ports part or a gate fails on {', '.join(fields.failures)}",
             )
 
     def backend(  # noqa: PLR0913 -- the options a backend race reads

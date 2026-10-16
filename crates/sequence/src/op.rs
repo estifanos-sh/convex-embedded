@@ -382,22 +382,6 @@ impl Edit {
         }
     }
 
-    /// Whether the edit names a position in its container, which means another place in a
-    /// state that differs from the one it was authored on; a keyed edit (an assignment, a set's
-    /// member, a count's difference, a cell's value) means the same on any state.
-    #[must_use]
-    pub const fn positional(&self) -> bool {
-        matches!(
-            self.change,
-            Change::Insert { .. }
-                | Change::Delete { .. }
-                | Change::Mark { .. }
-                | Change::Place { .. }
-                | Change::Retract { .. }
-                | Change::Move { .. }
-        )
-    }
-
     pub fn write(&self, out: &mut Bytes) {
         Step::write(&self.path, out);
         match &self.change {

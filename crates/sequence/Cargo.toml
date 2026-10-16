@@ -13,7 +13,6 @@ workspace = true
 doctest = false
 
 [dependencies]
-jumprope = { workspace = true }
 rustc-hash = { workspace = true }
 
 value = { workspace = true }

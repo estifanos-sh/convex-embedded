@@ -1,24 +1,24 @@
-//! Model A end to end, in one process: a deployment that sequences every record (protocol §2.2,
-//! §4.2, §4.4) and devices that author against their view, apply the feed by visible rank and
-//! check every root (§2.6, §4.1). `sequence/kinds/sim.ts` is the same.
+//! Model A end to end on the v2 field, in one process (protocol §2.2, §4.2, §4.4; architecture
+//! v2 §4.7): devices author resolved records on their overlay (their canonical field with their
+//! pending records folded on), and a deployment builds each record's `B` (the version at its base
+//! with its writer's records past it folded on), runs the handler there, compiles the run's write
+//! on `B`, places the record as authored when the compile is its edits byte for byte and the
+//! run's own compile as a Head otherwise, expires each writer's overrides at its pin and collects
+//! at the floor. Devices apply the feed: their own records and Heads on their branch, every other
+//! entry by its ids, each checked against the entry's root. `bench/walker/sim.ts` is the same.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 
-use sequence::{
-    direct, Canon, Diff, Edit, Entry, Error, Fix, Kind, Lanes, Own, Pager, Record, Row, State,
-    Write, Writer, VIEW,
-};
+use sequence::v2::{Field, Hashes, Memory, Mint, Op, OpForm, Placed, Placing, Tag, FOLD};
+use sequence::{Diff, Edits, Entry, Error, Kind, Own, Path, Record, Write, Writer};
 use value::{Domain, Value};
 
-/// How a push settled: its record's ops entered the log as authored, the run's own compile did
-/// (the device archives a `rejected` revision), or the run wrote nothing. A Head is its writer's
-/// own on its branch, as a merged record is: a later record's `B` folds it as the deployment
-/// wrote it (protocol §4.4, `component/sequenced/base.ts`).
+/// How a push settled: the record's edits placed as authored, or the run's own compile as a
+/// Head, empty where the run wrote nothing the field does not hold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Outcome {
     Merge,
     Head,
-    None,
 }
 
 impl Outcome {
@@ -27,545 +27,559 @@ impl Outcome {
         match self {
             Self::Merge => "merge",
             Self::Head => "head",
-            Self::None => "none",
         }
     }
 }
 
-/// What the deployment's pushes did over a run.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Tally {
-    /// Pushes whose `B` was rebuilt from canonical(S) and the writer's records past S.
-    pub(crate) rebuilt: u64,
-    /// The sequencer's repairs: placements taken out, and tree moves the cycle law reverted.
-    pub(crate) fixups: u64,
-    pub(crate) cycles: u64,
-    /// The most entries a branch replayed.
-    pub(crate) depth: u64,
+/// The deployment's writer, under which a collection's drops are logged.
+const DEPLOYMENT: Writer = Writer([2; 17]);
+
+/// The one field a harness record writes, and its name there.
+const FIELD: &[u8] = b"field";
+
+/// A placed record as the deployment keeps it for later folds.
+struct Folded {
+    base: u64,
+    pin: u64,
+    seq: u64,
+    minter: Writer,
+    clock: u64,
+    edits: Vec<sequence::v2::Edit>,
 }
 
-/// What one push did, for the cost report.
+/// What a run's deployment or a device counted that a check must find zero of.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Work {
-    /// Rows a branch read into its lanes, and events.
-    pub(crate) rows: u64,
-    pub(crate) events: u64,
+pub(crate) struct Tally {
+    pub(crate) drops: u64,
+    pub(crate) purges: u64,
+    pub(crate) errors: u64,
+    pub(crate) first: Option<String>,
+}
+
+impl Tally {
+    pub(crate) fn fail(&mut self, what: String) {
+        self.errors += 1;
+        if self.first.is_none() {
+            self.first = Some(what);
+        }
+    }
 }
 
 pub(crate) struct Deployment {
-    pub(crate) rows: Vec<Row>,
-    pub(crate) head: State,
-    checkpoints: BTreeMap<u64, State>,
-    pub(crate) work: Work,
+    kind: Kind,
+    pub(crate) head: Field,
+    pub(crate) seq: u64,
+    versions: BTreeMap<u64, Field>,
+    heads: BTreeMap<u64, Own>,
+    records: BTreeMap<(Writer, u64), Folded>,
+    pins: HashMap<Writer, u64>,
+    /// Each entry's base: a drop stands below every base a record past the floor read.
+    bases: BTreeMap<u64, u64>,
+    /// The pages the head is written to, every version kept.
+    memory: Memory,
     pub(crate) tally: Tally,
-    /// The last push's settled record, whether it merged, and the text of the `B` it ran on:
-    /// what the v2 candidate is held to.
-    pub(crate) last: Option<(Own, bool, Value)>,
 }
 
-const CHECKPOINT: u64 = 64;
-
 impl Deployment {
-    #[must_use]
-    pub(crate) fn new(kind: Kind) -> Self {
-        let head = State::new(kind);
-        let mut checkpoints = BTreeMap::new();
-        checkpoints.insert(0, head.clone());
-        Self {
-            rows: Vec::new(),
+    pub(crate) fn new(kind: Kind) -> Result<Self, Error> {
+        let head = Field::new(&kind)?;
+        let mut versions = BTreeMap::new();
+        versions.insert(0, head.clone());
+        Ok(Self {
+            kind,
             head,
-            checkpoints,
-            work: Work::default(),
+            seq: 0,
+            versions,
+            heads: BTreeMap::new(),
+            records: BTreeMap::new(),
+            pins: HashMap::new(),
+            bases: BTreeMap::new(),
+            memory: Memory::default(),
             tally: Tally::default(),
-            last: None,
-        }
+        })
     }
 
-    #[must_use]
-    pub(crate) fn seq(&self) -> u64 {
-        self.rows.len() as u64
-    }
-
-    /// `canonical(seq)`: the newest checkpoint at or below it and the entries past it.
-    pub(crate) fn canonical(&self, seq: u64) -> Result<State, Error> {
-        if seq == self.seq() {
-            return Ok(self.head.clone());
-        }
-        let (at, state) = self
-            .checkpoints
-            .range(..=seq)
+    /// `B` for `writer`'s record `counter` at `base`: the version there with the writer's earlier
+    /// records placed past it folded on, and the fold index the record itself takes.
+    fn base(&self, writer: Writer, base: u64, counter: u64) -> Result<(Field, u64), Error> {
+        let (_, version) = self
+            .versions
+            .range(..=base)
             .next_back()
-            .ok_or_else(|| Error::mismatch("no checkpoint"))?;
-        let mut state = state.clone();
-        for row in &self.rows[index(*at)..index(seq)] {
-            for (index, canon) in (0u32..).zip(&row.ops) {
-                state.apply(canon, (row.seq, index))?;
+            .ok_or_else(|| Error::mismatch("no version"))?;
+        let mut field = version.clone();
+        let mut index = 0;
+        for folded in self
+            .records
+            .range((writer, 0)..(writer, counter))
+            .map(|(_, folded)| folded)
+        {
+            if folded.seq <= base {
+                continue;
             }
+            index += 1;
+            let placing = Placing {
+                writer,
+                base: folded.base,
+                pin: folded.pin,
+                seq: FOLD + index,
+                own: true,
+                names: false,
+            };
+            field.place(
+                &folded.edits,
+                &placing,
+                &mut Mint::new(folded.minter, folded.clock),
+            )?;
         }
-        Ok(state)
+        Ok((field, index + 1))
     }
 
-    /// The deployment's write a Head entry at `seq` carries, as its writer's branch replays it.
-    #[must_use]
-    pub(crate) fn written(&self, seq: u64) -> Option<&Own> {
-        let row = self.rows.get(index(seq.checked_sub(1)?))?;
-        row.head_of.and(row.own.as_ref())
+    /// The handler's write on `b`, compiled under `minter` from `clock`.
+    fn compile(
+        b: &mut Field,
+        written: &Value,
+        placing: &Placing,
+        (minter, clock): (Writer, u64),
+    ) -> Result<Vec<sequence::v2::Edit>, Error> {
+        let mut changes = Diff::edits(b, written, minter, clock)?;
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        Mint::renumber(&mut changes, minter, clock);
+        b.resolve(changes, placing, &mut Mint::new(minter, clock))
     }
 
-    /// Sequence `record` from replica `writer`, whose handler `run` writes a value from the `B`
-    /// it reads.
-    #[expect(clippy::too_many_lines, reason = "a push, end to end")]
+    /// The run's verdict on `B`: whether it merges, and the edits the deployment places.
+    fn verdict(
+        &self,
+        (writer, counter): (Writer, u64),
+        (base, pin, clock): (u64, u64, u64),
+        edits: &[sequence::v2::Edit],
+        run: &dyn Fn(&Value) -> Value,
+    ) -> Result<(bool, Vec<sequence::v2::Edit>), Error> {
+        let (mut b, index) = self.base(writer, base, counter)?;
+        let value = match b.value() {
+            Ok(value) => value,
+            // The handler's read is refused, so it writes nothing: an empty Head.
+            Err(Error::Limit(_)) => return Ok((false, Vec::new())),
+            Err(error) => return Err(error),
+        };
+        let written = run(&value);
+        let placing = Placing {
+            writer,
+            base,
+            pin,
+            seq: FOLD + index,
+            own: true,
+            names: false,
+        };
+        let resolved = Self::compile(&mut b.clone(), &written, &placing, (writer, clock))?;
+        if resolved == edits {
+            return Ok((true, resolved));
+        }
+        let head = Writer::head(writer, counter);
+        Ok((false, Self::compile(&mut b, &written, &placing, (head, 0))?))
+    }
+
+    /// Sequence `record` of `writer`, whose handler `run` writes a value from the `B` it reads.
     pub(crate) fn push(
         &mut self,
         writer: Writer,
         record: &Record,
+        pin: u64,
         run: &dyn Fn(&Value) -> Value,
-    ) -> Result<(Outcome, Option<Entry>), Error> {
-        let base = field(record).base;
-        let head = self.seq();
-        let past: Vec<Own> = self.rows[index(base)..]
-            .iter()
-            .filter(|row| row.of(writer))
-            .filter_map(|row| row.own.clone())
+    ) -> Result<(Outcome, Entry), Error> {
+        let write = field(record);
+        let base = write.base;
+        let Edits::Resolved(edits) = &write.edits else {
+            return Err(Error::mismatch("a record of positional edits"));
+        };
+        let counter = record.counter;
+        let (merged, placed) =
+            self.verdict((writer, counter), (base, pin, record.clock), edits, run)?;
+        let seq = self.seq + 1;
+        let placing = Placing {
+            writer,
+            base,
+            pin,
+            seq,
+            own: true,
+            names: true,
+        };
+        let (minter, from) = if merged {
+            (writer, record.clock)
+        } else {
+            (Writer::head(writer, counter), 0)
+        };
+        let ops: Vec<Op> = self
+            .head
+            .place(&placed, &placing, &mut Mint::new(minter, from))?
+            .into_iter()
+            .map(|(path, placed)| Op {
+                path,
+                form: placed.op,
+            })
             .collect();
-        // The floor stands below every base an own entry the branch replays as authored stood on:
-        // the records past S, and every own entry past a base so found (a chain of pipelined
-        // records reaches back as far as its first one's base).
-        let mut chain = base;
-        for row in self.rows.iter().rev() {
-            if row.seq <= chain {
-                break;
-            }
-            if let (true, Some(own)) = (row.of(writer), &row.own) {
-                chain = chain.min(own.base);
-            }
-        }
-        let floor = chain + 1;
-        let alone = self.rows[index(base)..]
-            .iter()
-            .all(|row| row.of(writer) && row.ops.iter().all(|canon| !canon.fixup));
-        self.work = Work::default();
-        // `B`: the head itself when nothing but this writer's own entries stand past its base;
-        // otherwise canonical(S) and its own records past S, folded as its device folded them.
-        let mut fixes = Vec::new();
-        let rebuilt;
-        let pinned;
-        let view: &State = if alone {
-            pinned = None;
-            &self.head
-        } else {
-            let start = self.canonical(floor - 1)?;
-            let mut lanes = Lanes::new(&start, writer);
-            let mut state = start.clone();
-            for row in &self.rows[index(floor - 1)..index(base)] {
-                lanes.row(row);
-                for (index, canon) in (0u32..).zip(&row.ops) {
-                    state.apply(canon, (row.seq, index))?;
-                }
-            }
-            let mut scratch = Vec::new();
-            for own in &past {
-                lanes.integrate(
-                    &mut state,
-                    own,
-                    VIEW + own.counter,
-                    true,
-                    Some(None),
-                    &mut scratch,
-                    &mut fixes,
-                )?;
-            }
-            self.work.rows += base + 1 - floor;
-            self.work.events += lanes.events;
-            pinned = Some(start);
-            rebuilt = state;
-            &rebuilt
-        };
-        let rendered = view.render(&[]);
-        let written = run(&rendered);
-        let compiled = Diff::edits(view, &written, writer, record.clock)?;
-        self.last = None;
-        if compiled.is_empty() {
-            return Ok((Outcome::None, None));
-        }
-        // A positional edit names a place in the view it was authored on: it merges only on a
-        // `B` with that view's root (§4.4).
-        let sequence::Edits::Positional {
-            view: authored,
-            edits: carried,
-        } = &field(record).edits
-        else {
-            return Err(sequence::Error::mismatch("a record of resolved edits"));
-        };
-        let placed =
-            !carried.iter().any(Edit::positional) || Pager::default().root(view) == *authored;
-        let merged = placed && Edit::bytes(&compiled) == Edit::bytes(carried);
-        let own = if merged {
-            Own {
-                resolved: Vec::new(),
-                counter: record.counter,
-                base,
-                clock: record.clock,
+        let root = self.head.root(&mut Hashes::default())?;
+        let entry = if merged {
+            Entry {
+                seq,
                 writer,
-                edits: compiled,
-                fixes,
+                counter,
+                head_of: None,
+                root: Some(root),
+                ops: Vec::new(),
+                resolved: ops,
             }
         } else {
-            let author = Writer::head(writer, record.counter);
-            Own {
-                resolved: Vec::new(),
-                counter: record.counter,
+            self.heads.insert(
+                seq,
+                Own {
+                    counter,
+                    base,
+                    clock: 0,
+                    writer: minter,
+                    edits: Vec::new(),
+                    fixes: Vec::new(),
+                    resolved: placed.clone(),
+                },
+            );
+            Entry {
+                seq,
+                writer: minter,
+                counter: 0,
+                head_of: Some((writer, counter)),
+                root: Some(root),
+                ops: Vec::new(),
+                resolved: ops,
+            }
+        };
+        self.records.insert(
+            (writer, counter),
+            Folded {
                 base,
-                clock: 0,
-                writer: author,
-                edits: Diff::edits(view, &written, author, 0)?,
-                fixes,
-            }
-        };
-        self.last = Some((own.clone(), merged, rendered));
-        let mut ops: Vec<Canon> = Vec::new();
-        if let Some(start) = pinned {
-            let mut lanes = Lanes::new(&start, writer);
-            for row in &self.rows[index(floor - 1)..] {
-                lanes.row(row);
-            }
-            self.work.rows += head + 1 - floor;
-            let mut scratch = Vec::new();
-            lanes.integrate(
-                &mut self.head,
-                &own,
-                head + 1,
-                false,
-                Some(Some(head + 1)),
-                &mut ops,
-                &mut scratch,
-            )?;
-            self.work.events += lanes.events;
-        } else {
-            direct(&mut self.head, &own, head + 1, &mut ops)?;
-        }
-        if !alone {
-            self.tally.rebuilt += 1;
-            self.tally.depth = self.tally.depth.max(head + 1 - floor);
-        }
-        for canon in ops.iter().filter(|canon| canon.fixup) {
-            self.tally.fixups += 1;
-            self.tally.cycles += u64::from(matches!(canon.op, sequence::Op::Place { .. }));
-        }
-        let seq = head + 1;
-        let entry = Entry {
-            resolved: Vec::new(),
-            seq,
-            writer: own.writer,
-            counter: own.counter,
-            head_of: (!merged).then_some((writer, record.counter)),
-            root: Some(Pager::default().root(&self.head)),
-            ops: ops.clone(),
-        };
-        self.rows.push(Row {
-            seq,
-            writer: own.writer,
-            counter: own.counter,
-            head_of: entry.head_of,
-            ops,
-            own: Some(own),
-        });
-        if seq.is_multiple_of(CHECKPOINT) {
-            self.checkpoints.insert(seq, self.head.clone());
-        }
-        Ok((
-            if merged {
-                Outcome::Merge
-            } else {
-                Outcome::Head
+                pin,
+                seq,
+                minter,
+                clock: from,
+                edits: placed,
             },
-            Some(entry),
-        ))
+        );
+        self.commit(&entry, base);
+        let outcome = if merged {
+            Outcome::Merge
+        } else {
+            Outcome::Head
+        };
+        Ok((outcome, entry))
+    }
+
+    fn commit(&mut self, entry: &Entry, base: u64) {
+        self.seq = entry.seq;
+        self.bases.insert(entry.seq, base);
+        self.versions.insert(self.seq, self.head.clone());
+    }
+
+    /// The Head the deployment wrote at `seq`, which its writer's device places as its own.
+    pub(crate) fn written(&self, seq: u64) -> Option<&Own> {
+        self.heads.get(&seq)
+    }
+
+    /// `writer`'s pin rose to `pin`: its overrides and marks at or below it expire.
+    pub(crate) fn pin(&mut self, writer: Writer, pin: u64) {
+        self.pins.insert(writer, pin);
+        if let Err(error) = self.head.expire(writer, pin) {
+            self.tally.fail(format!("expiry: {error}"));
+        }
+    }
+
+    fn floor(&self) -> u64 {
+        self.pins.values().copied().min().unwrap_or(0)
+    }
+
+    /// Drop every tombstone §8.2 allows at the head, as an entry, then purge every dropped run
+    /// the floor and its `named` watermark have passed: the drops' entry, when there are any.
+    pub(crate) fn collect(&mut self) -> Result<Option<Entry>, Error> {
+        let floor = self.floor();
+        let low = self
+            .bases
+            .range(floor + 1..)
+            .map(|(_, base)| *base)
+            .min()
+            .unwrap_or(u64::MAX);
+        let drops = self.head.drops(floor, low)?;
+        let mut logged = None;
+        if !drops.is_empty() {
+            let seq = self.seq + 1;
+            for (index, op) in (0u32..).zip(&drops) {
+                if let OpForm::Drop(runs) = &op.form {
+                    self.tally.drops += runs.iter().map(|(_, len)| u64::from(*len)).sum::<u64>();
+                }
+                self.head.apply(op, Tag::new(seq, index), None)?;
+            }
+            let entry = Entry {
+                seq,
+                writer: DEPLOYMENT,
+                counter: 0,
+                head_of: None,
+                root: Some(self.head.root(&mut Hashes::default())?),
+                ops: Vec::new(),
+                resolved: drops,
+            };
+            let base = self.seq;
+            self.commit(&entry, base);
+            logged = Some(entry);
+        }
+        let before = self.head.tombstones();
+        self.head.purge(floor)?;
+        self.tally.purges += before - self.head.tombstones();
+        self.versions.insert(self.seq, self.head.clone());
+        Ok(logged)
+    }
+
+    /// The head written as pages and opened again from its tops: its tops' digest, and whether
+    /// the opened field renders the head and has its root.
+    pub(crate) fn reopen(&mut self) -> Result<(String, bool), Error> {
+        self.memory.stamp(self.seq);
+        let tops = self
+            .head
+            .persist(&mut self.memory, &mut Hashes::default())?;
+        let mut opened = Field::open(&self.kind, &self.memory, &tops)?;
+        let same = opened.root(&mut Hashes::default())? == self.head.root(&mut Hashes::default())?
+            && opened.value()? == self.head.value()?;
+        Ok((short(&tops), same))
     }
 }
 
-/// A record the device has not seen settle, with the repairs its view made and the pending
-/// records that view folded.
-#[derive(Clone, Debug)]
+/// One of a device's records it holds unresolved: the seq it stands on, its floor, its first
+/// clock and its resolved edits.
 struct Pending {
-    record: Record,
-    fixes: Vec<Fix>,
-    deps: Vec<u64>,
+    base: u64,
+    pin: u64,
+    clock: u64,
+    edits: Vec<sequence::v2::Edit>,
 }
 
 pub(crate) struct Device {
     pub(crate) writer: Writer,
-    pub(crate) canonical: State,
+    pub(crate) canonical: Field,
     pub(crate) seq: u64,
-    rows: Vec<Row>,
-    pending: Vec<Pending>,
-    /// Canonical states at the bases pending records stand on.
-    bases: BTreeMap<u64, State>,
+    pending: BTreeMap<u64, Pending>,
     counter: u64,
     clock: u64,
-    /// Records that settled without merging.
-    refused: BTreeSet<u64>,
-    /// Records answered Head whose entry has not landed, by counter: their bases stay pinned, as
-    /// the entry replays on the branch at its base.
-    awaiting: BTreeMap<u64, u64>,
+    /// Records the deployment settled Head, whose write the device archives.
     pub(crate) archived: u64,
+    pub(crate) tally: Tally,
 }
 
 impl Device {
-    #[must_use]
-    pub(crate) fn new(kind: Kind, writer: Writer) -> Self {
-        Self {
+    pub(crate) fn new(kind: &Kind, writer: Writer) -> Result<Self, Error> {
+        Ok(Self {
             writer,
-            canonical: State::new(kind),
+            canonical: Field::new(kind)?,
             seq: 0,
-            rows: Vec::new(),
-            pending: Vec::new(),
-            bases: BTreeMap::new(),
+            pending: BTreeMap::new(),
             counter: 0,
             clock: 0,
-            refused: BTreeSet::new(),
-            awaiting: BTreeMap::new(),
             archived: 0,
+            tally: Tally::default(),
+        })
+    }
+
+    const fn placing(writer: Writer, counter: u64, held: &Pending) -> Placing {
+        Placing {
+            writer,
+            base: held.base,
+            pin: held.pin,
+            seq: FOLD + counter,
+            own: true,
+            names: false,
         }
     }
 
-    #[must_use]
+    /// What its handlers read: the canonical field with every pending record folded on in
+    /// counter order. A record whose edits name what the overlay no longer holds stays out.
+    pub(crate) fn overlay(&self) -> Result<Field, Error> {
+        let mut overlay = self.canonical.clone();
+        for (counter, held) in &self.pending {
+            let mut next = overlay.clone();
+            match next.place(
+                &held.edits,
+                &Self::placing(self.writer, *counter, held),
+                &mut Mint::new(self.writer, held.clock),
+            ) {
+                Ok(_) => overlay = next,
+                Err(Error::Mismatch(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(overlay)
+    }
+
+    /// The pin its records hold the field at: the lowest floor a pending record folds at, else
+    /// the seq it holds.
+    pub(crate) fn pin(&self) -> u64 {
+        self.pending
+            .values()
+            .map(|held| held.pin)
+            .min()
+            .unwrap_or(self.seq)
+    }
+
+    /// The floor a pending record `counter` stands at: its own.
+    pub(crate) fn floor(&self, counter: u64) -> u64 {
+        self.pending.get(&counter).map_or(self.seq, |held| held.pin)
+    }
+
     pub(crate) fn pending(&self) -> usize {
         self.pending.len()
     }
 
-    fn own(&self, pending: &Pending) -> Own {
-        Own {
-            resolved: Vec::new(),
-            counter: pending.record.counter,
-            base: field(&pending.record).base,
-            clock: pending.record.clock,
-            writer: self.writer,
-            edits: positional(&pending.record).to_vec(),
-            fixes: pending.fixes.clone(),
-        }
-    }
-
-    /// The device's view: canonical(seq) and its pending records, folded; and the repairs that
-    /// took.
-    /// The seq the device's branch starts past: below every pending record's base, and every
-    /// base an own entry it replays as authored stood on.
-    /// The pending records the view folds: all but those authored on a refused record's
-    /// prediction, whose ranks mean nothing without it. Each still settles on its own.
-    fn live(&self) -> Vec<&Pending> {
-        let mut doomed: BTreeSet<u64> = self.refused.clone();
-        let mut live = Vec::new();
-        for pending in &self.pending {
-            if pending.deps.iter().any(|dep| doomed.contains(dep)) {
-                doomed.insert(pending.record.counter);
-            } else {
-                live.push(pending);
-            }
-        }
-        live
-    }
-
-    fn chain(&self, pending: &[&Pending]) -> Option<u64> {
-        Some(self.reach(pending.iter().map(|held| field(&held.record).base).min()?))
-    }
-
-    fn reach(&self, from: u64) -> u64 {
-        let mut chain = from;
-        for row in self.rows.iter().rev() {
-            if row.seq <= chain {
-                break;
-            }
-            if let Some(own) = &row.own {
-                chain = chain.min(own.base);
-            }
-        }
-        chain
-    }
-
-    pub(crate) fn view(&self) -> Result<(State, Vec<Fix>), Error> {
-        let Some(floor) = self.chain(&self.live()) else {
-            return Ok((self.canonical.clone(), Vec::new()));
-        };
-        let start = self
-            .bases
-            .get(&floor)
-            .ok_or_else(|| Error::mismatch("no pinned base"))?;
-        let mut lanes = Lanes::new(start, self.writer);
-        for row in &self.rows[index(floor)..index(self.seq)] {
-            lanes.row(row);
-        }
-        let mut state = self.canonical.clone();
-        let mut fixes = Vec::new();
-        let mut scratch = Vec::new();
-        for pending in self.live() {
-            lanes.integrate(
-                &mut state,
-                &self.own(pending),
-                VIEW + pending.record.counter,
-                true,
-                Some(None),
-                &mut scratch,
-                &mut fixes,
-            )?;
-        }
-        Ok((state, fixes))
-    }
-
-    /// Author a record: the handler `run` writes a value from the view it reads.
+    /// The handler's write of `run` on the overlay, resolved there and kept as a pending record:
+    /// the record, none when the write leaves the overlay as it is.
     pub(crate) fn author(
         &mut self,
         run: &dyn Fn(&Value) -> Value,
     ) -> Result<Option<Record>, Error> {
-        let (view, fixes) = self.view()?;
-        let deps = self.live().iter().map(|held| held.record.counter).collect();
-        let written = run(&view.render(&[]));
-        let edits = Diff::edits(&view, &written, self.writer, self.clock)?;
+        let mut overlay = self.overlay()?;
+        let written = run(&overlay.value()?);
+        let mut changes = Diff::edits(&overlay, &written, self.writer, self.clock)?;
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        Mint::renumber(&mut changes, self.writer, self.clock);
+        let counter = self.counter;
+        let pin = self
+            .pending
+            .values()
+            .map(|held| held.pin)
+            .min()
+            .unwrap_or(self.seq)
+            .min(self.seq);
+        let placing = Placing {
+            writer: self.writer,
+            base: self.seq,
+            pin,
+            seq: FOLD + counter,
+            own: true,
+            names: false,
+        };
+        let mut mint = Mint::new(self.writer, self.clock);
+        let edits = overlay.resolve(changes, &placing, &mut mint)?;
         if edits.is_empty() {
             return Ok(None);
         }
-        self.counter += 1;
         let record = Record {
-            counter: self.counter,
+            counter,
             clock: self.clock,
-            since: self.counter,
+            since: self.pending.keys().next().copied().unwrap_or(counter),
             fields: vec![Write {
-                field: b"field".to_vec(),
+                field: FIELD.to_vec(),
                 base: self.seq,
                 cap: None,
-                edits: sequence::Edits::Positional {
-                    view: Pager::default().root(&view),
-                    edits,
-                },
+                edits: Edits::Resolved(edits.clone()),
                 sig: None,
             }],
         };
-        self.clock += record.minted();
-        self.bases
-            .entry(self.seq)
-            .or_insert_with(|| self.canonical.clone());
-        self.pending.push(Pending {
-            record: record.clone(),
-            fixes,
-            deps,
-        });
+        self.pending.insert(
+            counter,
+            Pending {
+                base: self.seq,
+                pin,
+                clock: self.clock,
+                edits,
+            },
+        );
+        self.counter += 1;
+        self.clock = mint.clock;
         Ok(Some(record))
     }
 
-    /// Apply a canonical entry by visible rank, its ids checked, and check its root. `head` is
-    /// the deployment's write a Head entry of this device's record carries, which the device's
-    /// branch replays as its own.
-    pub(crate) fn receive(&mut self, entry: &Entry, head: Option<&Own>) -> Result<(), Error> {
+    /// One canonical entry, in order: this writer's own record or Head placed on its branch,
+    /// every other entry applied by its ids, the root checked; then its overrides expire at its
+    /// pin and the runs its pin has passed are purged.
+    pub(crate) fn receive(&mut self, entry: &Entry, written: Option<&Own>) -> Result<(), Error> {
         if entry.seq != self.seq + 1 {
-            return Err(Error::mismatch(format!(
-                "entry {} after {}",
-                entry.seq, self.seq
-            )));
+            return Err(Error::mismatch("an entry out of order"));
         }
-        for (index, canon) in (0u32..).zip(&entry.ops) {
-            self.canonical.apply(canon, (entry.seq, index))?;
-        }
-        if Some(Pager::default().root(&self.canonical)) != entry.root {
-            return Err(Error::mismatch(format!(
-                "entry {} reached another root",
-                entry.seq
-            )));
-        }
-        let own = if entry.writer == self.writer {
-            let at = self
+        let mine = entry.writer == self.writer && self.pending.contains_key(&entry.counter);
+        let headed = entry
+            .head_of
+            .filter(|(of, counter)| *of == self.writer && self.pending.contains_key(counter));
+        if mine {
+            let held = self
                 .pending
-                .iter()
-                .position(|held| held.record.counter == entry.counter)
-                .ok_or_else(|| Error::mismatch("an own entry no record is pending for"))?;
-            let pending = self.pending.remove(at);
-            Some(self.own(&pending))
-        } else if let Some((_, counter)) = entry.head_of.filter(|(of, _)| *of == self.writer) {
-            self.awaiting.remove(&counter);
-            self.refuse(counter);
-            Some(
-                head.cloned()
-                    .ok_or_else(|| Error::mismatch("an own Head entry without its write"))?,
-            )
-        } else {
-            None
-        };
-        self.rows.push(Row {
-            seq: entry.seq,
-            writer: entry.writer,
-            counter: entry.counter,
-            head_of: entry.head_of,
-            ops: entry.ops.clone(),
-            own,
-        });
-        self.seq = entry.seq;
-        self.forget();
-        Ok(())
-    }
-
-    /// A settlement: a record that did not merge leaves the pending set, archived.
-    pub(crate) fn settle(&mut self, counter: u64, outcome: Outcome) {
-        if outcome != Outcome::Merge {
-            if outcome == Outcome::Head {
-                if let Some(held) = self
-                    .pending
-                    .iter()
-                    .find(|held| held.record.counter == counter)
-                {
-                    self.awaiting.insert(counter, field(&held.record).base);
-                }
-            }
-            self.refuse(counter);
-            self.forget();
-        }
-    }
-
-    fn refuse(&mut self, counter: u64) {
-        if let Some(at) = self
-            .pending
-            .iter()
-            .position(|held| held.record.counter == counter)
-        {
-            self.pending.remove(at);
-            self.refused.insert(counter);
+                .remove(&entry.counter)
+                .ok_or_else(|| Error::mismatch("a pending record"))?;
+            let placing = Placing {
+                writer: self.writer,
+                base: held.base,
+                pin: held.pin,
+                seq: entry.seq,
+                own: true,
+                names: true,
+            };
+            let placed = self.canonical.place(
+                &held.edits,
+                &placing,
+                &mut Mint::new(self.writer, held.clock),
+            )?;
+            self.same(entry, &placed);
+        } else if let (Some((of, counter)), Some(head)) = (headed, written) {
+            let held = self
+                .pending
+                .remove(&counter)
+                .ok_or_else(|| Error::mismatch("a pending record"))?;
             self.archived += 1;
+            let placing = Placing {
+                writer: of,
+                base: head.base,
+                pin: held.pin,
+                seq: entry.seq,
+                own: true,
+                names: true,
+            };
+            let placed = self.canonical.place(
+                &head.resolved,
+                &placing,
+                &mut Mint::new(head.writer, head.clock),
+            )?;
+            self.same(entry, &placed);
+        } else {
+            for (index, op) in (0u32..).zip(&entry.resolved) {
+                self.canonical.apply(
+                    op,
+                    Tag::new(entry.seq, index),
+                    entry.head_of.map(|(of, _)| of),
+                )?;
+            }
+        }
+        self.seq = entry.seq;
+        if entry.root.is_some() && Some(self.canonical.root(&mut Hashes::default())?) != entry.root
+        {
+            self.tally
+                .fail(format!("the root after entry {}", entry.seq));
+        }
+        let pin = self.pin();
+        self.canonical.expire(self.writer, pin)?;
+        self.canonical.purge(pin)
+    }
+
+    /// Whether the ops its own placement gave are the entry's.
+    fn same(&mut self, entry: &Entry, placed: &[(Path, Placed)]) {
+        let same = placed.len() == entry.resolved.len()
+            && placed
+                .iter()
+                .zip(&entry.resolved)
+                .all(|((path, placed), op)| op.path == *path && op.form == placed.op);
+        if !same {
+            self.tally.fail(format!(
+                "own record {} placed apart from its entry",
+                entry.seq
+            ));
         }
     }
-
-    /// Drop the canonical states no branch can start from again.
-    fn forget(&mut self) {
-        // A doomed record can still merge, and its own row is then replayed at its base.
-        let pending: Vec<&Pending> = self.pending.iter().collect();
-        let low = pending
-            .iter()
-            .map(|held| field(&held.record).base)
-            .chain(self.awaiting.values().copied())
-            .min();
-        match low.map(|low| self.reach(low)) {
-            Some(floor) => self.bases.retain(|base, _| *base >= floor),
-            None => self.bases.clear(),
-        }
-    }
-
-    /// The device's pin: the lowest base among its unresolved records, or the seq it holds.
-    #[must_use]
-    pub(crate) fn pin(&self) -> u64 {
-        self.pending
-            .iter()
-            .map(|held| field(&held.record).base)
-            .min()
-            .unwrap_or(self.seq)
-            .min(self.seq)
-    }
-
-    /// How far back the device's branch reaches: the entries it replays.
-    #[must_use]
-    pub(crate) fn depth(&self) -> u64 {
-        self.chain(&self.live()).map_or(0, |floor| self.seq - floor)
-    }
-}
-
-/// A seq as an index into the log.
-fn index(seq: u64) -> usize {
-    usize::try_from(seq).unwrap_or(usize::MAX)
 }
 
 /// A short digest of some bytes, for a trace line.
@@ -583,12 +597,4 @@ pub(crate) fn short(bytes: &[u8]) -> String {
 /// The one field a harness record writes.
 pub(crate) fn field(record: &Record) -> &Write {
     &record.fields[0]
-}
-
-/// The positional edits a harness record's one field carries: every kind but a v2 text's.
-pub(crate) fn positional(record: &Record) -> &[Edit] {
-    match &field(record).edits {
-        sequence::Edits::Positional { edits, .. } => edits,
-        sequence::Edits::Resolved(_) => &[],
-    }
 }

@@ -1,13 +1,13 @@
 /**
- * A counted B+tree of runs: the walker's transient order (Eg-walker §3.3) and the v2 order tree
- * (architecture v2 §3.1) are both this tree, each over its own run (`Kind`). Every item is in
+ * A counted B+tree of runs: the v2 order tree (architecture v2 §3.1) is this tree over its own run
+ * (`Kind`). Every item is in
  * document order, as runs of items in leaves; nodes keep each child's summary, so each position
  * asked for is one descent, and runs are indexed by their first key, so an item named by its key
  * is one ordered lookup, a scan of one leaf and a walk up the parents.
  *
  * A run is items `key..` placed together, each continuing the one before, sharing one state. A
  * node also keeps a tag pending over each child (the v2 order's lazy delete, retract and `named`
- * tags; nothing for the walker), so a range write tags the O(log n) nodes covering it and pushes a
+ * tags), so a range write tags the O(log n) nodes covering it and pushes a
  * tag down only along the paths it walks. Leaves and nodes are slots linked by handle to their
  * parent; each records whether it changed since its owner last wrote it out. A clone shares every
  * slot and the index with the tree it was cloned from, and a write copies only the slots it
@@ -19,14 +19,6 @@
  * `crates/sequence/src/tree.rs` is the same tree.
  */
 import { EmbeddedUnloadedError } from "../lib/error";
-import { Starts } from "./starts";
-
-/** The id `NONE` stands for the start (as a left origin) or the end (as a right parent). */
-export const NONE = 0xffff_ffff;
-/** Ids from here up are placeholders: the content as it stood before the replay began. */
-export const PLACEHOLDER = 0x8000_0000;
-export const NOT_YET = -1;
-export const INSERTED = 0;
 
 const NODE_CHILDREN = 32;
 const NIL = -1;
@@ -1200,163 +1192,5 @@ export class Tree<U, S, T, K> {
     this.#freed = [];
     for (const slot of out) (slot.leaf ? this.#freeLeaves : this.#freeNodes).push(slot.handle);
     return out;
-  }
-}
-
-export interface Span {
-  id: number;
-  len: number;
-  /** The first item's left origin; each later item's is the item before it. */
-  left: number;
-  right: number;
-  cur: number;
-  end: boolean;
-}
-
-export const leftAt = (span: Span, at: number): number => (at === 0 ? span.left : span.id + at - 1);
-
-interface Sum {
-  items: number;
-  known: number;
-  cur: number;
-  end: number;
-}
-
-/** Which items a count or a position counts. */
-export type Count = keyof Sum;
-
-const SPANS: Kind<Span, Sum, undefined, number> = {
-  cap: 64,
-  tagged: false,
-  key: (span) => span.id,
-  last: (span) => span.id + span.len - 1,
-  len: (span) => span.len,
-  offset: (span, key) => (span.id <= key && key < span.id + span.len ? key - span.id : undefined),
-  split(span, at) {
-    const tail = { ...span, id: span.id + at, len: span.len - at, left: span.id + at - 1 };
-    span.len = at;
-    return tail;
-  },
-  continues: (span, next) =>
-    span.id + span.len === next.id &&
-    next.left === span.id + span.len - 1 &&
-    span.right === next.right &&
-    span.cur === next.cur &&
-    span.end === next.end,
-  absorb(span, next) {
-    span.len += next.len;
-  },
-  copy: (span) => ({ ...span }),
-  load(into, span) {
-    into.items = span.len;
-    into.known = span.cur === NOT_YET ? 0 : span.len;
-    into.cur = span.cur === INSERTED ? span.len : 0;
-    into.end = span.end ? 0 : span.len;
-  },
-  assign(into, from) {
-    into.items = from.items;
-    into.known = from.known;
-    into.cur = from.cur;
-    into.end = from.end;
-  },
-  zero: () => ({ items: 0, known: 0, cur: 0, end: 0 }),
-  add(into, other) {
-    into.items += other.items;
-    into.known += other.known;
-    into.cur += other.cur;
-    into.end += other.end;
-  },
-  items: (sum) => sum.items,
-  none: () => undefined,
-  copyTag: () => undefined,
-  empty: () => true,
-  absorbTag() {},
-  apply() {},
-  cover() {},
-  index: () => new Starts(),
-};
-
-/**
- * The walker's order: items placed by a replay, each with its left origin, right parent
- * (FugueMax), state at the replay's version (`cur`: not yet inserted, inserted, or deleted some
- * number of times) and whether it is deleted at the end (`end`). A run is items `id..id + len`
- * inserted together, each the left origin of the next, sharing one right parent and one state.
- */
-export class Spans extends Tree<Span, Sum, undefined, number> {
-  constructor() {
-    super(SPANS);
-  }
-
-  /** A tree holding only `len` placeholder items, inserted and visible. */
-  static placeholder(len: number): Spans {
-    const tree = new Spans();
-    if (len > 0) {
-      const span: Span = {
-        id: PLACEHOLDER,
-        len,
-        left: NONE,
-        right: NONE,
-        cur: INSERTED,
-        end: false,
-      };
-      tree.unitsOf(0).push(span);
-      tree.fileUnder(PLACEHOLDER, 0);
-      tree.refresh(0);
-    }
-    return tree;
-  }
-
-  count(count: Count): number {
-    return this.total()[count];
-  }
-
-  /** The `index`th item `count` counts. */
-  locate(count: Count, index: number): At | undefined {
-    const found = this.seek((sum) => sum[count], index);
-    return found === undefined
-      ? undefined
-      : { leaf: found.leaf, span: found.span, item: found.item };
-  }
-
-  /** How many items `count` counts before `at`. */
-  before(count: Count, at: At): number {
-    let total = this.prefix(at).before[count];
-    const span = this.leaf(at.leaf)[at.span];
-    if (span !== undefined) {
-      const sum = SPANS.zero();
-      SPANS.load(sum, span);
-      if (sum[count] > 0) total += at.item;
-    }
-    return total;
-  }
-
-  /** Change `len` items from `id` on with `change`, a span at a time. */
-  modify(start: number, len: number, change: (span: Span) => void): void {
-    let id = start;
-    let left = len;
-    while (left > 0) {
-      const found = this.find(id);
-      if (found === undefined) return;
-      const at = this.cut(found);
-      if (left < this.span(at).len) this.cut({ leaf: at.leaf, span: at.span, item: left });
-      const place = this.find(id) ?? at;
-      const span = this.unitMut(place);
-      const taken = span.len;
-      change(span);
-      this.refresh(place.leaf);
-      id += taken;
-      left -= Math.min(taken, left);
-    }
-  }
-
-  /** Item `id`'s place among all items: `-1` for the start. */
-  rank(id: number): number {
-    const at = this.find(id);
-    return at === undefined ? -1 : this.before("items", at);
-  }
-
-  /** Item `id`'s place among all items, the end for `NONE`. */
-  rankRight(id: number): number {
-    return id === NONE ? this.count("items") : this.rank(id);
   }
 }

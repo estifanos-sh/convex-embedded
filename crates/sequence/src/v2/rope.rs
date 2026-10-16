@@ -99,15 +99,9 @@ impl Chunk {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Rope {
     tree: Tree<Chunk>,
-}
-
-impl Default for Rope {
-    fn default() -> Self {
-        Self { tree: Tree::new() }
-    }
 }
 
 impl std::fmt::Debug for Rope {

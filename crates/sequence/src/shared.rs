@@ -1,10 +1,8 @@
-//! Where a run tree keeps its slots and its index (`Layout`): plainly, for a tree no version
-//! shares (the walker's, built and dropped by one replay), or in containers a clone shares, for a
+//! Where a run tree keeps its slots and its index (`Layout`): in containers a clone shares, for a
 //! field's trees: a clone costs one count, and a write copies only the chunk and the element it
 //! changes while another clone still holds them, changing them in place otherwise
 //! (`Arc::make_mut` all the way down).
 
-use std::collections::BTreeMap;
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
 
@@ -42,73 +40,13 @@ pub trait Layout {
     type Map<K: Ord + Copy, V: Copy>: Map<K, V>;
 }
 
-/// A tree no clone shares.
-#[derive(Clone, Copy, Debug)]
-pub struct Plain;
-
 /// A tree its clones share.
 #[derive(Clone, Copy, Debug)]
 pub struct Shared;
 
-impl Layout for Plain {
-    type Slab<T: Clone> = Vec<T>;
-    type Map<K: Ord + Copy, V: Copy> = BTreeMap<K, V>;
-}
-
 impl Layout for Shared {
     type Slab<T: Clone> = Slots<T>;
     type Map<K: Ord + Copy, V: Copy> = Sorted<K, V>;
-}
-
-impl<T: Clone> Slab<T> for Vec<T> {
-    fn one(value: T) -> Self {
-        vec![value]
-    }
-
-    fn len(&self) -> usize {
-        Self::len(self)
-    }
-
-    fn set(&mut self, index: usize, value: T) {
-        self[index] = value;
-    }
-
-    fn push(&mut self, value: T) -> usize {
-        Self::push(self, value);
-        Self::len(self) - 1
-    }
-
-    fn all<'a>(&'a self) -> impl Iterator<Item = &'a T>
-    where
-        T: 'a,
-    {
-        self.as_slice().iter()
-    }
-}
-
-impl<K: Ord + Copy, V: Copy> Map<K, V> for BTreeMap<K, V> {
-    fn below(&self, key: &K) -> Option<(K, V)> {
-        self.range(..=*key)
-            .next_back()
-            .map(|(key, value)| (*key, *value))
-    }
-
-    fn insert(&mut self, key: K, value: V) {
-        Self::insert(self, key, value);
-    }
-
-    fn assign(&mut self, low: &K, high: &K, value: V) {
-        for (_, held) in self.range_mut(*low..=*high) {
-            *held = value;
-        }
-    }
-
-    fn remove(&mut self, low: &K, high: &K) {
-        let gone: Vec<K> = self.range(*low..=*high).map(|(key, _)| *key).collect();
-        for key in gone {
-            Self::remove(self, &key);
-        }
-    }
 }
 
 /// Elements a chunk holds.

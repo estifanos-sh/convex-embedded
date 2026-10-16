@@ -3,15 +3,14 @@
 //! - `parity v2 [reclaims <every>] [rich] <writers> <k> <trace.json>...` types each trace as
 //!   records of `writers` devices with `k` in flight (`parity/v2.rs`);
 //! - `parity generate <seed> <events> <writers> <out.json>` writes a concurrent history in the
-//!   concurrent-trace format: writers editing their own branches, merging each other's work at
-//!   random, often inserting into the gap another writer is typing in, so concurrent insertions
-//!   meet in one gap. Its `endContent` is every branch merged.
+//!   concurrent-trace format: writers editing their own texts, catching up with the head or each
+//!   other at random, often inserting into the gap another writer is typing in, so concurrent
+//!   insertions meet in one gap. Its `endContent` is the head each edit also landed on.
 //!
 //! `packages/embedded/bench/walker.ts` is the TypeScript half; both must print the same lines.
 
 use std::process::ExitCode;
 
-use sequence::{Branch, Event as Edit, Log, Lv};
 use serde_json::{json, Value as Json};
 
 #[path = "parity/v2.rs"]
@@ -40,116 +39,84 @@ impl Random {
 }
 
 struct Writer {
-    branch: Branch<jumprope::JumpRope>,
+    /// The text it holds: the head as it last caught up, with its own edits since.
+    content: Vec<char>,
     /// Where it last typed, so a later edit often lands in the same gap.
-    cursor: u32,
+    cursor: usize,
+    /// The newest transaction its text reflects.
+    seen: Option<usize>,
 }
 
-#[expect(clippy::too_many_lines, reason = "one generator, its steps in order")]
 fn generate(seed: u64, events: u32, writers: usize, out: &str) -> Result<(), String> {
     let mut random = Random(seed.max(1));
-    let mut log: Log<char> = Log::new();
+    let mut head: Vec<char> = Vec::new();
     let mut team: Vec<Writer> = (0..writers)
         .map(|_| Writer {
-            branch: Branch::new(jumprope::JumpRope::new(), Vec::new()),
+            content: Vec::new(),
             cursor: 0,
+            seen: None,
         })
         .collect();
     let mut txns: Vec<Json> = Vec::new();
-    // The transaction each event version ends.
-    let mut ending: std::collections::HashMap<Lv, usize> = std::collections::HashMap::new();
+    let mut typed = 0u32;
     let alphabet: Vec<char> = "abcdefghij".chars().collect();
-    while log.graph().next() < events {
+    while typed < events {
         let who = usize::try_from(random.below(writers as u64)).unwrap_or(0);
         // A writer catches up with everything written so far, as a client of the sequencer does,
-        // or now and then with one other writer's branch, as peers would.
+        // or now and then with one other writer's text, as peers would.
         match random.below(6) {
             0 | 1 => {
-                let heads = log.graph().heads().to_vec();
-                team[who].branch.merge(&log, &heads);
+                team[who].content.clone_from(&head);
+                team[who].seen = txns.len().checked_sub(1);
             }
             2 => {
                 let other = usize::try_from(random.below(writers as u64)).unwrap_or(0);
-                let version = team[other].branch.version.clone();
-                team[who].branch.merge(&log, &version);
+                let (text, last) = (team[other].content.clone(), team[other].seen);
+                team[who].content = text;
+                team[who].seen = last;
             }
             _ => {}
         }
         let writer = &mut team[who];
-        let len = u32::try_from(writer.branch.content.len_chars()).unwrap_or(0);
+        let len = writer.content.len();
         let gap = match random.below(3) {
             0 => writer.cursor.min(len),
             1 => len,
-            _ => u32::try_from(random.below(u64::from(len) + 1)).unwrap_or(0),
+            _ => usize::try_from(random.below(len as u64 + 1)).unwrap_or(0),
         };
-        let parents = writer.branch.version.clone();
-        let named: Vec<Json> = parents
-            .iter()
-            .filter_map(|parent| ending.get(parent))
-            .map(|txn| json!(txn))
-            .collect();
-        let edit = if len > 0 && random.below(3) == 0 {
+        let parents: Vec<Json> = writer.seen.map(|seen| json!(seen)).into_iter().collect();
+        let (pos, remove, text, removed) = if len > 0 && random.below(3) == 0 {
             let pos = gap.min(len - 1);
-            let remove =
-                u32::try_from(random.below(u64::from((len - pos).min(4))) + 1).unwrap_or(1);
-            let removed: String = writer
-                .branch
-                .content
-                .to_string()
-                .chars()
-                .skip(pos as usize)
-                .take(remove as usize)
-                .collect();
-            writer
-                .branch
-                .content
-                .remove(pos as usize..(pos + remove) as usize);
+            let remove = usize::try_from(random.below((len - pos).min(4) as u64) + 1).unwrap_or(1);
+            let removed: String = writer.content.drain(pos..pos + remove).collect();
             writer.cursor = pos;
             (pos, remove, String::new(), removed)
         } else {
-            let count = random.below(4) + 1;
-            let text: String = (0..count)
+            let count = usize::try_from(random.below(4) + 1).unwrap_or(1);
+            let text: Vec<char> = (0..count)
                 .map(|_| {
                     alphabet[usize::try_from(random.below(alphabet.len() as u64)).unwrap_or(0)]
                 })
                 .collect();
-            writer.branch.content.insert(gap as usize, &text);
-            writer.cursor = gap + u32::try_from(count).unwrap_or(0);
-            (gap, 0, text, String::new())
+            writer.content.splice(gap..gap, text.iter().copied());
+            writer.cursor = gap + count;
+            (gap, 0, text.into_iter().collect(), String::new())
         };
-        let (pos, remove, text, removed) = edit;
-        let mut version = parents;
-        if remove > 0 {
-            let deleted = Edit::Delete {
-                pos,
-                len: remove,
-                forward: true,
-                content: removed.chars().collect(),
-            };
-            let start = log.push(&version, deleted);
-            version = vec![start + remove - 1];
-        }
-        if !text.is_empty() {
-            let content: Vec<char> = text.chars().collect();
-            let len = u32::try_from(content.len()).unwrap_or(0);
-            let start = log.push(&version, Edit::Insert { pos, content });
-            version = vec![start + len - 1];
-        }
-        writer.branch.version.clone_from(&version);
-        ending.insert(version[0], txns.len());
+        typed += u32::try_from(remove + text.chars().count()).unwrap_or(u32::MAX);
+        // The head takes the edit where it lands on its own text.
+        let at = pos.min(head.len());
+        let cut = remove.min(head.len() - at);
+        head.splice(at..at + cut, text.chars());
+        writer.seen = Some(txns.len());
         txns.push(json!({
-            "parents": named,
+            "parents": parents,
             "agent": who,
             "patches": [[pos, remove, text, removed]],
         }));
     }
-    let mut whole: Branch<jumprope::JumpRope> = Branch::new(jumprope::JumpRope::new(), Vec::new());
-    for writer in &team {
-        whole.merge(&log, &writer.branch.version);
-    }
     let trace = json!({
         "kind": "concurrent",
-        "endContent": whole.content.to_string(),
+        "endContent": head.iter().collect::<String>(),
         "numAgents": writers,
         "txns": txns,
     });

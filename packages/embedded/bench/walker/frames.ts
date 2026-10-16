@@ -9,11 +9,10 @@ import { Hex } from "../../src/lib/digest";
 import { EmbeddedInadmissibleError } from "../../src/lib/error";
 import { recordClaim } from "../../src/sequence/claim";
 import { Diff } from "../../src/sequence/diff";
-import { Digest, Pager } from "../../src/sequence/digest";
+import { Digest } from "../../src/sequence/digest";
 import { Id, Writer } from "../../src/sequence/id";
 import { Key } from "../../src/sequence/key";
 import { Logged } from "../../src/sequence/logged";
-import { direct } from "../../src/sequence/lanes";
 import {
   type Answer,
   type Canon,
@@ -35,7 +34,6 @@ import {
   resolvedBytes,
 } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
-import { State } from "../../src/sequence/state";
 import { Values } from "../../src/sequence/values";
 import { Field } from "../../src/sequence/v2/field";
 import { FOLD } from "../../src/sequence/v2/integrate";
@@ -627,45 +625,8 @@ export async function frames(): Promise<string[]> {
     ["cell", { kind: "cell" }, { x: null }],
   ];
   for (const [name, kind, written] of cases) {
-    const state = new State(kind);
-    let own;
-    try {
-      own = {
-        counter: 1,
-        base: 0,
-        clock: 1000,
-        writer,
-        edits: Diff.edits(state, written, writer, 1000),
-        fixes: [],
-      };
-      direct(state, own, 1, []);
-    } catch {
-      lines.push(`${name} refused`);
-      continue;
-    }
-    line(`edits.${name}`, editBytes(own.edits));
-    line(`root.${name}`, new Pager().root(state));
-    // A pager that remembers an earlier state reaches the root one built afresh does.
-    const remembering = new Pager();
-    remembering.root(new State(state.kind));
-    line(`remembered.${name}`, remembering.root(state));
-    line(`render.${name}`, Values.encode(state.render([])));
+    wrote(new Field(kind), written, writer, { at: 1000 }, name, line, lines);
   }
   persisted(writer, line, lines);
-  const text = Array.from({ length: 600 }, (_, at) => String.fromCharCode(97 + (at % 26))).join("");
-  const state = new State({ kind: "text" });
-  state.apply(
-    {
-      path: [],
-      op: { kind: "insert", rank: 0, left: undefined, first: id(250), text },
-      fixup: false,
-    },
-    [1, 0],
-  );
-  state.apply(
-    { path: [], op: { kind: "delete", rank: 100, len: 30, first: id(350) }, fixup: false },
-    [1, 1],
-  );
-  line("pager.text", new Pager().root(state));
   return lines;
 }

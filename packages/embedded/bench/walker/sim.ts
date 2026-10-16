@@ -1,395 +1,488 @@
 /**
- * Model A end to end, in one process: a deployment that sequences every record (protocol §2.2,
- * §4.2, §4.4) and devices that author against their view, apply the feed by visible rank and check
- * every root (§2.6, §4.1). `crates/sequence/src/sim.rs` is the same.
+ * Model A end to end on the v2 field, in one process (protocol §2.2, §4.2, §4.4; architecture v2
+ * §4.7): devices author resolved records on their overlay (their canonical field with their
+ * pending records folded on), and a deployment builds each record's `B` (the version at its base
+ * with its writer's records past it folded on), runs the handler there, compiles the run's write
+ * on `B`, places the record as authored when the compile is its edits byte for byte and the run's
+ * own compile as a Head otherwise, expires each writer's overrides at its pin and collects at the
+ * floor. Devices apply the feed: their own records and Heads on their branch, every other entry by
+ * its ids, each checked against the entry's root. `crates/sequence/examples/kinds/sim.rs` is the
+ * same.
  */
 import type { Value } from "convex/values";
 
 import { Hasher, Hex } from "../../src/lib/digest";
 import { Domain } from "../../src/lib/domain";
-import { EmbeddedInvariantError } from "../../src/lib/error";
+import { EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../src/lib/error";
+import { Writer as Bytes } from "../../src/lib/writer";
 import { Diff } from "../../src/sequence/diff";
-import { Pager } from "../../src/sequence/digest";
 import { Writer } from "../../src/sequence/id";
-import { direct, type Fix, Lanes, type Own, type Row, rowOf } from "../../src/sequence/lanes";
 import {
-  type Canon,
-  editBytes,
   type Entry,
-  positional,
-  positionalEdits,
+  type Path,
   type Record,
-  recordMinted,
+  resolvedBytes,
   type Write,
 } from "../../src/sequence/op";
 import type { Kind } from "../../src/sequence/schema";
-import { State, VIEW } from "../../src/sequence/state";
 import { Values } from "../../src/sequence/values";
+import { Field } from "../../src/sequence/v2/field";
+import { FOLD } from "../../src/sequence/v2/integrate";
+import { Mint } from "../../src/sequence/v2/mint";
+import { type Edit, Op } from "../../src/sequence/v2/ops";
+import { Memory } from "../../src/sequence/v2/store";
+import { Tag } from "../../src/sequence/v2/tag";
+import type { Placed, Placing } from "../../src/sequence/v2/text";
+import { Hashes } from "../../src/sequence/v2/view";
 
 const invariant = (message: string): never => {
-  throw new EmbeddedInvariantError(`sequence: ${message}`);
+  throw new EmbeddedInvariantError(message);
 };
 
-/** The one field a harness record writes. */
-export function field(record: Record): Write {
-  return record.fields[0] ?? invariant("a record with no field");
-}
+/** How a push settled: the record's edits placed as authored, or the run's own compile as a Head. */
+export type Outcome = "merge" | "head";
 
-/**
- * How a push settled. A Head is its writer's own on its branch, as a merged record is: a later
- * record's `B` folds it as the deployment wrote it (protocol §4.4, `component/sequenced/base.ts`).
- */
-export type Outcome = "merge" | "head" | "none";
+/** The deployment's writer, under which a collection's drops are logged. */
+const DEPLOYMENT = new Writer(new Uint8Array(17).fill(2));
 
-/** What the deployment's pushes did over a run. */
-export interface Tally {
-  rebuilt: number;
-  fixups: number;
-  cycles: number;
-  depth: number;
-}
-
-/** What one push did, for the cost report. */
-export interface Work {
-  rows: number;
-  events: number;
-}
-
-const CHECKPOINT = 64;
+/** The one field a harness record writes, and its name there. */
 const FIELD = new TextEncoder().encode("field");
 
-export class Deployment {
-  readonly rows: Row[] = [];
-  head: State;
-  readonly #checkpoints = new Map<number, State>();
-  work: Work = { rows: 0, events: 0 };
-  readonly tally: Tally = { rebuilt: 0, fixups: 0, cycles: 0, depth: 0 };
-  /**
-   * The last push's settled record, whether it merged, and the value of the `B` it ran on: what
-   * the v2 candidate is held to.
-   */
-  last: readonly [Own, boolean, Value] | undefined;
+/** A placed record as the deployment keeps it for later folds. */
+interface Folded {
+  readonly counter: number;
+  readonly base: number;
+  readonly pin: number;
+  readonly seq: number;
+  readonly minter: Writer;
+  readonly clock: number;
+  readonly edits: readonly Edit[];
+}
 
-  constructor(readonly kind: Kind) {
-    this.head = new State(kind);
-    this.#checkpoints.set(0, this.head.clone());
-  }
+/** The Head the deployment wrote for a record, which its writer's device places as its own. */
+export interface Written {
+  readonly base: number;
+  readonly writer: Writer;
+  readonly clock: number;
+  readonly resolved: readonly Edit[];
+}
 
-  get seq(): number {
-    return this.rows.length;
-  }
+/** What a run's deployment or a device counted that a check must find zero of. */
+export class Tally {
+  drops = 0;
+  purges = 0;
+  errors = 0;
+  first: string | undefined;
 
-  /** `canonical(seq)`: the newest checkpoint at or below it and the entries past it. */
-  canonical(seq: number): State {
-    if (seq === this.seq) return this.head.clone();
-    const at = Math.floor(seq / CHECKPOINT) * CHECKPOINT;
-    const start = this.#checkpoints.get(at) ?? invariant("no checkpoint");
-    const state = start.clone();
-    for (const row of this.rows.slice(at, seq))
-      row.ops.forEach((canon, index) => state.apply(canon, [row.seq, index]));
-    return state;
-  }
-
-  /** The deployment's write a Head entry at `seq` carries, as its writer's branch replays it. */
-  written(seq: number): Own | undefined {
-    const row = this.rows[seq - 1];
-    return row?.headOf === undefined ? undefined : row.own;
-  }
-
-  /** Sequence `record` from replica `writer`, whose handler `run` writes from the `B` it reads. */
-  push(writer: Writer, record: Record, run: (value: Value) => Value): [Outcome, Entry | undefined] {
-    const base = field(record).base;
-    const head = this.seq;
-    const mine = (row: Row): boolean => rowOf(row, writer);
-    const past: Own[] = [];
-    for (const row of this.rows.slice(base))
-      if (mine(row) && row.own !== undefined) past.push(row.own);
-    let chain = base;
-    for (let at = this.rows.length - 1; at >= 0; at--) {
-      const row = this.rows[at] as Row;
-      if (row.seq <= chain) break;
-      if (mine(row) && row.own !== undefined) chain = Math.min(chain, row.own.base);
-    }
-    const floor = chain + 1;
-    const alone = this.rows
-      .slice(base)
-      .every((row) => mine(row) && row.ops.every((canon) => !canon.fixup));
-    this.work = { rows: 0, events: 0 };
-    const fixes: Fix[] = [];
-    let pinned: State | undefined;
-    let view: State;
-    if (alone) view = this.head;
-    else {
-      const start = this.canonical(floor - 1);
-      const lanes = new Lanes(start, writer);
-      const state = start.clone();
-      for (const row of this.rows.slice(floor - 1, base)) {
-        lanes.row(row);
-        row.ops.forEach((canon, index) => state.apply(canon, [row.seq, index]));
-      }
-      for (const own of past)
-        lanes.integrate(state, own, VIEW + own.counter, true, { seq: undefined }, [], fixes);
-      this.work.rows += base + 1 - floor;
-      this.work.events += lanes.events;
-      pinned = start;
-      view = state;
-    }
-    const rendered = view.render([]);
-    const written = run(rendered);
-    const compiled = Diff.edits(view, written, writer, record.clock);
-    this.last = undefined;
-    if (compiled.length === 0) return ["none", undefined];
-    // A positional edit names a place in the view it was authored on: it merges only on a `B`
-    // with that view's root (§4.4).
-    const held = field(record).edits;
-    const authored = positionalEdits(held);
-    const placed =
-      !authored.some(positional) ||
-      (held.kind === "positional" && Values.bytes(new Pager().root(view), held.view) === 0);
-    const merged = placed && Values.bytes(editBytes(compiled), editBytes(authored)) === 0;
-    const author = Writer.head(writer, record.counter);
-    const own: Own = merged
-      ? { counter: record.counter, base, clock: record.clock, writer, edits: compiled, fixes }
-      : {
-          counter: record.counter,
-          base,
-          clock: 0,
-          writer: author,
-          edits: Diff.edits(view, written, author, 0),
-          fixes,
-        };
-    this.last = [own, merged, rendered];
-    const ops: Canon[] = [];
-    if (pinned !== undefined) {
-      const lanes = new Lanes(pinned, writer);
-      for (const row of this.rows.slice(floor - 1)) lanes.row(row);
-      this.work.rows += head + 1 - floor;
-      lanes.integrate(this.head, own, head + 1, false, { seq: head + 1 }, ops, []);
-      this.work.events += lanes.events;
-    } else direct(this.head, own, head + 1, ops);
-    if (!alone) {
-      this.tally.rebuilt++;
-      this.tally.depth = Math.max(this.tally.depth, head + 1 - floor);
-    }
-    for (const canon of ops)
-      if (canon.fixup) {
-        this.tally.fixups++;
-        if (canon.op.kind === "place") this.tally.cycles++;
-      }
-    const seq = head + 1;
-    const entry: Entry = {
-      seq,
-      writer: own.writer,
-      counter: own.counter,
-      headOf: merged ? undefined : { writer, counter: record.counter },
-      root: new Pager().root(this.head),
-      ops,
-      resolved: [],
-    };
-    this.rows.push({
-      seq,
-      writer: own.writer,
-      counter: own.counter,
-      headOf: entry.headOf,
-      ops,
-      own,
-    });
-    if (seq % CHECKPOINT === 0) this.#checkpoints.set(seq, this.head.clone());
-    return [merged ? "merge" : "head", entry];
+  fail(what: string): void {
+    this.errors += 1;
+    this.first ??= what;
   }
 }
 
+const root = (field: Field): Uint8Array => field.root(new Hashes());
+
+const opBytes = (op: Op): Uint8Array => {
+  const out = new Bytes();
+  op.write(out);
+  return out.finish();
+};
+
+export class Deployment {
+  head: Field;
+  seq = 0;
+  readonly #versions = new Map<number, Field>();
+  /** Each writer's placed records, in counter order. */
+  readonly #records = new Map<string, Folded[]>();
+  readonly #heads = new Map<number, Written>();
+  readonly #pins = new Map<string, number>();
+  /** Each entry's base: a drop stands below every base a record past the floor read. */
+  readonly #bases = new Map<number, number>();
+  /** The pages the head is written to, every version kept. */
+  readonly #memory = new Memory();
+  readonly tally = new Tally();
+
+  constructor(readonly kind: Kind) {
+    this.head = new Field(kind);
+    this.#versions.set(0, this.head.clone());
+  }
+
+  /**
+   * `B` for `writer`'s record `counter` at `base`: the version there with the writer's earlier
+   * records placed past it folded on, and the fold index the record itself takes.
+   */
+  #base(writer: Writer, base: number, counter: number): readonly [Field, number] {
+    let at = base;
+    while (at >= 0 && !this.#versions.has(at)) at -= 1;
+    const field = (this.#versions.get(at) ?? invariant("no version")).clone();
+    let index = 0;
+    for (const folded of this.#records.get(writer.hex) ?? []) {
+      if (folded.counter >= counter) break;
+      if (folded.seq <= base) continue;
+      index += 1;
+      field.place(
+        folded.edits,
+        { writer, base: folded.base, pin: folded.pin, seq: FOLD + index, own: true, names: false },
+        new Mint(folded.minter, folded.clock),
+      );
+    }
+    return [field, index + 1];
+  }
+
+  /** The handler's write on `b`, compiled under `minter` from `clock`. */
+  static #compile(
+    b: Field,
+    written: Value,
+    placing: Placing,
+    minter: Writer,
+    clock: number,
+  ): Edit[] {
+    const changes = Diff.edits(b, written, minter, clock);
+    if (changes.length === 0) return [];
+    return b.resolve(Mint.renumber(changes, minter, clock), placing, new Mint(minter, clock));
+  }
+
+  /** The run's verdict on `B`: whether it merges, and the edits the deployment places. */
+  #verdict(
+    writer: Writer,
+    counter: number,
+    [base, pin, clock]: readonly [number, number, number],
+    edits: readonly Edit[],
+    run: (value: Value) => Value,
+  ): readonly [boolean, readonly Edit[]] {
+    const [b, index] = this.#base(writer, base, counter);
+    let value: Value;
+    try {
+      value = b.value();
+    } catch (error) {
+      // The handler's read is refused, so it writes nothing: an empty Head.
+      if (error instanceof EmbeddedInadmissibleError) return [false, []];
+      throw error;
+    }
+    const written = run(value);
+    const placing: Placing = {
+      writer,
+      base,
+      pin,
+      seq: FOLD + index,
+      own: true,
+      names: false,
+    };
+    const resolved = Deployment.#compile(b.clone(), written, placing, writer, clock);
+    if (Values.bytes(resolvedBytes(resolved), resolvedBytes(edits)) === 0) return [true, resolved];
+    return [false, Deployment.#compile(b, written, placing, Writer.head(writer, counter), 0)];
+  }
+
+  /** Sequence `record` of `writer`, whose handler `run` writes a value from the `B` it reads. */
+  push(
+    writer: Writer,
+    record: Record,
+    pin: number,
+    run: (value: Value) => Value,
+  ): readonly [Outcome, Entry] {
+    const write = field(record);
+    const base = write.base;
+    if (write.edits.kind !== "resolved") return invariant("a record of positional edits");
+    const counter = record.counter;
+    const [merged, placed] = this.#verdict(
+      writer,
+      counter,
+      [base, pin, record.clock],
+      write.edits.edits,
+      run,
+    );
+    const seq = this.seq + 1;
+    const [minter, from] = merged
+      ? ([writer, record.clock] as const)
+      : ([Writer.head(writer, counter), 0] as const);
+    const ops = this.head
+      .place(placed, { writer, base, pin, seq, own: true, names: true }, new Mint(minter, from))
+      .map(([path, done]) => new Op(path, done.op));
+    const entry: Entry = merged
+      ? { seq, writer, counter, headOf: undefined, root: root(this.head), ops: [], resolved: ops }
+      : {
+          seq,
+          writer: minter,
+          counter: 0,
+          headOf: { writer, counter },
+          root: root(this.head),
+          ops: [],
+          resolved: ops,
+        };
+    if (!merged) this.#heads.set(seq, { base, writer: minter, clock: 0, resolved: placed });
+    const held = this.#records.get(writer.hex) ?? [];
+    this.#records.set(writer.hex, held);
+    held.push({ counter, base, pin, seq, minter, clock: from, edits: placed });
+    this.#commit(entry, base);
+    return [merged ? "merge" : "head", entry];
+  }
+
+  #commit(entry: Entry, base: number): void {
+    this.seq = entry.seq;
+    this.#bases.set(entry.seq, base);
+    this.#versions.set(this.seq, this.head.clone());
+  }
+
+  /** The Head the deployment wrote at `seq`, which its writer's device places as its own. */
+  written(seq: number): Written | undefined {
+    return this.#heads.get(seq);
+  }
+
+  /** `writer`'s pin rose to `pin`: its overrides and marks at or below it expire. */
+  pin(writer: Writer, pin: number): void {
+    this.#pins.set(writer.hex, pin);
+    try {
+      this.head.expire(writer, pin);
+    } catch (error) {
+      this.tally.fail(`expiry: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  #floor(): number {
+    return this.#pins.size === 0 ? 0 : Math.min(...this.#pins.values());
+  }
+
+  /**
+   * Drop every tombstone §8.2 allows at the head, as an entry, then purge every dropped run the
+   * floor and its `named` watermark have passed: the drops' entry, when there are any.
+   */
+  collect(): Entry | undefined {
+    const floor = this.#floor();
+    let low = Number.POSITIVE_INFINITY;
+    for (const [seq, base] of this.#bases) if (seq > floor) low = Math.min(low, base);
+    const drops = this.head.drops(floor, Number.isFinite(low) ? low : Number.MAX_SAFE_INTEGER);
+    let logged: Entry | undefined;
+    if (drops.length > 0) {
+      const seq = this.seq + 1;
+      drops.forEach((op, index) => {
+        if (op.form.kind === "drop") for (const [, len] of op.form.runs) this.tally.drops += len;
+        this.head.apply(op, new Tag(seq, index), undefined);
+      });
+      logged = {
+        seq,
+        writer: DEPLOYMENT,
+        counter: 0,
+        headOf: undefined,
+        root: root(this.head),
+        ops: [],
+        resolved: drops,
+      };
+      this.#commit(logged, this.seq);
+    }
+    const before = this.head.tombstones();
+    this.head.purge(floor);
+    this.tally.purges += before - this.head.tombstones();
+    this.#versions.set(this.seq, this.head.clone());
+    return logged;
+  }
+
+  /**
+   * The head written as pages and opened again from its tops: its tops' digest, and whether the
+   * opened field renders the head and has its root.
+   */
+  reopen(): readonly [string, boolean] {
+    this.#memory.stamp(this.seq);
+    const tops = this.head.persist(this.#memory, new Hashes());
+    const opened = Field.open(this.kind, this.#memory, tops);
+    const same =
+      Values.bytes(root(opened), root(this.head)) === 0 &&
+      Values.bytes(Values.encode(opened.value()), Values.encode(this.head.value())) === 0;
+    return [short(tops), same];
+  }
+}
+
+/** One of a device's records it holds unresolved: the seq it stands on, its floor, its first clock and its resolved edits. */
 interface Pending {
-  readonly record: Record;
-  readonly fixes: readonly Fix[];
-  readonly deps: readonly number[];
+  readonly base: number;
+  readonly pin: number;
+  readonly clock: number;
+  readonly edits: readonly Edit[];
 }
 
 export class Device {
-  canonical: State;
+  canonical: Field;
   seq = 0;
-  readonly #rows: Row[] = [];
-  #pending: Pending[] = [];
-  readonly #bases = new Map<number, State>();
+  readonly #pending = new Map<number, Pending>();
   #counter = 0;
   #clock = 0;
-  readonly #refused = new Set<number>();
-  /** Records answered Head whose entry has not landed, by counter: their bases stay pinned. */
-  readonly #awaiting = new Map<number, number>();
+  /** Records the deployment settled Head, whose write the device archives. */
   archived = 0;
+  readonly tally = new Tally();
 
   constructor(
     kind: Kind,
     readonly writer: Writer,
   ) {
-    this.canonical = new State(kind);
+    this.canonical = new Field(kind);
   }
 
-  get pending(): number {
-    return this.#pending.length;
+  /**
+   * What its handlers read: the canonical field with every pending record folded on in counter
+   * order. A record whose edits name what the overlay no longer holds stays out.
+   */
+  overlay(): Field {
+    let overlay = this.canonical.clone();
+    for (const [counter, held] of [...this.#pending].sort(([a], [b]) => a - b)) {
+      const next = overlay.clone();
+      try {
+        next.place(
+          held.edits,
+          {
+            writer: this.writer,
+            base: held.base,
+            pin: held.pin,
+            seq: FOLD + counter,
+            own: true,
+            names: false,
+          },
+          new Mint(this.writer, held.clock),
+        );
+        overlay = next;
+      } catch (error) {
+        if (!(error instanceof EmbeddedInvariantError)) throw error;
+      }
+    }
+    return overlay;
   }
 
-  /** The device's pin: the lowest base among its unresolved records, or the seq it holds. */
+  /** The pin its records hold the field at: the lowest floor a pending record folds at, else the seq it holds. */
   get pin(): number {
     let pin = this.seq;
-    for (const held of this.#pending) pin = Math.min(pin, field(held.record).base);
+    let any = false;
+    for (const held of this.#pending.values()) {
+      pin = any ? Math.min(pin, held.pin) : held.pin;
+      any = true;
+    }
     return pin;
   }
 
-  #own(pending: Pending): Own {
-    return {
-      counter: pending.record.counter,
-      base: field(pending.record).base,
-      clock: pending.record.clock,
-      writer: this.writer,
-      edits: positionalEdits(field(pending.record).edits),
-      fixes: pending.fixes,
-    };
+  /** The floor a pending record `counter` stands at: its own. */
+  floor(counter: number): number {
+    return this.#pending.get(counter)?.pin ?? this.seq;
   }
 
-  /** The pending records the view folds: all but those authored on a refused record's view. */
-  #live(): Pending[] {
-    const doomed = new Set(this.#refused);
-    const live: Pending[] = [];
-    for (const pending of this.#pending)
-      if (pending.deps.some((dep) => doomed.has(dep))) doomed.add(pending.record.counter);
-      else live.push(pending);
-    return live;
+  get pending(): number {
+    return this.#pending.size;
   }
 
-  #chain(pending: readonly Pending[]): number | undefined {
-    if (pending.length === 0) return undefined;
-    return this.#reach(Math.min(...pending.map((held) => field(held.record).base)));
-  }
-
-  #reach(from: number): number {
-    let chain = from;
-    for (let at = this.#rows.length - 1; at >= 0; at--) {
-      const row = this.#rows[at] as Row;
-      if (row.seq <= chain) break;
-      if (row.own !== undefined) chain = Math.min(chain, row.own.base);
-    }
-    return chain;
-  }
-
-  /** The device's view, and the repairs that took. */
-  view(): [State, Fix[]] {
-    const live = this.#live();
-    const floor = this.#chain(live);
-    if (floor === undefined) return [this.canonical.clone(), []];
-    const start = this.#bases.get(floor) ?? invariant("no pinned base");
-    const lanes = new Lanes(start, this.writer);
-    for (const row of this.#rows.slice(floor, this.seq)) lanes.row(row);
-    const state = this.canonical.clone();
-    const fixes: Fix[] = [];
-    for (const pending of live)
-      lanes.integrate(
-        state,
-        this.#own(pending),
-        VIEW + pending.record.counter,
-        true,
-        { seq: undefined },
-        [],
-        fixes,
-      );
-    return [state, fixes];
-  }
-
-  /** Author a record: the handler `run` writes a value from the view it reads. */
+  /**
+   * The handler's write of `run` on the overlay, resolved there and kept as a pending record: the
+   * record, none when the write leaves the overlay as it is.
+   */
   author(run: (value: Value) => Value): Record | undefined {
-    const [view, fixes] = this.view();
-    const deps = this.#live().map((held) => held.record.counter);
-    const written = run(view.render([]));
-    const edits = Diff.edits(view, written, this.writer, this.#clock);
+    const overlay = this.overlay();
+    const written = run(overlay.value());
+    const changes = Diff.edits(overlay, written, this.writer, this.#clock);
+    if (changes.length === 0) return undefined;
+    const counter = this.#counter;
+    let pin = this.seq;
+    for (const held of this.#pending.values()) pin = Math.min(pin, held.pin);
+    const mint = new Mint(this.writer, this.#clock);
+    const edits = overlay.resolve(
+      Mint.renumber(changes, this.writer, this.#clock),
+      { writer: this.writer, base: this.seq, pin, seq: FOLD + counter, own: true, names: false },
+      mint,
+    );
     if (edits.length === 0) return undefined;
-    this.#counter++;
+    let since = counter;
+    for (const key of this.#pending.keys()) since = Math.min(since, key);
     const record: Record = {
-      counter: this.#counter,
+      counter,
       clock: this.#clock,
-      since: this.#counter,
+      since,
       fields: [
         {
           field: FIELD,
           base: this.seq,
-          edits: { kind: "positional", view: new Pager().root(view), edits },
+          cap: undefined,
+          edits: { kind: "resolved", edits },
+          sig: undefined,
         },
       ],
     };
-    this.#clock += recordMinted(record);
-    if (!this.#bases.has(this.seq)) this.#bases.set(this.seq, this.canonical.clone());
-    this.#pending.push({ record, fixes, deps });
+    this.#pending.set(counter, { base: this.seq, pin, clock: this.#clock, edits });
+    this.#counter += 1;
+    this.#clock = mint.clock;
     return record;
   }
 
   /**
-   * Apply a canonical entry by visible rank, its ids checked, and check its root. `head` is the
-   * deployment's write a Head entry of this device's record carries, which the device's branch
-   * replays as its own.
+   * One canonical entry, in order: this writer's own record or Head placed on its branch, every
+   * other entry applied by its ids, the root checked; then its overrides expire at its pin and the
+   * runs its pin has passed are purged.
    */
-  receive(entry: Entry, head?: Own): void {
-    if (entry.seq !== this.seq + 1) invariant(`entry ${entry.seq} after ${this.seq}`);
-    entry.ops.forEach((canon, index) => this.canonical.apply(canon, [entry.seq, index]));
-    if (Values.bytes(new Pager().root(this.canonical), entry.root ?? new Uint8Array(32)) !== 0)
-      invariant(`entry ${entry.seq} reached another root`);
-    let own: Own | undefined;
-    if (entry.writer.hex === this.writer.hex) {
-      const at = this.#pending.findIndex((held) => held.record.counter === entry.counter);
-      if (at < 0) invariant("an own entry no record is pending for");
-      const [pending] = this.#pending.splice(at, 1);
-      own = this.#own(pending as Pending);
-    } else if (entry.headOf !== undefined && entry.headOf.writer.hex === this.writer.hex) {
-      this.#awaiting.delete(entry.headOf.counter);
-      this.#refuse(entry.headOf.counter);
-      own = head ?? invariant("an own Head entry without its write");
+  receive(entry: Entry, written: Written | undefined): void {
+    if (entry.seq !== this.seq + 1) invariant("an entry out of order");
+    const mine = entry.writer.equals(this.writer) && this.#pending.has(entry.counter);
+    const headOf = entry.headOf;
+    const headed =
+      headOf !== undefined && headOf.writer.equals(this.writer) && this.#pending.has(headOf.counter)
+        ? headOf
+        : undefined;
+    if (mine) {
+      const held = this.#pending.get(entry.counter) ?? invariant("a pending record");
+      this.#pending.delete(entry.counter);
+      const placed = this.canonical.place(
+        held.edits,
+        {
+          writer: this.writer,
+          base: held.base,
+          pin: held.pin,
+          seq: entry.seq,
+          own: true,
+          names: true,
+        },
+        new Mint(this.writer, held.clock),
+      );
+      this.#same(entry, placed);
+    } else if (headed !== undefined && written !== undefined) {
+      const held = this.#pending.get(headed.counter) ?? invariant("a pending record");
+      this.#pending.delete(headed.counter);
+      this.archived += 1;
+      const placed = this.canonical.place(
+        written.resolved,
+        {
+          writer: headed.writer,
+          base: written.base,
+          pin: held.pin,
+          seq: entry.seq,
+          own: true,
+          names: true,
+        },
+        new Mint(written.writer, written.clock),
+      );
+      this.#same(entry, placed);
+    } else {
+      entry.resolved.forEach((op, index) =>
+        this.canonical.apply(op, new Tag(entry.seq, index), entry.headOf?.writer),
+      );
     }
-    this.#rows.push({
-      seq: entry.seq,
-      writer: entry.writer,
-      counter: entry.counter,
-      headOf: entry.headOf,
-      ops: entry.ops,
-      own,
-    });
     this.seq = entry.seq;
-    this.#forget();
+    if (entry.root !== undefined && Values.bytes(root(this.canonical), entry.root) !== 0)
+      this.tally.fail(`the root after entry ${entry.seq}`);
+    const pin = this.pin;
+    this.canonical.expire(this.writer, pin);
+    this.canonical.purge(pin);
   }
 
-  /** A settlement: a record that did not merge leaves the pending set, archived. */
-  settle(counter: number, outcome: Outcome): void {
-    if (outcome === "merge") return;
-    if (outcome === "head") {
-      const held = this.#pending.find((pending) => pending.record.counter === counter);
-      if (held !== undefined) this.#awaiting.set(counter, field(held.record).base);
-    }
-    this.#refuse(counter);
-    this.#forget();
-  }
-
-  #refuse(counter: number): void {
-    const at = this.#pending.findIndex((held) => held.record.counter === counter);
-    if (at >= 0) {
-      this.#pending.splice(at, 1);
-      this.#refused.add(counter);
-      this.archived++;
-    }
-  }
-
-  /** Drop the canonical states no branch can start from again. */
-  #forget(): void {
-    const bases = [
-      ...this.#pending.map((held) => field(held.record).base),
-      ...this.#awaiting.values(),
-    ];
-    if (bases.length === 0) {
-      this.#bases.clear();
-      return;
-    }
-    const floor = this.#reach(Math.min(...bases));
-    for (const base of this.#bases.keys()) if (base < floor) this.#bases.delete(base);
+  /** Whether the ops its own placement gave are the entry's. */
+  #same(entry: Entry, placed: readonly (readonly [Path, Placed])[]): void {
+    const same =
+      placed.length === entry.resolved.length &&
+      placed.every(([path, done], at) => {
+        const op = entry.resolved[at];
+        return op !== undefined && Values.bytes(opBytes(new Op(path, done.op)), opBytes(op)) === 0;
+      });
+    if (!same) this.tally.fail(`own record ${entry.seq} placed apart from its entry`);
   }
 }
 
 /** A short digest of some bytes, for a trace line. */
 export function short(bytes: Uint8Array): string {
   return Hex.encode(new Hasher(Domain.FILE).fixed(bytes).finish().subarray(0, 8));
+}
+
+/** The one field a harness record writes. */
+export function field(record: Record): Write {
+  return record.fields[0] ?? invariant("a record with no field");
 }

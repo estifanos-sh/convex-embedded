@@ -178,6 +178,25 @@ export interface Entry {
   readonly resolved: readonly Canonical[];
 }
 
+/** A view's repair kept with the record authored on it. */
+export interface Fix {
+  readonly after: number;
+  readonly path: Path;
+  readonly parent: Id | undefined;
+  readonly pos: number;
+  readonly retract: boolean;
+}
+
+/** A replica's record as authored: what its own branch replays at its base. */
+export interface Own {
+  readonly counter: number;
+  readonly base: number;
+  readonly clock: number;
+  readonly writer: Writer;
+  readonly edits: readonly Edit[];
+  readonly fixes: readonly Fix[];
+}
+
 /** The replica's record a Head entry was written for. */
 export interface HeadOf {
   readonly writer: Writer;
@@ -266,18 +285,6 @@ export function readPath(reader: Reader): Path {
   return path;
 }
 
-/**
- * The key every container and lane is held under: each step as text, never encoded, since a
- * lookup per item is the compile's hottest path.
- */
-export function pathKey(path: Path): string {
-  let out = "";
-  // A key's length before it, so no key spells a step boundary.
-  for (const step of path)
-    out += "key" in step ? `/k${step.key.length}:${step.key}` : `/i${step.item.key}`;
-  return out;
-}
-
 export function child(path: Path, step: Step): Path {
   return [...path, step];
 }
@@ -288,23 +295,6 @@ export function minted(edit: Edit): number {
   if (change.kind === "insert") return Array.from(change.text).length;
   if (change.kind === "place") return change.values.length;
   return 0;
-}
-
-/**
- * Whether an edit names a position in its container, which means another place in a state that
- * differs from the one it was authored on; a keyed edit (an assignment, a set's member, a count's
- * difference, a cell's value) means the same on any state.
- */
-export function positional(edit: Edit): boolean {
-  const kind = edit.change.kind;
-  return (
-    kind === "insert" ||
-    kind === "delete" ||
-    kind === "mark" ||
-    kind === "place" ||
-    kind === "retract" ||
-    kind === "move"
-  );
 }
 
 function writeEdit(out: Bytes, edit: Edit): void {
@@ -499,11 +489,6 @@ function readResolved(reader: Reader): Resolved[] {
   const edits: Resolved[] = [];
   for (let at = 0; at < count; at++) edits.push(Resolved.read(reader));
   return edits;
-}
-
-/** A field's positional edits: none for a text, whose edits are resolved. */
-export function positionalEdits(edits: Edits): readonly Edit[] {
-  return edits.kind === "positional" ? edits.edits : [];
 }
 
 /** A field's edits' bytes, the tag first: what a record's claim names the field by. */

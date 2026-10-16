@@ -8,8 +8,8 @@ use sequence::v2::{
     Range, TextEdit, TextOp,
 };
 use sequence::{
-    Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Op, Own, Pager,
-    Record, State, Step, Write, Writer,
+    Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Op, Own, Record,
+    Step, Write, Writer,
 };
 use value::{Hex, Object, Value};
 
@@ -879,64 +879,11 @@ fn main() {
         ("count", Kind::Count, Value::Float64(5.0)),
         ("cell", Kind::Cell, object(vec![("x", Value::Null)])),
     ] {
-        let mut state = State::new(kind);
-        let Ok(edits) = Diff::edits(&state, &written, writer, 1000) else {
+        let Ok(mut field) = v2::Field::new(&kind) else {
             println!("{name} refused");
             continue;
         };
-        let own = sequence::Own {
-            resolved: Vec::new(),
-            counter: 1,
-            base: 0,
-            clock: 1000,
-            writer,
-            edits,
-            fixes: Vec::new(),
-        };
-        let mut ops = Vec::new();
-        if sequence::direct(&mut state, &own, 1, &mut ops).is_err() {
-            println!("{name} refused");
-            continue;
-        }
-        line(&format!("edits.{name}"), &Edit::bytes(&own.edits));
-        line(&format!("root.{name}"), &Pager::default().root(&state));
-        // A pager that remembers an earlier state reaches the root one built afresh does.
-        let mut remembering = Pager::remembering();
-        remembering.root(&State::new(state.kind.clone()));
-        line(&format!("remembered.{name}"), &remembering.root(&state));
-        line(&format!("render.{name}"), &state.render(&[]).encode());
+        wrote(&mut field, &written, writer, &mut 1000, name);
     }
     persisted(writer);
-    let text: String = (0..600u32)
-        .filter_map(|at| char::from_u32(97 + at % 26))
-        .collect();
-    let mut state = State::new(Kind::Text);
-    let ops = [
-        Op::Insert {
-            rank: 0,
-            left: None,
-            first: id(250),
-            text,
-        },
-        Op::Delete {
-            rank: 100,
-            len: 30,
-            first: id(350),
-        },
-    ];
-    for (at, op) in ops.into_iter().enumerate() {
-        let canon = Canon {
-            path: Vec::new(),
-            op,
-            fixup: false,
-        };
-        if state
-            .apply(&canon, (1, u32::try_from(at).unwrap_or(0)))
-            .is_err()
-        {
-            println!("pager refused");
-            return;
-        }
-    }
-    line("pager.text", &Pager::default().root(&state));
 }

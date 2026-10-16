@@ -22,7 +22,7 @@ import { Key } from "../key";
 import { type Change, child, type Edit as Positional, type Path, readPath, writePath } from "../op";
 import type { Base } from "../diff";
 import { type Kind, Schema } from "../schema";
-import type { Char, Member } from "../state";
+import type { Char, Member } from "../diff";
 import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";

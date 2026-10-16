@@ -6,12 +6,13 @@ from tool.core.table import Table
 
 @dataclass(frozen=True, slots=True)
 class Kinds:
-    """Model A's kinds ported twice, run over the same concurrent histories, line by line.
+    """Model A on the v2 field ported twice, run over the same concurrent histories, line by line.
 
     The ports are `crates/sequence/examples/kinds` and `bench/walker.ts kinds`. Each prints one line
-    per event of a history (every record's and entry's bytes and every root a device or the
-    deployment reached) and ends with whether every device converged. A history agrees when both
-    ports printed the same lines and it converged.
+    per event of a history (every record's and entry's bytes, every root a device or the
+    deployment reached, every collection and every reopen of the head from its pages) and ends with
+    whether every device converged and how many checks failed. A history agrees when both ports
+    printed the same lines, it converged, no check failed and every reopen matched the head.
     """
 
     SCHEMAS: ClassVar[tuple[str, ...]] = (
@@ -56,11 +57,14 @@ class Kinds:
 
     @staticmethod
     def agrees(rust: tuple[str, ...], typescript: tuple[str, ...]) -> bool:
+        if not rust or rust != typescript or not rust[-1].startswith("end "):
+            return False
+        fields = dict(field.partition("=")[::2] for field in rust[-1].split()[1:])
+        reopened, _, reopens = fields.get("reopens", "0/1").partition("/")
         return (
-            bool(rust)
-            and rust == typescript
-            and rust[-1].startswith("end ")
-            and "converged=true" in rust[-1]
+            fields.get("converged") == "true"
+            and fields.get("errors") == "0"
+            and reopened == reopens
         )
 
     @property
@@ -81,13 +85,11 @@ class Kinds:
                 continue
             agree = sum(self.agrees(rust, script) for rust, script in mine)
             totals: dict[str, int] = {}
-            depth = 0
             for rust, _ in mine:
                 for field in rust[-1].split()[1:] if rust else ():
                     name, _, value = field.partition("=")
                     if value.isdigit():
                         totals[name] = totals.get(name, 0) + int(value)
-                        depth = max(depth, int(value)) if name == "depth" else depth
             rows.append(
                 (
                     (schema, "label"),
@@ -95,14 +97,13 @@ class Kinds:
                     (f"{sum(len(rust) for rust, _ in mine):,}", ""),
                     *(
                         (f"{totals.get(name, 0):,}", "")
-                        for name in ("merge", "head", "none", "fixups", "cycles")
+                        for name in ("merge", "head", "archived", "drops", "purges")
                     ),
-                    (str(depth), ""),
                 ),
             )
         return Table(
-            ("schema", "agree", "lines", "merge", "head", "none", "fixups", "cycles", "depth"),
+            ("schema", "agree", "lines", "merge", "head", "archived", "drops", "purges"),
             tuple(rows),
-            title="Kinds parity: Rust and TypeScript, model A on 2-8 writers, line by line",
-            right=frozenset(range(1, 9)),
+            title="Kinds parity: Rust and TypeScript, model A on the v2 field, 2-8 writers",
+            right=frozenset(range(1, 8)),
         )

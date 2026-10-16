@@ -19,14 +19,26 @@ import { Id, type Writer } from "./id";
 import { Key } from "./key";
 import { type Change, child, type Edit, minted, type Path } from "./op";
 import { type Kind, Schema } from "./schema";
-import type { Char, Member } from "./state";
 import { advance, scalars, type Text } from "./text/delta";
 import { type Fields, Values } from "./values";
 
+/** A text's scalar as a base holds it: its id, its character and the marks it renders. */
+export interface Char {
+  readonly id: Id;
+  readonly ch: string;
+  readonly marks: Map<string, Value>;
+}
+
+/** A set's member: its Convex index key, which orders and identifies it, and its value. */
+export interface Member {
+  readonly key: Uint8Array;
+  readonly value: Value;
+}
+
 /**
  * What the write law reads of the base a write stands on, a container at a time by its path: a
- * field's own containers (`v2/field.ts`), or the old engine's projection (`State`). An absent
- * container reads as its kind's empty value. `crates/sequence/src/diff.rs` `Base` is the same.
+ * field's own containers (`v2/field.ts`). An absent container reads as its kind's empty value.
+ * `crates/sequence/src/diff.rs` `Base` is the same.
  */
 export interface Base {
   readonly kind: Kind;

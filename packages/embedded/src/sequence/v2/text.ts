@@ -27,7 +27,7 @@ import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar, RICH, TEXT } from "../digest";
 import { ID, Id, type Writer } from "../id";
 import type { Change } from "../op";
-import type { Char } from "../state";
+import type { Char } from "../diff";
 import { Values } from "../values";
 import type { Aliases } from "./aliases";
 import { Codec } from "./codec";

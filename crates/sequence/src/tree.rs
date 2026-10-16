@@ -1,32 +1,22 @@
-//! A counted B+tree of runs: the walker's transient order (Eg-walker §3.3) and the v2 order tree
-//! (architecture v2 §3.1) are both this tree, each over its own run (`Unit`). Every item is in
+//! A counted B+tree of runs: the v2 order tree (architecture v2 §3.1), the rope and the marks are
+//! this tree, each over its own run (`Unit`). Every item is in
 //! document order, as runs of items in leaves; nodes keep each child's summary, so each position
 //! asked for is one descent, and runs are indexed by their first key, so an item named by its key
 //! is one ordered lookup, a scan of one leaf and a walk up the parents.
 //!
 //! A run is items `key..` placed together, each continuing the one before, sharing one state. A
 //! node also keeps a tag pending over each child (the v2 order's lazy delete, retract and `named`
-//! tags; nothing for the walker), so a range write tags the O(log n) nodes covering it and pushes a
+//! tags), so a range write tags the O(log n) nodes covering it and pushes a
 //! tag down only along the paths it walks. Leaves and nodes are slots linked by handle, a leaf to
 //! its parent and its neighbours; each records whether it changed since its owner last wrote it
 //! out.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::graph::Lv;
-use crate::shared::{Layout, Map, Plain, Slab};
-
-/// The id `NONE` stands for the start (as a left origin) or the end (as a right parent).
-pub const NONE: Lv = Lv::MAX;
-/// Ids from here up are placeholders: the text as it stood before the replay began.
-pub const PLACEHOLDER: Lv = 1 << 31;
+use crate::shared::{Layout, Map, Slab};
 
 const NODE_CHILDREN: usize = 32;
 const NIL: u32 = u32::MAX;
-
-/// An item's state at the current version.
-pub(crate) const NOT_YET: i32 = -1;
-pub(crate) const INSERTED: i32 = 0;
 
 /// A run of items the tree holds.
 pub trait Unit: Clone {
@@ -86,139 +76,6 @@ impl<U: Unit> Tag<U> for () {
 
     fn under(&self, sum: U::Sum) -> U::Sum {
         sum
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Span {
-    pub id: Lv,
-    pub len: u32,
-    /// The first item's left origin; each later item's is the item before it.
-    pub left: Lv,
-    pub right: Lv,
-    pub cur: i32,
-    pub end: bool,
-}
-
-impl Span {
-    pub const fn left_at(&self, at: u32) -> Lv {
-        if at == 0 {
-            self.left
-        } else {
-            self.id + at - 1
-        }
-    }
-}
-
-impl Unit for Span {
-    type Key = Lv;
-    type Sum = Sum;
-    type Tag = ();
-    type Layout = Plain;
-    const CAP: usize = 64;
-    const TAGGED: bool = false;
-
-    fn key(&self) -> Lv {
-        self.id
-    }
-
-    fn last(&self) -> Lv {
-        self.id + self.len - 1
-    }
-
-    fn len(&self) -> u32 {
-        self.len
-    }
-
-    fn offset(&self, key: &Lv) -> Option<u32> {
-        (self.id <= *key && *key < self.id + self.len).then(|| key - self.id)
-    }
-
-    fn split(&mut self, at: u32) -> Self {
-        let tail = Self {
-            id: self.id + at,
-            len: self.len - at,
-            left: self.id + at - 1,
-            ..*self
-        };
-        self.len = at;
-        tail
-    }
-
-    fn continues(&self, next: &Self) -> bool {
-        self.id + self.len == next.id
-            && next.left == self.id + self.len - 1
-            && self.right == next.right
-            && self.cur == next.cur
-            && self.end == next.end
-    }
-
-    fn absorb(&mut self, next: &Self) {
-        self.len += next.len;
-    }
-
-    fn sum(&self) -> Sum {
-        Sum::of(self)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Sum {
-    items: u64,
-    known: u64,
-    cur: u64,
-    end: u64,
-}
-
-impl Sum {
-    fn of(span: &Span) -> Self {
-        let len = u64::from(span.len);
-        Self {
-            items: len,
-            known: if span.cur == NOT_YET { 0 } else { len },
-            cur: if span.cur == INSERTED { len } else { 0 },
-            end: if span.end { 0 } else { len },
-        }
-    }
-}
-
-impl Total for Sum {
-    const ZERO: Self = Self {
-        items: 0,
-        known: 0,
-        cur: 0,
-        end: 0,
-    };
-
-    fn add(&mut self, other: &Self) {
-        self.items += other.items;
-        self.known += other.known;
-        self.cur += other.cur;
-        self.end += other.end;
-    }
-
-    fn items(&self) -> u64 {
-        self.items
-    }
-}
-
-/// Which items a count or a position counts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Count {
-    Items,
-    Known,
-    Cur,
-    End,
-}
-
-impl Count {
-    const fn of(self, sum: &Sum) -> u64 {
-        match self {
-            Self::Items => sum.items,
-            Self::Known => sum.known,
-            Self::Cur => sum.cur,
-            Self::End => sum.end,
-        }
     }
 }
 
@@ -299,7 +156,7 @@ pub enum Write<'f, U: Unit> {
 type Slots<U, T> = <<U as Unit>::Layout as Layout>::Slab<T>;
 
 #[derive(Clone)]
-pub struct Tree<U: Unit = Span> {
+pub struct Tree<U: Unit> {
     leaves: Slots<U, Leaf<U>>,
     nodes: Slots<U, Node<U>>,
     root: u32,
@@ -325,12 +182,6 @@ impl Clone for Steps {
     }
 }
 
-impl Default for Tree<Span> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 fn index_of(children: &[u32], child: u32) -> usize {
     children.iter().position(|held| *held == child).unwrap_or(0)
 }
@@ -341,6 +192,12 @@ fn narrow(value: usize) -> u32 {
 
 fn wide(value: u32) -> usize {
     value as usize
+}
+
+impl<U: Unit> Default for Tree<U> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<U: Unit> Tree<U> {
@@ -1523,92 +1380,5 @@ impl<U: Unit> Tree<U> {
                 self.link(child, order);
             }
         }
-    }
-}
-
-impl Tree<Span> {
-    /// A tree holding only `len` placeholder items, inserted and visible.
-    #[must_use]
-    pub fn placeholder(len: u32) -> Self {
-        let mut tree = Self::new();
-        if len > 0 {
-            let span = Span {
-                id: PLACEHOLDER,
-                len,
-                left: NONE,
-                right: NONE,
-                cur: INSERTED,
-                end: false,
-            };
-            tree.leaves[0].units.push(span);
-            tree.index.insert(PLACEHOLDER, 0);
-            tree.refresh(0);
-        }
-        tree
-    }
-
-    #[must_use]
-    pub fn count(&self, count: Count) -> u64 {
-        count.of(&self.total())
-    }
-
-    /// The `index`th item `count` counts.
-    #[must_use]
-    pub fn locate(&self, count: Count, index: u64) -> Option<At> {
-        self.seek(&|sum| count.of(sum), index).map(|found| found.at)
-    }
-
-    /// How many items `count` counts before `at`.
-    #[must_use]
-    pub fn before(&self, count: Count, at: At) -> u64 {
-        let (sum, ()) = self.prefix(at);
-        let mut total = count.of(&sum);
-        if let Some(span) = self.leaves[wide(at.leaf)].units.get(wide(at.span)) {
-            if count.of(&Sum::of(span)) > 0 {
-                total += u64::from(at.item);
-            }
-        }
-        total
-    }
-
-    /// Change `len` items from `id` on with `change`, a span at a time.
-    pub fn modify(&mut self, id: Lv, len: u32, change: &mut dyn FnMut(&mut Span)) {
-        let mut id = id;
-        let mut left = len;
-        while left > 0 {
-            let Some(found) = self.find(id) else {
-                return;
-            };
-            let at = self.cut(found);
-            let held = self.span(at).len;
-            if left < held {
-                self.cut(At { item: left, ..at });
-            }
-            let at = self.find(id).unwrap_or(at);
-            let leaf = &mut self.leaves[wide(at.leaf)];
-            let span = &mut leaf.units[wide(at.span)];
-            let taken = span.len;
-            change(span);
-            self.refresh(at.leaf);
-            id += taken;
-            left -= taken.min(left);
-        }
-    }
-
-    /// Item `id`'s place among all items: `-1` for the start (`NONE` as a left origin).
-    #[must_use]
-    pub fn rank(&self, id: Lv) -> i64 {
-        self.find(id).map_or(-1, |at| {
-            i64::try_from(self.before(Count::Items, at)).unwrap_or(i64::MAX)
-        })
-    }
-
-    /// Item `id`'s place among all items, the end for `NONE` (as a right parent).
-    #[must_use]
-    pub fn rank_right(&self, id: Lv) -> i64 {
-        if id == NONE {
-            return i64::try_from(self.count(Count::Items)).unwrap_or(i64::MAX);
-        }
-        self.rank(id)
     }
 }

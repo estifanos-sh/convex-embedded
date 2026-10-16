@@ -1,7 +1,7 @@
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { ID, Id, type Writer } from "../../sequence/id";
-import type { Fix, Own } from "../../sequence/lanes";
+import type { Fix, Own } from "../../sequence/op";
 import { decodeHead, encodeHead, readPath, writePath } from "../../sequence/op";
 
 /**
