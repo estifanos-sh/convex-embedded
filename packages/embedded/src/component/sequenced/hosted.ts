@@ -1,4 +1,3 @@
-import { resolvedBytes } from "../../sequence/op";
 import type { Value } from "convex/values";
 
 import { Hasher } from "../../lib/digest";
@@ -6,14 +5,17 @@ import { Domain } from "../../lib/domain";
 import { Writer } from "../../sequence/id";
 import { editBytes, minted } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
-import { Mint } from "../../sequence/v2/mint";
-import type { MutationCtx, QueryCtx } from "../server";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Base } from "./base";
 import { Batch } from "./batch";
 import { Bytes } from "./bytes";
+import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
+import { Branch } from "./branch";
 import { Fields } from "./fields";
+import { Store } from "./store";
+import { Texts } from "./texts";
 
 /**
  * The writes of mutations no device ran (internal, scheduled, cron): each field's hosted writer
@@ -45,11 +47,50 @@ export class Hosted {
       .unique();
   }
 
-  /** `B`: the head, which holds every hosted write committed before; empty at seq 0 before a head. */
+  /**
+   * `B`: the head, which holds every hosted write committed before; empty at seq 0 before a head.
+   * A text's is its value as the head renders it and nothing else: its write compiles on the head
+   * where it is placed (`Batch.compiled`), so no order is read here.
+   */
   async read(db: QueryCtx["db"], base: Base): Promise<Based> {
     const doc = await new Fields(db).row(this.field);
     if (doc === null) return Base.empty(this.kind);
+    if (doc.roots !== undefined && Texts.of(this.kind) !== undefined) {
+      const roots = decodeRoots(Bytes.of(doc.roots));
+      let unsealed: Omit<Based, "token">;
+      if (Texts.of(this.kind) === "rich") {
+        // A rich text's marks render by the order's ranks: its every tree is read.
+        const text = await Branch.open(
+          new Store(db, this.field, "", doc.seq),
+          roots,
+          { overrides: [], marks: [] },
+          true,
+        );
+        unsealed = {
+          base: doc.seq,
+          text: text.render(),
+          marks: Branch.marks(text) ?? [],
+          needs: doc.seq,
+        };
+      } else {
+        const value = await Texts.value(db, this.field, doc.seq, roots, false);
+        unsealed = { base: doc.seq, text: typeof value === "string" ? value : "", needs: doc.seq };
+      }
+      return { ...unsealed, token: base.seal(this.writer.bytes, this.field, unsealed) };
+    }
     return await base.read(this.field, this.kind, this.writer.bytes, doc.seq, [], new Map());
+  }
+
+  /** Move the writer's admission past `counter` and the scalars it minted. */
+  async #admit(
+    db: MutationCtx["db"],
+    admission: Doc<"admissions"> | null,
+    counter: number,
+    clock: number,
+  ): Promise<void> {
+    const fields = { readyThrough: counter, clock, receipts: [] };
+    if (admission === null) await db.insert("admissions", { writer: this.writer.hex, ...fields });
+    else await db.patch(admission._id, fields);
   }
 
   /**
@@ -72,10 +113,19 @@ export class Hosted {
     let count: number;
     let mints: number;
     if (read.text !== undefined) {
-      const edits = Compile.text(write, this.writer, new Mint(this.writer, clock));
-      changes = resolvedBytes(edits);
-      count = edits.length;
-      mints = edits.reduce((sum, edit) => sum + edit.minted, 0);
+      // A text compiles where it is placed, on the head itself: the hosted read loads its value
+      // alone, never its order.
+      const minted = await new Batch(ctx).compiled(
+        this.field,
+        this.writer,
+        counter,
+        clock,
+        read,
+        written,
+      );
+      if (minted === undefined) return;
+      await this.#admit(ctx.db, admission, counter, clock + minted);
+      return;
     } else {
       const edits = Compile.edits(write, this.writer, clock);
       changes = editBytes(edits);
@@ -83,14 +133,7 @@ export class Hosted {
       mints = edits.reduce((sum, edit) => sum + minted(edit), 0);
     }
     if (count === 0) return;
-    const fields = {
-      readyThrough: counter,
-      clock: clock + mints,
-      receipts: [],
-    };
-    if (admission === null)
-      await ctx.db.insert("admissions", { writer: this.writer.hex, ...fields });
-    else await ctx.db.patch(admission._id, fields);
+    await this.#admit(ctx.db, admission, counter, clock + mints);
     await new Batch(ctx).hosted(this.field, {
       field: this.field,
       writer: Bytes.buffer(this.writer.bytes),

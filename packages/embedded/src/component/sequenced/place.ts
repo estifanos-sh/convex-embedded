@@ -1,5 +1,9 @@
 import { encodeRoots } from "../../sequence/v2/roots";
+import type { Value } from "convex/values";
 import { decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
+import { FOLD } from "../../sequence/v2/integrate";
+import { Mint } from "../../sequence/v2/mint";
+import { Edit as Op2Edit } from "../../sequence/v2/ops";
 import { type Id as Ident, Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
@@ -8,7 +12,9 @@ import { Hashes } from "../../sequence/v2/view";
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
+import type { Based } from "./answers";
 import { Bytes } from "./bytes";
+import { Compile } from "./compile";
 import type { Head, Placing, Row } from "./fields";
 import { Retention } from "./retention";
 import { Drops } from "./drops";
@@ -180,6 +186,49 @@ export class Place {
       pin: record.pin ?? record.base,
       entry: Bytes.buffer(entry),
     };
+  }
+
+  /**
+   * A hosted write of a text (`Hosted`), compiled where it is placed: the write law's changes
+   * against `B`, the head as it renders (`read`), resolved on the head itself, opened lazily, so
+   * the hosted read loaded none of its order. Answers the scalars it minted, or nothing when it
+   * changes nothing.
+   */
+  async compiled(
+    doc: Head,
+    writer: Writer,
+    counter: number,
+    clock: number,
+    read: Based,
+    written: Value,
+  ): Promise<number | undefined> {
+    const changes = Compile.changes(doc.field, read.text ?? "", read.marks, written);
+    if (changes.length === 0) return undefined;
+    const head = Descent.open(this.ctx.db, doc);
+    const seq = doc.seq + 1;
+    const placed = await head.run((text) => {
+      const resolving = { writer, base: doc.seq, pin: doc.seq, seq: FOLD, own: true, names: false };
+      const edits = text
+        .clone()
+        .resolve(changes, resolving, new Mint(writer, clock))
+        .map((form) => new Op2Edit([], form));
+      if (edits.length === 0) return undefined;
+      const record: Placing = {
+        field: doc.field,
+        writer: Bytes.buffer(writer.bytes),
+        hex: writer.hex,
+        counter,
+        base: doc.seq,
+        clock,
+        merged: true,
+        changes: Bytes.buffer(resolvedBytes(edits)),
+      };
+      const row = Place.#place(text, record, seq);
+      return { row, mints: edits.reduce((sum, edit) => sum + edit.minted, 0) };
+    });
+    if (placed === undefined) return undefined;
+    await this.#publish(doc, head, { seq, rows: [placed.row] }, doc.floor);
+    return placed.mints;
   }
 
   /** Place `record` at `seq`: its entry as the log keeps it. */

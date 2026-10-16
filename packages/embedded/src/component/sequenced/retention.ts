@@ -1,6 +1,6 @@
 import { internal } from "../_generated/api";
 import type { Meter } from "../meter";
-import type { Id, MutationCtx } from "../server";
+import type { Id, MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 import { Folds } from "./folds";
 import { Pins } from "./pins";
@@ -26,6 +26,26 @@ export class Retention {
    */
   static async wake(this: void, ctx: MutationCtx, field: string): Promise<void> {
     await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
+  }
+
+  /**
+   * The oldest seq `doc` keeps but for pins (the feed's `kept`): its head, its queued records'
+   * needs and its open holds, never below its floor. A device whose pin stands below it raises the
+   * pin to it, so the floor passes a base no record of it still needs.
+   */
+  static async kept(this: void, db: QueryCtx["db"], doc: Head): Promise<number> {
+    const field = doc.field;
+    const [needed, held] = await Promise.all([
+      db
+        .query("queue")
+        .withIndex("by_field_and_needs", (q) => q.eq("field", field))
+        .first(),
+      db
+        .query("snapshots")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", field))
+        .first(),
+    ]);
+    return Math.max(doc.floor, Math.min(doc.seq, needed?.needs ?? doc.seq, held?.seq ?? doc.seq));
   }
 
   /**

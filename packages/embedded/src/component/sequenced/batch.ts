@@ -2,11 +2,13 @@ import type { Value } from "convex/values";
 
 import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import type { Writer } from "../../sequence/id";
 import { decodeEdits } from "../../sequence/op";
 import { scalars } from "../../sequence/text/delta";
 import type { Kind } from "../../sequence/schema";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
+import type { Based } from "./answers";
 import { Bytes } from "./bytes";
 import type { Head, Placing, Row } from "./fields";
 import { Pins } from "./pins";
@@ -90,6 +92,23 @@ export class Batch {
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
     if (Batch.text(doc)) await new Place(this.ctx).hosted(doc, record);
     else await this.#write(writes, doc, [{ record }], false);
+  }
+
+  /**
+   * A hosted write of a text, compiled against `read`, the head as it renders, and placed in one
+   * step on the head (`Place.compiled`): the scalars it minted, or nothing when it changes nothing.
+   */
+  async compiled(
+    field: string,
+    writer: Writer,
+    counter: number,
+    clock: number,
+    read: Based,
+    written: Value,
+  ): Promise<number | undefined> {
+    const doc = await new Writes(this.ctx.db).row(field);
+    if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
+    return await new Place(this.ctx).compiled(doc, writer, counter, clock, read, written);
   }
 
   /** Whether the field is a text, which the v2 engine places (`Place`). */

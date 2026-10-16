@@ -7,6 +7,7 @@ import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
 
+import { Lineage } from "../src/component/sequenced/lineage";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
@@ -41,8 +42,9 @@ import { UnreadCheck } from "./unread";
  * - `typists-N`, `typists-N-fields-F`: N devices, typist i in note i mod F.
  * - `drain`: one device offline for `operations` writes while another types, then back online;
  *   timed from its return until every device agrees.
- * - `drain-text`: `drain` on the notes' plain text: the returning device's base is collected while
- *   it is away, so its records settle Head on the oldest base the field keeps.
+ * - `drain-text`: `drain` on the notes' plain text: the field's floor passes the returning device's
+ *   base while it is away (its pins released), so its records stand on the oldest version the
+ *   field keeps, merging where their id-form writes mean the same there and Heading otherwise.
  * - `late`: one device whose store first opens with no deployment URL: it inserts its note and
  *   types into it offline, then starts replicating, and every keystroke reaches the deployment.
  * - `hosted`: two devices type while the deployment types too, through the same replicated
@@ -189,6 +191,7 @@ const list = makeFunctionReference<"query">("notes:list");
 const text = makeFunctionReference<"query">("notes:text");
 const archive = makeFunctionReference<"query">("notes:archive");
 const kindsSeed = makeFunctionReference<"mutation">("kinds:seed");
+const stats = makeFunctionReference<"query">("sequencer:stats");
 const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
@@ -787,6 +790,12 @@ async function parent(): Promise<void> {
   // rewrites the whole text, so its batch's delta outweighs the text and writes a new base of the
   // copy, which keeps two; each lands in a batch of its own (the next waits until the deployment
   // shows it).
+  /** drain-text: the field's head when the returning device left, and whether its floor passed it. */
+  const notedField = spec!.plain === true ? Lineage.ref("notes", hostedIds[0] ?? "", "plain") : "";
+  const fieldStats = async () =>
+    (await hosted.query(stats, { field: notedField })) as { seq: number; floor: number } | null;
+  const away = spec!.plain === true ? ((await fieldStats())?.seq ?? 0) : 0;
+  let collected = false;
   if (spec!.plain === true) {
     for (const { replicaId } of offline) {
       if (replicaId === undefined) throw new Error("drain-text: the returning device sent no call");
@@ -808,6 +817,16 @@ async function parent(): Promise<void> {
   const typed = await all("typed");
   const hostedTyped = await typedHosted;
   const finished = now();
+  if (spec!.plain === true) {
+    // The witness the check exists for: the field's floor passed the base the returning device
+    // left at, while it was away. Its records then merge or Head on the oldest version kept.
+    stage.at = "collect";
+    const until = now() + settleMs;
+    while (!collected && now() < until) {
+      collected = ((await fieldStats())?.floor ?? 0) > away;
+      if (!collected) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
   if (spec!.drain || spec!.late) {
     stage.at = "drain";
     started = now();
@@ -991,10 +1010,10 @@ async function parent(): Promise<void> {
           `${failed.size - happened.rejected} of ${failed.size} intended rejections never happened`,
         ]),
     ...(lost === 0 ? [] : [`${lost} keystrokes lost`]),
-    // The returning device's records stand on a base the field collected while it was away, so
-    // they settle Head: none did means the run never crossed that, and checked nothing of it.
-    ...(spec!.plain === true && unintended === 0
-      ? ["the returning device's base was never collected: type more (--operations)"]
+    // The returning device's records stand on a base below the field's floor, which passed it
+    // while the device was away: a run where it never did checked nothing of that.
+    ...(spec!.plain === true && !collected
+      ? ["the field's floor never passed the returning device's base while it was away"]
       : []),
     ...(outcomes.fail.merge + outcomes.fail.head === 0
       ? []

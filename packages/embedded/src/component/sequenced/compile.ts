@@ -189,7 +189,7 @@ export class Compile {
     const { text, frame, folded, base, marks: rendered } = write.base;
     if (text === undefined || frame === undefined)
       throw new EmbeddedInvariantError("sequencer: a text's base with no frame");
-    const changes = Compile.#changes(write.field, text, rendered, write.written);
+    const changes = Compile.changes(write.field, text, rendered, write.written);
     if (changes.length === 0) return [];
     const resolved = rendered === undefined ? new Text2(0) : Text2.rich(0);
     resolved.order = Branch.order(Bytes.of(frame));
@@ -211,7 +211,7 @@ export class Compile {
   }
 
   /** The write law's changes: a plain text's hunk, or a rich text's hunk and then its marks. */
-  static #changes(
+  static changes(
     this: void,
     field: string,
     text: string,

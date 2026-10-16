@@ -763,7 +763,10 @@ export const feed = query({
       }),
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
-      kept: doc?.roots === undefined ? ((doc?.state?.bases ?? [])[0]?.seq ?? 0) : doc.floor,
+      kept:
+        doc?.roots === undefined
+          ? ((doc?.state?.bases ?? [])[0]?.seq ?? 0)
+          : await Retention.kept(ctx.db, doc),
     };
   },
 });
