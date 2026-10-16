@@ -258,8 +258,8 @@ impl Feeds {
     /// held in the store at the seq and under the capability the page disclosed, and followed
     /// from the seq the store holds it at, and the ones its last landed write disclosed that it
     /// no longer does lose it as a holder. A field the device holds nothing of while the page
-    /// discloses a later seq installs a snapshot of the head rather than read the whole log, a
-    /// text's, plain or with marks; any other kind reads its feed. A field at seq 0 is held empty and followed
+    /// discloses a later seq installs a snapshot of the head rather than read the whole log, whatever
+    /// its kind. A field at seq 0 is held empty and followed
     /// only while it drains, since its start runs the page again. A field a page discloses lazily
     /// that the device holds with no page behind it (one of a row it inserted, or one it held
     /// before it reopened) leaves it as a field no page discloses does, so it is never read empty.
@@ -389,10 +389,7 @@ impl Feeds {
             if feed.subscriber.is_some() || self.due.contains(reference) {
                 continue;
             }
-            if feed.seq == 0
-                && capability.seq > 0
-                && matches!(feed.place.kind, Kind::Text | Kind::Rich)
-            {
+            if feed.seq == 0 && capability.seq > 0 {
                 self.due.insert(reference.clone());
             } else {
                 self.subscribe(session, reference)?;
@@ -638,6 +635,7 @@ impl Feeds {
         let Some(feed) = self.held.get_mut(reference) else {
             return Ok(());
         };
+        let reaches = page.capability.seq;
         if feed
             .capability
             .as_ref()
@@ -648,6 +646,14 @@ impl Feeds {
         if page.kept > feed.kept {
             feed.kept = page.kept;
             self.pinning.insert(reference.to_owned());
+        }
+        // The log holds every entry from the floor to the head, and the capability's seq is one
+        // the field reached: a page with no entries past what the device holds, though the
+        // capability reaches past it, names entries the floor has collected.
+        if page.entries.is_empty() && reaches > feed.seq {
+            self.unsubscribe(session, reference);
+            self.due.insert(reference.to_owned());
+            return Ok(());
         }
         if page.seq <= feed.seq {
             return Ok(());
