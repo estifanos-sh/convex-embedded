@@ -1,5 +1,5 @@
 use sequence::{v2, Edit, Fix, Id, Kind, Record, Writer, ID, WRITER};
-use value::{Reader, Refusal, Writer as Bytes};
+use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use super::kinds::Kinds;
 use crate::types::push::Image;
@@ -29,10 +29,10 @@ pub(crate) struct Pending {
     /// When the feed placed it or its push's answer refused it; kept past that only while a
     /// pending record's after-image replays it.
     pub(crate) settled: Option<u64>,
-    /// A plain text's after-image as its device showed it, kept once a canonical step moved what
-    /// the overlay folds the record on: a fold renders it again only on the version it was
-    /// authored on.
-    pub(crate) image: Option<String>,
+    /// A text's after-image as its device showed it, kept once a canonical step moved what the
+    /// overlay folds the record on: a fold renders it again only on the version it was authored
+    /// on.
+    pub(crate) image: Option<Value>,
 }
 
 impl Pending {
@@ -58,7 +58,7 @@ impl Pending {
         out.u64(self.authored);
         out.option(self.doomed.as_ref(), &mut |out, tick| out.u64(*tick));
         out.option(self.settled.as_ref(), &mut |out, tick| out.u64(*tick));
-        out.option(self.image.as_ref(), &mut |out, image| out.str(image));
+        out.option(self.image.as_ref(), &mut |out, image| image.write(out));
         out.finish()
     }
 
@@ -80,7 +80,7 @@ impl Pending {
         let authored = reader.u64()?;
         let doomed = reader.option(&mut |reader| reader.u64())?;
         let settled = reader.option(&mut |reader| reader.u64())?;
-        let image = reader.option(&mut |reader| reader.str())?;
+        let image = reader.option(&mut |reader| Value::read(reader))?;
         reader.finish()?;
         Ok(Self {
             reauthored,

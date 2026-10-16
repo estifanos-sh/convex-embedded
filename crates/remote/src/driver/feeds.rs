@@ -259,7 +259,7 @@ impl Feeds {
     /// from the seq the store holds it at, and the ones its last landed write disclosed that it
     /// no longer does lose it as a holder. A field the device holds nothing of while the page
     /// discloses a later seq installs a snapshot of the head rather than read the whole log, a
-    /// plain text's; any other kind reads its feed. A field at seq 0 is held empty and followed
+    /// text's, plain or with marks; any other kind reads its feed. A field at seq 0 is held empty and followed
     /// only while it drains, since its start runs the page again. A field a page discloses lazily
     /// that the device holds with no page behind it (one of a row it inserted, or one it held
     /// before it reopened) leaves it as a field no page discloses does, so it is never read empty.
@@ -389,7 +389,10 @@ impl Feeds {
             if feed.subscriber.is_some() || self.due.contains(reference) {
                 continue;
             }
-            if feed.seq == 0 && capability.seq > 0 && matches!(feed.place.kind, Kind::Text) {
+            if feed.seq == 0
+                && capability.seq > 0
+                && matches!(feed.place.kind, Kind::Text | Kind::Rich)
+            {
                 self.due.insert(reference.clone());
             } else {
                 self.subscribe(session, reference)?;

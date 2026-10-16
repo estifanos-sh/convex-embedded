@@ -15,13 +15,8 @@ use crate::error::StorageError;
 use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
 
-#[cold]
-#[inline(never)]
-fn invalid(what: &str) -> StorageError {
-    StorageError::InvalidArgument(what.to_owned())
-}
-
-/// A field resident in the store: a plain text on the v2 engine; any other kind, whole.
+/// A field resident in the store: a text, plain or with marks, on the v2 engine; any other
+/// kind, whole.
 pub(crate) enum Held {
     Text(Box<Shared>),
     Whole(Box<Whole>),
@@ -36,7 +31,9 @@ impl Held {
         writer: Option<Writer>,
     ) -> Result<Self, StorageError> {
         Ok(match meta.kind {
-            Kind::Text => Self::Text(Box::new(Shared::open(keys, prefix, meta, writer)?)),
+            Kind::Text | Kind::Rich => {
+                Self::Text(Box::new(Shared::open(keys, prefix, meta, writer)?))
+            }
             _ => Self::Whole(Box::new(Whole::open(keys, prefix, meta, writer)?)),
         })
     }
@@ -73,7 +70,7 @@ impl Held {
     /// The overlay as a handler reads it.
     pub(crate) fn overlay(&self) -> Result<Value, StorageError> {
         match self {
-            Self::Text(text) => text.overlay().map(Value::String),
+            Self::Text(text) => text.overlay(),
             Self::Whole(whole) => Ok(whole.overlay()),
         }
     }
@@ -91,14 +88,9 @@ impl Held {
         clock: u64,
     ) -> Result<Option<Edits>, StorageError> {
         match self {
-            Self::Text(text) => {
-                let Value::String(written) = written else {
-                    return Err(invalid("a text field's value is a string"));
-                };
-                Ok(text
-                    .edit(prefix, staged, counter, written, writer, clock)?
-                    .map(Edits::Resolved))
-            }
+            Self::Text(text) => Ok(text
+                .edit(prefix, staged, counter, written, writer, clock)?
+                .map(Edits::Resolved)),
             Self::Whole(whole) => {
                 let view = whole.view();
                 Ok(whole
@@ -125,7 +117,7 @@ impl Held {
         counter: u64,
     ) -> Result<Option<Value>, StorageError> {
         match self {
-            Self::Text(text) => Ok(text.image(counter)?.map(Value::String)),
+            Self::Text(text) => text.image(counter),
             Self::Whole(whole) => whole.image(writer, counter),
         }
     }
@@ -197,31 +189,20 @@ impl Held {
     /// reads.
     pub(crate) fn text(&self) -> Option<String> {
         match self {
-            Self::Text(text) => text.overlay().ok(),
-            Self::Whole(whole) if matches!(whole.meta.kind, Kind::Rich) => match whole.overlay() {
-                Value::Object(fields) => match fields.get("text") {
-                    Some(Value::String(text)) => Some(text.clone()),
-                    _ => Some(String::new()),
-                },
-                _ => Some(String::new()),
-            },
+            Self::Text(text) => text.rendered().ok(),
             Self::Whole(_) => None,
         }
     }
 
     /// What the rendered text did since `before`, for the search indexes over it when
-    /// `searched`: a plain text's window, or a text with marks whole once it is no longer
-    /// `before`.
+    /// `searched`: the window the edit changed.
     pub(crate) fn moved(&mut self, searched: bool, before: Option<&str>) -> Option<Moved> {
         if !searched {
             return None;
         }
         match self {
             Self::Text(text) => text.moved(before),
-            Self::Whole(_) => {
-                let after = self.text()?;
-                (before != Some(after.as_str())).then_some(Moved::Whole(after))
-            }
+            Self::Whole(_) => None,
         }
     }
 }

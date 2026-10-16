@@ -10,10 +10,11 @@ use sequence::v2::{
     self, EditForm, Hashes, Memory, Mint, Nodes, OpForm, Placing, Roots, Text, TextEdit, FOLD,
 };
 use sequence::{Answer, Change, Diff, Entry, Id, Own, Writer};
+use value::Value;
 
 /// What a device's handler does: delete `remove` scalars at `rank` and insert `text` there, on
 /// whatever value it reads.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Intent {
     pub(crate) rank: usize,
     pub(crate) remove: usize,
@@ -25,9 +26,81 @@ pub(crate) struct Intent {
     /// The push answers merged, and the deployment then writes the record's Head with no
     /// changes, as it does for a record whose placement would cross a Convex limit.
     pub(crate) empty: bool,
+    /// A text with marks's handler arguments (`apps::mutate`), which it runs in place of the
+    /// rest.
+    pub(crate) params: [u32; 4],
 }
 
 impl Intent {
+    /// What the handler writes on `value`: a plain text's string, or a text with marks's value.
+    pub(crate) fn write(&self, value: &Value) -> Value {
+        if super::device::rich() && self.params == [0; 4] {
+            return self.splice(value);
+        }
+        if super::device::rich() {
+            let params = if self.diverge && !self.empty {
+                super::apps::diverge(self.params)
+            } else {
+                self.params
+            };
+            return super::apps::mutate("rich", value, params);
+        }
+        Value::String(self.apply(match value {
+            Value::String(text) => text,
+            _ => "",
+        }))
+    }
+
+    /// A text intent on a text with marks: its marks kept where their characters stay, none on
+    /// what it inserts.
+    fn splice(&self, value: &Value) -> Value {
+        let Value::Object(fields) = value else {
+            return value.clone();
+        };
+        let text = match fields.get("text") {
+            Some(Value::String(text)) => text.as_str(),
+            _ => "",
+        };
+        let written = self.apply(text);
+        let len = text.chars().count();
+        let at = self.rank.min(len);
+        let end = (at + self.remove).min(len);
+        let inserted = written.chars().count() + end - at - len;
+        let moved = |p: usize| {
+            if p <= at {
+                p
+            } else {
+                p.max(end) - end + at + inserted
+            }
+        };
+        let number = |value: Option<&Value>| match value {
+            Some(Value::Float64(number)) => format!("{number:.0}").parse().unwrap_or(0),
+            _ => 0,
+        };
+        let mut marks = Vec::new();
+        if let Some(Value::Array(held)) = fields.get("marks") {
+            for mark in held {
+                let Value::Object(mark) = mark else { continue };
+                let (from, to): (usize, usize) = (number(mark.get("from")), number(mark.get("to")));
+                for (from, to) in [(from, to.min(at)), (from.max(end), to)] {
+                    let (from, to) = (moved(from), moved(to));
+                    if from < to {
+                        let mut out = mark.clone();
+                        let float =
+                            |at: usize| Value::Float64(f64::from(u32::try_from(at).unwrap_or(0)));
+                        out.insert("from", float(from));
+                        out.insert("to", float(to));
+                        marks.push(Value::Object(out));
+                    }
+                }
+            }
+        }
+        let mut out = fields.clone();
+        out.insert("marks", Value::Array(marks));
+        out.insert("text", Value::String(written));
+        Value::Object(out)
+    }
+
     pub(crate) fn apply(&self, value: &str) -> String {
         let chars: Vec<char> = value.chars().collect();
         let at = self.rank.min(chars.len());
@@ -124,9 +197,9 @@ fn named(edit: &EditForm) -> Vec<Id> {
 impl Deployment {
     pub(crate) fn new() -> Self {
         let mut versions = BTreeMap::new();
-        versions.insert(0, Text::new(0));
+        versions.insert(0, super::device::text());
         Self {
-            head: Text::new(0),
+            head: super::device::text(),
             seq: 0,
             versions,
             log: Vec::new(),
@@ -235,8 +308,13 @@ impl Deployment {
         });
         let compiled = (|| -> Result<(Text, Vec<EditForm>), sequence::Error> {
             let mut b = self.base(writer, read, counter)?;
-            let shown = b.render()?;
-            let changes: Vec<Change> = Diff::text_changes(&shown, &intent.apply(&shown));
+            let changes: Vec<Change> = if super::device::rich() {
+                let shown = b.value()?;
+                Diff::rich_changes(&shown, &intent.write(&shown))?
+            } else {
+                let shown = b.render()?;
+                Diff::text_changes(&shown, &intent.apply(&shown))
+            };
             let placing = Placing {
                 writer,
                 base: read,
@@ -435,6 +513,13 @@ impl Deployment {
         {
             keys.push(key.clone());
         }
+        if let Some(v2::Item {
+            node: v2::Node::Page(key),
+            ..
+        }) = &roots.marks
+        {
+            keys.push(key.clone());
+        }
         while let Some(key) = keys.pop() {
             let Ok(page) = self.memory.read(&key) else {
                 self.counts.fail("a snapshot page".to_owned());
@@ -574,7 +659,7 @@ impl Deployment {
         self.head.order.total() - self.head.order.visible()
     }
 
-    pub(crate) fn text(&self) -> String {
-        self.head.render().unwrap_or_default()
+    pub(crate) fn value(&self) -> Value {
+        self.head.value().unwrap_or(Value::Null)
     }
 }

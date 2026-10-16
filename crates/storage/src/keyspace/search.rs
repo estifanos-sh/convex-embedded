@@ -50,12 +50,10 @@ pub(crate) struct Layout {
 
 /// How a searched collaborative text's rendered text moved in one transaction: by the windows
 /// its edits changed, each before and after and bounded on both sides by a character that is not
-/// alphanumeric (or the text's end), so no token crosses a window's edge; or whole, for a text
-/// built or replaced whole.
+/// alphanumeric (or the text's end), so no token crosses a window's edge.
 #[derive(Debug)]
 pub(crate) enum Moved {
     Edits(Vec<(String, String)>),
-    Whole(String),
 }
 
 impl Moved {

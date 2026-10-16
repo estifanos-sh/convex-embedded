@@ -1,4 +1,4 @@
-//! The device field store's gates for a plain text on the v2 engine (architecture v2 §11, wave 2
+//! The device field store's gates for a text on the v2 engine (architecture v2 §11, wave 2
 //! lane B): real stores, one a device, driven through the field store's receivers against an
 //! in-process deployment on the same engine.
 //!
@@ -16,8 +16,13 @@
 //! - `cost`: a keystroke's allocations and time on the device, at a text's length and in-flight
 //!   depth.
 //!
+//! With `RICH=1` the field is a text with marks, and every handler is the kinds harness's rich
+//! application (`apps::mutate`).
+//!
 //! `cargo run --release -p storage --example device -- <mode> [dir]`.
 
+#[path = "../../../sequence/examples/kinds/apps.rs"]
+mod apps;
 mod deployment;
 mod device;
 
@@ -26,7 +31,7 @@ use std::process::ExitCode;
 
 use deployment::{Deployment, Intent};
 use device::Device;
-use storage::{Fed, StorageError};
+use storage::{Fed, StorageError, Value};
 
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap::new();
@@ -47,12 +52,14 @@ impl Random {
 }
 
 fn intent(random: &mut Random, len: usize) -> Intent {
+    let params = [0; 4].map(|_: u32| u32::try_from(random.next() % 1_000_000).unwrap_or(0));
     let rank = random.below(len + 1);
     if len > 0 && random.below(5) == 0 {
         Intent {
             seen: String::new(),
             diverge: false,
             empty: false,
+            params,
             rank: rank.min(len - 1),
             remove: 1 + random.below(3),
             text: String::new(),
@@ -63,6 +70,7 @@ fn intent(random: &mut Random, len: usize) -> Intent {
             seen: String::new(),
             diverge: false,
             empty: false,
+            params,
             rank,
             remove: 0,
             text: letters[random.below(letters.len())].to_owned(),
@@ -141,18 +149,16 @@ fn drain(
             catch_up(device, deployment, run, 64)?;
         }
     }
-    let text = deployment.text();
+    let text = deployment.value();
     run.converged = true;
     for device in devices.iter() {
-        let shown = device.text()?;
+        let shown = device.value()?;
         let pending = device.store.fields().pending(&device::field())?;
         if shown != text || !pending.is_empty() {
             run.converged = false;
             run.first.get_or_insert_with(|| {
                 format!(
-                    "a device parted: {} chars against {}, {} pending",
-                    shown.chars().count(),
-                    text.chars().count(),
+                    "a device parted: {shown:?} against {text:?}, {} pending",
                     pending.len()
                 )
             });
@@ -223,9 +229,9 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
                 let fired = match kind {
                     0 => device.snapshot(&mut deployment, format!("e{step}").as_bytes())?,
                     1 => {
-                        let before = device.text()?;
+                        let before = device.value()?;
                         device.reopen()?;
-                        if device.text()? != before {
+                        if device.value()? != before {
                             run.first.get_or_insert_with(|| {
                                 format!("a reopen at {step} changed the overlay")
                             });
@@ -245,11 +251,11 @@ fn frame(dir: &Path, k: usize, ops: usize, seed: u64, events: bool) -> Result<()
                             false
                         } else {
                             let risk = deployment.live(device.writer, device.pin()?) > 0;
-                            let before = device.text()?;
+                            let before = device.value()?;
                             device.reclaim(&mut deployment)?;
-                            if device.text()? != before {
+                            if device.value()? != before {
                                 run.mismatches += 1;
-                                run.first.get_or_insert_with(|| format!("a reclaim at {step} changed the overlay:\n{before:?}\n{:?}", device.text().unwrap_or_default()));
+                                run.first.get_or_insert_with(|| format!("a reclaim at {step} changed the overlay:\n{before:?}\n{:?}", device.value().ok()));
                             }
                             run.events[kind].1 += u64::from(risk);
                             run.events[kind].0 += 1;
@@ -338,6 +344,7 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
             seen: String::new(),
             diverge: false,
             empty: false,
+            params: [0; 4],
             rank: len,
             remove: 0,
             text: letter.to_string(),
@@ -350,6 +357,7 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
             seen: String::new(),
             diverge: false,
             empty: false,
+            params: [0; 4],
             rank: 90,
             remove: 1 + at % 3,
             text: String::new(),
@@ -365,6 +373,7 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
                 seen: String::new(),
                 diverge: false,
                 empty: false,
+                params: [0; 4],
                 rank: 90,
                 remove: 0,
                 text: format!("[{at}]"),
@@ -380,6 +389,7 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
                 seen: String::new(),
                 diverge: false,
                 empty: false,
+                params: [0; 4],
                 rank: rank.min(len - 3),
                 remove: 2,
                 text: String::new(),
@@ -389,6 +399,7 @@ fn drops(dir: &Path, seed: u64) -> Result<(), StorageError> {
                 seen: String::new(),
                 diverge: false,
                 empty: false,
+                params: [0; 4],
                 rank,
                 remove: 0,
                 text: "y".to_owned(),
@@ -474,14 +485,14 @@ impl Cuts {
         image(&device.path, &self.path).map_err(StorageError::Owner)?;
         self.images += 1;
         let expected = (
-            device.text()?,
+            device.value()?,
             device.seq()?,
             device.store.fields().pending(&device::field())?,
         );
-        let opened = (|| -> Result<(String, u64, Vec<u64>), StorageError> {
+        let opened = (|| -> Result<(storage::Value, u64, Vec<u64>), StorageError> {
             let store = Device::reopened(&self.path)?;
             let read = (
-                store.text()?,
+                store.value()?,
                 store.seq()?,
                 store.store.fields().pending(&device::field())?,
             );
@@ -630,14 +641,38 @@ fn cost(dir: &Path, chars: usize, depth: usize) -> Result<(), StorageError> {
     let body: String = (0..chars)
         .map(|at| if at % 7 == 6 { ' ' } else { 'a' })
         .collect();
-    device.write(Intent {
-        seen: String::new(),
-        diverge: false,
-        empty: false,
-        rank: 0,
-        remove: 0,
-        text: body,
-    })?;
+    let rich = device::rich();
+    if rich {
+        // A mark every fifty characters, as a styled document holds them.
+        let marks = (0..(chars / 50).min(200))
+            .map(|at| {
+                let float = |at: usize| Value::Float64(f64::from(u32::try_from(at).unwrap_or(0)));
+                let mut mark = value::Object::new();
+                mark.insert("from", float(at * 50));
+                mark.insert("key", Value::String("b".to_owned()));
+                mark.insert("to", float(at * 50 + 10));
+                mark.insert("value", Value::Boolean(true));
+                Value::Object(mark)
+            })
+            .collect();
+        let mut value = value::Object::new();
+        value.insert("marks", Value::Array(marks));
+        value.insert("text", Value::String(body));
+        device
+            .store
+            .fields()
+            .author(0, "m:0", &[(device::field(), Value::Object(value))])?;
+    } else {
+        device.write(Intent {
+            seen: String::new(),
+            diverge: false,
+            empty: false,
+            params: [0; 4],
+            rank: 0,
+            remove: 0,
+            text: body,
+        })?;
+    }
     device.push(&mut deployment, usize::MAX)?;
     catch_up(&mut device, &mut deployment, &mut run, 64)?;
     let mut blocks = 0;
@@ -650,14 +685,37 @@ fn cost(dir: &Path, chars: usize, depth: usize) -> Result<(), StorageError> {
             seen: String::new(),
             diverge: false,
             empty: false,
+            params: [0; 4],
             rank: random.below(len + 1),
             remove: 0,
             text: "b".to_owned(),
         };
-        let start = std::time::Instant::now();
-        let (usage, wrote) = HEAP.measure(|| device.write(intent));
-        let took = start.elapsed().as_nanos();
-        wrote?;
+        let (usage, took) = if rich {
+            // The handler's own work is the application's: only the store's write is measured.
+            let rank = u32::try_from(intent.rank).unwrap_or(0);
+            let written = Intent {
+                params: [0, 0, rank, 1],
+                ..intent
+            }
+            .write(&device.value()?);
+            let counter = device.store.fields().replica()?.next;
+            let start = std::time::Instant::now();
+            let (usage, wrote) = HEAP.measure(|| {
+                device
+                    .store
+                    .fields()
+                    .author(counter, "m", &[(device::field(), written)])
+            });
+            let took = start.elapsed().as_nanos();
+            wrote?;
+            (usage, took)
+        } else {
+            let start = std::time::Instant::now();
+            let (usage, wrote) = HEAP.measure(|| device.write(intent));
+            let took = start.elapsed().as_nanos();
+            wrote?;
+            (usage, took)
+        };
         if at >= depth {
             blocks += usage.blocks;
             bytes += usage.allocated;

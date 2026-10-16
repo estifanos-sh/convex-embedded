@@ -301,7 +301,7 @@ impl Samples {
                 pin: 3,
                 clock: 6,
                 resolved: Self::resolved(),
-                image: Some("ab".to_owned()),
+                image: Some(Value::String("ab".to_owned())),
                 ..Pending::default()
             },
         );

@@ -14,8 +14,30 @@ pub(crate) const ROW: &str = "notes|row";
 pub(crate) const FIELD: &str = "body";
 pub(crate) const NAME: &[u8] = b"notes-row-body";
 
+static TEXT: Kind = Kind::Text;
+static RICH: Kind = Kind::Rich;
+
+/// Whether the harness's field is a text with marks (`RICH=1`).
+pub(crate) fn rich() -> bool {
+    static RICHLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RICHLY.get_or_init(|| std::env::var("RICH").is_ok_and(|rich| rich == "1"))
+}
+
 pub(crate) fn field() -> Field<'static> {
-    Field::new(FieldAt::new(TABLE, ROW, FIELD), NAME, &Kind::Text)
+    Field::new(
+        FieldAt::new(TABLE, ROW, FIELD),
+        NAME,
+        if rich() { &RICH } else { &TEXT },
+    )
+}
+
+/// The deployment's empty text of the harness's kind.
+pub(crate) fn text() -> sequence::v2::Text {
+    if rich() {
+        sequence::v2::Text::rich(0)
+    } else {
+        sequence::v2::Text::new(0)
+    }
 }
 
 pub(crate) struct Device {
@@ -29,7 +51,7 @@ pub(crate) struct Device {
     /// Whether the deployment counts this device's pin in its floor.
     pub(crate) pinned: bool,
     /// What the device showed once each pending record's write was authored.
-    pub(crate) shown: BTreeMap<u64, String>,
+    pub(crate) shown: BTreeMap<u64, Value>,
     /// Every this many records, the deployment's run writes otherwise (a Head); none at 0.
     pub(crate) diverge: u64,
     /// Every this many records, the push answers merged and the deployment writes an empty Head.
@@ -108,11 +130,20 @@ impl Device {
         Ok(())
     }
 
+    /// The text the field renders.
     pub(crate) fn text(&self) -> Result<String, StorageError> {
-        match self.store.fields().read(&field())? {
-            Value::String(text) => Ok(text),
-            _ => Ok(String::new()),
-        }
+        Ok(match self.value()? {
+            Value::String(text) => text,
+            Value::Object(fields) => match fields.get("text") {
+                Some(Value::String(text)) => text.clone(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        })
+    }
+
+    pub(crate) fn value(&self) -> Result<Value, StorageError> {
+        self.store.fields().read(&field())
     }
 
     pub(crate) fn seq(&self) -> Result<u64, StorageError> {
@@ -121,20 +152,18 @@ impl Device {
 
     /// The handler's write: `intent` on the overlay, authored as the replica's next record.
     pub(crate) fn write(&mut self, mut intent: Intent) -> Result<bool, StorageError> {
-        let shown = self.text()?;
-        intent.seen.clone_from(&shown);
-        let written = intent.apply(&shown);
+        let shown = self.value()?;
+        intent.seen = self.text()?;
+        let written = intent.write(&shown);
         if written == shown {
             return Ok(false);
         }
         let counter = self.store.fields().replica()?.next;
-        self.store.fields().author(
-            counter,
-            &format!("m:{counter}"),
-            &[(field(), Value::String(written))],
-        )?;
+        self.store
+            .fields()
+            .author(counter, &format!("m:{counter}"), &[(field(), written)])?;
         self.intents.insert(counter, intent);
-        self.shown.insert(counter, self.text()?);
+        self.shown.insert(counter, self.value()?);
         Ok(true)
     }
 
@@ -146,7 +175,7 @@ impl Device {
         let mut gone = Vec::new();
         for (counter, shown) in &self.shown {
             match self.store.fields().image(&field(), *counter)? {
-                Some(Value::String(image)) => {
+                Some(image) => {
                     checked += 1;
                     if image != *shown && differs.is_none() {
                         differs = Some(format!(
@@ -205,14 +234,7 @@ impl Device {
                 .intents
                 .get(&record.counter)
                 .cloned()
-                .unwrap_or(Intent {
-                    seen: String::new(),
-                    diverge: false,
-                    empty: false,
-                    rank: 0,
-                    remove: 0,
-                    text: String::new(),
-                });
+                .unwrap_or_default();
             intent.diverge = self.diverge > 0 && record.counter % self.diverge == 0;
             intent.empty = self.empty > 0 && record.counter % self.empty == 0;
             let wire = record.counter - replica.base;

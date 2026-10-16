@@ -1,6 +1,7 @@
-//! A plain text on the device over the v2 engine (architecture v2 §6): its canonical version is
-//! the shared tree the feed builds, with this replica's unexpired overrides and own-authored-delete
-//! marks on its own items, held as order and view pages under a generation (`Paged`); its pending
+//! A text on the device over the v2 engine (architecture v2 §6), plain or with marks: its
+//! canonical version is the shared tree the feed builds, with this replica's unexpired overrides
+//! and own-authored-delete marks on its own items, held as order and view pages (and a rich
+//! text's mark view pages) under a generation (`Paged`); its pending
 //! records are their resolved edits, standing on their base and the records before them. The
 //! overlay a handler reads is the canonical version with every pending record folded on, in
 //! memory only, as the deployment folds a writer's in-flight records for `B`: so an edit writes
@@ -9,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::v2::{Hashes, Mark, Mint, OpForm, Override, Placing, Roots, Tag, Text, Under, FOLD};
-use sequence::{v2, Diff, Entry, Own, Writer};
+use sequence::{v2, Diff, Entry, Kind, Own, Writer};
+use value::Value;
 
 use super::engine;
 use super::meta::{Meta, Pending};
@@ -50,6 +52,8 @@ struct Stage {
 pub(crate) struct Shared {
     pub(crate) meta: Meta,
     pub(crate) records: Records,
+    /// Whether it is a text with marks.
+    rich: bool,
     canonical: Text,
     overlay: Text,
     /// The overlay as each pending record left it when authored: its after-image, which a fold
@@ -149,7 +153,8 @@ impl Shared {
             Roots::decode(&meta.tops).map_err(|refusal| refused(&refusal))?
         };
         let paged = Paged::new(keys, prefix, meta.generation);
-        let mut canonical = Text::open(CONTAINER, &paged, &roots, (Vec::new(), Vec::new()), false)
+        let rich = matches!(meta.kind, Kind::Rich);
+        let mut canonical = Text::open(CONTAINER, &paged, &roots, (Vec::new(), Vec::new()), rich)
             .map_err(engine)?;
         index(&mut canonical)?;
         let records = Records::open(keys, prefix)?;
@@ -157,6 +162,7 @@ impl Shared {
         let mut field = Self {
             meta,
             records,
+            rich,
             overlay: canonical.clone(),
             canonical,
             images: BTreeMap::new(),
@@ -232,7 +238,7 @@ impl Shared {
         for (counter, held) in self.records.all() {
             if held.pending() && held.image.is_none() {
                 if let Some(image) = self.images.get(&counter) {
-                    kept.push((counter, image.render().map_err(engine)?));
+                    kept.push((counter, image.value().map_err(engine)?));
                 }
             }
         }
@@ -268,7 +274,12 @@ impl Shared {
     }
 
     /// The overlay: what a handler reads.
-    pub(crate) fn overlay(&self) -> Result<String, StorageError> {
+    pub(crate) fn overlay(&self) -> Result<Value, StorageError> {
+        self.overlay.value().map_err(engine)
+    }
+
+    /// The text the overlay renders, which a search index reads.
+    pub(crate) fn rendered(&self) -> Result<String, StorageError> {
         self.overlay.render().map_err(engine)
     }
 
@@ -297,12 +308,19 @@ impl Shared {
         prefix: &Prefix,
         staged: &mut Writes,
         counter: u64,
-        written: &str,
+        written: &Value,
         writer: Writer,
         clock: u64,
     ) -> Result<Option<Vec<v2::Edit>>, StorageError> {
-        let base = self.overlay()?;
-        let changes = Diff::text_changes(&base, written);
+        let changes = match written {
+            _ if self.rich => Diff::rich_changes(&self.overlay()?, written).map_err(engine)?,
+            Value::String(written) => Diff::text_changes(&self.rendered()?, written),
+            _ => {
+                return Err(StorageError::InvalidArgument(
+                    "a text field's value is a string".to_owned(),
+                ))
+            }
+        };
         if changes.is_empty() {
             return Ok(None);
         }
@@ -347,7 +365,7 @@ impl Shared {
     }
 
     /// Pending record `counter`'s after-image (§2.7): the overlay once it folded the record.
-    pub(crate) fn image(&self, counter: u64) -> Result<Option<String>, StorageError> {
+    pub(crate) fn image(&self, counter: u64) -> Result<Option<Value>, StorageError> {
         let Some(held) = self.records.pending(counter) else {
             return Ok(None);
         };
@@ -356,7 +374,7 @@ impl Shared {
         }
         self.images
             .get(&counter)
-            .map(|image| image.render().map_err(engine))
+            .map(|image| image.value().map_err(engine))
             .transpose()
     }
 
@@ -711,7 +729,13 @@ impl Shared {
         };
         let stage = self.stage.take().ok_or_else(|| broken("a stage"))?;
         let roots = Roots::decode(tops).map_err(|refusal| refused(&refusal))?;
-        let opened = Text::open(CONTAINER, &staging, &roots, (Vec::new(), Vec::new()), false);
+        let opened = Text::open(
+            CONTAINER,
+            &staging,
+            &roots,
+            (Vec::new(), Vec::new()),
+            self.rich,
+        );
         let mut text = match opened {
             Ok(text) => text,
             Err(sequence::Error::Mismatch(what) | sequence::Error::Store(what)) => {

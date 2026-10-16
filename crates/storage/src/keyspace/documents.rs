@@ -1135,9 +1135,8 @@ impl Documents<'_, '_> {
     }
 
     /// Moves the terms of the collaborative text `field` of `id` by what `moved` says its rendered
-    /// text did, in every search index over it that holds the row: an edit by the windows it
-    /// changed, reading and writing only the terms whose count moved; a text built whole by its
-    /// whole text.
+    /// text did, in every search index over it that holds the row: by the windows its edits
+    /// changed, reading and writing only the terms whose count moved.
     pub(crate) fn search_moved(
         &mut self,
         field: &str,
@@ -1145,16 +1144,11 @@ impl Documents<'_, '_> {
         moved: &super::search::Moved,
     ) -> Result<(), StorageError> {
         let layout = self.layout;
-        let delta = match moved {
-            super::search::Moved::Edits(windows) => {
-                let (delta, length) = super::search::Moved::delta(windows);
-                if delta.is_empty() && length == 0 {
-                    return Ok(());
-                }
-                Some((delta, length))
-            }
-            super::search::Moved::Whole(_) => None,
-        };
+        let super::search::Moved::Edits(windows) = moved;
+        let (delta, length) = super::search::Moved::delta(windows);
+        if delta.is_empty() && length == 0 {
+            return Ok(());
+        }
         let Some(prefix) = self.partition(false)? else {
             return Ok(());
         };
@@ -1166,21 +1160,7 @@ impl Documents<'_, '_> {
             let Some(base) = self.search_base(&prefix, index, false)? else {
                 continue;
             };
-            let mut search = super::search::Search::new(self.keys, base, self.table);
-            match (moved, &delta) {
-                (_, Some((delta, length))) => search.adjust(id, delta, *length)?,
-                (super::search::Moved::Whole(text), None) => {
-                    if let Some(head) = search.head(id)? {
-                        let entry = super::search::Entry::new(
-                            text,
-                            head.creation_time,
-                            head.filters.clone(),
-                        );
-                        search.write(id, Some(&head), Some(&entry))?;
-                    }
-                }
-                (super::search::Moved::Edits(_), None) => {}
-            }
+            super::search::Search::new(self.keys, base, self.table).adjust(id, &delta, length)?;
         }
         Ok(())
     }

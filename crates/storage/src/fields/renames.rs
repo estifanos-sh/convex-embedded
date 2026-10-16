@@ -1,4 +1,4 @@
-use sequence::v2::{EditForm, TextEdit};
+use sequence::v2::{EditForm, MarkEdit, TextEdit};
 use sequence::{v2, Change, Edit, Fix, Id, Step, Writer};
 
 /// The ids a `Clock` answer or a reclaim moves (§2.1): each record of the retried suffix mints from
@@ -156,20 +156,20 @@ impl Renames {
     /// range is the run between them in the branch, whatever ids it holds.
     pub(crate) fn resolved(&self, edits: &mut [v2::Edit]) {
         for edit in edits {
-            if let EditForm::Text(edit) = &mut edit.form {
-                match edit {
-                    TextEdit::Insert {
-                        left, right, first, ..
-                    } => {
-                        self.parent(left);
-                        self.parent(right);
-                        self.id(first);
-                    }
-                    TextEdit::Delete(range) => {
-                        self.id(&mut range.first);
-                        self.id(&mut range.last);
-                    }
+            match &mut edit.form {
+                EditForm::Text(TextEdit::Insert {
+                    left, right, first, ..
+                }) => {
+                    self.parent(left);
+                    self.parent(right);
+                    self.id(first);
                 }
+                EditForm::Text(TextEdit::Delete(range))
+                | EditForm::Mark(MarkEdit { range, .. }) => {
+                    self.id(&mut range.first);
+                    self.id(&mut range.last);
+                }
+                _ => {}
             }
         }
     }

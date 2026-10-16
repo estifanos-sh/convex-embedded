@@ -35,6 +35,47 @@ use crate::schema::Kind;
 use crate::state::{Char, Container, Seq, State};
 use crate::values::Values;
 
+/// One mark key's values over a text, as disjoint stretches by their start: each `[from, to)`
+/// with its value, a later paint over an earlier one.
+#[derive(Default)]
+struct Paint(BTreeMap<usize, (usize, Value)>);
+
+impl Paint {
+    fn paint(&mut self, from: usize, to: usize, value: &Value) {
+        if from >= to {
+            return;
+        }
+        let mut hit: Vec<usize> = self
+            .0
+            .range(..from)
+            .next_back()
+            .filter(|(_, (end, _))| *end > from)
+            .map(|(start, _)| *start)
+            .into_iter()
+            .collect();
+        hit.extend(self.0.range(from..to).map(|(start, _)| *start));
+        for start in hit {
+            if let Some((end, held)) = self.0.remove(&start) {
+                if start < from {
+                    self.0.insert(start, (from, held.clone()));
+                }
+                if end > to {
+                    self.0.insert(to, (end, held));
+                }
+            }
+        }
+        self.0.insert(from, (to, value.clone()));
+    }
+
+    fn at(&self, at: usize) -> Option<&Value> {
+        self.0
+            .range(..=at)
+            .next_back()
+            .filter(|(_, (end, _))| *end > at)
+            .map(|(_, (_, value))| value)
+    }
+}
+
 pub struct Diff<'a> {
     state: &'a State,
     writer: Writer,
@@ -171,6 +212,102 @@ impl<'a> Diff<'a> {
         let new: Vec<char> = written.chars().collect();
         let (prefix, suffix) = trim(&old, &new, |ch| *ch);
         Self::window(old.len(), &new, prefix, suffix)
+    }
+
+    /// A rich text's write against its base's rendering `{ text, marks }`: the text's window,
+    /// then per key in byte order each maximal run of the written text whose written mark
+    /// differs from what renders there after the window (the base's mark on a kept scalar, none
+    /// on an inserted one), as the per-scalar law (`rich`) has it, computed over the marks'
+    /// stretches so it costs the text once and the marks a logarithm each.
+    pub fn rich_changes(base: &Value, written: &Value) -> Result<Vec<Change>, Error> {
+        Fits::check(&Kind::Rich, written)?;
+        if !matches!(written, Value::Object(_)) {
+            return Err(Error::invalid("a rich text's value is { text, marks }"));
+        }
+        let text = |value: &Value| -> Vec<char> {
+            Values::text(Values::get(value, "text").unwrap_or(&Value::Null))
+                .chars()
+                .collect()
+        };
+        let (old, new) = (text(base), text(written));
+        let (prefix, suffix) = trim(&old, &new, |ch| *ch);
+        let mut changes = Self::window(old.len(), &new, prefix, suffix);
+        let mut shown: BTreeMap<String, Paint> = BTreeMap::new();
+        for mark in marks(base) {
+            let (from, to) = (
+                index(Values::get(mark, "from"))?,
+                index(Values::get(mark, "to"))?,
+            );
+            let key = Values::text(Values::get(mark, "key").unwrap_or(&Value::Null));
+            let value = Values::get(mark, "value").cloned().unwrap_or(Value::Null);
+            let paint = shown.entry(key.to_owned()).or_default();
+            if from < prefix {
+                paint.paint(from, to.min(prefix), &value);
+            }
+            let kept = old.len() - suffix;
+            if to > kept {
+                let shift = |at: usize| at + new.len() - old.len();
+                paint.paint(shift(from.max(kept)), shift(to), &value);
+            }
+        }
+        let mut wanted: BTreeMap<String, Paint> = BTreeMap::new();
+        for mark in marks(written) {
+            let from = index(Values::get(mark, "from"))?;
+            let to = index(Values::get(mark, "to"))?.min(new.len());
+            let key = Values::text(Values::get(mark, "key").unwrap_or(&Value::Null));
+            let value = Values::get(mark, "value").cloned().unwrap_or(Value::Null);
+            wanted
+                .entry(key.to_owned())
+                .or_default()
+                .paint(from, to, &value);
+        }
+        let none = Paint::default();
+        let keys: BTreeSet<&String> = shown.keys().chain(wanted.keys()).collect();
+        let same = |a: Option<&Value>, b: Option<&Value>| match (a, b) {
+            (Some(a), Some(b)) => Values::same(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        for key in keys {
+            let (has, want) = (
+                shown.get(key).unwrap_or(&none),
+                wanted.get(key).unwrap_or(&none),
+            );
+            let mut cuts: BTreeSet<usize> = BTreeSet::from([0, new.len()]);
+            for (from, (to, _)) in has.0.iter().chain(&want.0) {
+                cuts.insert((*from).min(new.len()));
+                cuts.insert((*to).min(new.len()));
+            }
+            let mut run: Option<(usize, usize, Option<&Value>)> = None;
+            let mut flush = |run: &mut Option<(usize, usize, Option<&Value>)>| {
+                if let Some((from, to, value)) = run.take() {
+                    changes.push(Change::Mark {
+                        from: u32::try_from(from).unwrap_or(u32::MAX),
+                        to: u32::try_from(to).unwrap_or(u32::MAX),
+                        key: key.clone(),
+                        value: value.cloned(),
+                        covers: Vec::new(),
+                    });
+                }
+            };
+            let cuts: Vec<usize> = cuts.into_iter().collect();
+            for pair in cuts.windows(2) {
+                let (from, to) = (pair[0], pair[1]);
+                let wants = want.at(from);
+                if same(wants, has.at(from)) {
+                    flush(&mut run);
+                    continue;
+                }
+                match &mut run {
+                    Some((_, end, value)) if same(*value, wants) => *end = to,
+                    _ => {
+                        flush(&mut run);
+                        run = Some((from, to, wants));
+                    }
+                }
+            }
+            flush(&mut run);
+        }
+        Ok(changes)
     }
 
     /// The text `changes`' deletes take from `base`, in order, each against the state the
@@ -899,6 +1036,11 @@ impl<'a> Diff<'a> {
 }
 
 /// A mark's character offset: a nonnegative integral number.
+/// A rich text value's marks.
+fn marks(value: &Value) -> &[Value] {
+    Values::get(value, "marks").map_or(&[][..], Values::items)
+}
+
 fn index(value: Option<&Value>) -> Result<usize, Error> {
     match value {
         Some(Value::Float64(number))
