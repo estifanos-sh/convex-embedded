@@ -10,6 +10,7 @@
 
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
+import type * as embeddedSearch from "../embeddedSearch.js";
 import type * as files from "../files.js";
 import type * as http from "../http.js";
 import type * as lib_attachments from "../lib/attachments.js";
@@ -28,6 +29,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   documents: typeof documents;
   embedded: typeof embedded;
+  embeddedSearch: typeof embeddedSearch;
   files: typeof files;
   http: typeof http;
   "lib/attachments": typeof lib_attachments;
