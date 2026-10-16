@@ -1569,6 +1569,29 @@ fn reopened_from(device: Device, name: &str) -> Result<Device, StorageError> {
     Ok(device)
 }
 
+/// A store's pages as a device reads them: decoded from their bytes, so a field opened from them
+/// holds its own copy of every leaf, as one opened from the device's store does.
+struct Decoded<'a>(&'a Memory);
+
+impl Nodes for Decoded<'_> {
+    fn read(&self, key: &v2::Key) -> Result<Arc<v2::Page>, sequence::Error> {
+        let page = self.0.read(key)?;
+        let bytes = page.encode();
+        Ok(Arc::new(match &*page {
+            v2::Page::Order(_) => v2::Page::Order(v2::OrderPage::decode(&bytes)?),
+            v2::Page::View(_) => v2::Page::View(v2::ViewPage::decode(&bytes)?),
+        }))
+    }
+
+    fn write(&mut self, _: v2::Page) -> Result<v2::Key, sequence::Error> {
+        Err(sequence::Error::mismatch("a read-only store"))
+    }
+
+    fn retire(&mut self, _: &v2::Key) -> Result<(), sequence::Error> {
+        Err(sequence::Error::mismatch("a read-only store"))
+    }
+}
+
 /// `memory` for a list, a tree or a document: resident after open, after 100 writes pushed and
 /// caught up, and at 8 and 64 pending; open time and peak; a feed entry's apply; and the peak of
 /// a snapshot's install on a store that holds the field empty.
@@ -1642,8 +1665,9 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
             .snapshot(fresh_device.writer)
             .map_err(|error| StorageError::Invariant(error.to_string()))?;
         let field = fresh_device.field();
+        let decoded = Decoded(&deployment.memory);
         let (engine, opened_field) =
-            super::HEAP.measure(|| Engine::open(&deployment.kind, &deployment.memory, &tops));
+            super::HEAP.measure(|| Engine::open(&deployment.kind, &decoded, &tops));
         let opened_field =
             opened_field.map_err(|error| StorageError::Invariant(error.to_string()))?;
         let (rendered, value) = super::HEAP.measure(|| opened_field.value());

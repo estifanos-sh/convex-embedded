@@ -11,7 +11,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use value::Domain;
 
 use crate::digest::Digest;
@@ -148,6 +148,9 @@ struct Group {
 struct Grouping {
     loose: Vec<Key>,
     stands: FxHashSet<Key>,
+    /// A lean tree's leaves' data, by leaf key, from the rows read for it, and those rows.
+    data: FxHashMap<Arc<[u8]>, Arc<[u8]>>,
+    read: FxHashSet<Key>,
 }
 
 /// One container's view tree, by the item naming its top page.
@@ -818,11 +821,28 @@ impl View {
         let mut grouping = Grouping {
             loose: std::mem::take(&mut self.loose),
             stands: FxHashSet::default(),
+            data: FxHashMap::default(),
+            read: FxHashSet::default(),
         };
+        if self.lean() {
+            self.hydrate(nodes, &mut grouping)?;
+        }
         let top = match &self.top {
             Some(top) => Some(self.store(nodes, top, &mut grouping)?),
             None => None,
         };
+        if let Some(Item {
+            node: Node::Page(key),
+            ..
+        }) = &top
+        {
+            if self.lean() {
+                let written = key.version;
+                if let Some(top) = &mut self.top {
+                    Self::strip(top, Some(written));
+                }
+            }
+        }
         let mut seen = FxHashSet::default();
         for key in grouping.loose {
             if !grouping.stands.contains(&key) && seen.insert(key.clone()) {
@@ -1045,7 +1065,16 @@ impl View {
             counts.push(block.slots.len());
             sizes.push(Self::bytes(block)?);
             for slot in &block.slots {
-                items.push(Self::item(slot)?);
+                let mut item = Self::item(slot)?;
+                if let Node::Leaf(leaf) = &mut item.node {
+                    if leaf.data.is_none() && self.lean() {
+                        if let Some(stored) = block.stored() {
+                            Self::rows(&*nodes, &[stored.key], grouping)?;
+                        }
+                        leaf.data = Some(Self::held(leaf, grouping)?);
+                    }
+                }
+                items.push(item);
             }
         }
         let first = blocks
@@ -1069,6 +1098,107 @@ impl View {
             });
         }
         Ok(())
+    }
+
+    /// Whether the tree keeps its leaves' data only while a persist needs it: a directory's,
+    /// whose entries' data each container holds again, decoded.
+    fn lean(&self) -> bool {
+        self.tree == Tree::Directory
+    }
+
+    /// The data of every leaf of the pages changed since the last persist that a strip left
+    /// without it, read back from the rows those pages left (`loose`): a lean tree's page writes
+    /// whole, so each of its leaves needs its data again.
+    fn hydrate(&mut self, nodes: &dyn Nodes, grouping: &mut Grouping) -> Result<(), Error> {
+        fn walk(slot: &mut Slot, nodes: &dyn Nodes, grouping: &mut Grouping) -> Result<(), Error> {
+            let Held::Page(block) = &mut slot.held else {
+                return Ok(());
+            };
+            if block.stored().is_some() {
+                return Ok(());
+            }
+            let block = Arc::make_mut(block);
+            for child in &mut block.slots {
+                match &mut child.held {
+                    Held::Leaf(leaf) if leaf.data.is_none() => {
+                        if grouping.data.is_empty() || !grouping.data.contains_key(&leaf.key) {
+                            let loose = grouping.loose.clone();
+                            View::rows(nodes, &loose, grouping)?;
+                        }
+                        leaf.data = Some(View::held(leaf, grouping)?);
+                    }
+                    Held::Leaf(_) => {}
+                    Held::Page(_) => walk(child, nodes, grouping)?,
+                }
+            }
+            Ok(())
+        }
+        match &mut self.top {
+            Some(top) => walk(top, nodes, grouping),
+            None => Ok(()),
+        }
+    }
+
+    /// Read each of `keys`' rows not read yet, keeping its leaves' data by leaf key.
+    fn rows(nodes: &dyn Nodes, keys: &[Key], grouping: &mut Grouping) -> Result<(), Error> {
+        for key in keys {
+            if !grouping.read.insert(key.clone()) {
+                continue;
+            }
+            let page = nodes.read(key)?;
+            for item in &page.view()?.items {
+                if let Node::Leaf(Leaf {
+                    key,
+                    data: Some(data),
+                    ..
+                }) = &item.node
+                {
+                    grouping.data.insert(Arc::clone(key), Arc::clone(data));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `leaf`'s data as the rows read for it hold it.
+    fn held(leaf: &Leaf, grouping: &Grouping) -> Result<Arc<[u8]>, Error> {
+        grouping
+            .data
+            .get(&leaf.key)
+            .cloned()
+            .ok_or_else(|| Error::mismatch("a directory leaf whose data no row holds"))
+    }
+
+    /// Drop the data of the leaves under `slot` in pages written at `written` (every page when
+    /// none): a lean tree reads it back from their rows when a persist rewrites them.
+    fn strip(slot: &mut Slot, written: Option<u64>) {
+        let Held::Page(block) = &mut slot.held else {
+            return;
+        };
+        if written.is_some_and(|written| {
+            block
+                .stored()
+                .is_none_or(|stored| stored.key.version != written)
+        }) {
+            return;
+        }
+        let block = Arc::make_mut(block);
+        for child in &mut block.slots {
+            match &mut child.held {
+                Held::Leaf(leaf) => leaf.data = None,
+                Held::Page(_) => Self::strip(child, written),
+            }
+        }
+    }
+
+    /// Drop the data of every leaf a lean tree holds: it holds a version read whole from its rows.
+    pub fn lean_out(&mut self) {
+        if !self.lean() {
+            return;
+        }
+        if let Some(top) = &mut self.top {
+            Self::strip(top, None);
+        }
     }
 
     /// The tree a version's top item names, read whole from its rows.

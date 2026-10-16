@@ -895,6 +895,7 @@ impl Field {
             };
             list.restore(parent, nodes, &roots, inline.as_ref(), next)?;
         }
+        field.directory.lean_out();
         Ok(field)
     }
 
