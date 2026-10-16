@@ -187,7 +187,6 @@ export class Compile {
     const descent = await Frame.decode(Bytes.of(frame)).open(
       db,
       write.field,
-      writer,
       rendered !== undefined,
     );
     const placing = {

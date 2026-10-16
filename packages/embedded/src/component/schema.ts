@@ -145,12 +145,13 @@ export default defineSchema({
   /**
    * A writer's fold cursor of a text (architecture v2 §2.5): its `B` at `base` with its pending
    * records `since..through` folded (`folded` of them, at floor `pin`), as a root in the page codec
-   * over its own space of rows (`fold:<writer>`), which reads the shared tree's rows it did not
-   * change. A push call its meter cut writes it, and the next resumes from it.
+   * over its own space of rows (`space`, `fold:` and the row's id), which reads the shared tree's
+   * rows it did not change. A push call its meter cut writes it, and the next resumes from it.
    */
   folds: defineTable({
     field: v.string(),
     writer: v.string(),
+    space: v.string(),
     base: v.number(),
     since: v.number(),
     through: v.number(),
@@ -162,6 +163,11 @@ export default defineSchema({
   })
     .index("by_field_and_writer", ["field", "writer"])
     .index("by_field_and_base", ["field", "base"]),
+  /**
+   * A fold cursor's space a cursor of another base or `since` replaced (`Folds.write`): its pages go
+   * in the metered slices that collect the field (`Folds.collect`), never in the call replacing it.
+   */
+  foldSpaces: defineTable({ field: v.string(), space: v.string() }).index("by_field", ["field"]),
   /** A text's version root at every batch boundary (§3.3): its order and view tops at `seq`. */
   versions: defineTable({
     field: v.string(),

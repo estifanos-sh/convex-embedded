@@ -20,6 +20,7 @@ type Held =
   | "placements"
   | "versions"
   | "folds"
+  | "foldSpaces"
   | "ids"
   | "named"
   | "pageRetirements"
@@ -196,6 +197,14 @@ export class Detached {
           db
             .query("folds")
             .withIndex("by_field_and_base", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "foldSpaces",
+        (take) =>
+          db
+            .query("foldSpaces")
+            .withIndex("by_field", (q) => q.eq("field", field))
             .take(take),
       ],
       [

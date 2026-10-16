@@ -314,6 +314,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     });
     return new Frame(
       version,
+      descent.store.space,
       top,
       pages,
       { overrides: descent.text.overrides, marks: descent.text.marks },

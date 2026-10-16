@@ -1,4 +1,5 @@
 import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
+import { internal } from "../_generated/api";
 import { Writer } from "../../sequence/id";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Hashes } from "../../sequence/v2/view";
@@ -7,6 +8,7 @@ import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Branch, type Cursor, type Folded } from "./branch";
 import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
+import { Floors } from "./floors";
 import { Log } from "./log";
 import { Rows } from "./rows";
 import { Store } from "./store";
@@ -43,10 +45,6 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     private readonly db: D,
     private readonly field: string,
   ) {}
-
-  static space(this: void, writer: Writer): string {
-    return `fold:${writer.hex}`;
-  }
 
   /**
    * The writer's record rows of the field read, in counter order, and the counters they cover:
@@ -329,7 +327,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       key: `${row.base}:${row.since}:${row.through}`,
       folded: row.folded,
       open: async () => {
-        const store = new Store(this.db, this.field, Folds.space(writer), FOLD + row.through, "");
+        const store = new Store(this.db, this.field, row.space, FOLD + row.through, "");
         const version = await new Tops(this.db, this.field).at(row.base);
         return await Branch.open(
           store,
@@ -344,8 +342,10 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * Write the writer's cursor at `base` for the records `since..through` (`sequencer.fold`): from
-   * its cursor when it continues, folding only the records past it, else from canonical at
-   * `base`, its old cursor's rows deleted first. Only the pages the fold changed are written.
+   * its cursor when it continues, folding only the records past it, else from canonical at `base`
+   * into a space of its own, the old cursor's space handed to the field's collection
+   * (`foldSpaces`), so a replacement writes one row whatever the old cursor holds. Only the pages
+   * the fold changed are written.
    */
   static async write(
     this: void,
@@ -366,17 +366,42 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       { since, counter: through + 1 },
       [],
     );
-    if (cursor === undefined && old !== null) await Folds.#delete(db, field, old);
-    const branch = new Branch(db, field, Folds.space(writer));
+    const kept = cursor === undefined ? null : old;
+    if (kept === null && old !== null) {
+      await db.insert("foldSpaces", { field, space: old.space });
+      await db.delete(old._id);
+      await ctx.scheduler.runAfter(0, internal.sequencer.collect, {
+        field,
+        floor: await new Floors(db).of(field),
+      });
+    }
+    const empty = new ArrayBuffer(0);
+    const id =
+      kept?._id ??
+      (await db.insert("folds", {
+        field,
+        writer: writer.hex,
+        space: "",
+        base,
+        since,
+        through,
+        folded: 0,
+        pin,
+        roots: empty,
+        tracks: empty,
+      }));
+    const space = kept?.space ?? `fold:${id}`;
+    const branch = new Branch(db, field, space);
     const { descent } = await branch.branch(writer, base, folds, cursor, stand);
     const store = descent.store;
     store.stamp(FOLD + through);
     const roots = await descent.run((text) => text.persist(store, new Hashes()));
     const text = descent.text;
     await store.flush();
-    const row = {
+    await db.replace(id, {
       field,
       writer: writer.hex,
+      space,
       base,
       since,
       through,
@@ -385,34 +410,14 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode({ overrides: text.overrides, marks: text.marks }),
       ...(text.rich === undefined ? {} : { rich: true }),
-    };
-    const kept = cursor === undefined ? null : old;
-    if (kept === null) await db.insert("folds", row);
-    else await db.replace(kept._id, row);
-  }
-
-  /** Delete a cursor and every row of its space. */
-  static async #delete(
-    this: void,
-    db: MutationCtx["db"],
-    field: string,
-    row: Doc<"folds">,
-  ): Promise<void> {
-    const space = `fold:${row.writer}`;
-    for (const table of ["orderPages", "viewPages"] as const)
-      for await (const page of db
-        .query(table)
-        .withIndex("by_field_and_space_and_position_and_from", (q) =>
-          q.eq("field", field).eq("space", space),
-        ))
-        await db.delete(page._id);
-    await db.delete(row._id);
+    });
   }
 
   /**
-   * Delete the cursors standing below `floor`, which no record of their writer reads again, as many
-   * rows as `meter` leaves room for: a cursor's pages first and its row last, so a slice the meter
-   * cuts finds the cursor again. Answers whether any remains, for the next slice.
+   * Delete the spaces replaced cursors left (`foldSpaces`) and the cursors standing below `floor`,
+   * which no record of their writer reads again, as many rows as `meter` leaves room for: a space's
+   * pages first and its row last, so a slice the meter cuts finds it again. Answers whether any
+   * remains, for the next slice.
    */
   static async collect(
     this: void,
@@ -422,12 +427,16 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     meter: Meter,
   ): Promise<boolean> {
     for (;;) {
-      const row = await db
-        .query("folds")
-        .withIndex("by_field_and_base", (q) => q.eq("field", field).lt("base", floor))
-        .first();
+      const row =
+        (await db
+          .query("foldSpaces")
+          .withIndex("by_field", (q) => q.eq("field", field))
+          .first()) ??
+        (await db
+          .query("folds")
+          .withIndex("by_field_and_base", (q) => q.eq("field", field).lt("base", floor))
+          .first());
       if (row === null) return false;
-      const space = `fold:${row.writer}`;
       for (const table of ["orderPages", "viewPages"] as const)
         for (;;) {
           const room = await meter.room(Number.POSITIVE_INFINITY);
@@ -435,7 +444,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
           const pages = await db
             .query(table)
             .withIndex("by_field_and_space_and_position_and_from", (q) =>
-              q.eq("field", field).eq("space", space),
+              q.eq("field", field).eq("space", row.space),
             )
             .take(room);
           for (const page of pages) await db.delete(page._id);

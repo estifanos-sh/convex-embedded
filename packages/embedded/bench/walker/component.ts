@@ -636,7 +636,7 @@ export class Simulation {
           roots: version.roots,
         })),
         ...cursors.map((cursor) => ({
-          store: new Store(ctx.db, FIELD, `fold:${cursor.writer}`, FOLD + cursor.through, ""),
+          store: new Store(ctx.db, FIELD, cursor.space, FOLD + cursor.through, ""),
           roots: cursor.roots,
         })),
       ];
@@ -864,6 +864,82 @@ export class Simulation {
       sent,
       ...simulation.outcomes,
       agreed: [device, typist].every((held) => shown(held.text) === head.text),
+    };
+  }
+
+  /**
+   * A fold cursor replaced (§2.5): device 0 types `records` of the trace offline, device 1 types
+   * between its two halves and device 0 learns that, so its second half stands on a later base.
+   * Its first half is pushed a call of `call` at a time, its cursor written after each; then the
+   * second half's cursor, at the later base, replaces it. The replacement writes rows, never
+   * deletes the old cursor's pages, which the field's collection takes. Every page the retained
+   * versions and cursor reach must read, the rows must be exactly those once collected, and both
+   * devices must agree with the head.
+   */
+  static async replace(
+    path: string,
+    records: number,
+    call: number,
+  ): Promise<Record<string, unknown>> {
+    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const simulation = new Simulation(2, 1);
+    await simulation.start();
+    await simulation.author(1, [[0, 0, "the seed text of a note. ".repeat(8)]]);
+    await simulation.drain();
+    const device = simulation.devices[0] as Device;
+    const typist = simulation.devices[1] as Device;
+    const type = (txns: readonly Txn[]): Rec[] => {
+      const out: Rec[] = [];
+      for (const txn of txns) {
+        const rec = Simulation.#record(device, txn.patches);
+        if (rec === undefined) continue;
+        device.take(rec);
+        out.push(rec);
+      }
+      return out;
+    };
+    const half = Math.floor(records / 2);
+    const first = type(read.txns.slice(0, half));
+    for (let at = 0; at < 3; at++) {
+      const len = typist.overlay().order.visible;
+      await simulation.author(1, [[len, 0, String.fromCodePoint(0x61 + at)]]);
+    }
+    simulation.learn(0);
+    const second = type(read.txns.slice(half, records));
+    const fold = async (last: Rec) =>
+      await simulation.deployment.run("fold", async (ctx: MutationCtx) =>
+        Folds.write(ctx, FIELD, device.writer, last.base, last.since, last.counter),
+      );
+    const push = async (recs: readonly Rec[]) =>
+      await simulation.deployment.run("call", async (ctx: MutationCtx) => {
+        const base = new Base(ctx.db, SECRET);
+        for (const rec of recs) await simulation.#push(ctx, base, device, rec);
+      });
+    for (let at = 0; at < first.length; at += call) {
+      const slice = first.slice(at, at + call);
+      await push(slice);
+      await fold(slice.at(-1) as Rec);
+    }
+    const head = second.slice(0, call);
+    await push(head);
+    const replaced = await fold(head.at(-1) as Rec);
+    const before = await simulation.retained();
+    await simulation.collect();
+    const after = await simulation.retained();
+    await push(second.slice(call));
+    await simulation.sequence(0);
+    simulation.learn(1);
+    const placed = await simulation.head();
+    return {
+      trace: path,
+      records: first.length + second.length,
+      call,
+      bases: [(first[0] as Rec).base, (second[0] as Rec).base],
+      ...simulation.outcomes,
+      replaced: { written: replaced.spent.documentsWritten, read: replaced.spent.documentsRead },
+      before,
+      after,
+      agreed: [device, typist].every((held) => shown(held.text) === placed.text),
     };
   }
 
