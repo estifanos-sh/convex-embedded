@@ -533,8 +533,8 @@ export const BINDING_DECLARATION = {
     "doc.shapeRead": { mode: "sync", args: { shape: "u32" }, returns: "str[]" },
     "doc.held": {
       mode: "sync",
-      args: { table: "str", id: "str", fields: "str[]" },
-      returns: "str[]",
+      args: { table: "str", ids: "str[]", fields: "str[]" },
+      returns: "bool[]",
     },
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },

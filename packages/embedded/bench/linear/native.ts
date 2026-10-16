@@ -138,10 +138,14 @@ export class NativeSubject implements Subject, Fields {
   }
 
   mutation(
-    name: "notes:create" | "notes:type" | "notes:append",
+    name: "notes:create" | "notes:type" | "notes:append" | "cards:seed",
     args: Record<string, string | number>,
   ): Promise<unknown> {
     return this.opened().mutation(makeFunctionReference<"mutation">(name), args);
+  }
+
+  query(name: "cards:page", args: Record<string, string | number>): Promise<unknown> {
+    return this.opened().query(makeFunctionReference<"query">(name), args);
   }
 
   async fileStore(bytes: number): Promise<GenericId<"_storage">> {

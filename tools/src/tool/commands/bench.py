@@ -133,6 +133,7 @@ class Bench(Command):
         "write",
         "text",
         "items",
+        "page",
         "files",
     )
     # The product checks (bench/checks.ts), each red until the rebuild's protocol carries it, and
@@ -176,7 +177,7 @@ class Bench(Command):
         *CHECKS,
     )
     # The embedded-only field and file workloads, which a browser race runs once.
-    FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "files"})
+    FEATURES: ClassVar[frozenset[str]] = frozenset({"text", "items", "page", "files"})
     # The subjects a race runs when none is named: the stores it ranks, and the hand-coded oracle.
     SUBJECTS: ClassVar[tuple[Subject, ...]] = (
         Subject.EMBEDDED,

@@ -57,6 +57,11 @@ export default defineEmbeddedSchema({
     n: v.number(),
     file: v.optional(v.id("_storage")),
   }).index("by_run", ["run", "n"]),
+  /**
+   * The `page` workload's rows: a collaborative text only some hold, so a page of them asks the
+   * store which rows hold it before its handler reads one.
+   */
+  cards: replicatedTable({ n: v.number(), note: v.optional(e.text()) }).index("by_n", ["n"]),
   // The product checks (`bench/checks.ts`). A flag a run's hosted seed writes and no device
   // holds, so a keystroke's handler runs one way on its device and another on the deployment.
   flags: replicatedTable({ run: v.string() }).index("by_run", ["run"]),

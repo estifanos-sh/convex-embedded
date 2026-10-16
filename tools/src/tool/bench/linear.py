@@ -52,7 +52,16 @@ class Linear:
     MIB: ClassVar[int] = 1024 * 1024
     READS: ClassVar[frozenset[str]] = frozenset({"hydrate", "list", "filter", "point", "detail"})
     FEATURES: ClassVar[frozenset[str]] = frozenset(
-        {"text", "items", "items-bound", "file-store", "file-get-all", "file-get", "file-url"},
+        {
+            "text",
+            "items",
+            "items-bound",
+            "page",
+            "file-store",
+            "file-get-all",
+            "file-get",
+            "file-url",
+        },
     )
     RANKED: ClassVar[frozenset[str]] = frozenset({"product", "engine"})
 

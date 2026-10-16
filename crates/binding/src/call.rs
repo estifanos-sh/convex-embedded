@@ -2077,9 +2077,9 @@ pub trait Handler {
     fn doc_held(
         &self,
         table: String,
-        id: String,
+        ids: Vec<String>,
         fields: Vec<String>,
-    ) -> Result<Vec<String>, Failure>;
+    ) -> Result<Vec<bool>, Failure>;
     fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure>;
     fn doc_page_read(&self, spec: ReadSpec) -> Result<Page, Failure>;
     fn doc_plan_read(&self, spec: PlanSpec) -> Result<PlanPage, Failure>;
@@ -2725,14 +2725,14 @@ fn answer_doc_shape_read<H: Handler>(
 #[inline(never)]
 fn answer_doc_held<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
     let table = input.str()?;
-    let id = input.str()?;
+    let ids = input.list(&mut |input| input.str())?;
     let fields = input.list(&mut |input| input.str())?;
     input.finish()?;
-    Ok(match handler.doc_held(table, id, fields) {
+    Ok(match handler.doc_held(table, ids, fields) {
         Ok(value) => {
             let encode = |out: &mut Writer| {
                 out.list(&value, &mut |out, v1| {
-                    out.str(v1);
+                    out.bool(*v1);
                 });
             };
             let mut size = Writer::measure();

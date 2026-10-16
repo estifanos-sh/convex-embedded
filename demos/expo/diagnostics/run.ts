@@ -11,7 +11,7 @@ export const MARK = "convex-embedded-diagnostics";
 
 const SEED = 20260924;
 /** The workloads the device runs: the bench's field and file workloads. */
-const WORKLOADS = ["text", "items", "files"] as const;
+const WORKLOADS = ["text", "items", "page", "files"] as const;
 
 /**
  * The bench's field and file workloads on this device, each row logged as one JSON line under
@@ -48,6 +48,7 @@ export async function run(): Promise<void> {
       EMBEDDED_LINEAR_ITEMS: process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_ITEMS,
       EMBEDDED_LINEAR_FILE_BYTES: process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_FILE_BYTES,
       EMBEDDED_LINEAR_FILE_READS: process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_FILE_READS,
+      EMBEDDED_LINEAR_PAGES: process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_PAGES,
     }),
   );
   // The field and file workloads read nothing of the Linear data but the plan's first list.
@@ -57,6 +58,7 @@ export async function run(): Promise<void> {
   try {
     for (const workload of WORKLOADS) {
       const before = race.rows.length;
+      const checked = race.checks.length;
       try {
         await race.run(subject, dataset, plan, 0, workload);
       } catch (error) {
@@ -66,6 +68,9 @@ export async function run(): Promise<void> {
         await subject.close();
       }
       for (const row of race.rows.slice(before)) console.log(`${MARK} ${JSON.stringify(row)}`);
+      for (const check of race.checks.slice(checked))
+        if (!check.pass)
+          console.log(`${MARK} error ${JSON.stringify({ workload, detail: check.detail })}`);
     }
     console.log(`${MARK} done`);
   } finally {

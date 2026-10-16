@@ -15,6 +15,7 @@
 
 use super::documents::{id_field, read_id};
 use super::key::Key;
+use super::names::Kind;
 use super::table::Table;
 use super::Keys;
 use crate::error::StorageError;
@@ -48,6 +49,37 @@ impl Keys<'_> {
     pub(crate) fn place(&self, table: Table, place: Place<'_>) -> Result<Key, StorageError> {
         let key = self.table_named(self.scoped(table, place.identity)?, place.table)?;
         self.field_named(id_field(key, place.table, place.row), place.field)
+    }
+
+    /// Whether `identity` keeps a meta for each of `fields` of each row `rows` names in `table`,
+    /// row by row in their order: every key built in one buffer from the prefix they share.
+    pub(crate) fn field_metas_held(
+        &self,
+        identity: &str,
+        table: &str,
+        rows: &[String],
+        fields: &[String],
+    ) -> Result<Vec<bool>, StorageError> {
+        let ordinals = fields
+            .iter()
+            .map(|field| self.ordinal(Kind::Field, field))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut key = self.table_named(self.scoped(Table::FieldMeta, identity)?, table)?;
+        let width = key.as_bytes().len();
+        let mut held = Vec::with_capacity(rows.len() * fields.len());
+        for row in rows {
+            key = id_field(key, table, row);
+            let named = key.as_bytes().len();
+            for &ordinal in &ordinals {
+                key = key.ordinal(ordinal);
+                let mut found = false;
+                self.read_with(key.as_bytes(), &mut |_| found = true)?;
+                held.push(found);
+                key.truncate(named);
+            }
+            key.truncate(width);
+        }
+        Ok(held)
     }
 
     pub(crate) fn field_prefix(&self, place: Place<'_>) -> Result<Prefix, StorageError> {

@@ -1108,10 +1108,10 @@ impl Handler for EmbeddedStore {
     fn doc_held(
         &self,
         table: String,
-        id: String,
+        ids: Vec<String>,
         fields: Vec<String>,
-    ) -> Result<Vec<String>, Failure> {
-        Ok(self.doc().held(&table, &id, fields)?)
+    ) -> Result<Vec<bool>, Failure> {
+        Ok(self.doc().held(&table, &ids, &fields)?)
     }
 
     fn wal_fence_write(&self) -> Result<(), Failure> {

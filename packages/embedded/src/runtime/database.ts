@@ -103,7 +103,18 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly disclosure?: Disclosure,
     protected readonly meter?: Meter,
   ) {
-    this.points = new Points(store);
+    this.points = new Points(store, (table, docs) => this.holding(table, docs));
+  }
+
+  /** The rows one point read answered, asked of the store at once which fields each holds. */
+  private holding(table: string, docs: readonly (StoredDoc | undefined)[]): void {
+    const declared = this.schema.get(table)?.mergeFields;
+    if (this.disclosure === undefined || !declared?.length) return;
+    this.disclosure.holding(
+      table,
+      docs.filter((doc) => doc !== undefined),
+      declared,
+    );
   }
 
   #system: System | undefined;

@@ -32,6 +32,18 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
+  cards: {
+    page: {
+      kind: "query",
+      placement: "replicated",
+      visibility: "public",
+    },
+    seed: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
+  },
   history: {
     drop: {
       kind: "mutation",
