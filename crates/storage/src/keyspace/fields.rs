@@ -7,6 +7,8 @@
 //! - reclaim list: `[FieldGone]…[version][n]` → a page row or a generation's range the step at
 //!   that version stopped reaching, deleted by the next step;
 //! - records: `[FieldPending]…[counter]` → one of this replica's records as the field keeps it;
+//! - steps: `[FieldSteps]…[version]` → a canonical step past the field's checkpoint, which an
+//!   open replays on its pages;
 //!
 //! and per identity, the replica's records not yet resolved, `[FieldRecords][counter]`, the
 //! replica itself, `[FieldReplica]`, and each field's pin as the deployment took it,
@@ -90,6 +92,7 @@ impl Keys<'_> {
             view: at(Table::FieldView)?,
             gone: at(Table::FieldGone)?,
             pending: at(Table::FieldPending)?,
+            steps: at(Table::FieldSteps)?,
         })
     }
 

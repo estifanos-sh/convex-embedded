@@ -20,6 +20,7 @@ use super::paged::Paged;
 use super::prefix::Prefix;
 use super::records::Records;
 use super::renames::Renames;
+use super::steps::{Item, Step};
 use super::writes::Writes;
 use super::Fed;
 use crate::error::StorageError;
@@ -127,16 +128,14 @@ impl Shared {
         meta: Meta,
         writer: Option<Writer>,
     ) -> Result<Self, StorageError> {
-        let roots = if meta.tops.is_empty() {
-            Roots::default()
-        } else {
-            Roots::decode(&meta.tops).map_err(|refusal| refused(&refusal))?
-        };
-        let paged = Paged::new(keys, prefix, meta.generation);
         let rich = matches!(meta.kind, Kind::Rich);
-        let mut canonical = Text::open(CONTAINER, &paged, &roots, (Vec::new(), Vec::new()), rich)
-            .map_err(engine)?;
-        index(&mut canonical)?;
+        let canonical = Self::version(
+            (keys, prefix),
+            &meta,
+            &meta.tops,
+            meta.checkpoint,
+            meta.version,
+        )?;
         let records = Records::open(keys, prefix)?;
         let saved = meta.encode();
         let mut field = Self {
@@ -152,6 +151,52 @@ impl Shared {
         };
         field.fold(writer)?;
         Ok(field)
+    }
+
+    /// Canonical version `to`: the checkpoint at `from` its `tops` name, read from its pages,
+    /// with the steps logged past it through `to` replayed.
+    fn version(
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        meta: &Meta,
+        tops: &[u8],
+        from: u64,
+        to: u64,
+    ) -> Result<Text, StorageError> {
+        let roots = if tops.is_empty() {
+            Roots::default()
+        } else {
+            Roots::decode(tops).map_err(|refusal| refused(&refusal))?
+        };
+        let paged = Paged::new(keys, prefix, meta.generation);
+        let rich = matches!(meta.kind, Kind::Rich);
+        let mut text = Text::open(CONTAINER, &paged, &roots, (Vec::new(), Vec::new()), rich)
+            .map_err(engine)?;
+        index(&mut text)?;
+        for step in Step::read(keys, prefix, from, to)? {
+            Self::replay(&mut text, &step)?;
+        }
+        Ok(text)
+    }
+
+    /// One logged step on `text`, as its answer page applied it.
+    fn replay(text: &mut Text, step: &Step) -> Result<(), StorageError> {
+        for item in &step.items {
+            match item {
+                Item::Apply { seq, owner, ops } => {
+                    for (index, op) in ops.iter().enumerate() {
+                        let tag = Tag::new(*seq, u32::try_from(index).unwrap_or(u32::MAX));
+                        text.apply(&op.form, tag, *owner).map_err(engine)?;
+                    }
+                }
+                Item::Place { placing, edits, .. } => {
+                    Self::place(text, edits, placing).map_err(engine)?;
+                }
+            }
+        }
+        if let Some(writer) = step.author {
+            text.expire(writer, step.pin).map_err(engine)?;
+        }
+        Self::purge(text, step.pin)
     }
 
     /// The overlay again: the canonical version with every pending record folded on in counter
@@ -232,22 +277,7 @@ impl Shared {
             let mut text = if on == self.meta.version {
                 self.canonical.clone()
             } else {
-                let roots = if first.tops.is_empty() {
-                    Roots::default()
-                } else {
-                    Roots::decode(&first.tops).map_err(|refusal| refused(&refusal))?
-                };
-                let paged = Paged::new(keys, prefix, self.meta.generation);
-                let mut text = Text::open(
-                    CONTAINER,
-                    &paged,
-                    &roots,
-                    (Vec::new(), Vec::new()),
-                    self.rich,
-                )
-                .map_err(engine)?;
-                index(&mut text)?;
-                text
+                Self::version((keys, prefix), &self.meta, &first.tops, first.from, on)?
             };
             let mut wanted = counters[from..to].iter().peekable();
             for (at, held) in self.records.all() {
@@ -312,13 +342,13 @@ impl Shared {
         Ok(())
     }
 
-    /// The oldest canonical version a pending record without a kept after-image was authored on:
-    /// its pages stay, and so does every record placed after it.
+    /// The oldest checkpoint a pending record without a kept after-image stands on: its pages
+    /// stay, and so do the steps logged past it.
     fn retained(&self) -> Option<u64> {
         self.records
             .all()
             .filter(|(_, held)| held.pending() && held.image.is_none())
-            .map(|(_, held)| held.authored)
+            .map(|(_, held)| held.from)
             .min()
     }
 
@@ -478,6 +508,7 @@ impl Shared {
                 resolved: resolved.clone(),
                 authored: self.meta.version,
                 tops: self.meta.tops.clone(),
+                from: self.meta.checkpoint,
                 ..Pending::default()
             },
         );
@@ -633,7 +664,29 @@ impl Shared {
             .persist(&mut paged, &mut Hashes::default())
             .map_err(engine)?;
         self.meta.tops = roots.encode();
-        paged.finish(staged, self.retained())
+        self.meta.checkpoint = self.meta.version;
+        self.meta.logged = 0;
+        self.meta.cost = paged.weight();
+        let retained = self.retained();
+        Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
+        paged.finish(staged, retained)
+    }
+
+    /// One answer page's step: logged past the checkpoint while the steps since it weigh less
+    /// than it did, else written as the next checkpoint.
+    fn step(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        step: &Step,
+    ) -> Result<(), StorageError> {
+        if self.meta.logged >= self.meta.cost {
+            return self.persist(keys, prefix, staged);
+        }
+        self.meta.version += 1;
+        self.meta.logged += step.put(prefix, staged, self.meta.version);
+        Ok(())
     }
 
     /// Install one answer page of canonical entries (§6.2): this replica's own records placed as
@@ -654,6 +707,10 @@ impl Shared {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
+        let mut step = Step {
+            author,
+            ..Step::default()
+        };
         for entry in entries {
             if entry.seq <= self.meta.seq {
                 continue;
@@ -664,7 +721,7 @@ impl Shared {
                     answer: entry.seq,
                 });
             }
-            let placed = match self.entry(author, entry, heads, &mut own) {
+            let placed = match self.entry(author, entry, heads, (&mut own, &mut step.items)) {
                 Ok(()) => Ok(()),
                 Err(sequence::Error::Mismatch(what)) => return Ok(Fed::Mismatch(what)),
                 Err(error) => Err(engine(error)),
@@ -700,8 +757,9 @@ impl Shared {
         if let Some(writer) = author {
             self.canonical.expire(writer, pin).map_err(engine)?;
         }
-        self.purge(pin)?;
-        self.persist(keys, prefix, staged)?;
+        Self::purge(&mut self.canonical, pin)?;
+        step.pin = pin;
+        self.step(keys, prefix, staged, &step)?;
         self.prune(prefix, staged);
         self.fold(author)?;
         Ok(Fed::Applied {
@@ -716,15 +774,15 @@ impl Shared {
     /// naming it (FIX 3). A record standing below either may name it, or fold against an item
     /// its contraction would re-parent; every later one stands past both. The descent visits
     /// only subtrees holding dropped runs, which are few once each is purged.
-    fn purge(&mut self, pin: u64) -> Result<(), StorageError> {
+    fn purge(text: &mut Text, pin: u64) -> Result<(), StorageError> {
         let mut overridden = BTreeSet::new();
-        for held in &self.canonical.overrides {
+        for held in &text.overrides {
             overridden.insert(held.first);
             if let Under::After(id) = held.under {
                 overridden.insert(id);
             }
         }
-        let order = &mut self.canonical.order;
+        let order = &mut text.order;
         let mut at = 0;
         loop {
             let total = order.total();
@@ -765,13 +823,13 @@ impl Shared {
         author: Option<Writer>,
         entry: &Entry,
         heads: &BTreeMap<u64, Own>,
-        own: &mut Vec<u64>,
+        (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
         if entry.resolved.is_empty() && !entry.ops.is_empty() {
             return Err(sequence::Error::mismatch("an entry a text does not hold"));
         }
         let Some(writer) = author else {
-            return self.apply(entry, entry.head_of.map(|(of, _)| of));
+            return self.apply(entry, entry.head_of.map(|(of, _)| of), items);
         };
         if entry.writer == writer {
             if let Some(held) = self.records.pending(entry.counter) {
@@ -784,8 +842,15 @@ impl Shared {
                     own: true,
                     names: true,
                 };
-                let edits = held.resolved.clone();
-                return self.own(&edits, &placing, entry);
+                let (edits, clock) = (held.resolved.clone(), held.clock);
+                self.own(&edits, &placing, entry)?;
+                items.push(Item::Place {
+                    placing,
+                    minter: writer,
+                    clock,
+                    edits,
+                });
+                return Ok(());
             }
         }
         if let Some((of, counter)) = entry.head_of.filter(|(of, _)| *of == writer) {
@@ -805,10 +870,17 @@ impl Shared {
                     own: true,
                     names: true,
                 };
-                return self.own(&head.resolved, &placing, entry);
+                self.own(&head.resolved, &placing, entry)?;
+                items.push(Item::Place {
+                    placing,
+                    minter: head.writer,
+                    clock: head.clock,
+                    edits: head.resolved.clone(),
+                });
+                return Ok(());
             }
         }
-        self.apply(entry, entry.head_of.map(|(of, _)| of))
+        self.apply(entry, entry.head_of.map(|(of, _)| of), items)
     }
 
     /// This writer's own record or Head placed on its branch, which must give the entry's ops.
@@ -835,11 +907,21 @@ impl Shared {
 
     /// Another writer's entry by its ids: inserts right after their left, deletes as intervals,
     /// drops out of every view from its seq on.
-    fn apply(&mut self, entry: &Entry, owner: Option<Writer>) -> Result<(), sequence::Error> {
+    fn apply(
+        &mut self,
+        entry: &Entry,
+        owner: Option<Writer>,
+        items: &mut Vec<Item>,
+    ) -> Result<(), sequence::Error> {
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
             self.canonical.apply(&op.form, tag, owner)?;
         }
+        items.push(Item::Apply {
+            seq: entry.seq,
+            owner,
+            ops: entry.resolved.clone(),
+        });
         Ok(())
     }
 
@@ -928,6 +1010,10 @@ impl Shared {
         self.meta.seq = seq;
         self.meta.tops = tops.to_vec();
         self.meta.version = self.meta.version.max(stage.version).max(seq);
+        self.meta.checkpoint = self.meta.version;
+        self.meta.logged = 0;
+        self.meta.cost = 0;
+        Step::clear(prefix, staged, u64::MAX);
         staging.stamp(self.meta.version);
         staging.drop_generation(old);
         staging.finish(staged, None)?;

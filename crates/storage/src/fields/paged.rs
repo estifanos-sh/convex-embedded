@@ -56,6 +56,11 @@ impl<'a, 'k> Paged<'a, 'k> {
         self.version = version;
     }
 
+    /// The bytes it has written: what a checkpoint costs.
+    pub(crate) fn weight(&self) -> u64 {
+        self.writes.weight()
+    }
+
     /// Writes `page`, read from a snapshot, at its own key.
     pub(crate) fn put(&mut self, key: Key, page: Page) {
         self.writes

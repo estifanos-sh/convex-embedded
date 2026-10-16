@@ -25,6 +25,19 @@ impl Writes {
         self.0.push(Write::Range(lower, upper));
     }
 
+    /// The bytes its puts write.
+    pub(crate) fn weight(&self) -> u64 {
+        self.0
+            .iter()
+            .map(|write| match write {
+                Write::Put(key, value) => key.len() + value.len(),
+                Write::Delete(_) | Write::Range(..) => 0,
+            })
+            .sum::<usize>()
+            .try_into()
+            .unwrap_or(u64::MAX)
+    }
+
     /// Moves `self`'s writes after `into`'s.
     pub(crate) fn append(self, into: &mut Self) {
         into.0.extend(self.0);

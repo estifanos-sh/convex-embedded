@@ -81,6 +81,20 @@ fn reopened(device: Device) -> Result<Device, StorageError> {
     Ok(device)
 }
 
+/// What opening a store again costs: its time, and its peak above what was live before.
+pub(crate) fn reopen_cost(
+    open: &mut dyn FnMut() -> Result<storage::EmbeddedStore, StorageError>,
+) -> Result<(std::time::Duration, i64), StorageError> {
+    let before = live();
+    HEAP.peak_reset();
+    let start = Instant::now();
+    let store = open()?;
+    let took = start.elapsed();
+    let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
+    drop(store);
+    Ok((took, peak))
+}
+
 /// A keystroke at the middle of the text.
 fn keystroke(device: &mut Device, at: usize) -> Result<(), StorageError> {
     let chars = device.text()?.chars().count();
@@ -130,7 +144,14 @@ fn text(dir: &Path, (chars, marks): (usize, usize)) -> Result<(), StorageError> 
         }
         catch_up(&mut device, &mut deployment, &mut run, 64)?;
     }
+    let path = device.path.clone();
     let typed = held(device.store);
+    let (again, again_peak) = reopen_cost(&mut || {
+        let device = Device::reopened(&path)?;
+        device.store.fields().bind(device.writer)?;
+        device.value()?;
+        Ok(device.store)
+    })?;
 
     let mut pending = Vec::new();
     for keep in [8, 64] {
@@ -145,14 +166,16 @@ fn text(dir: &Path, (chars, marks): (usize, usize)) -> Result<(), StorageError> 
     let entries = entries.max(1);
     println!(
         "text chars={chars} marks={marks}: resident {:.2} MiB open, {:.2} MiB after {keys} keys, \
-         {:.2} / {:.2} MiB at 8 / 64 pending; open {:.1} ms, peak {:.2} MiB; feed {} µs, {} \
-         blocks, {} bytes an entry",
+         {:.2} / {:.2} MiB at 8 / 64 pending; open {:.1} ms, peak {:.2} MiB; open after the \
+         keys {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, {} bytes an entry",
         mib(opened),
         mib(typed),
         mib(pending[0]),
         mib(pending[1]),
         open.as_secs_f64() * 1e3,
         mib(peak),
+        again.as_secs_f64() * 1e3,
+        mib(again_peak),
         feed_nanos / u128::from(entries) / 1000,
         feed_blocks / entries,
         feed_bytes / entries,

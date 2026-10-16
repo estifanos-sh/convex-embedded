@@ -18,10 +18,12 @@ pub(crate) struct Pending {
     pub(crate) pin: u64,
     pub(crate) clock: u64,
     pub(crate) resolved: Vec<v2::Edit>,
-    /// The canonical version it was authored on, and that version's tops, which its after-image
-    /// is read from until one is kept.
+    /// The canonical version it was authored on, and the tops of the checkpoint that version
+    /// stood on and that checkpoint's version: its after-image is read from those pages and the
+    /// steps logged past them through `authored`, until one is kept.
     pub(crate) authored: u64,
     pub(crate) tops: Vec<u8>,
+    pub(crate) from: u64,
     /// The version the feed placed it at; kept past that only while a pending record's
     /// after-image replays it.
     pub(crate) settled: Option<u64>,
@@ -46,6 +48,7 @@ impl Pending {
         }
         out.u64(self.authored);
         out.bytes(&self.tops);
+        out.u64(self.from);
         out.option(self.settled.as_ref(), &mut |out, version| out.u64(*version));
         out.option(self.image.as_ref(), &mut |out, image| image.write(out));
         out.finish()
@@ -62,6 +65,7 @@ impl Pending {
         }
         let authored = reader.u64()?;
         let tops = reader.bytes()?;
+        let from = reader.u64()?;
         let settled = reader.option(&mut |reader| reader.u64())?;
         let image = reader.option(&mut |reader| Value::read(reader))?;
         reader.finish()?;
@@ -72,6 +76,7 @@ impl Pending {
             resolved,
             authored,
             tops,
+            from,
             settled,
             image,
         })
@@ -92,12 +97,19 @@ pub(crate) struct Meta {
     /// The generation of its pages: a snapshot is staged under the next, and its last
     /// answer page switches to it (§6.2).
     pub(crate) generation: u32,
-    /// The version its next pages are written at: past every version its pages hold,
-    /// a snapshot's included, so no write lands on a row a version still reads.
+    /// Its canonical version, one a step: past every version its pages hold, a snapshot's
+    /// included, so no write lands on a row a version still reads.
     pub(crate) version: u64,
-    /// Its canonical tops, empty before it holds any: a plain text's `v2::Roots`, any other
-    /// kind's field tops (`v2::Field::persist`).
+    /// Its checkpoint's tops, empty before it holds any: a plain text's `v2::Roots`, any other
+    /// kind's field tops (`v2::Field::persist`). The canonical version is the checkpoint with
+    /// the steps logged past it replayed (`Step`).
     pub(crate) tops: Vec<u8>,
+    /// The version its checkpoint was written at.
+    pub(crate) checkpoint: u64,
+    /// The bytes of the steps logged since the checkpoint, and the bytes the checkpoint wrote:
+    /// the next is written once the first weighs as much as the second.
+    pub(crate) logged: u64,
+    pub(crate) cost: u64,
 }
 
 impl Meta {
@@ -112,6 +124,9 @@ impl Meta {
             generation: 0,
             version: 0,
             tops: Vec::new(),
+            checkpoint: 0,
+            logged: 0,
+            cost: 0,
         }
     }
 
@@ -126,6 +141,9 @@ impl Meta {
         out.u32(self.generation);
         out.u64(self.version);
         out.bytes(&self.tops);
+        out.u64(self.checkpoint);
+        out.u64(self.logged);
+        out.u64(self.cost);
         out.finish()
     }
 
@@ -140,6 +158,9 @@ impl Meta {
         let generation = reader.u32()?;
         let version = reader.u64()?;
         let tops = reader.bytes()?;
+        let checkpoint = reader.u64()?;
+        let logged = reader.u64()?;
+        let cost = reader.u64()?;
         reader.finish()?;
         Ok(Self {
             kind,
@@ -151,6 +172,9 @@ impl Meta {
             generation,
             version,
             tops,
+            checkpoint,
+            logged,
+            cost,
         })
     }
 }

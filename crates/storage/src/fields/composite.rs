@@ -18,6 +18,7 @@ use super::paged::Paged;
 use super::prefix::Prefix;
 use super::records::Records;
 use super::renames::Renames;
+use super::steps::{Item, Step};
 use super::writes::Writes;
 use super::Fed;
 use crate::error::StorageError;
@@ -70,13 +71,13 @@ impl Composite {
         meta: Meta,
         writer: Option<Writer>,
     ) -> Result<Self, StorageError> {
-        let paged = Paged::new(keys, prefix, meta.generation);
-        let canonical = if meta.tops.is_empty() {
-            Field::new(&meta.kind)
-        } else {
-            Field::open(&meta.kind, &paged, &meta.tops)
-        }
-        .map_err(engine)?;
+        let canonical = Self::version(
+            (keys, prefix),
+            &meta,
+            &meta.tops,
+            meta.checkpoint,
+            meta.version,
+        )?;
         let records = Records::open(keys, prefix)?;
         let saved = meta.encode();
         let mut field = Self {
@@ -93,6 +94,54 @@ impl Composite {
         field.weighed = (field.canonical.weight(), field.canonical.containers());
         field.fold(writer)?;
         Ok(field)
+    }
+
+    /// Canonical version `to`: the checkpoint at `from` its `tops` name, read from its pages,
+    /// with the steps logged past it through `to` replayed.
+    fn version(
+        (keys, prefix): (&Keys<'_>, &Prefix),
+        meta: &Meta,
+        tops: &[u8],
+        from: u64,
+        to: u64,
+    ) -> Result<Field, StorageError> {
+        let paged = Paged::new(keys, prefix, meta.generation);
+        let mut field = if tops.is_empty() {
+            Field::new(&meta.kind)
+        } else {
+            Field::open(&meta.kind, &paged, tops)
+        }
+        .map_err(engine)?;
+        for step in Step::read(keys, prefix, from, to)? {
+            Self::replay(&mut field, &step).map_err(engine)?;
+        }
+        Ok(field)
+    }
+
+    /// One logged step on `field`, as its answer page applied it.
+    fn replay(field: &mut Field, step: &Step) -> Result<(), sequence::Error> {
+        for item in &step.items {
+            match item {
+                Item::Apply { seq, owner, ops } => {
+                    for (index, op) in ops.iter().enumerate() {
+                        let tag = Tag::new(*seq, u32::try_from(index).unwrap_or(u32::MAX));
+                        field.apply(op, tag, *owner)?;
+                    }
+                }
+                Item::Place {
+                    placing,
+                    minter,
+                    clock,
+                    edits,
+                } => {
+                    field.place(edits, placing, &mut Mint::new(*minter, *clock))?;
+                }
+            }
+        }
+        if let Some(writer) = step.author {
+            field.expire(writer, step.pin)?;
+        }
+        field.purge(step.pin)
     }
 
     /// The overlay again: the canonical version with every pending record folded on in counter
@@ -171,11 +220,8 @@ impl Composite {
             let group = &counters[from..to];
             let mut field = if on == self.meta.version {
                 self.canonical.clone()
-            } else if first.tops.is_empty() {
-                Field::new(&self.meta.kind).map_err(engine)?
             } else {
-                let paged = Paged::new(keys, prefix, self.meta.generation);
-                Field::open(&self.meta.kind, &paged, &first.tops).map_err(engine)?
+                Self::version((keys, prefix), &self.meta, &first.tops, first.from, on)?
             };
             let mut wanted = group.iter().peekable();
             for (at, held) in self.records.all() {
@@ -237,13 +283,13 @@ impl Composite {
         Ok(())
     }
 
-    /// The oldest canonical version a pending record without a kept after-image was authored on:
-    /// its pages stay, and so does every record placed after it.
+    /// The oldest checkpoint a pending record without a kept after-image stands on: its pages
+    /// stay, and so do the steps logged past it.
     fn retained(&self) -> Option<u64> {
         self.records
             .all()
             .filter(|(_, held)| held.pending() && held.image.is_none())
-            .map(|(_, held)| held.authored)
+            .map(|(_, held)| held.from)
             .min()
     }
 
@@ -353,6 +399,7 @@ impl Composite {
                 resolved: resolved.clone(),
                 authored: self.meta.version,
                 tops: self.meta.tops.clone(),
+                from: self.meta.checkpoint,
                 ..Pending::default()
             },
         );
@@ -502,7 +549,8 @@ impl Composite {
     }
 
     /// Write the canonical version's changed pages at the field's next version and its tops to
-    /// the meta: one canonical step.
+    /// the meta: one canonical step, and a checkpoint. The steps logged before it go but those
+    /// a pending record's after-image replays.
     fn persist(
         &mut self,
         keys: &Keys<'_>,
@@ -516,7 +564,29 @@ impl Composite {
             .canonical
             .persist(&mut paged, &mut Hashes::default())
             .map_err(engine)?;
-        paged.finish(staged, self.retained())
+        self.meta.checkpoint = self.meta.version;
+        self.meta.logged = 0;
+        self.meta.cost = paged.weight();
+        let retained = self.retained();
+        Step::clear(prefix, staged, retained.unwrap_or(self.meta.version));
+        paged.finish(staged, retained)
+    }
+
+    /// One answer page's step: logged past the checkpoint while the steps since it weigh less
+    /// than it did, else written as the next checkpoint.
+    fn step(
+        &mut self,
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        staged: &mut Writes,
+        step: &Step,
+    ) -> Result<(), StorageError> {
+        if self.meta.logged >= self.meta.cost {
+            return self.persist(keys, prefix, staged);
+        }
+        self.meta.version += 1;
+        self.meta.logged += step.put(prefix, staged, self.meta.version);
+        Ok(())
     }
 
     /// Install one answer page of canonical entries (§6.2), as a text's are (`shared::answer`):
@@ -535,6 +605,10 @@ impl Composite {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
+        let mut step = Step {
+            author,
+            ..Step::default()
+        };
         for entry in entries {
             if entry.seq <= self.meta.seq {
                 continue;
@@ -545,7 +619,7 @@ impl Composite {
                     answer: entry.seq,
                 });
             }
-            match self.entry(author, entry, heads, &mut own) {
+            match self.entry(author, entry, heads, (&mut own, &mut step.items)) {
                 Ok(()) => {}
                 Err(sequence::Error::Mismatch(what)) => return Ok(Fed::Mismatch(what)),
                 Err(error) => return Err(engine(error)),
@@ -582,7 +656,8 @@ impl Composite {
             self.canonical.expire(writer, pin).map_err(engine)?;
         }
         self.canonical.purge(pin).map_err(engine)?;
-        self.persist(keys, prefix, staged)?;
+        step.pin = pin;
+        self.step(keys, prefix, staged, &step)?;
         self.prune(prefix, staged);
         self.fold(author)?;
         Ok(applied(own))
@@ -594,7 +669,7 @@ impl Composite {
         author: Option<Writer>,
         entry: &Entry,
         heads: &BTreeMap<u64, Own>,
-        own: &mut Vec<u64>,
+        (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
         if entry.resolved.is_empty() && !entry.ops.is_empty() {
             return Err(sequence::Error::mismatch(
@@ -602,7 +677,7 @@ impl Composite {
             ));
         }
         let Some(writer) = author else {
-            return self.apply(entry, entry.head_of.map(|(of, _)| of));
+            return self.apply(entry, entry.head_of.map(|(of, _)| of), items);
         };
         if entry.writer == writer {
             if let Some(held) = self.records.pending(entry.counter) {
@@ -616,7 +691,14 @@ impl Composite {
                     names: true,
                 };
                 let (edits, clock) = (held.resolved.clone(), held.clock);
-                return self.own(&edits, &placing, Mint::new(writer, clock), entry);
+                self.own(&edits, &placing, Mint::new(writer, clock), entry)?;
+                items.push(Item::Place {
+                    placing,
+                    minter: writer,
+                    clock,
+                    edits,
+                });
+                return Ok(());
             }
         }
         if let Some((of, counter)) = entry.head_of.filter(|(of, _)| *of == writer) {
@@ -637,10 +719,17 @@ impl Composite {
                     names: true,
                 };
                 let mint = Mint::new(head.writer, head.clock);
-                return self.own(&head.resolved.clone(), &placing, mint, entry);
+                self.own(&head.resolved, &placing, mint, entry)?;
+                items.push(Item::Place {
+                    placing,
+                    minter: head.writer,
+                    clock: head.clock,
+                    edits: head.resolved.clone(),
+                });
+                return Ok(());
             }
         }
-        self.apply(entry, entry.head_of.map(|(of, _)| of))
+        self.apply(entry, entry.head_of.map(|(of, _)| of), items)
     }
 
     /// This writer's own record or Head placed on its branch, which must give the entry's ops.
@@ -667,11 +756,21 @@ impl Composite {
     }
 
     /// Another writer's entry by its ids.
-    fn apply(&mut self, entry: &Entry, owner: Option<Writer>) -> Result<(), sequence::Error> {
+    fn apply(
+        &mut self,
+        entry: &Entry,
+        owner: Option<Writer>,
+        items: &mut Vec<Item>,
+    ) -> Result<(), sequence::Error> {
         for (index, op) in entry.resolved.iter().enumerate() {
             let tag = Tag::new(entry.seq, u32::try_from(index).unwrap_or(u32::MAX));
             self.canonical.apply(op, tag, owner)?;
         }
+        items.push(Item::Apply {
+            seq: entry.seq,
+            owner,
+            ops: entry.resolved.clone(),
+        });
         Ok(())
     }
 
@@ -747,6 +846,10 @@ impl Composite {
         self.meta.seq = seq;
         self.meta.tops = tops.to_vec();
         self.meta.version = self.meta.version.max(stage.version).max(seq);
+        self.meta.checkpoint = self.meta.version;
+        self.meta.logged = 0;
+        self.meta.cost = 0;
+        Step::clear(prefix, staged, u64::MAX);
         staging.stamp(self.meta.version);
         staging.drop_generation(old);
         staging.finish(staged, None)?;

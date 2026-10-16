@@ -1,4 +1,6 @@
-use sequence::v2::{EditForm, Hashes, Interval, OpForm, Range, Tag, TextEdit, TextOp, Under};
+use sequence::v2::{
+    EditForm, Hashes, Interval, OpForm, Placing, Range, Tag, TextEdit, TextOp, Under,
+};
 use sequence::{v2, Edit, Id, Kind, Record, Step, Writer};
 use value::{Object, Value};
 
@@ -7,6 +9,7 @@ use super::meta::{Kept, Meta, Pending, Replica, Status, Unsent};
 use super::paged::Paged;
 use super::prefix::Prefix;
 use super::records::Records;
+use super::steps::{Item, Step as Logged};
 use super::writes::Writes;
 use crate::error::StorageError;
 use crate::keyspace::fields::Place;
@@ -76,6 +79,7 @@ impl Samples {
             Table::FieldRecords => Self::record(keys),
             Table::FieldPending => Self::pending(keys),
             Table::FieldPins => keys.field_pin_write(IDENTITY, "body", Some(7)),
+            Table::FieldSteps => Self::steps(keys),
             Table::FieldReplica => {
                 for (writer, reclaimed) in
                     [(Some(Writer::replica("replica")), Some(3)), (None, None)]
@@ -111,6 +115,9 @@ impl Samples {
                 meta.generation = 2;
                 meta.version = 5;
                 meta.tops = vec![1, 2, 3];
+                meta.checkpoint = 4;
+                meta.logged = 40;
+                meta.cost = 900;
             }
             keys.write(prefix.meta, meta.encode());
         }
@@ -231,6 +238,7 @@ impl Samples {
                 resolved: Self::resolved(),
                 authored: 2,
                 tops: vec![1, 2, 3],
+                from: 1,
                 settled: Some(5),
                 image: Some(Value::String("ab".to_owned())),
             },
@@ -269,6 +277,48 @@ impl Samples {
                 ..Pending::default()
             },
         );
+        staged.apply(keys);
+        Ok(())
+    }
+
+    /// Steps past a checkpoint: one of another writer's entry and an own record's placement
+    /// by a replica, and one with neither author nor items.
+    fn steps(keys: &mut Keys<'_>) -> Result<(), StorageError> {
+        let prefix = Self::prefix(keys, "body")?;
+        let mut staged = Writes::default();
+        let writer = Writer::replica("replica");
+        let step = Logged {
+            author: Some(writer),
+            pin: 3,
+            items: vec![
+                Item::Apply {
+                    seq: 4,
+                    owner: Some(writer),
+                    ops: vec![v2::Op {
+                        path: Vec::new(),
+                        form: OpForm::Text(TextOp::Delete(Interval {
+                            first: Self::id(1),
+                            last: Self::id(2),
+                        })),
+                    }],
+                },
+                Item::Place {
+                    placing: Placing {
+                        writer,
+                        base: 3,
+                        pin: 2,
+                        seq: 5,
+                        own: true,
+                        names: true,
+                    },
+                    minter: writer,
+                    clock: 4,
+                    edits: Self::resolved(),
+                },
+            ],
+        };
+        step.put(&prefix, &mut staged, 5);
+        Logged::default().put(&prefix, &mut staged, 6);
         staged.apply(keys);
         Ok(())
     }

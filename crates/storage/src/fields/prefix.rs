@@ -10,6 +10,7 @@ pub(crate) struct Prefix {
     pub(crate) view: Vec<u8>,
     pub(crate) gone: Vec<u8>,
     pub(crate) pending: Vec<u8>,
+    pub(crate) steps: Vec<u8>,
 }
 
 impl Prefix {
@@ -64,7 +65,13 @@ impl Prefix {
     }
 
     /// Every range a field's records sit in but its meta.
-    pub(crate) fn ranges(&self) -> [&Vec<u8>; 4] {
-        [&self.order, &self.view, &self.gone, &self.pending]
+    pub(crate) fn ranges(&self) -> [&Vec<u8>; 5] {
+        [
+            &self.order,
+            &self.view,
+            &self.gone,
+            &self.pending,
+            &self.steps,
+        ]
     }
 }

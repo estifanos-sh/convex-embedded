@@ -18,6 +18,7 @@ mod records;
 mod renames;
 mod samples;
 mod shared;
+mod steps;
 mod writes;
 
 use sequence::{Kind, Record, Writer};

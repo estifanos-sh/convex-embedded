@@ -1615,7 +1615,14 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
             }
             catch_up(&mut device, &mut deployment, &mut run, 64)?;
         }
+        let path = device.path.clone();
         let typed = held(device.store);
+        let (again, again_peak) = super::memory::reopen_cost(&mut || {
+            let device = Device::reopened(&path, name)?;
+            device.store.fields().bind(device.writer)?;
+            device.value()?;
+            Ok(device.store)
+        })?;
 
         let mut pending = Vec::new();
         for keep in [8, 64] {
@@ -1670,14 +1677,17 @@ pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
         let entries = entries.max(1);
         println!(
             "{name} items={items}: resident {:.2} MiB open, {:.2} MiB after 100 writes, {:.2} / \
-             {:.2} MiB at 8 / 64 pending; open {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, \
-             {} bytes an entry; snapshot {} pages, install {:.1} ms, peak {:.2} MiB ({})",
+             {:.2} MiB at 8 / 64 pending; open {:.1} ms, peak {:.2} MiB; open after the writes \
+             {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, {} bytes an entry; snapshot {} \
+             pages, install {:.1} ms, peak {:.2} MiB ({})",
             mib(opened),
             mib(typed),
             mib(pending[0]),
             mib(pending[1]),
             open.as_secs_f64() * 1e3,
             mib(peak),
+            again.as_secs_f64() * 1e3,
+            mib(again_peak),
             nanos / u128::from(entries) / 1000,
             blocks / entries,
             bytes / entries,

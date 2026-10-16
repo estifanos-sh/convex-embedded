@@ -1401,10 +1401,15 @@ expected ids, then the root), its own pending records, and for a plain text its 
 snapshot page by page under the field's next generation and swaps it in once the root checks,
 carrying its pending records over (the ones the open holds leave, the rest are authored again on
 the snapshot), and re-roots whenever nothing is pending (`crates/storage/src/fields`). A field of
-any kind but a plain text is stored as one checkpoint of its canonical state, never above the
-oldest base a pending record stands on, and every entry past it, which an open replays; a new
-checkpoint is written once the entries since the last weigh as much as it, so an answer page or a
-write stores what it changed, never the whole state.
+every kind is stored as one checkpoint of its canonical version (its pages and tops) and the steps
+past it (`[FieldSteps]`, `fields/steps.rs`): each answer page's entries as they changed the
+canonical version (another writer's ops by id, an own record or Head with the placing and mint it
+was placed with) and the pin its expiry and purge ran at, which an open replays on the
+checkpoint. A new checkpoint is written once the steps since the last weigh as much as it wrote,
+so an answer page stores what its entries changed, never the pages they dirty, and an open replays
+at most one checkpoint's weight. A pending record's lazy after-image reads the checkpoint its
+version stood on and the steps through that version; that checkpoint's pages and steps stay until
+no such record names it.
 
 A revision restore is a write, never a reinstated history: a revision holds values, a restore
 patches them over the row as the restoring mutation's record, and the field's log keeps every
