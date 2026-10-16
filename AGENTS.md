@@ -1108,7 +1108,10 @@ fence with nothing appended since the last sync syncs nothing, so one sync answe
 drained queue. Maintenance only orders its writes (the log before the manifest naming the next, a
 segment before the manifest naming it, a manifest before the files it retires). A fold at the
 file bound waits on the merges under way. A close finishes the merges under way, so no merge begun is
-written again from its start once the store reopens. The engine sizes the file bound to the store's depth, four
+written again from its start once the store reopens. A fold is a merge whose newest source is the frozen
+memtable: it takes in the newest segments the tier rule would merge it with, while its work stays
+within what the commits filling the next log pay at their pace, so no segment is written only to
+be merged at once. The engine sizes the file bound to the store's depth, four
 segments and merge outputs per level, within what its files hold: every host's store is a pool of 48 files
 (in the browser, OPFS sync access handles), reused rather than created and unlinked by each fold
 and merge, two of them the file arenas (`Options::reserved`), which leaves the engine enough for a

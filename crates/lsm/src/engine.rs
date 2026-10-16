@@ -138,15 +138,18 @@ pub struct Engine {
 /// mirrored in `State` by what a wake reads of it.
 #[derive(Default)]
 struct Work {
-    fold: Option<Fold>,
+    fold: Option<Job>,
     /// Newest run first, as `State::merges`.
     jobs: Vec<Job>,
 }
 
 /// A merge under way: its run's segments, the segment it writes, and the last key written, where
 /// the next slice resumes. The run stays contiguous in the manifest, which grows only at its front
-/// while the merge runs, and the output is named by no manifest until it is whole.
+/// while the merge runs, and the output is named by no manifest until it is whole. A fold is the
+/// merge whose newest source is the frozen memtable, before the newest segments it takes in.
 struct Job {
+    /// The frozen memtable a fold writes.
+    mem: Option<Mem>,
     /// Newest first.
     members: Vec<Arc<Segment>>,
     /// Whether the run reaches the oldest segment, so its deletions go.
@@ -177,17 +180,12 @@ struct Frozen {
     log: Log,
     mem: Mem,
     generation: u64,
-    /// Bytes of the memtable's entries the fold has written.
+    /// The newest segments the fold takes in, which its segment replaces.
+    taken: usize,
+    /// Bytes of work the fold stands for, so what remains is `total - read`.
+    total: u64,
+    /// Bytes of the fold's entries written.
     read: u64,
-}
-
-/// The segment a fold is writing, and the last key it wrote, where the next slice resumes.
-struct Fold {
-    builder: Builder,
-    after: Option<Vec<u8>>,
-    read: u64,
-    /// Whether every entry is written, leaving the segment's table to write.
-    exhausted: bool,
 }
 
 pub(crate) struct State {
@@ -268,9 +266,11 @@ impl Engine {
                     },
                 )
                 .map(|log| Frozen {
+                    total: mem.memtable.work(),
                     log,
                     mem,
                     generation,
+                    taken: 0,
                     read: 0,
                 })
             })
@@ -605,7 +605,7 @@ impl Engine {
     /// and the newest run, so it costs the merges under way and the file bound, never the store.
     pub(crate) fn pending(&self, state: &State) -> u64 {
         let folding = match &state.frozen {
-            Some(frozen) => frozen.log.size().saturating_sub(frozen.read).max(1),
+            Some(frozen) => frozen.total.saturating_sub(frozen.read).max(1),
             None if self.called(state) => state.log.size().max(1),
             None => 0,
         };
@@ -615,8 +615,9 @@ impl Engine {
             .map(|run| run.total.saturating_sub(run.read).max(1))
             .sum::<u64>();
         let free = Self::free(state);
-        let planned =
-            Self::tier(free).map_or(0, |run| free[run].iter().map(|segment| segment.work).sum());
+        let planned = Self::planned(free).map_or(0, |end| {
+            free[..end].iter().map(|segment| segment.work).sum()
+        });
         folding + merging + planned
     }
 
@@ -655,7 +656,7 @@ impl Engine {
     }
 
     pub(crate) fn merging(state: &State) -> bool {
-        !state.merges.is_empty() || Self::tier(Self::free(state)).is_some()
+        !state.merges.is_empty() || Self::planned(Self::free(state)).is_some()
     }
 
     /// Plans a merge of the newest run when the segments call for one, then writes up to
@@ -677,8 +678,10 @@ impl Engine {
         Ok(budget - left)
     }
 
-    /// The newest segments, those newer than every merge under way.
+    /// The newest segments a merge may take: newer than every merge under way, and past those
+    /// the fold under way takes in.
     fn free(state: &State) -> &[Arc<Segment>] {
+        let start = state.frozen.as_ref().map_or(0, |frozen| frozen.taken);
         let end = state
             .merges
             .first()
@@ -689,7 +692,7 @@ impl Engine {
                     .position(|segment| segment.id == run.first)
             })
             .unwrap_or(state.segments.len());
-        &state.segments[..end]
+        &state.segments[start..end.max(start)]
     }
 
     /// Drops every merge under way: their outputs are named by no manifest, and later plans start
@@ -704,14 +707,6 @@ impl Engine {
         }
     }
 
-    /// The id the next segment written takes, reserved.
-    fn reserve(&self) -> Result<u64, Error> {
-        let mut state = self.state()?;
-        let id = state.next;
-        state.next += 1;
-        Ok(id)
-    }
-
     fn plan(&self, work: &mut Work) -> Result<(), Error> {
         let (members, oldest, id) = {
             let mut state = self.state()?;
@@ -719,22 +714,50 @@ impl Engine {
                 return Ok(());
             }
             let free = Self::free(&state);
-            let Some(run) = Self::tier(free) else {
+            let Some(end) = Self::planned(free) else {
                 return Ok(());
             };
-            let members = free[run.clone()].to_vec();
-            let oldest = state.merges.is_empty() && run.end == state.segments.len();
+            let members = free[..end].to_vec();
+            let oldest = state.merges.is_empty()
+                && state.segments.last().map(|segment| segment.id) == Some(members[end - 1].id);
             let id = state.next;
             state.next += 1;
             (members, oldest, id)
         };
+        let job = self.job(None, members, oldest, id)?;
+        // No step but this one moves the segments, so the run planned above still stands.
+        self.state()?.merges.insert(
+            0,
+            Run {
+                first: job.members[0].id,
+                total: job.members.iter().map(|segment| segment.work).sum(),
+                read: 0,
+            },
+        );
+        work.jobs.insert(0, job);
+        Ok(())
+    }
+
+    /// The merge of `mem`, when it folds one, and `members` into segment `id`: its deletions go
+    /// when the run reaches the oldest segment, and are kept in its table otherwise.
+    fn job(
+        &self,
+        mem: Option<Mem>,
+        members: Vec<Arc<Segment>>,
+        oldest: bool,
+        id: u64,
+    ) -> Result<Job, Error> {
         let mut ranges = Ranges::default();
         if !oldest {
+            if let Some(mem) = &mem {
+                ranges.extend(&mem.ranges.merged);
+            }
             for segment in &members {
                 ranges.extend(segment.ranges());
             }
         }
-        let keys = members.iter().map(|segment| segment.keys()).sum();
+        let keys = mem.as_ref().map_or(0, |mem| mem.memtable.len())
+            + members.iter().map(|segment| segment.keys()).sum::<usize>();
         let builder = match Builder::open(self.io.as_ref(), &self.name, id, keys) {
             Ok(builder) => builder,
             Err(error) => {
@@ -742,30 +765,19 @@ impl Engine {
                 return Err(error);
             }
         };
-        // No step but this one moves the segments, so the run planned above still stands.
-        self.state()?.merges.insert(
-            0,
-            Run {
-                first: members[0].id,
-                total: members.iter().map(|segment| segment.work).sum(),
-                read: 0,
-            },
-        );
-        let readers = members.iter().map(|_| Reader::new(members.len())).collect();
-        work.jobs.insert(
-            0,
-            Job {
-                members,
-                oldest,
-                ranges,
-                readers,
-                builder,
-                after: None,
-                read: 0,
-                exhausted: false,
-            },
-        );
-        Ok(())
+        let sources = members.len() + usize::from(mem.is_some());
+        let readers = members.iter().map(|_| Reader::new(sources)).collect();
+        Ok(Job {
+            mem,
+            members,
+            oldest,
+            ranges,
+            readers,
+            builder,
+            after: None,
+            read: 0,
+            exhausted: false,
+        })
     }
 
     /// Writes up to `budget` bytes of the newest merge's output, resuming past the last key it
@@ -838,14 +850,16 @@ impl Engine {
         let finished = job.exhausted || {
             let resume = job.after.take();
             let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-            let sources = members
-                .iter()
-                .zip(job.readers.iter_mut())
-                .map(|(segment, reader)| {
-                    segment.range(lower, Bound::Unbounded, false, reader, Admit::Pass)
-                })
-                .collect();
-            let shadows = members.iter().map(|segment| segment.ranges()).collect();
+            let mut sources = Vec::with_capacity(members.len() + 1);
+            let mut shadows = Vec::with_capacity(members.len() + 1);
+            if let Some(mem) = &job.mem {
+                sources.push(mem.source(lower, Bound::Unbounded, false, u64::MAX));
+                shadows.push(&mem.ranges.merged);
+            }
+            for (segment, reader) in members.iter().zip(job.readers.iter_mut()) {
+                sources.push(segment.range(lower, Bound::Unbounded, false, reader, Admit::Pass));
+                shadows.push(segment.ranges());
+            }
             let mut merged = Merge::new(sources, shadows, false);
             let mut last = Vec::new();
             let exhausted = loop {
@@ -943,10 +957,13 @@ impl Engine {
         let mut log = Log::open(io, &name, next.first, &mut |_| {})?;
         log.inherit(&state.log);
         let retired = std::mem::replace(&mut state.manifest, next);
+        let mem = std::mem::take(&mut state.live);
         Ok(state.frozen.replace(Frozen {
+            total: mem.memtable.work(),
             log: std::mem::replace(&mut state.log, log),
-            mem: std::mem::take(&mut state.live),
+            mem,
             generation: retired.generation,
+            taken: 0,
             read: 0,
         }))
     }
@@ -963,10 +980,11 @@ impl Engine {
 
     /// Writes up to about `budget` bytes of the frozen log's fold, or freezes the live log when
     /// it calls for one, starting a fold when none is under way; once the segment is whole,
-    /// publishes it in the frozen log's place and deletes that log. Answers the work done and
-    /// where the fold stands. A failed fold deletes its segment and starts over at the next step.
+    /// publishes it in the place of the frozen log and the segments it took in, and deletes that
+    /// log. Answers the work done and where the fold stands. A failed fold deletes its segment and
+    /// starts over at the next step.
     fn fold_step(&self, work: &mut Work, budget: usize) -> Result<(usize, Progress), Error> {
-        let mem = {
+        let planned = {
             let mut state = self.state()?;
             if state.frozen.is_none() && self.called(&state) {
                 // A freeze's syncs are a step's worth of work: the fold starts at the next.
@@ -975,68 +993,62 @@ impl Engine {
                 self.publish(&mut state);
                 return Ok((0, Progress::Pending));
             }
-            let Some(frozen) = &state.frozen else {
+            if state.frozen.is_none() {
                 return Ok((0, Progress::Done));
-            };
-            if work.fold.is_none() && self.held(&state) {
-                return Ok((0, Progress::Held));
             }
-            frozen.mem.clone()
+            if work.fold.is_some() {
+                None
+            } else if self.held(&state) {
+                return Ok((0, Progress::Held));
+            } else {
+                self.fold_plan(&mut state)
+            }
         };
-        let sliced = self.fold_slice(work, &mem, budget);
+        let sliced = match planned {
+            Some((mem, members, oldest, id)) => self
+                .job(Some(mem), members, oldest, id)
+                .map(|job| work.fold = Some(job)),
+            None => Ok(()),
+        }
+        .and_then(|()| match work.fold.as_mut() {
+            Some(job) => self.slice_job(job, budget),
+            None => Ok((0, false)),
+        });
         let mut state = self.state()?;
         let failed = match sliced {
-            Ok((done, None)) => {
-                if let (Some(frozen), Some(fold)) = (state.frozen.as_mut(), &work.fold) {
-                    frozen.read = fold.read;
+            Ok((done, false)) => {
+                if let (Some(frozen), Some(job)) = (state.frozen.as_mut(), &work.fold) {
+                    frozen.read = job.read;
                 }
                 return Ok((done, Progress::Pending));
             }
-            Ok((done, Some(segment))) => {
-                let segments = std::iter::once(segment.id)
-                    .chain(state.manifest.segments.iter().copied())
-                    .collect();
-                // A live log that already calls for a fold is frozen in the publish that names
-                // this one's segment, saving that publish's sync.
-                let again = self.called(&state);
-                let published = if again {
-                    self.freeze(&mut state, segments)
-                } else {
-                    let next = Manifest {
-                        version: state.manifest.version + 1,
-                        generation: state.manifest.generation,
-                        first: state.manifest.first,
-                        frozen: None,
-                        segments,
-                    };
-                    state.slots.publish(&next).map(|()| {
-                        state.manifest = next;
-                        state.frozen.take()
-                    })
-                };
-                match published {
-                    Ok(retired) => {
-                        state.segments.insert(0, Arc::new(segment));
-                        self.publish(&mut state);
-                        drop(state);
-                        if let Some(frozen) = retired {
-                            self.io.retire(&Log::name(&self.name, frozen.generation))?;
+            Ok((done, true)) => match work.fold.take() {
+                Some(job) => {
+                    let id = job.builder.id();
+                    match job.builder.finish(&self.cache) {
+                        Ok(segment) => match self.fold_publish(&mut state, segment) {
+                            Ok(retired) => {
+                                drop(state);
+                                if let Some(frozen) = retired {
+                                    self.io.retire(&Log::name(&self.name, frozen.generation))?;
+                                }
+                                return Ok((done, Progress::Done));
+                            }
+                            Err(error) => error,
+                        },
+                        Err(error) => {
+                            self.io.retire(&Segment::name(&self.name, id)).ok();
+                            error
                         }
-                        return Ok((done, Progress::Done));
-                    }
-                    Err(error) => {
-                        if error != Error::Indeterminate {
-                            self.io.retire(&Segment::name(&self.name, segment.id)).ok();
-                        }
-                        error
                     }
                 }
-            }
+                None => return Ok((done, Progress::Done)),
+            },
             Err(error) => {
-                if let Some(fold) = work.fold.take() {
+                if let Some(job) = work.fold.take() {
                     if error != Error::Indeterminate {
                         self.io
-                            .retire(&Segment::name(&self.name, fold.builder.id()))
+                            .retire(&Segment::name(&self.name, job.builder.id()))
                             .ok();
                     }
                 }
@@ -1045,94 +1057,111 @@ impl Engine {
         };
         if let Some(frozen) = state.frozen.as_mut() {
             frozen.read = 0;
+            frozen.taken = 0;
+            frozen.total = frozen.mem.memtable.work();
         }
         Err(failed)
     }
 
-    /// [`Self::fold_step`]'s writing, outside the state lock: answers the work done and, once the
-    /// fold is whole, its segment.
-    fn fold_slice(
-        &self,
-        work: &mut Work,
-        mem: &Mem,
-        budget: usize,
-    ) -> Result<(usize, Option<Segment>), Error> {
-        if work.fold.is_none() {
-            let id = self.reserve()?;
-            let builder = match Builder::open(self.io.as_ref(), &self.name, id, mem.memtable.len())
-            {
-                Ok(builder) => builder,
-                Err(error) => {
-                    self.io.retire(&Segment::name(&self.name, id)).ok();
-                    return Err(error);
-                }
-            };
-            work.fold = Some(Fold {
-                builder,
-                after: None,
-                read: 0,
-                exhausted: false,
-            });
-        }
-        let Some(fold) = work.fold.as_mut() else {
-            return Ok((0, None));
+    /// Plans the frozen log's fold: it takes in the newest free segments the tier rule merges it
+    /// with, when its work stays within what the commits filling the next log pay at their pace,
+    /// so the fold ends about when that log calls for the next, and no segment is written only to
+    /// be merged at once. Otherwise it takes in none, and the merge follows the fold. Answers its
+    /// memtable, the segments it takes in, whether they reach the oldest, and its segment's id.
+    fn fold_plan(&self, state: &mut State) -> Option<(Mem, Vec<Arc<Segment>>, bool, u64)> {
+        let pace = self.pace(state);
+        let free = Self::free(state);
+        let frozen = state.frozen.as_ref()?;
+        let own = frozen.mem.memtable.work();
+        let joined = Self::tier(own, free);
+        let total = own
+            + free[..joined]
+                .iter()
+                .map(|segment| segment.work)
+                .sum::<u64>();
+        let taken = if total <= own.saturating_mul(pace) {
+            joined
+        } else {
+            0
         };
-        let mut done: usize = 0;
-        if !fold.exhausted {
-            let resume = fold.after.take();
-            let mut last = Vec::new();
-            let mut exhausted = true;
-            let builder = &mut fold.builder;
-            let read = &mut fold.read;
-            mem.walk(resume.as_deref(), &mut |key, value| {
-                let cost = key.len() + value.map_or(0, <[u8]>::len) + 9;
-                if done > 0 && done.saturating_add(cost) > budget {
-                    exhausted = false;
-                    return Ok(false);
-                }
-                builder.push(key, value)?;
-                done += cost;
-                *read += cost as u64;
-                last.clear();
-                last.extend_from_slice(key);
-                Ok(true)
-            })?;
-            fold.after = if done > 0 { Some(last) } else { resume };
-            fold.exhausted = exhausted;
-            if !exhausted {
-                return Ok((done, None));
-            }
+        let members = free[..taken].to_vec();
+        let mem = frozen.mem.clone();
+        let oldest = taken > 0 && taken == state.segments.len() && state.merges.is_empty();
+        let id = state.next;
+        state.next += 1;
+        if let Some(frozen) = state.frozen.as_mut() {
+            frozen.taken = taken;
+            frozen.total = own + members.iter().map(|segment| segment.work).sum::<u64>();
         }
-        let (sealed, whole) = fold
-            .builder
-            .seal(&mem.ranges.merged, budget.saturating_sub(done))?;
-        done += sealed;
-        if !whole {
-            return Ok((done, None));
-        }
-        match work.fold.take() {
-            Some(fold) => Ok((done, Some(fold.builder.finish(&self.cache)?))),
-            None => Ok((done, None)),
-        }
+        Some((mem, members, oldest, id))
     }
 
-    /// The newest segments to merge: the longest newest run whose work reaches half the next older
-    /// segment's, when that is at least two. Afterwards every segment holds more than twice the
-    /// bytes of all newer ones together, so a store keeps at most log3(bytes / fold) + 1 segments
-    /// whatever the sizes of its folds, and rewrites each byte about as often. A run must only
-    /// reach half: one that had to reach the whole would never merge a fold slightly smaller than
-    /// the one before, and a store of shrinking folds would keep one segment per fold.
-    fn tier(segments: &[Arc<Segment>]) -> Option<std::ops::Range<usize>> {
-        let mut total = segments.first()?.work;
-        let mut end = 1;
-        while let Some(older) = segments.get(end) {
-            if total.saturating_mul(2) < older.work {
-                break;
+    /// Publishes a whole fold's segment in the place of the frozen log and the segments it took
+    /// in, and answers that log, which the caller deletes. A live log that already calls for a
+    /// fold is frozen in the same publish, saving its sync.
+    fn fold_publish(&self, state: &mut State, segment: Segment) -> Result<Option<Frozen>, Error> {
+        let taken = state.frozen.as_ref().map_or(0, |frozen| frozen.taken);
+        let segments = std::iter::once(segment.id)
+            .chain(state.manifest.segments[taken..].iter().copied())
+            .collect();
+        let published = if self.called(state) {
+            self.freeze(state, segments)
+        } else {
+            let next = Manifest {
+                version: state.manifest.version + 1,
+                generation: state.manifest.generation,
+                first: state.manifest.first,
+                frozen: None,
+                segments,
+            };
+            state.slots.publish(&next).map(|()| {
+                state.manifest = next;
+                state.frozen.take()
+            })
+        };
+        let retired = match published {
+            Ok(retired) => retired,
+            Err(error) => {
+                if error != Error::Indeterminate {
+                    self.io.retire(&Segment::name(&self.name, segment.id)).ok();
+                }
+                return Err(error);
             }
-            total += older.work;
-            end += 1;
-        }
-        (end >= 2).then_some(0..end)
+        };
+        let replaced = state
+            .segments
+            .splice(..taken, std::iter::once(Arc::new(segment)));
+        state.retired.extend(replaced);
+        self.publish(state);
+        Ok(retired)
+    }
+
+    /// How many of the `older` segments, newest first, a run whose newest work is `work` takes
+    /// in: each joins while the run before it reaches half its work. A merge of the newest run
+    /// leaves every segment holding more than twice the bytes of all newer ones together, so a
+    /// store keeps at most log3(bytes / fold) + 1 segments whatever the sizes of its folds, and
+    /// rewrites each byte about as often. A run must only reach half: one that had to reach the
+    /// whole would never merge a fold slightly smaller than the one before, and a store of
+    /// shrinking folds would keep one segment per fold.
+    fn tier(work: u64, older: &[Arc<Segment>]) -> usize {
+        let mut total = work;
+        older
+            .iter()
+            .take_while(|segment| {
+                let joins = total.saturating_mul(2) >= segment.work;
+                if joins {
+                    total += segment.work;
+                }
+                joins
+            })
+            .count()
+    }
+
+    /// The end of the newest run of `free` to merge, when it holds two segments at least.
+    fn planned(free: &[Arc<Segment>]) -> Option<usize> {
+        let (newest, older) = free.split_first()?;
+        let joined = Self::tier(newest.work, older);
+        (joined > 0).then_some(joined + 1)
     }
 
     /// Captures the log's end as the close target, makes every commit to it durable, and

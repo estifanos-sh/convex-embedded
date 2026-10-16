@@ -14,9 +14,6 @@ use crate::range::{Layer, Ranges};
 use crate::segment::{Reach, Reader, Run, Segment};
 use crate::Error;
 
-/// What a fold's walk hands each entry to, its value `None` for a deletion: whether to go on.
-pub(crate) type Fold<'a> = dyn FnMut(&[u8], Option<&[u8]>) -> Result<bool, Error> + 'a;
-
 /// A range deletion `[lower, upper)` and the stamp of its operation.
 type Deletion = (Box<[u8]>, Box<[u8]>, u64);
 
@@ -96,24 +93,6 @@ impl Mem {
         } else {
             Found::Silent
         }
-    }
-
-    /// Every entry past `lower` (all with `None`), ascending, its value `None` for a deletion,
-    /// until `visit` answers false, as a fold writes them: the newest version of each key, read
-    /// into buffers the walk reuses.
-    pub(crate) fn walk(&self, lower: Option<&[u8]>, visit: &mut Fold<'_>) -> Result<(), Error> {
-        let memtable = &*self.memtable;
-        let ranges = &*self.ranges;
-        let mut value = Vec::new();
-        memtable.walk(lower, u64::MAX, &mut |key, spot| {
-            let (at, write) = memtable.stamp(spot);
-            if !write || ranges.hides(key, at) {
-                return visit(key, None);
-            }
-            value.clear();
-            memtable.value(spot, &mut value);
-            visit(key, Some(&value))
-        })
     }
 
     /// Its entries a reader at `stamp` sees within the bounds, each as an owned key and value,
