@@ -359,7 +359,7 @@ export const fold = mutation({
 });
 
 /**
- * The floor pass of a text (`Retention.pass`): an event that may let its floor move (a pin
+ * The floor pass of a field of any kind (`Retention.pass`): an event that may let its floor move (a pin
  * released, a hold closed, a hosted write) on a field no queued record will move it for. A pass
  * that finds a record queued, or a floor that would not move, writes nothing to the field.
  */
@@ -368,7 +368,7 @@ export const floor = internalMutation({
   returns: v.null(),
   handler: async (ctx, { field }) => {
     const doc = await new Fields(ctx.db).row(field);
-    if (doc === null || !Batch.text(doc)) return null;
+    if (doc === null) return null;
     await new Retention(ctx).pass(doc);
     return null;
   },
