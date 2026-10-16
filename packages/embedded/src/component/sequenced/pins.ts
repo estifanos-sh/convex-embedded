@@ -4,6 +4,7 @@ import { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Capabilities, type CapabilityCode, capabilityValidator } from "./capabilities";
 import { Detached } from "./detached";
+import { Retention } from "./retention";
 import { Placements } from "./placements";
 
 /**
@@ -95,6 +96,7 @@ export class Pins {
         if (held !== null) {
           await db.delete(held._id);
           await new Detached(ctx).wake(field);
+          await Retention.wake(ctx, field);
         }
         answers.push(null);
         continue;
@@ -111,7 +113,10 @@ export class Pins {
       const floor = await new Placements(db).floor(field, writer, seq, meter);
       if (floor === undefined) break;
       if (held === null) await db.insert("pins", { field, writer, seq: floor });
-      else if (floor > held.seq) await db.patch(held._id, { seq: floor });
+      else if (floor > held.seq) {
+        await db.patch(held._id, { seq: floor });
+        await Retention.wake(ctx, field);
+      }
       answers.push(null);
     }
     return answers;
@@ -151,6 +156,7 @@ export class Pins {
       held.map(async (pin) => {
         await ctx.db.delete(pin._id);
         await detached.wake(pin.field);
+        await Retention.wake(ctx, pin.field);
       }),
     );
     return room > 0 && held.length === room;

@@ -1,3 +1,4 @@
+import { internal } from "../_generated/api";
 import type { Meter } from "../meter";
 import type { Id, MutationCtx } from "../server";
 import type { Head } from "./fields";
@@ -17,6 +18,15 @@ type Swept = "versions" | "logPages";
  */
 export class Retention {
   constructor(private readonly ctx: MutationCtx) {}
+
+  /**
+   * Have `field`'s floor moved and collected below in a slice of its own (`sequencer.collect`):
+   * an event that may let it pass (a pin released or raised, a hold closed), on a field only
+   * hosted writes may reach, which read neither pins nor queue.
+   */
+  static async wake(this: void, ctx: MutationCtx, field: string): Promise<void> {
+    await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
+  }
 
   /**
    * `doc`'s floor once its head reaches `seq`: the lowest pin, open snapshot and queued record's

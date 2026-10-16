@@ -149,13 +149,9 @@ export class Place {
     const head = Descent.open(this.ctx.db, doc);
     const seq = doc.seq + 1;
     const row = await head.run((text) => Place.#place(text, record, seq));
-    // Every placement moves the floor as far as the pins, holds and queued records below it allow,
-    // so a field only hosted writes reach still passes a released pin; collecting below it is left
-    // to the batches. The reads stop below where the floor would move, meeting only a replica
-    // standing that far behind.
-    const floor = await new Retention(this.ctx).floor(doc, seq);
-    await head.run((text) => Place.#expire(text, floor));
-    await this.#publish(doc, head, { seq, rows: [row] }, floor);
+    // A hosted write reads nothing a push or a batch writes but the field's value: the floor moves
+    // at a batch, or at the event that lets it (`Retention.wake`).
+    await this.#publish(doc, head, { seq, rows: [row] }, doc.floor);
   }
 
   /**

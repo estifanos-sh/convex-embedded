@@ -379,8 +379,12 @@ export const collect = internalMutation({
   returns: v.null(),
   handler: async (ctx, { field }) => {
     const doc = await new Fields(ctx.db).row(field);
-    if (doc === null) return null;
-    if (await new Retention(ctx).collect(field, doc.floor, new Meter(ctx)))
+    if (doc === null || !Batch.text(doc)) return null;
+    // The floor moves here too, for a field only hosted writes reach, which never move it.
+    const retention = new Retention(ctx);
+    const floor = await retention.floor(doc, doc.seq);
+    if (floor > doc.floor) await ctx.db.patch(doc._id, { floor });
+    if (await retention.collect(field, floor, new Meter(ctx)))
       await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field });
     return null;
   },
@@ -912,6 +916,7 @@ export const close = mutation({
       return null;
     }
     if ((await Snapshots.close(ctx.db, doc, hold)) === 0) await new Detached(ctx).wake(hold.field);
+    await Retention.wake(ctx, hold.field);
     return null;
   },
 });
