@@ -442,6 +442,16 @@ export class View {
     return new Position(this.tree, this.container, level, anchor);
   }
 
+  /**
+   * A leaf's level: its key's, or for a directory, which nothing hashes into a root, its key's
+   * sized by its bytes, so the directory's pages close about every `BUDGET` bytes however large its
+   * entries are (`Digest.sized`).
+   */
+  #level(leaf: Leaf, hasher: Hasher): number {
+    if (this.tree !== "directory") return leaf.level(hasher);
+    return Digest.sized(leaf.key, leaf.key.length + (leaf.data?.length ?? 0), BUDGET, hasher);
+  }
+
   /** The page `slot` holds, this view's own: copied first when another view shares it. */
   #own(slot: Slot): Block {
     const held = slot.held;
@@ -615,7 +625,7 @@ export class View {
     const old = top instanceof Block ? top.level : undefined;
     const total = this.leaves;
     const hasher = this.#hasher();
-    let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf, leaf.level(hasher)));
+    let slots: Slot[] = leaves.map((leaf) => Slot.leaf(leaf, this.#level(leaf, hasher)));
     let low = from;
     let high = to;
     // What marks the pages this edit takes, at every level.

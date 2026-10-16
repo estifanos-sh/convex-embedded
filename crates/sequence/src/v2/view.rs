@@ -163,9 +163,9 @@ pub struct View {
 }
 
 impl Slot {
-    fn leaf(leaf: Leaf) -> Self {
+    fn leaf(leaf: Leaf, lvl: u8) -> Self {
         Self {
-            lvl: Digest::level(&leaf.key),
+            lvl,
             weight: leaf.weight,
             leaves: 1,
             digest: None,
@@ -225,6 +225,17 @@ impl View {
             }) => block.level + 1,
             _ => 0,
         }
+    }
+
+    /// A leaf's level: its key's, or for a directory, which nothing hashes into a root, its key's
+    /// sized by its bytes, so the directory's pages close about every `BUDGET` bytes however large
+    /// its entries are (`Digest::sized`).
+    fn level(tree: Tree, leaf: &Leaf) -> u8 {
+        if tree != Tree::Directory {
+            return Digest::level(&leaf.key);
+        }
+        let bytes = leaf.key.len() + leaf.data.as_ref().map_or(0, |data| data.len());
+        Digest::sized(&leaf.key, u64::try_from(bytes).unwrap_or(u64::MAX), BUDGET)
     }
 
     fn position(&self, level: u8, anchor: &Arc<[u8]>) -> Position {
@@ -431,7 +442,14 @@ impl View {
             _ => None,
         };
         let total = self.leaves();
-        let mut slots: Vec<Slot> = leaves.into_iter().map(Slot::leaf).collect();
+        let tree = self.tree;
+        let mut slots: Vec<Slot> = leaves
+            .into_iter()
+            .map(|leaf| {
+                let lvl = Self::level(tree, &leaf);
+                Slot::leaf(leaf, lvl)
+            })
+            .collect();
         let (mut low, mut high) = (from, to);
         let mut level = 0u8;
         let mut below: Vec<usize> = Vec::new();

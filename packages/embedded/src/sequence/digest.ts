@@ -108,7 +108,27 @@ export class Digest {
 
   /** `⌊clz256(H(level, key))/5⌋`, capped at 51: the content-defined boundary a key makes. */
   static level(key: Uint8Array, hasher?: Hasher): number {
+    return Digest.#level(start(Domain.VISIBLE_LEVEL, hasher).fixed(key).finish());
+  }
+
+  /**
+   * The level of a leaf that weighs `bytes` in a tree whose pages close about every `budget`
+   * bytes: its key's `level`, and at least 1 when `u32be(H(level, key)[28..32]) / 2^32` falls below
+   * `bytes / budget`, so a page closes after a heavy leaf as often as it holds `budget` bytes.
+   */
+  static sized(key: Uint8Array, bytes: number, budget: number, hasher?: Hasher): number {
     const hash = start(Domain.VISIBLE_LEVEL, hasher).fixed(key).finish();
+    const level = Digest.#level(hash);
+    if (level > 0) return level;
+    const tail =
+      (hash[28] as number) * 0x100_0000 +
+      (hash[29] as number) * 0x1_0000 +
+      (hash[30] as number) * 0x100 +
+      (hash[31] as number);
+    return tail * budget < bytes * 0x1_0000_0000 ? 1 : 0;
+  }
+
+  static #level(this: void, hash: Uint8Array): number {
     let zeros = 0;
     for (const byte of hash) {
       if (byte === 0) zeros += 8;

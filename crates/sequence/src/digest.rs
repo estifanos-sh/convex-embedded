@@ -87,9 +87,27 @@ impl Digest {
     /// `⌊clz256(H(level, key))/5⌋`, capped at 51: the content-defined boundary a key makes.
     #[must_use]
     pub fn level(key: &[u8]) -> u8 {
+        Self::leveled(&Domain::VISIBLE_LEVEL.hash(key))
+    }
+
+    /// The level of a leaf that weighs `bytes` in a tree whose pages close about every `budget`
+    /// bytes: its key's `level`, and at least 1 when `u32be(H(level, key)[28..32]) / 2^32` falls
+    /// below `bytes / budget`, so a page closes after a heavy leaf as often as it holds `budget`
+    /// bytes.
+    #[must_use]
+    pub fn sized(key: &[u8], bytes: u64, budget: u64) -> u8 {
         let hash = Domain::VISIBLE_LEVEL.hash(key);
+        let level = Self::leveled(&hash);
+        if level > 0 {
+            return level;
+        }
+        let tail = u64::from(u32::from_be_bytes([hash[28], hash[29], hash[30], hash[31]]));
+        u8::from(u128::from(tail) * u128::from(budget) < u128::from(bytes) << 32)
+    }
+
+    fn leveled(hash: &[u8; 32]) -> u8 {
         let mut zeros = 0u32;
-        for byte in hash {
+        for &byte in hash {
             if byte == 0 {
                 zeros += 8;
             } else {
