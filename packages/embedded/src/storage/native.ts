@@ -152,7 +152,7 @@ export class NativeStore implements StoreBinding {
     const remote = native.remote();
     const clock = native.clock();
 
-    this.clock = { read: () => clock.read() };
+    this.clock = { read: () => clock.read(), commit: { read: () => clock.commitRead() } };
     this.identity = {
       read: async () => {
         const state = await identity.read();

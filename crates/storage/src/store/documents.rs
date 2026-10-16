@@ -502,19 +502,38 @@ impl Txn<'_> {
         Ok((self.store().shape_id(data), rows))
     }
 
-    pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {
-        let floor = self
+    /// The newest commit timestamp the store has allocated or seen the deployment answer at:
+    /// every row it holds carries a `db.vars.commitTs` at or below it, and the next commit that
+    /// allocates one allocates past it.
+    pub(super) fn commit_ts_floor(&self) -> Result<i64, StorageError> {
+        Ok(self
             .bootstrap_i64_read(crate::keyspace::bootstrap::COMMIT_TS_FLOOR_KEY)?
-            .unwrap_or(0);
+            .unwrap_or(0))
+    }
+
+    pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {
         let next =
-            wall_ns()?.max(floor.checked_add(1).ok_or_else(|| {
+            wall_ns()?.max(self.commit_ts_floor()?.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("commit timestamp overflow".to_owned())
             })?);
+        self.commit_ts_write(next)?;
+        Ok(next)
+    }
+
+    /// Raises the floor to `ts`, a deployment timestamp at or past every commit timestamp the
+    /// rows landing beside it carry, so a commit that follows them allocates past them.
+    pub(super) fn commit_ts_observe(&self, ts: i64) -> Result<(), StorageError> {
+        if ts > self.commit_ts_floor()? {
+            self.commit_ts_write(ts)?;
+        }
+        Ok(())
+    }
+
+    fn commit_ts_write(&self, ts: i64) -> Result<(), StorageError> {
         self.write_bootstrap(
             crate::keyspace::bootstrap::COMMIT_TS_FLOOR_KEY,
-            &crate::keyspace::bootstrap::number(next),
-        )?;
-        Ok(next)
+            &crate::keyspace::bootstrap::number(ts),
+        )
     }
 
     pub(super) fn commit_batch(

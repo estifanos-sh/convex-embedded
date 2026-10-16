@@ -39,7 +39,9 @@ export default defineEmbeddedSchema({
     /** A plain text the `drain-text` check types into, as the others type into `body`. */
     plain: e.text(),
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.number() }))) })),
-    run: v.optional(v.string()),
+    run: v.string().optional(),
+    /** When a run's seed committed: no edit's snapshot reads it later (`notes:edit`). */
+    at: v.commitTs().optional(),
   }).index("by_run", ["run"]),
   /**
    * The `search` check's titles (`bench/search.ts`): a collaborative text a search index names, so
@@ -98,8 +100,8 @@ export default defineEmbeddedSchema({
       v.object({
         list: v.optional(e.list(v.object({ n: v.number(), v: v.number() }))),
         tree: v.optional(e.tree(v.object({ v: v.number() }))),
-        cell: v.optional(e.cell(v.union(v.string(), v.number()))),
-        ids: v.optional(e.list(v.id("notes"))),
+        cell: e.cell(v.union(v.string(), v.number())).optional(),
+        ids: e.list(v.id("notes")).optional(),
       }),
     ),
     page: e.doc(

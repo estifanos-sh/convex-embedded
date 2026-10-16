@@ -48,6 +48,7 @@ impl Settlement<'_> {
         let envelope = self.envelope.clone();
         let answer = self.answer.clone();
         let committed_at = self.committed_at;
+        let observed = session.observed();
         let settled = session.store.write(move |store| {
             let queued = queued_front(store, &envelope)?;
             let projections =
@@ -86,6 +87,7 @@ impl Settlement<'_> {
                     now_ms: now,
                     outcome,
                     record: Some(record),
+                    observed,
                 })?)
         })?;
         let mut tick = RemoteTick::default();

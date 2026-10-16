@@ -514,7 +514,11 @@ function exportedIndexes(exported: ExportedTableDefinition): Array<{
   ];
 }
 
-/** The hosted projection of a replicated table: its server fields, every index declared again. */
+/**
+ * The hosted projection of a replicated table: its server fields, every index declared again, and
+ * the validator `.staged()` attached reduced the same way, which Convex then validates in the
+ * background while the projection of the table's own validator stays enforced.
+ */
 function projectTableForServer(
   name: string,
   table: TableDefinition,
@@ -522,18 +526,7 @@ function projectTableForServer(
 ): TableDefinition {
   const fields = objectFields(table, name);
   const searched = new Set(exported.searchIndexes.map(({ searchField }) => searchField));
-  const projected = Object.fromEntries(
-    Object.entries(fields).flatMap(([fieldName, field]) => {
-      const meta = fieldMeta.decode(field);
-      if (meta === undefined) return [[fieldName, field]];
-      // The component holds a collaborative field; the row keeps only a searched text's rendered
-      // text, the string Convex's own index covers, and nothing for any other.
-      if (meta.merge.kind === "text" && searched.has(fieldName))
-        return [[fieldName, v.optional(v.string())]];
-      return [[fieldName, v.optional(v.any())]];
-    }),
-  );
-  let result: TableDefinition = defineTable(projected);
+  let result: TableDefinition = defineTable(serverFields(fields, searched));
   for (const index of exportedIndexes(exported)) {
     for (const field of index.paths) {
       const meta = fieldMeta.decode(fields[root(field)]);
@@ -548,7 +541,46 @@ function projectTableForServer(
     }
     result = index.declare(result);
   }
-  return result;
+  const staged = stagedValidator(table);
+  if (staged === undefined) return result;
+  if (staged.kind !== "object")
+    throw new EmbeddedDefinitionError(`${name} must stage an object field map`);
+  return result.staged(v.object(serverFields(staged.fields, searched)));
+}
+
+/** A replicated table's fields as its hosted row holds them. */
+function serverFields(
+  fields: Record<string, GenericValidator>,
+  searched: ReadonlySet<string>,
+): Record<string, GenericValidator> {
+  return Object.fromEntries(
+    Object.entries(fields).flatMap(([fieldName, field]) => {
+      const meta = fieldMeta.decode(field);
+      if (meta === undefined) return [[fieldName, field]];
+      // The component holds a collaborative field; the row keeps only a searched text's rendered
+      // text, the string Convex's own index covers, and nothing for any other.
+      if (meta.merge.kind === "text" && searched.has(fieldName))
+        return [[fieldName, v.optional(v.string())]];
+      return [[fieldName, v.optional(v.any())]];
+    }),
+  );
+}
+
+/**
+ * The validator `.staged()` attached to a table, which Convex keeps off its declared surface: a
+ * device enforces the table's own validator, as the deployment does until the staged one is moved
+ * into `defineTable`.
+ */
+function stagedValidator(table: TableDefinition): GenericValidator | undefined {
+  const staged: unknown = Reflect.get(table, "stagedValidator");
+  return convexValidator(staged) ? staged : undefined;
+}
+
+/** Convex's own test of a validator (convex-js `values/validator.ts` `isValidator`). */
+function convexValidator(value: unknown): value is GenericValidator {
+  return (
+    typeof value === "object" && value !== null && Reflect.get(value, "isConvexValidator") === true
+  );
 }
 
 function objectFields(table: TableDefinition, name: string): Record<string, GenericValidator> {

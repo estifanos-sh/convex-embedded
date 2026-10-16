@@ -3,6 +3,7 @@ import type { Value } from "convex/values";
 import { Reference } from "../lib/reference";
 import type {
   FunctionReference,
+  FunctionReference_future,
   FunctionReturnType,
   OptionalRestArgs,
   UserIdentity,
@@ -173,7 +174,9 @@ type FunctionKind = "query" | "mutation" | "action";
 type LocalFunction = PublicLocalQuery | PublicLocalMutation | PublicLocalAction;
 type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
 const DEVICE_ROUTE: LocalRoute = Object.freeze({ execution: "local", placement: "local" });
-type QueryReference = FunctionReference<"query"> | PublicLocalQuery;
+/** A reference to a function of `Kind`, either kind Convex's client takes. */
+type Ref<Kind extends FunctionKind> = FunctionReference<Kind> | FunctionReference_future<Kind>;
+type QueryReference = Ref<"query"> | PublicLocalQuery;
 
 /**
  * The platform-neutral Convex Embedded client lifecycle and query surface.
@@ -355,7 +358,7 @@ export class EmbeddedClient {
    * @returns The query's materialized result.
    * @throws {@link EmbeddedOfflineError} when hosted execution is required but unavailable.
    */
-  query<Query extends FunctionReference<"query">>(
+  query<Query extends Ref<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
   ): Promise<FunctionReturnType<Query>>;
@@ -416,7 +419,7 @@ export class EmbeddedClient {
    * @returns The mutation's result after local commit or hosted completion.
    * @throws {@link EmbeddedOfflineError} when hosted execution is required but unavailable.
    */
-  mutation<Mutation extends FunctionReference<"mutation">>(
+  mutation<Mutation extends Ref<"mutation">>(
     mutation: Mutation,
     ...args: OptionalRestArgs<Mutation>
   ): Promise<FunctionReturnType<Mutation>>;
@@ -425,7 +428,7 @@ export class EmbeddedClient {
     ...args: LocalArgs<Mutation>
   ): LocalFunctionReturns<Mutation>;
   async mutation(
-    mutation: FunctionReference<"mutation"> | PublicLocalMutation,
+    mutation: Ref<"mutation"> | PublicLocalMutation,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
     let settle!: () => void;
@@ -442,7 +445,7 @@ export class EmbeddedClient {
   }
 
   private async mutate(
-    mutation: FunctionReference<"mutation"> | PublicLocalMutation,
+    mutation: Ref<"mutation"> | PublicLocalMutation,
     arg: Record<string, Value> | undefined,
     handedOff: () => void,
   ): Promise<unknown> {
@@ -479,7 +482,7 @@ export class EmbeddedClient {
    * @returns The action's result.
    * @throws {@link EmbeddedOfflineError} when a hosted action has no deployment to run on.
    */
-  action<Action extends FunctionReference<"action">>(
+  action<Action extends Ref<"action">>(
     action: Action,
     ...args: OptionalRestArgs<Action>
   ): Promise<FunctionReturnType<Action>>;
@@ -488,7 +491,7 @@ export class EmbeddedClient {
     ...args: LocalArgs<Action>
   ): LocalFunctionReturns<Action>;
   async action(
-    action: FunctionReference<"action"> | PublicLocalAction,
+    action: Ref<"action"> | PublicLocalAction,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
     const runner = await this.runner();
@@ -528,7 +531,7 @@ export class EmbeddedClient {
    * @returns A watcher whose result is updated after each local invalidation.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
-  watch<Query extends FunctionReference<"query">>(
+  watch<Query extends Ref<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
   ): Watch<FunctionReturnType<Query>>;
@@ -1335,7 +1338,7 @@ class QueryWatch implements Watch<unknown> {
 }
 
 function reference(
-  ref: FunctionReference<FunctionKind> | LocalFunction,
+  ref: Ref<FunctionKind> | LocalFunction,
   localConfigured: boolean,
 ): RuntimeReference {
   const local = Local.decode(ref);

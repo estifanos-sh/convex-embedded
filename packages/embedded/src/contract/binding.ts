@@ -498,6 +498,7 @@ export const BINDING_DECLARATION = {
     commit: { args: { batch: "WriteBatch", options: "CommitOptions" }, returns: "CommitResult" },
     clear: {},
     "clock.read": { mode: "sync", returns: "f64" },
+    "clock.commitRead": { mode: "sync", returns: "bigint" },
     "identity.read": { returns: "IdentityState" },
     "identity.write": { args: { identityKey: "str", identity: "value?" } },
     "migration.prepare": { args: { schema: "Schema" }, returns: "MigrationCandidate" },

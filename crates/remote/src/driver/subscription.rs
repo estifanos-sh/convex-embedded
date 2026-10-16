@@ -187,6 +187,7 @@ impl PullLane {
             received_time: pulled_at,
             results,
             kept: false,
+            observed: session.observed(),
         };
         Ok((write, pull_changes, page.merge))
     }

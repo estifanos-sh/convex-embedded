@@ -405,15 +405,11 @@ class Walk {
   }
 
   /** Convex's refusal of an object that is not a plain one, as `convexToJson` words it. */
-  private static unsupported(value: object, path: string): never {
+  private static unsupported(value: unknown, path: string): never {
+    const prototype: { constructor?: { name?: string } } | null = Object.getPrototypeOf(value);
+    const type = prototype?.constructor?.name;
     const name =
-      value instanceof Set
-        ? "Set"
-        : value instanceof Map
-          ? "Map"
-          : value.constructor?.name
-            ? `${value.constructor.name} `
-            : "";
+      value instanceof Set ? "Set" : value instanceof Map ? "Map" : type ? `${type} ` : "";
     const shown = value instanceof Set || value instanceof Map ? [...value] : value;
     throw new EmbeddedInvalidArgumentError(
       `${name}${Walk.shown(shown)} is not a supported Convex type (present at path ${path}). To learn about Convex's supported types, see https://docs.convex.dev/using/types.`,
@@ -426,9 +422,13 @@ class Walk {
       JSON.stringify(value, (_key, entry: unknown) =>
         entry === undefined
           ? "undefined"
-          : typeof entry === "bigint"
-            ? `${entry.toString()}n`
-            : entry,
+          : typeof entry === "function"
+            ? "[Function]"
+            : typeof entry === "symbol"
+              ? String(entry)
+              : typeof entry === "bigint"
+                ? `${entry.toString()}n`
+                : entry,
       ) ?? String(value);
     if (text.length <= MAX_VALUE_FOR_ERROR_LENGTH) return text;
     const rest = "[...truncated]";
@@ -483,6 +483,9 @@ class Walk {
         return value;
       case "object":
         break;
+      case "function":
+      case "symbol":
+        Walk.unsupported(value, this.#path());
       default:
         throw new EmbeddedInvalidArgumentError(
           `${this.#path()} is not a valid Convex value: unexpected ${typeof value}`,

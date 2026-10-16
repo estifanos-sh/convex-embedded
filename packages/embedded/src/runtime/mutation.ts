@@ -314,7 +314,7 @@ export class Mutations {
           {
             auth: { getUserIdentity: async () => options.auth ?? null },
             db,
-            meta: {},
+            meta: { getSnapshotTs: () => root.snapshot.read() },
             runQuery,
             runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
               fn.placement === "replicated" && Registry.path(childRef) === null

@@ -68,11 +68,13 @@ export class ExpoBinding extends CallBinding {
   }
 
   override clock(): NativeClock {
+    const calls = super.clock();
     return {
       read: () => {
         this.bridge.open();
         return this.native.clockRead();
       },
+      commitRead: () => calls.commitRead(),
     };
   }
 

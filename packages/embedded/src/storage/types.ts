@@ -845,4 +845,10 @@ export interface RemoteTransportHost {
 
 export interface ClockSurface {
   read(): number;
+  /**
+   * The newest commit timestamp the store has allocated or seen the deployment answer at, in
+   * nanoseconds: every row it holds carries a `db.vars.commitTs` at or below it, and every later
+   * commit allocates one past it.
+   */
+  commit: { read(): bigint };
 }

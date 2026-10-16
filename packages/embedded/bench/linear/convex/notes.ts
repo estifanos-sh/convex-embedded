@@ -64,6 +64,9 @@ export const edit = replicated.mutation({
   handler: async (ctx, { id, pos, remove, text, mode, plain }) => {
     const note = await ctx.db.get(id);
     if (note === null) throw new Error(`note ${id} not found`);
+    // Convex's law for a snapshot: every row a run reads was committed at or before it.
+    if (typeof note.at === "bigint" && note.at > ctx.meta.getSnapshotTs())
+      throw new ConvexError({ refused: "snapshot" });
     const flagged =
       mode !== undefined &&
       mode !== "type" &&
@@ -181,7 +184,13 @@ export const seed = replicated.mutation({
     const ids = [];
     for (let at = 0; at < count; at += 1) {
       ids.push(
-        await ctx.db.insert("notes", { body: { text: "", marks: [] }, plain: "", doc: {}, run }),
+        await ctx.db.insert("notes", {
+          body: { text: "", marks: [] },
+          plain: "",
+          doc: {},
+          run,
+          at: ctx.db.vars.commitTs,
+        }),
       );
     }
     return ids;

@@ -16,6 +16,7 @@ import { Effects } from "./effects";
 import { Journal } from "./journal";
 import { Meter } from "./meter";
 import { Overlay } from "./overlay";
+import { Snapshot } from "./snapshot";
 import type { ReadTracker } from "./query";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
 
@@ -209,6 +210,8 @@ export class Transaction {
   private readonly creation: Creation;
   /** What the whole transaction reads, writes and schedules, across every scope and nested call. */
   readonly meter: Meter;
+  /** The snapshot the transaction reads at, across every scope and nested call. */
+  readonly snapshot: Snapshot;
 
   constructor(
     private readonly core: Pick<Core, "store" | "scope" | "registry">,
@@ -216,6 +219,7 @@ export class Transaction {
   ) {
     this.meter = new Meter(core.store, this.journal);
     this.creation = new Creation(core.store.clock);
+    this.snapshot = new Snapshot(core.store.clock);
   }
 
   writer(scope: RuntimeScope): Writer<GenericDataModel> {

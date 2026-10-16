@@ -810,6 +810,10 @@ impl Handler for EmbeddedStore {
         Ok(self.clock().read()?)
     }
 
+    fn clock_commit_read(&self) -> Result<i64, Failure> {
+        Ok(self.clock().commit()?)
+    }
+
     fn identity_read(&self) -> Result<IdentityState, Failure> {
         let (identity_key, identity) = self.identity().read()?;
         Ok(IdentityState {

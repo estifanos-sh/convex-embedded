@@ -310,6 +310,9 @@ impl Txn<'_> {
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         let commit_seq = self.remote_push_commit_seq(settlement)?;
+        if let Some(ts) = settlement.observed {
+            self.commit_ts_observe(ts)?;
+        }
         // A merged record whose entries have not all landed keeps what its archive reads: the
         // deployment may yet write a Head for it, once its push's envelope is gone.
         let kept = match &settlement.record {
@@ -1236,6 +1239,9 @@ impl Txn<'_> {
                 });
             }
             fresh.push(Cow::Owned(record));
+        }
+        if let (false, Some(ts)) = (fresh.is_empty(), pull.observed) {
+            self.commit_ts_observe(ts)?;
         }
         let mut projection = self.remote_doc_page_write(fresh)?;
 

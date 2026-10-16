@@ -316,6 +316,9 @@ pub struct RemotePageWrite {
     /// The page keeps the rows and files it holds: a refused answer, which changes only its
     /// record and its part of the result, and carries no members, rows or files.
     pub kept: bool,
+    /// The newest deployment timestamp the session had seen when it prepared the write, at or
+    /// past every `db.vars.commitTs` its rows carry: the store's commit timestamps follow it.
+    pub observed: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -487,6 +490,9 @@ pub struct RemoteSettlementWrite {
     /// the transaction that settles the mutation: a record answered and its mutation not, or
     /// the reverse, is never what a crash leaves.
     pub record: Option<sequence::Answer>,
+    /// The newest deployment timestamp the session had seen when it settled the mutation, at or
+    /// past every `db.vars.commitTs` the rows it lands carry.
+    pub observed: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -162,6 +162,14 @@ impl Session {
         }
     }
 
+    /// The newest deployment timestamp a transition or mutation response carried, in
+    /// nanoseconds: every row the session has received was committed at or before it.
+    pub(crate) fn observed(&self) -> Option<i64> {
+        self.base
+            .max_observed_timestamp()
+            .map(|ts| i64::try_from(u64::from(ts)).unwrap_or(i64::MAX))
+    }
+
     pub(crate) fn replica(&self) -> RemoteResult<ReplicaId> {
         ReplicaId::decode(self.store.read(|store| Ok(store.replica().id()?))?)
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))

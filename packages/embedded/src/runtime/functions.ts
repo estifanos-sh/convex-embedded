@@ -1,4 +1,4 @@
-import type { GenericDataModel, StorageActionWriter, UserIdentity } from "convex/server";
+import type { GenericDataModel, QueryMeta, StorageActionWriter, UserIdentity } from "convex/server";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type { Reader, Writer } from "./database";
 
@@ -7,7 +7,7 @@ export type FunctionPlacement = "replicated" | "remote" | "local";
 export interface QueryCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   db: Reader<DM>;
-  meta: Record<string, never>;
+  meta: Pick<QueryMeta, "getSnapshotTs">;
   runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   storage: Record<string, unknown>;
 }
@@ -15,7 +15,7 @@ export interface QueryCtx<DM extends GenericDataModel> {
 export interface MutationCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   db: Writer<DM>;
-  meta: Record<string, never>;
+  meta: Pick<QueryMeta, "getSnapshotTs">;
   runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   runMutation: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   scheduler: Record<string, unknown>;
@@ -50,7 +50,14 @@ export interface ActionCtx<_DM extends GenericDataModel> {
 export type FunctionReference =
   | string
   | { kind: "query" | "mutation" | "action"; placement: "local" }
-  | import("convex/server").FunctionReference<"query" | "mutation" | "action", any, any, any, any>;
+  | import("convex/server").FunctionReference<"query" | "mutation" | "action", any, any, any, any>
+  | import("convex/server").FunctionReference_future<
+      "query" | "mutation" | "action",
+      any,
+      any,
+      any,
+      any
+    >;
 
 export type FunctionVisibility = "public" | "internal";
 

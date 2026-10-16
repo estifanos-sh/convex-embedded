@@ -7,6 +7,7 @@ import { lineage } from "./doc";
 import { record } from "../lib/record";
 import { FileReader } from "./file";
 import { Meter } from "./meter";
+import { Snapshot } from "./snapshot";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
 import type { RuntimeScope } from "./registry";
@@ -29,6 +30,8 @@ interface QueryRun extends RunOptions {
   tx?: Transaction;
   /** The calling query's meter: a nested query reads within its caller's limits. */
   meter?: Meter;
+  /** The calling query's snapshot: a nested query reads at its caller's. */
+  snapshot?: Snapshot;
 }
 
 /** Runs queries: standalone against the store, or inside a mutation's transaction. */
@@ -69,6 +72,7 @@ export class Queries {
     // last one charged its caller's (or its transaction's) meter.
     const shared = options.meter ?? tx?.meter;
     const mark = shared?.mark();
+    const snapshot = options.snapshot ?? tx?.snapshot ?? new Snapshot(core.store.clock);
     let passes = 0;
     const rows: Rows = {
       read: (table, at, fields) =>
@@ -101,11 +105,12 @@ export class Queries {
             {
               auth: { getUserIdentity: async () => options.auth ?? null },
               db,
-              meta: {},
+              meta: { getSnapshotTs: () => snapshot.read() },
               runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
                 this.run(childRef, childArgs, {
                   ...options,
                   meter,
+                  snapshot,
                   argsChecked: false,
                   scope: resolved.scope,
                   allowInternal: true,
