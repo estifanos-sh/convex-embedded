@@ -72,9 +72,12 @@ export class Log {
     return out;
   }
 
-  /** What a log page of `field` holding no rows weighs as a document. */
+  /**
+   * What a log page of `field` holding no rows weighs as a document, with the root its last entry
+   * carries.
+   */
   static page(this: void, field: string): number {
-    return DocumentSize.measure({ field, first: 0, last: 0, rows: [] }, LIMITS.longestId);
+    return DocumentSize.measure({ field, first: 0, last: 0, rows: [] }, LIMITS.longestId) + 32;
   }
 
   /** What `row` adds to its log page's document. */

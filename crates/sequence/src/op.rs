@@ -234,7 +234,9 @@ pub struct Entry {
     pub writer: Writer,
     pub counter: u64,
     pub head_of: Option<(Writer, u64)>,
-    pub root: [u8; 32],
+    /// The field's view root after the entry: carried by a batch's last entry alone, where every
+    /// feed answer page ends.
+    pub root: Option<[u8; 32]>,
     pub ops: Vec<Canon>,
     /// A text's ops in the v2 canonical form (id form, drops included); every other kind's are
     /// `ops`, until wave 3.
@@ -949,7 +951,7 @@ impl Entry {
             out.raw(&writer.0);
             out.u64(*counter);
         });
-        out.raw(&self.root);
+        out.option(self.root.as_ref(), &mut |out, root| out.raw(root));
         out.count(self.ops.len());
         for op in &self.ops {
             op.write(&mut out);
@@ -968,7 +970,7 @@ impl Entry {
         let counter = read_u64(&mut reader)?;
         let head_of = reader
             .option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), read_u64(reader)?)))?;
-        let root = reader.array::<32>()?;
+        let root = reader.option(&mut |reader| reader.array::<32>())?;
         let count = reader.count()?;
         let mut ops = Vec::with_capacity(count);
         for _ in 0..count {

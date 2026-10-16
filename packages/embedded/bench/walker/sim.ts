@@ -329,7 +329,7 @@ export class Device {
   receive(entry: Entry, head?: Own): void {
     if (entry.seq !== this.seq + 1) invariant(`entry ${entry.seq} after ${this.seq}`);
     entry.ops.forEach((canon, index) => this.canonical.apply(canon, [entry.seq, index]));
-    if (Values.bytes(new Pager().root(this.canonical), entry.root) !== 0)
+    if (Values.bytes(new Pager().root(this.canonical), entry.root ?? new Uint8Array(32)) !== 0)
       invariant(`entry ${entry.seq} reached another root`);
     let own: Own | undefined;
     if (entry.writer.hex === this.writer.hex) {

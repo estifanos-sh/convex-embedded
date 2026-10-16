@@ -6,10 +6,6 @@ import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
 import {
   type Change,
-  type Edit,
-  editBytes,
-  positional,
-  positionalEdits,
   resolvedBytes,
   type Record,
   recordCommands,
@@ -64,10 +60,9 @@ export interface Compiled {
 
 /**
  * Model A (protocol §2.2, §4.4): the run's write of each field compiled against the `B` it read.
- * The record merges when every field it writes with a positional edit has a `B` with the root of
- * the view the record was authored on, every field's compile reproduces the edits the record
- * carries for it byte for byte, and no field the record does not carry is written: its edits
- * become canonical as authored.
+ * The record merges when every field's compile reproduces the id-form edits the record carries
+ * for it byte for byte, on the `B` it was authored on, and no field the record does not carry is
+ * written: its edits become canonical as authored.
  * Otherwise the run's writes stand (Head): each field's compile, minted under the record's Head
  * writer from clock 0 (`Writer.head`), so its ids are fixed before the sequencer places it, and
  * every field the record carries has a Head entry, an empty one where the run left it as `B` held
@@ -89,21 +84,17 @@ export class Compile {
     const carried = new Map<
       string,
       {
-        readonly edits: readonly Edit[];
         readonly text: Uint8Array | undefined;
         readonly clock: number;
         readonly base: number;
-        readonly view: Uint8Array | undefined;
       }
     >();
     let clock = record.clock;
     for (const write of record.fields) {
       carried.set(new TextDecoder().decode(write.field), {
-        edits: positionalEdits(write.edits),
         text: write.edits.kind === "resolved" ? resolvedBytes(write.edits.edits) : undefined,
         clock,
         base: write.base,
-        view: write.edits.kind === "positional" ? write.edits.view : undefined,
       });
       clock += writeMinted(write);
     }
@@ -125,23 +116,17 @@ export class Compile {
     const authored = compiled.filter(({ bytes }) => bytes.count > 0);
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
-    // A positional edit of a kind other than text names a place in the view it was authored on:
-    // equal bytes on a `B` that is not that view mean another place. A text's edits name ids,
-    // which mean one place on every `B` (architecture v2 D4).
+    // A record's edits name ids, which mean one place on every `B`, whatever its kind
+    // (architecture v2 D4): equal bytes merge.
     const merged =
       [...carried.keys()].every((field) => written.has(field)) &&
       authored.every(({ write, bytes }) => {
         const held = carried.get(write.field);
-        if (held === undefined || held.base !== write.base.base) return false;
-        // A resolved record's edits name ids, which mean one place on every `B`, whatever its kind.
-        if (held.text !== undefined) return Bytes.equal(bytes.changes, held.text);
-        const root = write.base.root;
         return (
-          (!held.edits.some(positional) ||
-            (root !== undefined &&
-              held.view !== undefined &&
-              Bytes.equal(held.view, Bytes.of(root)))) &&
-          Bytes.equal(bytes.changes, editBytes(held.edits))
+          held !== undefined &&
+          held.base === write.base.base &&
+          held.text !== undefined &&
+          Bytes.equal(bytes.changes, held.text)
         );
       });
     if (merged)

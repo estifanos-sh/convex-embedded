@@ -171,7 +171,8 @@ export interface Entry {
   readonly writer: Writer;
   readonly counter: number;
   readonly headOf: HeadOf | undefined;
-  readonly root: Uint8Array;
+  /** The field's view root after the entry: carried by a batch's last entry alone, where every feed answer page ends. */
+  readonly root: Uint8Array | undefined;
   readonly ops: readonly Canon[];
   /** A text's ops in the v2 canonical form (id form, drops included); every other kind's are `ops`, until wave 3. */
   readonly resolved: readonly Canonical[];
@@ -767,7 +768,11 @@ export function encodeEntry(entry: Entry): Uint8Array {
       out.raw(entry.headOf.writer.bytes);
       u64(out, entry.headOf.counter);
     }
-    out.raw(entry.root);
+    if (entry.root === undefined) out.byte(0);
+    else {
+      out.byte(1);
+      out.raw(entry.root);
+    }
     out.count(entry.ops.length);
     for (const op of entry.ops) writeCanon(out, op);
     out.count(entry.resolved.length);
@@ -783,7 +788,7 @@ export function decodeEntry(bytes: Uint8Array): Entry {
   const headOf = reader.bool()
     ? { writer: new Writer(reader.take(WRITER).slice()), counter: readU64(reader) }
     : undefined;
-  const root = reader.take(32).slice();
+  const root = reader.bool() ? reader.take(32).slice() : undefined;
   const count = reader.count();
   const ops: Canon[] = [];
   for (let at = 0; at < count; at++) {

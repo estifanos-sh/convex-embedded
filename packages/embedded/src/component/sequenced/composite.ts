@@ -23,6 +23,7 @@ import type { Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
 import { Kinds } from "./kinds";
 import { Log } from "./log";
+import { Rows } from "./rows";
 import { Overlay } from "./overlay";
 import { Rendered } from "./rendered";
 import { Retention } from "./retention";
@@ -355,7 +356,12 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       head.purge(floor);
     }
     const written = await Kinds.write(db, doc.field, store, head, seq, version.pages);
-    await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
+    await db.insert("logPages", {
+      field: doc.field,
+      first: doc.seq + 1,
+      last: seq,
+      rows: Rows.rooted(rows, head.root(hashes)),
+    });
     await db.patch(doc._id, { seq, tops: Bytes.buffer(written.tops), pages: written.pages });
     const value = head.value();
     const rope = await Rope.open(db, doc.field);
@@ -402,7 +408,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       writer: author,
       counter: of === undefined ? record.counter : 0,
       headOf: of,
-      root: head.root(hashes),
+      root: undefined,
       ops: [],
       resolved: placed.map(([path, held]) => new Op(path, held.op)),
     });
@@ -433,7 +439,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       writer: author,
       counter: 0,
       headOf: { writer, counter: record.counter },
-      root: head.root(hashes),
+      root: undefined,
       ops: [],
       resolved: [],
     });
@@ -458,7 +464,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       writer,
       counter: 0,
       headOf: undefined,
-      root: head.root(hashes),
+      root: undefined,
       ops: [],
       resolved: [...ops],
     });

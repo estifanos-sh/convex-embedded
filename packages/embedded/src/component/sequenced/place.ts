@@ -19,6 +19,7 @@ import { Floors } from "./floors";
 import { Log } from "./log";
 import { Retention } from "./retention";
 import { Rows } from "./rows";
+import { Texts } from "./texts";
 import { Drops } from "./drops";
 import { Named } from "./named";
 import { Search } from "./search";
@@ -134,7 +135,7 @@ export class Place {
 
   /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
   static #drop(this: void, text: Text, seq: number, runs: [Ident, number][]): Row {
-    return Place.#dropRow(seq, runs, text.root(new Hashes()));
+    return Place.#dropRow(seq, runs);
   }
 
   /** A drop's row, its root `root`: a root's 32 bytes when only its size is asked. */
@@ -142,7 +143,7 @@ export class Place {
     this: void,
     seq: number,
     runs: readonly [Ident, number][],
-    root: Uint8Array = new Uint8Array(32),
+    root?: Uint8Array,
   ): Row {
     const writer = Writer.deployment();
     const entry = encodeEntry({
@@ -184,7 +185,7 @@ export class Place {
       writer: author,
       counter: 0,
       headOf: { writer, counter: record.counter },
-      root: text.root(new Hashes()),
+      root: undefined,
       ops: [],
       resolved: [],
     });
@@ -269,7 +270,7 @@ export class Place {
       writer: author,
       counter,
       headOf: head,
-      root: text.root(new Hashes()),
+      root: undefined,
       ops: [],
       resolved: ops,
     });
@@ -298,8 +299,14 @@ export class Place {
     const text = head.text;
     const held = { overrides: text.overrides, marks: text.marks };
     const pages = (doc.pages ?? 0) + store.pages;
-    await Tops.write(db, doc.field, seq, roots, held, pages, text.rich !== undefined);
-    await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
+    const rich = text.rich !== undefined;
+    await Tops.write(db, doc.field, seq, roots, held, pages, rich);
+    await db.insert("logPages", {
+      field: doc.field,
+      first: doc.seq + 1,
+      last: seq,
+      rows: Rows.rooted(rows, Texts.root(roots, rich)),
+    });
     await db.patch(doc._id, {
       seq,
       roots: Bytes.buffer(encodeRoots(roots)),

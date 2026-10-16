@@ -504,7 +504,7 @@ fn main() {
         writer: Writer::deployment(),
         counter: 77,
         head_of: Some((writer, 5)),
-        root: Digest::text(None),
+        root: Some(Digest::text(None)),
         resolved: Vec::new(),
         ops: ops
             .into_iter()
@@ -535,7 +535,7 @@ fn main() {
         writer: Writer::deployment(),
         counter: 79,
         head_of: Some((writer, 7)),
-        root: [9; 32],
+        root: Some([9; 32]),
         ops: Vec::new(),
         resolved: vec![
             v2::Op {
@@ -701,7 +701,7 @@ fn main() {
         writer: Writer::deployment(),
         counter: 80,
         head_of: None,
-        root: [8; 32],
+        root: Some([8; 32]),
         ops: Vec::new(),
         resolved: (1u32..)
             .zip(forms)

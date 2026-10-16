@@ -259,7 +259,7 @@ impl Deployment {
             writer: own.writer,
             counter: own.counter,
             head_of: (!merged).then_some((writer, record.counter)),
-            root: Pager::default().root(&self.head),
+            root: Some(Pager::default().root(&self.head)),
             ops: ops.clone(),
         };
         self.rows.push(Row {
@@ -464,7 +464,7 @@ impl Device {
         for (index, canon) in (0u32..).zip(&entry.ops) {
             self.canonical.apply(canon, (entry.seq, index))?;
         }
-        if Pager::default().root(&self.canonical) != entry.root {
+        if Some(Pager::default().root(&self.canonical)) != entry.root {
             return Err(Error::mismatch(format!(
                 "entry {} reached another root",
                 entry.seq

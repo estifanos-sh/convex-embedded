@@ -63,8 +63,7 @@ export class Base {
       .bytes(writer)
       .text(field)
       .fixed(Bytes.u64(read.base))
-      .fixed(Bytes.u64(read.needs))
-      .bytes(Bytes.of(read.root ?? new ArrayBuffer(0)));
+      .fixed(Bytes.u64(read.needs));
     if (read.text !== undefined)
       hasher
         .fixed(Uint8Array.of(0))

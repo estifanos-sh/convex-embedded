@@ -371,7 +371,7 @@ impl Deployment {
                 writer,
                 counter,
                 head_of: None,
-                root,
+                root: Some(root),
                 ops: Vec::new(),
                 resolved: ops,
             }
@@ -395,7 +395,7 @@ impl Deployment {
                 writer: author,
                 counter: 0,
                 head_of: Some((writer, counter)),
-                root,
+                root: Some(root),
                 ops: Vec::new(),
                 resolved: ops,
             }
@@ -554,7 +554,7 @@ impl Deployment {
                 writer: DEPLOYMENT,
                 counter: 0,
                 head_of: None,
-                root,
+                root: Some(root),
                 ops: Vec::new(),
                 resolved: drops,
             };

@@ -245,7 +245,7 @@ impl Run {
             let root = if kind == "rich" {
                 v2::rebuilt(self.deployment.head.text(&[])).unwrap_or([0; 32])
             } else {
-                entry.root
+                entry.root.unwrap_or([0; 32])
             };
             candidate.push(
                 self.devices[device].writer,
@@ -268,7 +268,12 @@ impl Run {
                 field(&record).base,
                 own,
                 b,
-                (entry.seq, &entry.ops, entry.root, entry.head_of.is_some()),
+                (
+                    entry.seq,
+                    &entry.ops,
+                    entry.root.unwrap_or([0; 32]),
+                    entry.head_of.is_some(),
+                ),
                 (
                     &self.deployment.head.render(&[]),
                     &self.deployment.head.retracted,
@@ -283,7 +288,7 @@ impl Run {
                     outcome.name(),
                     entry.seq,
                     short(&entry.encode()),
-                    short(&entry.root)
+                    short(&entry.root.unwrap_or([0; 32]))
                 ));
                 let written = self.deployment.written(entry.seq).cloned();
                 for inbox in &mut self.inbox {

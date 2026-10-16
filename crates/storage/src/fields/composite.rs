@@ -634,8 +634,14 @@ impl Composite {
             own,
             archived: crate::types::AuthoritativeApplyResult::default(),
         };
+        // An answer page ends at a batch's last entry, the one that carries the root.
         let Some(root) = root else {
             return Ok(applied(own));
+        };
+        let Some(root) = root else {
+            return Ok(Fed::Mismatch(
+                "an answer page that ends inside a batch".to_owned(),
+            ));
         };
         if self
             .canonical

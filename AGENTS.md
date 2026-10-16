@@ -520,7 +520,10 @@ they hold, so no op lands by position alone.
 - Field scope: a record names each field it writes (its `fieldRef`), and one record writes
   several fields under one counter. A feed or a snapshot answers one field: the device applies an
   entry only to the field whose feed delivered it, checks every op's expected ids and the field's
-  root after each answer page, and installs a snapshot of a field whose page does not hold.
+  root after each answer page, and installs a snapshot of a field whose page does not hold. Only a
+  batch's last entry carries the field's root (one log page a batch, one root a page): a feed
+  answers whole log pages, so every answer page ends at an entry that carries one, and a page
+  whose last entry the device applied carries none is a page that does not hold.
 - Identity partition: a device keeps one partition per authenticated user and one signed out,
   each a replica of its own (its `replicaId`, rows, id mappings and copy of every field). Signing
   in, switching user or signing out moves the device to that user's partition and leaves the

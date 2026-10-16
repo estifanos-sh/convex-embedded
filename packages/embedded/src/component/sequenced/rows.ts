@@ -1,5 +1,5 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import { decodeEntry, decodeResolved, resolvedBytes } from "../../sequence/op";
+import { decodeEntry, decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
 import { Edit } from "../../sequence/v2/ops";
 import { Bytes } from "./bytes";
 import type { Row } from "./fields";
@@ -21,6 +21,14 @@ export class Rows {
         }),
       ),
     );
+  }
+
+  /** `rows`, a batch's, its last entry carrying the field's root `root` after it. */
+  static rooted(this: void, rows: readonly Row[], root: Uint8Array): Row[] {
+    const last = rows.at(-1);
+    if (last === undefined) return [];
+    const entry = { ...decodeEntry(Bytes.of(last.entry)), root };
+    return [...rows.slice(0, -1), { ...last, entry: Bytes.buffer(encodeEntry(entry)) }];
   }
 
   /** The record form of `row`'s edits, each insert's text read from its entry. */

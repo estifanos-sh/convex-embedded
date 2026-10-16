@@ -128,12 +128,12 @@ class Run {
         field(record).base,
         last[0],
         last[2],
-        [entry.seq, entry.ops, entry.root, entry.headOf !== undefined],
+        [entry.seq, entry.ops, entry.root ?? new Uint8Array(32), entry.headOf !== undefined],
         [this.deployment.head.render([]), this.deployment.head.retracted],
       );
     if (entry !== undefined) {
       this.lines.push(
-        `push d=${device} c=${record.counter} ${outcome} seq=${entry.seq} entry=${short(encodeEntry(entry))} root=${short(entry.root)}`,
+        `push d=${device} c=${record.counter} ${outcome} seq=${entry.seq} entry=${short(encodeEntry(entry))} root=${short(entry.root ?? new Uint8Array(32))}`,
       );
       const head = this.deployment.written(entry.seq);
       for (const inbox of this.#inbox) inbox.push({ entry, head });
