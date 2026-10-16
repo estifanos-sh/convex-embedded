@@ -1536,3 +1536,160 @@ pub(crate) fn costs(dir: &Path) -> Result<(), StorageError> {
     }
     Ok(())
 }
+
+/// A fresh store holding `name`'s field seeded to `items` items, pushed and caught up.
+fn grown_to(
+    dir: &Path,
+    label: &str,
+    name: &'static str,
+    items: u64,
+) -> Result<(Deployment, Device), StorageError> {
+    let mut deployment =
+        Deployment::new(name).map_err(|error| StorageError::Invariant(error.to_string()))?;
+    let mut device = Device::open(&fresh(dir, label), name)?;
+    let mut run = Run::default();
+    for from in (0..items).step_by(100) {
+        let Some(value) = grown(name, &device.value()?, from) else {
+            break;
+        };
+        device.seed(value)?;
+        device.push(&mut deployment, usize::MAX)?;
+        catch_up(&mut device, &mut deployment, &mut run, 64)?;
+    }
+    Ok((deployment, device))
+}
+
+/// `device`'s store closed and opened again, its writer bound.
+fn reopened_from(device: Device, name: &str) -> Result<Device, StorageError> {
+    let path = device.path.clone();
+    device.store.close()?;
+    drop(device);
+    let device = Device::reopened(&path, name)?;
+    device.store.fields().bind(device.writer)?;
+    Ok(device)
+}
+
+/// `memory` for a list, a tree or a document: resident after open, after 100 writes pushed and
+/// caught up, and at 8 and 64 pending; open time and peak; a feed entry's apply; and the peak of
+/// a snapshot's install on a store that holds the field empty.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one row's measures in order, then its report"
+)]
+pub(crate) fn memory(dir: &Path) -> Result<(), StorageError> {
+    use super::memory::{held, mib};
+    let live = || super::HEAP.process().live;
+    for (name, items) in [
+        ("list", 1_000),
+        ("list", 8_000),
+        ("tree", 1_000),
+        ("doc", 1_000),
+    ] {
+        let label = format!("memory-{name}-{items}");
+        let (_, device) = grown_to(dir, &format!("{label}-open"), name, items)?;
+        let before = live();
+        super::HEAP.peak_reset();
+        let start = std::time::Instant::now();
+        let device = reopened_from(device, name)?;
+        device.value()?;
+        let open = start.elapsed();
+        let peak = i64::try_from(super::HEAP.process().peak).unwrap_or(i64::MAX) - before;
+        let opened = held(device.store);
+
+        let (mut deployment, device) = grown_to(dir, &format!("{label}-typed"), name, items)?;
+        let mut device = reopened_from(device, name)?;
+        let mut random = Random(23);
+        let mut run = Run::default();
+        let (mut entries, mut nanos, mut blocks, mut bytes) = (0u64, 0u128, 0, 0);
+        for _ in 0..100 {
+            device.write(name, params(&mut random))?;
+            device.push(&mut deployment, usize::MAX)?;
+            let seq = device.seq()?;
+            let start = std::time::Instant::now();
+            let (usage, fed) = super::HEAP.measure(|| device.feed(&mut deployment, 64));
+            nanos += start.elapsed().as_nanos();
+            blocks += usage.blocks;
+            bytes += usage.allocated;
+            if let Fed::Applied { seq: now, .. } = fed? {
+                entries += now - seq;
+            }
+            catch_up(&mut device, &mut deployment, &mut run, 64)?;
+        }
+        let typed = held(device.store);
+
+        let mut pending = Vec::new();
+        for keep in [8, 64] {
+            let (_, device) = grown_to(dir, &format!("{label}-pending-{keep}"), name, items)?;
+            let mut device = reopened_from(device, name)?;
+            let mut random = Random(29);
+            for _ in 0..keep {
+                device.write(name, params(&mut random))?;
+            }
+            pending.push(held(device.store));
+        }
+
+        let (mut deployment, device) = grown_to(dir, &format!("{label}-snapshot"), name, items)?;
+        drop(device);
+        let fresh_device = Device::open(&fresh(dir, &format!("{label}-snapshot-fresh")), name)?;
+        let (seq, pages, tops, root, held_records) = deployment
+            .snapshot(fresh_device.writer)
+            .map_err(|error| StorageError::Invariant(error.to_string()))?;
+        let field = fresh_device.field();
+        let (engine, opened_field) =
+            super::HEAP.measure(|| Engine::open(&deployment.kind, &deployment.memory, &tops));
+        let opened_field =
+            opened_field.map_err(|error| StorageError::Invariant(error.to_string()))?;
+        let (rendered, value) = super::HEAP.measure(|| opened_field.value());
+        let value_bytes = value.map_or(0, |value| value.size());
+        println!(
+            "  {name} items={items}: a v2 Field opened holds {:.2} MiB in {} blocks; its value \
+             renders {} bytes ({:.2} MiB allocated)",
+            mib(engine.live),
+            engine.blocks,
+            value_bytes,
+            mib(i64::try_from(rendered.allocated).unwrap_or(0)),
+        );
+        drop(opened_field);
+        let before = live();
+        super::HEAP.peak_reset();
+        let start = std::time::Instant::now();
+        let half = pages.len() / 2;
+        let fields = fresh_device.store.fields();
+        let first = fields.stage(&field, b"memory", seq, &pages[..half], None, &[])?;
+        let staged = fields.stage(
+            &field,
+            b"memory",
+            seq,
+            &pages[half..],
+            Some((root, &tops)),
+            &held_records,
+        )?;
+        let install = start.elapsed();
+        let install_peak = i64::try_from(super::HEAP.process().peak).unwrap_or(i64::MAX) - before;
+
+        let entries = entries.max(1);
+        println!(
+            "{name} items={items}: resident {:.2} MiB open, {:.2} MiB after 100 writes, {:.2} / \
+             {:.2} MiB at 8 / 64 pending; open {:.1} ms, peak {:.2} MiB; feed {} µs, {} blocks, \
+             {} bytes an entry; snapshot {} pages, install {:.1} ms, peak {:.2} MiB ({})",
+            mib(opened),
+            mib(typed),
+            mib(pending[0]),
+            mib(pending[1]),
+            open.as_secs_f64() * 1e3,
+            mib(peak),
+            nanos / u128::from(entries) / 1000,
+            blocks / entries,
+            bytes / entries,
+            pages.len(),
+            install.as_secs_f64() * 1e3,
+            mib(install_peak),
+            if first.is_ok() && matches!(staged, Ok(Some(_))) {
+                "installed"
+            } else {
+                "refused"
+            },
+        );
+    }
+    Ok(())
+}

@@ -28,6 +28,7 @@ mod apps;
 mod deployment;
 mod device;
 mod kinds;
+mod memory;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -773,6 +774,7 @@ fn main() -> ExitCode {
         ]
         .into_iter()
         .try_for_each(|(size, keep)| cost(&dir, size, keep)),
+        "memory" => memory::run(&dir),
         _ => Err(StorageError::InvalidArgument(format!("no mode {mode}"))),
     };
     match result {

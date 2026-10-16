@@ -31,6 +31,21 @@ pub(crate) fn field() -> Field<'static> {
     )
 }
 
+/// The harness's field in row `row` of its table, for a store holding several.
+pub(crate) fn field_at(row: usize) -> Field<'static> {
+    let id: &'static str = Box::leak(format!("{ROW}{row}").into_boxed_str());
+    let name: &'static [u8] = Box::leak(
+        format!("notes-row{row}-body")
+            .into_bytes()
+            .into_boxed_slice(),
+    );
+    Field::new(
+        FieldAt::new(TABLE, id, FIELD),
+        name,
+        if rich() { &RICH } else { &TEXT },
+    )
+}
+
 /// The deployment's empty text of the harness's kind.
 pub(crate) fn text() -> sequence::v2::Text {
     if rich() {
@@ -42,6 +57,8 @@ pub(crate) fn text() -> sequence::v2::Text {
 
 pub(crate) struct Device {
     pub(crate) path: String,
+    /// The field the device's reads, writes and feeds go to.
+    pub(crate) field: Field<'static>,
     pub(crate) store: EmbeddedStore,
     pub(crate) writer: Writer,
     /// What each record's handler did, by the device's counter.
@@ -93,6 +110,7 @@ impl Device {
         store.fields().hold(&field(), 0, Some([1; 16]))?;
         Ok(Self {
             path: path.to_owned(),
+            field: field(),
             store,
             writer,
             intents: BTreeMap::new(),
@@ -111,6 +129,7 @@ impl Device {
         let writer = writer(&store)?;
         Ok(Self {
             path: path.to_owned(),
+            field: field(),
             store,
             writer,
             intents: BTreeMap::new(),
@@ -120,6 +139,13 @@ impl Device {
             diverge: 0,
             empty: 0,
         })
+    }
+
+    /// Hold the field in row `row` too, and send the device's work to it.
+    pub(crate) fn add(&mut self, row: usize) -> Result<(), StorageError> {
+        self.field = field_at(row);
+        self.store.fields().hold(&self.field, 0, Some([1; 16]))?;
+        Ok(())
     }
 
     /// Close the store and open it again from what it committed.
@@ -143,11 +169,11 @@ impl Device {
     }
 
     pub(crate) fn value(&self) -> Result<Value, StorageError> {
-        self.store.fields().read(&field())
+        self.store.fields().read(&self.field)
     }
 
     pub(crate) fn seq(&self) -> Result<u64, StorageError> {
-        self.store.fields().seq(&field())
+        self.store.fields().seq(&self.field)
     }
 
     /// The handler's write: `intent` on the overlay, authored as the replica's next record.
@@ -161,7 +187,7 @@ impl Device {
         let counter = self.store.fields().replica()?.next;
         self.store
             .fields()
-            .author(counter, &format!("m:{counter}"), &[(field(), written)])?;
+            .author(counter, &format!("m:{counter}"), &[(self.field, written)])?;
         self.intents.insert(counter, intent);
         self.shown.insert(counter, self.value()?);
         Ok(true)
@@ -174,7 +200,7 @@ impl Device {
         let mut differs = None;
         let mut gone = Vec::new();
         let counters: Vec<u64> = self.shown.keys().copied().collect();
-        let images = self.store.fields().images(&field(), &counters)?;
+        let images = self.store.fields().images(&self.field, &counters)?;
         for ((counter, shown), image) in self.shown.iter().zip(images) {
             match image {
                 Some(image) => {
@@ -297,7 +323,7 @@ impl Device {
                     .map(|own| (entry.seq, own.clone()))
             })
             .collect();
-        let fed = self.store.fields().answer(&field(), entries, &heads)?;
+        let fed = self.store.fields().answer(&self.field, entries, &heads)?;
         if let Fed::Applied { own, .. } = &fed {
             self.inflight = self.inflight.saturating_sub(own.len());
             let pin = self.pin()?;
@@ -314,15 +340,15 @@ impl Device {
     ) -> Result<bool, StorageError> {
         let (seq, pages, tops, root, held) = deployment.snapshot(self.writer);
         let half = pages.len() / 2;
-        let first = self
-            .store
-            .fields()
-            .stage(&field(), answer, seq, &pages[..half], None, &[])?;
+        let first =
+            self.store
+                .fields()
+                .stage(&self.field, answer, seq, &pages[..half], None, &[])?;
         if first.is_err() {
             return Ok(false);
         }
         let staged = self.store.fields().stage(
-            &field(),
+            &self.field,
             answer,
             seq,
             &pages[half..],
