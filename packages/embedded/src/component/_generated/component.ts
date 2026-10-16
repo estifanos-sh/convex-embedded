@@ -606,14 +606,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           cap?: string;
           field: string;
           identity?: string;
-          pending: Array<number>;
+          pending: Array<{ high: number; low: number }>;
           seq: number;
           writer: ArrayBuffer;
         },
         {
           capability: { cap: string; seq: number };
           count: number;
-          held: Array<number>;
+          held: Array<{ high: number; low: number }>;
           hold: string;
           root: ArrayBuffer;
           seq: number;

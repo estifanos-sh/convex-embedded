@@ -131,20 +131,6 @@ impl Fields {
         u64::try_from(self.index(name)?).map_err(|_| self.invalid(name, "a count"))
     }
 
-    /// A list of counts.
-    pub(crate) fn counts(&mut self, name: &str) -> RemoteResult<Vec<u64>> {
-        self.array(name)?
-            .into_iter()
-            .map(|count| match count {
-                Value::Float64(number) => Number::decode(number),
-                Value::Int64(integer) => Some(integer),
-                _ => None,
-            })
-            .map(|count| count.and_then(|count| u64::try_from(count).ok()))
-            .collect::<Option<_>>()
-            .ok_or_else(|| self.invalid(name, "a list of counts"))
-    }
-
     /// A count the result may omit.
     pub(crate) fn optional_count(&mut self, name: &str) -> RemoteResult<Option<u64>> {
         if self.peek(name).is_none() {

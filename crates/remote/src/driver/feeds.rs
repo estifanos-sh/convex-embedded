@@ -860,7 +860,7 @@ impl Feeds {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));
             }
         };
-        let opened = Opened::decode(opened)?;
+        let opened = Opened::decode(opened, &pending)?;
         let staged = Self::stage(session, pushes, &mut tick, &snapshot, &opened, &place).await?;
         let (closed, closing, at_close) = session
             .mutation_at(

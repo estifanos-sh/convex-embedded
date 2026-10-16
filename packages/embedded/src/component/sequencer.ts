@@ -26,6 +26,7 @@ import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
+import { Held, runValidator } from "./sequenced/held";
 import { Kinds } from "./sequenced/kinds";
 import { Floors } from "./sequenced/floors";
 import { Folds } from "./sequenced/folds";
@@ -795,7 +796,7 @@ export const open = mutation({
   args: {
     field: v.string(),
     writer: v.bytes(),
-    pending: v.array(v.number()),
+    pending: v.array(runValidator),
     identity: v.optional(v.string()),
     seq: v.number(),
     cap: v.optional(v.string()),
@@ -806,7 +807,7 @@ export const open = mutation({
     root: v.bytes(),
     tops: v.bytes(),
     count: v.number(),
-    held: v.array(v.number()),
+    held: v.array(runValidator),
     capability: capabilityValidator,
   }),
   handler: async (ctx, { field, writer, pending, identity, seq, cap }) => {
@@ -821,37 +822,9 @@ export const open = mutation({
     const roots = doc.roots === undefined ? undefined : decodeRoots(Bytes.of(doc.roots));
     // A record that has left the queue, merged or Head'ed, was placed by a batch this transaction
     // reads past, so the snapshot holds its entry; every other one the device holds pending is
-    // authored again on it (§2.7). The device's pushes run in order before this, so each of
-    // `pending` has been pushed. Their rows and queue entries are read a range each, from the
-    // lowest counter to the highest: a writer's records of one field are placed, and so resolved,
-    // in counter order, so every row the range holds is one the device holds pending.
-    const kept: number[] = [];
-    if (pending.length > 0) {
-      let low = pending[0] as number;
-      let high = low;
-      for (const counter of pending) {
-        low = Math.min(low, counter);
-        high = Math.max(high, counter);
-      }
-      const [records, queued] = await Promise.all([
-        ctx.db
-          .query("records")
-          .withIndex("by_field_and_hex_and_counter", (q) =>
-            q.eq("field", field).eq("hex", hex).gte("counter", low).lte("counter", high),
-          )
-          .collect(),
-        ctx.db
-          .query("queue")
-          .withIndex("by_field_and_hex_and_counter", (q) =>
-            q.eq("field", field).eq("hex", hex).gte("counter", low).lte("counter", high),
-          )
-          .collect(),
-      ]);
-      const asked = new Set(pending);
-      const waiting = new Set(queued.map((entry) => entry.counter));
-      for (const { counter } of records)
-        if (asked.has(counter) && !waiting.has(counter)) kept.push(counter);
-    }
+    // authored again on it (§2.7). The device's pushes run in order before this, so its replica's
+    // admission row answers for each of `pending` it pushed.
+    const held = await Held.of(ctx.db, field, hex, pending);
     return {
       hold,
       seq: doc.seq,
@@ -862,7 +835,7 @@ export const open = mutation({
       ),
       tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
       count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
-      held: kept,
+      held,
       capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
     };
   },

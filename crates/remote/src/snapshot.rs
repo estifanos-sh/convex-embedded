@@ -55,13 +55,35 @@ impl Snapshot<'_> {
             .text("replicaId", replica.as_str())
             .value("runtime", self.runtime.value())
             .text("field", self.field)
-            .value(
-                "pending",
-                Value::Array(pending.iter().map(|counter| count(*counter)).collect()),
-            )
+            .value("pending", Self::runs(pending))
             .value("seq", count(capability.seq))
             .text("cap", &capability.cap)
             .request()
+    }
+
+    /// `pending`, ascending, as its runs of consecutive counters, so the request grows with the
+    /// runs and not the records.
+    fn runs(pending: &[u64]) -> Value {
+        let mut runs = Vec::new();
+        let mut at = 0;
+        while let Some(&low) = pending.get(at) {
+            let mut high = low;
+            at += 1;
+            while let Some(&next) = pending
+                .get(at)
+                .filter(|&&next| next <= high.saturating_add(1))
+            {
+                high = high.max(next);
+                at += 1;
+            }
+            runs.push(
+                Object::default()
+                    .value("low", count(low))
+                    .value("high", count(high))
+                    .finish(),
+            );
+        }
+        Value::Array(runs)
     }
 
     pub(crate) fn read(&self, hold: &str, after: u64, cap: &str) -> ConvexArgs {
@@ -85,13 +107,24 @@ impl Snapshot<'_> {
 }
 
 impl Opened {
-    pub(crate) fn decode(value: Value) -> RemoteResult<Self> {
+    /// The answer to an `open` that named `pending`, ascending: `held` is those of them the
+    /// answer's runs hold.
+    pub(crate) fn decode(value: Value, pending: &[u64]) -> RemoteResult<Self> {
         let mut fields = Fields::exact(
             value,
             "opened snapshot",
             &["hold", "seq", "root", "tops", "count", "held", "capability"],
         )?;
-        let held = fields.counts("held")?;
+        let runs = Self::runs(fields.array("held")?)?;
+        let mut run = runs.iter().peekable();
+        let held = pending
+            .iter()
+            .copied()
+            .filter(|&counter| {
+                while run.next_if(|&&(_, high)| high < counter).is_some() {}
+                run.peek().is_some_and(|&&(low, _)| low <= counter)
+            })
+            .collect();
         fields.count("count")?;
         Ok(Self {
             hold: fields.string("hold")?,
@@ -101,6 +134,20 @@ impl Opened {
             held,
             capability: Capability::decode(fields.required("capability")?)?,
         })
+    }
+
+    /// Runs of counters, each `{ low, high }`, ascending and disjoint.
+    fn runs(values: Vec<Value>) -> RemoteResult<Vec<(u64, u64)>> {
+        let mut runs: Vec<(u64, u64)> = Vec::with_capacity(values.len());
+        for value in values {
+            let mut run = Fields::exact(value, "held run", &["low", "high"])?;
+            let (low, high) = (run.count("low")?, run.count("high")?);
+            if high < low || runs.last().is_some_and(|&(_, last)| low <= last) {
+                return Err(run.invalid("low", "runs ascending and disjoint"));
+            }
+            runs.push((low, high));
+        }
+        Ok(runs)
     }
 }
 

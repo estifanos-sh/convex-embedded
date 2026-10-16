@@ -12,6 +12,7 @@ import { Meter } from "../component/meter";
 import type { Answered, Refused } from "../component/sequenced/answers";
 import type { Read } from "../component/sequenced/reads";
 import { capabilityValidator } from "../component/sequenced/capabilities";
+import { runValidator } from "../component/sequenced/held";
 import type { PinAnswer } from "../component/sequenced/pins";
 import { WIRE_REASON_CHARS } from "../contract/generated";
 import { currentRuntime } from "../contract/wire";
@@ -63,7 +64,7 @@ const pushRequestValidator = v.union(
     replicaId: v.string(),
     runtime: runtimeRequestValidator,
     field: v.string(),
-    pending: v.array(v.number()),
+    pending: v.array(runValidator),
     seq: v.number(),
     cap: v.optional(v.string()),
   }),
@@ -87,7 +88,7 @@ const openedValidator = v.object({
   root: v.bytes(),
   tops: v.bytes(),
   count: v.number(),
-  held: v.array(v.number()),
+  held: v.array(runValidator),
   capability: capabilityValidator,
 });
 type Opened = Infer<typeof openedValidator>;
