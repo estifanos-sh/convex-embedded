@@ -46,13 +46,31 @@ class Checks:
             if not report["check"]["pass"]
         ]
 
+    def window(self, name: str) -> tuple[float, float] | None:
+        return next(
+            ((first, last) for each, first, last in self.functions.windows if each == name),
+            None,
+        )
+
+    def health(self, name: str) -> tuple[str, str]:
+        """Return the conflicts over `name` and those failed for good, and the nearest limit."""
+        window = self.window(name)
+        if window is None:
+            return "-", "-"
+        pairs = self.functions.conflicts(*window)
+        conflicts = sum(pair["count"] for pair in pairs)
+        failed = sum(pair["failed"] for pair in pairs)
+        limits = self.functions.limits(*window)
+        nearest = max((row["peak"] / row["of"] for row in limits), default=0.0)
+        return f"{conflicts}/{failed}", f"{nearest:.0%}" if limits else "-"
+
     def cost(self, name: str, keystrokes: float) -> tuple[float, float]:
         """Return the calls, and the documents they read and wrote, per keystroke over `name`."""
-        window = next((window for window in self.functions.windows if window[0] == name), None)
+        window = self.window(name)
         if window is None or not keystrokes:
             return 0.0, 0.0
         calls = documents = 0.0
-        for function, stat in self.functions.functions(window[1], window[2]).items():
+        for function, stat in self.functions.functions(*window).items():
             if "/" in function:
                 continue
             calls += stat["count"]
@@ -70,6 +88,7 @@ class Checks:
             cascade = check["cascade"]
             visible = report.get("visible") or {}
             calls, documents = self.cost(name, float(report["rows"][0]["ops"]))
+            conflicts, nearest = self.health(name)
             idle = sum(1 for device in check["devices"] if not device["idle"])
             parted = sum(1 for device in check["devices"] if not device["valuesMatch"])
             rows.append(
@@ -80,6 +99,8 @@ class Checks:
                     (self.ms(visible.get("p99")), "dim"),
                     (f"{calls:.1f}", ""),
                     (f"{documents:.1f}", ""),
+                    (conflicts, "red" if not conflicts.endswith("/0") and conflicts != "-" else ""),
+                    (nearest, ""),
                     (f"{happened['heads']}/{check['intended']['heads']}", ""),
                     (f"{happened['rejected']}/{check['intended']['rejected']}", ""),
                     (f"{cascade['count']} ({cascade['fraction']:.1%})", ""),
@@ -96,6 +117,8 @@ class Checks:
                 "p99",
                 "calls/key",
                 "docs/key",
+                "occ",
+                "limit",
                 "heads",
                 "rejected",
                 "cascade",
@@ -105,10 +128,12 @@ class Checks:
             ),
             tuple(rows),
             title=(
-                "Product checks (heads and rejected: happened/intended; cascade: unintended Heads"
-                " and rejections, and their share of records; parted and busy: devices)"
+                "Product checks (occ: write conflicts/mutations failed after their retries; limit:"
+                " the nearest a transaction came to one; heads and rejected: happened/intended;"
+                " cascade: unintended Heads and rejections, and their share of records; parted and"
+                " busy: devices)"
             ),
-            right=frozenset(range(2, 12)),
+            right=frozenset(range(2, 14)),
         )
 
     @staticmethod

@@ -811,6 +811,9 @@ class Bench(Command):
         )
         self.show(prefix, "backend")
         self.output.table(stats.table())
+        for table in stats.health():
+            if table.rows:
+                self.output.table(table)
         checks = Checks.open(ran.written, stats)
         if checks.rows:
             self.output.table(checks.table())
