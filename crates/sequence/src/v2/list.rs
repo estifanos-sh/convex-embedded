@@ -13,7 +13,7 @@
 //! move that closes a cycle is put back where it stood (the cycle law); a `B`'s fold is a view,
 //! placed at seqs past `FOLD`, which makes the same repairs and keeps any cycle.
 
-use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 
 use value::{Reader, Refusal, Value, Writer as Bytes};
@@ -1375,6 +1375,24 @@ impl List {
     /// Every sibling list.
     pub fn siblings(&self) -> impl Iterator<Item = &Sibling> {
         (0..self.lists.len()).map(|slot| &self.lists[slot])
+    }
+
+    /// Each sibling list's view tree digest, by its parent: what a tree node's leaf holds of its
+    /// children.
+    pub fn trees(&mut self, hashes: &mut Hashes) -> BTreeMap<Option<Id>, [u8; 32]> {
+        let mut out = BTreeMap::new();
+        for slot in 0..self.lists.len() {
+            let sibling = &mut self.lists[slot];
+            out.insert(sibling.parent, sibling.view.digest(hashes));
+        }
+        out
+    }
+
+    /// Give each item's leaf, in every sibling list, the bytes `bytes` answers (`View::derive`).
+    pub fn derive(&mut self, bytes: &mut dyn FnMut(&Leaf) -> Option<Arc<[u8]>>) {
+        for slot in 0..self.lists.len() {
+            self.lists[slot].view.derive(bytes);
+        }
     }
 
     /// Drop placements `first..first + len` at head seq `seq`, each stretch of them one sibling

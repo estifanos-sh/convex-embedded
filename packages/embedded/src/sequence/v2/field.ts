@@ -17,7 +17,7 @@ import { LIMITS } from "../../lib/limits";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar } from "../digest";
-import type { Id, Writer } from "../id";
+import { Id, type Writer } from "../id";
 import { Key } from "../key";
 import { type Change, child, type Edit as Positional, type Path, readPath, writePath } from "../op";
 import type { Base } from "../diff";
@@ -27,18 +27,18 @@ import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Inline } from "./inline";
-import { find, type KeyedEdit, Mapping, Members, whole } from "./keyed";
+import { find, type KeyedEdit, keyOf, Mapping, Members, whole } from "./keyed";
 import { Lane } from "./lane";
-import { List, Settle, written } from "./list";
+import { List, Settle, UNWRITTEN, written } from "./list";
 import type { Mint } from "./mint";
 import { Edit, type EditForm, Op } from "./ops";
 import { Ids, type Order } from "./order";
-import { encodeRoots, readRoots } from "./roots";
+import { decodeRoots, encodeRoots, readRoots } from "./roots";
 import { Slots } from "./slots";
-import { type Key as PageKey, type Nodes, Pages } from "./store";
+import { BUDGET, type Key as PageKey, type Nodes, Pages } from "./store";
 import { Tag } from "./tag";
 import { type Placed, type Placing, type Roots, Text } from "./text";
-import { type Hashes, Item, Row, View } from "./view";
+import { Hashes, Item, Row, View } from "./view";
 
 /** A container's content. */
 export type Container =
@@ -84,6 +84,9 @@ const isObject = (value: Value): value is { [key: string]: Value } =>
 /** A directory entry's first byte: a container's tops, or a sibling list's. */
 const CONTAINER = 0;
 const SIBLING_ENTRY = 1;
+/** A map's or set's entry form: the tops of its rows, or its leaves. */
+const ROWS = 0;
+const LEAVES = 1;
 /** The byte after a list's path in a sibling list's directory key. */
 const SIBLING = 2;
 
@@ -708,12 +711,14 @@ export class Field implements Base {
   /**
    * Write every container's pages changed since, its stale slots rebuilt first, and file each
    * one's tops in the directory: the field's tops, `opt(directory item) u32(next)`. A directory
-   * entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots and pages; a map's or set's view
-   * and pages; a count's `f64`; a cell's `opt(value)`; nothing for a list), keyed by its path, and
-   * `0x01 ‖ roots ‖ pages` for a list's or tree's sibling list, keyed by its list's path, `0x02`
-   * and its parent node. A text's, map's, set's or sibling list's pages are its entry's while its
-   * level-0 pages hold at most `BUDGET` bytes, and rows at the store's version past it
-   * (`Inline.persist`), so the directory's rows pack small containers as they pack its entries.
+   * entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots and pages; a map's or set's
+   * `0x01 ‖ opt(digest) ‖ leaves` or `0x00 ‖ roots`; a count's `f64`; a cell's `opt(value)`; nothing
+   * for a list), keyed by its path, and `0x01 ‖ roots ‖ pages` for a list's or tree's sibling list,
+   * keyed by its list's path, `0x02` and its parent node. A container's or sibling list's trees are
+   * its entry's while their level-0 pages hold at most `BUDGET` bytes, a map's or set's as its
+   * leaves (`View.writeLeaves`), a text's or sibling list's as pages (`Inline.persist`), and rows
+   * at the store's version past it, so the directory's rows pack small containers as they pack its
+   * entries.
    */
   persist(nodes: Nodes, hashes: Hashes): Uint8Array {
     this.root(hashes);
@@ -730,12 +735,21 @@ export class Field implements Base {
         out.byte(CONTAINER);
         out.byte(Schema.tag(node.kind));
         const paged = (trees: View): void => {
-          const [item, inline] = Inline.persist(nodes, node.inline, trees, (into) =>
-            trees.persist(into, hashes),
-          );
-          node.inline = inline !== undefined;
-          out.raw(view(item));
-          Inline.write(out, inline);
+          if (trees.content(BUDGET) <= BUDGET) {
+            trees.forget(node.inline ? undefined : nodes);
+            node.inline = true;
+            out.byte(LEAVES);
+            trees.writeLeaves(out, hashes);
+            return;
+          }
+          if (node.inline) trees.forget(undefined);
+          node.inline = false;
+          if (trees.container === UNWRITTEN) {
+            trees.container = next.next;
+            next.next += 1;
+          }
+          out.byte(ROWS);
+          out.raw(view(trees.persist(nodes, hashes)));
         };
         switch (body.kind) {
           case "text": {
@@ -807,9 +821,13 @@ export class Field implements Base {
     for (const entry of opened(0, nodes, top, "directory").all()) {
       const data = entry.data;
       if (data === undefined) return invariant("a directory entry with no tops");
+      if (data[0] === CONTAINER && Field.#viewed(data[1])) {
+        if (data[2] === ROWS) out.push(decodeRoots(data.subarray(3)));
+        continue;
+      }
       let tops: Reader | undefined;
       if (data[0] === SIBLING_ENTRY) tops = new Reader(data.subarray(1));
-      else if (data[0] === CONTAINER && Field.#paged(data[1])) tops = new Reader(data.subarray(2));
+      else if (data[0] === CONTAINER && Field.#text(data[1])) tops = new Reader(data.subarray(2));
       if (tops === undefined) continue;
       const roots = readRoots(tops);
       if (!Inline.holds(tops)) out.push(roots);
@@ -817,14 +835,14 @@ export class Field implements Base {
     return out;
   }
 
-  /** Whether a container of kind tag `tag` keeps its tops as roots: a text, a map or a set. */
-  static #paged(this: void, tag: number | undefined): boolean {
-    return (
-      tag === Schema.tag({ kind: "text" }) ||
-      tag === Schema.tag({ kind: "rich" }) ||
-      tag === Schema.tag({ kind: "map", fields: [] }) ||
-      tag === Schema.tag({ kind: "set" })
-    );
+  /** Whether a container of kind tag `tag` is a text, whose entry holds its roots and pages. */
+  static #text(this: void, tag: number | undefined): boolean {
+    return tag === Schema.tag({ kind: "text" }) || tag === Schema.tag({ kind: "rich" });
+  }
+
+  /** Whether a container of kind tag `tag` is a map or a set, whose entry holds rows' tops or leaves. */
+  static #viewed(this: void, tag: number | undefined): boolean {
+    return tag === Schema.tag({ kind: "map", fields: [] }) || tag === Schema.tag({ kind: "set" });
   }
 
   /**
@@ -867,7 +885,47 @@ export class Field implements Base {
       body.list.restore(parent, nodes, roots, inline, cursor);
     }
     field.#next = cursor.next;
+    field.#fill();
     return field;
+  }
+
+  /**
+   * Give every map key's and list item's leaf the slot its pages left out, read off its nested
+   * container's root, and a tree node's its children's tree (`ViewPage` derived bytes): each root
+   * reads its container's stored digests, so no page is hashed.
+   */
+  #fill(): void {
+    const hashes = new Hashes();
+    for (let handle = 0; handle < this.#nodes.length; handle++) {
+      const node = this.#held(handle);
+      const body = node.body;
+      if (body.kind === "map" && node.keys.size > 0)
+        body.map.view.fill((leaf) => {
+          const at = node.keys.get(keyOf(leaf.key));
+          if (at === undefined) return undefined;
+          return new Grammar().byte(0x05).raw(leaf.key).raw(this.#slot(at, hashes)).bytes;
+        });
+      else if (body.kind === "list" && !body.list.plain) {
+        const list = body.list;
+        for (const sibling of list.siblings())
+          sibling.view.fill((leaf) => {
+            const item = Id.decode(leaf.key);
+            const at = item === undefined ? undefined : this.#item(handle, item);
+            if (item === undefined || at === undefined) return undefined;
+            const bytes = new Grammar()
+              .byte(list.tree ? 0x04 : 0x03)
+              .id(item)
+              .raw(this.#slot(at, hashes));
+            if (list.tree) {
+              const children = list.list(item);
+              bytes.raw(
+                children === undefined ? Digest.tree(undefined) : children.view.digest(hashes),
+              );
+            }
+            return bytes.bytes;
+          });
+      }
+    }
   }
 
   /**
@@ -911,20 +969,15 @@ export class Field implements Base {
       case "tree":
         body = { kind: "list", list: new List(fresh(), true, false) };
         break;
-      case "map": {
-        const roots = paged();
-        const view = opened(roots.view?.container() ?? fresh(), inline ?? nodes, roots.view);
-        body = { kind: "map", map: Mapping.open(view, Field.#nested(kind.fields)) };
-        break;
-      }
-      case "set": {
-        const roots = paged();
+      case "map":
         body = {
-          kind: "set",
-          set: new Members(opened(roots.view?.container() ?? fresh(), inline ?? nodes, roots.view)),
+          kind: "map",
+          map: Mapping.open(this.#keyedView(nodes, rest), Field.#nested(kind.fields)),
         };
         break;
-      }
+      case "set":
+        body = { kind: "set", set: new Members(this.#keyedView(nodes, rest)) };
+        break;
       case "count":
         body = { kind: "count", count: new Reader(rest).f64() };
         break;
@@ -951,6 +1004,24 @@ export class Field implements Base {
     node.unsaved = false;
     node.inline = inline !== undefined;
     this.#nodes.push(node);
+  }
+
+  /**
+   * A map's or set's view from its entry: the leaves the entry holds, which take a page container
+   * only once they are written as rows, or the tops of its rows.
+   */
+  #keyedView(nodes: Nodes, data: Uint8Array): View {
+    const reader = new Reader(data);
+    if (reader.byte() === LEAVES) {
+      const view = View.readLeaves(UNWRITTEN, "view", reader);
+      reader.finish();
+      return view;
+    }
+    const roots = readRoots(reader);
+    reader.finish();
+    const container = roots.view?.container();
+    if (container === undefined) return invariant("a map's or set's rows with no top");
+    return opened(container, nodes, roots.view);
   }
 
   /** The value the field renders: a whole-value read. */

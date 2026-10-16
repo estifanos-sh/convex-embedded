@@ -102,6 +102,9 @@ const spelled = (name: Uint8Array): Uint8Array => name.subarray(4);
 
 export const whole = (name: Uint8Array): Uint8Array => name;
 
+/** The key a map leaf's name spells, as a string. */
+export const keyOf = (name: Uint8Array): string => decoder.decode(spelled(name));
+
 /**
  * The leaf at the place `name` orders at among `view`'s leaves, by the key each leaf's name spells
  * (`spell`): its index, and whether it is that leaf.

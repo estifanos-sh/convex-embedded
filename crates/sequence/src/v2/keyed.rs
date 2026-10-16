@@ -132,7 +132,7 @@ pub(super) fn find(
 }
 
 /// A map key's leaf name, `lp(key)`, and the key it spells.
-fn named(key: &str) -> Vec<u8> {
+pub(super) fn named(key: &str) -> Vec<u8> {
     let mut name = Grammar::default();
     name.lp(key.as_bytes());
     name.0

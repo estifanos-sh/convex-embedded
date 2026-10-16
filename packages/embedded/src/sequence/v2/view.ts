@@ -19,6 +19,7 @@ import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Digest } from "../digest";
+import { ID } from "../id";
 import { Codec } from "./codec";
 import { BUDGET, Key, Need, type Nodes, Position, type Tree } from "./store";
 
@@ -42,6 +43,10 @@ export interface Leaf {
 /** A value digest's bytes. */
 const DIGEST = 32;
 
+const invariantLeaf = (): never => {
+  throw new EmbeddedInvariantError("sequence: a packed run that holds a page");
+};
+
 /** A leaf as a page's row holds it. */
 export class Row implements Leaf {
   #level: number | undefined;
@@ -58,8 +63,11 @@ export class Row implements Leaf {
     readonly weight: number,
     bytes: Uint8Array,
     readonly data: Uint8Array | undefined,
+    /** Its key's level, when a page that held it said so. */
+    level?: number,
   ) {
     this.#bytes = bytes;
+    this.#level = level;
   }
 
   /** A row a packed page holds without its data's value digest, which ends its bytes. */
@@ -69,8 +77,9 @@ export class Row implements Leaf {
     weight: number,
     head: Uint8Array,
     data: Uint8Array,
+    level: number,
   ): Row {
-    const row = new Row(key, weight, head, data);
+    const row = new Row(key, weight, head, data, level);
     row.#bytes = undefined;
     row.#head = head;
     row.#trimmed = true;
@@ -201,6 +210,12 @@ const KEYED = 1 << 4;
 const DATA = 1 << 5;
 /** A leaf's bytes end with its data's value digest, and are written without it. */
 const VALUED = 1 << 6;
+/** A leaf's bytes end with what its container's children give (`#derived`), written without it. */
+const DERIVED = 1 << 7;
+/** The grammar tags of a list item's, a tree node's and a map key's leaf. */
+const ITEM = 0x03;
+const NODE = 0x04;
+const MAP = 0x05;
 
 export class ViewPage {
   readonly tree = "view";
@@ -230,7 +245,7 @@ export class ViewPage {
         if (item.node.kind === "leaf") leaves.push([item.node.leaf, item.lvl]);
       if (leaves.length === this.items.length) {
         out.byte(1);
-        ViewPage.#pack(out, blocks, leaves);
+        ViewPage.#pack(out, blocks, leaves, this.position.tree !== "directory");
         return;
       }
       out.byte(0);
@@ -245,8 +260,8 @@ export class ViewPage {
   }
 
   /** The encoded size of one page's leaves packed as a row of their own. */
-  static size(this: void, leaves: readonly (readonly [Leaf, number])[]): number {
-    return Bytes.encode((out) => ViewPage.#pack(out, [leaves.length], leaves)).length;
+  static size(this: void, leaves: readonly (readonly [Leaf, number])[], derive: boolean): number {
+    return Bytes.encode((out) => ViewPage.#pack(out, [leaves.length], leaves, derive)).length;
   }
 
   static #pack(
@@ -254,12 +269,13 @@ export class ViewPage {
     out: Bytes,
     blocks: readonly number[],
     leaves: readonly (readonly [Leaf, number])[],
+    derive: boolean,
   ): void {
     out.count(blocks.length);
     let at = 0;
     for (const count of blocks) {
       out.count(count);
-      for (let held = 0; held < count; held++) ViewPage.#leaf(out, leaves, at++);
+      for (let held = 0; held < count; held++) ViewPage.#leaf(out, leaves, at++, derive);
     }
   }
 
@@ -268,6 +284,7 @@ export class ViewPage {
     out: Bytes,
     leaves: readonly (readonly [Leaf, number])[],
     at: number,
+    derive: boolean,
   ): void {
     const held = leaves[at];
     if (held === undefined) return;
@@ -286,7 +303,8 @@ export class ViewPage {
       }
     }
     const trimmed = leaf instanceof Row ? leaf.head : Row.trim(leaf);
-    const bytes = trimmed ?? leaf.bytes;
+    const derived = trimmed === undefined && derive ? ViewPage.#derived(leaf.bytes) : 0;
+    const bytes = trimmed ?? leaf.bytes.subarray(0, leaf.bytes.length - derived);
     let keyed = bytes.length > key.length;
     for (let index = 0; keyed && index < key.length; index++)
       keyed = bytes[1 + index] === key[index];
@@ -294,6 +312,7 @@ export class ViewPage {
     if (keyed) head |= KEYED;
     if (leaf.data !== undefined) head |= DATA;
     if (trimmed !== undefined) head |= VALUED;
+    if (derived > 0) head |= DERIVED;
     out.byte(head);
     if (back > 0) out.count(shared);
     out.bytes(key.subarray(shared));
@@ -326,12 +345,7 @@ export class ViewPage {
   static #unpack(this: void, reader: Reader, before: readonly Item[]): Item {
     const head = reader.byte();
     const back = head & 0x0f;
-    if (
-      (head & ~(0x0f | KEYED | DATA | VALUED)) !== 0 ||
-      back > WINDOW ||
-      back > before.length ||
-      ((head & VALUED) !== 0 && (head & DATA) === 0)
-    )
+    if (back > WINDOW || back > before.length || ((head & VALUED) !== 0 && (head & DATA) === 0))
       reader.refuse("a packed leaf's head");
     let prefix: Uint8Array = new Uint8Array(0);
     if (back > 0) {
@@ -356,13 +370,62 @@ export class ViewPage {
       bytes.set(key, 1);
       bytes.set(rest, 1 + key.length);
     }
+    if ((head & DERIVED) !== 0) {
+      const tail = ViewPage.#tail(bytes[0]);
+      if (tail === 0) reader.refuse("a derived leaf of no slot");
+      const whole = new Uint8Array(bytes.length + tail);
+      whole.set(bytes);
+      bytes = whole;
+    }
     const data = (head & DATA) === 0 ? undefined : reader.bytes().slice();
     const lvl = reader.byte();
     const leaf =
       data !== undefined && (head & VALUED) !== 0
-        ? Row.valued(key, weight, bytes, data)
-        : new Row(key, weight, bytes, data);
+        ? Row.valued(key, weight, bytes, data, lvl)
+        : new Row(key, weight, bytes, data, lvl);
     return new Item({ kind: "leaf", leaf }, undefined, lvl, weight, 1);
+  }
+
+  /** A run of leaves packed as a page packs them, with no position: `count leaf*`. */
+  static writeLeaves(this: void, out: Bytes, leaves: readonly (readonly [Leaf, number])[]): void {
+    out.count(leaves.length);
+    for (let at = 0; at < leaves.length; at++) ViewPage.#leaf(out, leaves, at, true);
+  }
+
+  /**
+   * The bytes a leaf's grammar ends with that its container's children give back: a map key's
+   * nested container slot (`0x05 lp(name) 0x01 kind root`), a list item's (`0x03 id 0x01 kind
+   * root`), and a tree node's with its children's tree (`0x04 id 0x01 kind root tree`). The field
+   * fills them again from its containers' roots once it opens (`Field.open`).
+   */
+  static #derived(this: void, bytes: Uint8Array): number {
+    const tail = ViewPage.#tail(bytes[0]);
+    if (tail === 0) return 0;
+    let slot: number;
+    if (bytes[0] === MAP) {
+      if (bytes.length < 5) return 0;
+      const length =
+        (bytes[1] as number) * 0x100_0000 +
+        (bytes[2] as number) * 0x1_0000 +
+        (bytes[3] as number) * 0x100 +
+        (bytes[4] as number);
+      slot = 5 + length;
+    } else slot = 1 + ID;
+    return bytes.length === slot + 2 + tail && bytes[slot] === 1 ? tail : 0;
+  }
+
+  /** The derived bytes a leaf whose grammar starts with `tag` ends with. */
+  static #tail(this: void, tag: number | undefined): number {
+    if (tag === MAP || tag === ITEM) return DIGEST;
+    if (tag === NODE) return 2 * DIGEST;
+    return 0;
+  }
+
+  static readLeaves(this: void, reader: Reader): Leaf[] {
+    const items: Item[] = [];
+    const count = Codec.number(reader, "a leaf count");
+    for (let at = 0; at < count; at++) items.push(ViewPage.#unpack(reader, items));
+    return items.map((item) => (item.node.kind === "leaf" ? item.node.leaf : invariantLeaf()));
   }
 }
 
@@ -972,6 +1035,29 @@ export class View {
     return out;
   }
 
+  /**
+   * Give each leaf `bytes` answers for its bytes, in place: its pages, their digests and their rows
+   * stand as they were, the leaves' bytes being what they hashed to (`ViewPage` derived bytes).
+   */
+  fill(bytes: (leaf: Leaf) => Uint8Array | undefined): void {
+    const top = this.#top;
+    if (top === undefined || !(top.held instanceof Block)) return;
+    const stack = [this.#own(top)];
+    for (;;) {
+      const block = stack.pop();
+      if (block === undefined) return;
+      for (const slot of block.items) {
+        const held = slot.held;
+        if (held instanceof Block) stack.push(this.#own(slot));
+        else {
+          const filled = bytes(held);
+          if (filled !== undefined)
+            slot.held = new Row(held.key, held.weight, filled, held.data, slot.lvl);
+        }
+      }
+    }
+  }
+
   /** The bytes its level-0 pages encode to, counted until they pass `limit`. */
   content(limit: number): number {
     let total = 0;
@@ -984,6 +1070,42 @@ export class View {
       if (held.level === 0) total += this.#bytes(held);
       else for (const child of held.items) stack.push(child);
     }
+  }
+
+  /**
+   * The tree as a directory entry holds it in place of its pages: `opt(digest) count leaf*`, its top
+   * page's digest and its leaves packed as a page packs them. Its pages are a function of its leaves,
+   * so `readLeaves` builds them again, and the digest spares hashing them.
+   */
+  writeLeaves(out: Bytes, hashes: Hashes): void {
+    this.digest(hashes);
+    const top = this.#top;
+    Codec.option(out, top?.held instanceof Block ? top.digest : undefined, (digest) =>
+      out.raw(digest),
+    );
+    const leaves: (readonly [Leaf, number])[] = [];
+    const stack: Slot[] = top === undefined ? [] : [top];
+    for (;;) {
+      const slot = stack.pop();
+      if (slot === undefined) break;
+      const held = slot.held;
+      if (held instanceof Block) {
+        const items = held.items;
+        for (let at = items.length - 1; at >= 0; at--) stack.push(items[at] as Slot);
+      } else leaves.push([held, slot.lvl]);
+    }
+    ViewPage.writeLeaves(out, leaves);
+  }
+
+  /** The tree an entry holds as its leaves (`writeLeaves`), its pages written nowhere. */
+  static readLeaves(container: number, tree: Tree, reader: Reader): View {
+    const digest = Codec.readOption(reader, () => reader.take(32).slice());
+    const leaves = ViewPage.readLeaves(reader);
+    const view = new View(container, tree);
+    if (leaves.length > 0) view.replace(0, 0, leaves);
+    const top = view.#top;
+    if (top !== undefined && digest !== undefined) top.digest = digest;
+    return view;
   }
 
   /**
@@ -1044,6 +1166,7 @@ export class View {
         const leaf: readonly [Leaf, number] = [held, slot.lvl];
         return leaf;
       }),
+      this.tree !== "directory",
     );
   }
 

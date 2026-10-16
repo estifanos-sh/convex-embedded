@@ -25,7 +25,7 @@ use super::list::{List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
 use super::shapes::{Shapes, NONE};
-use super::store::{Nodes, Tree};
+use super::store::{Nodes, Tree, BUDGET};
 use super::tag::Tag;
 use super::text::{Placed, Placing, Roots, Text};
 use super::view::{Hashes, View};
@@ -88,6 +88,9 @@ pub struct Field {
 /// A directory entry's first byte: a container's tops, or a sibling list's.
 const CONTAINER: u8 = 0;
 const SIBLING_ENTRY: u8 = 1;
+/// A map's or set's entry form: the tops of its rows, or its leaves.
+const ROWS: u8 = 0;
+const LEAVES: u8 = 1;
 /// The byte after a list's path in a sibling list's directory key.
 const SIBLING: u8 = 2;
 
@@ -766,12 +769,13 @@ impl Field {
     /// Write every container's pages changed since, its stale slots rebuilt first, and file each
     /// one's tops in the directory: the field's tops, `opt(directory item) u32(next)`. A
     /// directory entry is `0x00 ‖ kind ‖ tops` for a container (a text's roots and pages; a map's
-    /// or set's view and pages; a count's `f64`; a cell's `opt(value)`; nothing for a list),
-    /// keyed by its path, and `0x01 ‖ roots ‖ pages` for a list's or tree's sibling list, keyed
-    /// by its list's path, `0x02` and its parent node. A text's, map's, set's or sibling list's
-    /// pages are its entry's while its level-0 pages hold at most `BUDGET` bytes, and rows at the
-    /// store's version past it (`Inline::persist`), so the directory's rows pack small
-    /// containers as they pack its entries.
+    /// or set's `0x01 ‖ opt(digest) ‖ leaves` or `0x00 ‖ roots`; a count's `f64`; a cell's
+    /// `opt(value)`; nothing for a list), keyed by its path, and `0x01 ‖ roots ‖ pages` for a
+    /// list's or tree's sibling list, keyed by its list's path, `0x02` and its parent node. A
+    /// container's or sibling list's trees are its entry's while their level-0 pages hold at most
+    /// `BUDGET` bytes, a map's or set's as its leaves (`View::write_leaves`), a text's or sibling
+    /// list's as pages (`Inline::persist`), and rows at the store's version past it, so the
+    /// directory's rows pack small containers as they pack its entries.
     pub fn persist(
         &mut self,
         nodes: &mut dyn Nodes,
@@ -799,12 +803,22 @@ impl Field {
             };
             let held = node.inline;
             let mut paged = |trees: &mut View, data: &mut value::Writer| {
-                let (item, inline) = Inline::persist(nodes, held, trees, &mut |trees, into| {
-                    trees.persist(into, hashes)
-                })?;
-                data.raw(&view(item).encode());
-                Inline::write(data, inline.as_ref());
-                Ok::<_, Error>(inline.is_some())
+                if trees.content(BUDGET)? <= BUDGET {
+                    trees.forget(if held { None } else { Some(&mut *nodes) })?;
+                    data.byte(LEAVES);
+                    trees.write_leaves(data, hashes);
+                    return Ok::<_, Error>(true);
+                }
+                if held {
+                    trees.forget(None)?;
+                }
+                if trees.container == u32::MAX {
+                    trees.container = *next;
+                    *next += 1;
+                }
+                data.byte(ROWS);
+                data.raw(&view(trees.persist(nodes, hashes)?).encode());
+                Ok(false)
             };
             match &mut node.body {
                 Container::Text(text) => {
@@ -895,8 +909,85 @@ impl Field {
             };
             list.restore(parent, nodes, &roots, inline.as_ref(), next)?;
         }
+        field.fill()?;
         field.directory.lean_out();
         Ok(field)
+    }
+
+    /// Give every map key's and list item's leaf the slot its pages left out, read off its
+    /// nested container's root, and a tree node's its children's tree (`ViewPage` derived
+    /// bytes): each root reads its container's stored digests, so no page is hashed.
+    fn fill(&mut self) -> Result<(), Error> {
+        let mut hashes = Hashes::default();
+        for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
+            let node = self.held(handle);
+            match &node.body {
+                Container::Map(map) if !node.keys.is_empty() => {
+                    let keys: Vec<(Arc<str>, u32)> = map
+                        .nested
+                        .iter()
+                        .zip(&*node.keys)
+                        .filter(|(_, at)| **at != NONE)
+                        .map(|((key, _), at)| (Arc::clone(key), *at))
+                        .collect();
+                    let mut filled = BTreeMap::new();
+                    for (key, at) in keys {
+                        let mut bytes = Grammar::default();
+                        bytes
+                            .byte(0x05)
+                            .lp(key.as_bytes())
+                            .raw(&self.slot(at, &mut hashes)?);
+                        filled.insert(super::keyed::named(&key), Arc::<[u8]>::from(bytes.0));
+                    }
+                    if let Container::Map(map) = &mut self.node(handle).body {
+                        map.view
+                            .derive(&mut |leaf| filled.get(&leaf.key[..]).cloned());
+                    }
+                }
+                Container::List(list) if !list.plain => {
+                    let tree = list.tree;
+                    let mut items = Vec::new();
+                    for sibling in list.siblings() {
+                        sibling.view.each(&mut |leaf| {
+                            if let Some(item) = Id::decode(&leaf.key) {
+                                items.push(item);
+                            }
+                        });
+                    }
+                    let children = match &mut self.node(handle).body {
+                        Container::List(list) if tree => list.trees(&mut hashes),
+                        _ => BTreeMap::new(),
+                    };
+                    let mut filled = BTreeMap::new();
+                    for item in items {
+                        let Some(at) = self.item(handle, &item) else {
+                            continue;
+                        };
+                        let mut bytes = Grammar::default();
+                        bytes
+                            .byte(if tree { 0x04 } else { 0x03 })
+                            .id(&item)
+                            .raw(&self.slot(at, &mut hashes)?);
+                        if tree {
+                            bytes.raw(
+                                &children
+                                    .get(&Some(item))
+                                    .copied()
+                                    .unwrap_or_else(|| Digest::tree(None)),
+                            );
+                        }
+                        filled.insert(item, Arc::<[u8]>::from(bytes.0));
+                    }
+                    if let Container::List(list) = &mut self.node(handle).body {
+                        list.derive(&mut |leaf| {
+                            Id::decode(&leaf.key).and_then(|item| filled.get(&item).cloned())
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// A container a directory entry names: `kind ‖ tops`, and for a text, map or set the pages
@@ -919,6 +1010,7 @@ impl Field {
         };
         let mut reader = value::Reader::new(rest);
         let mut inline = None;
+        let mut leaves = false;
         let body = match kind {
             Kind::Text | Kind::Rich => {
                 let roots = Self::paged(&mut reader, &mut inline)?;
@@ -948,14 +1040,13 @@ impl Field {
             ))),
             Kind::Tree(_) => Container::List(Box::new(List::new(fresh(), true, false))),
             Kind::Map(_) => Container::Map(Box::new(Map::open(
-                Self::viewed(nodes, &mut reader, &mut inline, &mut fresh)?,
+                Self::viewed(nodes, &mut reader, &mut leaves)?,
                 Arc::clone(&shape.nested),
             )?)),
             Kind::Set => Container::Set(Box::new(Set::open(Self::viewed(
                 nodes,
                 &mut reader,
-                &mut inline,
-                &mut fresh,
+                &mut leaves,
             )?))),
             Kind::Count => Container::Count(reader.f64()?),
             Kind::Cell => Container::Cell(reader.option(&mut |reader| value::Value::read(reader))?),
@@ -972,7 +1063,7 @@ impl Field {
             unsaved: false,
             root: [0; 32],
             shown: OnceLock::new(),
-            inline: inline.is_some(),
+            inline: inline.is_some() || leaves,
         });
         Ok(())
     }
@@ -1023,25 +1114,27 @@ impl Field {
         Ok(roots)
     }
 
-    /// A map's or set's view, read from its entry's pages or the store's; one with no pages takes
-    /// its container from `fresh`.
+    /// A map's or set's view from its entry: the leaves the entry holds, which take a page
+    /// container only once they are written as rows (`leaves` set), or the tops of its rows.
     fn viewed(
         nodes: &dyn Nodes,
         reader: &mut value::Reader<'_>,
-        inline: &mut Option<Inline>,
-        fresh: &mut dyn FnMut() -> u32,
+        leaves: &mut bool,
     ) -> Result<View, Error> {
-        let roots = Self::paged(reader, inline)?;
+        if reader.byte()? == LEAVES {
+            let view = View::read_leaves(u32::MAX, Tree::View, reader)?;
+            reader.finish()?;
+            *leaves = true;
+            return Ok(view);
+        }
+        let roots = Roots::read(reader)?;
+        reader.finish()?;
         let container = roots
             .view
             .as_ref()
             .and_then(super::view::Item::container)
-            .unwrap_or_else(fresh);
-        View::open(
-            container,
-            Self::source(nodes, inline.as_ref()),
-            roots.view.as_ref(),
-        )
+            .ok_or_else(|| Error::mismatch("a map's or set's rows with no top"))?;
+        View::open(container, nodes, roots.view.as_ref())
     }
 
     /// Where a container's pages are read: its entry's, or the store's.

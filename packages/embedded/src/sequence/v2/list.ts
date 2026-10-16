@@ -195,7 +195,8 @@ const same = (a: Id | undefined, b: Id | undefined): boolean =>
   a === undefined ? b === undefined : a.equals(b);
 
 /** A sibling list's pages take their container when first written. */
-const UNWRITTEN = 0xffffffff;
+/** The page container of a tree no row holds yet, which takes one from the field when it is written. */
+export const UNWRITTEN = 0xffffffff;
 
 /** The container a version's tops write their pages under, when they name a page. */
 export const written = (roots: Roots): number | undefined =>
