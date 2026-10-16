@@ -11,8 +11,8 @@
 import { Side } from "./history";
 import type { Run } from "./log";
 import { Siblings } from "./siblings";
-import { Events, type Source } from "./source";
-import { INSERTED, leftAt, NONE, NOT_YET, PLACEHOLDER, Spans } from "./tree";
+import type { Events } from "./source";
+import { INSERTED, leftAt, NONE, NOT_YET, Spans } from "./tree";
 
 /** One operation of the end version's content: what a replay emits. */
 export type Out<C> =
@@ -372,22 +372,6 @@ export class Walker {
   }
 
   /**
-   * Merge the events of `merge` a branch at `branch` lacks into it, its placeholder's length
-   * learned from `length`, as `build` does. Answers the merged version.
-   */
-  static merge<C>(
-    source: Source<C>,
-    branch: readonly number[],
-    length: Length,
-    merge: readonly number[],
-    out: Out<C>[],
-  ): number[] {
-    const log = new Events(source);
-    Walker.build(log, branch, length, merge, out);
-    return log.history.dominators([...branch, ...merge]);
-  }
-
-  /**
    * Continue this replay, which holds every event a branch at `branch` holds past its base, with
    * the events of `merge` the branch lacks, emitting each transformed to the branch's content: the
    * cost of the events it brings and of what they retreat and advance, never of the history behind
@@ -434,62 +418,5 @@ export class Walker {
     const walker = Walker.#stand(log, common, conflicts, branch, length);
     for (const [start, end] of fresh) walker.traverse(log, start, end, out);
     return walker;
-  }
-
-  /**
-   * Render the content at `version`, an earlier version than `head` (whose content is `content`),
-   * from the head: replay what `head` holds past their common version, step back to `version`,
-   * and read each item visible there. An item placed before the replay began is read from the
-   * head's content where the head still shows it, and from the deletion that removed it
-   * otherwise. `undefined` when such a deletion kept no content.
-   */
-  static render<C>(
-    source: Source<C>,
-    head: readonly number[],
-    content: readonly C[],
-    length: Length,
-    version: readonly number[],
-  ): C[] | undefined {
-    const log = new Events(source);
-    let spans: [number, number][] = [];
-    let common: readonly number[] = [];
-    if ("root" in length) spans = log.history.next > 0 ? [[0, log.history.next]] : [];
-    else {
-      common = log.history.conflicting(head, version, (start, end) =>
-        pushReversed(spans, start, end),
-      );
-      spans.reverse();
-    }
-    const walker = Walker.#stand(log, common, spans, head, length);
-    const { onlyA, onlyB } = log.history.diff(walker.version, version);
-    for (let at = onlyA.length - 1; at >= 0; at--) {
-      const [lo, hi] = onlyA[at] as [number, number];
-      walker.#shift(log, lo, hi, -1);
-    }
-    for (const [lo, hi] of onlyB) walker.#shift(log, lo, hi, 1);
-    const removed = new Map<number, number>();
-    for (const target of walker.#targets)
-      for (let step = 0; step < target.len; step++) {
-        const id = target.forward ? target.target + step : target.target - step;
-        if (id >= PLACEHOLDER) removed.set(id, target.start + step);
-      }
-    const out: C[] = [];
-    let end = 0;
-    for (const span of walker.tree.spans())
-      for (let step = 0; step < span.len; step++) {
-        const id = span.id + step;
-        if (span.cur === INSERTED) {
-          let element: C | undefined;
-          if (id < PLACEHOLDER) element = log.inserted(id);
-          else if (span.end) {
-            const deletion = removed.get(id);
-            element = deletion === undefined ? undefined : log.deleted(deletion);
-          } else element = content[end];
-          if (element === undefined) return undefined;
-          out.push(element);
-        }
-        if (!span.end) end++;
-      }
-    return out;
   }
 }

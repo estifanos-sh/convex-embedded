@@ -62,16 +62,8 @@ async function race(engine: string, trace: Trace): Promise<Row> {
       engine,
       trace: trace.name,
       host: config.browser,
-      // A concurrent trace counts its events, as the native race does: an element each.
-      patches:
-        trace.txns === undefined
-          ? trace.patches.length
-          : trace.patches.reduce(
-              (sum, [, remove, insert]) => sum + remove + Array.from(insert).length,
-              0,
-            ),
+      patches: trace.patches.length,
       chars: finished.chars,
-      ...(finished.end === undefined ? {} : { end: finished.end }),
       applyMs: replayed.applyMs,
       updateMs: finished.updateMs,
       updateBytes: finished.updateBytes,
@@ -97,12 +89,9 @@ test(
       const name = (path.split("/").at(-1) ?? path).replace(/\.json$/, "");
       const trace = decodeTrace(name, await commands.mergeTraceRead(path));
       if (trace === undefined) throw new Error(`${path} is not an editing trace`);
-      // A concurrent trace's parents only the walker reads; the other engines replay one writer.
-      const engines =
-        trace.txns === undefined
-          ? config.engines
-          : config.engines.filter((engine) => engine === "walker");
-      for (const engine of engines) rows.push(await race(engine, trace));
+      // A concurrent trace's transactions stand on branches no deployment record stands on.
+      if (trace.concurrent) continue;
+      for (const engine of config.engines) rows.push(await race(engine, trace));
     }
     if (config.out !== null) {
       await commands.linearReportWrite(

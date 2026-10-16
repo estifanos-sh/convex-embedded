@@ -4,8 +4,7 @@
 //! domain. A container's leaves, keyed and ordered by its kind's rule, close a content-defined page
 //! after an item whose key's level exceeds the page's, pages of pages up to the first level that
 //! closes none, and the container's root is over that tree (or its slot). A nested container is
-//! its parent's slot by its root, so a field has one root. `Pager` computes a whole state's root;
-//! a text field's store keeps its tree paged (`text::pages`), hashed by the same primitives.
+//! its parent's slot by its root, so a field has one root. `Pager` computes a whole state's root.
 //! `packages/embedded/src/sequence/digest.ts` computes the same bytes.
 
 use rustc_hash::{FxHashMap, FxHashSet};

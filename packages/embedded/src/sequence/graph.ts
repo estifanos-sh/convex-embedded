@@ -7,15 +7,10 @@ import type { Entries, Entry } from "./history";
 
 export class Graph implements Entries {
   readonly #entries: Entry[] = [];
-  #heads: number[] = [];
 
   /** The next event's version. */
   get next(): number {
     return this.#entries.at(-1)?.end ?? 0;
-  }
-
-  get heads(): readonly number[] {
-    return this.#heads;
   }
 
   /** Add `len` events, the first standing on `parents`; answers the first's version. */
@@ -31,9 +26,6 @@ export class Graph implements Entries {
     )
       last.end = end;
     else this.#entries.push({ start, end, parents: [...parents] });
-    this.#heads = this.#heads.filter((head) => !parents.includes(head));
-    this.#heads.push(end - 1);
-    this.#heads.sort((a, b) => a - b);
     return start;
   }
 

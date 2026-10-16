@@ -5,18 +5,12 @@
  */
 export type Patch = readonly [index: number, remove: number, insert: string];
 
-/** One transaction of a concurrent trace: the transactions it stands on, and its patches. */
-export interface Txn {
-  readonly parents: readonly number[];
-  readonly patches: readonly Patch[];
-}
-
 export interface Trace {
   readonly name: string;
   readonly patches: readonly Patch[];
   readonly end: string;
-  /** A concurrent trace's transactions, which only the walker replays. */
-  readonly txns?: readonly Txn[];
+  /** Whether its transactions stand on concurrent branches, which no engine here races. */
+  readonly concurrent: boolean;
 }
 
 /** One engine's measurements on one trace; the native race writes the same row. */
@@ -27,8 +21,6 @@ export interface Row {
   readonly patches: number;
   /** The characters of the text the engine reached. */
   readonly chars: number;
-  /** Whether a concurrent trace's walker reached the trace's recorded end. */
-  readonly end?: boolean;
   /** Replaying every patch as its own transaction. */
   readonly applyMs: number;
   /** Replaying again, encoding each transaction's update. */
@@ -48,25 +40,16 @@ export function decodeTrace(name: string, text: string): Trace | undefined {
   const { txns, endContent } = loaded as { txns?: unknown; endContent?: unknown };
   if (!Array.isArray(txns) || typeof endContent !== "string") return undefined;
   const patches: Patch[] = [];
-  const concurrent: Txn[] = [];
-  for (const txn of txns as { patches?: unknown; parents?: unknown }[]) {
+  for (const txn of txns as { patches?: unknown }[]) {
     if (!Array.isArray(txn.patches)) return undefined;
-    const own: Patch[] = [];
     for (const patch of txn.patches as unknown[]) {
       if (!Array.isArray(patch)) return undefined;
       const [index, remove, insert] = patch as unknown[];
       if (typeof index !== "number" || typeof remove !== "number" || typeof insert !== "string")
         return undefined;
-      own.push([index, remove, insert]);
+      patches.push([index, remove, insert]);
     }
-    patches.push(...own);
-    const parents = Array.isArray(txn.parents)
-      ? (txn.parents as unknown[]).filter((parent) => typeof parent === "number")
-      : [];
-    concurrent.push({ parents, patches: own });
   }
-  const kind = (loaded as { kind?: unknown }).kind;
-  return kind === "concurrent"
-    ? { name, patches, end: endContent, txns: concurrent }
-    : { name, patches, end: endContent };
+  const concurrent = (loaded as { kind?: unknown }).kind === "concurrent";
+  return { name, patches, end: endContent, concurrent };
 }

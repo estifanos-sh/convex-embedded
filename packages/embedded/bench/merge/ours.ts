@@ -19,13 +19,12 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /**
- * The sequenced protocol's merge in Rust (`crates/sequence`), built as the browser store's module
- * is (`release-wasm`): each patch an event standing on the one before, merged into the field's
- * branch by Eg-walker's partial replay as the deployment sequences a record (`crates/race`). Its
- * update is the feed entry a reader applies.
+ * The v2 engine in Rust (`crates/sequence`), built as the browser store's module is
+ * (`release-wasm`): each patch a record resolved at the head and placed there, as the deployment
+ * places a device's text records (`crates/race` `V2`). Its update is the record's bytes.
  */
 export class OursSubject implements Subject {
-  readonly name = "ours";
+  readonly name = "v2";
   readonly encodes = true;
 
   private constructor(private readonly exports: Exports) {

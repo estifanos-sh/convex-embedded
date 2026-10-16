@@ -33,25 +33,12 @@ export class Log<C> implements Source<C> {
   readonly graph = new Graph();
   readonly history = new History(this.graph);
   readonly #runs: Run<C>[] = [];
-  /** Each run's author, for a log ranked by author before sequence. */
-  #authors: number[] | undefined;
 
   /** Append `edit` as events standing on `parents`; answers the first event's version. */
   push(parents: readonly number[], edit: Edit<C>): number {
     const start = this.graph.add(editLength(edit), parents);
     this.#runs.push({ start, edit });
     return start;
-  }
-
-  /**
-   * Append `edit` by `author`, in a log ranked by author before sequence: how a peer-to-peer
-   * event graph (a trace recorded under Diamond Types) breaks ties, where the sequenced log breaks
-   * them by sequence alone.
-   */
-  pushBy(author: number, parents: readonly number[], edit: Edit<C>): number {
-    this.#authors ??= this.#runs.map(() => 0);
-    this.#authors.push(author);
-    return this.push(parents, edit);
   }
 
   #at(version: number): number {
@@ -72,12 +59,6 @@ export class Log<C> implements Source<C> {
   }
 
   ranksBefore(a: number, b: number): boolean {
-    const authors = this.#authors;
-    if (authors !== undefined) {
-      const first = authors[this.#at(a)] ?? 0;
-      const second = authors[this.#at(b)] ?? 0;
-      if (first !== second) return first < second;
-    }
     return a < b;
   }
 

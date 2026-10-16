@@ -7,8 +7,8 @@ import { AutomergeSubject } from "./automerge";
 import { DiamondSubject } from "./diamond";
 import { LoroSubject } from "./loro";
 import { OursSubject } from "./ours";
-import { WalkerSubject } from "./walker";
 import type { Subject } from "./subject";
+import { TypeScriptSubject } from "./v2";
 import type { Trace } from "./trace";
 import { YjsSubject } from "./yjs";
 
@@ -22,11 +22,8 @@ export type Answer =
   | { readonly op: "replayed"; readonly applyMs: number }
   | {
       readonly op: "finished";
-      /** The subject's text in characters, which a concurrent trace's walker need not share with
-       * the trace's recorded end. */
+      /** The subject's text in characters. */
       readonly chars: number;
-      /** Whether that text is the recorded end, for a concurrent trace. */
-      readonly end?: boolean;
       readonly updateMs: number;
       readonly updateBytes: number;
       readonly saveMs: number;
@@ -37,8 +34,10 @@ export type Answer =
 
 async function opened(engine: string): Promise<Subject> {
   switch (engine) {
-    case "ours":
+    case "v2":
       return OursSubject.open();
+    case "v2-ts":
+      return TypeScriptSubject.open();
     case "diamond-types":
       return DiamondSubject.open();
     case "loro":
@@ -47,8 +46,6 @@ async function opened(engine: string): Promise<Subject> {
       return YjsSubject.open();
     case "automerge":
       return AutomergeSubject.open();
-    case "walker":
-      return WalkerSubject.open();
     default:
       throw new Error(`unknown engine ${engine}`);
   }
@@ -72,13 +69,6 @@ class Replay {
     }
     if (this.held === undefined) throw new Error("no engine is open");
     const { subject, trace } = this.held;
-    if (request.op === "replay" && trace.txns !== undefined && subject instanceof WalkerSubject) {
-      const started = performance.now();
-      subject.reset();
-      subject.sequence(trace.txns);
-      this.applyMs = performance.now() - started;
-      return { op: "replayed", applyMs: this.applyMs };
-    }
     if (request.op === "replay") {
       const started = performance.now();
       subject.reset();
@@ -93,26 +83,6 @@ class Replay {
   }
 
   private finish(subject: Subject, trace: Trace): Answer {
-    if (trace.txns !== undefined && subject instanceof WalkerSubject) {
-      // A concurrent trace loads from its log: the replay of every event from nothing must reach
-      // the text sequencing reached.
-      const text = subject.text();
-      const started = performance.now();
-      const loaded = subject.checkout();
-      const loadMs = performance.now() - started;
-      if (loaded !== text)
-        throw new Error(`walker on ${trace.name}: its load parts from its replay`);
-      return {
-        op: "finished",
-        chars: Array.from(text).length,
-        end: text === trace.end,
-        updateMs: this.applyMs,
-        updateBytes: 0,
-        saveMs: 0,
-        saveBytes: encoder.encode(text).length,
-        loadMs,
-      };
-    }
     let started = performance.now();
     const saved = subject.save();
     const saveMs = performance.now() - started;
@@ -144,7 +114,6 @@ class Replay {
   }
 }
 
-const encoder = new TextEncoder();
 const replay = new Replay();
 self.addEventListener("message", (event: MessageEvent<Request>) => {
   replay.answer(event.data).then(

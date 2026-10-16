@@ -25,7 +25,6 @@ pub mod shared;
 mod siblings;
 mod source;
 mod state;
-mod store;
 pub mod text;
 mod tree;
 pub mod v2;
@@ -48,7 +47,6 @@ pub use op::{Answer, Canon, Change, Edit, Edits, Entry, Op, Path, Record, Step, 
 pub use schema::Kind;
 pub use source::Source;
 pub use state::{mark_runs, Atom as Placement, Char, Container, Seq, State, Tag, VIEW};
-pub use store::{Memory, Pages, Scope, StoreKey};
 pub use tree::{Tree, NONE, PLACEHOLDER};
 pub use values::Values;
 pub use walker::{Length, Out, Walker};

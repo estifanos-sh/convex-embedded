@@ -3,16 +3,13 @@
 //! `name hex`. `tool contract` digests this output; `bench/walker.ts frames` prints the same lines
 //! from the TypeScript port, so a codec or digest the two ports part on shows as a line.
 
-use sequence::text::pages::Tree;
-use sequence::text::pieces::Pieces;
-use sequence::text::visible::Run;
 use sequence::v2::{
     self, Content, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm,
     Range, TextEdit, TextOp,
 };
 use sequence::{
-    Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Memory, Op, Own,
-    Pager, Record, Scope, State, Step, Write, Writer,
+    Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Op, Own, Pager,
+    Record, State, Step, Write, Writer,
 };
 use value::{Hex, Object, Value};
 
@@ -735,6 +732,10 @@ fn main() {
         out.byte(0);
         out.u64(1);
         out.u64(1);
+        // The field's reclaims: one writer retired to its successor.
+        out.count(1);
+        out.raw(&Writer::replica("reclaimed").0);
+        out.raw(&Writer::replica("successor").0);
         out.finish()
     };
     line("roots", &roots);
@@ -872,37 +873,9 @@ fn main() {
         line(&format!("render.{name}"), &state.render(&[]).encode());
     }
     persisted(writer);
-    // A text paged through the store's port reaches the root a whole state's digest does.
     let text: String = (0..600u32)
         .filter_map(|at| char::from_u32(97 + at % 26))
         .collect();
-    let empty = Memory::default();
-    let mut memory = Memory::default();
-    let scope = Scope::Field(b"notes:body".to_vec());
-    let (top, count) = {
-        let mut tree = Tree::new(&empty, scope.clone(), None, 0);
-        let edited = tree
-            .replace(
-                0,
-                0,
-                &[Run {
-                    first: id(250),
-                    text: text.clone(),
-                }],
-            )
-            .and_then(|()| tree.replace(100, 130, &[]));
-        if edited.is_err() {
-            println!("pages refused");
-            return;
-        }
-        if tree.flush(&mut memory).is_err() {
-            println!("pages refused");
-            return;
-        }
-        (tree.top(), tree.count())
-    };
-    let reopened = Tree::new(&memory, scope, top, count);
-    line("pages.text", &reopened.root());
     let mut state = State::new(Kind::Text);
     let ops = [
         Op::Insert {
@@ -931,18 +904,5 @@ fn main() {
             return;
         }
     }
-    let canonical = Pager::default().root(&state);
-    line("pager.text", &canonical);
-    let mut pieces = Pieces::new(10);
-    line("pieces.whole", &pieces.root(&canonical));
-    pieces.insert(3, id(500), "xy");
-    pieces.insert(5, id(502), "z");
-    pieces.delete(0, 2);
-    pieces.insert(8, id(900), "é");
-    pieces.delete(4, 3);
-    line("pieces.edited", &pieces.root(&canonical));
-    let mut back = Pieces::new(4);
-    back.insert(2, id(7), "ab");
-    back.delete(2, 2);
-    line("pieces.back", &back.root(&canonical));
+    line("pager.text", &Pager::default().root(&state));
 }

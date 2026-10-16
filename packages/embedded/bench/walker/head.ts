@@ -1,11 +1,9 @@
 /**
- * The v2 engine's per-op cost in TypeScript, the TS half of `crates/race` `V2` (`ours-v2`): each
+ * The v2 engine's per-op cost in TypeScript, the TS half of `crates/race` `V2` (`v2`): each
  * patch of a sequential trace is a record of one writer resolved at the head (its `B`) and placed
  * there, as the deployment's sequencer places a record whose base is the head. One JSON line per
  * trace: the time per patch, the record bytes, and whether the text reached the trace's end.
  */
-import { readFileSync } from "node:fs";
-
 import { LIMITS } from "../../src/lib/limits";
 import { Writer as Bytes } from "../../src/lib/writer";
 import { Writer } from "../../src/sequence/id";
@@ -56,11 +54,15 @@ export class Head {
   }
 
   /**
-   * Replay the trace at `path` and answer its line. `roots` is when the view root is read: never
-   * (`none`), after every patch (`op`), or after each sequencer batch (`batch`).
+   * Replay the trace `text` read from `path` and answer its line. `roots` is when the view root
+   * is read: never (`none`), after every patch (`op`), or after each sequencer batch (`batch`).
    */
-  static replay(path: string, roots: "none" | "op" | "batch"): Record<string, unknown> {
-    const loaded = JSON.parse(readFileSync(path, "utf8")) as {
+  static replay(
+    path: string,
+    text: string,
+    roots: "none" | "op" | "batch",
+  ): Record<string, unknown> {
+    const loaded = JSON.parse(text) as {
       readonly endContent: string;
       readonly txns: readonly Txn[];
     };

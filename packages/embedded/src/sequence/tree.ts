@@ -895,15 +895,6 @@ export class Tree<U, S, T, K> {
     }
   }
 
-  /** Every run in document order, as its leaf holds it (tags pending over it not applied). */
-  *spans(): Generator<U> {
-    let leaf: number | undefined = this.#first(this.#root);
-    while (leaf !== undefined) {
-      yield* this.#leaf(leaf).units;
-      leaf = this.#next(leaf);
-    }
-  }
-
   /** Every run in document order, every tag over it applied. */
   runs(): U[] {
     const out: U[] = [];

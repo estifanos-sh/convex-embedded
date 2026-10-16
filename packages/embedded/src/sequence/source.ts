@@ -47,16 +47,4 @@ export class Events<C> {
       at = stop;
     }
   }
-
-  /** The element event `version` inserted, when it is an insertion. */
-  inserted(version: number): C | undefined {
-    const run = this.source.run(version);
-    return run.edit.kind === "insert" ? run.edit.content[version - run.start] : undefined;
-  }
-
-  /** The element event `version` deleted, when it is a deletion that kept it. */
-  deleted(version: number): C | undefined {
-    const run = this.source.run(version);
-    return run.edit.kind === "delete" ? run.edit.content[version - run.start] : undefined;
-  }
 }

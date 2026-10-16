@@ -35,7 +35,9 @@ class Rows implements Nodes, Locator {
   readonly memory = new Memory();
   /** The head's row at each position. */
   readonly head = new Map<string, Key>();
-  readonly #rows: Row[] = [];
+  /** The rows a position filed and no later write of it unfiled, by number. */
+  readonly #rows = new Map<number, Row>();
+  #next = 0;
   readonly #writers = new Map<string, Starts>();
   /** The rows each leaf position filed. */
   readonly #filed = new Map<string, number[]>();
@@ -51,9 +53,14 @@ class Rows implements Nodes, Locator {
       this.#unfile(page.position.key);
       const filed: number[] = [];
       for (const run of page.body.runs) {
-        const row = this.#rows.length;
+        const row = this.#next++;
         const writer = run.first.writer.hex;
-        this.#rows.push({ writer, clock: run.first.clock, len: run.len, position: page.position });
+        this.#rows.set(row, {
+          writer,
+          clock: run.first.clock,
+          len: run.len,
+          position: page.position,
+        });
         let starts = this.#writers.get(writer);
         if (starts === undefined) this.#writers.set(writer, (starts = new Starts()));
         starts.set(run.first.clock, row);
@@ -67,8 +74,9 @@ class Rows implements Nodes, Locator {
   /** Drop the rows a position filed that no later write filed over. */
   #unfile(position: string): void {
     for (const at of this.#filed.get(position) ?? []) {
-      const row = this.#rows[at];
+      const row = this.#rows.get(at);
       if (row === undefined) continue;
+      this.#rows.delete(at);
       const starts = this.#writers.get(row.writer);
       if (starts?.floor(row.clock) === at) starts.unfile(row.clock, row.clock);
     }
@@ -98,7 +106,7 @@ class Rows implements Nodes, Locator {
 
   leaf(_container: number, id: Id): Position | undefined {
     const at = this.#writers.get(id.writer.hex)?.floor(id.clock);
-    const row = at === undefined ? undefined : this.#rows[at];
+    const row = at === undefined ? undefined : this.#rows.get(at);
     return row !== undefined && id.clock < row.clock + row.len ? row.position : undefined;
   }
 
