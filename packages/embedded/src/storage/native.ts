@@ -13,6 +13,7 @@ import {
   decodeDoc,
   decodeDocAnswers,
   decodeRows,
+  decodeDeployment,
   decodeIdentity,
   decodeMapping,
   decodePage,
@@ -99,6 +100,7 @@ const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
 export class NativeStore implements StoreBinding {
   readonly clock: StoreBinding["clock"];
+  readonly deployment: StoreBinding["deployment"];
   readonly identity: StoreBinding["identity"];
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];
@@ -153,6 +155,8 @@ export class NativeStore implements StoreBinding {
     const clock = native.clock();
 
     this.clock = { read: () => clock.read(), commit: { read: () => clock.commitRead() } };
+    const deployment = native.deployment();
+    this.deployment = { read: async () => decodeDeployment(await deployment.read()) };
     this.identity = {
       read: async () => {
         const state = await identity.read();
@@ -346,6 +350,7 @@ export class NativeStore implements StoreBinding {
         return { ...accepted, identity: decodeIdentity(accepted.identity) };
       },
       scope: { write: async (scope) => remote.scopeWrite(encodeScope(scope)) },
+      token: { read: () => this.host.token },
     };
     this.leader = { fence: native.fence() };
   }

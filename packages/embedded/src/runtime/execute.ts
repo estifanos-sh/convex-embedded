@@ -1,12 +1,14 @@
-import { EmbeddedUnsupportedError } from "../lib/error";
-import type { GenericDataModel, UserIdentity } from "convex/server";
+import { EmbeddedInvalidArgumentError, EmbeddedUnsupportedError } from "../lib/error";
+import type { GenericDataModel, TransactionLimits, UserIdentity } from "convex/server";
 import type { Core } from "./core";
 import { Disclosure, type Rows } from "../schema/disclosure";
 import { Reader } from "./database";
 import { lineage } from "./doc";
 import { record } from "../lib/record";
 import { FileReader } from "./file";
+import { Metadata } from "./metadata";
 import { Meter } from "./meter";
+import type { RunRequest } from "./request";
 import { Snapshot } from "./snapshot";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
@@ -20,6 +22,14 @@ export interface RunOptions {
   remoteScope?: () => boolean;
   /** The identity partition the work began in; each store operation it makes is fenced to it. */
   partition?: string;
+  /** The request the run serves, which every function it calls shares. */
+  request?: RunRequest;
+}
+
+/** What Convex's nested `runQuery` and `runMutation` take beside the arguments. */
+export interface NestedOptions {
+  transactionLimits?: TransactionLimits;
+  useStaleSnapshot?: boolean;
 }
 
 interface QueryRun extends RunOptions {
@@ -45,7 +55,8 @@ export class Queries {
   ): Promise<unknown> {
     const { core } = this;
     const { scope = core.scope, tracker, tx } = options;
-    if (tx === undefined) await core.settle();
+    // A nested query runs inside its caller's span, which settled before it began.
+    if (tx === undefined && options.meter === undefined) await core.settle();
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     fn.callable(ref, "query", options);
@@ -73,6 +84,13 @@ export class Queries {
     const shared = options.meter ?? tx?.meter;
     const mark = shared?.mark();
     const snapshot = options.snapshot ?? tx?.snapshot ?? new Snapshot(core.store.clock);
+    const metadata = new Metadata(
+      core.store.deployment,
+      resolved.name,
+      resolved.scope.instancePath,
+      "query",
+      fn.visibility,
+    );
     let passes = 0;
     const rows: Rows = {
       read: (table, at, fields) =>
@@ -105,17 +123,34 @@ export class Queries {
             {
               auth: { getUserIdentity: async () => options.auth ?? null },
               db,
-              meta: { getSnapshotTs: () => snapshot.read() },
-              runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-                this.run(childRef, childArgs, {
-                  ...options,
-                  meter,
-                  snapshot,
-                  argsChecked: false,
-                  scope: resolved.scope,
-                  allowInternal: true,
-                  callerPlacement: fn.placement,
-                }),
+              meta: {
+                getFunctionMetadata: async () => metadata.function(),
+                getTransactionMetrics: async () => meter.metrics(),
+                getDeploymentMetadata: () => metadata.deployment(),
+                getSnapshotTs: () => snapshot.read(),
+              },
+              runQuery: (
+                childRef: FunctionReference,
+                childArgs: Record<string, unknown> = {},
+                nested: NestedOptions = {},
+              ) => {
+                if (nested.useStaleSnapshot === true) {
+                  throw new EmbeddedInvalidArgumentError(
+                    "`useStaleSnapshot` is only supported in mutations, not queries.",
+                  );
+                }
+                return meter.within(nested.transactionLimits, () =>
+                  this.run(childRef, childArgs, {
+                    ...options,
+                    meter,
+                    snapshot,
+                    argsChecked: false,
+                    scope: resolved.scope,
+                    allowInternal: true,
+                    callerPlacement: fn.placement,
+                  }),
+                );
+              },
               get storage(): FileReader {
                 if (fn.placement === "local") {
                   throw new EmbeddedUnsupportedError("Local functions cannot access file storage.");

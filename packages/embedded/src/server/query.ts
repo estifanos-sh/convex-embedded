@@ -239,11 +239,12 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
               installation,
               run.lineages,
               transport === undefined
-                ? (reference, args) => runQuery(ctx, reference, args)
-                : (reference, args) => disclosedRevisions(ctx, run, reference, args),
+                ? (reference, args, options) => runQuery(ctx, reference, args, options)
+                : (reference, args, options) =>
+                    disclosedRevisions(ctx, run, reference, args, options),
               transport === undefined
                 ? undefined
-                : async (reference, args) => {
+                : async (reference, args, options) => {
                     const nested = transportResult(
                       await runQuery(
                         ctx,
@@ -253,6 +254,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                           stack,
                           ...(transport.page === undefined ? {} : { page: transport.page }),
                         }),
+                        options,
                       ),
                     );
                     if (nested === undefined || nested.embeddedResult === "ineligible") {
@@ -310,12 +312,22 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
 type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "public" | "internal">;
 
 /**
+ * What a handler's nested `runQuery` takes beside its arguments, forwarded to Convex's own, which
+ * applies the budget and runs a stale snapshot, or refuses one in a query, as it does for any call.
+ */
+type Nested = { transactionLimits?: TransactionLimits | undefined; useStaleSnapshot?: boolean };
+
+/**
  * A `runQuery`/`runMutation` replacement routes on the reference's path and projects the result
  * at runtime, which cannot satisfy Convex's per-reference generic signature; the dynamic call
  * takes that signature here and nowhere else.
  */
 export function queryCall<DataModel extends GenericDataModel>(
-  call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
+  call: (
+    reference: Reference<"query">,
+    args: Record<string, unknown>,
+    options?: Nested,
+  ) => Promise<unknown>,
 ): GenericQueryCtx<DataModel>["runQuery"] {
   return call as GenericQueryCtx<DataModel>["runQuery"];
 }
@@ -355,7 +367,7 @@ export async function invokeQueryCapture(
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
       }),
-      limits,
+      { transactionLimits: limits },
     ),
   );
   if (result === undefined) {
@@ -404,9 +416,12 @@ async function runQuery(
   ctx: GenericQueryCtx<GenericDataModel>,
   reference: FunctionReference<"query", "public" | "internal">,
   args: Record<string, unknown>,
-  limits?: TransactionLimits,
+  options: Nested = {},
 ): Promise<unknown> {
-  return await ctx.runQuery(reference, args, { transactionLimits: limits ?? {} });
+  return await ctx.runQuery(reference, args, {
+    ...options,
+    transactionLimits: options.transactionLimits ?? {},
+  });
 }
 
 function ineligibleQuery(message: string): ConvexError<{ code: string; message: string }> {
@@ -475,10 +490,18 @@ export function assertReplicated(
 export function replicatedRunQuery<DataModel extends GenericDataModel>(
   { placements, tableNames, manifest }: Installation,
   lineages: Lineages,
-  call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
-  nested: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown> = call,
+  call: (
+    reference: Reference<"query">,
+    args: Record<string, unknown>,
+    options: Nested,
+  ) => Promise<unknown>,
+  nested: (
+    reference: Reference<"query">,
+    args: Record<string, unknown>,
+    options: Nested,
+  ) => Promise<unknown> = call,
 ): GenericQueryCtx<DataModel>["runQuery"] {
-  return queryCall(async (reference, args) => {
+  return queryCall(async (reference, args, options = {}) => {
     const component = componentPath(reference);
     if (component !== undefined) {
       // A page of a row's revisions binds its cursors to the row as every replica names it,
@@ -499,11 +522,11 @@ export function replicatedRunQuery<DataModel extends GenericDataModel>(
         placements,
         tableNames,
         component,
-        await call(reference, bound),
+        await call(reference, bound, options),
       );
     }
     assertReplicated(manifest, reference, "query");
-    return await nested(reference, args);
+    return await nested(reference, args, options);
   });
 }
 
@@ -517,12 +540,13 @@ async function disclosedRevisions(
   capture: Capture,
   reference: Reference<"query">,
   args: Record<string, unknown>,
+  options: Nested,
 ): Promise<unknown> {
   const path = componentPath(reference) ?? "";
   const listed = path.endsWith("/rev/list");
-  if (!listed && !path.endsWith("/rev/get")) return await runQuery(ctx, reference, args);
+  if (!listed && !path.endsWith("/rev/get")) return await runQuery(ctx, reference, args, options);
   const where = record(listed ? args.where : args);
-  const answered = await runQuery(ctx, reference, { ...args, disclose: true });
+  const answered = await runQuery(ctx, reference, { ...args, disclose: true }, options);
   capture.reads?.row(REPLICA_TABLE, Revisions.subject(String(where?.table), String(where?.rowId)));
   const held = record(answered);
   const revisions = listed ? (Array.isArray(held?.page) ? held.page : []) : held ? [held] : [];

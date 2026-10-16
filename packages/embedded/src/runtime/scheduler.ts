@@ -258,7 +258,7 @@ export class Pump {
         } else {
           // An action commits nothing of its own; a crash before it completes fails it on the
           // next lease, so it runs at most once.
-          await calls.action(job.name, args, partition);
+          await calls.action(job.name, args, partition, job.jobId);
           if ((await fenced(() => schedule.complete(job.jobId, core.now()))) === undefined) return;
         }
         jobSpan(core.trace);

@@ -814,6 +814,10 @@ impl Handler for EmbeddedStore {
         Ok(self.clock().commit()?)
     }
 
+    fn deployment_read(&self) -> Result<Option<Value>, Failure> {
+        Ok(self.deployment().read()?)
+    }
+
     fn identity_read(&self) -> Result<IdentityState, Failure> {
         let (identity_key, identity) = self.identity().read()?;
         Ok(IdentityState {

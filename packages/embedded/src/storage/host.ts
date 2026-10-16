@@ -9,20 +9,31 @@ import type { RemoteStartOptions, RemoteTransportHost } from "./types";
  */
 export class Host implements HostHandler {
   private options: RemoteStartOptions | undefined;
+  #token: string | null = null;
 
   start(options: RemoteStartOptions): void {
     this.options = options;
+    this.#token = null;
   }
 
   stop(): void {
     this.options = undefined;
+    this.#token = null;
+  }
+
+  /** The token the provider last handed the running client, `null` before one or after it stops. */
+  get token(): string | null {
+    return this.#token;
   }
 
   async auth(forceRefreshToken: boolean): Promise<string | null> {
-    const auth = this.options?.auth;
+    const options = this.options;
+    const auth = options?.auth;
     if (auth === undefined)
       throw new EmbeddedOfflineError("the remote client was started without auth");
-    return (await auth({ forceRefreshToken })) ?? null;
+    const token = (await auth({ forceRefreshToken })) ?? null;
+    if (this.options === options) this.#token = token;
+    return token;
   }
 
   async notify(tick: Tick): Promise<void> {

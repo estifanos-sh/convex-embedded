@@ -16,10 +16,12 @@ export interface RuntimeCalls {
     job?: string,
     partition?: string,
   ): Promise<unknown>;
+  /** Runs an action; as scheduled job `job`, its request names the job. */
   action(
     ref: FunctionReference,
     args?: Record<string, unknown>,
     partition?: string,
+    job?: string,
   ): Promise<unknown>;
   query(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
 }

@@ -1,4 +1,4 @@
-import { paginationOptsValidator } from "convex/server";
+import { makeFunctionReference, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 
 import { replicated, revisions } from "./embedded";
@@ -8,6 +8,7 @@ const SHIFT = 0x10000;
 /** The `pad` rows a `heavy` keystroke reads on the deployment. */
 const PAD = 4000;
 const history = revisions("notes");
+const removed = makeFunctionReference<"query", { run: string }, string[]>("notes:removals");
 
 /** A note with an empty rich text and an empty list, which the field workloads then grow. */
 export const create = replicated.mutation({
@@ -67,6 +68,19 @@ export const edit = replicated.mutation({
     // Convex's law for a snapshot: every row a run reads was committed at or before it.
     if (typeof note.at === "bigint" && note.at > ctx.meta.getSnapshotTs())
       throw new ConvexError({ refused: "snapshot" });
+    const called = await ctx.meta.getFunctionMetadata();
+    const request = await ctx.meta.getRequestMetadata();
+    const metrics = await ctx.meta.getTransactionMetrics();
+    if (
+      called.name !== "notes:edit" ||
+      called.componentPath !== "" ||
+      called.type !== "mutation" ||
+      called.visibility !== "public" ||
+      request.requestId === "" ||
+      request.scheduledFunctionId !== null ||
+      metrics.documentsRead.used < 1
+    )
+      throw new ConvexError({ refused: "meta" });
     const flagged =
       mode !== undefined &&
       mode !== "type" &&
@@ -150,6 +164,14 @@ export const text = replicated.query({
   args: { id: v.id("notes"), plain: v.optional(v.boolean()) },
   handler: async (ctx, { id, plain }) => {
     const note = await ctx.db.get(id);
+    // A device that has not connected yet cannot know its deployment, and says so offline.
+    const deployment = await ctx.meta.getDeploymentMetadata().catch((error: unknown) => {
+      if (Reflect.get(Object(error), "code") === "EMBEDDED_OFFLINE") return undefined;
+      throw error;
+    });
+    const called = await ctx.meta.getFunctionMetadata();
+    if (deployment?.name === "" || called.name !== "notes:text" || called.type !== "query")
+      throw new ConvexError({ refused: "meta" });
     return (plain === true ? note?.plain : note?.body.text) ?? null;
   },
 });
@@ -181,6 +203,13 @@ export const append = replicated.mutation({
 export const seed = replicated.mutation({
   args: { run: v.string(), count: v.number() },
   handler: async (ctx, { run, count }) => {
+    // A fresh run holds no removals, read off the snapshot the mutation began on, under a budget.
+    const earlier = await ctx.runQuery(
+      removed,
+      { run },
+      { useStaleSnapshot: true, transactionLimits: { databaseQueries: 256 } },
+    );
+    if (earlier.length > 0) throw new ConvexError({ refused: "stale" });
     const ids = [];
     for (let at = 0; at < count; at += 1) {
       ids.push(

@@ -35,6 +35,15 @@ export const LIMITS_DECLARATION = {
   functionsScheduled: 1000,
   scheduledArgumentBytes: 16_777_216,
   /**
+   * The file storage one transaction may write and read (convex-backend `common/src/knobs.rs`
+   * `TRANSACTION_MAX_NUM_FILES_WRITTEN`, `_FILE_WRITE_SIZE_BYTES`, `_NUM_FILES_READ`,
+   * `_FILE_READ_SIZE_BYTES`), which `getTransactionMetrics` reports beside the others.
+   */
+  filesWritten: 10,
+  fileWriteBytes: 16_777_216,
+  filesRead: 10,
+  fileReadBytes: 16_777_216,
+  /**
    * The arguments one function call takes, as Convex measures them (convex-backend
    * `common/src/knobs.rs` `FUNCTION_MAX_ARGS_SIZE`, checked on the arguments array's size in
    * `udf/src/helpers.rs`): what bounds a device's batch push.

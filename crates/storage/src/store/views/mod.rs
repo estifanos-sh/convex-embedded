@@ -1,6 +1,7 @@
 use super::EmbeddedStore;
 
 pub(crate) mod clock;
+pub(crate) mod deployment;
 pub(crate) mod doc;
 pub(crate) mod download;
 pub(crate) mod fence;
@@ -69,6 +70,7 @@ receivers! {
     migration: migration::Migration,
     identity: identity::Identity,
     clock: clock::Clock,
+    deployment: deployment::Deployment,
     fence: fence::Fence,
     fields: fields::Fields,
     gate: gate::Gate,

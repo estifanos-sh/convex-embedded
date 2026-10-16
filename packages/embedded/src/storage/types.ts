@@ -1,4 +1,4 @@
-import type { UserIdentity } from "convex/server";
+import type { DeploymentMetadata, UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/values";
 
 import type { AdmissionCode } from "../lib/refusal";
@@ -663,6 +663,16 @@ export interface RemoteSurface {
   pull(localProgress: boolean): Promise<RemoteTick>;
   identity(): Promise<RemoteIdentity>;
   scope: { write(scope: RemoteScope): Promise<void> };
+  /**
+   * The token the client's provider last handed the running session, `null` before it hands one
+   * or once the session stops. It is held in memory alone: no store record or log carries it.
+   */
+  token: { read(): string | null };
+}
+
+export interface DeploymentSurface {
+  /** What the deployment answered `getDeploymentMetadata()` with when the store last connected. */
+  read(): Promise<DeploymentMetadata | undefined>;
 }
 
 export interface RemoteTransportIngress {

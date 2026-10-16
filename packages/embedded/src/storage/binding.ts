@@ -12,6 +12,7 @@ import type {
   BlobSurface,
   ClockSurface,
   CommitOptions,
+  DeploymentSurface,
   CommitResult,
   DocSurface,
   FileSurface,
@@ -39,6 +40,7 @@ export interface StoreBinding {
   clear(): Promise<void>;
   close(): Promise<void>;
   readonly clock: ClockSurface;
+  readonly deployment: DeploymentSurface;
   readonly identity: IdentitySurface;
   readonly migration: MigrationSurface;
   readonly origin: OriginSurface;

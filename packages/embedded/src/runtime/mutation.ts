@@ -18,13 +18,15 @@ import { lineage, owner } from "./doc";
 import { revisionAddress } from "../lib/hash";
 import { Pointer } from "../lib/pointer";
 import type { Core } from "./core";
-import type { Queries } from "./execute";
+import type { NestedOptions, Queries } from "./execute";
 import { Change } from "./change";
 import { FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { afterImages, ReadSet } from "./push-envelope";
 import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
 import { Scheduler } from "./scheduler";
+import { Metadata } from "./metadata";
+import { RunRequest } from "./request";
 import { functionName } from "./service";
 import { Transaction } from "./transaction";
 import type { Live } from "./trace";
@@ -75,6 +77,8 @@ export interface RunMutationOptions {
   pushCall?: RunMutationPushCall;
   /** The scheduled job this run is: its commit completes the job, so it runs at most once. */
   job?: string;
+  /** The request the run serves, which every function it calls shares. */
+  request?: RunRequest;
 }
 
 interface MutationRun extends RunMutationOptions {
@@ -290,14 +294,44 @@ export class Mutations {
           }
         : undefined);
     try {
+      const request =
+        options.request ??
+        new RunRequest(options.job ?? null, options.auth ? store.remote.token.read() : null);
+      const metadata = new Metadata(
+        store.deployment,
+        resolved.name,
+        resolved.scope.instancePath,
+        "mutation",
+        fn.visibility,
+      );
       const child = {
         ...options,
+        request,
         scope: resolved.scope,
         allowInternal: true,
         callerPlacement: fn.placement,
       };
-      const runQuery = (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-        query.run(childRef, childArgs, { ...child, tx: root });
+      const runQuery = (
+        childRef: FunctionReference,
+        childArgs: Record<string, unknown> = {},
+        nested: NestedOptions = {},
+      ) => {
+        if (nested.useStaleSnapshot !== true)
+          return root.meter.within(nested.transactionLimits, () =>
+            query.run(childRef, childArgs, { ...child, tx: root }),
+          );
+        // A stale snapshot is the store as the mutation found it: one store state, without the
+        // writes the mutation staged, and nothing it reads charged to the mutation.
+        const meter = root.meter.stale();
+        return meter.within(nested.transactionLimits, () =>
+          query.run(childRef, childArgs, {
+            ...child,
+            tx: undefined,
+            meter,
+            snapshot: root.snapshot,
+          }),
+        );
+      };
       const scheduler = (): Scheduler =>
         (schedulerService ??= new Scheduler(
           core,
@@ -314,21 +348,33 @@ export class Mutations {
           {
             auth: { getUserIdentity: async () => options.auth ?? null },
             db,
-            meta: { getSnapshotTs: () => root.snapshot.read() },
+            meta: {
+              getFunctionMetadata: async () => metadata.function(),
+              getTransactionMetrics: async () => root.meter.metrics(),
+              getDeploymentMetadata: () => metadata.deployment(),
+              getRequestMetadata: async () => request.metadata,
+              getSnapshotTs: () => root.snapshot.read(),
+            },
             runQuery,
-            runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
+            runMutation: (
+              childRef: FunctionReference,
+              childArgs: Record<string, unknown> = {},
+              nested: NestedOptions = {},
+            ) =>
               fn.placement === "replicated" && Registry.path(childRef) === null
                 ? Promise.reject(
                     new EmbeddedUnsupportedError(
                       "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
                     ),
                   )
-                : this.run(childRef, childArgs, {
-                    ...child,
-                    tx: root,
-                    argsChecked: false,
-                    revisionReplay,
-                  }),
+                : root.meter.within(nested.transactionLimits, () =>
+                    this.run(childRef, childArgs, {
+                      ...child,
+                      tx: root,
+                      argsChecked: false,
+                      revisionReplay,
+                    }),
+                  ),
             get scheduler(): Scheduler {
               return scheduler();
             },

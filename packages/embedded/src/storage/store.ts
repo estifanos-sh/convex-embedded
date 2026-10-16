@@ -58,8 +58,10 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
       pull: async (localProgress) => this.observe(await binding.remote.pull(localProgress)),
       identity: () => binding.remote.identity(),
       scope: binding.remote.scope,
+      token: binding.remote.token,
     };
     this.clock = binding.clock;
+    this.deployment = binding.deployment;
     this.migration = binding.migration;
     this.origin = binding.origin;
     this.mutation = binding.mutation;
@@ -77,6 +79,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   }
 
   readonly clock: StoreBinding["clock"];
+  readonly deployment: StoreBinding["deployment"];
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];

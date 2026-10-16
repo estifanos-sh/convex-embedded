@@ -1,4 +1,4 @@
-import type { UserIdentity } from "convex/server";
+import type { DeploymentMetadata, UserIdentity } from "convex/server";
 import { jsonToConvex, type JSONValue, type Value as ConvexValue } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError, storageError } from "../lib/error";
@@ -117,6 +117,28 @@ export function decodeIdentity(value: ConvexValue | undefined): UserIdentity | n
   )
     throw new EmbeddedInvariantError("a stored identity names no token, subject or issuer");
   return { ...fields, tokenIdentifier, subject, issuer };
+}
+
+/** The deployment's metadata the store learned, or `undefined` before it has. */
+export function decodeDeployment(value: ConvexValue | undefined): DeploymentMetadata | undefined {
+  if (value === undefined) return undefined;
+  const fields = RuntimeValue.convexJson(value);
+  if (fields === null || typeof fields !== "object" || Array.isArray(fields))
+    throw new EmbeddedInvariantError("a stored deployment's metadata is not an object");
+  const { name, region } = fields;
+  const deploymentClass = fields["class"];
+  if (
+    typeof name !== "string" ||
+    (region !== null && typeof region !== "string") ||
+    (deploymentClass !== "s16" &&
+      deploymentClass !== "s256" &&
+      deploymentClass !== "d1024" &&
+      deploymentClass !== "d2048")
+  )
+    throw new EmbeddedInvariantError(
+      "a stored deployment's metadata names no name, region or class",
+    );
+  return { name, region, class: deploymentClass };
 }
 
 /** A stored document, or `undefined` for none: a document is never `null`, so `null` is none. */

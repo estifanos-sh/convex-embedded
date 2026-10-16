@@ -118,8 +118,10 @@ export class Mutation {
           ...ctx,
           db: capture,
           storage: this.#storage(ctx),
-          runQuery: replicatedRunQuery(this.installation, capture.lineages, (reference, args) =>
-            ctx.runQuery(reference, args),
+          runQuery: replicatedRunQuery(
+            this.installation,
+            capture.lineages,
+            (reference, args, options) => ctx.runQuery(reference, args, options),
           ),
           runMutation: new RevisionCapture(capture, ctx, this.installation, null).runMutation,
         },
@@ -190,8 +192,10 @@ export class Mutation {
         {
           ...ctx,
           db: capture,
-          runQuery: replicatedRunQuery(this.installation, capture.lineages, (reference, args) =>
-            ctx.runQuery(reference, args),
+          runQuery: replicatedRunQuery(
+            this.installation,
+            capture.lineages,
+            (reference, args, options) => ctx.runQuery(reference, args, options),
           ),
           runMutation: revisions.runMutation,
           scheduler: {

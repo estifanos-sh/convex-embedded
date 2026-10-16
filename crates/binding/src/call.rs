@@ -2071,6 +2071,7 @@ pub trait Handler {
     fn clock_read(&self) -> Result<f64, Failure>;
     fn clock_commit_read(&self) -> Result<i64, Failure>;
     fn identity_read(&self) -> Result<IdentityState, Failure>;
+    fn deployment_read(&self) -> Result<Option<Value>, Failure>;
     fn identity_write(&self, identity_key: String, identity: Option<Value>) -> Result<(), Failure>;
     fn migration_prepare(&self, schema: Schema) -> Result<MigrationCandidate, Failure>;
     fn migration_copy(&self, generation: i64) -> Result<MigrationStep, Failure>;
@@ -2237,9 +2238,9 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 5..=23 | 28..=30 | 32..=35 | 37..=51 | 55..=75 => Mode::Lane,
-        3..=4 | 24..=27 | 31 | 36 | 52..=54 => Mode::Sync,
-        76..=85 => Mode::Remote,
+        0..=2 | 5..=24 | 29..=31 | 33..=36 | 38..=52 | 56..=76 => Mode::Lane,
+        3..=4 | 25..=28 | 32 | 37 | 53..=55 => Mode::Sync,
+        77..=86 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2256,76 +2257,77 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
             3 => answer_clock_read(handler, &mut input),
             4 => answer_clock_commit_read(handler, &mut input),
             5 => answer_identity_read(handler, &mut input),
-            6 => answer_identity_write(handler, &mut input),
-            7 => answer_migration_prepare(handler, &mut input),
-            8 => answer_migration_copy(handler, &mut input),
-            9 => answer_migration_bind(handler, &mut input),
-            10 => answer_migration_materialize(handler, &mut input),
-            11 => answer_migration_unbind(handler, &mut input),
-            12 => answer_migration_finalize(handler, &mut input),
-            13 => answer_migration_cutover(handler, &mut input),
-            14 => answer_migration_delete(handler, &mut input),
-            15 => answer_migration_policy_read(handler, &mut input),
-            16 => answer_migration_policy_write(handler, &mut input),
-            17 => answer_migration_disposition_write(handler, &mut input),
-            18 => answer_origin_page_read(handler, &mut input),
-            19 => answer_mutation_cache_read(handler, &mut input),
-            20 => answer_mutation_fail(handler, &mut input),
-            21 => answer_mutation_receipt_delete(handler, &mut input),
-            22 => answer_mutation_receipt_clear(handler, &mut input),
-            23 => answer_mutation_owners_read(handler, &mut input),
-            24 => answer_doc_read(handler, &mut input),
-            25 => answer_doc_rows_read(handler, &mut input),
-            26 => answer_doc_shape_read(handler, &mut input),
-            27 => answer_doc_held(handler, &mut input),
-            28 => answer_doc_version_read(handler, &mut input),
-            29 => answer_doc_page_read(handler, &mut input),
-            30 => answer_doc_plan_read(handler, &mut input),
-            31 => answer_filter_read(handler, &mut input),
-            32 => answer_doc_count_read(handler, &mut input),
-            33 => answer_doc_search_read(handler, &mut input),
-            34 => answer_doc_search_rows_read(handler, &mut input),
-            35 => answer_doc_read_batch(handler, &mut input),
-            36 => answer_doc_step(handler, &mut input),
-            37 => answer_doc_base_read(handler, &mut input),
-            38 => answer_wal_fence_write(handler, &mut input),
-            39 => answer_gate_write(handler, &mut input),
-            40 => answer_gate_delete(handler, &mut input),
-            41 => answer_maintenance_wake(handler, &mut input),
-            42 => answer_maintenance_step(handler, &mut input),
-            43 => answer_result_read(handler, &mut input),
-            44 => answer_field_read(handler, &mut input),
-            45 => answer_field_ahead(handler, &mut input),
-            46 => answer_result_since(handler, &mut input),
-            47 => answer_result_delete(handler, &mut input),
-            48 => answer_id_write(handler, &mut input),
-            49 => answer_id_read(handler, &mut input),
-            50 => answer_id_pending(handler, &mut input),
-            51 => answer_id_hosted_read(handler, &mut input),
-            52 => answer_id_hosted_peek(handler, &mut input),
-            53 => answer_id_hosted_any(handler, &mut input),
-            54 => answer_id_hosted_length(handler, &mut input),
-            55 => answer_id_list(handler, &mut input),
-            56 => answer_file_stage(handler, &mut input),
-            57 => answer_file_append(handler, &mut input),
-            58 => answer_file_discard(handler, &mut input),
-            59 => answer_file_write(handler, &mut input),
-            60 => answer_file_body(handler, &mut input),
-            61 => answer_file_chunk(handler, &mut input),
-            62 => answer_file_read(handler, &mut input),
-            63 => answer_file_delete(handler, &mut input),
-            64 => answer_file_list(handler, &mut input),
-            65 => answer_file_waiting(handler, &mut input),
-            66 => answer_upload_list(handler, &mut input),
-            67 => answer_schedule_write(handler, &mut input),
-            68 => answer_schedule_list(handler, &mut input),
-            69 => answer_schedule_job_read(handler, &mut input),
-            70 => answer_schedule_wake_read(handler, &mut input),
-            71 => answer_schedule_lease_write(handler, &mut input),
-            72 => answer_schedule_complete(handler, &mut input),
-            73 => answer_schedule_fail(handler, &mut input),
-            74 => answer_schedule_cancel(handler, &mut input),
-            75 => answer_fence_write(handler, &mut input),
+            6 => answer_deployment_read(handler, &mut input),
+            7 => answer_identity_write(handler, &mut input),
+            8 => answer_migration_prepare(handler, &mut input),
+            9 => answer_migration_copy(handler, &mut input),
+            10 => answer_migration_bind(handler, &mut input),
+            11 => answer_migration_materialize(handler, &mut input),
+            12 => answer_migration_unbind(handler, &mut input),
+            13 => answer_migration_finalize(handler, &mut input),
+            14 => answer_migration_cutover(handler, &mut input),
+            15 => answer_migration_delete(handler, &mut input),
+            16 => answer_migration_policy_read(handler, &mut input),
+            17 => answer_migration_policy_write(handler, &mut input),
+            18 => answer_migration_disposition_write(handler, &mut input),
+            19 => answer_origin_page_read(handler, &mut input),
+            20 => answer_mutation_cache_read(handler, &mut input),
+            21 => answer_mutation_fail(handler, &mut input),
+            22 => answer_mutation_receipt_delete(handler, &mut input),
+            23 => answer_mutation_receipt_clear(handler, &mut input),
+            24 => answer_mutation_owners_read(handler, &mut input),
+            25 => answer_doc_read(handler, &mut input),
+            26 => answer_doc_rows_read(handler, &mut input),
+            27 => answer_doc_shape_read(handler, &mut input),
+            28 => answer_doc_held(handler, &mut input),
+            29 => answer_doc_version_read(handler, &mut input),
+            30 => answer_doc_page_read(handler, &mut input),
+            31 => answer_doc_plan_read(handler, &mut input),
+            32 => answer_filter_read(handler, &mut input),
+            33 => answer_doc_count_read(handler, &mut input),
+            34 => answer_doc_search_read(handler, &mut input),
+            35 => answer_doc_search_rows_read(handler, &mut input),
+            36 => answer_doc_read_batch(handler, &mut input),
+            37 => answer_doc_step(handler, &mut input),
+            38 => answer_doc_base_read(handler, &mut input),
+            39 => answer_wal_fence_write(handler, &mut input),
+            40 => answer_gate_write(handler, &mut input),
+            41 => answer_gate_delete(handler, &mut input),
+            42 => answer_maintenance_wake(handler, &mut input),
+            43 => answer_maintenance_step(handler, &mut input),
+            44 => answer_result_read(handler, &mut input),
+            45 => answer_field_read(handler, &mut input),
+            46 => answer_field_ahead(handler, &mut input),
+            47 => answer_result_since(handler, &mut input),
+            48 => answer_result_delete(handler, &mut input),
+            49 => answer_id_write(handler, &mut input),
+            50 => answer_id_read(handler, &mut input),
+            51 => answer_id_pending(handler, &mut input),
+            52 => answer_id_hosted_read(handler, &mut input),
+            53 => answer_id_hosted_peek(handler, &mut input),
+            54 => answer_id_hosted_any(handler, &mut input),
+            55 => answer_id_hosted_length(handler, &mut input),
+            56 => answer_id_list(handler, &mut input),
+            57 => answer_file_stage(handler, &mut input),
+            58 => answer_file_append(handler, &mut input),
+            59 => answer_file_discard(handler, &mut input),
+            60 => answer_file_write(handler, &mut input),
+            61 => answer_file_body(handler, &mut input),
+            62 => answer_file_chunk(handler, &mut input),
+            63 => answer_file_read(handler, &mut input),
+            64 => answer_file_delete(handler, &mut input),
+            65 => answer_file_list(handler, &mut input),
+            66 => answer_file_waiting(handler, &mut input),
+            67 => answer_upload_list(handler, &mut input),
+            68 => answer_schedule_write(handler, &mut input),
+            69 => answer_schedule_list(handler, &mut input),
+            70 => answer_schedule_job_read(handler, &mut input),
+            71 => answer_schedule_wake_read(handler, &mut input),
+            72 => answer_schedule_lease_write(handler, &mut input),
+            73 => answer_schedule_complete(handler, &mut input),
+            74 => answer_schedule_fail(handler, &mut input),
+            75 => answer_schedule_cancel(handler, &mut input),
+            76 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -2414,6 +2416,29 @@ fn answer_identity_read<H: Handler>(
         Ok(value) => {
             let encode = |out: &mut Writer| {
                 value.encode(out);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
+}
+
+#[inline(never)]
+fn answer_deployment_read<H: Handler>(
+    handler: &H,
+    input: &mut Reader<'_>,
+) -> Result<Message, Refusal> {
+    input.finish()?;
+    Ok(match handler.deployment_read() {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.option(value.as_ref(), &mut |out, v1| {
+                    Value::write(v1, out);
+                });
             };
             let mut size = Writer::measure();
             encode(&mut size);
@@ -3817,29 +3842,29 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            76 => Self::RemoteStart {
+            77 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            77 => Self::RemoteClose,
-            78 => Self::RemotePull {
+            78 => Self::RemoteClose,
+            79 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            79 => Self::RemoteIdentity,
-            80 => Self::RemoteScopeWrite {
+            80 => Self::RemoteIdentity,
+            81 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            81 => Self::RemoteNext,
-            82 => Self::RemoteAnswer {
+            82 => Self::RemoteNext,
+            83 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            83 => Self::RemoteFrame {
+            84 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            84 => Self::RemoteClosed {
+            85 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            85 => Self::RemoteWake,
+            86 => Self::RemoteWake,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;

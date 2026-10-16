@@ -500,6 +500,7 @@ export const BINDING_DECLARATION = {
     "clock.read": { mode: "sync", returns: "f64" },
     "clock.commitRead": { mode: "sync", returns: "bigint" },
     "identity.read": { returns: "IdentityState" },
+    "deployment.read": { returns: "value?" },
     "identity.write": { args: { identityKey: "str", identity: "value?" } },
     "migration.prepare": { args: { schema: "Schema" }, returns: "MigrationCandidate" },
     "migration.copy": { args: { generation: "i64" }, returns: "MigrationStep" },

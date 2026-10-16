@@ -81,6 +81,23 @@ pub(crate) fn parse_identity_response(
     })
 }
 
+/// What `embedded:identity` answered `ctx.meta.getDeploymentMetadata()` with: a `name`, a
+/// `region` that is text or null, and a `class`, as convex-backend's `deployment_metadata` writes
+/// them.
+fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
+    let deployment = answer
+        .get("deployment")
+        .ok_or_else(|| RemoteError::protocol("embedded:identity result missing deployment"))?;
+    let text = |key: &str| deployment.get(key).and_then(Value::as_str).is_some();
+    let region = matches!(deployment.get("region"), Some(Value::Null)) || text("region");
+    if !(text("name") && text("class") && region) {
+        return Err(RemoteError::protocol(
+            "embedded:identity deployment metadata is malformed",
+        ));
+    }
+    Ok(deployment.clone())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lifecycle {
     Open,
@@ -281,14 +298,17 @@ impl Session {
             return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
         };
         let accepted = parse_identity_response(&value, &[CURRENT_WIRE_CONTRACT_ID])?;
+        let deployment = parse_deployment(&value)?;
         self.config
             .runtime
             .contract_id
             .clone_from(&accepted.contract_id);
         let key = accepted.identity_key.clone();
         let identity = accepted.identity.clone();
-        self.store
-            .write(move |store| Ok(store.identity().write(&key, identity.as_ref())?))?;
+        self.store.write(move |store| {
+            store.deployment().write(&deployment)?;
+            Ok(store.identity().write(&key, identity.as_ref())?)
+        })?;
         if let Ok(mut partition) = self.partition.lock() {
             *partition = Some(accepted.identity_key.clone());
         }

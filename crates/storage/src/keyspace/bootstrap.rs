@@ -23,6 +23,7 @@ pub(crate) const CANDIDATE_DELETE_STATE_KEY: &str = "candidate_delete_state";
 pub(crate) const DELETED_GENERATIONS_KEY: &str = "deleted_generations";
 pub(crate) const COMMIT_TS_FLOOR_KEY: &str = "commit_ts_floor_ns";
 pub(crate) const LEADER_FENCE_KEY: &str = "leader_fence";
+pub(crate) const DEPLOYMENT_KEY: &str = "deployment";
 
 /// Declares the plain-text states one bootstrap key holds: each is written and compared only as
 /// its enum's text, and `ALL` names every variant, so the layout samples (`store::records`) write
@@ -182,6 +183,7 @@ pub(crate) fn manifest() -> Vec<String> {
             "deleted_generations=deferred-cleanup-set",
             "commit_ts_floor_ns=store-global-timestamp-floor",
             "leader_fence=browser-coordinator-monotonic-fence",
+            "deployment=deployment-metadata-value",
             "next_content=monotonic-content-id",
             "arenas=active-arena,live-bytes",
         ]

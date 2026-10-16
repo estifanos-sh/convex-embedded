@@ -1,4 +1,13 @@
-import type { GenericDataModel, QueryMeta, StorageActionWriter, UserIdentity } from "convex/server";
+import type {
+  ActionMeta,
+  AdvancedRunQueryOptions,
+  GenericDataModel,
+  MutationMeta,
+  QueryMeta,
+  StorageActionWriter,
+  TransactionLimits,
+  UserIdentity,
+} from "convex/server";
 import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
 import type { Reader, Writer } from "./database";
 
@@ -7,17 +16,29 @@ export type FunctionPlacement = "replicated" | "remote" | "local";
 export interface QueryCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   db: Reader<DM>;
-  meta: Pick<QueryMeta, "getSnapshotTs">;
-  runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
+  meta: QueryMeta;
+  runQuery: (
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+    options?: { transactionLimits?: TransactionLimits },
+  ) => Promise<unknown>;
   storage: Record<string, unknown>;
 }
 
 export interface MutationCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
   db: Writer<DM>;
-  meta: Pick<QueryMeta, "getSnapshotTs">;
-  runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
-  runMutation: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
+  meta: MutationMeta;
+  runQuery: (
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+    options?: AdvancedRunQueryOptions,
+  ) => Promise<unknown>;
+  runMutation: (
+    ref: FunctionReference,
+    args?: Record<string, unknown>,
+    options?: { transactionLimits?: TransactionLimits },
+  ) => Promise<unknown>;
   scheduler: Record<string, unknown>;
   storage: Record<string, unknown>;
 }
@@ -39,7 +60,7 @@ export interface ActionScheduler {
 
 export interface ActionCtx<_DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
-  meta: Record<string, never>;
+  meta: ActionMeta;
   runAction: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   runMutation: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;
   runQuery: (ref: FunctionReference, args?: Record<string, unknown>) => Promise<unknown>;

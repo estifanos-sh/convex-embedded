@@ -1,5 +1,7 @@
+import type { TransactionLimits, TransactionMetric, TransactionMetrics } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
 
+import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
@@ -11,6 +13,18 @@ import { Stored } from "./value";
 
 /** The metrics a read spends, which a nested run's rewind restores. */
 const READS: ReadonlySet<Metric> = new Set(["documentsRead", "bytesRead", "databaseQueries"]);
+
+/**
+ * The file storage metrics Convex reports beside the others (convex-backend `tx_metrics`; convex-js
+ * keeps them `@internal`), which no query or mutation spends: only an action reads or stores a
+ * file's bytes.
+ */
+type File = "filesWritten" | "fileWriteBytes" | "filesRead" | "fileReadBytes";
+
+const FILES: readonly File[] = ["filesWritten", "fileWriteBytes", "filesRead", "fileReadBytes"];
+
+/** What `getTransactionMetrics` answers: every metric convex-backend's `tx_metrics` writes. */
+export type Metrics = TransactionMetrics & Readonly<Record<File, TransactionMetric>>;
 
 interface Span {
   lower: End;
@@ -48,6 +62,14 @@ export class Meter {
     bytesWritten: 0,
     functionsScheduled: 0,
     scheduledFunctionArgsBytes: 0,
+  };
+  /** The limit in force on each metric: Convex's, or less inside a nested call's budget. */
+  #limits: Record<Metric, number> = { ...Limit.OF };
+  #files: Record<File, number> = {
+    filesWritten: LIMITS.filesWritten,
+    fileWriteBytes: LIMITS.fileWriteBytes,
+    filesRead: LIMITS.filesRead,
+    fileReadBytes: LIMITS.fileReadBytes,
   };
   private readonly points = new Map<string, Set<string>>();
   private readonly spans = new Map<string, Span[]>();
@@ -98,20 +120,106 @@ export class Meter {
   }
 
   private check(metric: Metric): void {
-    if (this.#used[metric] > Limit.OF[metric]) Limit.refuse(metric);
+    const limit = this.#limits[metric];
+    if (this.#used[metric] > limit) Limit.refuse(metric, limit);
   }
 
   /** Refuses, spending nothing, when `cost` would carry a metric past its limit. */
   reserve(cost: Partial<Usage>): void {
-    for (const metric of Limit.METRICS)
-      if (this.#used[metric] + (cost[metric] ?? 0) > Limit.OF[metric]) Limit.refuse(metric);
+    for (const metric of Limit.METRICS) {
+      const limit = this.#limits[metric];
+      if (this.#used[metric] + (cost[metric] ?? 0) > limit) Limit.refuse(metric, limit);
+    }
   }
 
   /** What the transaction may still spend of each metric before Convex refuses it. */
   residual(): Usage {
     const left = { ...this.#used };
-    for (const metric of Limit.METRICS) left[metric] = Limit.OF[metric] - this.#used[metric];
+    for (const metric of Limit.METRICS) left[metric] = this.#limits[metric] - this.#used[metric];
     return left;
+  }
+
+  /**
+   * What `ctx.meta.getTransactionMetrics()` answers: each metric's use and what is left of the
+   * limit in force, in the order convex-backend's `tx_metrics` writes them.
+   */
+  metrics(): Metrics {
+    const used = this.#used;
+    const limits = this.#limits;
+    const metric = (spent: number, limit: number): TransactionMetric => ({
+      used: spent,
+      remaining: limit - spent,
+    });
+    return {
+      bytesRead: metric(used.bytesRead, limits.bytesRead),
+      bytesWritten: metric(used.bytesWritten, limits.bytesWritten),
+      databaseQueries: metric(used.databaseQueries, limits.databaseQueries),
+      documentsRead: metric(used.documentsRead, limits.documentsRead),
+      documentsWritten: metric(used.documentsWritten, limits.documentsWritten),
+      functionsScheduled: metric(used.functionsScheduled, limits.functionsScheduled),
+      scheduledFunctionArgsBytes: metric(
+        used.scheduledFunctionArgsBytes,
+        limits.scheduledFunctionArgsBytes,
+      ),
+      filesWritten: metric(0, this.#files.filesWritten),
+      fileWriteBytes: metric(0, this.#files.fileWriteBytes),
+      filesRead: metric(0, this.#files.filesRead),
+      fileReadBytes: metric(0, this.#files.fileReadBytes),
+    };
+  }
+
+  /**
+   * Runs a nested call under `budget`, its `transactionLimits` (convex-backend
+   * `TransactionLimits::from_budget`): each metric it names may grow by at most that much past
+   * what the transaction has spent, never past the limit already in force, and the limits in force
+   * before come back when the call ends, however it ends.
+   */
+  async within<T>(budget: TransactionLimits | undefined, run: () => Promise<T>): Promise<T> {
+    if (budget === undefined) return await run();
+    if (typeof budget !== "object" || budget === null)
+      throw new EmbeddedInvalidArgumentError("transactionLimits must be an object");
+    const limits = { ...this.#limits };
+    const files = { ...this.#files };
+    for (const metric of Limit.METRICS) {
+      const amount = Meter.amount(budget, metric);
+      if (amount !== undefined)
+        this.#limits[metric] = Math.min(this.#used[metric] + amount, this.#limits[metric]);
+    }
+    for (const file of FILES) {
+      const amount = Meter.amount(budget, file);
+      if (amount !== undefined) this.#files[file] = Math.min(amount, this.#files[file]);
+    }
+    try {
+      return await run();
+    } finally {
+      this.#limits = limits;
+      this.#files = files;
+    }
+  }
+
+  /**
+   * The meter of a query a mutation runs on a stale snapshot (convex-backend
+   * `clone_for_snapshot_query`): the limits in force and the functions scheduled carry over, its
+   * reads and writes start from none, and nothing it reads is charged to the mutation.
+   */
+  stale(): Meter {
+    const meter = new Meter(this.store);
+    meter.#limits = { ...this.#limits };
+    meter.#files = { ...this.#files };
+    meter.#used.functionsScheduled = this.#used.functionsScheduled;
+    meter.#used.scheduledFunctionArgsBytes = this.#used.scheduledFunctionArgsBytes;
+    return meter;
+  }
+
+  /** The amount `budget` names for `metric`, refused unless a count Convex can hold. */
+  private static amount(budget: TransactionLimits, metric: Metric | File): number | undefined {
+    const amount: unknown = Reflect.get(budget, metric);
+    if (amount === undefined) return undefined;
+    if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0)
+      throw new EmbeddedInvalidArgumentError(
+        `transactionLimits.${metric} must be a non-negative integer`,
+      );
+    return amount;
   }
 
   /** A row an index read of `def` yielded, before any filter tests it. */

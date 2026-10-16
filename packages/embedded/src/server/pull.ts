@@ -67,6 +67,11 @@ const pullReturnsValidator = v.union(
     identity: v.any(),
     identityKey: v.string().optional(),
     contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+    deployment: v.object({
+      name: v.string(),
+      region: v.union(v.string(), v.null()),
+      class: v.string(),
+    }),
   }),
   v.object({ pageIds: v.array(v.string()) }),
   epochValidator,
@@ -121,10 +126,13 @@ export class Pull {
         });
       }
       const identity = await ctx.auth.getUserIdentity();
+      // A device answers `ctx.meta.getDeploymentMetadata()` with what its deployment answers here.
+      const { name, region, class: deploymentClass } = await ctx.meta.getDeploymentMetadata();
       return {
         identity,
         ...(identity ? { identityKey: Identities.key(identity.tokenIdentifier) } : {}),
         contractId,
+        deployment: { name, region, class: deploymentClass },
       };
     }
     if (args.kind === "watch") return await this.#page.watch(ctx, args);

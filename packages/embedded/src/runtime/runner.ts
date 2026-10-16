@@ -16,10 +16,12 @@ import type { ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Queries, type RunOptions } from "./execute";
 import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
+import { Metadata } from "./metadata";
 import type { FunctionReference } from "./functions";
 import { Mutations, type RunMutationOptions } from "./mutation";
 import { LOCAL_FUNCTION_PREFIX } from "../local/internal";
 import { Registry, ROOT_INSTANCE, type ModuleMap, type RuntimeScope } from "./registry";
+import { RunRequest } from "./request";
 import { Rows, type RowPage } from "./rows";
 import { Pump, Scheduler } from "./scheduler";
 import type { RuntimeCalls } from "./service";
@@ -685,8 +687,12 @@ export class LocalRunner implements Runner {
         if (moves !== this.moves) throw LocalRunner.left();
         return result;
       },
-      action: (ref, args = {}, partition = options.partition) =>
-        this.act(ref, args, scope, { ...options, partition }),
+      action: (ref, args = {}, partition = options.partition, job) =>
+        this.act(ref, args, scope, {
+          ...options,
+          partition,
+          ...(job === undefined ? {} : { request: new RunRequest(job, null) }),
+        }),
     };
   }
 
@@ -715,14 +721,27 @@ export class LocalRunner implements Runner {
     // The arguments' ids resolve against the partition the action began in, as its writes do.
     const checked = await this.fence(options.partition, () => fn.resolve(store, args));
     const { auth = null } = options;
-    const child: RunOptions = { auth, allowInternal: true, partition: options.partition };
+    const request =
+      options.request ?? new RunRequest(null, auth === null ? null : store.remote.token.read());
+    const metadata = new Metadata(
+      store.deployment,
+      resolved.name,
+      resolved.scope.instancePath,
+      "action",
+      fn.visibility,
+    );
+    const child: RunOptions = { auth, allowInternal: true, partition: options.partition, request };
     const nested = this.calls(resolved.scope, child);
     let scheduler: Scheduler | undefined;
     let storage: FileActions | undefined;
     const result = await fn.handler(
       {
         auth: { getUserIdentity: async () => auth },
-        meta: {},
+        meta: {
+          getFunctionMetadata: async () => metadata.function(),
+          getDeploymentMetadata: () => metadata.deployment(),
+          getRequestMetadata: async () => request.metadata,
+        },
         runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
           this.act(childRef, childArgs, resolved.scope, child),
         runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
