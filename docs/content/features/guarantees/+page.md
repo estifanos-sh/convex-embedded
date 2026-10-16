@@ -343,6 +343,11 @@ retry of a write settled that way answers the same refusal. A capability refusal
 `capabilityForeign`, `capabilityStale`). The authoring limits and the refusal each one answers are
 listed under [Collaborative fields](/features/collaborative-fields#limits).
 
+A function's `ctx.meta` answers as Convex's does, with one difference: the device learns
+`getDeploymentMetadata()` from its deployment when it connects, so until it has connected once the
+call refuses `EMBEDDED_OFFLINE`. An application that reads it on a path that can run before then,
+such as a query a device answers offline, handles that code.
+
 ## Explicit non-guarantees
 
 - **Which concurrent records merge.** Every record either merges or is archived, never lost; which
