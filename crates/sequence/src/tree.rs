@@ -1013,13 +1013,6 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// How many runs and leaves the tree holds.
-    #[must_use]
-    pub fn size(&self) -> (usize, usize) {
-        let units = self.leaves.all().map(|leaf| leaf.units.len()).sum();
-        (units, self.leaves.len() - self.free_leaves.len())
-    }
-
     /// The first position in `from..to` whose run `hit` accepts (every tag over it applied),
     /// descending only into subtrees whose sum `test` accepts. With `starts`, a run the range
     /// enters in its middle is passed over.

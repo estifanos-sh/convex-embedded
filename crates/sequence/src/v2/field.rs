@@ -1117,7 +1117,7 @@ impl crate::diff::Base for Field {
         &self.kind
     }
 
-    fn chars(&self, path: &[Step]) -> Result<Cow<'_, [crate::state::Char]>, Error> {
+    fn chars(&self, path: &[Step]) -> Result<Cow<'_, [crate::diff::Char]>, Error> {
         match self.handle(path).map(|handle| &self.held(handle).body) {
             Ok(Container::Text(text)) => Ok(Cow::Owned(text.chars()?)),
             _ => Ok(Cow::Borrowed(&[])),

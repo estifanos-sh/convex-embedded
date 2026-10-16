@@ -11,10 +11,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use value::{Domain, Value};
 
+use crate::diff::{mark_runs, Char};
 use crate::id::{Id, ID};
 use crate::op::{Path, Step};
 use crate::schema::Kind;
-use crate::state::{mark_runs, Char, Container, State};
+use crate::state::{Container, State};
 use crate::text::visible::{Run, Runs};
 use crate::values::Values;
 

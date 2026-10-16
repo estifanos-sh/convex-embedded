@@ -21,7 +21,7 @@ use crate::error::Error;
 use crate::graph::Lv;
 use crate::id::{Id, Writer};
 use crate::log::{Edit as Event, Log};
-use crate::op::{Canon, Change, Edit, Op, Path, Step};
+use crate::op::{Canon, Change, Edit, Fix, Op, Own, Path, Step};
 use crate::schema::Kind;
 use crate::state::{Container, State};
 use crate::walker::{Length, Out, Walker};
@@ -31,30 +31,6 @@ use crate::walker::{Length, Out, Walker};
 pub struct Atom {
     pub id: Id,
     pub ch: char,
-}
-
-/// A view's repair kept with the record authored on it: the placement at `pos` of one list taken
-/// out once the own record numbered `after` was folded into the view.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fix {
-    pub after: u64,
-    pub path: Path,
-    pub parent: Option<Id>,
-    pub pos: u32,
-    pub retract: bool,
-}
-
-/// A replica's record as authored: what its own branch replays at its base.
-#[derive(Clone, Debug)]
-pub struct Own {
-    pub counter: u64,
-    pub base: u64,
-    pub clock: u64,
-    pub writer: Writer,
-    pub edits: Vec<Edit>,
-    pub fixes: Vec<Fix>,
-    /// A text's Head edits in the v2 record form, which its writer's branch places as its own.
-    pub resolved: Vec<crate::v2::Edit>,
 }
 
 /// A canonical entry as a branch reads it: its ops, the record a Head entry was written for

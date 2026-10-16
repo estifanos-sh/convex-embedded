@@ -15,12 +15,11 @@ doctest = false
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
-jumprope = { workspace = true }
 sequence = { workspace = true }
 value = { workspace = true }
 
-# jumprope seeds its skip lists from getrandom 0.2, which a wasm32-unknown-unknown module reaches
-# only through a custom backend: the page's `crypto.getRandomValues` (`src/wasm.rs`).
+# `sequence`'s jumprope seeds its skip lists from getrandom 0.2, which a wasm32-unknown-unknown
+# module reaches only through a custom backend: the page's `crypto.getRandomValues` (`src/wasm.rs`).
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom02 = { workspace = true, features = ["custom"] }
 
@@ -29,6 +28,7 @@ getrandom02 = { workspace = true, features = ["custom"] }
 automerge = { workspace = true }
 diamond-types = { workspace = true }
 heap = { workspace = true }
+jumprope = { workspace = true }
 lsm = { workspace = true }
 loro = { workspace = true }
 serde_json = { workspace = true }

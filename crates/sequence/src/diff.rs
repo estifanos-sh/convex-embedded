@@ -33,7 +33,7 @@ use crate::id::{Id, Writer};
 use crate::key::Key;
 use crate::op::{Change, Edit, Step};
 use crate::schema::Kind;
-use crate::state::{Char, Container, State};
+use crate::state::{Container, State};
 use crate::values::Values;
 
 /// A text's base against its written value: their lengths in scalars, the scalars they share at
@@ -160,6 +160,51 @@ impl Paint {
             .filter(|(_, (end, _))| *end > at)
             .map(|(_, (_, value))| value)
     }
+}
+
+/// A text's scalar as the law reads it: its id, its character and the marks it renders.
+#[derive(Clone, Debug)]
+pub struct Char {
+    pub id: Id,
+    pub ch: char,
+    pub marks: BTreeMap<String, Value>,
+}
+
+/// A rich text's marks as they render: per key, each maximal run of visible scalars with one
+/// value, as `(from, to, key, value)` ordered by `from`, then key.
+#[must_use]
+pub fn mark_runs(chars: &[Char]) -> Vec<(u32, u32, String, Value)> {
+    let keys: BTreeSet<&String> = chars.iter().flat_map(|char| char.marks.keys()).collect();
+    let mut runs = Vec::new();
+    for key in keys {
+        let mut open: Option<(usize, &Value)> = None;
+        for (at, char) in chars.iter().enumerate() {
+            let here = char.marks.get(key);
+            match (open, here) {
+                (Some((_, value)), Some(next)) if Values::same(value, next) => {}
+                (Some((from, value)), _) => {
+                    runs.push((from, at, key.clone(), value.clone()));
+                    open = here.map(|next| (at, next));
+                }
+                (None, Some(next)) => open = Some((at, next)),
+                (None, None) => {}
+            }
+        }
+        if let Some((from, value)) = open {
+            runs.push((from, chars.len(), key.clone(), value.clone()));
+        }
+    }
+    runs.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
+    runs.into_iter()
+        .map(|(from, to, key, value)| {
+            (
+                u32::try_from(from).unwrap_or(u32::MAX),
+                u32::try_from(to).unwrap_or(u32::MAX),
+                key,
+                value,
+            )
+        })
+        .collect()
 }
 
 /// What the write law reads of the base a write stands on, a container at a time by its path:

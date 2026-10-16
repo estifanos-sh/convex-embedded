@@ -391,8 +391,8 @@ class Build(Command):
         )
         return self.workspace.target_dir / "release/examples/race"
 
-    def walker(self) -> Path:
-        """Build the walker's Rust parity harness (`crates/sequence/examples/parity.rs`)."""
+    def parity(self) -> Path:
+        """Build the v2 engine's Rust parity harness (`crates/sequence/examples/parity.rs`)."""
         self.shell.run(
             "cargo",
             "build",
@@ -419,8 +419,8 @@ class Build(Command):
         )
         return self.workspace.target_dir / "release/examples/kinds"
 
-    def walker_wasm(self) -> Path:
-        """Build the walker's Rust parity harness for `wasm32-wasip1`, run under Node's WASI."""
+    def parity_wasm(self) -> Path:
+        """Build the v2 engine's Rust parity harness for `wasm32-wasip1`, run under Node's WASI."""
         self.shell.run(
             "cargo",
             "build",

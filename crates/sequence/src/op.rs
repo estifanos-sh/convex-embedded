@@ -8,7 +8,30 @@
 use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::id::{Id, Writer, ID, SAFE, WRITER};
-use crate::lanes::{Fix, Own};
+
+/// A view's repair kept with the record authored on it: the placement at `pos` of one list taken
+/// out once the own record numbered `after` was folded into the view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fix {
+    pub after: u64,
+    pub path: Path,
+    pub parent: Option<Id>,
+    pub pos: u32,
+    pub retract: bool,
+}
+
+/// A replica's record as authored: what its own branch replays at its base.
+#[derive(Clone, Debug)]
+pub struct Own {
+    pub counter: u64,
+    pub base: u64,
+    pub clock: u64,
+    pub writer: Writer,
+    pub edits: Vec<Edit>,
+    pub fixes: Vec<Fix>,
+    /// A text's Head edits in the v2 record form, which its writer's branch places as its own.
+    pub resolved: Vec<crate::v2::Edit>,
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Step {

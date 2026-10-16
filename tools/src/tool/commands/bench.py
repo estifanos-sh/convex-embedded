@@ -16,14 +16,12 @@ import uuid
 import typer
 
 from tool.bench.checks import Checks
-from tool.bench.cost import Cost
 from tool.bench.engine import Engine
 from tool.bench.fields import Fields
 from tool.bench.functions import Functions
 from tool.bench.kinds import Kinds
 from tool.bench.linear import Linear
 from tool.bench.merge import Merge
-from tool.bench.parity import Parity
 from tool.bench.profile import Profile
 from tool.bench.provenance import Provenance
 from tool.bench.quiet import Monitor
@@ -589,9 +587,9 @@ class Bench(Command):
 
         The native race is one process linking every engine (`crates/race/examples/race.rs`); a
         browser race loads our engine's module and the engines' published packages
-        (`bench/merge.ts`). Each writes PREFIX.HOST.json, shown as a table. Between them the
-        walker's two ports are held to one output (`Bench.parity`) and its replay cost on V8 is
-        fitted (`Bench.cost`).
+        (`bench/merge.ts`). Each writes PREFIX.HOST.json, shown as a table. Between them the v2
+        engine's ports are held to one output (`Bench.engine`), and model A's kinds ports too
+        (`Bench.kinds`).
         """
         workspace = self.workspace
         traces = Traces.open(self.shell, workspace.scratch / "bench/traces", names)
@@ -604,10 +602,8 @@ class Bench(Command):
             *traces.paths,
         )
         runner = self.walker()
-        self.parity(build.walker(), build.walker_wasm(), runner, traces, prefix)
-        self.engine(build.walker(), build.walker_wasm(), runner, traces, prefix)
+        self.engine(build.parity(), build.parity_wasm(), runner, traces, prefix)
         self.kinds(build.kinds(), runner, prefix)
-        self.shell.run("node", runner, "cost", prefix.with_name(f"{prefix.name}.cost.json"))
         if browsers:
             build.race()
         for browser in browsers:
@@ -633,16 +629,11 @@ class Bench(Command):
             if report is None:
                 raise FailureError(what=f"the {host} merge race", detail="it wrote no report")
             self.output.table(report.table())
-        cost = Cost.open(prefix.with_name(f"{prefix.name}.cost.json"))
-        if cost is None:
-            raise FailureError(what="the walker's cost calibration", detail="it wrote no report")
-        self.output.table(cost.table())
-        self.output.table(cost.bounds())
         self.output.result()
         self.quiet(before)
 
     def walker(self) -> Path:
-        """Bundle the walker's TypeScript parity runner and cost calibration for Node."""
+        """Bundle the TypeScript parity runner for Node."""
         workspace = self.workspace
         self.shell.run(
             workspace.vp,
@@ -652,59 +643,6 @@ class Bench(Command):
             cwd=workspace.package,
         )
         return workspace.package / "node_modules/.cache/walker-build/walker.mjs"
-
-    def parity(
-        self,
-        harness: Path,
-        wasm: Path,
-        runner: Path,
-        traces: Traces,
-        prefix: Path,
-    ) -> None:
-        """Hold the walker's ports to one output, failing on any part.
-
-        The ports are the Rust harness built natively and for WebAssembly (`wasm`, run under
-        Node's WASI by `runner`) and the TypeScript one. On every trace, and as text and as a list
-        on generated histories, each port replays from nothing and renders earlier versions from
-        the head; the traces the ports part on are named.
-        """
-        histories = self.workspace.scratch / "bench/histories"
-        histories.mkdir(parents=True, exist_ok=True)
-        generated: list[Path] = []
-        for seed, events, writers in self.HISTORIES:
-            history = histories / f"seed-{seed}.json"
-            if not history.exists():
-                self.shell.run(harness, "generate", str(seed), str(events), str(writers), history)
-            generated.append(history)
-        runs = (
-            ("text", (), (*traces.paths, *generated)),
-            ("list", ("--list",), tuple(generated)),
-        )
-        failures: list[str] = []
-        for mode, flags, paths in runs:
-            rust = self.shell.read(harness, "replay", *flags, *paths)
-            webassembly = self.shell.read(
-                "node",
-                "--no-warnings",
-                runner,
-                "wasi",
-                wasm,
-                "replay",
-                *flags,
-                *paths,
-            )
-            typescript = self.shell.read("node", runner, "replay", *flags, *paths)
-            prefix.with_name(f"{prefix.name}.parity.{mode}.jsonl").write_text(
-                rust + webassembly + typescript,
-            )
-            parity = Parity.decode(mode, rust, webassembly, typescript)
-            self.output.table(parity.table(str(histories)))
-            failures.extend(f"{mode} {trace}" for trace in parity.failures)
-        if failures:
-            raise FailureError(
-                what="the walker's parity",
-                detail=f"its ports part on {', '.join(failures)}",
-            )
 
     def engine(
         self,
@@ -723,7 +661,13 @@ class Bench(Command):
         histories into a rich text, marking spans as it goes (`v2 rich`).
         """
         histories = self.workspace.scratch / "bench/histories"
-        generated = [histories / f"seed-{seed}.json" for seed, _, _ in self.HISTORIES]
+        histories.mkdir(parents=True, exist_ok=True)
+        generated: list[Path] = []
+        for seed, events, writers in self.HISTORIES:
+            history = histories / f"seed-{seed}.json"
+            if not history.exists():
+                self.shell.run(harness, "generate", str(seed), str(events), str(writers), history)
+            generated.append(history)
         failures: list[str] = []
         runs = [
             (f"{writers} writers, {k} in flight", ("v2", str(writers), str(k)), named)

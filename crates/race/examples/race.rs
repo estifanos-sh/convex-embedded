@@ -9,9 +9,8 @@
 //! and `loadMs`, decoding that save into a fresh document and reading its text. Every replay and
 //! load is checked against the trace's final text.
 //!
-//! A concurrent trace (Eg-walker's `kind: "concurrent"` format) is replayed by ours alone:
-//! each transaction sequenced against the head as the deployment sequences a record, then the
-//! field loaded from its log, the two checked to converge.
+//! A concurrent trace (Eg-walker's `kind: "concurrent"` format) is not raced: its transactions
+//! stand on branches no record the deployment sequences stands on.
 
 use std::fs;
 use std::process::ExitCode;
@@ -90,54 +89,6 @@ trait Subject: Sized {
     fn save(&self) -> Vec<u8>;
     fn load(saved: &[u8]) -> Self;
     fn text(&self) -> String;
-    /// What the subject keeps resident apart from a log a device holds in its store, for an
-    /// engine that reads its log through a source.
-    fn resident(&self) -> Option<Resident> {
-        None
-    }
-}
-
-/// Our field's heap, its event source counted apart: `live` and `peak` are the branch and its
-/// replay, what a device keeps resident; `source` is the log, which a device keeps in its store.
-#[derive(Clone, Copy, Debug, Default)]
-struct Resident {
-    live: i64,
-    peak: u64,
-    source: i64,
-}
-
-/// Our field (`race::Ours`) and the heap its log and its branch each hold.
-struct Field {
-    ours: race::Ours,
-    resident: Resident,
-}
-
-impl Field {
-    fn new(ours: race::Ours) -> Self {
-        Self {
-            ours,
-            resident: Resident::default(),
-        }
-    }
-
-    /// Append `patch` standing on `parents`; answers the frontier after it.
-    fn push(&mut self, parents: Vec<sequence::Lv>, patch: &Patch) -> Vec<sequence::Lv> {
-        let (usage, version) = HEAP.measure(|| {
-            self.ours
-                .push(parents, patch.index, patch.remove, &patch.insert)
-        });
-        self.resident.source += usage.live;
-        version
-    }
-
-    fn merge(&mut self, version: &[sequence::Lv]) {
-        let (usage, ()) = HEAP.measure(|| self.ours.merge(version));
-        let resident = &mut self.resident;
-        resident.peak = resident
-            .peak
-            .max(u64::try_from(resident.live).unwrap_or(0) + usage.peak);
-        resident.live += usage.live;
-    }
 }
 
 struct Diamond {
@@ -445,6 +396,24 @@ fn number(value: usize, out: &mut Vec<u8>) {
 }
 
 impl Sequenced {
+    /// The entry a reader applies (§3.3): replica index, counter delta, base delta, then the op.
+    fn entry(index: usize, remove: usize, insert: &str, out: &mut Vec<u8>) {
+        let length = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        value::Writer::varint(out, 0);
+        value::Writer::varint(out, 1);
+        value::Writer::varint(out, 0);
+        let inserted = !insert.is_empty();
+        value::Writer::varint(
+            out,
+            value::Writer::zigzag(i64::try_from(index).unwrap_or(i64::MAX)),
+        );
+        value::Writer::varint(out, (length(remove) << 1) | u64::from(inserted));
+        if inserted {
+            value::Writer::varint(out, length(insert.len()));
+            out.extend_from_slice(insert.as_bytes());
+        }
+    }
+
     /// A record's protocol header (§3.1): counter and time deltas, the runtime digest, the field
     /// it wrote (table, the row as the path of its id in the arguments, field) and its base. The
     /// base needs no capability here: the deployment knows the replica holds every entry it
@@ -528,7 +497,7 @@ impl Sequenced {
             positional += out.len() - before;
             let record = out.len();
             out.clear();
-            race::Ours::entry(patch.index, patch.remove, &patch.insert, &mut out);
+            Self::entry(patch.index, patch.remove, &patch.insert, &mut out);
             entries += out.len();
             pending += record + out.len();
             let start = base
@@ -622,7 +591,7 @@ impl Sequenced {
             out.clear();
             Self::header(seq, &mut out);
             Self::positional(patch, &mut out);
-            race::Ours::entry(patch.index, patch.remove, &patch.insert, &mut out);
+            Self::entry(patch.index, patch.remove, &patch.insert, &mut out);
             let mut batch = lsm::Batch::new();
             batch.write(seq.to_be_bytes().to_vec(), out.clone());
             if let Err(error) = engine.commit(batch, false) {
@@ -713,73 +682,13 @@ impl Subject for Sequenced {
     }
 }
 
-/// The sequenced protocol's merge (`crates/sequence`): each patch an event standing on the one
-/// before, merged into the field's branch by Eg-walker's partial replay, as the deployment
-/// sequences a record against the head. Its update is the feed entry (`race::Ours::entry`).
+/// Ours, the v2 engine (`race::V2`): each patch a record resolved and placed at the head.
 struct Ours {
-    field: Field,
-    out: Vec<u8>,
-}
-
-impl Ours {
-    fn edit(&mut self, patch: &Patch) {
-        let parents = self.field.ours.branch.version.clone();
-        let version = self.field.push(parents, patch);
-        self.field.merge(&version);
-    }
-}
-
-impl Subject for Ours {
-    const NAME: &'static str = "ours";
-
-    fn new() -> Self {
-        Self {
-            field: Field::new(race::Ours::new()),
-            out: Vec::with_capacity(64),
-        }
-    }
-
-    fn apply(&mut self, patch: &Patch) {
-        self.edit(patch);
-    }
-
-    fn update(&mut self, patch: &Patch) -> usize {
-        self.edit(patch);
-        self.out.clear();
-        race::Ours::entry(patch.index, patch.remove, &patch.insert, &mut self.out);
-        self.out.len()
-    }
-
-    fn save(&self) -> Vec<u8> {
-        self.field.ours.save()
-    }
-
-    fn load(saved: &[u8]) -> Self {
-        let Some(ours) = race::Ours::load(saved) else {
-            panic!("ours's save is not UTF-8");
-        };
-        Self {
-            field: Field::new(ours),
-            out: Vec::new(),
-        }
-    }
-
-    fn text(&self) -> String {
-        self.field.ours.text()
-    }
-
-    fn resident(&self) -> Option<Resident> {
-        Some(self.field.resident)
-    }
-}
-
-/// The v2 engine (`race::V2`): each patch a record resolved and placed at the head.
-struct OursV2 {
     field: race::V2,
 }
 
-impl Subject for OursV2 {
-    const NAME: &'static str = "ours-v2";
+impl Subject for Ours {
+    const NAME: &'static str = "v2";
 
     fn new() -> Self {
         Self {
@@ -801,122 +710,13 @@ impl Subject for OursV2 {
 
     fn load(saved: &[u8]) -> Self {
         let Some(field) = race::V2::load(saved) else {
-            panic!("ours-v2's save is not UTF-8");
+            panic!("v2's save is not UTF-8");
         };
         Self { field }
     }
 
     fn text(&self) -> String {
         self.field.text()
-    }
-}
-
-/// A concurrent trace's transactions, each with its parents' frontier, as the walker's log takes
-/// them.
-struct Concurrent {
-    name: String,
-    txns: Vec<(Vec<usize>, Vec<Patch>)>,
-    end: String,
-}
-
-impl Concurrent {
-    fn open(path: &str, loaded: &Json) -> Option<Self> {
-        let mut txns = Vec::new();
-        for txn in loaded["txns"].as_array()? {
-            let parents = txn["parents"]
-                .as_array()?
-                .iter()
-                .filter_map(|parent| usize::try_from(parent.as_u64()?).ok())
-                .collect();
-            let mut patches = Vec::new();
-            for patch in txn["patches"].as_array()? {
-                patches.push(Patch {
-                    index: usize::try_from(patch[0].as_u64()?).ok()?,
-                    remove: usize::try_from(patch[1].as_u64()?).ok()?,
-                    insert: patch[2].as_str()?.to_owned(),
-                });
-            }
-            txns.push((parents, patches));
-        }
-        let name = std::path::Path::new(path)
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map_or_else(
-                || path.to_owned(),
-                |name| name.trim_end_matches(".json").to_owned(),
-            );
-        Some(Self {
-            name,
-            txns,
-            end: loaded["endContent"].as_str()?.to_owned(),
-        })
-    }
-
-    /// Sequence every transaction as the deployment does a record: append its events, standing
-    /// on its parents, and merge them into the head by partial replay. Then load the field from
-    /// its log alone, as a replica without its state would. The trace's end text is checked when
-    /// the walker's tie-break agrees with the one the trace was recorded under (no two writers
-    /// inserted into one gap concurrently).
-    fn race(&self) -> Json {
-        let started = Instant::now();
-        let (usage, (field, apply, events)) = HEAP.measure(|| {
-            let mut field = Field::new(race::Ours::new());
-            let mut lasts: Vec<Vec<sequence::Lv>> = Vec::new();
-            let started = Instant::now();
-            for (named, patches) in &self.txns {
-                let union: Vec<sequence::Lv> = named
-                    .iter()
-                    .filter_map(|parent| lasts.get(*parent))
-                    .flatten()
-                    .copied()
-                    .collect();
-                let mut parents = if named.len() > 1 {
-                    field.ours.log.history().dominators(&union)
-                } else {
-                    union
-                };
-                for patch in patches {
-                    parents = field.push(parents, patch);
-                }
-                field.merge(&parents);
-                lasts.push(parents);
-            }
-            let events = field.ours.log.graph().next();
-            (field, milliseconds(started), events)
-        });
-        let loading = Instant::now();
-        let mut outs = Vec::new();
-        let loaded =
-            sequence::Branch::checkout(&field.ours.log, jumprope::JumpRope::new(), &mut outs);
-        let load = milliseconds(loading);
-        let text = field.ours.text();
-        let row = json!({
-            "engine": Ours::NAME,
-            "trace": self.name,
-            "host": "native",
-            "patches": events,
-            "chars": text.chars().count(),
-            "applyMs": apply,
-            "updateMs": apply,
-            "updateBytes": 0,
-            "residentBytes": field.resident.live,
-            "peakBytes": field.resident.peak,
-            "sourceBytes": field.resident.source,
-            "allocations": usage.blocks,
-            "saveMs": 0.0,
-            "saveBytes": text.len(),
-            "loadMs": load,
-            "converged": loaded.content.to_string() == text,
-            "end": text == self.end,
-        });
-        eprintln!(
-            "{} {}: {:.3} µs/event, {:.1} s in all",
-            self.name,
-            Ours::NAME,
-            apply * 1_000.0 / f64::from(events.max(1)),
-            started.elapsed().as_secs_f64()
-        );
-        row
     }
 }
 
@@ -953,7 +753,6 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         (subject, milliseconds(started), encoded)
     });
     checked(S::NAME, trace, "its replay", &subject.text())?;
-    let resident = subject.resident();
     let saving = Instant::now();
     let saved = subject.save();
     let save = milliseconds(saving);
@@ -977,7 +776,7 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         checked(S::NAME, trace, "its update replay", &subject.text())?;
         (update, encoded)
     };
-    let mut row = json!({
+    let row = json!({
         "engine": S::NAME,
         "trace": trace.name,
         "host": "native",
@@ -986,17 +785,14 @@ fn race<S: Subject>(trace: &Trace) -> Result<Json, Failure> {
         "applyMs": apply,
         "updateMs": update,
         "updateBytes": encoded,
-        "residentBytes": resident.map_or(usage.live, |resident| resident.live),
-        "peakBytes": resident.map_or(usage.peak, |resident| resident.peak),
+        "residentBytes": usage.live,
+        "peakBytes": usage.peak,
         "allocations": usage.blocks,
         "allocatedBytes": usage.allocated,
         "saveMs": save,
         "saveBytes": saved.len(),
         "loadMs": load,
     });
-    if let (Json::Object(row), Some(resident)) = (&mut row, resident) {
-        row.insert("sourceBytes".to_owned(), json!(resident.source));
-    }
     eprintln!(
         "{} {}: {:.3} µs/op, {:.0} bytes allocated/op, {:.1} s in all",
         trace.name,
@@ -1018,10 +814,9 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         let text = fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
         let loaded: Json =
             serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
+        // A concurrent trace's transactions stand on other branches than the head, which no
+        // record the deployment sequences does; only the engine parity types them, as records.
         if loaded["kind"].as_str() == Some("concurrent") {
-            let trace = Concurrent::open(path, &loaded)
-                .ok_or_else(|| format!("{path}: not a concurrent trace"))?;
-            rows.push(trace.race());
             continue;
         }
         let trace = Trace::open(path)?;
@@ -1037,7 +832,6 @@ fn run(arguments: &[String]) -> Result<(), Failure> {
         }
         rows.push(sequenced);
         rows.push(race::<Ours>(&trace)?);
-        rows.push(race::<OursV2>(&trace)?);
     }
     let report = json!({ "host": "native", "rows": rows });
     fs::write(out, report.to_string()).map_err(|error| format!("{out}: {error}"))

@@ -320,18 +320,18 @@ impl Text {
 
     /// Its visible scalars in order, each with its id and the marks it renders: what the write
     /// law reads of a text's base.
-    pub fn chars(&self) -> Result<Vec<crate::state::Char>, Error> {
+    pub fn chars(&self) -> Result<Vec<crate::diff::Char>, Error> {
         let mut ids = Vec::new();
         self.order
             .pieces(0, self.order.visible(), &mut |first, len| {
                 ids.extend((0..len).map(|offset| first.add(offset)));
             });
-        let mut out: Vec<crate::state::Char> = self
+        let mut out: Vec<crate::diff::Char> = self
             .content
             .text()
             .chars()
             .zip(ids)
-            .map(|(ch, id)| crate::state::Char {
+            .map(|(ch, id)| crate::diff::Char {
                 id,
                 ch,
                 marks: std::collections::BTreeMap::new(),

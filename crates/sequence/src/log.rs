@@ -87,17 +87,6 @@ impl<C: Clone> Log<C> {
         self.runs.push(Run { start, edit });
         start
     }
-
-    /// Append `edit` by `author`, in a log ranked by author before sequence: how a peer-to-peer
-    /// event graph (a trace recorded under Diamond Types) breaks ties, where the sequenced log
-    /// breaks them by sequence alone.
-    pub fn push_by(&mut self, author: u32, parents: &[Lv], edit: Edit<C>) -> Lv {
-        let runs = self.runs.len();
-        self.authors
-            .get_or_insert_with(|| vec![0; runs])
-            .push(author);
-        self.push(parents, edit)
-    }
 }
 
 impl<C: Clone> Source<C> for Log<C> {

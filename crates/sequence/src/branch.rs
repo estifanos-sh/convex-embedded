@@ -1,7 +1,6 @@
 //! A document at a version: what a replica holds, and what a replay's output is applied to.
 
 use crate::graph::Lv;
-use crate::log::Edit;
 use crate::source::Source;
 use crate::walker::{Length, Out, Walker};
 
@@ -136,80 +135,5 @@ impl<S> Branch<S> {
         let mut placed = Vec::new();
         (behind.is_empty() && walker.advance(log, &self.held, &self.version, &mut placed))
             .then_some(walker)
-    }
-
-    /// The document at the log's every event, replayed from nothing. Wherever every event so far
-    /// is behind one and every later event stands on it (a critical version, Eg-walker §3.5), the
-    /// replay's state is dropped, and a run of events each standing on the one before applies
-    /// directly to the content: only events concurrent with others build items.
-    pub fn checkout<C: Clone>(log: &dyn Source<C>, content: S, outs: &mut Vec<Out<C>>) -> Self
-    where
-        S: Sequence<C>,
-    {
-        let entries: Vec<(Lv, Lv, Vec<Lv>)> = log
-            .history()
-            .all()
-            .map(|entry| (entry.start, entry.end, entry.parents.clone()))
-            .collect();
-        // The least parent of any entry after each one: none below an event means every later
-        // event stands on it.
-        let mut least = vec![i64::MAX; entries.len()];
-        let mut running = i64::MAX;
-        for (at, (_, _, parents)) in entries.iter().enumerate().rev() {
-            least[at] = running;
-            let floor = parents
-                .iter()
-                .map(|parent| i64::from(*parent))
-                .min()
-                .unwrap_or(-1);
-            running = running.min(floor);
-        }
-        let mut branch = Self::new(content, Vec::new());
-        let mut walker: Option<Walker> = None;
-        for (at, (start, end, parents)) in entries.iter().enumerate() {
-            let newest = end - 1;
-            let before = branch.version.clone();
-            branch.version.retain(|head| !parents.contains(head));
-            let sequential = branch.version.is_empty();
-            branch.version.push(newest);
-            branch.version.sort_unstable();
-            let critical = branch.version.len() == 1 && least[at] >= i64::from(newest);
-            if sequential && critical {
-                let start_out = outs.len();
-                log.pieces(*start, *end, |run, from, to| {
-                    outs.push(direct(&run.edit, from, to));
-                });
-                branch.apply(&outs[start_out..]);
-                walker = None;
-                continue;
-            }
-            let state = walker.get_or_insert_with(|| {
-                Walker::new(
-                    before,
-                    u32::try_from(branch.content.len()).unwrap_or(u32::MAX),
-                )
-            });
-            let start_out = outs.len();
-            state.traverse(log, *start, *end, Some(outs));
-            branch.apply(&outs[start_out..]);
-            if critical {
-                walker = None;
-            }
-        }
-        branch
-    }
-}
-
-/// An event run's piece `from..to` as the operation it is, standing on the one before it.
-fn direct<C: Clone>(edit: &Edit<C>, from: u32, to: u32) -> Out<C> {
-    match edit {
-        Edit::Insert { pos, content } => Out::Insert {
-            pos: pos + from,
-            content: content[from as usize..to as usize].to_vec(),
-        },
-        Edit::Delete { pos, forward, .. } => Out::Delete {
-            pos: if *forward { *pos } else { pos - (to - 1) },
-            len: to - from,
-        },
     }
 }

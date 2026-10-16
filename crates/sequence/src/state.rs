@@ -8,16 +8,16 @@
 //! author marked, and a scalar an insert places carries no mark but those its own author's write
 //! gave it. `packages/embedded/src/sequence/state.ts` is the same.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use value::{Object, Value};
 
+use crate::diff::{mark_runs, Char};
 use crate::error::Error;
 use crate::id::Id;
 use crate::key::Key;
 use crate::op::{Canon, Op, Step};
 use crate::schema::Kind;
-use crate::values::Values;
 
 /// The order a placement was made in: its entry's seq (or, in a device's view, past every seq,
 /// its record's counter) and its op's index.
@@ -30,13 +30,6 @@ pub const VIEW: u64 = 1 << 62;
 pub struct Atom {
     pub id: Id,
     pub tag: Tag,
-}
-
-#[derive(Clone, Debug)]
-pub struct Char {
-    pub id: Id,
-    pub ch: char,
-    pub marks: BTreeMap<String, Value>,
 }
 
 /// A list's items, or a tree's nodes under each parent (`None`: the list, or the root).
@@ -486,41 +479,4 @@ impl State {
         }
         out
     }
-}
-
-/// A rich text's marks as they render: per key, each maximal run of visible scalars with one
-/// value, as `(from, to, key, value)` ordered by `from`, then key.
-#[must_use]
-pub fn mark_runs(chars: &[Char]) -> Vec<(u32, u32, String, Value)> {
-    let keys: BTreeSet<&String> = chars.iter().flat_map(|char| char.marks.keys()).collect();
-    let mut runs = Vec::new();
-    for key in keys {
-        let mut open: Option<(usize, &Value)> = None;
-        for (at, char) in chars.iter().enumerate() {
-            let here = char.marks.get(key);
-            match (open, here) {
-                (Some((_, value)), Some(next)) if Values::same(value, next) => {}
-                (Some((from, value)), _) => {
-                    runs.push((from, at, key.clone(), value.clone()));
-                    open = here.map(|next| (at, next));
-                }
-                (None, Some(next)) => open = Some((at, next)),
-                (None, None) => {}
-            }
-        }
-        if let Some((from, value)) = open {
-            runs.push((from, chars.len(), key.clone(), value.clone()));
-        }
-    }
-    runs.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
-    runs.into_iter()
-        .map(|(from, to, key, value)| {
-            (
-                u32::try_from(from).unwrap_or(u32::MAX),
-                u32::try_from(to).unwrap_or(u32::MAX),
-                key,
-                value,
-            )
-        })
-        .collect()
 }

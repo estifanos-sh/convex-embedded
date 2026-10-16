@@ -5,10 +5,10 @@
 
 use std::cell::RefCell;
 
-use crate::Ours;
+use crate::V2;
 
 thread_local! {
-    static FIELD: RefCell<Option<Ours>> = const { RefCell::new(None) };
+    static FIELD: RefCell<Option<V2>> = const { RefCell::new(None) };
     static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -68,7 +68,7 @@ pub(crate) extern "C" fn race_result() -> *const u8 {
 /// Starts an empty field in place of any other.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn race_open() {
-    FIELD.with_borrow_mut(|field| *field = Some(Ours::new()));
+    FIELD.with_borrow_mut(|field| *field = Some(V2::new()));
 }
 
 /// Drops the field and the result buffer, so the module holds nothing of it.
@@ -78,7 +78,7 @@ pub(crate) extern "C" fn race_close() {
     RESULT.with_borrow_mut(|result| *result = Vec::new());
 }
 
-/// Sequences one patch against the head; answers its feed entry's bytes.
+/// Places one patch at the head; answers its record's bytes.
 ///
 /// # Safety
 /// `pointer` is valid for `length` bytes of UTF-8.
@@ -105,7 +105,7 @@ pub(crate) unsafe extern "C" fn race_apply(
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn race_save() -> i32 {
-    let saved = FIELD.with_borrow(|field| field.as_ref().map(Ours::save));
+    let saved = FIELD.with_borrow(|field| field.as_ref().map(V2::save));
     saved.map_or(-1, answer)
 }
 
@@ -118,7 +118,7 @@ pub(crate) unsafe extern "C" fn race_load(pointer: *const u8, length: usize) -> 
     // SAFETY: the caller's contract.
     let saved = unsafe { bytes(pointer, length) };
     FIELD.with_borrow_mut(|field| {
-        *field = Ours::load(saved);
+        *field = V2::load(saved);
         if field.is_some() {
             0
         } else {
@@ -130,6 +130,6 @@ pub(crate) unsafe extern "C" fn race_load(pointer: *const u8, length: usize) -> 
 /// The text the field renders, as UTF-8 in the result buffer.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn race_text() -> i32 {
-    let text = FIELD.with_borrow(|field| field.as_ref().map(Ours::text));
+    let text = FIELD.with_borrow(|field| field.as_ref().map(V2::text));
     text.map_or(-1, |text| answer(text.into_bytes()))
 }

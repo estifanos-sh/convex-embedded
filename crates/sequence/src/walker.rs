@@ -19,7 +19,7 @@ use crate::history::Side;
 use crate::log::{Edit, Run};
 use crate::siblings::Siblings;
 use crate::source::Source;
-use crate::tree::{Count, Span, Tree, INSERTED, NONE, NOT_YET, PLACEHOLDER};
+use crate::tree::{Count, Span, Tree, INSERTED, NONE, NOT_YET};
 
 /// One operation of the end version's text: what a replay emits.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -37,18 +37,15 @@ struct Target {
     forward: bool,
 }
 
-/// What a replay learns its placeholder's length from: the branch's content, whose length a
-/// first replay compares the placeholder's excess against, or the content at the common version
-/// itself, as the sequenced log stores each prefix's length. `Root` names a log whose every event
+/// What a replay learns its placeholder's length from. `Root` names a log whose every event
 /// stands past one placeholder of that length: the replay starts from it and replays every event,
 /// with no walk back to find a common version (one writer's branch, as protocol v19 §4.4 reads it).
-/// `Rooted` is `Branch` for a log whose empty version holds `root` items, as a replica that
-/// installed a snapshot and authored on it holds its events.
+/// `Rooted` is a branch whose content shows `shown` items, its log's empty version holding `root`,
+/// as a replica that installed a snapshot and authored on it holds its events: a first replay
+/// compares the placeholder's excess against `shown`.
 #[derive(Clone, Copy, Debug)]
 pub enum Length {
-    Branch(usize),
     Rooted { shown: usize, root: u32 },
-    Common(u32),
     Root(u32),
 }
 
@@ -85,11 +82,6 @@ impl Walker {
             targets: BTreeMap::new(),
             version,
         }
-    }
-
-    #[must_use]
-    pub const fn tree(&self) -> &Tree {
-        &self.tree
     }
 
     /// The item ranges the deletion events `start..end` deleted.
@@ -468,12 +460,11 @@ impl Walker {
         length: Length,
     ) -> Self {
         let (shown, root) = match length {
-            Length::Common(exact) | Length::Root(exact) => {
+            Length::Root(exact) => {
                 let mut walker = Self::new(common, exact);
                 walker.replay(log, ranges);
                 return walker;
             }
-            Length::Branch(shown) => (shown, 0),
             Length::Rooted { shown, root } => (shown, root),
         };
         let bound = root
@@ -492,21 +483,6 @@ impl Walker {
         let mut walker = Self::new(common, exact);
         walker.replay(log, ranges);
         walker
-    }
-
-    /// Merge the events of `merge` a branch at `branch` lacks into it, its placeholder's length
-    /// learned from `length`, as `build` does. Answers the merged version.
-    pub fn merge<C: Clone>(
-        log: &dyn Source<C>,
-        branch: &[Lv],
-        length: Length,
-        merge: &[Lv],
-        out: &mut Vec<Out<C>>,
-    ) -> Vec<Lv> {
-        Self::build(log, branch, length, merge, out);
-        let mut both = branch.to_vec();
-        both.extend_from_slice(merge);
-        log.history().dominators(&both)
     }
 
     /// Continue this replay, which holds every event a branch at `branch` holds past its base,
@@ -566,135 +542,5 @@ impl Walker {
             walker.traverse(log, start, end, Some(out));
         }
         walker
-    }
-
-    /// Render the content at `version`, an earlier version than `head` (whose content is
-    /// `content`; `length` as `merge` takes it), from the head: replay what `head` holds past their common version, step back to
-    /// `version`, and read each item visible there. An item placed before the replay began is read
-    /// from the head's content where the head still shows it, and from the deletion that removed
-    /// it otherwise. `None` when such a deletion kept no content.
-    #[must_use]
-    pub fn render<C: Clone>(
-        log: &dyn Source<C>,
-        head: &[Lv],
-        content: &[C],
-        length: Length,
-        version: &[Lv],
-    ) -> Option<Vec<C>> {
-        let mut walker = Self::standing(log, head, length, version);
-        walker.at(log, content, version)
-    }
-
-    /// The replay `render` steps back from: what `head` holds past its common version with
-    /// `version`. Read at `version` (`Walker::at`) and then at later versions whose events it
-    /// placed (`Walker::forward`), it renders each at the cost of the events between them, never
-    /// of the head's history again.
-    #[must_use]
-    pub fn standing<C: Clone>(
-        log: &dyn Source<C>,
-        head: &[Lv],
-        length: Length,
-        version: &[Lv],
-    ) -> Self {
-        let mut spans = Vec::new();
-        let common = if matches!(length, Length::Root(_)) {
-            let next = log.history().next();
-            if next > 0 {
-                spans.push((0, next));
-            }
-            Vec::new()
-        } else {
-            let common = log.history().conflicting(head, version, |start, end, _| {
-                push_reversed(&mut spans, start, end);
-            });
-            spans.reverse();
-            common
-        };
-        Self::stand(log, common, &spans, head, length)
-    }
-
-    /// The content at `version`, the replay stepped there from where it stands, `content` being
-    /// the content of the head it was replayed from.
-    pub fn at<C: Clone>(
-        &mut self,
-        log: &dyn Source<C>,
-        content: &[C],
-        version: &[Lv],
-    ) -> Option<Vec<C>> {
-        let (retreat, advance) = log.history().diff(&self.version, version);
-        self.step(log, content, version, &retreat, &advance)
-    }
-
-    /// The content at `version`, a version past the one the replay stands at whose every event
-    /// past it the replay placed: an outer `None` when it is not one, and a fresh replay is due.
-    /// It costs the events between the two versions, never the head's history.
-    pub fn forward<C: Clone>(
-        &mut self,
-        log: &dyn Source<C>,
-        content: &[C],
-        version: &[Lv],
-    ) -> Option<Option<Vec<C>>> {
-        let (retreat, advance) = log.history().diff(&self.version, version);
-        if !retreat.is_empty() {
-            return None;
-        }
-        let mut held = true;
-        for (lo, hi) in &advance {
-            log.pieces(*lo, *hi, |run, from, _| {
-                held = held && self.holds(run, run.start + from);
-            });
-        }
-        held.then(|| self.step(log, content, version, &retreat, &advance))
-    }
-
-    fn step<C: Clone>(
-        &mut self,
-        log: &dyn Source<C>,
-        content: &[C],
-        version: &[Lv],
-        retreat: &[(Lv, Lv)],
-        advance: &[(Lv, Lv)],
-    ) -> Option<Vec<C>> {
-        for (lo, hi) in retreat.iter().rev() {
-            self.shift(log, *lo, *hi, -1);
-        }
-        for (lo, hi) in advance {
-            self.shift(log, *lo, *hi, 1);
-        }
-        self.version = version.to_vec();
-        let mut removed: BTreeMap<Lv, Lv> = BTreeMap::new();
-        for (start, target) in &self.targets {
-            for step in 0..target.len {
-                let id = if target.forward {
-                    target.first + step
-                } else {
-                    target.first - step
-                };
-                if id >= PLACEHOLDER {
-                    removed.insert(id, start + step);
-                }
-            }
-        }
-        let mut out = Vec::new();
-        let mut end = 0usize;
-        for span in self.tree.spans() {
-            for step in 0..span.len {
-                let id = span.id + step;
-                if span.cur == INSERTED {
-                    let element = if id < PLACEHOLDER {
-                        log.inserted(id)?
-                    } else if span.end {
-                        log.deleted(*removed.get(&id)?)?
-                    } else {
-                        content.get(end)?.clone()
-                    };
-                    out.push(element);
-                }
-                if !span.end {
-                    end += 1;
-                }
-            }
-        }
-        Some(out)
     }
 }
