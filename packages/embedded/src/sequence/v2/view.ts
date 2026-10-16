@@ -39,16 +39,77 @@ export interface Leaf {
   level(hasher: Hasher): number;
 }
 
+/** A value digest's bytes. */
+const DIGEST = 32;
+
 /** A leaf as a page's row holds it. */
 export class Row implements Leaf {
   #level: number | undefined;
+  #bytes: Uint8Array | undefined;
+  /**
+   * Its bytes but the value digest of its data that ends them, once known; `trimmed` says whether
+   * they end with one.
+   */
+  #head: Uint8Array | undefined;
+  #trimmed: boolean | undefined;
 
   constructor(
     readonly key: Uint8Array,
     readonly weight: number,
-    readonly bytes: Uint8Array,
+    bytes: Uint8Array,
     readonly data: Uint8Array | undefined,
-  ) {}
+  ) {
+    this.#bytes = bytes;
+  }
+
+  /** A row a packed page holds without its data's value digest, which ends its bytes. */
+  static valued(
+    this: void,
+    key: Uint8Array,
+    weight: number,
+    head: Uint8Array,
+    data: Uint8Array,
+  ): Row {
+    const row = new Row(key, weight, head, data);
+    row.#bytes = undefined;
+    row.#head = head;
+    row.#trimmed = true;
+    return row;
+  }
+
+  get bytes(): Uint8Array {
+    if (this.#bytes === undefined) {
+      const head = this.#head;
+      if (head === undefined || this.data === undefined)
+        throw new EmbeddedInvariantError("sequence: a valued row with no data");
+      const digest = new Hasher(Domain.VISIBLE_VALUE).fixed(this.data).finish();
+      const bytes = new Uint8Array(head.length + DIGEST);
+      bytes.set(head);
+      bytes.set(digest, head.length);
+      this.#bytes = bytes;
+    }
+    return this.#bytes;
+  }
+
+  /** Its bytes but the value digest of its data that ends them, when they end with one. */
+  get head(): Uint8Array | undefined {
+    if (this.#trimmed === undefined) {
+      this.#head = Row.trim(this);
+      this.#trimmed = this.#head !== undefined;
+    }
+    return this.#head;
+  }
+
+  /** `leaf`'s bytes but the value digest of its data that ends them, when they end with one. */
+  static trim(this: void, leaf: Leaf): Uint8Array | undefined {
+    const data = leaf.data;
+    const bytes = leaf.bytes;
+    if (data === undefined || bytes.length < DIGEST) return undefined;
+    const cut = bytes.length - DIGEST;
+    const digest = new Hasher(Domain.VISIBLE_VALUE).fixed(data).finish();
+    for (let at = 0; at < DIGEST; at++) if (bytes[cut + at] !== digest[at]) return undefined;
+    return bytes.subarray(0, cut);
+  }
 
   level(hasher: Hasher): number {
     this.#level ??= Digest.level(this.key, hasher);
@@ -138,6 +199,8 @@ const WINDOW = 8;
 /** A leaf's bytes hold its key right after their first byte, and are written without it. */
 const KEYED = 1 << 4;
 const DATA = 1 << 5;
+/** A leaf's bytes end with its data's value digest, and are written without it. */
+const VALUED = 1 << 6;
 
 export class ViewPage {
   readonly tree = "view";
@@ -154,8 +217,9 @@ export class ViewPage {
    * `u8(head) [u64(shared)] lp(key[shared..]) u64(weight) (lp(bytes) | u8(bytes[0])
    * lp(bytes[1 + |key|..])) [lp(data)] u8(lvl)`: `head` names the earlier leaf of the page, at most
    * `WINDOW` back, whose key shares the longest prefix with its own (none when no prefix is shared,
-   * the nearest on a tie), whether its bytes hold its key (`KEYED`), and whether it has data. A
-   * leaf's digest is not kept: its bytes give it.
+   * the nearest on a tie), whether its bytes hold its key (`KEYED`), whether it has data, and
+   * whether its bytes end with its data's value digest (`VALUED`), which is not written: its data
+   * gives it. A leaf's digest is not kept: its bytes give it.
    */
   encode(): Uint8Array {
     return Bytes.encode((out) => {
@@ -221,13 +285,15 @@ export class ViewPage {
         shared = common;
       }
     }
-    const bytes = leaf.bytes;
+    const trimmed = leaf instanceof Row ? leaf.head : Row.trim(leaf);
+    const bytes = trimmed ?? leaf.bytes;
     let keyed = bytes.length > key.length;
     for (let index = 0; keyed && index < key.length; index++)
       keyed = bytes[1 + index] === key[index];
     let head = back;
     if (keyed) head |= KEYED;
     if (leaf.data !== undefined) head |= DATA;
+    if (trimmed !== undefined) head |= VALUED;
     out.byte(head);
     if (back > 0) out.count(shared);
     out.bytes(key.subarray(shared));
@@ -260,7 +326,12 @@ export class ViewPage {
   static #unpack(this: void, reader: Reader, before: readonly Item[]): Item {
     const head = reader.byte();
     const back = head & 0x0f;
-    if ((head & ~(0x0f | KEYED | DATA)) !== 0 || back > WINDOW || back > before.length)
+    if (
+      (head & ~(0x0f | KEYED | DATA | VALUED)) !== 0 ||
+      back > WINDOW ||
+      back > before.length ||
+      ((head & VALUED) !== 0 && (head & DATA) === 0)
+    )
       reader.refuse("a packed leaf's head");
     let prefix: Uint8Array = new Uint8Array(0);
     if (back > 0) {
@@ -287,13 +358,11 @@ export class ViewPage {
     }
     const data = (head & DATA) === 0 ? undefined : reader.bytes().slice();
     const lvl = reader.byte();
-    return new Item(
-      { kind: "leaf", leaf: new Row(key, weight, bytes, data) },
-      undefined,
-      lvl,
-      weight,
-      1,
-    );
+    const leaf =
+      data !== undefined && (head & VALUED) !== 0
+        ? Row.valued(key, weight, bytes, data)
+        : new Row(key, weight, bytes, data);
+    return new Item({ kind: "leaf", leaf }, undefined, lvl, weight, 1);
   }
 }
 

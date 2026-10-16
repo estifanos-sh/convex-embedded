@@ -12,6 +12,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustc_hash::FxHashSet;
+use value::Domain;
 
 use crate::digest::Digest;
 use crate::error::Error;
@@ -1251,6 +1252,18 @@ const WINDOW: usize = 8;
 /// A leaf's bytes hold its key right after their first byte, and are written without it.
 const KEYED: u8 = 1 << 4;
 const DATA: u8 = 1 << 5;
+/// A leaf's bytes end with its data's value digest, and are written without it.
+const VALUED: u8 = 1 << 6;
+/// A value digest's bytes.
+const DIGEST: usize = 32;
+
+/// `leaf`'s bytes but the value digest of its data that ends them, when they end with one.
+fn valued(leaf: &Leaf) -> Option<&[u8]> {
+    let data = leaf.data.as_deref()?;
+    let cut = leaf.bytes.len().checked_sub(DIGEST)?;
+    let (head, tail) = leaf.bytes.split_at(cut);
+    (*tail == Domain::VISIBLE_VALUE.hash(data)).then_some(head)
+}
 
 impl ViewPage {
     /// `position (0x00 count (count item*)* | 0x01 count (count leaf*)*)`: each page's items
@@ -1258,8 +1271,9 @@ impl ViewPage {
     /// `u8(head) [u64(shared)] lp(key[shared..]) u64(weight) (lp(bytes) | u8(bytes[0])
     /// lp(bytes[1 + |key|..])) [lp(data)] u8(lvl)`: `head` names the earlier leaf of the page, at
     /// most `WINDOW` back, whose key shares the longest prefix with its own (none when no prefix is
-    /// shared, the nearest on a tie), whether its bytes hold its key (`KEYED`), and whether it has
-    /// data. A leaf's digest is not kept: its bytes give it.
+    /// shared, the nearest on a tie), whether its bytes hold its key (`KEYED`), whether it has
+    /// data, and whether its bytes end with its data's value digest (`VALUED`), which is not
+    /// written: its data gives it. A leaf's digest is not kept: its bytes give it.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -1332,7 +1346,8 @@ impl ViewPage {
                 shared = common;
             }
         }
-        let bytes = &leaf.bytes[..];
+        let trimmed = valued(leaf);
+        let bytes = trimmed.unwrap_or(&leaf.bytes[..]);
         let keyed = bytes.len() > key.len() && bytes[1..=key.len()] == *key;
         let mut head = u8::try_from(back).unwrap_or(0);
         if keyed {
@@ -1340,6 +1355,9 @@ impl ViewPage {
         }
         if leaf.data.is_some() {
             head |= DATA;
+        }
+        if trimmed.is_some() {
+            head |= VALUED;
         }
         out.byte(head);
         if back > 0 {
@@ -1390,7 +1408,11 @@ impl ViewPage {
         let at = reader.at();
         let head = reader.byte()?;
         let back = usize::from(head & 0x0f);
-        if head & !(0x0f | KEYED | DATA) != 0 || back > WINDOW || back > before.len() {
+        if head & !(0x0f | KEYED | DATA | VALUED) != 0
+            || back > WINDOW
+            || back > before.len()
+            || (head & VALUED != 0 && head & DATA == 0)
+        {
             return Err(reader.refusal_at(at, "a packed leaf's head"));
         }
         let mut key = Vec::new();
@@ -1406,7 +1428,7 @@ impl ViewPage {
         }
         key.extend_from_slice(&reader.bytes()?);
         let weight = reader.u64()?;
-        let bytes = if head & KEYED == 0 {
+        let mut bytes = if head & KEYED == 0 {
             reader.bytes()?
         } else {
             let first = reader.byte()?;
@@ -1417,11 +1439,14 @@ impl ViewPage {
             bytes.extend_from_slice(&rest);
             bytes
         };
-        let data = if head & DATA == 0 {
+        let data: Option<Arc<[u8]>> = if head & DATA == 0 {
             None
         } else {
             Some(Arc::from(reader.bytes()?))
         };
+        if let (true, Some(data)) = (head & VALUED != 0, &data) {
+            bytes.extend_from_slice(&Domain::VISIBLE_VALUE.hash(data));
+        }
         Ok(Item {
             node: Node::Leaf(Leaf {
                 key: Arc::from(key),
