@@ -58,7 +58,10 @@ interface Wire {
  * restored keystroke is in it once or else in a rejected revision the device archived (the
  * after-image it showed for that keystroke), every archived revision is one of those after-images,
  * no keystroke is in it twice (nothing pushed twice), and the device shows what the deployment
- * holds. The second note's record is past the twin's counters, so the device moves it to its fresh
+ * holds. The archives are counted exactly: the `TWIN` records at the twin's counters are answered
+ * `reclaimed` or `acked`, and the restored keystrokes past them, moved to the fresh replica on a
+ * view that holds the reclaimed ones, settle Head; each of those after-images is archived, and
+ * nothing else is. The second note's record is past the twin's counters, so the device moves it to its fresh
  * replica, and it lands under the prefix the first note bound: every batch names one root, and the
  * deployment holds both notes. Every wait is bounded by `EMBEDDED_CHECKS_SETTLE_MS` and the run by
  * `EMBEDDED_BENCH_GUARD_MS`. It writes `PREFIX.backend.SCALE.reclaim.json` and exits 1 when red.
@@ -229,8 +232,26 @@ export class ReclaimCheck {
     if (landed === 0) failures.push("no restored keystroke past the twin's counters landed");
     for (const image of archives)
       if (!images.includes(image)) failures.push(`an archive the device never showed: ${image}`);
-    if (archives.length < reclaimed + acked)
-      failures.push(`${archives.length} archives for ${reclaimed + acked} reclaimed records`);
+    // The twin spent `TWIN` counters, so exactly that many restored records are reclaimed. Each
+    // restored keystroke past them moves to the fresh replica standing on a view that holds the
+    // reclaimed ones, which its base no longer reads as: it settles Head, and is archived too.
+    const heads = wire.outcomes.get("head") ?? 0;
+    if (reclaimed + acked !== TWIN)
+      failures.push(
+        `${reclaimed + acked} records answered reclaimed or acked, not the twin's ${TWIN}`,
+      );
+    if (heads !== RESTORED - TWIN)
+      failures.push(
+        `${heads} moved records settled Head, not the ${RESTORED - TWIN} past the twin`,
+      );
+    const struck = (from: number, to: number) =>
+      images.slice(from, to).filter((image) => archives.includes(image)).length;
+    const rejected = struck(0, TWIN);
+    const headed = struck(TWIN, RESTORED);
+    if (archives.length !== rejected + headed || rejected !== TWIN || headed !== RESTORED - TWIN)
+      failures.push(
+        `${archives.length} archives: ${rejected} of the ${TWIN} reclaimed and ${headed} of the ${RESTORED - TWIN} Head'ed records`,
+      );
     const ended = performance.now();
 
     const row: Row = {
@@ -254,8 +275,8 @@ export class ReclaimCheck {
         root: "not exposed by the product",
         lost: failures.filter((failure) => failure.includes("lost") || failure.includes("neither"))
           .length,
-        intended: { heads: 0, rejected: reclaimed + acked },
-        happened: { heads: 0, rejected: archives.length },
+        intended: { heads: RESTORED - TWIN, rejected: TWIN },
+        happened: { heads: headed, rejected },
         cascade: { count: 0, records: 0, fraction: 0 },
         devices: [{ device: 0, idle, valuesMatch: matches }],
       },
@@ -267,6 +288,7 @@ export class ReclaimCheck {
         replicas: [...new Set(after.map((batch) => batch.replicaId))].length,
         inserted,
         final: Array.from(final).length,
+        outcomes: Object.fromEntries(wire.outcomes),
       },
     };
     if (out !== undefined) {
