@@ -209,21 +209,36 @@ class Chars implements Leaf {
   ): Chars[] {
     const end = at + remove;
     const out: Chars[] = [];
+    // Id-consecutive pieces join, as their leaves would: a run typed in place stays one piece.
+    const push = (piece: Chars) => {
+      const last = out.at(-1);
+      if (
+        last !== undefined &&
+        last.first.clock + last.weight === piece.first.clock &&
+        last.first.writer.equals(piece.first.writer)
+      )
+        out[out.length - 1] = new Chars(
+          last.first,
+          last.text + piece.text,
+          last.weight + piece.weight,
+        );
+      else out.push(piece);
+    };
     let seen = 0;
     let insert = insertion;
     for (const piece of pieces) {
       const len = piece.weight;
       const low = Math.min(Math.max(at, seen), seen + len) - seen;
       const high = Math.min(Math.max(end, seen), seen + len) - seen;
-      if (low > 0) out.push(low === len ? piece : piece.slice(0, low));
+      if (low > 0) push(low === len ? piece : piece.slice(0, low));
       if (at < seen + len && insert !== undefined) {
-        out.push(insert);
+        push(insert);
         insert = undefined;
       }
-      if (high < len) out.push(high === 0 ? piece : piece.slice(high, len));
+      if (high < len) push(high === 0 ? piece : piece.slice(high, len));
       seen += len;
     }
-    if (insert !== undefined) out.push(insert);
+    if (insert !== undefined) push(insert);
     return out;
   }
 
@@ -284,9 +299,30 @@ export interface Roots {
   readonly aliases: Aliases;
 }
 
+/**
+ * The view's leaves around the latest edits, read once and edited in memory: `held` the leaves
+ * `from..to` read (those before `kept` and the rest after the leaves a delete took out whole),
+ * `pieces` their scalars now, from visible rank `before`. The view takes them back, cut into
+ * leaves, when it is next read; an edit strictly inside them (a scalar of theirs before it and
+ * after it, or the text's end) moves no leaf boundary outside them.
+ */
+interface Window {
+  readonly from: number;
+  readonly to: number;
+  readonly before: number;
+  readonly held: readonly Chars[];
+  readonly kept: number;
+  readonly skips: boolean;
+  readonly pieces: readonly Chars[];
+  readonly weight: number;
+  readonly first: boolean;
+  readonly last: boolean;
+}
+
 export class Text {
   order: Order;
-  view: View;
+  #view: View;
+  #window: Window | undefined;
   overrides: Override[] = [];
   marks: Mark[] = [];
   /** A rich text's marks (§4.2); none for a plain text. */
@@ -294,7 +330,18 @@ export class Text {
 
   constructor(container: number, locator?: Locator) {
     this.order = new Order(container, locator);
-    this.view = new View(container);
+    this.#view = new View(container);
+  }
+
+  /** The view tree, holding every edit made so far. */
+  get view(): View {
+    this.#flush();
+    return this.#view;
+  }
+
+  set view(view: View) {
+    this.#window = undefined;
+    this.#view = view;
   }
 
   /** A rich text: a text with its marks. */
@@ -307,7 +354,8 @@ export class Text {
   clone(): Text {
     const out = new Text(this.order.container);
     out.order = this.order.clone();
-    out.view = this.view.clone();
+    out.#view = this.#view.clone();
+    out.#window = this.#window;
     out.overrides = [...this.overrides];
     out.marks = [...this.marks];
     out.rich = this.rich?.clone();
@@ -374,7 +422,25 @@ export class Text {
    * around the edit are read and only those it changed are replaced.
    */
   #splice(at: number, remove: number, insert: Chars | undefined): void {
-    const view = this.view;
+    const held = this.#window;
+    if (
+      held !== undefined &&
+      (held.first ? at >= held.before : at > held.before) &&
+      (held.last
+        ? at + remove <= held.before + held.weight
+        : at + remove < held.before + held.weight)
+    ) {
+      const pieces = Chars.edit(held.pieces, at - held.before, remove, insert);
+      // A window holds at most one run more than the leaves it read, so an edit's cost stays the
+      // leaves around it; past that the view takes its edits back.
+      if (pieces.length <= held.held.length + 1) {
+        const weight = held.weight - remove + (insert?.weight ?? 0);
+        this.#window = { ...held, pieces, weight };
+        return;
+      }
+    }
+    this.#flush();
+    const view = this.#view;
     const total = view.weight;
     const count = view.leaves;
     let low = 0;
@@ -397,9 +463,31 @@ export class Text {
       for (const leaf of read) weight += leaf.weight;
       skipped = view.span(high, to, read) - before - weight;
     }
-    const held = read.map(Chars.of);
-    const leaves = Chars.leaves(Chars.edit(held, at - before, remove - skipped, insert), held);
-    // Leaves the edit left as they were keep their place: only the changed ones are replaced.
+    const leaves = read.map(Chars.of);
+    const pieces = Chars.edit(leaves, at - before, remove - skipped, insert);
+    let weight = 0;
+    for (const piece of pieces) weight += piece.weight;
+    this.#window = {
+      from,
+      to,
+      before,
+      held: leaves,
+      kept,
+      skips,
+      pieces,
+      weight,
+      first: from === 0,
+      last: to === count,
+    };
+  }
+
+  /** Hand the window's edits to the view: only the leaves they changed are replaced. */
+  #flush(): void {
+    const window = this.#window;
+    if (window === undefined) return;
+    this.#window = undefined;
+    const { from, to, held, kept, skips } = window;
+    const leaves = Chars.leaves(window.pieces, held);
     const right = held.length - kept;
     const leading = Math.min(skips ? kept : held.length, leaves.length);
     let beforeEdit = 0;
@@ -418,7 +506,7 @@ export class Text {
       )
     )
       afterEdit += 1;
-    view.replace(
+    this.#view.replace(
       from + beforeEdit,
       to - afterEdit,
       beforeEdit === 0 && afterEdit === 0
@@ -479,7 +567,7 @@ export class Text {
   load(page: Page, key: Key): void {
     if (page.tree === "order") this.order.load(page, key);
     else if (key.position.tree === "marks") this.rich?.view.load(page, key);
-    else this.view.load(page, key);
+    else this.#view.load(page, key);
   }
 
   /** A reclaim (§3.5) of this text: `Lane.reclaim`. */
@@ -513,7 +601,7 @@ export class Text {
   knows(position: Position): boolean {
     if (position.tree === "order") return this.order.knows(position);
     if (position.tree === "marks") return this.rich?.view.knows(position) ?? false;
-    return this.view.knows(position);
+    return this.#view.knows(position);
   }
 
   /**
