@@ -56,7 +56,9 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         .first());
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
-    return { seq: row.seq, tops: Bytes.of(row.roots), pages: row.pages };
+    if (row.tops === undefined)
+      throw new EmbeddedInvariantError(`sequencer: ${this.field}'s version is a text's`);
+    return { seq: row.seq, tops: Bytes.of(row.tops), pages: row.pages };
   }
 
   /**
@@ -153,7 +155,7 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     await db.insert("versions", {
       field: name,
       seq,
-      roots: Bytes.buffer(tops),
+      tops: Bytes.buffer(tops),
       tracks: Tracks.encode({ overrides: [], marks: [] }),
       pages: version.pages,
     });

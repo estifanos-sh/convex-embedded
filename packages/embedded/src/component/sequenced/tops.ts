@@ -1,6 +1,7 @@
 import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Roots as Tops2 } from "../../sequence/v2/text";
+import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
@@ -15,9 +16,9 @@ export class Tops {
 
   /**
    * The reads a `B` at `seq` for a record of `commands` costs, by law: its version's stored view
-   * pages, which it reads whole, and for each position the record's compile resolves (at most
-   * one a command, and its last), the order path to it (its height, the leaf included) and its
-   * `ids` lookup (one range a level). None for a field with no version, a kind other than text.
+   * pages, which it reads whole, and for a text, for each position the record's compile resolves
+   * (at most one a command, and its last), the order path to it (its height, the leaf included)
+   * and its `ids` lookup (one range a level). Any other kind's version is read whole: its pages.
    */
   async reserve(seq: number, commands: number): Promise<number> {
     const row = await this.db
@@ -26,6 +27,7 @@ export class Tops {
       .order("desc")
       .first();
     if (row === null) return 0;
+    if (row.roots === undefined) return row.pages;
     const top = decodeRoots(Bytes.of(row.roots)).order;
     const height = top === undefined ? 0 : top.key.position.level + 1;
     return row.pages + (commands + 1) * (height + Segments.LEVELS);
@@ -36,6 +38,10 @@ export class Tops {
    * floor's, for a seq below it), of a field of any kind: its tops are not read.
    */
   async seq(seq: number): Promise<number> {
+    return (await this.#row(seq)).seq;
+  }
+
+  async #row(seq: number): Promise<Doc<"versions">> {
     const row =
       (await this.db
         .query("versions")
@@ -48,10 +54,10 @@ export class Tops {
         .first());
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
-    return row.seq;
+    return row;
   }
 
-  /** The newest version at or below `seq`: its seq and tops. */
+  /** A text's newest version at or below `seq`: its seq and tops. */
   async at(seq: number): Promise<{
     readonly seq: number;
     readonly roots: Tops2;
@@ -60,18 +66,9 @@ export class Tops {
   }> {
     // A seq below the floor (a record whose device's pin never landed) is read at the oldest
     // version kept, where it resolves to what the field still holds (§8.3).
-    const row =
-      (await this.db
-        .query("versions")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
-        .order("desc")
-        .first()) ??
-      (await this.db
-        .query("versions")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
-        .first());
-    if (row === null)
-      throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
+    const row = await this.#row(seq);
+    if (row.roots === undefined)
+      throw new EmbeddedInvariantError(`sequencer: ${this.field}'s version is no text's`);
     return {
       seq: row.seq,
       roots: decodeRoots(Bytes.of(row.roots)),

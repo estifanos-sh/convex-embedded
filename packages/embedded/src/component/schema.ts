@@ -179,7 +179,10 @@ export default defineSchema({
   versions: defineTable({
     field: v.string(),
     seq: v.number(),
-    roots: v.bytes(),
+    /** A text's version tops (`sequence/v2/roots.ts`): the order's, the view's and the marks'. */
+    roots: v.optional(v.bytes()),
+    /** Any other kind's version tops (`Field.persist`), whose pages it reads whole. */
+    tops: v.optional(v.bytes()),
     /** Its standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
     tracks: v.bytes(),
     /**

@@ -604,8 +604,11 @@ export class Simulation {
         .query("folds")
         .withIndex("by_field_and_writer", (q) => q.eq("field", FIELD))
         .collect();
+      const texts = versions.flatMap((version) =>
+        version.roots === undefined ? [] : [{ ...version, roots: version.roots }],
+      );
       // Each version's own count of its stored pages, against the pages its roots reach.
-      for (const version of versions) {
+      for (const version of texts) {
         const store = new Store(ctx.db, FIELD, "", version.seq);
         const mine = new Set<string>();
         const stack = Store.tops(decodeRoots(Bytes.of(version.roots)));
@@ -623,7 +626,7 @@ export class Simulation {
         if (mine.size !== version.pages) miscounted += 1;
       }
       const roots = [
-        ...versions.map((version) => ({
+        ...texts.map((version) => ({
           store: new Store(ctx.db, FIELD, "", version.seq),
           roots: version.roots,
         })),
