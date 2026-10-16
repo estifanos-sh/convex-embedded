@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::id::Id;
 use crate::tree::{At, Laid, Slot, Tree, Write};
 
-use super::codec;
+use super::pack::Pack;
 use super::run::Run;
 use super::store::{Key, Nodes, Page, Position, BUDGET};
 use super::summary::{Lazy, Summary};
@@ -524,11 +524,7 @@ impl Order {
         if let (false, Some(stored)) = (self.tree.dirty(slot), self.stored(slot)) {
             return stored.bytes;
         }
-        let mut out = value::Writer::measure();
-        for run in self.tree.leaf(leaf) {
-            run.write(&mut out);
-        }
-        u64::try_from(out.size()).unwrap_or(u64::MAX)
+        Pack::size(self.tree.leaf(leaf))
     }
 
     /// A node's leaves in stored pages: consecutive leaves, each page as many as fit `BUDGET`
@@ -813,8 +809,8 @@ impl Shape {
 }
 
 impl OrderPage {
-    /// `position opt(parent) (0x00 count (count run*)* | 0x01 count (key summary lazy u64(bytes)
-    /// opt(anchor))*)`: a group's leaves, each its runs, or a node's children.
+    /// `position opt(parent) (0x00 leaves | 0x01 children)`: a group's leaves or a node's
+    /// children, each packed (`Pack`).
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -823,24 +819,11 @@ impl OrderPage {
         match &self.body {
             Body::Leaf(leaves) => {
                 out.byte(0);
-                out.count(leaves.len());
-                for runs in leaves {
-                    out.count(runs.len());
-                    for run in runs {
-                        run.write(&mut out);
-                    }
-                }
+                Pack::write(&mut out, leaves);
             }
             Body::Branch(children) => {
                 out.byte(1);
-                out.count(children.len());
-                for child in children {
-                    child.key.write(&mut out);
-                    child.summary.write(&mut out);
-                    child.lazy.write(&mut out);
-                    out.u64(child.bytes);
-                    codec::opt_id(&mut out, child.anchor.as_ref());
-                }
+                Pack::write_children(&mut out, &self.position, children);
             }
         }
         out.finish()
@@ -851,30 +834,9 @@ impl OrderPage {
         let position = Position::read(&mut reader)?;
         let parent = reader.option(&mut |reader| Position::read(reader))?;
         let body = if reader.tag(2)? == 0 {
-            let count = reader.count()?;
-            let mut leaves = Vec::with_capacity(count.min(CAP));
-            for _ in 0..count {
-                let held = reader.count()?;
-                let mut runs = Vec::with_capacity(held.min(CAP * 2));
-                for _ in 0..held {
-                    runs.push(Run::read(&mut reader)?);
-                }
-                leaves.push(runs);
-            }
-            Body::Leaf(leaves)
+            Body::Leaf(Pack::read(&mut reader)?)
         } else {
-            let count = reader.count()?;
-            let mut children = Vec::with_capacity(count.min(CAP * 2));
-            for _ in 0..count {
-                children.push(Child {
-                    key: Key::read(&mut reader)?,
-                    summary: Summary::read(&mut reader)?,
-                    lazy: Lazy::read(&mut reader)?,
-                    bytes: reader.u64()?,
-                    anchor: codec::read_opt_id(&mut reader)?,
-                });
-            }
-            Body::Branch(children)
+            Body::Branch(Pack::read_children(&mut reader, &position)?)
         };
         reader.finish()?;
         Ok(Self {

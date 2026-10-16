@@ -731,11 +731,14 @@ impl View {
         if let Some(stored) = block.stored() {
             return Ok(stored.bytes);
         }
-        let mut out = value::Writer::measure();
+        let mut leaves = Vec::with_capacity(block.slots.len());
         for slot in &block.slots {
-            Self::item(slot)?.write(&mut out);
+            let Held::Leaf(leaf) = &slot.held else {
+                return Err(Error::mismatch("a level-0 view page holding a page"));
+            };
+            leaves.push((leaf, slot.lvl));
         }
-        Ok(u64::try_from(out.size()).unwrap_or(u64::MAX))
+        Ok(ViewPage::size(&leaves))
     }
 
     /// A level-1 page's children in stored rows: consecutive pages, each row as many as fit
@@ -1032,8 +1035,20 @@ impl Item {
     }
 }
 
+/// Earlier leaves of a page a leaf's key is spelled against.
+const WINDOW: usize = 8;
+/// A leaf's bytes hold its key right after their first byte, and are written without it.
+const KEYED: u8 = 1 << 4;
+const DATA: u8 = 1 << 5;
+
 impl ViewPage {
-    /// `position count (count item*)*`: each page's items (`Item::write`).
+    /// `position (0x00 count (count item*)* | 0x01 count (count leaf*)*)`: each page's items
+    /// (`Item::write`), or, when every item is a leaf, each page's leaves packed. A leaf is
+    /// `u8(head) [u64(shared)] lp(key[shared..]) u64(weight) (lp(bytes) | u8(bytes[0])
+    /// lp(bytes[1 + |key|..])) [lp(data)] u8(lvl)`: `head` names the earlier leaf of the page, at
+    /// most `WINDOW` back, whose key shares the longest prefix with its own (none when no prefix is
+    /// shared, the nearest on a tie), whether its bytes hold its key (`KEYED`), and whether it has
+    /// data. A leaf's digest is not kept: its bytes give it.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = value::Writer::new();
@@ -1044,28 +1059,112 @@ impl ViewPage {
         } else {
             &self.blocks[..]
         };
-        out.count(blocks.len());
-        let mut items = self.items.iter();
-        for count in blocks {
-            out.count(*count);
-            for item in items.by_ref().take(*count) {
-                item.write(&mut out);
+        let leaves: Option<Vec<(&Leaf, u8)>> = self
+            .items
+            .iter()
+            .map(|item| match &item.node {
+                Node::Leaf(leaf) => Some((leaf, item.lvl)),
+                Node::Page(_) => None,
+            })
+            .collect();
+        if let Some(leaves) = leaves {
+            out.byte(1);
+            Self::pack(&mut out, blocks, &leaves);
+        } else {
+            out.byte(0);
+            out.count(blocks.len());
+            let mut items = self.items.iter();
+            for count in blocks {
+                out.count(*count);
+                for item in items.by_ref().take(*count) {
+                    item.write(&mut out);
+                }
             }
         }
         out.finish()
     }
 
+    /// The encoded size of one page's leaves packed as a row of their own.
+    fn size(leaves: &[(&Leaf, u8)]) -> u64 {
+        let mut out = value::Writer::measure();
+        Self::pack(&mut out, &[leaves.len()], leaves);
+        u64::try_from(out.size()).unwrap_or(u64::MAX)
+    }
+
+    fn pack(out: &mut value::Writer, blocks: &[usize], leaves: &[(&Leaf, u8)]) {
+        out.count(blocks.len());
+        let mut at = 0;
+        for count in blocks {
+            out.count(*count);
+            for _ in 0..*count {
+                Self::leaf(out, leaves, at);
+                at += 1;
+            }
+        }
+    }
+
+    fn leaf(out: &mut value::Writer, leaves: &[(&Leaf, u8)], at: usize) {
+        let Some((leaf, lvl)) = leaves.get(at) else {
+            return;
+        };
+        let key = &leaf.key[..];
+        let (mut back, mut shared) = (0usize, 0usize);
+        for distance in 1..=WINDOW.min(at) {
+            let other = &leaves[at - distance].0.key;
+            let common = key
+                .iter()
+                .zip(other.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            if common > shared {
+                back = distance;
+                shared = common;
+            }
+        }
+        let bytes = &leaf.bytes[..];
+        let keyed = bytes.len() > key.len() && bytes[1..=key.len()] == *key;
+        let mut head = u8::try_from(back).unwrap_or(0);
+        if keyed {
+            head |= KEYED;
+        }
+        if leaf.data.is_some() {
+            head |= DATA;
+        }
+        out.byte(head);
+        if back > 0 {
+            out.u64(u64::try_from(shared).unwrap_or(u64::MAX));
+        }
+        out.bytes(&key[shared..]);
+        out.u64(leaf.weight);
+        if keyed {
+            out.byte(bytes[0]);
+            out.bytes(&bytes[1 + key.len()..]);
+        } else {
+            out.bytes(bytes);
+        }
+        if let Some(data) = &leaf.data {
+            out.bytes(data);
+        }
+        out.byte(*lvl);
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, value::Refusal> {
         let mut reader = value::Reader::new(bytes);
         let position = Position::read(&mut reader)?;
+        let packed = reader.tag(2)? == 1;
         let count = reader.count()?;
         let mut blocks = Vec::with_capacity(count.min(256));
-        let mut items = Vec::new();
+        let mut items: Vec<Item> = Vec::new();
         for _ in 0..count {
             let held = reader.count()?;
             blocks.push(held);
             for _ in 0..held {
-                items.push(Item::read(&mut reader)?);
+                let item = if packed {
+                    Self::unpack(&mut reader, &items)?
+                } else {
+                    Item::read(&mut reader)?
+                };
+                items.push(item);
             }
         }
         reader.finish()?;
@@ -1073,6 +1172,58 @@ impl ViewPage {
             position,
             items,
             blocks,
+        })
+    }
+
+    fn unpack(reader: &mut value::Reader<'_>, before: &[Item]) -> Result<Item, value::Refusal> {
+        let at = reader.at();
+        let head = reader.byte()?;
+        let back = usize::from(head & 0x0f);
+        if head & !(0x0f | KEYED | DATA) != 0 || back > WINDOW || back > before.len() {
+            return Err(reader.refusal_at(at, "a packed leaf's head"));
+        }
+        let mut key = Vec::new();
+        if back > 0 {
+            let Node::Leaf(other) = &before[before.len() - back].node else {
+                return Err(reader.refusal_at(at, "a packed leaf's key"));
+            };
+            let shared = usize::try_from(reader.u64()?)
+                .ok()
+                .filter(|shared| *shared <= other.key.len())
+                .ok_or_else(|| reader.refusal_at(at, "a packed leaf's key"))?;
+            key.extend_from_slice(&other.key[..shared]);
+        }
+        key.extend_from_slice(&reader.bytes()?);
+        let weight = reader.u64()?;
+        let bytes = if head & KEYED == 0 {
+            reader.bytes()?
+        } else {
+            let first = reader.byte()?;
+            let rest = reader.bytes()?;
+            let mut bytes = Vec::with_capacity(1 + key.len() + rest.len());
+            bytes.push(first);
+            bytes.extend_from_slice(&key);
+            bytes.extend_from_slice(&rest);
+            bytes
+        };
+        let data = if head & DATA == 0 {
+            None
+        } else {
+            Some(Arc::from(reader.bytes()?))
+        };
+        Ok(Item {
+            node: Node::Leaf(Leaf {
+                key: Arc::from(key),
+                weight,
+                bytes: Arc::from(bytes),
+                data,
+            }),
+            digest: None,
+            lvl: reader.byte()?,
+            weight,
+            leaves: 1,
+            bytes: 0,
+            first: None,
         })
     }
 }

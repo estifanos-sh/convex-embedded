@@ -19,6 +19,7 @@ import { Id } from "../id";
 import { Starts } from "../starts";
 import { type At, type Index, type Kind, type Slot, Tree } from "../tree";
 import { Codec } from "./codec";
+import { Pack } from "./pack";
 import { Run } from "./run";
 import { BUDGET, Key, type Locator, Need, type Nodes, Position } from "./store";
 import { DEEPEST, Lazy, Summary } from "./summary";
@@ -46,8 +47,8 @@ export class OrderPage {
   ) {}
 
   /**
-   * `position opt(parent) (0x00 count (count run*)* | 0x01 count (key summary lazy u64(bytes)
-   * opt(anchor))*)`: a group's leaves, each its runs, or a node's children.
+   * `position opt(parent) (0x00 leaves | 0x01 children)`: a group's leaves or a node's children,
+   * each packed (`Pack`).
    */
   encode(): Uint8Array {
     return Bytes.encode((out) => {
@@ -56,24 +57,17 @@ export class OrderPage {
       const body = this.body;
       if (body.kind === "leaf") {
         out.byte(0);
-        const leaves = body.leaves ?? [body.runs.length];
-        out.count(leaves.length);
+        const counts = body.leaves ?? [body.runs.length];
+        const leaves: Run[][] = [];
         let at = 0;
-        for (const count of leaves) {
-          out.count(count);
-          for (let run = at; run < at + count; run++) (body.runs[run] as Run).write(out);
+        for (const count of counts) {
+          leaves.push(body.runs.slice(at, at + count));
           at += count;
         }
+        Pack.write(out, leaves);
       } else {
         out.byte(1);
-        out.count(body.children.length);
-        for (const child of body.children) {
-          child.key.write(out);
-          child.summary.write(out);
-          child.lazy.write(out);
-          out.count(child.bytes);
-          Codec.optId(out, child.anchor);
-        }
+        Pack.writeChildren(out, this.position, body.children);
       }
     });
   }
@@ -84,26 +78,10 @@ export class OrderPage {
     const parent = Codec.readOption(reader, () => Position.read(reader));
     let body: Body;
     if (reader.tag(2) === 0) {
-      const count = reader.count();
-      const runs: Run[] = [];
-      const leaves: number[] = [];
-      for (let leaf = 0; leaf < count; leaf++) {
-        const held = reader.count();
-        leaves.push(held);
-        for (let at = 0; at < held; at++) runs.push(Run.read(reader));
-      }
-      body = { kind: "leaf", runs, leaves };
+      const packed = Pack.read(reader);
+      body = { kind: "leaf", runs: packed.flat(), leaves: packed.map((runs) => runs.length) };
     } else {
-      const count = reader.count();
-      const children: Child[] = [];
-      for (let at = 0; at < count; at++) {
-        const key = Key.read(reader);
-        const summary = Summary.read(reader);
-        const lazy = Lazy.read(reader);
-        const bytes = Codec.number(reader, "a page's bytes");
-        children.push(new Child(key, summary, lazy, bytes, Codec.readOptId(reader)));
-      }
-      body = { kind: "branch", children };
+      body = { kind: "branch", children: Pack.readChildren(reader, position) };
     }
     reader.finish();
     return new OrderPage(position, parent, body);
@@ -703,9 +681,7 @@ export class Order {
     const slot = leafSlot(leaf);
     const stored = this.#stored(slot);
     if (stored !== undefined && !this.#tree.dirty(slot)) return stored.bytes;
-    return Bytes.encode((out) => {
-      for (const run of this.#tree.leaf(leaf)) run.write(out);
-    }).length;
+    return Pack.size(this.#tree.leaf(leaf));
   }
 
   /**

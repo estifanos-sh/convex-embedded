@@ -128,6 +128,12 @@ export class Item {
  * A stored page: one page's items, or a group of consecutive level-0 pages' (`blocks`, how many
  * items each holds; one page when absent), their items in order.
  */
+/** Earlier leaves of a page a leaf's key is spelled against. */
+const WINDOW = 8;
+/** A leaf's bytes hold its key right after their first byte, and are written without it. */
+const KEYED = 1 << 4;
+const DATA = 1 << 5;
+
 export class ViewPage {
   readonly tree = "view";
 
@@ -137,11 +143,28 @@ export class ViewPage {
     readonly blocks?: readonly number[],
   ) {}
 
-  /** `position count (count item*)*`: each page's items (`Item.write`). */
+  /**
+   * `position (0x00 count (count item*)* | 0x01 count (count leaf*)*)`: each page's items
+   * (`Item.write`), or, when every item is a leaf, each page's leaves packed. A leaf is
+   * `u8(head) [u64(shared)] lp(key[shared..]) u64(weight) (lp(bytes) | u8(bytes[0])
+   * lp(bytes[1 + |key|..])) [lp(data)] u8(lvl)`: `head` names the earlier leaf of the page, at most
+   * `WINDOW` back, whose key shares the longest prefix with its own (none when no prefix is shared,
+   * the nearest on a tie), whether its bytes hold its key (`KEYED`), and whether it has data. A
+   * leaf's digest is not kept: its bytes give it.
+   */
   encode(): Uint8Array {
     return Bytes.encode((out) => {
       this.position.write(out);
       const blocks = this.blocks ?? [this.items.length];
+      const leaves: (readonly [Leaf, number])[] = [];
+      for (const item of this.items)
+        if (item.node.kind === "leaf") leaves.push([item.node.leaf, item.lvl]);
+      if (leaves.length === this.items.length) {
+        out.byte(1);
+        ViewPage.#pack(out, blocks, leaves);
+        return;
+      }
+      out.byte(0);
       out.count(blocks.length);
       let at = 0;
       for (const count of blocks) {
@@ -152,19 +175,120 @@ export class ViewPage {
     });
   }
 
+  /** The encoded size of one page's leaves packed as a row of their own. */
+  static size(this: void, leaves: readonly (readonly [Leaf, number])[]): number {
+    return Bytes.encode((out) => ViewPage.#pack(out, [leaves.length], leaves)).length;
+  }
+
+  static #pack(
+    this: void,
+    out: Bytes,
+    blocks: readonly number[],
+    leaves: readonly (readonly [Leaf, number])[],
+  ): void {
+    out.count(blocks.length);
+    let at = 0;
+    for (const count of blocks) {
+      out.count(count);
+      for (let held = 0; held < count; held++) ViewPage.#leaf(out, leaves, at++);
+    }
+  }
+
+  static #leaf(
+    this: void,
+    out: Bytes,
+    leaves: readonly (readonly [Leaf, number])[],
+    at: number,
+  ): void {
+    const held = leaves[at];
+    if (held === undefined) return;
+    const [leaf, lvl] = held;
+    const key = leaf.key;
+    let back = 0;
+    let shared = 0;
+    for (let distance = 1; distance <= Math.min(WINDOW, at); distance++) {
+      const other = (leaves[at - distance] as readonly [Leaf, number])[0].key;
+      let common = 0;
+      while (common < key.length && common < other.length && key[common] === other[common])
+        common += 1;
+      if (common > shared) {
+        back = distance;
+        shared = common;
+      }
+    }
+    const bytes = leaf.bytes;
+    let keyed = bytes.length > key.length;
+    for (let index = 0; keyed && index < key.length; index++)
+      keyed = bytes[1 + index] === key[index];
+    let head = back;
+    if (keyed) head |= KEYED;
+    if (leaf.data !== undefined) head |= DATA;
+    out.byte(head);
+    if (back > 0) out.count(shared);
+    out.bytes(key.subarray(shared));
+    out.count(leaf.weight);
+    if (keyed) {
+      out.byte(bytes[0] as number);
+      out.bytes(bytes.subarray(1 + key.length));
+    } else out.bytes(bytes);
+    if (leaf.data !== undefined) out.bytes(leaf.data);
+    out.byte(lvl);
+  }
+
   static decode(bytes: Uint8Array): ViewPage {
     const reader = new Reader(bytes);
     const position = Position.read(reader);
+    const packed = reader.tag(2) === 1;
     const count = reader.count();
     const items: Item[] = [];
     const blocks: number[] = [];
     for (let block = 0; block < count; block++) {
       const held = reader.count();
       blocks.push(held);
-      for (let at = 0; at < held; at++) items.push(Item.read(reader));
+      for (let at = 0; at < held; at++)
+        items.push(packed ? ViewPage.#unpack(reader, items) : Item.read(reader));
     }
     reader.finish();
     return new ViewPage(position, items, blocks);
+  }
+
+  static #unpack(this: void, reader: Reader, before: readonly Item[]): Item {
+    const head = reader.byte();
+    const back = head & 0x0f;
+    if ((head & ~(0x0f | KEYED | DATA)) !== 0 || back > WINDOW || back > before.length)
+      reader.refuse("a packed leaf's head");
+    let prefix: Uint8Array = new Uint8Array(0);
+    if (back > 0) {
+      const other = (before[before.length - back] as Item).node;
+      if (other.kind !== "leaf") reader.refuse("a packed leaf's key");
+      const shared = Codec.number(reader, "a packed leaf's key");
+      if (shared > other.leaf.key.length) reader.refuse("a packed leaf's key");
+      prefix = other.leaf.key.subarray(0, shared);
+    }
+    const suffix = reader.bytes();
+    const key = new Uint8Array(prefix.length + suffix.length);
+    key.set(prefix);
+    key.set(suffix, prefix.length);
+    const weight = Codec.number(reader, "a weight");
+    let bytes: Uint8Array;
+    if ((head & KEYED) === 0) bytes = reader.bytes().slice();
+    else {
+      const first = reader.byte();
+      const rest = reader.bytes();
+      bytes = new Uint8Array(1 + key.length + rest.length);
+      bytes[0] = first;
+      bytes.set(key, 1);
+      bytes.set(rest, 1 + key.length);
+    }
+    const data = (head & DATA) === 0 ? undefined : reader.bytes().slice();
+    const lvl = reader.byte();
+    return new Item(
+      { kind: "leaf", leaf: new Row(key, weight, bytes, data) },
+      undefined,
+      lvl,
+      weight,
+      1,
+    );
   }
 }
 
@@ -753,9 +877,15 @@ export class View {
   /** A level-0 page's encoded size: its row's while it has not changed. */
   #bytes(block: Block): number {
     if (block.stored !== undefined) return block.bytes;
-    return Bytes.encode((out) => {
-      for (const slot of block.items) View.#item(slot).write(out);
-    }).length;
+    return ViewPage.size(
+      block.items.map((slot) => {
+        const held = slot.held;
+        if (held instanceof Block)
+          throw new EmbeddedInvariantError("sequence: a level-0 view page holding a page");
+        const leaf: readonly [Leaf, number] = [held, slot.lvl];
+        return leaf;
+      }),
+    );
   }
 
   /** A leaf's item, as a page's row holds it. */

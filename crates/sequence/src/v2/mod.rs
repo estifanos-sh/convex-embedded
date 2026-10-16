@@ -7,6 +7,7 @@
 //!
 //! - `tag`, `run`, `summary`: an order entry, its tags, and what a node knows of its subtree.
 //! - `store`: the page store's port, the persistence boundary: rows by position and version.
+//! - `pack`: a stored order page's runs, spelled against each other.
 //! - `order`, `view`: the two trees.
 //! - `frame`: a writer's branch, the shared order with its overrides spliced in.
 //! - `integrate`, `resolve`: placement by `FugueMax`, and positions on `B` to identities
@@ -29,6 +30,7 @@ pub mod marks;
 pub mod mint;
 pub mod ops;
 pub mod order;
+pub mod pack;
 pub mod resolve;
 pub mod rope;
 pub mod run;
