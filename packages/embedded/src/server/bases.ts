@@ -78,7 +78,7 @@ export class Bases implements Source {
           const held = row.fields.get(field);
           return held === undefined
             ? []
-            : [{ field, ref: held.ref, value: Heads.value(held.base, kinds?.get(field)) }];
+            : [{ field, ref: held.ref, value: Heads.value(held.base) }];
         }),
       });
     }

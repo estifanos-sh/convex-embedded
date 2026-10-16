@@ -157,10 +157,11 @@ export class Base {
     );
     if (cursor !== undefined)
       throw new EmbeddedInvariantError("sequencer: a fold cursor of a field of another kind");
-    const { frame } = await composite.read(author, standing, folds, stand);
+    const { frame, field: held } = await composite.read(author, standing, folds, stand);
     return {
       base: standing,
       state: Bytes.buffer(frame),
+      value: held.value(),
       folded: folds.length,
       pin,
       needs: pin,
@@ -227,6 +228,7 @@ export class Base {
     return {
       base: 0,
       state: Bytes.buffer(Composite.frame(0, new Field(kind))),
+      value: new Field(kind).value(),
       folded: 0,
       pin: 0,
       needs: 0,

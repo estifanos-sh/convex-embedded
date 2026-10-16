@@ -377,6 +377,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               state?: ArrayBuffer;
               text?: string;
               token: string;
+              value?: any;
             };
             field: string;
             ref: string;
@@ -467,6 +468,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               state?: ArrayBuffer;
               text?: string;
               token: string;
+              value?: any;
             };
             field: string;
             kind?: any;
@@ -567,6 +569,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               state?: ArrayBuffer;
               text?: string;
               token: string;
+              value?: any;
             };
             field: string;
             ref: string;
@@ -723,6 +726,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   state?: ArrayBuffer;
                   text?: string;
                   token: string;
+                  value?: any;
                 };
                 field: string;
                 ref: string;
@@ -871,6 +875,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               state?: ArrayBuffer;
               text?: string;
               token: string;
+              value?: any;
             };
             field: string;
             kind?: any;

@@ -108,7 +108,12 @@ export const baseValidator = v.object({
    * (§3.5): `B` holds only the writer's overrides it had not reached.
    */
   pin: v.optional(v.number()),
+  /**
+   * Any other kind's: `B`'s pages (`Composite.frame`), which its compile opens in the component,
+   * and the value it renders, which the run's handler reads.
+   */
   state: v.optional(v.bytes()),
+  value: v.optional(v.any()),
   fixes: v.optional(v.bytes()),
   token: v.string(),
   needs: v.number(),

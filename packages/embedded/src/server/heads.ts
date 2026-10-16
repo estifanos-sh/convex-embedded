@@ -2,9 +2,7 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 import type { Value } from "convex/values";
 
 import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/bounds";
-import { States } from "../component/sequenced/states";
 import type { Based } from "../component/sequenced/answers";
-import { Bytes } from "../component/sequenced/bytes";
 import { hostedError } from "../lib/error";
 import { emptyMergeValue } from "../schema/field";
 import type { Kind } from "../sequence/schema";
@@ -89,13 +87,13 @@ export class Heads implements Source {
     for (let start = 0; start < rows.length; start += size) yield rows.slice(start, start + size);
   }
 
-  /** What `B` renders: a text's value, or any other kind's state rendered. */
-  static value(this: void, base: Based, kind: Kind | undefined): Value {
+  /** What `B` renders: a text's value, or the value any other kind's `B` renders. */
+  static value(this: void, base: Based): Value {
     if (base.text !== undefined)
       return base.marks === undefined ? base.text : { marks: base.marks, text: base.text };
-    if (kind === undefined || base.state === undefined)
-      throw hostedError("EMBEDDED_INVARIANT", "A field's base holds neither text nor state.");
-    return States.decode(kind, Bytes.of(base.state)).render([]);
+    if (base.value === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A field's base holds neither text nor value.");
+    return base.value;
   }
 
   /** The value a field with no head row reads as: its kind's empty value. */
