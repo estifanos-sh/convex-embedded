@@ -514,37 +514,39 @@ pub(crate) struct Entries<'a> {
     stamp: u64,
 }
 
-impl Iterator for Entries<'_> {
-    type Item = (Vec<u8>, Spot);
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl Entries<'_> {
+    /// Appends the next key to `out` and answers its version, or leaves `out` as it was once
+    /// the walk ends, so a caller copies every key into one buffer it reuses.
+    pub(crate) fn next_into(&mut self, out: &mut Vec<u8>) -> Option<Spot> {
         let memtable = self.memtable;
         loop {
             let node = self.node;
             if node == NIL {
                 return None;
             }
-            let mut key = Vec::new();
-            memtable.key(node, &mut key);
+            let start = out.len();
+            memtable.key(node, out);
+            let key = &out[start..];
             let within = if self.descending {
                 match self.lower {
-                    Bound::Included(lower) => key.as_slice() >= lower,
-                    Bound::Excluded(lower) => key.as_slice() > lower,
+                    Bound::Included(lower) => key >= lower,
+                    Bound::Excluded(lower) => key > lower,
                     Bound::Unbounded => true,
                 }
             } else {
                 match self.upper {
-                    Bound::Included(upper) => key.as_slice() <= upper,
-                    Bound::Excluded(upper) => key.as_slice() < upper,
+                    Bound::Included(upper) => key <= upper,
+                    Bound::Excluded(upper) => key < upper,
                     Bound::Unbounded => true,
                 }
             };
             if !within {
+                out.truncate(start);
                 self.node = NIL;
                 return None;
             }
             self.node = if self.descending {
-                let prior = memtable.search(&key, false).0;
+                let prior = memtable.search(key, false).0;
                 if prior == HEAD {
                     NIL
                 } else {
@@ -554,8 +556,9 @@ impl Iterator for Entries<'_> {
                 memtable.next(node, 0)
             };
             if let Some(spot) = memtable.at(node, self.stamp) {
-                return Some((key, spot));
+                return Some(spot);
             }
+            out.truncate(start);
         }
     }
 }
