@@ -7,10 +7,12 @@
  */
 import { decodeRoots } from "../../src/sequence/v2/roots";
 import { decodeEntry, decodeResolved } from "../../src/sequence/op";
+import { convexToJson, type Value } from "convex/values";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 import { Id as Ident, Writer } from "../../src/sequence/id";
+import type { Kind } from "../../src/sequence/schema";
 import { Diff } from "../../src/sequence/diff";
 import type { Change, Record as Pushed } from "../../src/sequence/op";
 import { Collect } from "../../src/sequence/v2/collect";
@@ -32,6 +34,7 @@ import { Place } from "../../src/component/sequenced/place";
 import { Retention } from "../../src/component/sequenced/retention";
 import { Meter } from "../../src/component/meter";
 import { Store } from "../../src/component/sequenced/store";
+import { Texts } from "../../src/component/sequenced/texts";
 import { Tracks } from "../../src/component/sequenced/tracks";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Deployment, Spent } from "./deployment";
@@ -60,14 +63,21 @@ interface Rec {
   readonly pin: number;
   readonly clock: number;
   readonly edits: readonly Edit[];
-  readonly written: string;
+  readonly written: Value;
 }
 
 const FIELD = "notes|n1|body";
+/** `EMBEDDED_RICH`: the field is a rich text, its writers marking a span every third record. */
+const RICH = process.env.EMBEDDED_RICH === "1";
+const KIND: Kind | undefined = RICH ? { kind: "rich" } : undefined;
+
+/** What a text renders, for comparing: its string, or a rich text's value as JSON. */
+const shown = (text: Text): string =>
+  RICH ? JSON.stringify(convexToJson(text.value())) : text.render();
 const SECRET = new Uint8Array(32).fill(7);
 
 class Device {
-  readonly text = new Text(0);
+  readonly text = RICH ? Text.rich(0) : new Text(0);
   mint: Mint;
   known = 0;
   next = 0;
@@ -99,7 +109,7 @@ class Device {
       const rec = this.inflight[overlay.folded] as Rec;
       const op = { next: 0 };
       for (const edit of rec.edits)
-        if (edit.form.kind === "text")
+        if (edit.form.kind === "text" || edit.form.kind === "mark")
           overlay.text.place(
             edit.form,
             {
@@ -153,7 +163,7 @@ export class Simulation {
 
   async start(): Promise<void> {
     await this.deployment.run("start", (ctx: MutationCtx) =>
-      new Writes(ctx.db).start(FIELD, undefined, { table: "notes", rowId: "n1", field: "body" }),
+      new Writes(ctx.db).start(FIELD, KIND, { table: "notes", rowId: "n1", field: "body" }),
     );
     await this.pins();
   }
@@ -181,7 +191,15 @@ export class Simulation {
       after.splice(pos, Math.min(remove, after.length - pos), ...insert);
     }
     // The device authors by the write law, as the deployment compiles: a diff of the value.
-    const changes: Change[] = Diff.textChanges(before.join(""), after.join(""));
+    const written: Value = RICH
+      ? {
+          marks: Simulation.#marked(overlay, patches, after.length, device.next),
+          text: after.join(""),
+        }
+      : after.join("");
+    const changes: Change[] = RICH
+      ? Diff.richChanges({ text: before.join(""), marks: Branch.marks(overlay) ?? [] }, written)
+      : Diff.textChanges(before.join(""), after.join(""));
     if (changes.length === 0) return undefined;
     const clock = device.mint.clock;
     const edits = overlay
@@ -206,8 +224,43 @@ export class Simulation {
       pin: device.pin,
       clock,
       edits,
-      written: overlay.render(),
+      written,
     };
+  }
+
+  /**
+   * A rich record's written marks: the overlay's carried through `patches` (none on what they
+   * insert), and every third record a mark of its own over a span of the text.
+   */
+  static #marked(
+    overlay: Text,
+    patches: Txn["patches"],
+    len: number,
+    counter: number,
+  ): { from: number; to: number; key: string; value: Value }[] {
+    let marks = (Branch.marks(overlay) ?? []).map((mark) => ({ ...mark }));
+    let size = overlay.order.visible;
+    for (const [index, remove, insert] of patches) {
+      const pos = Math.min(index, size);
+      const gone = Math.min(remove, size - pos);
+      const added = [...insert].length;
+      const from = (x: number) => (x < pos ? x : x < pos + gone ? pos + added : x - gone + added);
+      const to = (x: number) => (x <= pos ? x : x < pos + gone ? pos : x - gone + added);
+      marks = marks
+        .map((mark) => ({ ...mark, from: from(mark.from), to: to(mark.to) }))
+        .filter((mark) => mark.from < mark.to);
+      size += added - gone;
+    }
+    if (counter % 3 === 2 && len > 0) {
+      const from = Math.floor(len / 3);
+      marks.push({
+        from,
+        to: Math.min(len, from + 4),
+        key: counter % 2 === 0 ? "b" : "i",
+        value: true,
+      });
+    }
+    return marks;
   }
 
   /**
@@ -329,16 +382,10 @@ export class Simulation {
   /** One record's push: `B` read, compiled and queued. */
   async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
     await Ancestry.file(ctx.db, device.root, device.writer);
-    const read = await base.read(
-      FIELD,
-      undefined,
-      device.writer.bytes,
-      rec.base,
-      [],
-      new Map(),
-      false,
-      { since: rec.since, counter: rec.counter },
-    );
+    const read = await base.read(FIELD, KIND, device.writer.bytes, rec.base, [], new Map(), false, {
+      since: rec.since,
+      counter: rec.counter,
+    });
     const record: Pushed = {
       counter: rec.counter,
       clock: rec.clock,
@@ -352,7 +399,10 @@ export class Simulation {
       ],
     };
     // A record `otherwise` names is one the deployment's run of its handler writes otherwise.
-    const written = this.otherwise.has(rec.counter) ? `${rec.written}!` : rec.written;
+    const written =
+      this.otherwise.has(rec.counter) && typeof rec.written === "string"
+        ? `${rec.written}!`
+        : rec.written;
     const compiled = Compile.of(record, device.writer, [{ field: FIELD, base: read, written }]);
     this.outcomes[compiled.outcome] += 1;
     this.frame += read.frame?.byteLength ?? 0;
@@ -436,7 +486,7 @@ export class Simulation {
         // Its own entry is placed at the floor its record was authored at, as the sequencer did.
         const pin = device.inflight[0]?.pin ?? row.base;
         for (const edit of decodeResolved(Bytes.of(row.changes ?? new ArrayBuffer(0))))
-          if (edit.form.kind === "text")
+          if (edit.form.kind === "text" || edit.form.kind === "mark")
             device.text.place(
               edit.form,
               { writer: device.writer, base: row.base, pin, seq: row.seq, own: true, names: true },
@@ -448,7 +498,7 @@ export class Simulation {
           if (op.form.kind === "drop")
             for (const [first, len] of op.form.runs)
               Collect.drop(device.text.order, first, len, row.seq);
-          if (op.form.kind === "text")
+          if (op.form.kind === "text" || op.form.kind === "mark")
             device.text.apply(op.form, new Tag(row.seq, index), entry.headOf?.writer);
         });
       device.known = row.seq;
@@ -499,10 +549,11 @@ export class Simulation {
         new Store(ctx.db, FIELD, "", doc.seq),
         decodeRoots(Bytes.of(doc.roots)),
         Tracks.decode(doc.tracks),
+        Texts.of(doc.kind) === "rich",
       );
       const runs = text.order.runs();
       return {
-        text: text.render(),
+        text: shown(text),
         root: Bytes.hex(text.root(new Hashes())),
         runs: runs.length,
         items: text.order.total,
@@ -700,7 +751,7 @@ export class Simulation {
     await simulation.drain();
     const head = await simulation.head();
     let converged = 0;
-    for (const device of simulation.devices) if (device.text.render() === head.text) converged += 1;
+    for (const device of simulation.devices) if (shown(device.text) === head.text) converged += 1;
     return {
       size,
       excluded,
@@ -714,6 +765,87 @@ export class Simulation {
       converged: `${converged}/2`,
       runs: head.runs,
       ms: Math.round(performance.now() - started),
+    };
+  }
+
+  /**
+   * G18 on the deployment (rich, `EMBEDDED_RICH`): one record types `size` characters, then each of
+   * `marks` records marks a span of eight somewhere along it; answers the pages each mark's batch
+   * reads, whatever the text's size.
+   */
+  static async richcost(size: number, marks: number): Promise<Record<string, unknown>> {
+    const simulation = new Simulation(1, 1);
+    await simulation.start();
+    await simulation.author(0, [[0, 0, "a".repeat(size)]]);
+    const device = simulation.devices[0] as Device;
+    const pages: number[] = [];
+    for (let at = 0; at < marks; at++) {
+      const overlay = device.overlay();
+      const from = Math.floor(((at * 7919) % 1000) * (size / 1000));
+      const written: Value = {
+        marks: [
+          ...(Branch.marks(overlay) ?? []).map((mark) => ({
+            from: mark.from,
+            to: mark.to,
+            key: mark.key,
+            value: mark.value,
+          })),
+          { from, to: Math.min(size, from + 8), key: "b", value: at },
+        ],
+        text: overlay.render(),
+      };
+      const changes = Diff.richChanges(
+        { text: overlay.render(), marks: Branch.marks(overlay) ?? [] },
+        written,
+      );
+      const clock = device.mint.clock;
+      const edits = overlay
+        .resolve(
+          changes,
+          {
+            writer: device.writer,
+            base: device.known,
+            pin: device.pin,
+            seq: FOLD + device.inflight.length,
+            own: true,
+            names: false,
+          },
+          device.mint,
+        )
+        .map((form) => new Edit([], form));
+      const rec: Rec = {
+        since: device.inflight[0]?.counter ?? device.next,
+        counter: device.next++,
+        base: device.known,
+        pin: device.pin,
+        clock,
+        edits,
+        written,
+      };
+      await simulation.deployment.run("push", async (ctx: MutationCtx) =>
+        simulation.#push(ctx, new Base(ctx.db, SECRET), device, rec),
+      );
+      device.take(rec);
+      const before = simulation.batch.tables.get("orderPages")?.docs ?? 0;
+      const views = simulation.batch.tables.get("viewPages")?.docs ?? 0;
+      await simulation.sequence(0);
+      pages.push(
+        (simulation.batch.tables.get("orderPages")?.docs ?? 0) -
+          before +
+          (simulation.batch.tables.get("viewPages")?.docs ?? 0) -
+          views,
+      );
+    }
+    const head = await simulation.head();
+    return {
+      size,
+      marks,
+      outcome: simulation.outcomes,
+      pages: {
+        mean: +(pages.reduce((a, b) => a + b, 0) / pages.length).toFixed(1),
+        max: Math.max(...pages),
+      },
+      converged: shown(device.text) === head.text,
     };
   }
 
@@ -753,7 +885,7 @@ export class Simulation {
     let converged = 0;
     for (const device of simulation.devices)
       if (
-        device.text.render() === head.text &&
+        shown(device.text) === head.text &&
         Bytes.hex(device.text.root(new Hashes())) === head.root
       )
         converged += 1;

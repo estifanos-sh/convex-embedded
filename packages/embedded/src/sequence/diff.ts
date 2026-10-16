@@ -208,6 +208,88 @@ export class Diff {
     return changes;
   }
 
+  /**
+   * A rich text's write against its base on the v2 engine (`arch/v2-interface.md` "richv2"): the
+   * text's hunk, then per key in key order each maximal run of the written text's scalars whose
+   * written mark differs from what renders there after the hunk (the base's marks on the scalars
+   * it keeps, none on those it inserts): a mark of the written value, absent where it retracts.
+   * `base.marks` is the base as it renders, `{ from, to, key, value }` over its scalars.
+   */
+  static richChanges(
+    base: {
+      readonly text: string;
+      readonly marks: readonly {
+        readonly from: number;
+        readonly to: number;
+        readonly key: string;
+        readonly value: Value;
+      }[];
+    },
+    written: Value,
+  ): Change[] {
+    Fits.check({ kind: "rich" }, written);
+    if (Values.object(written) === undefined)
+      throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
+    const text = Values.text(Values.get(written, "text"));
+    const hunk = Diff.textChanges(base.text, text);
+    const changes: Change[] = [...hunk];
+    const old = Array.from(base.text).length;
+    const fresh = Array.from(text).length;
+    const prefix = hunk[0]?.rank ?? old;
+    const removed = hunk.reduce(
+      (sum, change) => sum + (change.kind === "delete" ? change.len : 0),
+      0,
+    );
+    const suffix = old - prefix - removed;
+    const marked = (
+      marks: readonly { from: number; to: number; key: string; value: Value }[],
+      len: number,
+    ): Map<string, Value>[] => {
+      const out: Map<string, Value>[] = Array.from({ length: len }, () => new Map());
+      for (const { from, to, key, value } of marks)
+        for (let at = from; at < Math.min(to, len); at++) out[at]?.set(key, value);
+      return out;
+    };
+    const held = marked(base.marks, old);
+    const none: ReadonlyMap<string, Value> = new Map();
+    const shown: ReadonlyMap<string, Value>[] = [
+      ...held.slice(0, prefix),
+      ...Array.from({ length: fresh - prefix - suffix }, () => none),
+      ...held.slice(old - suffix),
+    ];
+    const wanted = marked(
+      Values.items(Values.get(written, "marks")).map((mark) => ({
+        from: index(Values.get(mark, "from")),
+        to: index(Values.get(mark, "to")),
+        key: Values.text(Values.get(mark, "key")),
+        value: Values.get(mark, "value") ?? null,
+      })),
+      fresh,
+    );
+    const keys = new Set<string>();
+    for (const marks of shown) for (const key of marks.keys()) keys.add(key);
+    for (const marks of wanted) for (const key of marks.keys()) keys.add(key);
+    for (const key of [...keys].sort(Values.compare)) {
+      let at = 0;
+      while (at < fresh) {
+        const want = wanted[at]?.get(key);
+        if (Values.equal(want, shown[at]?.get(key))) {
+          at++;
+          continue;
+        }
+        const from = at;
+        while (
+          at < fresh &&
+          Values.equal(wanted[at]?.get(key), want) &&
+          !Values.equal(shown[at]?.get(key), want)
+        )
+          at++;
+        changes.push({ kind: "mark", from, to: at, key, value: want, covers: [] });
+      }
+    }
+    return changes;
+  }
+
   /** The text `changes`' deletes take from `base`, in order, each against the state before it. */
   static removed(base: string, changes: readonly Text[]): string {
     let text = base;

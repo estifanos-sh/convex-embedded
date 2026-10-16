@@ -17,6 +17,8 @@ export class Named {
   async file(field: string, record: Id<"records">, changes: ArrayBuffer): Promise<void> {
     const ids: Ident[] = [];
     for (const edit of decodeResolved(Bytes.of(changes))) {
+      if (edit.form.kind === "mark")
+        ids.push(edit.form.edit.range.first, edit.form.edit.range.last);
       if (edit.form.kind !== "text") continue;
       const text = edit.form.edit;
       if (text.kind === "insert") {

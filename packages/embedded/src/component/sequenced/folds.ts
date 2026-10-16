@@ -147,6 +147,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
           store,
           decodeRoots(Bytes.of(row.roots)),
           Tracks.decode(row.tracks),
+          row.rich === true,
         );
         return { text, store };
       },
@@ -193,6 +194,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       pin,
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode({ overrides: text.overrides, marks: text.marks }),
+      ...(text.rich === undefined ? {} : { rich: true }),
     };
     const kept = cursor === undefined ? null : old;
     if (kept === null) await db.insert("folds", row);

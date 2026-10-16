@@ -1,3 +1,4 @@
+import type { Value } from "convex/values";
 import { decodeEntry, decodeResolved } from "../../sequence/op";
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -29,6 +30,14 @@ export interface Folded {
   readonly edits: readonly Edit[];
   /** A writer the branch's writer succeeded by a reclaim, which placed it past the base. */
   readonly writer?: Writer;
+}
+
+/** A mark as a rich text renders it. */
+export interface Rendered {
+  readonly from: number;
+  readonly to: number;
+  readonly key: string;
+  readonly value: Value;
 }
 
 /** A fold cursor a read resumes from: the records it folded, and its text, opened when read. */
@@ -78,9 +87,13 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     base: number,
     folds: readonly Folded[],
     cursor?: Cursor<D>,
-  ): Promise<{ readonly text: string; readonly frame: Uint8Array }> {
+  ): Promise<{
+    readonly text: string;
+    readonly frame: Uint8Array;
+    readonly marks: Rendered[] | undefined;
+  }> {
     const { text } = await this.branch(writer, base, folds, cursor);
-    return { text: text.render(), frame: Branch.frame(text.order) };
+    return { text: text.render(), frame: Branch.frame(text.order), marks: Branch.marks(text) };
   }
 
   /**
@@ -129,6 +142,13 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     if (held.moved) return;
     held.moved = true;
     for (const ancestor of held.ancestors) held.text.reattribute(ancestor, writer);
+  }
+
+  /** A rich text's marks as it renders them, `{ from, to, key, value }` by `from`; none for a plain one. */
+  static marks(this: void, text: Text): Rendered[] | undefined {
+    return text.rich
+      ?.render(text.order)
+      .map(([from, to, key, value]) => ({ from, to, key, value }));
   }
 
   /** The writer's records `counters` as their rows hold them, one range a run of counters. */
@@ -181,8 +201,14 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /** The text whose version is `roots`, its pages read through `store`, with its overrides and marks. */
-  static async open(this: void, store: Store, roots: Tops2, held: Held): Promise<Text> {
-    const text = Text.open(0, roots, [...held.overrides], [...held.marks], false);
+  static async open(
+    this: void,
+    store: Store,
+    roots: Tops2,
+    held: Held,
+    rich: boolean,
+  ): Promise<Text> {
+    const text = Text.open(0, roots, [...held.overrides], [...held.marks], rich);
     let level = Store.tops(roots);
     while (level.length > 0) {
       const pages = await Promise.all(level.map((key) => store.fetch(key)));
@@ -207,7 +233,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       space === undefined
         ? new Store(this.db, this.field, "", version.seq)
         : new Store(this.db, this.field, space, version.seq, "");
-    const text = await Branch.open(store, version.roots, version.held);
+    const text = await Branch.open(store, version.roots, version.held, version.rich);
     const ancestors = await new Ancestry(this.db).of(writer);
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
       Branch.step(text, writer, row, ancestors);
@@ -229,7 +255,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     if (own && row.changes !== undefined) {
       const op = { next: 0 };
       for (const edit of decodeResolved(Buffers.of(row.changes)))
-        if (edit.form.kind === "text")
+        if (edit.form.kind === "text" || edit.form.kind === "mark")
           text.place(
             edit.form,
             {
@@ -247,7 +273,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     entry.resolved.forEach((op, index) => {
       if (op.form.kind === "drop")
         for (const [first, len] of op.form.runs) Collect.drop(text.order, first, len, entry.seq);
-      if (op.form.kind === "text")
+      if (op.form.kind === "text" || op.form.kind === "mark")
         text.apply(op.form, new Tag(entry.seq, index), entry.headOf?.writer);
     });
   }
@@ -256,7 +282,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   static fold(this: void, text: Text, writer: Writer, folded: Folded, at: number): void {
     const op = { next: 0 };
     for (const edit of folded.edits)
-      if (edit.form.kind === "text")
+      if (edit.form.kind === "text" || edit.form.kind === "mark")
         text.place(
           edit.form,
           {

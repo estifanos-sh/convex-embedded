@@ -160,6 +160,7 @@ export default defineSchema({
     pin: v.number(),
     roots: v.bytes(),
     tracks: v.bytes(),
+    rich: v.optional(v.boolean()),
   })
     .index("by_field_and_writer", ["field", "writer"])
     .index("by_field_and_base", ["field", "base"]),
@@ -172,6 +173,8 @@ export default defineSchema({
     tracks: v.bytes(),
     /** The stored pages its roots reach, order and view: what a `B` at it reads, a read each. */
     pages: v.number(),
+    /** A rich text's: its roots name a mark view too. */
+    rich: v.optional(v.boolean()),
   }).index("by_field_and_seq", ["field", "seq"]),
   /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
   states: defineTable({

@@ -93,6 +93,10 @@ export const baseValidator = v.object({
   base: v.number(),
   root: v.optional(v.bytes()),
   text: v.optional(v.string()),
+  /** A rich text's: its marks as `B` renders them, `{ from, to, key, value }` by `from`. */
+  marks: v.optional(
+    v.array(v.object({ from: v.number(), to: v.number(), key: v.string(), value: v.any() })),
+  ),
   /**
    * A text's: `B`'s order (`Branch.frame`), which its compile resolves the run's write on, and how
    * many of the writer's records `B` folds, after which the record stands.

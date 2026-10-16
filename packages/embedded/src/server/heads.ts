@@ -91,7 +91,8 @@ export class Heads implements Source {
 
   /** What `B` renders: a text's value, or any other kind's state rendered. */
   static value(this: void, base: Based, kind: Kind | undefined): Value {
-    if (base.text !== undefined) return base.text;
+    if (base.text !== undefined)
+      return base.marks === undefined ? base.text : { marks: base.marks, text: base.text };
     if (kind === undefined || base.state === undefined)
       throw hostedError("EMBEDDED_INVARIANT", "A field's base holds neither text nor state.");
     return States.decode(kind, Bytes.of(base.state)).render([]);

@@ -1,3 +1,4 @@
+import { convexToJson } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
@@ -12,6 +13,7 @@ import type { Doc, QueryCtx } from "../server";
 import type { Based } from "./answers";
 import { Branch, type Folded } from "./branch";
 import { Folds, type Span } from "./folds";
+import { Texts } from "./texts";
 import { Bytes } from "./bytes";
 import { Owns } from "./owns";
 import { Secret } from "./secret";
@@ -101,7 +103,8 @@ export class Base {
         .text(read.text)
         .bytes(Bytes.of(read.frame ?? new ArrayBuffer(0)))
         .fixed(Bytes.u64(read.folded ?? 0))
-        .fixed(Bytes.u64(read.pin ?? 0));
+        .fixed(Bytes.u64(read.pin ?? 0))
+        .text(read.marks === undefined ? "" : JSON.stringify(convexToJson(read.marks)));
     else
       hasher
         .fixed(Uint8Array.of(1))
@@ -137,7 +140,7 @@ export class Base {
     rooted = false,
     span?: Span,
   ): Promise<Based> {
-    if (kind === undefined || kind.kind === "text") {
+    if (kind === undefined || Texts.of(kind) !== undefined) {
       const unsealed = await this.#text(field, writer, base, span, batch);
       return { ...unsealed, token: this.seal(writer, field, unsealed) };
     }
@@ -174,6 +177,7 @@ export class Base {
     return {
       base,
       text: read.text,
+      ...(read.marks === undefined ? {} : { marks: read.marks }),
       frame: Bytes.buffer(read.frame),
       folded: (cursor?.folded ?? 0) + folds.length,
       pin,
@@ -257,10 +261,11 @@ export class Base {
    * deployment holds, and a write on it starts the field, which a head that exists refuses.
    */
   static empty(this: void, kind: Kind | undefined): Based {
-    if (kind === undefined || kind.kind === "text")
+    if (kind === undefined || Texts.of(kind) !== undefined)
       return {
         base: 0,
         text: "",
+        ...(Texts.of(kind) === "rich" ? { marks: [] } : {}),
         frame: Bytes.buffer(Branch.frame(new Order(0))),
         folded: 0,
         needs: 0,

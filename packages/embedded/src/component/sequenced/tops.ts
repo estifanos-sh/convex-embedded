@@ -26,9 +26,12 @@ export class Tops {
   }
 
   /** The newest version at or below `seq`: its seq and tops. */
-  async at(
-    seq: number,
-  ): Promise<{ readonly seq: number; readonly roots: Tops2; readonly held: Held }> {
+  async at(seq: number): Promise<{
+    readonly seq: number;
+    readonly roots: Tops2;
+    readonly held: Held;
+    readonly rich: boolean;
+  }> {
     // A seq below the floor (a record whose device's pin never landed) is read at the oldest
     // version kept, where it resolves to what the field still holds (§8.3).
     const row =
@@ -47,6 +50,7 @@ export class Tops {
       seq: row.seq,
       roots: decodeRoots(Bytes.of(row.roots)),
       held: Tracks.decode(row.tracks),
+      rich: row.rich === true,
     };
   }
 
@@ -59,6 +63,7 @@ export class Tops {
     roots: Tops2,
     held: Held,
     pages: number,
+    rich: boolean,
   ): Promise<void> {
     await db.insert("versions", {
       field,
@@ -66,6 +71,7 @@ export class Tops {
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
       pages,
+      ...(rich ? { rich } : {}),
     });
   }
 }

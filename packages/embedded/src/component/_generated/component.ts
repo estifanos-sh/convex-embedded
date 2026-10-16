@@ -365,6 +365,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              marks?: Array<{
+                from: number;
+                key: string;
+                to: number;
+                value: any;
+              }>;
               needs: number;
               pin?: number;
               root?: ArrayBuffer;
@@ -449,6 +455,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              marks?: Array<{
+                from: number;
+                key: string;
+                to: number;
+                value: any;
+              }>;
               needs: number;
               pin?: number;
               root?: ArrayBuffer;
@@ -543,6 +555,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              marks?: Array<{
+                from: number;
+                key: string;
+                to: number;
+                value: any;
+              }>;
               needs: number;
               pin?: number;
               root?: ArrayBuffer;
@@ -693,6 +711,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   fixes?: ArrayBuffer;
                   folded?: number;
                   frame?: ArrayBuffer;
+                  marks?: Array<{
+                    from: number;
+                    key: string;
+                    to: number;
+                    value: any;
+                  }>;
                   needs: number;
                   pin?: number;
                   root?: ArrayBuffer;
@@ -835,6 +859,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              marks?: Array<{
+                from: number;
+                key: string;
+                to: number;
+                value: any;
+              }>;
               needs: number;
               pin?: number;
               root?: ArrayBuffer;

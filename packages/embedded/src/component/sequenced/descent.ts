@@ -8,6 +8,7 @@ import { Bytes } from "./bytes";
 import type { Head } from "./fields";
 import { Ids, Lookup } from "./ids";
 import { Store } from "./store";
+import { Texts } from "./texts";
 import { Tracks } from "./tracks";
 
 /**
@@ -37,7 +38,7 @@ export class Descent {
       decodeRoots(Bytes.of(doc.roots)),
       [...held.overrides],
       [...held.marks],
-      false,
+      Texts.of(doc.kind) === "rich",
       ids,
     );
     return new Descent(store, ids, text);

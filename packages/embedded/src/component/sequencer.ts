@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { type Value, v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -666,7 +666,7 @@ export const render = query({
         const held = await rendered.row(table, rowId);
         const lineage = held.lineage ?? rowId;
         // A text's value is its head's view, read from the head and its live view rows.
-        const texts = new Map<string, { ref: string; seq: number; value: string }>();
+        const texts = new Map<string, { ref: string; seq: number; value: Value }>();
         for (const head of await ctx.db
           .query("heads")
           .withIndex("by_table_and_rowid_and_name", (q) => q.eq("table", table).eq("rowId", rowId))
@@ -680,6 +680,7 @@ export const render = query({
                 head.field,
                 head.seq,
                 decodeRoots(Bytes.of(head.roots)),
+                Texts.of(head.kind) === "rich",
               ),
             });
         return {
@@ -836,7 +837,9 @@ export const open = mutation({
       hold,
       seq: doc.seq,
       root: Bytes.buffer(
-        roots === undefined ? await new Render(ctx.db).root(doc) : Texts.root(roots),
+        roots === undefined
+          ? await new Render(ctx.db).root(doc)
+          : Texts.root(roots, Texts.of(doc.kind) === "rich"),
       ),
       tops: roots === undefined ? new ArrayBuffer(0) : Bytes.buffer(encodeRoots(roots)),
       count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
@@ -861,7 +864,7 @@ export const read = query({
       throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
     const doc = await new Fields(ctx.db).row(hold.field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
-    if (doc.kind !== undefined && doc.kind.kind !== "text") {
+    if (Texts.of(doc.kind) === undefined) {
       const ops = new Unfold(await new Render(ctx.db).state(doc, hold.seq)).ops;
       const page: Canon[] = [];
       let bytes = 0;
@@ -980,7 +983,9 @@ export const stats = query({
         )?.seq ?? null,
       dropped: doc.dropped,
       root: Bytes.buffer(
-        roots === undefined ? await new Render(ctx.db).root(doc) : Texts.root(roots),
+        roots === undefined
+          ? await new Render(ctx.db).root(doc)
+          : Texts.root(roots, Texts.of(doc.kind) === "rich"),
       ),
     };
   },

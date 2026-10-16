@@ -9,6 +9,7 @@ import { Fields, type Head } from "./fields";
 import { type Place, Rendered } from "./rendered";
 import type { Searched } from "./search";
 import { Secret } from "./secret";
+import { Texts } from "./texts";
 import { Tops } from "./tops";
 import { Bases } from "./versions";
 
@@ -57,17 +58,26 @@ export class Writes extends Fields {
       holds: 0,
       floor: 0,
     };
-    if (kind === undefined || kind.kind === "text") {
+    if (kind === undefined || Texts.of(kind) !== undefined) {
       const empty = { order: undefined, view: undefined, marks: undefined };
       await this.db.insert("heads", {
         ...head,
+        ...(kind === undefined ? {} : { kind }),
         table: place.table,
         rowId: place.rowId,
         name: place.field,
         roots: Bytes.buffer(encodeRoots(empty)),
         pages: 0,
       });
-      await Tops.write(this.db, field, 0, empty, { overrides: [], marks: [] }, 0);
+      await Tops.write(
+        this.db,
+        field,
+        0,
+        empty,
+        { overrides: [], marks: [] },
+        0,
+        Texts.of(kind) === "rich",
+      );
     } else {
       const empty = new State(kind);
       const bytes = await new Bases(this.db, field, kind).write(0, empty);

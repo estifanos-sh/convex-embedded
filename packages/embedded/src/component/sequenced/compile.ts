@@ -5,6 +5,7 @@ import { LIMITS } from "../../lib/limits";
 import { Diff } from "../../sequence/diff";
 import { Writer } from "../../sequence/id";
 import {
+  type Change,
   type Edit,
   editBytes,
   positional,
@@ -185,21 +186,19 @@ export class Compile {
    * stands after.
    */
   static text(this: void, write: Written, writer: Writer, mint: Mint): Edit2[] {
-    const { text, frame, folded, base } = write.base;
+    const { text, frame, folded, base, marks: rendered } = write.base;
     if (text === undefined || frame === undefined)
       throw new EmbeddedInvariantError("sequencer: a text's base with no frame");
-    if (typeof write.written !== "string")
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_ARGUMENT",
-        message: `a text field ${write.field} was written a value that is not a string`,
-      });
-    const changes = Diff.textChanges(text, write.written);
+    const changes = Compile.#changes(write.field, text, rendered, write.written);
     if (changes.length === 0) return [];
-    const resolved = new Text2(0);
+    const resolved = rendered === undefined ? new Text2(0) : Text2.rich(0);
     resolved.order = Branch.order(Bytes.of(frame));
     const { overrides, marks } = Branch.tracks(resolved.order);
     resolved.overrides = overrides;
     resolved.marks = marks;
+    // `B`'s marks are the ones it renders, laid over its order: the stretches a mark resolves on.
+    for (const mark of rendered ?? [])
+      resolved.rich?.assign(resolved.order, mark.from, mark.to, mark.key, mark.value);
     const placing = {
       writer,
       base,
@@ -209,6 +208,35 @@ export class Compile {
       names: false,
     };
     return resolved.resolve(changes, placing, mint).map((form) => new Edit2([], form));
+  }
+
+  /** The write law's changes: a plain text's hunk, or a rich text's hunk and then its marks. */
+  static #changes(
+    this: void,
+    field: string,
+    text: string,
+    rendered: Based["marks"],
+    written: Value,
+  ): Change[] {
+    if (rendered === undefined) {
+      if (typeof written !== "string")
+        throw new ConvexError({
+          code: "EMBEDDED_INVALID_ARGUMENT",
+          message: `a text field ${field} was written a value that is not a string`,
+        });
+      return Diff.textChanges(text, written);
+    }
+    try {
+      return Diff.richChanges({ text, marks: rendered }, written);
+    } catch (error) {
+      if (error instanceof EmbeddedError)
+        throw new ConvexError({
+          code: error.code,
+          message: error.message,
+          ...(error.refusal === undefined ? {} : { refusal: error.refusal }),
+        });
+      throw error;
+    }
   }
 
   static #bound(this: void, commands: number): void {

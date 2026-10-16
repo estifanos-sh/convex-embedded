@@ -193,7 +193,7 @@ export class Place {
     const op = { next: 0 };
     const ops: Op[] = [];
     for (const edit of decodeResolved(Bytes.of(record.changes)))
-      if (edit.form.kind === "text")
+      if (edit.form.kind === "text" || edit.form.kind === "mark")
         for (const placed of text.place(
           edit.form,
           { writer, base: record.base, pin, seq, own: true, names: true },
@@ -243,7 +243,7 @@ export class Place {
     const text = head.text;
     const held = { overrides: text.overrides, marks: text.marks };
     const pages = (doc.pages ?? 0) + store.pages;
-    await Tops.write(db, doc.field, seq, roots, held, pages);
+    await Tops.write(db, doc.field, seq, roots, held, pages, text.rich !== undefined);
     await db.insert("logPages", { field: doc.field, first: doc.seq + 1, last: seq, rows });
     await db.patch(doc._id, {
       seq,

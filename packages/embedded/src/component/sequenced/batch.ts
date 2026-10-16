@@ -13,6 +13,7 @@ import { Pins } from "./pins";
 import { Place } from "./place";
 import { Placer } from "./placer";
 import { Rendered } from "./rendered";
+import { Texts } from "./texts";
 import { Rope } from "./rope";
 import { Search } from "./search";
 import { Splices } from "./splices";
@@ -93,7 +94,7 @@ export class Batch {
 
   /** Whether the field is a text, which the v2 engine places (`Place`). */
   static text(this: void, doc: Head): boolean {
-    return doc.kind === undefined || doc.kind.kind === "text";
+    return Texts.of(doc.kind) !== undefined;
   }
 
   async #write(writes: Writes, doc: Head, waiting: readonly Waiting[], collect: boolean) {

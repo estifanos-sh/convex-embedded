@@ -1,13 +1,15 @@
+import type { Value } from "convex/values";
 import { LIMITS } from "../../lib/limits";
 import { Writer as Bytes2 } from "../../lib/writer";
-import { Digest } from "../../sequence/digest";
 import { ID } from "../../sequence/id";
 import { OrderPage } from "../../sequence/v2/order";
 import { Extra } from "../../sequence/v2/run";
 import { Key, type Page, Pages } from "../../sequence/v2/store";
-import type { Roots as Tops } from "../../sequence/v2/text";
-import type { Item, Leaf } from "../../sequence/v2/view";
+import { type Roots as Tops, Text } from "../../sequence/v2/text";
+import { Hashes, type Item, type Leaf } from "../../sequence/v2/view";
+import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
+import { Branch } from "./branch";
 import { Store } from "./store";
 
 const decoder = new TextDecoder();
@@ -17,12 +19,18 @@ const decoder = new TextDecoder();
  * §3.2, §5.2): its value from its view's leaves, its root from its view's top, and its pages.
  */
 export class Texts {
-  /** The text's root, `H(root, 0x01 ‖ tree(L))`, from its view's top item. */
-  static root(this: void, roots: Tops): Uint8Array {
-    const view = roots.view;
-    if (view?.digest === undefined) return Digest.text(undefined);
-    const level = view.node.kind === "page" ? view.node.key.position.level : 0;
-    return Digest.text({ id: view.digest, level });
+  /** Which text a field of `kind` is, plain or rich, both on the v2 engine; none for another kind. */
+  static of(this: void, kind: Kind | undefined): "text" | "rich" | undefined {
+    if (kind === undefined || kind.kind === "text") return "text";
+    return kind.kind === "rich" ? "rich" : undefined;
+  }
+
+  /**
+   * The text's root from its tops' digests, reading no page: `H(root, 0x01 ‖ tree(L))`, or a rich
+   * text's `H(root, 0x02 ‖ tree(L) ‖ tree(marks))`.
+   */
+  static root(this: void, roots: Tops, rich: boolean): Uint8Array {
+    return Text.open(0, roots, [], [], rich).root(new Hashes());
   }
 
   /** A view leaf's scalars: `0x01 ‖ first ‖ u16be(n) ‖ lp(utf8)`. */
@@ -40,10 +48,13 @@ export class Texts {
     field: string,
     seq: number,
     roots: Tops,
-  ): Promise<string> {
+    rich: boolean,
+  ): Promise<Value> {
+    const store = new Store(db, field, "", seq);
+    // A rich text's marks render by the order's ranks, so its read loads every tree.
+    if (rich) return (await Branch.open(store, roots, { overrides: [], marks: [] }, true)).value();
     const top = roots.view;
     if (top === undefined) return "";
-    const store = new Store(db, field, "", seq);
     let level = Store.tops(roots).filter((key) => key.position.tree === "view");
     while (level.length > 0) {
       const pages = await Promise.all(level.map((key) => store.fetch(key)));
