@@ -5,6 +5,7 @@ import type { GenericDataModel } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
 import type { IdMapping, WriteBatch } from "../storage/types";
 import { Change } from "./change";
+import { Creation } from "./creation";
 import { column } from "./doc";
 import type { Core } from "./core";
 import { Writer } from "./database";
@@ -127,6 +128,7 @@ export class Rows {
         core.store,
         schema,
         core.ids,
+        new Creation(core.store.clock),
         staged,
         undefined,
         device ? "device" : "replicated",

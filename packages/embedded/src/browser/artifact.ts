@@ -62,14 +62,12 @@ export class WasmArtifact {
     debug?.("worker:wasm:instantiate:start");
     const {
       module: compiled,
-      streamed,
       metadata: { initialPages },
     } = await (options.program ?? Program.open(source, debug));
     const initial = Math.min(initialPages, MAX_MEMORY_PAGES);
     debug?.("worker:wasm:memory", {
       initial,
       maximum: MAX_MEMORY_PAGES,
-      streamed,
     });
     const memory = sharedMemory(initial);
     let instance: WasmInstance | undefined;

@@ -705,7 +705,6 @@ export class WorkerRunner implements EmbeddedRunner {
             program: {
               metadata: program.metadata,
               module: program.module,
-              streamed: program.streamed,
             },
           }),
     });

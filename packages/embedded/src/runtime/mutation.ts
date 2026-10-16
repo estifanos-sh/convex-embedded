@@ -145,11 +145,13 @@ export class Mutations {
     const { store } = core;
     const { query, watch, wake } = deps;
     const { scope = core.scope, tx, argsChecked = false } = options;
+    // A phase's time is an attribute of the run's span, measured only while something records it.
+    const timed = core.trace.observed ? live : undefined;
     let phaseAt = getTimerTime();
     const phase = (name: string): void => {
-      if (live === undefined) return;
+      if (timed === undefined) return;
       const now = getTimerTime();
-      live.set({ [name]: now - phaseAt });
+      timed.set({ [name]: now - phaseAt });
       phaseAt = now;
     };
     const resolved = core.registry.address(ref, scope);

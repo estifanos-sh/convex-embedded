@@ -73,7 +73,7 @@ export class Rows {
       const id = input.string();
       let measured = SYSTEM_SIZE + input.measured;
       const creationTime = input.f64();
-      const end = input.part();
+      const end = input.framed();
       for (let at = 0; at < width; at++) bitmap[at] = input.byte();
       const unused = width * 8 - names.length;
       if (width > 0 && bitmap[width - 1] >> (8 - unused) !== 0) {

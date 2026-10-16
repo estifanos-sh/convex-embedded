@@ -82,7 +82,7 @@ impl Store {
         remote::executor::spawn(
             async move {
                 let answer = answer.await;
-                deferred.resolve(move |_| Ok(Uint8Array::from(answer)));
+                deferred.resolve(move |_| Ok(Uint8Array::from(answer.join())));
             }
             .boxed(),
         );
@@ -95,8 +95,8 @@ pub type Answer<'env> = Either<Uint8Array, Object<'env>>;
 
 /// The reply itself, answered on this thread as a `Uint8Array` (the browser's N-API has no
 /// `Buffer`).
-fn reply<'env>(reply: Vec<u8>) -> Answer<'env> {
-    Either::A(Uint8Array::from(reply))
+fn reply<'env>(reply: impl Into<binding::Message>) -> Answer<'env> {
+    Either::A(Uint8Array::from(reply.into().join()))
 }
 
 #[napi]

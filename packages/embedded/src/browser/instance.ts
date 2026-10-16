@@ -30,8 +30,8 @@ const DUE = 4;
 
 /**
  * The browser module instantiated on this worker, reached through its own exports. A request is
- * written into a block the module allocates and takes; a reply is a block it leaves, copied out
- * once and released. A reply the module answers off this worker is pending under a token, settled
+ * written into a block the module allocates and takes; a reply is left in the buffers it was built
+ * in, copied out once and released. A reply the module answers off this worker is pending under a token, settled
  * through the host queue, which this worker drains when a thread rings it: host calls go to the
  * host, store jobs run here, since only this worker reaches the store's files.
  */
@@ -142,39 +142,37 @@ export class WasmInstance {
   }
 
   /**
-   * A block in linear memory holding `text` as UTF-8, and its length: encoded straight into the
-   * block (`TextEncoder.encodeInto` takes a shared view), with no buffer of its own between.
+   * A block in linear memory holding `text` as UTF-8, and its length. Encoded apart and copied in:
+   * Chromium refuses `TextEncoder.encodeInto` on a view of shared memory.
    */
   putText(text: string): { block: number; length: number } {
-    let length = 0;
-    for (let index = 0; index < text.length; index += 1) {
-      const unit = text.charCodeAt(index);
-      if (unit < 0x80) length += 1;
-      else if (unit < 0x800) length += 2;
-      else if (unit >= 0xd800 && unit < 0xdc00 && index + 1 < text.length) {
-        const next = text.charCodeAt(index + 1);
-        if (next >= 0xdc00 && next < 0xe000) {
-          length += 4;
-          index += 1;
-        } else length += 3;
-      } else length += 3;
-    }
-    const block = this.exports.binding_alloc(length);
-    this.encoder.encodeInto(text, this.view(block + length).subarray(block, block + length));
-    return { block, length };
+    const bytes = this.encoder.encode(text);
+    return { block: this.put(bytes), length: bytes.length };
   }
 
-  /** The reply block at `block`, copied out and released; `undefined` for none. */
+  /**
+   * The reply whose table is at `block`, its runs copied out into one buffer, once, and released;
+   * `undefined` for none (`crates/node/src/web/memory.rs`).
+   */
   take(block: number): Uint8Array | undefined {
     if (block === 0) return undefined;
-    let heap = this.view(block + 4);
-    const length =
-      (heap[block] | (heap[block + 1] << 8) | (heap[block + 2] << 16) | (heap[block + 3] << 24)) >>>
-      0;
-    heap = this.view(block + 4 + length);
-    const reply = heap.slice(block + 4, block + 4 + length);
+    const runs = this.word(block + 4);
+    const reply = new Uint8Array(this.word(block));
+    let at = 0;
+    for (let run = block + 8; run < block + 8 + 8 * runs; run += 8) {
+      const start = this.word(run);
+      const end = start + this.word(run + 4);
+      reply.set(this.view(end).subarray(start, end), at);
+      at += end - start;
+    }
     this.exports.binding_release(block);
     return reply;
+  }
+
+  /** The four-byte little-endian number at `at`. */
+  private word(at: number): number {
+    const heap = this.view(at + 4);
+    return (heap[at] | (heap[at + 1] << 8) | (heap[at + 2] << 16) | (heap[at + 3] << 24)) >>> 0;
   }
 
   /**

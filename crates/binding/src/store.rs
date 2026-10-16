@@ -1108,10 +1108,10 @@ impl Handler for EmbeddedStore {
     fn doc_held(
         &self,
         table: String,
-        id: String,
+        ids: Vec<String>,
         fields: Vec<String>,
-    ) -> Result<Vec<String>, Failure> {
-        Ok(self.doc().held(&table, &id, fields)?)
+    ) -> Result<Vec<bool>, Failure> {
+        Ok(self.doc().held(&table, &ids, &fields)?)
     }
 
     fn wal_fence_write(&self) -> Result<(), Failure> {
@@ -1250,12 +1250,13 @@ impl Handler for EmbeddedStore {
         })
     }
 
-    fn file_append(&self, stage: i64, piece: Vec<u8>) -> Result<(), Failure> {
-        Ok(self.stage().append(content(stage)?, &piece)?)
+    fn file_append(&self, stage: i64, piece: &[u8]) -> Result<(), Failure> {
+        Ok(self.stage().append(content(stage)?, piece)?)
     }
 
     fn file_discard(&self, stage: i64) -> Result<(), Failure> {
-        Ok(self.stage().discard(content(stage)?)?)
+        self.stage().discard(content(stage)?);
+        Ok(())
     }
 
     fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure> {
@@ -1270,8 +1271,14 @@ impl Handler for EmbeddedStore {
         }))
     }
 
-    fn file_chunk(&self, content_id: i64, index: u32) -> Result<Option<Vec<u8>>, Failure> {
-        Ok(self.file().chunk(content(content_id)?, index)?)
+    fn file_chunk(
+        &self,
+        content_id: i64,
+        index: u32,
+        bytes: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), Failure> {
+        self.file().chunk(content(content_id)?, index, bytes)?;
+        Ok(())
     }
 
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure> {

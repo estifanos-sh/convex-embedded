@@ -44,14 +44,14 @@ impl Download<'_> {
             };
             let (sha256, size) = txn.stage_digest(stage)?;
             if expected != Some(sha256) || i64::try_from(size).ok() != Some(download.file.size) {
-                txn.stage_discard(stage)?;
+                txn.stage_discard(stage);
                 return Ok(false);
             }
             let installed = txn.atomic(|| txn.download_install(download, Some(stage), now));
             if matches!(installed, Ok(true)) {
                 txn.stage_forget(stage);
             } else {
-                txn.stage_discard(stage)?;
+                txn.stage_discard(stage);
             }
             installed
         })

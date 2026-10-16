@@ -11,7 +11,7 @@ pub(crate) mod resident;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use binding::{Failure, Mode, Reader, Refusal, RemoteCall, Reply};
+use binding::{Failure, Message, Mode, Reader, Refusal, RemoteCall, Reply};
 use futures_util::FutureExt;
 use storage::EmbeddedStore;
 
@@ -40,12 +40,13 @@ fn storage(error: storage::StorageError) -> Failure {
 }
 
 /// A call answered off the owner: pending under a token until the host queue settles it.
-fn pending(reply: impl std::future::Future<Output = Vec<u8>> + Send + 'static) -> *mut u8 {
+fn pending<R: Into<Message>>(
+    reply: impl std::future::Future<Output = R> + Send + 'static,
+) -> *mut u8 {
     let token = Queue::token();
     remote::executor::spawn(
         async move {
-            let reply = reply.await;
-            Queue::settled(token, reply);
+            Queue::settled(token, reply.await.into());
         }
         .boxed(),
     );
@@ -55,7 +56,7 @@ fn pending(reply: impl std::future::Future<Output = Vec<u8>> + Send + 'static) -
 fn text(reply: &str) -> *mut u8 {
     let mut out = Reply::ok(10 + reply.len());
     out.str(reply);
-    memory::reply(out.finish())
+    memory::reply(out.message())
 }
 
 #[unsafe(no_mangle)]

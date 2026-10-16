@@ -29,8 +29,7 @@ pub(crate) enum Table {
     Bootstrap = 0,
     Origin = 1,
     FileContents = 4,
-    FileChunks = 5,
-    FileStages = 6,
+    FileBodies = 5,
     FileHolds = 7,
     Meta = 10,
     MutationsByOwner = 11,
@@ -83,12 +82,11 @@ pub(crate) enum Table {
 
 impl Table {
     /// Every table outside the generations.
-    pub(crate) const FROZEN: [Self; 6] = [
+    pub(crate) const FROZEN: [Self; 5] = [
         Self::Bootstrap,
         Self::Origin,
         Self::FileContents,
-        Self::FileChunks,
-        Self::FileStages,
+        Self::FileBodies,
         Self::FileHolds,
     ];
 

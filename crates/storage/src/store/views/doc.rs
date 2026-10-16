@@ -71,22 +71,16 @@ impl Doc<'_> {
         self.store.shape_names(shape)
     }
 
-    /// Which of `fields` of the row the store holds a manifest of, from one snapshot.
+    /// Whether the store holds a manifest of each of `fields` of each row `ids` names, row by row
+    /// in their order, from one snapshot.
     pub fn held(
         &self,
         table: &str,
-        id: &str,
-        fields: Vec<String>,
-    ) -> Result<Vec<String>, StorageError> {
-        self.store.snapshot(|txn| {
-            let mut held = Vec::with_capacity(fields.len());
-            for field in fields {
-                if txn.fields_held(table, id, &field)? {
-                    held.push(field);
-                }
-            }
-            Ok(held)
-        })
+        ids: &[String],
+        fields: &[String],
+    ) -> Result<Vec<bool>, StorageError> {
+        self.store
+            .snapshot(|txn| txn.fields_held_many(table, ids, fields))
     }
 
     /// Answers every read in order from one snapshot; each read fails on its own.
@@ -158,6 +152,7 @@ impl Count<'_> {
                 filter.as_deref(),
                 usize::MAX,
                 0,
+                &mut |_, _, _| Ok(true),
             )?;
             Ok(Some(i64::try_from(hits.hits.len()).unwrap_or(i64::MAX)))
         })

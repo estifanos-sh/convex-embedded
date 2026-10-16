@@ -103,7 +103,15 @@ impl Txn<'_> {
             }],
             false,
         )?;
-        let hits = super::documents::doc_scan_run(self, &runtime, scan, filter.as_deref(), 1, 0)?;
+        let hits = super::documents::doc_scan_run(
+            self,
+            &runtime,
+            scan,
+            filter.as_deref(),
+            1,
+            0,
+            &mut |_, _, _| Ok(true),
+        )?;
         Ok(hits.hits.first().map_or_else(
             || {
                 format!(
@@ -111,7 +119,7 @@ impl Txn<'_> {
                     value::Hex::encode(&value::Domain::REVISION_ROW.hash(rev_id.as_bytes())[..16])
                 )
             },
-            |(hit, _)| hit.id().to_owned(),
+            |hit| hits.id(hit).to_owned(),
         ))
     }
 

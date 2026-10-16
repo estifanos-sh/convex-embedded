@@ -642,14 +642,17 @@ impl Block {
             }
             previous = entry.shared + entry.suffix.len();
             if entry.shared <= matched {
+                // One scan finds both the bytes the entry shares with `key` past its prefix and
+                // the first byte they differ at, which orders them.
                 let rest = key.get(entry.shared..).unwrap_or_default();
-                match entry.suffix.cmp(rest) {
+                let same = common(entry.suffix, rest);
+                match entry.suffix.get(same).cmp(&rest.get(same)) {
                     Ordering::Equal => {
                         visit(entry.value.map(|value| &self.entries()[value]));
                         return Ok(true);
                     }
                     Ordering::Greater => return Ok(false),
-                    Ordering::Less => matched = entry.shared + common(entry.suffix, rest),
+                    Ordering::Less => matched = entry.shared + same,
                 }
             }
             at = next;
@@ -697,7 +700,16 @@ impl Keyed {
             }
             Bound::Unbounded => 0,
         };
-        let mut keys: Vec<u8> = Vec::with_capacity(entries - at);
+        // The keys rebuilt from `at` on, each its shared prefix and its suffix: what the entries
+        // say of their keys, never their values.
+        let mut size = 0;
+        let mut scan = at;
+        while scan < entries {
+            let (entry, next) = block.entry(scan)?;
+            size += entry.shared + entry.suffix.len();
+            scan = next;
+        }
+        let mut keys: Vec<u8> = Vec::with_capacity(size);
         let mut slots = Vec::with_capacity(block.restarts * RESTART);
         let (mut base, mut before) = (0, 0);
         while at < entries {
@@ -987,20 +999,14 @@ impl Segment {
         Ok(block)
     }
 
-    /// The most one of `sources` segments read together reads ahead: their shares of one
-    /// readahead, so a scan or merge holds about one however many segments it reads.
-    pub(crate) fn readahead(sources: usize) -> usize {
-        (READAHEAD_MAX / sources.max(1)).max(READAHEAD)
-    }
-
-    /// Entries within the bounds, ascending or descending, tombstones included, reading ahead
-    /// at most `readahead` bytes at a time.
+    /// Entries within the bounds, ascending or descending, tombstones included, read through
+    /// `reader`, which keeps what it read ahead for the next scan of the segment it is handed to.
     pub(crate) fn range<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
         upper: Bound<&'a [u8]>,
         descending: bool,
-        readahead: usize,
+        reader: &'a mut Reader,
         admit: Admit,
     ) -> Source<'a> {
         let table = &self.table;
@@ -1013,10 +1019,7 @@ impl Segment {
             low: first,
             high: last,
             descending,
-            window: READAHEAD,
-            most: readahead,
-            buffer: Vec::new(),
-            buffered: 0..0,
+            reader,
             read: 0,
             admit,
         };
@@ -1037,9 +1040,32 @@ impl Segment {
     }
 }
 
+/// The blocks a scan of one segment read ahead and has not yet handed out, and the size of its
+/// next read. A merge keeps one for each member across its slices, so a slice that stops partway
+/// through what the last read took resumes there, never reading those bytes again.
+pub(crate) struct Reader {
+    window: usize,
+    most: usize,
+    buffer: Vec<u8>,
+    buffered: std::ops::Range<usize>,
+}
+
+impl Reader {
+    /// A reader for one of `sources` segments read together: each one's share of one readahead,
+    /// so a scan or merge holds about one however many segments it reads.
+    pub(crate) fn new(sources: usize) -> Self {
+        Self {
+            window: READAHEAD,
+            most: (READAHEAD_MAX / sources.max(1)).max(READAHEAD),
+            buffer: Vec::new(),
+            buffered: 0..0,
+        }
+    }
+}
+
 /// The blocks a scan reads, in its order. A run of uncached blocks comes in one file read, the run
-/// growing from `READAHEAD` to `most` bytes; past its first `CACHED` blocks the scan caches what
-/// it reads cold.
+/// growing from `READAHEAD` to the reader's most bytes; past its first `CACHED` blocks the scan
+/// caches what it reads cold.
 struct Blocks<'a> {
     segment: &'a Segment,
     index: &'a Index,
@@ -1047,11 +1073,7 @@ struct Blocks<'a> {
     low: usize,
     high: usize,
     descending: bool,
-    window: usize,
-    most: usize,
-    /// Bytes of the blocks `buffered` read ahead.
-    buffer: Vec<u8>,
-    buffered: std::ops::Range<usize>,
+    reader: &'a mut Reader,
     /// Blocks yielded so far.
     read: usize,
     admit: Admit,
@@ -1063,19 +1085,22 @@ impl Blocks<'_> {
         if let Some(block) = segment.cache.read(segment.id, number) {
             return Ok(block);
         }
-        if !self.buffered.contains(&number) {
+        if !self.reader.buffered.contains(&number) {
             let (first, last) = self.run(number);
             let start = self.index.at(first);
             let end = self.index.at(last) + u64::from(self.index.size(last));
-            self.buffer
+            let reader = &mut *self.reader;
+            reader
+                .buffer
                 .resize(usize::try_from(end - start).unwrap_or(0), 0);
-            segment.file.read(start, &mut self.buffer)?;
-            self.buffered = first..last + 1;
-            self.window = (self.window * 2).min(self.most);
+            segment.file.read(start, &mut reader.buffer)?;
+            reader.buffered = first..last + 1;
+            reader.window = (reader.window * 2).min(reader.most);
         }
-        let base = self.index.at(self.buffered.start);
+        let reader = &*self.reader;
+        let base = self.index.at(reader.buffered.start);
         let from = usize::try_from(self.index.at(number) - base).unwrap_or(0);
-        let bytes = self
+        let bytes = reader
             .buffer
             .get(from..from + self.index.size(number) as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
@@ -1095,12 +1120,12 @@ impl Blocks<'_> {
         let mut bytes = index.size(number) as usize;
         let (mut first, mut last) = (number, number);
         if self.descending {
-            while first > self.low && bytes + index.size(first - 1) as usize <= self.window {
+            while first > self.low && bytes + index.size(first - 1) as usize <= self.reader.window {
                 first -= 1;
                 bytes += index.size(first) as usize;
             }
         } else {
-            while last < self.high && bytes + index.size(last + 1) as usize <= self.window {
+            while last < self.high && bytes + index.size(last + 1) as usize <= self.reader.window {
                 last += 1;
                 bytes += index.size(last) as usize;
             }

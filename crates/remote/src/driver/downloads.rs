@@ -209,9 +209,10 @@ impl Downloads {
             download, stage, ..
         } = get;
         if !succeeded {
-            session
-                .store
-                .write(move |store| Ok(store.stage().discard(stage)?))?;
+            session.store.write(move |store| {
+                store.stage().discard(stage);
+                Ok(())
+            })?;
             return Ok(None);
         }
         session.store.write(move |store| {
@@ -219,7 +220,7 @@ impl Downloads {
             if sha256 != download.file.sha256
                 || i64::try_from(size).ok() != Some(download.file.size)
             {
-                store.stage().discard(stage)?;
+                store.stage().discard(stage);
                 return Ok(None);
             }
             Ok(Some(store.download().install(&download, Some(stage))?))

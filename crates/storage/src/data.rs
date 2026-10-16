@@ -5,8 +5,9 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use value::{Entries, Reader, Refusal, Shape, Tag, Value, Writer};
+use value::{Entries, Parts, Reader, Refusal, Shape, Tag, Value, Writer};
 
+use crate::chunks::{Chunks, Mark};
 use crate::keyspace::documents::Doc;
 use crate::types::{ColValue, TableDef};
 use crate::StorageError;
@@ -61,11 +62,13 @@ pub(crate) struct Data {
     columns: Vec<Column>,
 }
 
-/// A declared column: the dotted path of the field it reads, and its place in declaration order.
+/// A declared column: the dotted path of the field it reads, its place in declaration order, and
+/// the table whose ids the schema types its values as, which its keys pack.
 #[derive(Clone, Debug)]
 struct Column {
     field: Arc<str>,
     at: usize,
+    ids: Option<Arc<str>>,
 }
 
 impl Data {
@@ -88,9 +91,16 @@ impl Data {
             .columns
             .iter()
             .enumerate()
-            .map(|(at, column)| Column {
-                field: Arc::from(column.field.as_deref().unwrap_or(&column.name)),
-                at,
+            .map(|(at, column)| {
+                let field = column.field.as_deref().unwrap_or(&column.name);
+                Column {
+                    field: Arc::from(field),
+                    at,
+                    ids: table
+                        .document
+                        .as_ref()
+                        .and_then(|document| Self::ids(document, field)),
+                }
             })
             .collect();
         columns.sort_by(|left, right| Self::head(&left.field).cmp(Self::head(&right.field)));
@@ -105,25 +115,61 @@ impl Data {
         self.id
     }
 
+    /// The table whose ids the validator `document` types the field at the dotted `path` as:
+    /// an id of one table, alone or beside null. A missing field keys as undefined, so an
+    /// optional one is typed as its value is.
+    pub(crate) fn ids(document: &Value, path: &str) -> Option<Arc<str>> {
+        let mut validator = document;
+        for name in path.split('.') {
+            if validator.get("type").and_then(Value::as_str) != Some("object") {
+                return None;
+            }
+            validator = validator.get("value")?.get(name)?.get("fieldType")?;
+        }
+        let members = match validator.get("type").and_then(Value::as_str)? {
+            "union" => validator.get("value")?.as_array()?,
+            _ => std::slice::from_ref(validator),
+        };
+        let mut table = None;
+        for member in members {
+            match member.get("type").and_then(Value::as_str)? {
+                "null" => {}
+                "id" => {
+                    let named = member.get("tableName").and_then(Value::as_str)?;
+                    if table.is_some_and(|held| held != named) {
+                        return None;
+                    }
+                    table = Some(named);
+                }
+                _ => return None,
+            }
+        }
+        table.map(Arc::from)
+    }
+
+    /// The table whose ids the schema types the declared column `at`'s values as.
+    pub(crate) fn column_ids(&self, at: usize) -> Option<Arc<str>> {
+        self.columns
+            .iter()
+            .find(|column| column.at == at)
+            .and_then(|column| column.ids.clone())
+    }
+
     pub(crate) const fn shape(&self) -> &Arc<Shape> {
         &self.shape
     }
 
-    /// Appends a document stored as `bytes` to a page's rows as [`crate::Page::rows`] reads it.
+    /// Appends a document stored as `bytes` to a page's rows as [`crate::Page::rows`] reads it;
+    /// answers its size as Convex measures it ([`value::Object::size`]), counted as it is copied.
     pub(crate) fn row(
         &self,
         records: &mut Records,
         id: &str,
         creation_time: f64,
         bytes: &[u8],
-    ) -> Result<(), StorageError> {
+    ) -> Result<usize, StorageError> {
         records
-            .push(
-                self.shape.names().len().div_ceil(8),
-                id,
-                creation_time,
-                bytes,
-            )
+            .push(self.shape.names(), id, creation_time, bytes)
             .map_err(refused)
     }
 
@@ -207,7 +253,7 @@ impl Data {
             {
                 let start = out.len();
                 match Self::at(&column.field, value)? {
-                    Some(value) => Self::key(value, out)?,
+                    Some(value) => Self::key(value, out, column.ids.as_deref())?,
                     None => ColValue::Undefined.write_key(out),
                 }
                 Doc::slot(out, slots, column.at, start);
@@ -223,8 +269,13 @@ impl Data {
         Ok(())
     }
 
-    /// Appends the order key of the value encoded as `value`, as [`ColValue::encode_key`] keys it.
-    pub(crate) fn key(value: &[u8], out: &mut Vec<u8>) -> Result<(), StorageError> {
+    /// Appends the order key of the value encoded as `value`, as [`ColValue::write_key_in`] keys
+    /// it in a column whose text is keyed as `ids` says.
+    pub(crate) fn key(
+        value: &[u8],
+        out: &mut Vec<u8>,
+        ids: Option<&str>,
+    ) -> Result<(), StorageError> {
         let mut input = Reader::new(value);
         let column = match input.byte().map_err(refused)? {
             Tag::NULL => ColValue::Null,
@@ -234,12 +285,12 @@ impl Data {
             Tag::FLOAT64 => ColValue::Real(input.f64().map_err(refused)?),
             Tag::COMMIT_TS => ColValue::PendingCommitTs,
             Tag::STRING => {
-                ColValue::write_text(out, input.slice().map_err(refused)?);
+                ColValue::write_text_in(out, input.slice().map_err(refused)?, ids);
                 return Ok(());
             }
             _ => return Err(unindexable()),
         };
-        column.write_key(out);
+        column.write_key_in(out, ids);
         Ok(())
     }
 
@@ -282,10 +333,23 @@ impl Data {
         self.shape.decode(bytes).map_err(refused)
     }
 
-    /// The size of the fields a stored row holds, as [`value::Object::size`] counts it, read off
-    /// its bytes.
-    pub(crate) fn measure(&self, bytes: &[u8]) -> Result<usize, StorageError> {
-        self.shape.measure(bytes).map_err(refused)
+    /// The fields of the row `bytes` encode that `names` names, each built, and no other: what a
+    /// filter that reads only those reads of it; and the row's size as [`Fields::size`] counts it,
+    /// read off its bytes.
+    pub(crate) fn pick(
+        &self,
+        bytes: &[u8],
+        names: &[&str],
+    ) -> Result<(Fields, usize), StorageError> {
+        let mut picked = Fields::new();
+        let mut size = 2;
+        for (name, value) in self.shape.fields(bytes).map_err(refused)? {
+            size += name.len() + 1 + Value::measure(value).map_err(refused)?;
+            if names.contains(&name) {
+                picked.insert(name, Value::decode(value).map_err(refused)?);
+            }
+        }
+        Ok((picked, size))
     }
 
     /// The fields of a document value.
@@ -366,78 +430,83 @@ const TEXT_LENGTH: usize = 4;
 /// row's id and string values, its length first as four little-endian bytes, which a JavaScript
 /// reader decodes in one call where one call a string costs it several times as much; then each
 /// row, its id as its length in bytes and in UTF-16 units, its creation time, and its fields as
-/// its table's [`Shape`] writes them, length first, but each string value as its tag and those
-/// two lengths, its text in the page's, in the order the row holds them.
+/// its table's [`Shape`] writes them, their length first as four little-endian bytes, but each
+/// string value as its tag and those two lengths, its text in the page's, in the order the row
+/// holds them.
 ///
-/// The text's length has a fixed width so the text is written where the page ends up: finishing
-/// the page fills in the length and appends the rows behind it, never copying the text.
+/// The text's length and each row's have a fixed width so each is written where the page ends
+/// up: a row is copied into the rows once, its length filled in after it, finishing the page fills
+/// in the text's, and the answer writes the text and then the rows from the chunks they were
+/// built in, the text in [`Chunks`], so growing it copies nothing and the answer is its one copy.
 pub(crate) struct Records {
     /// The text's length, then the text.
-    text: Vec<u8>,
+    text: Chunks,
     rows: Vec<u8>,
-    /// The row being written, whose length frames it: one buffer every row reuses.
-    row: Vec<u8>,
 }
 
 impl Default for Records {
     fn default() -> Self {
-        Self::with_capacity(0)
+        let mut text = Chunks::default();
+        text.push(&[0; TEXT_LENGTH]);
+        Self {
+            text,
+            rows: Vec::new(),
+        }
     }
 }
 
 impl Records {
-    /// Records whose text holds `text` bytes before it grows: a reader that knows the rows it
-    /// will write sizes the text by them.
-    pub(crate) fn with_capacity(text: usize) -> Self {
-        let mut held = Vec::with_capacity(TEXT_LENGTH + text);
-        held.extend_from_slice(&[0; TEXT_LENGTH]);
-        Self {
-            text: held,
-            rows: Vec::new(),
-            row: Vec::new(),
-        }
-    }
-
-    /// Makes room for `text` more bytes of text.
-    pub(crate) fn reserve(&mut self, text: usize) {
-        self.text.reserve(text);
-    }
-
-    /// Appends the row `bytes` encode under a shape whose presence bitmap is `width` bytes.
+    /// Appends the row `bytes` encode under a shape of `names`; answers the row's size as
+    /// [`value::Object::size`] counts it.
     fn push(
         &mut self,
-        width: usize,
+        names: &[Arc<str>],
         id: &str,
         creation_time: f64,
         bytes: &[u8],
-    ) -> Result<(), Refusal> {
-        let Self { text, rows, row } = self;
+    ) -> Result<usize, Refusal> {
+        let Self { text, rows } = self;
         Self::text(rows, text, id.as_bytes());
         rows.extend_from_slice(&creation_time.to_le_bytes());
-        row.clear();
+        let framed = rows.len();
+        rows.extend_from_slice(&[0; 4]);
+        let width = names.len().div_ceil(8);
+        let bitmap = bytes.get(..width).unwrap_or_default();
         let mut input = Reader::new(bytes);
-        let mut values = 0usize;
         for _ in 0..width {
-            let byte = input.byte()?;
-            values += byte.count_ones() as usize;
-            row.push(byte);
+            rows.push(input.byte()?);
         }
-        for _ in 0..values {
-            Self::value(&mut input, bytes, row, text)?;
+        let mut size = 2;
+        for (index, name) in names.iter().enumerate() {
+            if bitmap[index / 8] & (1 << (index % 8)) != 0 {
+                size += name.len() + 1 + Self::value(&mut input, bytes, rows, text)?;
+            }
         }
         let at = input.at();
         let extras = input.count()?;
-        row.extend_from_slice(&bytes[at..input.at()]);
+        rows.extend_from_slice(&bytes[at..input.at()]);
         for _ in 0..extras {
             let at = input.at();
-            input.slice()?;
-            row.extend_from_slice(&bytes[at..input.at()]);
-            Self::value(&mut input, bytes, row, text)?;
+            size += input.slice()?.len() + 1;
+            rows.extend_from_slice(&bytes[at..input.at()]);
+            size += Self::value(&mut input, bytes, rows, text)?;
         }
         input.finish()?;
-        Self::count(rows, row.len());
-        rows.extend_from_slice(row);
-        Ok(())
+        let length = u32::try_from(rows.len() - framed - 4)
+            .map_err(|_| input.refusal_at(0, "a row within four gigabytes"))?;
+        rows[framed..framed + 4].copy_from_slice(&length.to_le_bytes());
+        Ok(size)
+    }
+
+    /// Where the rows end now, which [`Self::truncate`] cuts back to.
+    pub(crate) fn mark(&self) -> (Mark, usize) {
+        (self.text.mark(), self.rows.len())
+    }
+
+    /// Drops every row appended since `mark`.
+    pub(crate) fn truncate(&mut self, (text, rows): (Mark, usize)) {
+        self.text.truncate(text);
+        self.rows.truncate(rows);
     }
 
     /// Whether no row was appended.
@@ -445,27 +514,34 @@ impl Records {
         self.rows.is_empty()
     }
 
-    /// The page's rows: the text, length first, then the rows.
-    pub(crate) fn finish(self) -> Vec<u8> {
-        let Self { mut text, rows, .. } = self;
+    /// The page's rows: the text, length first, then the rows, each in the chunks it was built
+    /// in, which the answer writes as one field.
+    pub(crate) fn finish(self) -> Parts {
+        let Self { text, rows } = self;
         let length = u32::try_from(text.len() - TEXT_LENGTH).unwrap_or(u32::MAX);
-        text[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
-        text.extend_from_slice(&rows);
-        text
+        let mut pieces = text.finish();
+        if let Some(first) = pieces.first_mut() {
+            first[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
+        }
+        pieces.push(rows);
+        Parts::new(pieces)
     }
 
     /// Copies one value from `input` to `out`, each string's text moved to `text`: every other
-    /// byte is copied as it stands, an object's names among them.
+    /// byte is copied as it stands, an object's names among them. Answers its size as
+    /// Convex measures it.
     fn value(
         input: &mut Reader<'_>,
         bytes: &[u8],
         out: &mut Vec<u8>,
-        text: &mut Vec<u8>,
-    ) -> Result<(), Refusal> {
+        text: &mut Chunks,
+    ) -> Result<usize, Refusal> {
         let at = input.at();
-        let Some(opened) = Self::item(input, bytes, out, text, at)? else {
-            return Ok(());
+        let (size, opened) = Self::item(input, bytes, out, text, at)?;
+        let Some(opened) = opened else {
+            return Ok(size);
         };
+        let mut size = size;
         // Each open array or object, with how many values it has left; an object's values each
         // follow their name.
         let mut open: Vec<(bool, usize)> = vec![opened];
@@ -478,55 +554,65 @@ impl Records {
             let named = *named;
             let at = input.at();
             if named {
-                input.slice()?;
+                size += input.slice()?.len() + 1;
             }
-            open.extend(Self::item(input, bytes, out, text, at)?);
+            let (item, opened) = Self::item(input, bytes, out, text, at)?;
+            size += item;
+            open.extend(opened);
         }
-        Ok(())
+        Ok(size)
     }
 
     /// Copies the value at `input`, from `at` (where its name starts, in an object), to `out`,
     /// a string's text moved to `text`; an array or object is copied up to its first value, and
-    /// answers whether its values are named and how many follow.
+    /// answers whether its values are named and how many follow. Answers the size
+    /// Convex measures for it, an array's or object's without its values.
     fn item(
         input: &mut Reader<'_>,
         bytes: &[u8],
         out: &mut Vec<u8>,
-        text: &mut Vec<u8>,
+        text: &mut Chunks,
         at: usize,
-    ) -> Result<Option<(bool, usize)>, Refusal> {
+    ) -> Result<(usize, Option<(bool, usize)>), Refusal> {
         let tag_at = input.at();
         let mut opened = None;
-        match input.byte()? {
+        let size = match input.byte()? {
             Tag::STRING => {
                 out.extend_from_slice(&bytes[at..input.at()]);
                 let string = input.slice()?;
                 Self::text(out, text, string);
-                return Ok(None);
+                return Ok((2 + string.len(), None));
             }
             Tag::INT64 => {
                 input.i64()?;
+                9
             }
             Tag::FLOAT64 => {
                 input.f64()?;
+                9
             }
-            Tag::BYTES => {
-                input.slice()?;
+            Tag::BYTES => 2 + input.slice()?.len(),
+            Tag::ARRAY => {
+                opened = Some((false, input.count()?));
+                2
             }
-            Tag::ARRAY => opened = Some((false, input.count()?)),
-            Tag::OBJECT => opened = Some((true, input.count()?)),
-            Tag::NULL | Tag::FALSE | Tag::TRUE | Tag::COMMIT_TS => {}
+            Tag::OBJECT => {
+                opened = Some((true, input.count()?));
+                2
+            }
+            Tag::COMMIT_TS => 9,
+            Tag::NULL | Tag::FALSE | Tag::TRUE => 1,
             _ => return Err(input.refusal_at(tag_at, "a value tag")),
-        }
+        };
         out.extend_from_slice(&bytes[at..input.at()]);
-        Ok(opened)
+        Ok((size, opened))
     }
 
     /// Writes a string's lengths to `out` and its text to `text`.
-    fn text(out: &mut Vec<u8>, text: &mut Vec<u8>, string: &[u8]) {
+    fn text(out: &mut Vec<u8>, text: &mut Chunks, string: &[u8]) {
         Self::count(out, string.len());
         Self::count(out, Self::units(string));
-        text.extend_from_slice(string);
+        text.push(string);
     }
 
     /// The UTF-16 code units of UTF-8 text: one for each scalar, two for one past the BMP.

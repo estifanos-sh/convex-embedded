@@ -179,14 +179,31 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            let prefix = keys.field_prefix(Place {
-                identity: &identity,
-                table,
-                row,
-                field,
-            })?;
-            Ok(keys.read(&prefix.meta)?.is_some())
+            let meta = keys.place(
+                crate::keyspace::table::Table::FieldMeta,
+                Place {
+                    identity: &identity,
+                    table,
+                    row,
+                    field,
+                },
+            )?;
+            let mut found = false;
+            keys.read_with(meta.as_bytes(), &mut |_| found = true)?;
+            Ok(found)
         })
+    }
+
+    /// Whether the store holds a meta for each of `fields` of each row `rows` names, row by row.
+    pub(super) fn fields_held_many(
+        &self,
+        table: &str,
+        rows: &[String],
+        fields: &[String],
+    ) -> Result<Vec<bool>, StorageError> {
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| keys.field_metas_held(&identity, table, rows, fields))
     }
 
     /// A collaborative field of a stored row as the device holds it: `FieldPending` when no page
@@ -206,14 +223,19 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         self.driver.keys(&mut |keys| {
-            let prefix = keys.field_prefix(Place {
+            let place = Place {
                 identity: &identity,
                 table,
                 row,
                 field,
-            })?;
+            };
+            // A resident field answers from its meta alone; only a field opened from the version
+            // read needs the prefixes of its other records.
             let bytes = keys
-                .read(&prefix.meta)?
+                .read(
+                    keys.place(crate::keyspace::table::Table::FieldMeta, place)?
+                        .as_bytes(),
+                )?
                 .ok_or_else(|| pending(table, row, field))?;
             let resident = (
                 std::sync::Arc::clone(&identity),
@@ -240,7 +262,7 @@ impl Txn<'_> {
                 .filter(|meta| meta.ready)
                 .ok_or_else(|| pending(table, row, field))?;
             let writer = keys.field_replica_read(&identity)?.writer;
-            Held::open(keys, &prefix, meta, writer)?.overlay()
+            Held::open(keys, &keys.field_prefix(place)?, meta, writer)?.overlay()
         })
     }
 }

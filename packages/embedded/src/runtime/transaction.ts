@@ -11,7 +11,7 @@ import type {
 import { Change } from "./change";
 import type { Core } from "./core";
 import { Writer } from "./database";
-import { materialize } from "./doc";
+import { Creation } from "./creation";
 import { Effects } from "./effects";
 import { Journal } from "./journal";
 import { Meter } from "./meter";
@@ -65,7 +65,6 @@ export class Staged {
   /** What the mutation left in each collaborative field it wrote, staged once its handler ends. */
   readonly fieldWrites: FieldWrite[] = [];
   private pendingCommitTs = 0;
-  private readonly freshKeys = new Set<string>();
   /** The rows `idMappings` names, so a mapping is looked up without scanning them. */
   private readonly mapped = new Set<string>();
 
@@ -114,9 +113,6 @@ export class Staged {
   insert(table: string, id: string): void {
     this.overlay(table).insert(id, true);
     this.journal.record(() => this.overlay(table).insert(id, false));
-    const key = rowKey(table, id);
-    this.freshKeys.add(key);
-    this.journal.record(() => this.freshKeys.delete(key));
   }
 
   /**
@@ -147,7 +143,7 @@ export class Staged {
 
   /** Whether this mutation inserted the row `id`. */
   fresh(table: string, id: string): boolean {
-    return this.freshKeys.has(rowKey(table, id));
+    return this.overlays.get(table)?.fresh(id) === true;
   }
 
   push<T>(list: T[], item: T): void {
@@ -171,9 +167,7 @@ export class Staged {
     const write = this.docWrites.get(table)?.get(id);
     overlay.write(
       id,
-      overlay.deleted.has(id)
-        ? undefined
-        : (this.deviceViews.get(table)?.get(id) ?? (write && materialize(write.input))),
+      overlay.deleted.has(id) ? undefined : (this.deviceViews.get(table)?.get(id) ?? write?.input),
     );
   }
 
@@ -212,6 +206,7 @@ export class Transaction {
   private readonly scopes = new Map<string, Staged>();
   private readonly journal = new Journal();
   readonly effects = new Effects(this.journal);
+  private readonly creation: Creation;
   /** What the whole transaction reads, writes and schedules, across every scope and nested call. */
   readonly meter: Meter;
 
@@ -220,6 +215,7 @@ export class Transaction {
     private readonly options: TransactionOptions,
   ) {
     this.meter = new Meter(core.store, this.journal);
+    this.creation = new Creation(core.store.clock);
   }
 
   writer(scope: RuntimeScope): Writer<GenericDataModel> {
@@ -230,6 +226,7 @@ export class Transaction {
         this.core.store,
         scope.schema,
         this.core.registry.ids,
+        this.creation,
         this.staged(scope),
         root ? this.options.tracker : undefined,
         this.options.placement === "local" ? "device" : "replicated",

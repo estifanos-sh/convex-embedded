@@ -77,6 +77,10 @@ function shipped(): Plugin {
         readFile(path).then(
           (body) => {
             response.setHeader("Content-Type", TYPES[extname(path)] ?? "application/octet-stream");
+            // As a host serves a build's hashed files: a restart takes them, and the code the
+            // browser compiled from them, from its caches, as a returning visitor does. Every
+            // run's profile is fresh, so no build reads another's.
+            response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
             response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
             response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
             response.setHeader("Cross-Origin-Resource-Policy", "same-origin");

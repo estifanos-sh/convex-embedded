@@ -1,4 +1,4 @@
-import { EmbeddedClient } from "../runtime/client";
+import { ProcessClient } from "../runtime/process";
 import { Artifact } from "../storage/artifact";
 import type { ConvexEmbeddedClientOptions as NodeClientOptions } from "../node/client";
 import { NativeHost } from "../node/host";
@@ -24,7 +24,7 @@ export interface ConvexEmbeddedClientOptions extends NodeClientOptions {
  * running functions.
  * @public
  */
-export class ConvexEmbeddedClient extends EmbeddedClient {
+export class ConvexEmbeddedClient extends ProcessClient {
   /**
    * Loads the native addon without opening the durable store.
    *

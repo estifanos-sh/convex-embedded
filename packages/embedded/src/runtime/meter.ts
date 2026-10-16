@@ -81,15 +81,24 @@ export class Meter {
   charge(cost: Partial<Usage>): void {
     for (const metric of Limit.METRICS) {
       const added = cost[metric];
-      if (added === undefined) continue;
-      const was = this.#used[metric];
-      (READS.has(metric) ? this.reads : this.journal)?.record(() => {
+      if (added !== undefined) this.spend(metric, added);
+    }
+    for (const metric of Limit.METRICS) if (cost[metric] !== undefined) this.check(metric);
+  }
+
+  /** Adds `added` to `metric`, its undo recorded only where a rewind or rollback may run it. */
+  private spend(metric: Metric, added: number): void {
+    const was = this.#used[metric];
+    const journal = READS.has(metric) ? this.reads : this.journal;
+    if (journal?.recording)
+      journal.record(() => {
         this.#used[metric] = was;
       });
-      this.#used[metric] = was + added;
-    }
-    for (const metric of Limit.METRICS)
-      if (cost[metric] !== undefined && this.#used[metric] > Limit.OF[metric]) Limit.refuse(metric);
+    this.#used[metric] = was + added;
+  }
+
+  private check(metric: Metric): void {
+    if (this.#used[metric] > Limit.OF[metric]) Limit.refuse(metric);
   }
 
   /** Refuses, spending nothing, when `cost` would carry a metric past its limit. */
@@ -107,8 +116,12 @@ export class Meter {
 
   /** A row an index read of `def` yielded, before any filter tests it. */
   read(def: TableDef, row: object): void {
-    if (!def.name.startsWith("_"))
-      this.charge({ documentsRead: 1, bytesRead: this.document(def, row) });
+    if (def.name.startsWith("_")) return;
+    const bytes = this.document(def, row);
+    this.spend("documentsRead", 1);
+    this.spend("bytesRead", bytes);
+    this.check("documentsRead");
+    this.check("bytesRead");
   }
 
   /**
@@ -117,7 +130,10 @@ export class Meter {
    */
   rows(def: TableDef, rows: number, bytes: number): void {
     if (def.name.startsWith("_")) return;
-    this.charge({ documentsRead: rows, bytesRead: bytes });
+    this.spend("documentsRead", rows);
+    this.spend("bytesRead", bytes);
+    this.check("documentsRead");
+    this.check("bytesRead");
   }
 
   /** The length of the hosted ids `def`'s rows hold, which a document is measured with. */
@@ -136,10 +152,12 @@ export class Meter {
     if (ids === undefined) this.points.set(table, (ids = new Set()));
     if (ids.has(id)) return;
     ids.add(id);
-    this.reads.record(() => {
-      ids.delete(id);
-    });
-    this.charge({ databaseQueries: 1 });
+    if (this.reads.recording)
+      this.reads.record(() => {
+        ids.delete(id);
+      });
+    this.spend("databaseQueries", 1);
+    this.check("databaseQueries");
   }
 
   /**

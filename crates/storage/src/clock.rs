@@ -14,13 +14,18 @@ const EPSILON: f64 = 1.0 / 64.0;
 /// A monotonic float-ms clock. Owned by the store.
 pub(crate) struct Clock {
     last: f64,
+    /// The reading the store's creation-time mark holds durably.
+    marked: f64,
 }
 
 impl Clock {
     /// Create a clock seeded at `0`.
     #[must_use]
     pub(crate) fn new() -> Self {
-        Self { last: 0.0 }
+        Self {
+            last: 0.0,
+            marked: 0.0,
+        }
     }
 
     /// Return the next creation time: `max(wall, last + EPSILON)`. Never goes backward. The wall is
@@ -45,6 +50,17 @@ impl Clock {
         if t > self.last {
             self.last = t;
         }
+    }
+
+    /// The reading the store's mark must take to cover every time the clock has given, or `None`
+    /// while it does.
+    pub(crate) fn unmarked(&self) -> Option<f64> {
+        (self.last > self.marked).then_some(self.last)
+    }
+
+    /// Notes that the store's mark durably holds `reading`.
+    pub(crate) fn mark(&mut self, reading: f64) {
+        self.marked = self.marked.max(reading);
     }
 }
 

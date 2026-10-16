@@ -1,3 +1,5 @@
+mod arena;
+mod chunks;
 pub mod clock;
 mod contract;
 mod data;

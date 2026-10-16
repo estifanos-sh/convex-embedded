@@ -1,25 +1,27 @@
-//! A file's bytes, kept once whatever holds them, in frozen tables outside every generation:
+//! What names a file's bytes, which lie in the arenas ([`crate::arena`]), in frozen tables
+//! outside every generation:
 //!
 //! - contents: `[FileContents][sha256]` → the content id its bytes lie under, their size, and
 //!   how many holds name it;
-//! - chunks: `[FileChunks][content][index]` → the bytes, `CHUNK` a chunk but the last;
-//! - stages: `[FileStages][content]` → empty, for a content a write is still streaming in, which
-//!   no content entry names yet;
+//! - bodies: `[FileBodies][content]` → the arena its records lie in, its size, and the runs of
+//!   records it spans;
 //! - holds: `[FileHolds][generation][identity][storage id]` → the sha256 of the bytes a file of
 //!   that generation and partition keeps;
-//! - the bootstrap key `next_content` → the next content id, never reused.
+//! - the bootstrap key `next_content` → the next content id, never reused;
+//! - the bootstrap key `arenas` → the active arena and the live bytes each arena's bodies span.
 //!
-//! A content entry's holder count is exactly the holds naming it, and its chunks exist only while
-//! its stage marker or its entry does, never both.
+//! A content entry's holder count is exactly the holds naming it, a body exists exactly while
+//! its content entry does, and an arena's live bytes are exactly what its bodies span.
 
-use super::key::Key;
 use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
+use crate::arena::Runs;
 use crate::error::StorageError;
 
 pub(crate) const NEXT_CONTENT_KEY: &str = "next_content";
+pub(crate) const ARENAS_KEY: &str = "arenas";
 
 /// What one content entry holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,23 +60,98 @@ impl Content {
     }
 }
 
+/// Where one content's records lie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Body {
+    pub(crate) arena: u8,
+    pub(crate) size: u64,
+    pub(crate) runs: Runs,
+}
+
+impl Body {
+    fn encode(&self) -> Vec<u8> {
+        let runs = self.runs.runs();
+        let mut packed = Vec::with_capacity(runs.len() * 12);
+        for (at, count) in runs {
+            packed.extend_from_slice(&at.to_be_bytes());
+            packed.extend_from_slice(&count.to_be_bytes());
+        }
+        Record::default()
+            .int(i64::from(self.arena))
+            .int(self.size.cast_signed())
+            .bytes(&packed)
+            .into_bytes()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        let arena = u8::try_from(values.int()?)
+            .ok()
+            .filter(|arena| *arena < 2)
+            .ok_or_else(|| invalid("a file body's arena"))?;
+        let size = values.int()?.cast_unsigned();
+        let packed = values.bytes()?;
+        let runs = packed
+            .chunks(12)
+            .map(|run| {
+                let at = run.get(..8).and_then(|at| <[u8; 8]>::try_from(at).ok());
+                let count = run
+                    .get(8..)
+                    .and_then(|count| <[u8; 4]>::try_from(count).ok());
+                at.zip(count)
+                    .map(|(at, count)| (u64::from_be_bytes(at), u32::from_be_bytes(count)))
+                    .ok_or_else(|| invalid("a file body's runs"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            arena,
+            size,
+            runs: Runs::new(runs),
+        })
+    }
+}
+
+/// The active arena, and the live bytes each arena's bodies span.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub(crate) active: u8,
+    pub(crate) live: [u64; 2],
+}
+
+impl Tally {
+    fn encode(self) -> Vec<u8> {
+        Record::default()
+            .int(i64::from(self.active))
+            .int(self.live[0].cast_signed())
+            .int(self.live[1].cast_signed())
+            .into_bytes()
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
+        let mut values = Values::new(bytes);
+        let active = u8::try_from(values.int()?)
+            .ok()
+            .filter(|arena| *arena < 2)
+            .ok_or_else(|| invalid("the active arena"))?;
+        Ok(Self {
+            active,
+            live: [values.int()?.cast_unsigned(), values.int()?.cast_unsigned()],
+        })
+    }
+
+    /// The tally's bytes, as the bootstrap table holds them.
+    pub(crate) fn bytes(self) -> Vec<u8> {
+        self.encode()
+    }
+}
+
 impl Keys<'_> {
     fn content_key(&self, sha256: &[u8; 32]) -> Vec<u8> {
         self.table(Table::FileContents).fixed(sha256).into_bytes()
     }
 
-    fn chunks_key(&self, content: u64) -> Key {
-        self.table(Table::FileChunks).fixed(&content.to_be_bytes())
-    }
-
-    fn chunk_key(&self, content: u64, index: u32) -> Vec<u8> {
-        self.chunks_key(content)
-            .fixed(&index.to_be_bytes())
-            .into_bytes()
-    }
-
-    fn stage_key(&self, content: u64) -> Vec<u8> {
-        self.table(Table::FileStages)
+    fn body_key(&self, content: u64) -> Vec<u8> {
+        self.table(Table::FileBodies)
             .fixed(&content.to_be_bytes())
             .into_bytes()
     }
@@ -91,15 +168,6 @@ impl Keys<'_> {
             .ordinal(self.ordinal(Kind::Identity, identity)?)
             .text(storage_id)
             .into_bytes())
-    }
-
-    /// The length of a chunk's key: every chunk key has it.
-    pub(crate) fn chunk_key_len() -> usize {
-        Self::table_at(Table::FileChunks, 0)
-            .fixed(&0u64.to_be_bytes())
-            .fixed(&0u32.to_be_bytes())
-            .as_bytes()
-            .len()
     }
 
     pub(crate) fn content_read(
@@ -122,8 +190,8 @@ impl Keys<'_> {
         self.delete(key);
     }
 
-    /// Mints the next content id and marks it a stage, in the same commit.
-    pub(crate) fn stage_open(&mut self) -> Result<u64, StorageError> {
+    /// Mints the next content id.
+    pub(crate) fn content_mint(&mut self) -> Result<u64, StorageError> {
         let next = self
             .bootstrap_read(NEXT_CONTENT_KEY)?
             .map(|bytes| {
@@ -134,61 +202,74 @@ impl Keys<'_> {
             .transpose()?
             .unwrap_or(1);
         self.bootstrap_write(NEXT_CONTENT_KEY, &(next + 1).to_be_bytes());
-        self.stage_write(next);
         Ok(next)
     }
 
-    pub(crate) fn stage_write(&mut self, content: u64) {
-        let key = self.stage_key(content);
-        self.write(key, Vec::new());
+    pub(crate) fn body_read(&mut self, content: u64) -> Result<Option<Body>, StorageError> {
+        let key = self.body_key(content);
+        let mut body = None;
+        self.read_with(&key, &mut |bytes| body = Some(Body::decode(bytes)))?;
+        body.transpose()
     }
 
-    pub(crate) fn stage_close(&mut self, content: u64) {
-        let key = self.stage_key(content);
+    pub(crate) fn body_write(&mut self, content: u64, body: &Body) {
+        let key = self.body_key(content);
+        self.write(key, body.encode());
+    }
+
+    pub(crate) fn body_delete(&mut self, content: u64) {
+        let key = self.body_key(content);
         self.delete(key);
     }
 
-    /// Every content a stage marker names: what store instances that ended were streaming in.
-    pub(crate) fn stages(&mut self) -> Result<Vec<u64>, StorageError> {
-        let prefix = self.table(Table::FileStages);
-        let mut out = Vec::new();
+    /// The first content past `after` whose body lies in `arena`, reading bodies until about
+    /// `bytes` of them; answers it, or the last content read when none was found, and whether
+    /// any body past it remains.
+    pub(crate) fn body_next(
+        &mut self,
+        arena: u8,
+        after: u64,
+        bytes: usize,
+    ) -> Result<(u64, Option<Body>, bool), StorageError> {
+        let table = self.table(Table::FileBodies);
+        let from = table.clone().fixed(&after.to_be_bytes()).into_bytes();
+        let mut last = after;
+        let mut found = None;
+        let mut read = 0usize;
+        let mut more = false;
         self.range(
-            &prefix,
-            None,
+            &table,
+            Some(&from),
             lsm::Order::Asc,
             usize::MAX,
-            &mut |mut fields, _| {
+            &mut |mut fields, value| {
+                if read >= bytes {
+                    more = true;
+                    return Ok(false);
+                }
                 let id =
-                    <[u8; 8]>::try_from(fields.fixed(8)?).map_err(|_| invalid("a stage id"))?;
-                out.push(u64::from_be_bytes(id));
+                    <[u8; 8]>::try_from(fields.fixed(8)?).map_err(|_| invalid("a content id"))?;
+                last = u64::from_be_bytes(id);
+                read = read.saturating_add(value.len() + 8);
+                let body = Body::decode(value)?;
+                if body.arena == arena {
+                    found = Some(body);
+                    more = true;
+                    return Ok(false);
+                }
                 Ok(true)
             },
         )?;
-        Ok(out)
+        Ok((last, found, more))
     }
 
-    pub(crate) fn chunk_write(&mut self, content: u64, index: u32, bytes: &[u8]) {
-        let key = self.chunk_key(content, index);
-        self.write(key, bytes.to_vec());
+    pub(crate) fn tally_read(&mut self) -> Result<Tally, StorageError> {
+        self.bootstrap_read(ARENAS_KEY)?
+            .map_or(Ok(Tally::default()), |bytes| Tally::decode(&bytes))
     }
 
-    /// Hands chunk `index` of `content` to `visit`, borrowed where the engine keeps it; answers
-    /// whether it exists. A file's chunks are read once and in order, so the engine's cache
-    /// passes them by.
-    pub(crate) fn chunk_read(
-        &mut self,
-        content: u64,
-        index: u32,
-        visit: &mut dyn FnMut(&[u8]),
-    ) -> Result<bool, StorageError> {
-        let key = self.chunk_key(content, index);
-        self.read_as(&key, lsm::Admit::Pass, visit)
-    }
-
-    /// Drops every chunk of `content`: one range deletion, whatever its size.
-    pub(crate) fn chunks_clear(&mut self, content: u64) {
-        let prefix = self.chunks_key(content);
-        self.clear(&prefix);
+    pub(crate) fn tally_write(&mut self, tally: Tally) {
+        self.bootstrap_write(ARENAS_KEY, &tally.encode());
     }
 
     pub(crate) fn hold_read(

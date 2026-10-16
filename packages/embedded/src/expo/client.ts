@@ -4,7 +4,7 @@ import * as Crypto from "expo-crypto";
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { EmbeddedClient } from "../runtime/client";
+import { ProcessClient } from "../runtime/process";
 import { ExpoCrypto } from "./crypto";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { ExpoRuntime, type NativeModule } from "./runtime";
@@ -33,7 +33,7 @@ export interface ConvexEmbeddedClientOptions {
  * the same database path.
  * @public
  */
-export class ConvexEmbeddedClient extends EmbeddedClient {
+export class ConvexEmbeddedClient extends ProcessClient {
   /**
    * Creates an Expo client without opening its SQLite store.
    *

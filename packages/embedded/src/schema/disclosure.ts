@@ -21,8 +21,8 @@ export interface Rows {
     at: readonly RowAt[],
     fields: readonly string[],
   ): readonly Record<string, unknown>[];
-  /** Those of `fields` the row holds. */
-  held(table: string, id: string, fields: readonly string[]): readonly string[];
+  /** Whether each row `ids` names holds each of `fields`, row by row in their order. */
+  held(table: string, ids: readonly string[], fields: readonly string[]): readonly boolean[];
 }
 
 /** Rows handed to the handler together, from one read: a first read of a field builds it in all. */
@@ -62,6 +62,8 @@ export class Disclosure {
   readonly #layouts = new WeakMap<readonly Declared[], readonly Root[]>();
   /** Each row handed out, by the object the handler received. */
   readonly #held = new WeakMap<object, Held>();
+  /** The optional collaborative fields each stored row holds unbuilt, by the row as read. */
+  readonly #holds = new WeakMap<object, ReadonlySet<string>>();
   /** Whether any row was handed out with accessors, so the result may hold one to settle. */
   #wrapped = false;
   #stale = false;
@@ -134,14 +136,8 @@ export class Disclosure {
     if (declared.length === 0 || typeof id !== "string" || typeof time !== "number") return fields;
     const rows = this.#rows;
     const roots = this.#roots(declared);
-    // A row the run did not build holds none of its collaborative fields' values, so the store
-    // says which optional ones it holds; a required one it always holds.
-    const unsure = roots
-      .filter(({ key, optional }) => optional && !Object.hasOwn(fields, key))
-      .flatMap(({ names }) => names);
-    const held = new Set(
-      unsure.length === 0 || rows === undefined ? [] : rows.held(table, id, unsure),
-    );
+    if (!this.#holds.has(fields)) this.holding(table, [fields], declared);
+    const held = this.#holds.get(fields) ?? NONE;
     const pending = new Map<string, readonly string[]>();
     for (const { key, names, optional } of roots) {
       const holds =
@@ -179,6 +175,46 @@ export class Disclosure {
     this.#wrapped = true;
     this.#held.set(row, { table, at: { id, time }, fields, pending, handed });
     return row;
+  }
+
+  /**
+   * Asks the store, in one read, which optional collaborative fields each of `documents` holds
+   * that it does not carry: a row the run did not build holds none of its collaborative fields'
+   * values, and a required one it always holds. A read hands every row it answered here before
+   * it watches one, so the rows a read answered together cost one read of the store, not one a
+   * row.
+   */
+  holding(
+    table: string,
+    documents: readonly Record<string, unknown>[],
+    declared: readonly Declared[],
+  ): void {
+    const rows = this.#rows;
+    if (rows === undefined || declared.length === 0) return;
+    const roots = this.#roots(declared);
+    const asked: Record<string, unknown>[] = [];
+    const ids: string[] = [];
+    const unsure = new Set<string>();
+    for (const document of documents) {
+      const id = document._id;
+      if (typeof id !== "string" || this.#holds.has(document)) continue;
+      const lacking = roots.filter(
+        ({ key, optional }) => optional && !Object.hasOwn(document, key),
+      );
+      if (lacking.length === 0) continue;
+      for (const { names } of lacking) for (const name of names) unsure.add(name);
+      asked.push(document);
+      ids.push(id);
+    }
+    if (asked.length === 0) return;
+    const fields = [...unsure];
+    const answer = rows.held(table, ids, fields);
+    for (const [at, document] of asked.entries()) {
+      this.#holds.set(
+        document,
+        new Set(fields.filter((_, index) => answer[at * fields.length + index] === true)),
+      );
+    }
   }
 
   /** Records `fields` of `table` read where the store read them for the handler, a filter's. */
@@ -299,6 +335,8 @@ export class Disclosure {
     return copy === undefined ? value : Object.isFrozen(value) ? Object.freeze(copy) : copy;
   }
 }
+
+const NONE: ReadonlySet<string> = new Set();
 
 /** The top-level field a dotted path starts at. */
 export function root(path: string): string {

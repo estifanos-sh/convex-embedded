@@ -32,6 +32,7 @@ class TypeScript:
         "value": "ConvexValue",
         "document": "ConvexValue",
         "bytes": "Uint8Array",
+        "records": "Uint8Array",
     }
     WRITE: ClassVar[dict[str, str]] = {
         "bool": "out.bool({0});",
@@ -44,6 +45,7 @@ class TypeScript:
         "value": "out.value({0});",
         "document": "out.value({0});",
         "bytes": "out.bytes({0});",
+        "records": "out.bytes({0});",
     }
     READ: ClassVar[dict[str, str]] = {
         "bool": "input.bool()",
@@ -56,6 +58,7 @@ class TypeScript:
         "value": "input.value()",
         "document": "input.value()",
         "bytes": "input.bytes()",
+        "records": "input.bytes()",
     }
     TRANSPORT: ClassVar[str] = """
 /** How a call reaches an artifact: its encoded request, answered by its encoded reply. */

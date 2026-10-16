@@ -37,14 +37,29 @@ import { commitTsPlaceholder } from "../lib/commit";
 import { Value, type RowData } from "./value";
 import type { Effects } from "./effects";
 import { System } from "./system";
+import type { Creation } from "./creation";
 
-/** A table as the runtime holds it: its definition and the id walk its document compiles to. */
-export type Table = TableDef & { readonly walk: Walk };
+/**
+ * A table as the runtime holds it: its definition, the id walk its document compiles to, and the
+ * validator its stored rows hold, every collaborative field optional.
+ */
+export type Table = TableDef & { readonly walk: Walk; readonly stored?: ValidatorJSON };
 
 export type Schema = Map<string, Table>;
 
 export function tables(schema: StoreSchema): Schema {
-  return new Map(schema.tables.map((t) => [t.name, { ...t, walk: Walk.compile(t.document) }]));
+  return new Map(
+    schema.tables.map((t) => [
+      t.name,
+      {
+        ...t,
+        walk: Walk.compile(t.document),
+        ...(t.document === undefined
+          ? {}
+          : { stored: ordinaryDocument(t.document, mergeFields(t)) }),
+      },
+    ]),
+  );
 }
 
 type StoreView = "replicated" | "device";
@@ -88,7 +103,18 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly disclosure?: Disclosure,
     protected readonly meter?: Meter,
   ) {
-    this.points = new Points(store);
+    this.points = new Points(store, (table, docs) => this.holding(table, docs));
+  }
+
+  /** The rows one point read answered, asked of the store at once which fields each holds. */
+  private holding(table: string, docs: readonly (StoredDoc | undefined)[]): void {
+    const declared = this.schema.get(table)?.mergeFields;
+    if (this.disclosure === undefined || !declared?.length) return;
+    this.disclosure.holding(
+      table,
+      docs.filter((doc) => doc !== undefined),
+      declared,
+    );
   }
 
   #system: System | undefined;
@@ -262,6 +288,7 @@ export class Writer<DM extends GenericDataModel>
     store: StoreBinding,
     schema: Schema,
     private readonly ids: Ids,
+    private readonly creation: Creation,
     private readonly writes: Staged = new Staged(),
     tracker?: ReadTracker,
     view: StoreView = "replicated",
@@ -327,7 +354,7 @@ export class Writer<DM extends GenericDataModel>
       );
     }
     assertMergeInitialValues(def, fields);
-    const creationTime = this.store.clock.read();
+    const creationTime = this.creation.next();
     writes.insert(def.name, id);
     if (view === "replicated") {
       writes.push(writes.freshIds, { table: def.name, id });
@@ -465,15 +492,14 @@ export class Writer<DM extends GenericDataModel>
   }
 
   private stage(
-    def: TableDef,
+    def: Table,
     id: string,
     visible: RowData,
     creationTime: number,
     options: { mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void {
     const { value: data, pending: pendingCommitTs } = visible;
-    if (def.document)
-      validateJson(data, ordinaryDocument(def.document, mergeFields(def)), def.name);
+    if (def.stored) validateJson(data, def.stored, def.name);
     const oversized = DocumentSize.refusal(
       visible.bytes +
         DocumentSize.id(this.meter?.hosted(def) ?? this.store.id.hosted.length(def.name)),

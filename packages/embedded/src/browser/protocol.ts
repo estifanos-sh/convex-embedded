@@ -74,7 +74,7 @@ export interface InitRequest {
 }
 
 /** The artifact's module an owner page compiled, handed over once it is ready. */
-export type ProgramImage = Pick<Program, "metadata" | "module" | "streamed">;
+export type ProgramImage = Pick<Program, "metadata" | "module">;
 
 /**
  * What the page sends the worker. A port method crosses as one `call` under its own path; the

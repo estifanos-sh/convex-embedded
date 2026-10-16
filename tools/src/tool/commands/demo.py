@@ -69,6 +69,7 @@ class Demo(Command):
         "EMBEDDED_LINEAR_ITEMS",
         "EMBEDDED_LINEAR_FILE_BYTES",
         "EMBEDDED_LINEAR_FILE_READS",
+        "EMBEDDED_LINEAR_PAGES",
     )
 
     @Command.line

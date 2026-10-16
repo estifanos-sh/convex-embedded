@@ -38,6 +38,11 @@ impl Value {
         Ok(value)
     }
 
+    /// The [`Self::size`] of the value `bytes` encode, read off them without building it.
+    pub fn measure(bytes: &[u8]) -> Result<usize, Refusal> {
+        Self::walk(&mut Reader::new(bytes), 0, false)
+    }
+
     pub fn write(&self, out: &mut Writer) {
         match self {
             Self::Null => out.byte(Tag::NULL),
@@ -201,12 +206,6 @@ impl Value {
             }
             _ => return Err(input.refusal_at(at, "a value tag")),
         })
-    }
-
-    /// Reads past one value without building it, answering its [`Self::size`]: a row's Convex
-    /// size is read off its bytes.
-    pub fn measure(input: &mut Reader<'_>) -> Result<usize, Refusal> {
-        Self::walk(input, 0, false)
     }
 
     fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {

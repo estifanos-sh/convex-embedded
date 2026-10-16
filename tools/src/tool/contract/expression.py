@@ -9,11 +9,24 @@ class Expression:
 
     `kind` is `scalar`, `named`, `list`, `map` or `option`; a wrapper carries the expression it
     wraps as `inner`, outermost first, so `Scalar[]?` is an option of a list of `Scalar`. A
-    `document` is a value the artifact keeps as the bytes it arrived in, never building it.
+    `document` is a value the artifact keeps as the bytes it arrived in, never building it, and
+    `records` is bytes an answer writes from the buffers a page's rows were built in.
     """
 
     SCALARS: ClassVar[frozenset[str]] = frozenset(
-        {"bool", "flag", "u32", "i64", "f64", "bigint", "str", "bytes", "value", "document"},
+        {
+            "bool",
+            "flag",
+            "u32",
+            "i64",
+            "f64",
+            "bigint",
+            "str",
+            "bytes",
+            "records",
+            "value",
+            "document",
+        },
     )
     NAME: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z][A-Za-z0-9]*")
     SUFFIXES: ClassVar[dict[str, str]] = {"[]": "list", "{}": "map", "?": "option"}

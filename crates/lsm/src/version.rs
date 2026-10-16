@@ -7,15 +7,13 @@ use std::sync::Arc;
 
 use crate::engine::{Admit, Order};
 use crate::filter;
+use crate::frame::length;
 use crate::frame::{Item, Source};
-use crate::memtable::Memtable;
+use crate::memtable::{Entries, Memtable};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges};
-use crate::segment::{Reach, Run, Segment};
+use crate::segment::{Reach, Reader, Run, Segment};
 use crate::Error;
-
-/// What a fold's walk hands each entry to, its value `None` for a deletion: whether to go on.
-pub(crate) type Fold<'a> = dyn FnMut(&[u8], Option<&[u8]>) -> Result<bool, Error> + 'a;
 
 /// A range deletion `[lower, upper)` and the stamp of its operation.
 type Deletion = (Box<[u8]>, Box<[u8]>, u64);
@@ -98,26 +96,8 @@ impl Mem {
         }
     }
 
-    /// Every entry past `lower` (all with `None`), ascending, its value `None` for a deletion,
-    /// until `visit` answers false, as a fold writes them: the newest version of each key, read
-    /// into buffers the walk reuses.
-    pub(crate) fn walk(&self, lower: Option<&[u8]>, visit: &mut Fold<'_>) -> Result<(), Error> {
-        let memtable = &*self.memtable;
-        let ranges = &*self.ranges;
-        let mut value = Vec::new();
-        memtable.walk(lower, u64::MAX, &mut |key, spot| {
-            let (at, write) = memtable.stamp(spot);
-            if !write || ranges.hides(key, at) {
-                return visit(key, None);
-            }
-            value.clear();
-            memtable.value(spot, &mut value);
-            visit(key, Some(&value))
-        })
-    }
-
-    /// Its entries a reader at `stamp` sees within the bounds, each as an owned key and value,
-    /// `None` for a deletion.
+    /// Its entries a reader at `stamp` sees within the bounds, `None` for a deletion, copied out
+    /// a run at a time into buffers the source reuses.
     pub(crate) fn source<'a>(
         &'a self,
         lower: Bound<&'a [u8]>,
@@ -125,21 +105,115 @@ impl Mem {
         descending: bool,
         stamp: u64,
     ) -> Source<'a> {
-        let memtable = &*self.memtable;
-        let ranges = &*self.ranges;
-        Box::new(
-            memtable
-                .range(lower, upper, descending, stamp)
-                .map(move |(key, spot)| {
-                    let (at, write) = memtable.stamp(spot);
-                    if !write || ranges.hides(&key, at) {
-                        return Ok(Item::Owned(key, None));
-                    }
-                    let mut value = Vec::with_capacity(memtable.value_len(spot));
-                    memtable.value(spot, &mut value);
-                    Ok(Item::Owned(key, Some(value)))
-                }),
-        )
+        Box::new(Copies {
+            entries: self.memtable.range(lower, upper, descending, stamp),
+            mem: self,
+            current: None,
+            spare: None,
+            at: 0,
+            take: 1,
+        })
+    }
+}
+
+/// Bytes of entries a memtable source copies out at most at once: about a segment block's.
+const COPIED: usize = 4 * 1024;
+
+/// Entries a memtable source copied out together: each key and then its value, end to end, which
+/// the items handing them out read in place.
+#[derive(Default)]
+pub(crate) struct Copied {
+    bytes: Vec<u8>,
+    slots: Vec<Slot>,
+}
+
+/// Where one entry lies in a run's bytes: its key from `start` to `key`, then its value up to
+/// `value`, `None` for a deletion.
+struct Slot {
+    start: u32,
+    key: u32,
+    value: Option<u32>,
+}
+
+impl Copied {
+    pub(crate) fn key(&self, at: usize) -> &[u8] {
+        let slot = &self.slots[at];
+        &self.bytes[slot.start as usize..slot.key as usize]
+    }
+
+    pub(crate) fn value(&self, at: usize) -> Option<&[u8]> {
+        let slot = &self.slots[at];
+        Some(&self.bytes[slot.key as usize..slot.value? as usize])
+    }
+}
+
+/// A memtable's entries copied out a run at a time. A run takes twice the entries of the one
+/// before, up to `COPIED` bytes, so a short scan copies about what it reads; and it fills the
+/// buffers of the run before the last once nothing reads them, so a long walk, a fold's, copies
+/// every entry without allocating.
+struct Copies<'a> {
+    entries: Entries<'a>,
+    mem: &'a Mem,
+    current: Option<Arc<Copied>>,
+    /// The run before, whose buffers the next run reuses once no item holds them.
+    spare: Option<Arc<Copied>>,
+    /// The slot of `current` handed out next.
+    at: usize,
+    /// Entries the next run takes at most.
+    take: usize,
+}
+
+impl Copies<'_> {
+    fn fill(&mut self, copied: &mut Copied) {
+        let memtable = &*self.mem.memtable;
+        let ranges = &*self.mem.ranges;
+        copied.bytes.clear();
+        copied.slots.clear();
+        while copied.slots.len() < self.take && copied.bytes.len() < COPIED {
+            let start = copied.bytes.len();
+            let Some(spot) = self.entries.next_into(&mut copied.bytes) else {
+                break;
+            };
+            let key = copied.bytes.len();
+            let (at, write) = memtable.stamp(spot);
+            let value = if !write || ranges.hides(&copied.bytes[start..key], at) {
+                None
+            } else {
+                memtable.value(spot, &mut copied.bytes);
+                Some(length(copied.bytes.len()))
+            };
+            copied.slots.push(Slot {
+                start: length(start),
+                key: length(key),
+                value,
+            });
+        }
+        self.take = self.take.saturating_mul(2);
+    }
+}
+
+impl<'a> Iterator for Copies<'a> {
+    type Item = Result<Item<'a>, Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let held = self.current.as_ref().map_or(0, |copied| copied.slots.len());
+        if self.at == held {
+            let mut run = self.spare.take().unwrap_or_default();
+            if Arc::get_mut(&mut run).is_none() {
+                run = Arc::default();
+            }
+            if let Some(copied) = Arc::get_mut(&mut run) {
+                self.fill(copied);
+            }
+            self.spare = self.current.replace(run);
+            self.at = 0;
+        }
+        let current = self.current.as_ref()?;
+        if self.at == current.slots.len() {
+            return None;
+        }
+        self.at += 1;
+        Some(Ok(Item::Copied(Arc::clone(current), self.at - 1)))
     }
 }
 
@@ -268,15 +342,19 @@ impl Version {
             return Ok(());
         }
         let descending = order == Order::Desc;
+        let mut readers: Vec<Reader> = self
+            .segments
+            .iter()
+            .map(|_| Reader::new(self.segments.len()))
+            .collect();
         let mut sources = vec![ordered(overlay, lower, upper, descending)];
         let mut ranges = vec![&overlay.ranges];
         for mem in self.mems() {
             sources.push(mem.source(lower, upper, descending, self.stamp));
             ranges.push(&mem.ranges.merged);
         }
-        let readahead = Segment::readahead(self.segments.len());
-        for segment in self.segments.iter() {
-            sources.push(segment.range(lower, upper, descending, readahead, admit));
+        for (segment, reader) in self.segments.iter().zip(readers.iter_mut()) {
+            sources.push(segment.range(lower, upper, descending, reader, admit));
             ranges.push(segment.ranges());
         }
         let mut visited = 0;

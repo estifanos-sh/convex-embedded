@@ -1,5 +1,6 @@
 import type { OpenTelemetry } from "../runtime/otel";
-import { EmbeddedClient, type ConvexModules } from "../runtime/client";
+import type { ConvexModules } from "../runtime/client";
+import { ProcessClient } from "../runtime/process";
 import type { EmbeddedSchema } from "../schema/define";
 import { NativeHost } from "./host";
 
@@ -38,7 +39,7 @@ export interface ConvexEmbeddedClientOptions {
  * running functions.
  * @public
  */
-export class ConvexEmbeddedClient extends EmbeddedClient {
+export class ConvexEmbeddedClient extends ProcessClient {
   /**
    * Loads the native addon without opening the durable store.
    *

@@ -36,6 +36,7 @@ class Rust:
         "value": "Value",
         "document": "&'a [u8]",
         "bytes": "Vec<u8>",
+        "records": "Parts",
     }
     WRITE: ClassVar[dict[str, str]] = {
         "bool": "out.bool(*{0})",
@@ -48,6 +49,7 @@ class Rust:
         "value": "Value::write({0}, out)",
         "document": "out.raw({0})",
         "bytes": "out.bytes({0})",
+        "records": "Parts::encode({0}, out)",
     }
     READ: ClassVar[dict[str, str]] = {
         "bool": "input.bool()",
@@ -60,7 +62,10 @@ class Rust:
         "value": "Value::read(input)",
         "document": "Value::span(input)",
         "bytes": "input.bytes()",
+        "records": "Parts::decode(input)",
     }
+    # A store operation borrows its bytes from the call they arrived in rather than copying them.
+    BORROWED: ClassVar[dict[str, tuple[str, str]]] = {"bytes": ("&[u8]", "input.slice()?")}
     binding: Binding
 
     @staticmethod
@@ -131,6 +136,12 @@ class Rust:
             case _:
                 inner = self.write(expression.wrapped, item, depth + 1)
                 return f"out.option({place}.as_ref(), &mut |out, {item}| {{ {inner}; }})"
+
+    def parameter(self, expression: Expression) -> tuple[str, str]:
+        """Return a store operation's argument type and the statement reading it from its call."""
+        if expression.kind == "scalar" and expression.name in self.BORROWED:
+            return self.BORROWED[expression.name]
+        return self.type(expression, "'_"), self.read(expression)
 
     def read(self, expression: Expression) -> str:
         return f"{self.result(expression)}?"
@@ -342,10 +353,32 @@ class Rust:
             case _:
                 return self.enum(shape, writes=writes, reads=reads)
 
+    @staticmethod
+    def streamed(operation: Operation) -> bool:
+        """Whether a store operation answers bytes or nothing.
+
+        Its handler hands them to a sink that writes them straight into the reply, so they are
+        copied once, from where the store reads them.
+        """
+        returns = operation.returns
+        return (
+            returns is not None
+            and returns.kind == "option"
+            and returns.wrapped.kind == "scalar"
+            and returns.wrapped.name == "bytes"
+        )
+
     def signature(self, operation: Operation, *, awaited: bool = False) -> str:
         args = "".join(
-            f", {self.field(n)}: {self.type(e, chr(39) + '_')}" for n, e in operation.args
+            f", {self.field(n)}: "
+            + (self.type(e, chr(39) + "_") if awaited else self.parameter(e)[0])
+            for n, e in operation.args
         )
+        if not awaited and self.streamed(operation):
+            return (
+                f"fn {self.snake(operation.path)}(&self{args}, bytes: &mut dyn FnMut(&[u8])) "
+                "-> Result<(), Failure>"
+            )
         returns = "()" if operation.returns is None else self.type(operation.returns)
         result = f"Result<{returns}, Failure>"
         if awaited:
@@ -355,7 +388,7 @@ class Rust:
     def reply(self, operation: Operation, result: str) -> str:
         """Return the expression encoding `result`, the handler's answer, as the reply."""
         if operation.returns is None:
-            return f"Reply::done({result})"
+            return f"Reply::done({result}).into()"
         write = self.write(operation.returns, "&value", 1)
         return (
             f"match {result} {{\n"
@@ -364,22 +397,34 @@ class Rust:
             "                };\n"
             "                let mut size = Writer::measure();\n"
             "                encode(&mut size);\n"
-            "                let mut reply = Reply::ok(size.size());\n"
-            "                encode(&mut reply);\n                reply.finish()\n            }\n"
-            "            Err(failure) => Reply::failed(failure),\n        }"
+            "                let mut reply = Reply::sized(&size);\n"
+            "                encode(&mut reply);\n                reply.message()\n            }\n"
+            "            Err(failure) => Reply::failed(failure).into(),\n        }"
         )
 
     def handler(self, operation: Operation) -> str:
         """Return one store operation's answer: its arguments decoded, the call, its reply."""
-        reads = "".join(f"    let {self.local(n)} = {self.read(e)};\n" for n, e in operation.args)
+        reads = "".join(
+            f"    let {self.local(n)} = {self.parameter(e)[1]};\n" for n, e in operation.args
+        )
         names = ", ".join(self.local(name) for name, _ in operation.args)
-        call = f"handler.{self.snake(operation.path)}({names})"
-        return (
+        head = (
             "#[inline(never)]\n"
             f"fn answer_{self.snake(operation.path)}<H: Handler>(\n"
-            "    handler: &H,\n    input: &mut Reader<'_>,\n) -> Result<Vec<u8>, Refusal> {\n"
-            f"{reads}    input.finish()?;\n    Ok({self.reply(operation, call)})\n}}\n\n"
+            "    handler: &H,\n    input: &mut Reader<'_>,\n) -> Result<Message, Refusal> {\n"
+            f"{reads}    input.finish()?;\n"
         )
+        if self.streamed(operation):
+            sink = "&mut |bytes| {\n        reply = Some(Reply::some(bytes));\n    }"
+            return (
+                f"{head}    let mut reply = None;\n"
+                f"    let answered = handler.{self.snake(operation.path)}({names}, {sink});\n"
+                "    Ok(match answered {\n"
+                "        Ok(()) => reply.unwrap_or_else(Reply::none).into(),\n"
+                "        Err(failure) => Reply::failed(failure).into(),\n    })\n}\n\n"
+            )
+        call = f"handler.{self.snake(operation.path)}({names})"
+        return f"{head}    Ok({self.reply(operation, call)})\n}}\n\n"
 
     @staticmethod
     def numbers(numbers: list[int]) -> str:
@@ -412,13 +457,14 @@ class Rust:
             "pub fn mode(op: u64) -> Option<Mode> {\n    Some(match op {\n"
             f"{modes}        _ => return None,\n    }})\n}}\n\n"
             "/// The reply `handler` gives the store call `request` encodes.\n"
-            "pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {\n"
+            "pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {\n"
             "    let mut input = Reader::new(request);\n"
             "    let answered = match input.u64() {\n"
             "        Err(refusal) => Err(refusal),\n"
             "        Ok(op) => match op {\n"
             f"{arms}            _ => Err(Refusal::operation()),\n"
-            "        },\n    };\n    answered.unwrap_or_else(Reply::refused)\n}\n\n"
+            "        },\n    };\n"
+            "    answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())\n}\n\n"
             + "".join(self.handler(op) for op in operations)
         )
 
@@ -438,7 +484,7 @@ class Rust:
         )
         replies = "".join(
             f"fn reply_{self.snake(op.path)}(result: Result<"
-            f"{'()' if op.returns is None else self.type(op.returns)}, Failure>) -> Vec<u8> {{\n"
+            f"{'()' if op.returns is None else self.type(op.returns)}, Failure>) -> Message {{\n"
             f"    {self.reply(op, 'result')}\n}}\n\n"
             for op in operations
         )
@@ -455,7 +501,7 @@ class Rust:
             f"{reads}            _ => return Err(Refusal::operation()),\n        }};\n"
             "        input.finish()?;\n        Ok(call)\n    }\n\n"
             "    /// The encoded reply `remote` gives this call, once it settles.\n"
-            "    pub async fn answer<R: Remote>(self, remote: &R) -> Vec<u8> {\n"
+            "    pub async fn answer<R: Remote>(self, remote: &R) -> Message {\n"
             f"        match self {{\n{answers}        }}\n    }}\n}}\n\n{replies}"
         )
 
@@ -548,8 +594,9 @@ class Rust:
         return (
             f"{self.HEADER}"
             "use std::collections::BTreeMap;\nuse std::future::Future;\n\n"
-            "use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};\n"
-            "use crate::FRAME;\n\n"
+            "use crate::FRAME;\n"
+            "use crate::{Failure, HostPort, Message, Mode, Parts, Reader, Refusal, Reply, Value, "
+            "Writer};\n\n"
             f"{shapes}\n"
             f"{self.store(store)}\n{self.remote(remote)}\n{self.host(list(binding.host))}"
         )

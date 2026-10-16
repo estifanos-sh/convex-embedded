@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::arena::Arenas;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::names::Names;
@@ -50,7 +51,7 @@ const CACHE: usize = 32 * 1024 * 1024;
 const SLOTS: usize = 48;
 
 /// Bytes of engine work one frame of a host's step budget stands for.
-const FRAME: u64 = 2048;
+pub(crate) const FRAME: u64 = 2048;
 
 /// The file system a store opens over.
 pub(crate) use lsm::Io as Files;
@@ -59,6 +60,8 @@ pub(crate) use lsm::Io as Files;
 /// transaction, or alone in one committed at once.
 pub(crate) struct Driver {
     engine: Arc<lsm::Engine>,
+    /// The arenas a file's bytes lie in, two files of the same pool beside the engine's.
+    arenas: Arenas,
     open: Guarded<Open>,
     names: Guarded<Names>,
     generation: AtomicI64,
@@ -78,11 +81,11 @@ impl Driver {
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
         let io = Self::io(path)?;
         if path.starts_with(":memory:") {
-            return Self::open_on(path, io);
+            return Self::open_on(path, &io);
         }
         // The pool is the store's alone, so its files are named for no path: a store's pool
         // copied to another path, as a crash image is, opens as the same store.
-        Self::named(io, "store")
+        Self::named(&io, "store")
     }
 
     fn io(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
@@ -164,20 +167,25 @@ impl Driver {
         path.rsplit(['/', '\\']).next().unwrap_or(path)
     }
 
-    pub(crate) fn open_on(path: &str, io: Arc<dyn lsm::Io>) -> Result<Self, StorageError> {
+    pub(crate) fn open_on(path: &str, io: &Arc<dyn lsm::Io>) -> Result<Self, StorageError> {
         Self::named(io, Self::name(path))
     }
 
-    fn named(io: Arc<dyn lsm::Io>, name: &str) -> Result<Self, StorageError> {
-        let engine =
-            lsm::Engine::open_with(io, name, Self::options()).map_err(|error| match error {
-                lsm::Error::Corrupt { .. } => {
-                    StorageError::IncompatibleStore(format!("{error}; the store was preserved"))
+    fn named(io: &Arc<dyn lsm::Io>, name: &str) -> Result<Self, StorageError> {
+        // The engine's open frees the slots of files a crash left before the arenas take theirs.
+        let opened =
+            lsm::Engine::open_with(Arc::clone(io), name, Self::options()).map_err(|error| {
+                match error {
+                    lsm::Error::Corrupt { .. } => {
+                        StorageError::IncompatibleStore(format!("{error}; the store was preserved"))
+                    }
+                    other => engine(other),
                 }
-                other => engine(other),
             })?;
+        let arenas = Arenas::open(io.as_ref(), name).map_err(engine)?;
         Ok(Self {
-            engine: Arc::new(engine),
+            engine: Arc::new(opened),
+            arenas,
             open: Guarded::new(Open { txn: None }),
             names: Guarded::new(Names::default()),
             generation: AtomicI64::new(0),
@@ -192,6 +200,7 @@ impl Driver {
         lsm::Options {
             backlog: BACKLOG,
             cache: CACHE,
+            reserved: 2,
             ..lsm::Options::default()
         }
     }
@@ -215,8 +224,10 @@ impl Driver {
         self.generation.store(generation, Ordering::Release);
     }
 
-    /// Asks the engine's maintenance machine whether the host should run a step: the step's
-    /// budget in frames, or nothing.
+    /// Asks the engine's maintenance machine whether the host should run a step, and the
+    /// arenas when it does not: the step's budget in frames, or nothing. The arenas hand out one
+    /// step at a time, as the engine does, while something may want cleaning or cleaning is
+    /// under way.
     pub(crate) fn wake(&self, wake: lsm::Wake) -> Result<Option<u64>, StorageError> {
         self.live()?;
         let next = self
@@ -224,10 +235,20 @@ impl Driver {
             .maintenance()
             .wake(wake)
             .map_err(|error| self.failed(error))?;
-        Ok(match next {
-            lsm::Next::None => None,
-            lsm::Next::Step { budget } => Some((budget as u64).div_ceil(FRAME).max(1)),
-        })
+        if let lsm::Next::Step { budget } = next {
+            return Ok(Some((budget as u64).div_ceil(FRAME).max(1)));
+        }
+        let mut cleaning = self.arenas.cleaning.lock();
+        if !cleaning.due() || (cleaning.stepping && wake == lsm::Wake::Commit) {
+            return Ok(None);
+        }
+        cleaning.stepping = true;
+        Ok(Some((self.step_bytes() as u64).div_ceil(FRAME).max(1)))
+    }
+
+    /// The arenas a file's bytes lie in.
+    pub(crate) const fn arenas(&self) -> &Arenas {
+        &self.arenas
     }
 
     /// Wakes the machine after a commit, keeping the step it hands out for a host to take. A
@@ -292,7 +313,7 @@ impl Driver {
 
     /// An engine error, ending the instance when the engine ended: a failed sync, not a
     /// withdrawn write.
-    fn failed(&self, error: lsm::Error) -> StorageError {
+    pub(crate) fn failed(&self, error: lsm::Error) -> StorageError {
         if matches!(
             error,
             lsm::Error::Indeterminate | lsm::Error::Ended | lsm::Error::Closing

@@ -2054,10 +2054,18 @@ function requestDocShapeRead(out: Writer, shape: number): void {
   out.u32(25);
   out.u32(shape);
 }
-function requestDocHeld(out: Writer, table: string, id: string, fields: readonly string[]): void {
+function requestDocHeld(
+  out: Writer,
+  table: string,
+  ids: readonly string[],
+  fields: readonly string[],
+): void {
   out.u32(26);
   out.str(table);
-  out.str(id);
+  out.count(ids.length);
+  for (const v0 of ids) {
+    out.str(v0);
+  }
   out.count(fields.length);
   for (const v0 of fields) {
     out.str(v0);
@@ -2554,7 +2562,7 @@ export interface NativeDoc {
     merge: readonly string[],
   ): Page;
   shapeRead(shape: number): string[];
-  held(table: string, id: string, fields: readonly string[]): string[];
+  held(table: string, ids: readonly string[], fields: readonly string[]): boolean[];
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpec): Promise<Page>;
   planRead(spec: PlanSpec): Promise<PlanPage>;
@@ -2596,11 +2604,11 @@ class DocCalls implements NativeDoc {
       input.list(() => input.str()),
     );
   }
-  held(table: string, id: string, fields: readonly string[]): string[] {
+  held(table: string, ids: readonly string[], fields: readonly string[]): boolean[] {
     const out = new Writer();
-    requestDocHeld(out, table, id, fields);
+    requestDocHeld(out, table, ids, fields);
     return Reader.reply(this.transport.callSync(out.finish()), (input) =>
-      input.list(() => input.str()),
+      input.list(() => input.bool()),
     );
   }
   async versionRead(table: string, id: string): Promise<number | null> {

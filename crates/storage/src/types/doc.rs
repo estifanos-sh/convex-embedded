@@ -43,6 +43,12 @@ impl ColValue {
 
     /// Appends [`Self::encode_key`]'s key to `out`.
     pub(crate) fn write_key(&self, out: &mut Vec<u8>) {
+        self.write_key_in(out, None);
+    }
+
+    /// Appends the key of this value in a column whose text is keyed as `ids` says
+    /// ([`Self::write_text_in`]).
+    pub(crate) fn write_key_in(&self, out: &mut Vec<u8>, ids: Option<&str>) {
         match self {
             ColValue::Undefined => out.push(0x00),
             ColValue::Null => out.push(0x01),
@@ -63,20 +69,118 @@ impl ColValue {
                 out.extend_from_slice(&key.to_be_bytes());
             }
             ColValue::Bool(b) => out.extend_from_slice(&[0x04, u8::from(*b)]),
-            ColValue::Text(s) => Self::write_text(out, s.as_bytes()),
+            ColValue::Text(s) => Self::write_text_in(out, s.as_bytes(), ids),
         }
     }
 
     /// Appends the key of text whose UTF-8 is `text`.
     pub(crate) fn write_text(out: &mut Vec<u8>, text: &[u8]) {
-        out.push(0x05);
+        out.push(TEXT);
         out.extend_from_slice(text);
+    }
+
+    /// Appends the key of text whose UTF-8 is `text` in a column whose values the schema types as
+    /// ids of the table `ids` names, or as [`Self::write_text`] keys it when `ids` is `None`.
+    ///
+    /// Every id the store holds for that table is the one shape its runtime mints,
+    /// `<table>|<32 lowercase hex>`, so the column keys one as its sixteen bytes after a tag:
+    /// those texts share their prefix and their length, and hex digits order as their nibbles
+    /// do, so the bytes order as the texts. Any other text is keyed so that it sorts among them
+    /// exactly where it sorts as text, whatever it holds: below every id, its text after a lower
+    /// tag; above every id, after a higher one; and between two, the bytes of the id just below
+    /// it, then a byte above the column's end, then the text past the prefix, which orders the
+    /// texts that fall between the same two ids.
+    pub(crate) fn write_text_in(out: &mut Vec<u8>, text: &[u8], ids: Option<&str>) {
+        let Some(table) = ids else {
+            return Self::write_text(out, text);
+        };
+        let prefix = table.bytes().chain(std::iter::once(b'|'));
+        let Some(rest) = text
+            .strip_prefix(table.as_bytes())
+            .and_then(|rest| rest.strip_prefix(b"|"))
+        else {
+            let below = text.iter().copied().cmp(prefix).is_lt();
+            out.push(if below { TEXT } else { ABOVE });
+            out.extend_from_slice(text);
+            return;
+        };
+        match Self::below_id(rest) {
+            Some(Placed::Id(bits)) => {
+                out.push(MINTED);
+                out.extend_from_slice(&bits.to_be_bytes());
+            }
+            Some(Placed::After(bits)) => {
+                out.push(MINTED);
+                out.extend_from_slice(&bits.to_be_bytes());
+                out.push(BETWEEN);
+                out.extend_from_slice(rest);
+            }
+            None => {
+                out.push(TEXT);
+                out.extend_from_slice(text);
+            }
+        }
+    }
+
+    /// Where the text `rest`, read after an id's prefix, sorts among the 32-digit lowercase hex
+    /// suffixes as their 128-bit values: one of them, just after one, or `None` below every one.
+    fn below_id(rest: &[u8]) -> Option<Placed> {
+        let digits = rest
+            .iter()
+            .take(ID_DIGITS + 1)
+            .take_while(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            .count();
+        let held = digits.min(ID_DIGITS);
+        let value = rest[..held].iter().fold(0u128, |value, &byte| {
+            let nibble = match byte {
+                b'0'..=b'9' => byte - b'0',
+                _ => byte - b'a' + 10,
+            };
+            value << 4 | u128::from(nibble)
+        });
+        if held == ID_DIGITS {
+            return Some(if rest.len() == ID_DIGITS {
+                Placed::Id(value)
+            } else {
+                Placed::After(value)
+            });
+        }
+        // The suffixes that start with the digits held lie in one run: past them `rest` holds a
+        // byte that is no lowercase hex digit, or ends. Below the run, it follows the suffix just
+        // before the run; above it, the run's last; between its digits and its letters, the last
+        // suffix whose next digit is a numeral.
+        let free = 4 * (ID_DIGITS - held);
+        let low = value
+            .checked_shl(u32::try_from(free).unwrap_or(u32::MAX))
+            .unwrap_or(0);
+        let fill = |bits: usize| {
+            u128::MAX
+                .checked_shr(u32::try_from(128 - bits).unwrap_or(u32::MAX))
+                .unwrap_or(0)
+        };
+        match rest.get(held) {
+            None => low.checked_sub(1).map(Placed::After),
+            Some(&byte) if byte < b'0' => low.checked_sub(1).map(Placed::After),
+            Some(&byte) if byte < b'a' => {
+                Some(Placed::After(low | 9 << (free - 4) | fill(free - 4)))
+            }
+            Some(_) => Some(Placed::After(low | fill(free))),
+        }
     }
 
     /// Inverse of [`ColValue::encode_key`]; reconstructs the value from a stored order key so the
     /// store can mint cursors from the last row of a page.
     #[must_use]
     pub fn decode_key(bytes: &[u8]) -> Option<ColValue> {
+        Self::decode_key_in(bytes, None)
+    }
+
+    /// Inverse of [`Self::write_key_in`] for a column whose text is keyed as `ids` says.
+    #[must_use]
+    pub fn decode_key_in(bytes: &[u8], ids: Option<&str>) -> Option<ColValue> {
+        if let (Some(table), Some(&(MINTED | ABOVE))) = (ids, bytes.first()) {
+            return Self::decode_id(bytes, table).map(ColValue::Text);
+        }
         match bytes.first()? {
             0x00 => Some(ColValue::Undefined),
             0x01 => Some(ColValue::Null),
@@ -102,11 +206,55 @@ impl ColValue {
             _ => None,
         }
     }
+
+    /// The text a key [`Self::write_text_in`] wrote for an id column of `table` holds after its
+    /// `MINTED` or `ABOVE` tag.
+    fn decode_id(bytes: &[u8], table: &str) -> Option<String> {
+        let (&tag, rest) = bytes.split_first()?;
+        if tag == ABOVE {
+            return std::str::from_utf8(rest).ok().map(str::to_owned);
+        }
+        let (bits, past) = rest.split_at_checked(16)?;
+        let mut text = String::with_capacity(table.len() + 1 + ID_DIGITS);
+        text.push_str(table);
+        text.push('|');
+        match past.split_first() {
+            None => {
+                for &byte in bits {
+                    value::Hex::push(&mut text, byte);
+                }
+            }
+            Some((&BETWEEN, tail)) => text.push_str(std::str::from_utf8(tail).ok()?),
+            Some(_) => return None,
+        }
+        Some(text)
+    }
+}
+
+/// The tag of a text's key, and in an id column of a text below every id.
+const TEXT: u8 = 0x05;
+/// In an id column, the tag of an id's sixteen bytes, and of a text between two ids.
+const MINTED: u8 = 0x06;
+/// In an id column, the tag of a text above every id.
+const ABOVE: u8 = 0x07;
+/// In an id column, the byte between the id just below a text and the text, above the end of a
+/// column's key.
+const BETWEEN: u8 = 0x01;
+/// The hex digits after an id's prefix.
+const ID_DIGITS: usize = 32;
+
+/// Where a text sorts among the suffixes of an id column's ids.
+enum Placed {
+    /// It is the suffix of this id.
+    Id(u128),
+    /// It sorts just after this id, before the next.
+    After(u128),
 }
 
 /// A user-declared, extracted index column. Mirrors the TS `ColumnDef`. Index columns store the
-/// order-preserving key from [`ColValue::encode_key`] as bytes, so they carry no type —
-/// any value type sorts correctly.
+/// order-preserving key from [`ColValue::write_key_in`] as bytes, so any value type sorts
+/// correctly; the store reads from the table's validator whether a column's values are ids of one
+/// table, whose minted ids its keys pack.
 #[derive(Debug, Clone)]
 pub struct ColumnDef {
     pub name: String,
@@ -210,7 +358,7 @@ pub enum DocAnswer {
 pub struct Page {
     /// The id of the shape the rows are written under, whose names `Doc::names` answers.
     pub shape: u32,
-    pub rows: Vec<u8>,
+    pub rows: value::Parts,
     /// The key past which the next page starts, one value per physical order column (`index
     /// columns…, creation_time_ms, id`), when more rows follow.
     pub next: Option<Vec<ColValue>>,
@@ -225,7 +373,7 @@ impl Page {}
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Row {
     pub shape: u32,
-    pub row: Vec<u8>,
+    pub row: value::Parts,
 }
 
 /// A `doc_write`. Mirrors the TS `DocWrite`.

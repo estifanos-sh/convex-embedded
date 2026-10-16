@@ -753,6 +753,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
           merge,
         });
         this.recordPage(read.docs);
+        this.holding(read.docs);
         const stored = exact && watch === undefined ? beyond : inside;
         const out: StoredDoc[] = [];
         const handed: Handed = [];
@@ -910,6 +911,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     meter?.rows(def, read.read, read.bytes);
     if (read.disclosed.length > 0) this.disclosure?.touch(def.name, read.disclosed);
     this.recordPage(read.docs);
+    this.holding(read.docs);
     const docs: StoredDoc[] = [];
     const handed: Handed = [];
     let at = 0;
@@ -1061,6 +1063,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     };
     let rows = Math.min(limitHint ?? 1, limit ?? Infinity, LIMITS.searchResults);
     let ranked = await reader.read(spec, rows, merge);
+    this.holding(ranked.page.docs);
     let bodies = new Map(ranked.page.docs.map((doc) => [doc._id, doc]));
     /** The rows taken so far, as the store held them, in rank order. */
     const taken: StoredDoc[] = [];
@@ -1117,10 +1120,12 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       }
       const page = await reader.rows.read(this.def.name, ids, times, ranked.version, merge);
       if (page !== undefined) {
+        this.holding(page.docs);
         for (const doc of page.docs) bodies.set(doc._id, doc);
         continue;
       }
       const moved = await reader.read(spec, rows, merge);
+      this.holding(moved.page.docs);
       const held = new Map(moved.page.docs.map((doc) => [doc._id, doc]));
       const stands = taken.every((doc, at) => {
         const id = moved.ids[at];
@@ -1196,6 +1201,12 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   }
 
   /** Each row as the function sees it, its collaborative field reads recorded, when they are. */
+  /** Asks the store at once which fields each row a read answered holds, before any is watched. */
+  private holding(docs: readonly StoredDoc[]): void {
+    if (this.disclosure !== undefined && this.hidden())
+      this.disclosure.holding(this.def.name, docs, this.def.mergeFields ?? []);
+  }
+
   private watcher(): ((doc: StoredDoc, handed: Handed) => StoredDoc) | undefined {
     const { def, disclosure } = this;
     if (disclosure === undefined || !this.hidden()) return undefined;

@@ -26,7 +26,7 @@ pub use outbox::Outbox;
 #[cfg(not(target_arch = "wasm32"))]
 pub use resident::Resident;
 pub use transport::{Downloader, Transport, Uploader};
-pub use value::{Limits, Reader, Refusal, Shape, Value, Writer};
+pub use value::{Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,11 +57,11 @@ pub fn route(request: &[u8]) -> Option<Mode> {
 /// The reply `store` gives the call `request` encodes, answered as one store job: a call that
 /// panics answers `EMBEDDED_INVARIANT`, and every call after it `EMBEDDED_STORE_ENDED`.
 #[must_use]
-pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Vec<u8> {
-    let mut reply = Vec::new();
+pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
+    let mut reply = Message::default();
     match store.job(&mut |store| reply = answer(store, request)) {
         Ok(()) => reply,
-        Err(error) => Reply::failed(error.into()),
+        Err(error) => Reply::failed(error.into()).into(),
     }
 }
 
@@ -92,10 +92,25 @@ const OK: u8 = 0;
 const FAILED: u8 = 1;
 const PENDING: u8 = 2;
 
-/// Room an encoded call or reply keeps past its own bytes, so the host that frames it does so in
-/// place, never in a second buffer: the browser module's 4-byte length prefix, and before a host
-/// call its queue's kind byte, token and length (varints of at most 5 and 10 bytes).
-pub const FRAME: usize = 4 + 1 + 5 + 10;
+/// Room an encoded call or reply keeps past its own bytes, so the browser module hands it over in
+/// the buffers it was built in: a host call's queue head (its kind byte, token and length, varints
+/// of at most 5 and 10 bytes), and the table of the runs the host reads and the buffers it releases,
+/// four-byte numbers (`crates/node/src/web/memory.rs`), for a message handing over `pieces`. A
+/// native host takes a reply as it is, and Node's typed array keeps a buffer only once it holds
+/// nothing past its bytes, so there no room is kept.
+#[cfg(target_family = "wasm")]
+#[must_use]
+pub const fn room(pieces: usize) -> usize {
+    1 + 5 + 10 + 4 * (3 + 2 * (3 + pieces) + 2 * (1 + pieces))
+}
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub const fn room(_pieces: usize) -> usize {
+    0
+}
+
+/// [`room`] for a message that wrote no parts.
+pub const FRAME: usize = room(0);
 
 /// The reply to one call: its status, then the answer or the failure's message.
 pub struct Reply;
@@ -107,6 +122,37 @@ impl Reply {
         let mut out = Writer::with_capacity(1 + answer + FRAME);
         out.byte(OK);
         out
+    }
+
+    /// A reply that answers what `size` measured, its parts' pieces moved in: the browser module
+    /// hands them over where they lie, and a native host, which joins them, keeps room for them.
+    #[must_use]
+    pub fn sized(size: &Writer) -> Writer {
+        let whole = if cfg!(target_family = "wasm") {
+            size.inline() + room(size.parted())
+        } else {
+            size.size()
+        };
+        let mut out = Writer::with_capacity(1 + whole);
+        out.byte(OK);
+        out
+    }
+
+    /// The reply that answers `bytes`, written once.
+    #[must_use]
+    pub fn some(bytes: &[u8]) -> Vec<u8> {
+        let mut out = Self::ok(1 + Writer::width(bytes.len() as u64) + bytes.len());
+        out.byte(1);
+        out.bytes(bytes);
+        out.finish()
+    }
+
+    /// The reply that answers no bytes.
+    #[must_use]
+    pub fn none() -> Vec<u8> {
+        let mut out = Self::ok(1);
+        out.byte(0);
+        out.finish()
     }
 
     /// The reply to a call that answers nothing.

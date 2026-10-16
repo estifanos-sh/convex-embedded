@@ -161,8 +161,8 @@ impl Keys<'_> {
 pub(crate) fn manifest() -> Vec<String> {
     let mut manifest = Table::layout(&Table::FROZEN);
     manifest.push(format!(
-        "file_chunk_bytes={}",
-        lsm::room(Keys::chunk_key_len())
+        "file_arenas=blob.0,blob.1;record=xxh64lo32-le+payload;chunk={}",
+        crate::arena::CHUNK
     ));
     manifest.extend(
         [
@@ -183,6 +183,7 @@ pub(crate) fn manifest() -> Vec<String> {
             "commit_ts_floor_ns=store-global-timestamp-floor",
             "leader_fence=browser-coordinator-monotonic-fence",
             "next_content=monotonic-content-id",
+            "arenas=active-arena,live-bytes",
         ]
         .map(|line| format!("bootstrap:{line}")),
     );

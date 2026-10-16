@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use crate::FRAME;
-use crate::{Failure, HostPort, Mode, Reader, Refusal, Reply, Value, Writer};
+use crate::{Failure, HostPort, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scalar {
@@ -848,7 +848,7 @@ impl CommitResult {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub shape: u32,
-    pub records: Vec<u8>,
+    pub records: Parts,
     pub next: Option<Vec<Scalar>>,
     pub versions: BTreeMap<String, i64>,
 }
@@ -856,7 +856,7 @@ pub struct Page {
 impl Page {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.shape);
-        out.bytes(&self.records);
+        Parts::encode(&self.records, out);
         out.option(self.next.as_ref(), &mut |out, v0| {
             out.list(v0, &mut |out, v1| {
                 v1.encode(out);
@@ -871,13 +871,13 @@ impl Page {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub shape: u32,
-    pub records: Vec<u8>,
+    pub records: Parts,
 }
 
 impl Row {
     pub fn encode(&self, out: &mut Writer) {
         out.u32(self.shape);
-        out.bytes(&self.records);
+        Parts::encode(&self.records, out);
     }
 }
 
@@ -2077,9 +2077,9 @@ pub trait Handler {
     fn doc_held(
         &self,
         table: String,
-        id: String,
+        ids: Vec<String>,
         fields: Vec<String>,
-    ) -> Result<Vec<String>, Failure>;
+    ) -> Result<Vec<bool>, Failure>;
     fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure>;
     fn doc_page_read(&self, spec: ReadSpec) -> Result<Page, Failure>;
     fn doc_plan_read(&self, spec: PlanSpec) -> Result<PlanPage, Failure>;
@@ -2137,11 +2137,16 @@ pub trait Handler {
         limit: u32,
     ) -> Result<Vec<IdMapping>, Failure>;
     fn file_stage(&self) -> Result<FileStage, Failure>;
-    fn file_append(&self, stage: i64, piece: Vec<u8>) -> Result<(), Failure>;
+    fn file_append(&self, stage: i64, piece: &[u8]) -> Result<(), Failure>;
     fn file_discard(&self, stage: i64) -> Result<(), Failure>;
     fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure>;
     fn file_body(&self, sha256: String) -> Result<Option<FileBody>, Failure>;
-    fn file_chunk(&self, content: i64, index: u32) -> Result<Option<Vec<u8>>, Failure>;
+    fn file_chunk(
+        &self,
+        content: i64,
+        index: u32,
+        bytes: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), Failure>;
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure>;
     fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
     fn file_list(&self, walk: Walk) -> Result<Vec<FileMetadata>, Failure>;
@@ -2189,7 +2194,7 @@ pub fn mode(op: u64) -> Option<Mode> {
 }
 
 /// The reply `handler` gives the store call `request` encodes.
-pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
+pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
     let mut input = Reader::new(request);
     let answered = match input.u64() {
         Err(refusal) => Err(refusal),
@@ -2270,18 +2275,18 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {
             _ => Err(Refusal::operation()),
         },
     };
-    answered.unwrap_or_else(Reply::refused)
+    answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())
 }
 
 #[inline(never)]
-fn answer_setup<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_setup<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let schema = Schema::decode(input)?;
     input.finish()?;
-    Ok(Reply::done(handler.setup(schema)))
+    Ok(Reply::done(handler.setup(schema)).into())
 }
 
 #[inline(never)]
-fn answer_commit<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_commit<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let batch = WriteBatch::decode(input)?;
     let options = CommitOptions::decode(input)?;
     input.finish()?;
@@ -2292,22 +2297,22 @@ fn answer_commit<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_clear<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_clear<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     input.finish()?;
-    Ok(Reply::done(handler.clear()))
+    Ok(Reply::done(handler.clear()).into())
 }
 
 #[inline(never)]
-fn answer_clock_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_clock_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     input.finish()?;
     Ok(match handler.clock_read() {
         Ok(value) => {
@@ -2316,11 +2321,11 @@ fn answer_clock_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2328,7 +2333,7 @@ fn answer_clock_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
 fn answer_identity_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     input.finish()?;
     Ok(match handler.identity_read() {
         Ok(value) => {
@@ -2337,11 +2342,11 @@ fn answer_identity_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2349,18 +2354,18 @@ fn answer_identity_read<H: Handler>(
 fn answer_identity_write<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let identity_key = input.str()?;
     let identity = input.option(&mut |input| Value::read(input))?;
     input.finish()?;
-    Ok(Reply::done(handler.identity_write(identity_key, identity)))
+    Ok(Reply::done(handler.identity_write(identity_key, identity)).into())
 }
 
 #[inline(never)]
 fn answer_migration_prepare<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let schema = Schema::decode(input)?;
     input.finish()?;
     Ok(match handler.migration_prepare(schema) {
@@ -2370,11 +2375,11 @@ fn answer_migration_prepare<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2382,7 +2387,7 @@ fn answer_migration_prepare<H: Handler>(
 fn answer_migration_copy<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let generation = input.i64()?;
     input.finish()?;
     Ok(match handler.migration_copy(generation) {
@@ -2392,11 +2397,11 @@ fn answer_migration_copy<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2404,18 +2409,18 @@ fn answer_migration_copy<H: Handler>(
 fn answer_migration_bind<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let schema = Schema::decode(input)?;
     let generation = input.i64()?;
     input.finish()?;
-    Ok(Reply::done(handler.migration_bind(schema, generation)))
+    Ok(Reply::done(handler.migration_bind(schema, generation)).into())
 }
 
 #[inline(never)]
 fn answer_migration_materialize<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let generation = input.i64()?;
     input.finish()?;
     Ok(match handler.migration_materialize(generation) {
@@ -2425,11 +2430,11 @@ fn answer_migration_materialize<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2437,38 +2442,38 @@ fn answer_migration_materialize<H: Handler>(
 fn answer_migration_unbind<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     input.finish()?;
-    Ok(Reply::done(handler.migration_unbind()))
+    Ok(Reply::done(handler.migration_unbind()).into())
 }
 
 #[inline(never)]
 fn answer_migration_finalize<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let schema = Schema::decode(input)?;
     let generation = input.i64()?;
     input.finish()?;
-    Ok(Reply::done(handler.migration_finalize(schema, generation)))
+    Ok(Reply::done(handler.migration_finalize(schema, generation)).into())
 }
 
 #[inline(never)]
 fn answer_migration_cutover<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let schema = Schema::decode(input)?;
     let generation = input.i64()?;
     input.finish()?;
-    Ok(Reply::done(handler.migration_cutover(schema, generation)))
+    Ok(Reply::done(handler.migration_cutover(schema, generation)).into())
 }
 
 #[inline(never)]
 fn answer_migration_delete<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let generation = input.i64()?;
     input.finish()?;
     Ok(match handler.migration_delete(generation) {
@@ -2478,11 +2483,11 @@ fn answer_migration_delete<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2490,7 +2495,7 @@ fn answer_migration_delete<H: Handler>(
 fn answer_migration_policy_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let generation = input.i64()?;
     input.finish()?;
     Ok(match handler.migration_policy_read(generation) {
@@ -2500,11 +2505,11 @@ fn answer_migration_policy_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2512,7 +2517,7 @@ fn answer_migration_policy_read<H: Handler>(
 fn answer_migration_policy_write<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let generation = input.i64()?;
     let policy = QueuePolicy::decode(input)?;
     input.finish()?;
@@ -2523,11 +2528,11 @@ fn answer_migration_policy_write<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2535,17 +2540,17 @@ fn answer_migration_policy_write<H: Handler>(
 fn answer_migration_disposition_write<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let write = DispositionWrite::decode(input)?;
     input.finish()?;
-    Ok(Reply::done(handler.migration_disposition_write(write)))
+    Ok(Reply::done(handler.migration_disposition_write(write)).into())
 }
 
 #[inline(never)]
 fn answer_origin_page_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let generation = input.i64()?;
     let cursor = input.option(&mut |input| OriginCursor::decode(input))?;
     let page_size = input.u32()?;
@@ -2558,11 +2563,11 @@ fn answer_origin_page_read<H: Handler>(
                 };
                 let mut size = Writer::measure();
                 encode(&mut size);
-                let mut reply = Reply::ok(size.size());
+                let mut reply = Reply::sized(&size);
                 encode(&mut reply);
-                reply.finish()
+                reply.message()
             }
-            Err(failure) => Reply::failed(failure),
+            Err(failure) => Reply::failed(failure).into(),
         },
     )
 }
@@ -2571,7 +2576,7 @@ fn answer_origin_page_read<H: Handler>(
 fn answer_mutation_cache_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let call = MutationCall::decode(input)?;
     let owner = input.str()?;
     input.finish()?;
@@ -2582,11 +2587,11 @@ fn answer_mutation_cache_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2594,41 +2599,39 @@ fn answer_mutation_cache_read<H: Handler>(
 fn answer_mutation_fail<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let mutation_id = input.str()?;
     let error = input.str()?;
     input.finish()?;
-    Ok(Reply::done(handler.mutation_fail(mutation_id, error)))
+    Ok(Reply::done(handler.mutation_fail(mutation_id, error)).into())
 }
 
 #[inline(never)]
 fn answer_mutation_receipt_delete<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let owner = input.str()?;
     let mutation_ids = input.list(&mut |input| input.str())?;
     input.finish()?;
-    Ok(Reply::done(
-        handler.mutation_receipt_delete(owner, mutation_ids),
-    ))
+    Ok(Reply::done(handler.mutation_receipt_delete(owner, mutation_ids)).into())
 }
 
 #[inline(never)]
 fn answer_mutation_receipt_clear<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let owner = input.str()?;
     input.finish()?;
-    Ok(Reply::done(handler.mutation_receipt_clear(owner)))
+    Ok(Reply::done(handler.mutation_receipt_clear(owner)).into())
 }
 
 #[inline(never)]
 fn answer_mutation_owners_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     input.finish()?;
     Ok(match handler.mutation_owners_read() {
         Ok(value) => {
@@ -2639,16 +2642,16 @@ fn answer_mutation_owners_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let table = input.str()?;
     let ids = input.list(&mut |input| input.str())?;
     let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
@@ -2660,11 +2663,11 @@ fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Ve
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2672,7 +2675,7 @@ fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Ve
 fn answer_doc_rows_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     let ids = input.list(&mut |input| input.str())?;
     let times = input.list(&mut |input| input.f64())?;
@@ -2685,11 +2688,11 @@ fn answer_doc_rows_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2697,7 +2700,7 @@ fn answer_doc_rows_read<H: Handler>(
 fn answer_doc_shape_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let shape = input.u32()?;
     input.finish()?;
     Ok(match handler.doc_shape_read(shape) {
@@ -2709,34 +2712,34 @@ fn answer_doc_shape_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_doc_held<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_doc_held<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let table = input.str()?;
-    let id = input.str()?;
+    let ids = input.list(&mut |input| input.str())?;
     let fields = input.list(&mut |input| input.str())?;
     input.finish()?;
-    Ok(match handler.doc_held(table, id, fields) {
+    Ok(match handler.doc_held(table, ids, fields) {
         Ok(value) => {
             let encode = |out: &mut Writer| {
                 out.list(&value, &mut |out, v1| {
-                    out.str(v1);
+                    out.bool(*v1);
                 });
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2744,7 +2747,7 @@ fn answer_doc_held<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Ve
 fn answer_doc_version_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     let id = input.str()?;
     input.finish()?;
@@ -2757,11 +2760,11 @@ fn answer_doc_version_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2769,7 +2772,7 @@ fn answer_doc_version_read<H: Handler>(
 fn answer_doc_page_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let spec = ReadSpec::decode(input)?;
     input.finish()?;
     Ok(match handler.doc_page_read(spec) {
@@ -2779,11 +2782,11 @@ fn answer_doc_page_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2791,7 +2794,7 @@ fn answer_doc_page_read<H: Handler>(
 fn answer_doc_plan_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let spec = PlanSpec::decode(input)?;
     input.finish()?;
     Ok(match handler.doc_plan_read(spec) {
@@ -2801,16 +2804,16 @@ fn answer_doc_plan_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_filter_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_filter_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let filters = input.list(&mut |input| FilterExpr::decode(input))?;
     let rows = input.list(&mut |input| Value::read(input))?;
     input.finish()?;
@@ -2823,11 +2826,11 @@ fn answer_filter_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2835,7 +2838,7 @@ fn answer_filter_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
 fn answer_doc_count_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let spec = CountSpec::decode(input)?;
     input.finish()?;
     Ok(match handler.doc_count_read(spec) {
@@ -2847,11 +2850,11 @@ fn answer_doc_count_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2859,7 +2862,7 @@ fn answer_doc_count_read<H: Handler>(
 fn answer_doc_search_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let spec = SearchSpec::decode(input)?;
     let rows = input.u32()?;
     let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
@@ -2871,11 +2874,11 @@ fn answer_doc_search_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2883,7 +2886,7 @@ fn answer_doc_search_read<H: Handler>(
 fn answer_doc_search_rows_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     let ids = input.list(&mut |input| input.str())?;
     let times = input.list(&mut |input| input.f64())?;
@@ -2900,11 +2903,11 @@ fn answer_doc_search_rows_read<H: Handler>(
                 };
                 let mut size = Writer::measure();
                 encode(&mut size);
-                let mut reply = Reply::ok(size.size());
+                let mut reply = Reply::sized(&size);
                 encode(&mut reply);
-                reply.finish()
+                reply.message()
             }
-            Err(failure) => Reply::failed(failure),
+            Err(failure) => Reply::failed(failure).into(),
         },
     )
 }
@@ -2913,7 +2916,7 @@ fn answer_doc_search_rows_read<H: Handler>(
 fn answer_doc_read_batch<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let requests = input.list(&mut |input| DocReadRequest::decode(input))?;
     input.finish()?;
     Ok(match handler.doc_read_batch(requests) {
@@ -2925,16 +2928,16 @@ fn answer_doc_read_batch<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_doc_step<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_doc_step<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     input.finish()?;
     Ok(match handler.doc_step() {
         Ok(value) => {
@@ -2943,11 +2946,11 @@ fn answer_doc_step<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Ve
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2955,7 +2958,7 @@ fn answer_doc_step<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Ve
 fn answer_doc_base_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     let id = input.str()?;
     input.finish()?;
@@ -2968,11 +2971,11 @@ fn answer_doc_base_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -2980,28 +2983,28 @@ fn answer_doc_base_read<H: Handler>(
 fn answer_wal_fence_write<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     input.finish()?;
-    Ok(Reply::done(handler.wal_fence_write()))
+    Ok(Reply::done(handler.wal_fence_write()).into())
 }
 
 #[inline(never)]
-fn answer_gate_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_gate_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     input.finish()?;
-    Ok(Reply::done(handler.gate_write()))
+    Ok(Reply::done(handler.gate_write()).into())
 }
 
 #[inline(never)]
-fn answer_gate_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_gate_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     input.finish()?;
-    Ok(Reply::done(handler.gate_delete()))
+    Ok(Reply::done(handler.gate_delete()).into())
 }
 
 #[inline(never)]
 fn answer_maintenance_wake<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let reason = MaintenanceWake::decode(input)?;
     input.finish()?;
     Ok(match handler.maintenance_wake(reason) {
@@ -3011,11 +3014,11 @@ fn answer_maintenance_wake<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3023,7 +3026,7 @@ fn answer_maintenance_wake<H: Handler>(
 fn answer_maintenance_step<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let frames = input.u32()?;
     input.finish()?;
     Ok(match handler.maintenance_step(frames) {
@@ -3033,16 +3036,16 @@ fn answer_maintenance_step<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let key = input.str()?;
     input.finish()?;
     Ok(match handler.result_read(key) {
@@ -3054,11 +3057,11 @@ fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3066,7 +3069,7 @@ fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
 fn answer_result_since<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let key = input.str()?;
     let known = input.option(&mut |input| input.bytes())?;
     input.finish()?;
@@ -3079,11 +3082,11 @@ fn answer_result_since<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3091,21 +3094,21 @@ fn answer_result_since<H: Handler>(
 fn answer_result_delete<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let key = input.str()?;
     input.finish()?;
-    Ok(Reply::done(handler.result_delete(key)))
+    Ok(Reply::done(handler.result_delete(key)).into())
 }
 
 #[inline(never)]
-fn answer_id_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_id_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let mapping = IdMapping::decode(input)?;
     input.finish()?;
-    Ok(Reply::done(handler.id_write(mapping)))
+    Ok(Reply::done(handler.id_write(mapping)).into())
 }
 
 #[inline(never)]
-fn answer_id_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_id_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let table = input.str()?;
     let local_id = input.str()?;
     input.finish()?;
@@ -3118,16 +3121,16 @@ fn answer_id_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_id_pending<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_id_pending<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let table = input.str()?;
     let local_id = input.str()?;
     input.finish()?;
@@ -3138,11 +3141,11 @@ fn answer_id_pending<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3150,7 +3153,7 @@ fn answer_id_pending<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
 fn answer_id_hosted_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     let convex_id = input.str()?;
     input.finish()?;
@@ -3163,11 +3166,11 @@ fn answer_id_hosted_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3175,7 +3178,7 @@ fn answer_id_hosted_read<H: Handler>(
 fn answer_id_hosted_peek<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     let convex_id = input.str()?;
     input.finish()?;
@@ -3188,11 +3191,11 @@ fn answer_id_hosted_peek<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3200,7 +3203,7 @@ fn answer_id_hosted_peek<H: Handler>(
 fn answer_id_hosted_any<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     input.finish()?;
     Ok(match handler.id_hosted_any(table) {
@@ -3212,11 +3215,11 @@ fn answer_id_hosted_any<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3224,7 +3227,7 @@ fn answer_id_hosted_any<H: Handler>(
 fn answer_id_hosted_length<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let table = input.str()?;
     input.finish()?;
     Ok(match handler.id_hosted_length(table) {
@@ -3234,16 +3237,16 @@ fn answer_id_hosted_length<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let table = input.str()?;
     let after = input.option(&mut |input| input.str())?;
     let limit = input.u32()?;
@@ -3257,16 +3260,16 @@ fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_file_stage<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_stage<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     input.finish()?;
     Ok(match handler.file_stage() {
         Ok(value) => {
@@ -3275,34 +3278,34 @@ fn answer_file_stage<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_file_append<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_append<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let stage = input.i64()?;
-    let piece = input.bytes()?;
+    let piece = input.slice()?;
     input.finish()?;
-    Ok(Reply::done(handler.file_append(stage, piece)))
+    Ok(Reply::done(handler.file_append(stage, piece)).into())
 }
 
 #[inline(never)]
 fn answer_file_discard<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let stage = input.i64()?;
     input.finish()?;
-    Ok(Reply::done(handler.file_discard(stage)))
+    Ok(Reply::done(handler.file_discard(stage)).into())
 }
 
 #[inline(never)]
-fn answer_file_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let stage = input.i64()?;
     let input_ = FileStoreInput::decode(input)?;
     input.finish()?;
@@ -3313,16 +3316,16 @@ fn answer_file_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_file_body<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_body<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let sha256 = input.str()?;
     input.finish()?;
     Ok(match handler.file_body(sha256) {
@@ -3334,38 +3337,31 @@ fn answer_file_body<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<V
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_file_chunk<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_chunk<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let content = input.i64()?;
     let index = input.u32()?;
     input.finish()?;
-    Ok(match handler.file_chunk(content, index) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.bytes(v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::ok(size.size());
-            encode(&mut reply);
-            reply.finish()
-        }
-        Err(failure) => Reply::failed(failure),
+    let mut reply = None;
+    let answered = handler.file_chunk(content, index, &mut |bytes| {
+        reply = Some(Reply::some(bytes));
+    });
+    Ok(match answered {
+        Ok(()) => reply.unwrap_or_else(Reply::none).into(),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_file_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let storage_id = input.str()?;
     input.finish()?;
     Ok(match handler.file_read(storage_id) {
@@ -3377,23 +3373,23 @@ fn answer_file_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<V
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_file_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let storage_id = input.str()?;
     input.finish()?;
-    Ok(Reply::done(handler.file_delete(storage_id)))
+    Ok(Reply::done(handler.file_delete(storage_id)).into())
 }
 
 #[inline(never)]
-fn answer_file_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_file_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let walk = Walk::decode(input)?;
     input.finish()?;
     Ok(match handler.file_list(walk) {
@@ -3405,11 +3401,11 @@ fn answer_file_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<V
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3417,7 +3413,7 @@ fn answer_file_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<V
 fn answer_file_waiting<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     input.finish()?;
     Ok(match handler.file_waiting() {
         Ok(value) => {
@@ -3426,16 +3422,16 @@ fn answer_file_waiting<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let after = input.option(&mut |input| input.str())?;
     let limit = input.u32()?;
     input.finish()?;
@@ -3448,11 +3444,11 @@ fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3460,17 +3456,17 @@ fn answer_upload_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
 fn answer_schedule_write<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let job = ScheduledJob::decode(input)?;
     input.finish()?;
-    Ok(Reply::done(handler.schedule_write(job)))
+    Ok(Reply::done(handler.schedule_write(job)).into())
 }
 
 #[inline(never)]
 fn answer_schedule_list<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let walk = Walk::decode(input)?;
     input.finish()?;
     Ok(match handler.schedule_list(walk) {
@@ -3482,11 +3478,11 @@ fn answer_schedule_list<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3494,7 +3490,7 @@ fn answer_schedule_list<H: Handler>(
 fn answer_schedule_job_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let job_id = input.str()?;
     input.finish()?;
     Ok(match handler.schedule_job_read(job_id) {
@@ -3506,11 +3502,11 @@ fn answer_schedule_job_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3518,7 +3514,7 @@ fn answer_schedule_job_read<H: Handler>(
 fn answer_schedule_wake_read<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let local = input.bool()?;
     input.finish()?;
     Ok(match handler.schedule_wake_read(local) {
@@ -3530,11 +3526,11 @@ fn answer_schedule_wake_read<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3542,7 +3538,7 @@ fn answer_schedule_wake_read<H: Handler>(
 fn answer_schedule_lease_write<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let now_ms = input.i64()?;
     let local = input.bool()?;
     input.finish()?;
@@ -3555,11 +3551,11 @@ fn answer_schedule_lease_write<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3567,7 +3563,7 @@ fn answer_schedule_lease_write<H: Handler>(
 fn answer_schedule_complete<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let job_id = input.str()?;
     let now_ms = input.i64()?;
     input.finish()?;
@@ -3580,11 +3576,11 @@ fn answer_schedule_complete<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3592,7 +3588,7 @@ fn answer_schedule_complete<H: Handler>(
 fn answer_schedule_fail<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let job_id = input.str()?;
     let now_ms = input.i64()?;
     let error = input.str()?;
@@ -3606,11 +3602,11 @@ fn answer_schedule_fail<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3618,7 +3614,7 @@ fn answer_schedule_fail<H: Handler>(
 fn answer_schedule_cancel<H: Handler>(
     handler: &H,
     input: &mut Reader<'_>,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Message, Refusal> {
     let job_id = input.str()?;
     let now_ms = input.i64()?;
     let local = input.bool()?;
@@ -3632,16 +3628,16 @@ fn answer_schedule_cancel<H: Handler>(
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
 #[inline(never)]
-fn answer_fence_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Vec<u8>, Refusal> {
+fn answer_fence_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let floor = input.option(&mut |input| input.str())?;
     input.finish()?;
     Ok(match handler.fence_write(floor) {
@@ -3651,11 +3647,11 @@ fn answer_fence_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     })
 }
 
@@ -3733,7 +3729,7 @@ impl RemoteCall {
     }
 
     /// The encoded reply `remote` gives this call, once it settles.
-    pub async fn answer<R: Remote>(self, remote: &R) -> Vec<u8> {
+    pub async fn answer<R: Remote>(self, remote: &R) -> Message {
         match self {
             Self::RemoteStart { options } => reply_remote_start(remote.remote_start(options).await),
             Self::RemoteClose => reply_remote_close(remote.remote_close().await),
@@ -3757,15 +3753,15 @@ impl RemoteCall {
     }
 }
 
-fn reply_remote_start(result: Result<(), Failure>) -> Vec<u8> {
-    Reply::done(result)
+fn reply_remote_start(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
 }
 
-fn reply_remote_close(result: Result<(), Failure>) -> Vec<u8> {
-    Reply::done(result)
+fn reply_remote_close(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
 }
 
-fn reply_remote_pull(result: Result<Tick, Failure>) -> Vec<u8> {
+fn reply_remote_pull(result: Result<Tick, Failure>) -> Message {
     match result {
         Ok(value) => {
             let encode = |out: &mut Writer| {
@@ -3773,15 +3769,15 @@ fn reply_remote_pull(result: Result<Tick, Failure>) -> Vec<u8> {
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     }
 }
 
-fn reply_remote_identity(result: Result<RemoteIdentity, Failure>) -> Vec<u8> {
+fn reply_remote_identity(result: Result<RemoteIdentity, Failure>) -> Message {
     match result {
         Ok(value) => {
             let encode = |out: &mut Writer| {
@@ -3789,19 +3785,19 @@ fn reply_remote_identity(result: Result<RemoteIdentity, Failure>) -> Vec<u8> {
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     }
 }
 
-fn reply_remote_scope_write(result: Result<(), Failure>) -> Vec<u8> {
-    Reply::done(result)
+fn reply_remote_scope_write(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
 }
 
-fn reply_remote_next(result: Result<Vec<HostRequest>, Failure>) -> Vec<u8> {
+fn reply_remote_next(result: Result<Vec<HostRequest>, Failure>) -> Message {
     match result {
         Ok(value) => {
             let encode = |out: &mut Writer| {
@@ -3811,19 +3807,19 @@ fn reply_remote_next(result: Result<Vec<HostRequest>, Failure>) -> Vec<u8> {
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     }
 }
 
-fn reply_remote_answer(result: Result<(), Failure>) -> Vec<u8> {
-    Reply::done(result)
+fn reply_remote_answer(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
 }
 
-fn reply_remote_frame(result: Result<bool, Failure>) -> Vec<u8> {
+fn reply_remote_frame(result: Result<bool, Failure>) -> Message {
     match result {
         Ok(value) => {
             let encode = |out: &mut Writer| {
@@ -3831,20 +3827,20 @@ fn reply_remote_frame(result: Result<bool, Failure>) -> Vec<u8> {
             };
             let mut size = Writer::measure();
             encode(&mut size);
-            let mut reply = Reply::ok(size.size());
+            let mut reply = Reply::sized(&size);
             encode(&mut reply);
-            reply.finish()
+            reply.message()
         }
-        Err(failure) => Reply::failed(failure),
+        Err(failure) => Reply::failed(failure).into(),
     }
 }
 
-fn reply_remote_closed(result: Result<(), Failure>) -> Vec<u8> {
-    Reply::done(result)
+fn reply_remote_closed(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
 }
 
-fn reply_remote_wake(result: Result<(), Failure>) -> Vec<u8> {
-    Reply::done(result)
+fn reply_remote_wake(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
 }
 
 /// The host's operations, made through its port.

@@ -61,7 +61,7 @@ impl Txn<'_> {
             let at = layout
                 .filters
                 .iter()
-                .position(|held| held == field)
+                .position(|held| held.field == *field)
                 .ok_or_else(|| unsatisfiable("no search filter field", field))?;
             let name = format!("f{nth}");
             let value = spec
@@ -69,7 +69,10 @@ impl Txn<'_> {
                 .and_then(|values| value::Entries::new(values).ok())
                 .and_then(|mut values| values.find(|(held, _)| *held == name))
                 .map(|(_, value)| value);
-            wanted.push((at, search::filter_key(value)));
+            wanted.push((
+                at,
+                search::filter_key(value, layout.filters[at].ids.as_deref()),
+            ));
         }
         let mut entries = Vec::with_capacity(spec.staged.len());
         for row in &spec.staged {
@@ -159,16 +162,18 @@ impl Txn<'_> {
         rows: &[(String, f64)],
         merge: Option<&[String]>,
     ) -> Result<Page, StorageError> {
-        let mut kept = crate::keyspace::documents::Found::default();
-        if !rows.is_empty() {
-            let identity = self.identity_key.read();
-            self.documents_run(runtime, &identity, &mut |documents| {
-                kept = documents.found(rows)?;
-                Ok(())
-            })?;
-        }
-        kept.hits.retain(|(_, body)| body.is_some());
-        self.page_of(runtime, merge, &kept, kept.hits.len(), None)
+        let identity = self.identity_key.read();
+        let (found, records) = self.page_rows(runtime, merge, &mut |visit| {
+            let mut found = crate::keyspace::documents::Found::default();
+            if !rows.is_empty() {
+                self.documents_run(runtime, &identity, &mut |documents| {
+                    found = documents.found(rows, visit)?;
+                    Ok(())
+                })?;
+            }
+            Ok(found)
+        })?;
+        self.page_of(runtime, &found, records, None)
     }
 
     /// Every row the query matches, with its score: the index's postings of the terms it chooses

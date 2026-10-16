@@ -10,7 +10,7 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { NativeHost } from "../../src/node/host";
 import { WsDialer } from "../../src/node/socket";
 import { NodeTransfer } from "../../src/node/transfer";
-import { EmbeddedClient } from "../../src/runtime/client";
+import { ProcessClient } from "../../src/runtime/process";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import type { HeapCounter } from "./counter";
@@ -37,7 +37,7 @@ export class NativeSubject implements Subject, Fields {
     rows: "Convex documents in the engine's binary codec, with the schema's indexes",
     build: "production",
   } as const;
-  private client: EmbeddedClient | undefined;
+  private client: ProcessClient | undefined;
   private durability: Durability = "grouped";
   private readonly app = new LinearApp(() => {
     const client = this.opened();
@@ -79,7 +79,7 @@ export class NativeSubject implements Subject, Fields {
     this.durability = durability;
     await mkdir(dirname(this.path), { recursive: true });
     const { artifact, path } = this;
-    const client = new EmbeddedClient({
+    const client = new ProcessClient({
       localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
@@ -138,10 +138,14 @@ export class NativeSubject implements Subject, Fields {
   }
 
   mutation(
-    name: "notes:create" | "notes:type" | "notes:append",
+    name: "notes:create" | "notes:type" | "notes:append" | "cards:seed",
     args: Record<string, string | number>,
   ): Promise<unknown> {
     return this.opened().mutation(makeFunctionReference<"mutation">(name), args);
+  }
+
+  query(name: "cards:page", args: Record<string, string | number>): Promise<unknown> {
+    return this.opened().query(makeFunctionReference<"query">(name), args);
   }
 
   async fileStore(bytes: number): Promise<GenericId<"_storage">> {
@@ -208,7 +212,7 @@ export class NativeSubject implements Subject, Fields {
       .map((entry) => join(dirname(this.path), entry));
   }
 
-  private opened(): EmbeddedClient {
+  private opened(): ProcessClient {
     if (this.client === undefined) throw new Error("embedded subject is not open");
     return this.client;
   }

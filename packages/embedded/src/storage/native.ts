@@ -194,7 +194,7 @@ export class NativeStore implements StoreBinding {
       // A point read is answered on the calling thread under the store's lock: a sequential run
       // of gets never waits on the store thread's queue.
       read: (table, ids, merge) => decodeRows(shapes, doc.read(table, ids, merge), ids),
-      held: (table, id, fields) => doc.held(table, id, fields),
+      held: (table, ids, fields) => doc.held(table, ids, fields),
       rows: {
         read: (table, ids, times, fields) =>
           decodePage(shapes, doc.rowsRead(table, ids, times, fields)).docs,

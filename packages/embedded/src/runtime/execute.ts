@@ -78,7 +78,7 @@ export class Queries {
           at.map(({ time }) => time),
           fields,
         ),
-      held: (table, id, fields) => core.store.doc.held(table, id, fields),
+      held: (table, ids, fields) => core.store.doc.held(table, ids, fields),
     };
     let ran: Disclosure | undefined;
     const { value, disclosure } = await Disclosure.run(

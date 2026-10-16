@@ -8,6 +8,9 @@ import { EmbeddedSchema, type DeviceDataModel } from "../schema/define";
 import type { LocalBuilder } from "./types";
 
 export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";
+export const LOCAL_FUNCTION_PREFIX = "local/";
+export const LOCAL_UNCONFIGURED_ERROR =
+  "No local directory is configured; pass the local option to the bundler adapter.";
 export const EMBEDDED_LOCAL_GRAPH_HASH = "__embeddedLocalGraphHash";
 
 /**

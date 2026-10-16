@@ -86,6 +86,7 @@ export interface Sizes {
   readonly items: number;
   readonly fileBytes: number;
   readonly fileReads: number;
+  readonly pages: number;
 }
 
 type Read = "hydrate" | "list" | "filter" | "point" | "detail";
@@ -111,6 +112,7 @@ export class Race {
     "write",
     "text",
     "items",
+    "page",
     "files",
   ] as const;
 
@@ -247,7 +249,12 @@ export class Race {
     workload: (typeof Race.WORKLOADS)[number],
   ): Promise<void> {
     if (workload === "write") return this.writes(subject, dataset, plan, scale);
-    if (workload === "text" || workload === "items" || workload === "files") {
+    if (
+      workload === "text" ||
+      workload === "items" ||
+      workload === "page" ||
+      workload === "files"
+    ) {
       return this.features(subject, scale, workload);
     }
     const reads = this.reads(subject, dataset, plan, workload);
@@ -421,10 +428,14 @@ export class Race {
   }
 
   /** The field and file workloads, through the subject's own client: diagnostics, never ranked. */
-  private async features(subject: Subject, scale: number, workload: "text" | "items" | "files") {
+  private async features(
+    subject: Subject,
+    scale: number,
+    workload: "text" | "items" | "page" | "files",
+  ) {
     const fields = subject.fields;
     if (fields === undefined) return;
-    const { keystrokes, items, fileBytes, fileReads } = this.sizes;
+    const { keystrokes, items, fileBytes, fileReads, pages } = this.sizes;
     await subject.open();
     if (workload === "text") {
       await this.record(subject, scale, "text", "once", keystrokes, async (samples) => {
@@ -450,6 +461,31 @@ export class Race {
         }
       });
       bound.refusal = refusal;
+    } else if (workload === "page") {
+      // Every other card holds a note, so the store says of each row whether it holds one.
+      const expected = Array.from({ length: LIMIT }, (_, n) => ({
+        n,
+        note: n % 2 === 0 ? `note ${n}` : null,
+      }));
+      for (const { n, note } of expected)
+        await fields.mutation("cards:seed", note === null ? { n } : { n, note });
+      const reads = Array.from({ length: pages }, () => LIMIT);
+      let answer: unknown;
+      await this.record(subject, scale, "page", "once", pages, (samples) =>
+        Race.each(reads, samples, async (limit) => {
+          answer = await fields.query("cards:page", { limit });
+        }),
+      );
+      // A device has no WebCrypto to digest with, so the page is compared as its JSON text.
+      const text = JSON.stringify(answer);
+      const pass = text === JSON.stringify(expected);
+      this.checks.push({
+        scale,
+        subject: subject.name,
+        check: "page cards",
+        pass,
+        detail: pass ? `${LIMIT} cards` : text.slice(0, 200),
+      });
     } else {
       const stored: GenericId<"_storage">[] = [];
       await this.record(subject, scale, "file-store", "once", 1, async () => {

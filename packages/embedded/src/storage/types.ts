@@ -416,8 +416,11 @@ export interface DocSurface {
     ids: readonly string[],
     merge?: readonly string[],
   ): readonly (StoredDoc | undefined)[];
-  /** Those of `fields`, collaborative fields of the row, that it holds, on the calling thread. */
-  held(table: string, id: string, fields: readonly string[]): string[];
+  /**
+   * Whether each row `ids` names holds each of `fields`, collaborative fields of `table`, row by
+   * row in their order, on the calling thread.
+   */
+  held(table: string, ids: readonly string[], fields: readonly string[]): boolean[];
   rows: {
     /**
      * The rows of `table` that `ids` names with their creation `times`, in that order, with the

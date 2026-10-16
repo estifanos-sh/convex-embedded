@@ -2,7 +2,7 @@ import { WsDialer } from "./socket";
 import { NodeTransfer } from "./transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedInvariantError, storageError } from "../lib/error";
-import type { EmbeddedClientOptions } from "../runtime/client";
+import type { ProcessClientOptions } from "../runtime/process";
 import { Artifact } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
@@ -26,7 +26,7 @@ export class NativeHost {
     });
   }
 
-  static options(options: ConvexEmbeddedClientOptions, artifact: Artifact): EmbeddedClientOptions {
+  static options(options: ConvexEmbeddedClientOptions, artifact: Artifact): ProcessClientOptions {
     return {
       hosted: options.url === undefined ? undefined : { url: options.url },
       localModules:

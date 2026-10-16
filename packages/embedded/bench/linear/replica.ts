@@ -13,7 +13,8 @@ import { WsDialer } from "../../src/node/socket";
 import type { Dialer } from "../../src/storage/socket";
 import type { Transfer } from "../../src/storage/transfer";
 import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/types";
-import { EmbeddedClient, type LocalArgs, type Watch } from "../../src/runtime/client";
+import type { EmbeddedClient, LocalArgs, Watch } from "../../src/runtime/client";
+import { ProcessClient } from "../../src/runtime/process";
 import { handle } from "../../src/runtime/handle";
 import { NativeStore } from "../../src/storage/native";
 import type { Attributes, Span } from "../../src/runtime/trace";
@@ -42,7 +43,7 @@ export class Replica {
   async open(online: boolean): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
     const { artifact, path } = this;
-    const client = new EmbeddedClient({
+    const client = new ProcessClient({
       ...(online ? { hosted: { url: this.url } } : {}),
       localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,

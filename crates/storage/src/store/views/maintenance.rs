@@ -2,6 +2,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use super::scoped;
+use crate::driver::FRAME;
 use crate::store::{EmbeddedStore, StorageError};
 
 /// One job a native host's store thread runs against the store.
@@ -41,13 +42,18 @@ impl Maintenance<'_> {
 
     /// One bounded step of about `frames` frames of fold and merge work, or of the engine's debt
     /// when that is more, each its own store job so queued author work runs between steps. It takes the engine's own locks and
-    /// not the store's, so a commit or a read beside it waits on the step's publish at most.
+    /// not the store's, so a commit or a read beside it waits on the step's publish at most. What
+    /// the step leaves of its budget cleans the file arenas, under the store's lock.
     pub fn step(&self, frames: u64) -> Result<MaintenanceStep, StorageError> {
         let driver = &self.store.driver;
         let (done, remaining) = driver.step(frames)?;
+        let left = frames.saturating_sub(done).saturating_mul(FRAME);
+        let (cleaned, cleaning) = self
+            .store
+            .read(|txn| txn.arenas_step(usize::try_from(left).unwrap_or(usize::MAX)))?;
         Ok(MaintenanceStep {
-            frames: done,
-            remaining,
+            frames: done + (cleaned as u64).div_ceil(FRAME),
+            remaining: remaining + u64::from(cleaning) * frames,
             next: driver.wake(lsm::Wake::Commit)?.unwrap_or(0),
         })
     }

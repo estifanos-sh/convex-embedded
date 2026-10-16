@@ -6,22 +6,8 @@ use crate::{Error, File, Io};
 
 /// Bytes an open reads, and a commit encodes, at a time: a log is replayed through one window,
 /// grown only for a frame longer than it, and a frame is written in parts of about this size, so
-/// neither holds a whole log or a second copy of a large batch. It is load-bearing beyond the
-/// log: [`room`] derives from it the size a store chunks file bytes at, which the store's layout
-/// names, so changing it rotates every store layout built on it.
+/// neither holds a whole log or a second copy of a large batch.
 const WINDOW: usize = 64 * 1024;
-
-/// The longest value a commit of one write under a key of `key` bytes can carry while its frame
-/// still fits one [`WINDOW`]: it is encoded in one part and replayed without growing the window.
-#[must_use]
-pub fn room(key: usize) -> usize {
-    let payload = WINDOW.saturating_sub(HEADER + 1 + frame::width(key) + key);
-    let mut value = payload.saturating_sub(frame::width(payload));
-    while value > 0 && value + frame::width(value) > payload {
-        value -= 1;
-    }
-    value
-}
 
 /// One generation of the commit log. Opening it replays the checksum-valid prefix of frames with
 /// consecutive sequences, then cuts off whatever follows, durably, so a later append can never
@@ -34,6 +20,8 @@ pub(crate) struct Log {
     /// durable, so every fence after one sync, until the next commit, is answered by it. Nothing
     /// while an earlier log's writes are owed a sync ([`Self::inherit`]).
     synced: Option<u64>,
+    /// The window every frame is encoded in, kept from one commit to the next.
+    window: Vec<u8>,
 }
 
 /// The bytes of a log an open has read and not yet replayed: `bytes` starts at `start`.
@@ -132,6 +120,7 @@ impl Log {
             end,
             next,
             synced,
+            window: Vec::new(),
         })
     }
 
@@ -160,34 +149,42 @@ impl Log {
     /// window at a time; a value longer than the window has left is written from its operation.
     /// A frame that fits one window is one write. A longer one has its header, which holds the
     /// checksum, written last: until then no replay takes the parts written as a frame.
-    fn write(&self, ops: &[Op], size: usize) -> Result<(), Error> {
+    fn write(&mut self, ops: &[Op], size: usize) -> Result<(), Error> {
+        let mut out = std::mem::take(&mut self.window);
+        out.clear();
+        let written = self.frame(&mut out, ops, size);
+        self.window = out;
+        written
+    }
+
+    fn frame(&self, out: &mut Vec<u8>, ops: &[Op], size: usize) -> Result<(), Error> {
         let mut header = frame::header(size, self.next);
         let mut sum = Running::new();
         sum.feed(&header[8..]);
-        let mut out = Vec::with_capacity((HEADER + size).min(WINDOW));
+        out.reserve((HEADER + size).min(WINDOW));
         out.extend_from_slice(&header);
         let mut at = self.end;
         for op in ops {
-            if let Some(second) = frame::head(&mut out, op) {
+            if let Some(second) = frame::head(out, op) {
                 if out.len() + second.len() <= WINDOW {
                     out.extend_from_slice(second);
                 } else {
-                    self.part(&mut out, &mut at, &mut sum)?;
+                    self.part(out, &mut at, &mut sum)?;
                     self.file.write(at, second)?;
                     sum.feed(second);
                     at += second.len() as u64;
                 }
             }
             if out.len() >= WINDOW {
-                self.part(&mut out, &mut at, &mut sum)?;
+                self.part(out, &mut at, &mut sum)?;
             }
         }
         if at == self.end {
             sum.feed(&out[HEADER..]);
             out[4..8].copy_from_slice(&sum.finish().to_le_bytes());
-            return self.file.write(self.end, &out);
+            return self.file.write(self.end, out);
         }
-        self.part(&mut out, &mut at, &mut sum)?;
+        self.part(out, &mut at, &mut sum)?;
         header[4..8].copy_from_slice(&sum.finish().to_le_bytes());
         self.file.write(self.end, &header)
     }

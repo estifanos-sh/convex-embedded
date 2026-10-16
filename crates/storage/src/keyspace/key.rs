@@ -216,6 +216,23 @@ impl<'a> Fields<'a> {
     }
 
     pub(crate) fn bytes(&mut self) -> Result<Vec<u8>, StorageError> {
+        let (field, escapes) = self.field()?;
+        let mut out = Vec::with_capacity(field.len() - escapes);
+        let mut at = 0;
+        while at < field.len() {
+            out.push(field[at]);
+            at += if field[at] == 0 { 2 } else { 1 };
+        }
+        Ok(out)
+    }
+
+    /// Steps past a field [`Key::bytes`] wrote.
+    pub(crate) fn skip(&mut self) -> Result<(), StorageError> {
+        self.field().map(drop)
+    }
+
+    /// A field [`Key::bytes`] wrote, as it is stored, and how many of its bytes are escapes.
+    fn field(&mut self) -> Result<(&'a [u8], usize), StorageError> {
         let (mut end, mut escapes) = (0, 0);
         loop {
             match self.0.get(end) {
@@ -230,12 +247,6 @@ impl<'a> Fields<'a> {
         }
         let (field, rest) = self.0.split_at(end);
         self.0 = &rest[1..];
-        let mut out = Vec::with_capacity(end - escapes);
-        let mut at = 0;
-        while at < field.len() {
-            out.push(field[at]);
-            at += if field[at] == 0 { 2 } else { 1 };
-        }
-        Ok(out)
+        Ok((field, escapes))
     }
 }

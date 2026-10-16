@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::{Message, Parts};
+
 /// The encoder of the call protocol: one buffer every value appends to, or, made by
 /// [`Writer::measure`], only the count of the bytes it would hold, so an encoding can be sized
 /// exactly before it is written.
@@ -7,6 +9,11 @@ use std::collections::BTreeMap;
 pub struct Writer {
     bytes: Vec<u8>,
     measured: Option<usize>,
+    /// Where among the bytes the pieces stand ([`Message`]).
+    place: usize,
+    pieces: Vec<Vec<u8>>,
+    /// What a measure counted of its parts: their bytes, and at most how many pieces they leave.
+    parted: (usize, usize),
 }
 
 impl Writer {
@@ -19,7 +26,7 @@ impl Writer {
     pub fn with_capacity(bytes: usize) -> Self {
         Self {
             bytes: Vec::with_capacity(bytes),
-            measured: None,
+            ..Self::default()
         }
     }
 
@@ -35,8 +42,8 @@ impl Writer {
     #[must_use]
     pub fn measure() -> Self {
         Self {
-            bytes: Vec::new(),
             measured: Some(0),
+            ..Self::default()
         }
     }
 
@@ -46,9 +53,61 @@ impl Writer {
         self.measured.unwrap_or(self.bytes.len())
     }
 
+    /// The bytes a measured message holds itself: its size less its parts' pieces.
     #[must_use]
+    pub const fn inline(&self) -> usize {
+        match self.measured {
+            Some(measured) => measured - self.parted.0,
+            None => self.bytes.len(),
+        }
+    }
+
+    /// At most how many pieces a measured message hands over.
+    #[must_use]
+    pub const fn parted(&self) -> usize {
+        self.parted.1
+    }
+
+    /// The bytes as one buffer: a message that wrote parts is joined, once. Out of line, since
+    /// every encoder finishes a writer and only a reply writes parts.
+    #[must_use]
+    #[inline(never)]
     pub fn finish(self) -> Vec<u8> {
-        self.bytes
+        self.message().join()
+    }
+
+    /// The message as it was built: its bytes, and every part's pieces where it was written.
+    #[must_use]
+    pub fn message(self) -> Message {
+        Message {
+            bytes: self.bytes,
+            place: self.place,
+            pieces: self.pieces,
+        }
+    }
+
+    /// `parts` as one bytes field, its pieces moved into the message rather than copied: a
+    /// measure counts them apart from the bytes the writer holds ([`Self::inline`]). The first
+    /// parts' pieces stand where they were written; a later one's follow the bytes written since,
+    /// moved out to a piece before them.
+    pub fn parts(&mut self, parts: &Parts) {
+        self.count(parts.len());
+        match &mut self.measured {
+            Some(measured) => {
+                *measured += parts.len();
+                self.parted.0 += parts.len();
+                self.parted.1 += 1 + parts.count();
+            }
+            None if self.pieces.is_empty() => {
+                self.place = self.bytes.len();
+                self.pieces = parts.take();
+            }
+            None => {
+                let between = self.bytes.split_off(self.place);
+                self.pieces.push(between);
+                self.pieces.extend(parts.take());
+            }
+        }
     }
 
     fn push(&mut self, byte: u8) {

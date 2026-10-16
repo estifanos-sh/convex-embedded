@@ -13,47 +13,32 @@ export interface WasmMetadata {
 }
 
 /**
- * The packaged artifact's compiled module with its sidecar, and whether it compiled while it
- * streamed in. It needs nothing the worker's runtime holds, so the owner page compiles it while
- * its worker's script loads and hands it over in the init.
+ * The packaged artifact's compiled module with its sidecar. It needs nothing the worker's runtime
+ * holds, so the owner page compiles it while its worker's script loads and hands it over in the
+ * init.
  */
 export class Program {
   static readonly MAX_MEMORY_PAGES = 8192;
 
   constructor(
     readonly module: WebAssembly.Module,
-    readonly streamed: boolean,
     readonly metadata: WasmMetadata,
   ) {}
 
-  /** Fetches the sidecar and compiles the module at once, streaming where the browser can. */
+  /**
+   * Fetches the sidecar and compiles the module as it streams in. Compiling the response itself is
+   * what lets Chromium keep the compiled module beside the response it came from (the shell's
+   * precache, or the HTTP cache) and start from it the next time.
+   */
   static async open(source: WasmSource = {}, debug?: OpfsDebug): Promise<Program> {
     const metadata = Program.metadata(source.memory);
     metadata.catch(() => undefined);
-    const url = source.wasm ?? new URL("./wasm/index.wasm", import.meta.url);
-    if (typeof WebAssembly.compileStreaming === "function") {
-      try {
-        debug?.("worker:wasm:fetch:stream:start");
-        const module = await WebAssembly.compileStreaming(fetch(url));
-        debug?.("worker:wasm:fetch:stream:done");
-        return new Program(module, true, await metadata);
-      } catch (error) {
-        debug?.("worker:wasm:fetch:stream:fallback", {
-          message: error instanceof Error ? error.message : String(error),
-        });
-      }
-    }
-    debug?.("worker:wasm:fetch:buffered:start");
-    const response = await fetch(url);
-    if (!response.ok) {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        `failed to load browser WASM storage artifact: ${response.status}`,
-      );
-    }
-    const buffered = await response.arrayBuffer();
-    debug?.("worker:wasm:fetch:buffered:done", { bytes: buffered.byteLength });
-    return new Program(await WebAssembly.compile(buffered), false, await metadata);
+    debug?.("worker:wasm:fetch:stream:start");
+    const module = await WebAssembly.compileStreaming(
+      fetch(source.wasm ?? new URL("./wasm/index.wasm", import.meta.url)),
+    );
+    debug?.("worker:wasm:fetch:stream:done");
+    return new Program(module, await metadata);
   }
 
   /** The artifact's metadata sidecar. */

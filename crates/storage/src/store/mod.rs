@@ -130,8 +130,8 @@ pub struct EmbeddedStore {
     fields: Guarded<fields::Residents>,
     gate: Guarded<views::gate::Held>,
     closed: AtomicBool,
-    /// The file bytes this instance is streaming in, by content id.
-    stages: Guarded<FxHashMap<u64, content::Stage>>,
+    /// The file bytes this instance is streaming in, by stage handle.
+    stages: Guarded<content::Stages>,
     /// Every shape a page has named, by id (`Txn::shape_id`).
     shapes: Guarded<FxHashMap<u32, Arc<value::Shape>>>,
 }

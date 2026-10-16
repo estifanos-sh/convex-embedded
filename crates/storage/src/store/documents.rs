@@ -7,8 +7,8 @@ use super::{
     DeleteIn, DocWrite, EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef,
     TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
-use crate::data::{Data, Records};
-use crate::keyspace::documents::{Body, Doc, Documents, Found, Hit, Layout, Path, Scan};
+use crate::data::Records;
+use crate::keyspace::documents::{Bodies, Doc, Documents, Found, Layout, Path, Scan};
 use crate::types::{Bound, IdMapping, IdMappingContent, RowKey};
 
 pub(super) struct TableRuntime {
@@ -157,11 +157,6 @@ pub(super) fn doc_scan(
     Ok((scan, None))
 }
 
-#[cold]
-fn unread() -> StorageError {
-    StorageError::Unsatisfiable("a page read without its documents".to_owned())
-}
-
 fn id_text(value: &ColValue) -> Option<&str> {
     match value {
         ColValue::Text(id) => Some(id),
@@ -207,13 +202,14 @@ pub(super) fn doc_scan_run(
     filter: Option<&[Bound]>,
     limit: usize,
     bodies: usize,
+    visit: &mut Bodies<'_>,
 ) -> Result<Found, StorageError> {
     scan.limit = limit;
     let identity = txn.identity_key.read();
     let Some(bounds) = filter else {
         return txn.driver.keys(&mut |keys| {
             keys.documents(&runtime.def.name, &identity, &runtime.layout)
-                .scan(&runtime.def, &scan, bodies)
+                .scan(&scan, bodies, visit)
         });
     };
     let (lower, upper) = match bounds {
@@ -238,6 +234,7 @@ pub(super) fn doc_scan_run(
                 upper.and_then(|(value, inclusive)| Some((id_text(value)?, inclusive))),
                 &admits,
                 bodies,
+                visit,
             )
     })
 }
@@ -262,89 +259,82 @@ impl Txn<'_> {
         // comes first, and at least one row: the hit past the last body read only tells whether
         // more follow, so its body is never read.
         scan.budget = self.driver.step_bytes();
-        let found = doc_scan_run(
-            self,
-            &runtime,
-            scan,
-            filter.as_deref(),
-            page_size + 1,
-            page_size,
-        )?;
-        let read = found
-            .hits
-            .iter()
-            .take(page_size)
-            .take_while(|(_, body)| body.is_some())
-            .count();
+        let (found, rows) = self.page_rows(&runtime, spec.merge.as_deref(), &mut |visit| {
+            doc_scan_run(
+                self,
+                &runtime,
+                scan.clone(),
+                filter.as_deref(),
+                page_size + 1,
+                page_size,
+                visit,
+            )
+        })?;
+        let read = found.read;
         let more = found.hits.len() > read;
         let next = match read.checked_sub(1).and_then(|last| found.hits.get(last)) {
-            Some((last, _)) if more => Some(last.columns.clone()),
+            Some(last) if more => Some(found.columns(last)?),
             _ => None,
         };
-        self.page_of(&runtime, spec.merge.as_deref(), &found, read, next)
+        self.page_of(&runtime, &found, rows, next)
     }
 
-    /// The page the first `read` rows `found` holds make: its rows, with the merge fields
-    /// `merge` discloses rendered.
-    pub(super) fn page_of(
+    /// The rows `read` reads, written as it reads them, each as it is stored or, with the merge
+    /// fields `merge` discloses to render, decoded and rendered once the read ends; and what the
+    /// read found.
+    pub(super) fn page_rows(
         &self,
         runtime: &TableRuntime,
         merge: Option<&[String]>,
+        read: &mut dyn FnMut(&mut Bodies<'_>) -> Result<Found, StorageError>,
+    ) -> Result<(Found, Records), StorageError> {
+        let table = &runtime.def;
+        let data = &runtime.layout.data;
+        let mut rows = Records::default();
+        let fields = page_merge_fields(table, merge);
+        if fields.is_empty() {
+            let found = read(&mut |found, at, stored| {
+                let hit = &found.hits[at];
+                data.row(&mut rows, found.id(hit), hit.creation_time, stored)?;
+                Ok(true)
+            })?;
+            return Ok((found, rows));
+        }
+        let mut docs = Vec::new();
+        let found = read(&mut |found, at, stored| {
+            docs.push((found.id(&found.hits[at]).to_owned(), data.decode(stored)?));
+            Ok(true)
+        })?;
+        self.render_rows(table, &fields, &mut docs, super::dirty::Reader::Caller)?;
+        for (hit, (id, fields)) in found.hits.iter().zip(docs) {
+            data.row(&mut rows, &id, hit.creation_time, &data.encode(&fields))?;
+        }
+        Ok((found, rows))
+    }
+
+    /// The page `rows` make, the rows `found` read.
+    pub(super) fn page_of(
+        &self,
+        runtime: &TableRuntime,
         found: &Found,
-        read: usize,
+        rows: Records,
         next: Option<Vec<ColValue>>,
     ) -> Result<Page, StorageError> {
         let table = &runtime.def;
-        let data = &runtime.layout.data;
-        let kept = found.hits.get(..read).unwrap_or_default();
-        let mut rows = Records::with_capacity(
-            kept.iter()
-                .map(|(hit, body)| hit.id().len() + body.map_or(0, |body| found.data(body).len()))
-                .sum(),
-        );
-        let replicated = table.placement == TablePlacement::Replicated;
-        let ids = if replicated {
-            kept.iter().map(|(hit, _)| hit.id()).collect()
+        let ids: Vec<&str> = if table.placement == TablePlacement::Replicated {
+            found.hits[..found.read]
+                .iter()
+                .map(|hit| found.id(hit))
+                .collect()
         } else {
             Vec::new()
         };
-        let fields = page_merge_fields(table, merge);
-        if fields.is_empty() {
-            for (hit, body) in kept {
-                let body = body.ok_or_else(unread)?;
-                data.row(&mut rows, hit.id(), hit.creation_time, found.data(body))?;
-            }
-        } else {
-            self.merged_rows(table, &fields, found, kept, data, &mut rows)?;
-        }
         Ok(Page {
-            shape: self.store().shape_id(data),
+            shape: self.store().shape_id(&runtime.layout.data),
             rows: rows.finish(),
             next,
             versions: self.page_versions(&table.name, &ids)?,
         })
-    }
-
-    /// Writes each kept row with its merge fields rendered, as a page carries it.
-    fn merged_rows(
-        &self,
-        table: &TableDef,
-        fields: &[crate::types::MergeFieldDef],
-        found: &Found,
-        kept: &[(Hit, Option<Body>)],
-        data: &Data,
-        rows: &mut Records,
-    ) -> Result<(), StorageError> {
-        let mut docs = Vec::with_capacity(kept.len());
-        for (hit, body) in kept {
-            let body = body.ok_or_else(unread)?;
-            docs.push((hit.id().to_owned(), data.decode(found.data(body))?));
-        }
-        self.render_rows(table, fields, &mut docs, super::dirty::Reader::Caller)?;
-        for ((hit, _), (_, fields)) in kept.iter().zip(docs) {
-            data.row(rows, hit.id(), hit.creation_time, &data.encode(&fields))?;
-        }
-        Ok(())
     }
 
     pub(super) fn page_versions(
@@ -482,12 +472,9 @@ impl Txn<'_> {
         let mut rows = Records::default();
         if selected.is_empty() {
             self.documents(&table, |documents| {
-                for id in ids {
-                    documents.visit(id, &mut |creation_time, bytes| {
-                        data.row(&mut rows, id, creation_time, bytes)
-                    })?;
-                }
-                Ok(())
+                documents.visit(ids, &mut |id, creation_time, bytes| {
+                    data.row(&mut rows, id, creation_time, bytes).map(drop)
+                })
             })?;
             return Ok((self.store().shape_id(data), rows));
         }

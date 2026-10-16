@@ -8,7 +8,12 @@ import {
   EmbeddedInvalidArgumentError,
   EmbeddedUnsupportedError,
 } from "../lib/error";
-import { Local, stampLocal } from "../local/internal";
+import {
+  LOCAL_FUNCTION_PREFIX,
+  LOCAL_UNCONFIGURED_ERROR,
+  Local,
+  stampLocal,
+} from "../local/internal";
 import { Walk } from "../schema/id";
 import type { IdMapping, StoreSchema } from "../storage/types";
 import { Value } from "./value";
@@ -24,10 +29,6 @@ export type ModuleMap = Record<string, ModuleEntry>;
 type ModuleExports = Record<string, unknown>;
 type ModuleEntry = ModuleExports | (() => Promise<ModuleExports>);
 export type LocalModuleMap = Record<string, () => Promise<unknown>>;
-
-export const LOCAL_FUNCTION_PREFIX = "local/";
-export const LOCAL_UNCONFIGURED_ERROR =
-  "No local directory is configured; pass the local option to the bundler adapter.";
 
 export const ROOT_INSTANCE = "";
 const EMBEDDED_INSTANCE = "embedded";
@@ -409,7 +410,7 @@ export class Runnable {
     const hosted =
       store.remote === undefined
         ? []
-        : this.walks.args.references(args).filter((ref) => owner(ref.id) === undefined);
+        : this.walks.args.references(args, (id) => owner(id) === undefined);
     const resolved = hosted.length === 0 ? args : Value.clone(args);
     const validated = options.query && hosted.length ? Value.clone(args) : resolved;
     for (const ref of hosted) {
