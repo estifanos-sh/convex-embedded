@@ -44,30 +44,38 @@ export class Named {
    * reading through the run, so it stays until that record is placed.
    */
   async free(field: string, due: readonly Due[]): Promise<[Ident, number][]> {
-    const out: [Ident, number][] = [];
-    for (const { run, gap } of due) {
-      let named = false;
-      for (const [first, len] of [run, ...gap]) {
-        named = await this.#names(field, first, len);
-        if (named) break;
+    if (due.length === 0) return [];
+    // What the queued records name, read once: one range, its rows a few a queued record.
+    const named = new Map<string, number[]>();
+    for await (const row of this.db
+      .query("named")
+      .withIndex("by_field_and_writer_and_clock", (q) => q.eq("field", field))) {
+      const clocks = named.get(row.writer) ?? [];
+      clocks.push(row.clock);
+      named.set(row.writer, clocks);
+    }
+    const names = ([first, len]: readonly [Ident, number]): boolean => {
+      const clocks = named.get(first.writer.hex);
+      if (clocks === undefined) return false;
+      let low = 0;
+      let high = clocks.length;
+      while (low < high) {
+        const mid = (low + high) >> 1;
+        if ((clocks[mid] as number) < first.clock) low = mid + 1;
+        else high = mid;
       }
-      if (!named) out.push(run);
+      return low < clocks.length && (clocks[low] as number) < first.clock + len;
+    };
+    const out: [Ident, number][] = [];
+    /** Whether a queued record names an item of the gap so far: every run after it there stays. */
+    let held = false;
+    for (const { run, gap, fresh } of due) {
+      if (fresh) held = false;
+      held ||= gap.some(names);
+      // The run itself, named, is a left origin the runs after it in the gap stand behind too.
+      held ||= names(run);
+      if (!held) out.push(run);
     }
     return out;
-  }
-
-  /** Whether a queued record names an id of `first..first + len`. */
-  async #names(field: string, first: Ident, len: number): Promise<boolean> {
-    const row = await this.db
-      .query("named")
-      .withIndex("by_field_and_writer_and_clock", (q) =>
-        q
-          .eq("field", field)
-          .eq("writer", first.writer.hex)
-          .gte("clock", first.clock)
-          .lt("clock", first.clock + len),
-      )
-      .first();
-    return row !== null;
   }
 }
