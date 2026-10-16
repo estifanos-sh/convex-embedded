@@ -40,8 +40,8 @@ export type Read = Infer<typeof readValidator>;
  * each field's `B` at the seq the device's run read it at (`bases`, by `fieldRef`), with the
  * writer's pending records folded on: reads of immutable documents. A field the device's run did
  * not read, which only a run reading otherwise than its device's reads, stands at its head, whose
- * row the sequencer writes: only that read can meet a batch. A field no head row holds yet is
- * empty at seq 0.
+ * row the sequencer writes: only that read can meet a batch, and a read-ahead (no `heads`) leaves
+ * it to the run. A field no head row holds yet is empty at seq 0.
  */
 export class Reads {
   constructor(
@@ -54,13 +54,23 @@ export class Reads {
     private readonly batch: Map<string, Folded[]> = new Map(),
     /** Each row's lineage id the batch read before, by table and row id. */
     private readonly lineages: Map<string, string> = new Map(),
-    /** The head's seq of each field the batch read at its head, by `fieldRef`. */
-    private readonly heads: Map<string, number | null> = new Map(),
+    /**
+     * The head's seq of each field the batch read at its head, by `fieldRef`; none for a
+     * read-ahead, which reads no field at its head.
+     */
+    private readonly heads: Map<string, number | null> | undefined,
     /** The record's `since` and counter: the writer's records a text's `B` folds. */
     private readonly span?: Span,
     /** The fields the record writes, by `fieldRef`: their `B` carries every page it read. */
     private readonly writes: ReadonlySet<string> = new Set(),
   ) {}
+
+  /** Each field of `read` with the oldest seq its `B` reads (`Tops.stood`). */
+  static stood(this: void, read: Read | undefined): { field: string; needs: number }[] {
+    return (read ?? []).flatMap((row) =>
+      row.fields.map(({ ref, base }) => ({ field: ref, needs: base.needs })),
+    );
+  }
 
   /** The fields `record` writes, by `fieldRef`. */
   static writes(this: void, record: Record): Set<string> {
@@ -80,11 +90,10 @@ export class Reads {
     return await Promise.all(
       rows.map(async ({ table, rowId, fields }) => {
         const lineage = this.lineages.get(key(table, rowId)) ?? rowId;
-        const read = fields.map(({ field, kind }) => ({
-          field,
-          kind,
-          ref: Lineage.ref(table, lineage, field),
-        }));
+        const read = fields.flatMap(({ field, kind }) => {
+          const ref = Lineage.ref(table, lineage, field);
+          return this.heads === undefined && !this.bases.has(ref) ? [] : [{ field, kind, ref }];
+        });
         return {
           table,
           rowId,
@@ -104,10 +113,10 @@ export class Reads {
   async #field(ref: string, kind: Kind | undefined): Promise<Based> {
     let base = this.bases.get(ref);
     if (base === undefined) {
-      let head = this.heads.get(ref);
+      let head = this.heads?.get(ref);
       if (head === undefined) {
         head = (await new Fields(this.db).row(ref))?.seq ?? null;
-        this.heads.set(ref, head);
+        this.heads?.set(ref, head);
       }
       if (head === null) return Base.empty(kind);
       base = head;

@@ -10,7 +10,7 @@ import {
 import { ReplicaId } from "../component/replicas";
 import { Meter } from "../component/meter";
 import type { Answered, Refused } from "../component/sequenced/answers";
-import type { Read } from "../component/sequenced/reads";
+import { type Read, Reads } from "../component/sequenced/reads";
 import { capabilityValidator } from "../component/sequenced/capabilities";
 import { runValidator } from "../component/sequenced/held";
 import type { PinAnswer } from "../component/sequenced/pins";
@@ -180,7 +180,7 @@ export class Push {
       Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
     );
     const meter = new Meter(ctx);
-    const pinned = await this.#pin(ctx, writer, request, meter);
+    const pinned = await this.#begin(ctx, writer, request, meter);
     if (request.records.length === 0) return { answers: [], pinned };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [] };
     const answers: RecordAnswer[] = [];
@@ -258,6 +258,7 @@ export class Push {
             refusal: "limitExceeded",
             reason: Push.#bounded(Limit.arguments(PUSH, pushed.oversize)),
           },
+          stood: [],
         });
         answers.push({ ...refused, rows: [] });
         continue;
@@ -309,6 +310,7 @@ export class Push {
           acked,
           outcome: limit === undefined ? "rejected" : "limitExceeded",
           error: await Push.#refusal(ctx, error, limit),
+          stood: Reads.stood(ahead),
         });
         answers.push({ ...refused, rows: [] });
       }
@@ -378,16 +380,20 @@ export class Push {
         refusal: "limitExceeded",
         reason: Push.#bounded(reason),
       },
+      stood: [],
     });
     return { ...refused, rows: [] };
   }
 
-  /** The batch's pins, as many as half of what the call has left holds, so its records keep the rest. */
-  async #pin(ctx: Ctx, writer: ArrayBuffer, request: Batch, meter: Meter): Promise<PinAnswer[]> {
-    if (request.pins.length === 0) return [];
+  /**
+   * Begin the batch (`sequencer.begin`): its pins, as many as half of what the call has left
+   * holds, so its records keep the rest, and the replica's admission row, which the first
+   * read-ahead reads on the push's snapshot, read in the push's transaction.
+   */
+  async #begin(ctx: Ctx, writer: ArrayBuffer, request: Batch, meter: Meter): Promise<PinAnswer[]> {
     const identity = await Identities.of(ctx);
     return await ctx.runMutation(
-      this.installation.component.sequencer.pin,
+      this.installation.component.sequencer.begin,
       { writer, pins: request.pins, ...(identity === undefined ? {} : { identity }) },
       { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
     );
@@ -408,7 +414,14 @@ export class Push {
    * alone, and each record reads its own. Each segment is one query, so none folds more records
    * than one batch, and the call reads ahead again as it reaches the end of the last. Admission
    * alone runs under what the call has left less a refusal's reserve, so a segment no transaction
-   * holds is a typed limit, never an untyped failure of the whole call.
+   * holds is a typed limit, never an untyped failure of the whole call. The first segment reads on
+   * the push's own snapshot (`useStaleSnapshot`, which convex-backend's `clone_for_snapshot_query`
+   * takes at the transaction's begin timestamp), outside its conflicts and its budget: before any
+   * record runs the push has written nothing it reads, so it reads what the transaction would. What
+   * a later commit could change under it the transaction reads again: the admission row its
+   * answers stand on (`begin`), and the oldest version each record's `B` stands on, in the
+   * record's settle (`stood`). A later segment reads what the call's records wrote, so it reads
+   * in the transaction.
    */
   async #prepare(
     ctx: Ctx,
@@ -435,13 +448,14 @@ export class Push {
     const half = Push.#half(await meter.residual(Meter.SETTLE));
     const identity = await Identities.of(ctx);
     const caller = identity === undefined ? {} : { identity };
+    const snapshot = from === 0 ? { useStaleSnapshot: true } : {};
     try {
       return {
         from,
         ...(await ctx.runQuery(
           component.sequencer.prepare,
           { writer, pending, records, ...caller },
-          { transactionLimits: half },
+          { transactionLimits: half, ...snapshot },
         )),
       };
     } catch {
@@ -457,7 +471,7 @@ export class Push {
               pending,
               records: records.map((record) => ({ ...record, rows: [] })),
             },
-            { transactionLimits: limits },
+            { transactionLimits: limits, ...snapshot },
           )),
         };
       } catch (error) {

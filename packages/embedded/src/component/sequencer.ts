@@ -47,7 +47,7 @@ import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
 import { Texts } from "./sequenced/texts";
-import { Tops } from "./sequenced/tops";
+import { stoodValidator, Tops } from "./sequenced/tops";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
 
@@ -57,11 +57,13 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 // call the sequencer makes.
 
 // The sequenced push (protocol §4.2, D43): a device's batch runs each record's handler in the
-// application, after `admit` answers every record that does not run (a receipt, an acknowledged,
-// out-of-order or clock-refused counter); `ahead` and `aheads` answer the base `B` each field reads,
+// application, after `prepare` answers every record that does not run (a receipt, an acknowledged,
+// out-of-order or clock-refused counter); `prepare` and `ahead` answer the base `B` each field reads,
 // and `enqueue` compiles the record's writes against those same `B` (model A), decides merge, Head
-// or none, and queues each field's write for its field's sequencer. A push reads only rows no
-// other transaction writes, so pushes never conflict.
+// or none, and queues each field's write for its field's sequencer. The call's first read-ahead
+// reads on the push's snapshot, so a batch placing or collecting what it read meets no push; what
+// that read stands on and a batch or another push of the replica moves, the push reads in its own
+// transaction (`begin`).
 
 /**
  * A device batch's records before their handlers run, in order (D43): what each gets without
@@ -70,8 +72,10 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
  * `B` of every field of each row the admitted record's run reads, as it stands once the records
  * before it in the batch merged as they were authored, which is exactly the record rows each
  * one's push writes when it merges (finding 62). A later record's `B` holds only while every
- * record before it merged; past one that did not, its handler reads `ahead`. A field the device's
- * run never read stands at its head, as the run that builds the row reads it.
+ * record before it merged; past one that did not, its handler reads `ahead`. It reads only the
+ * fields the device names, at the seqs it names them, from documents a later batch never rewrites
+ * and collects only once a floor passes them; a field the device did not name stands at its head,
+ * which the run reads (`ahead`) in the push's own transaction.
  */
 export const prepare = query({
   args: {
@@ -123,7 +127,6 @@ export const prepare = query({
     // and the records before it, and a field's `B` folds on only the batch-mates since its last.
     const pending = [...before];
     const lineages = new Map<string, string>();
-    const heads = new Map<string, number | null>();
     let costliest: Partial<Usage> = {};
     // Each read travels in this answer and again as its record's run's argument: the reads ahead
     // stay within half of what Convex takes as a function's arguments, and the rest are read in a
@@ -142,7 +145,7 @@ export const prepare = query({
         pending,
         batch,
         lineages,
-        heads,
+        undefined,
         { since: record.since, counter: record.counter },
         Reads.writes(record),
       );
@@ -206,8 +209,10 @@ export const ahead = query({
  * The push of an admitted record: its run's writes compiled against the `B` each read (handed
  * over sealed), each field's write queued for its sequencer, and its receipt settled with what its
  * run did besides (`effects`). It writes only the replica's own rows and reads nothing another
- * replica's push or a sequencer batch writes, so pushes do not conflict; its outcome is decided
- * here, and each field's seq when its sequencer places it.
+ * replica's push or a sequencer batch writes, so pushes do not conflict, but for the oldest version
+ * each `B` its read-ahead read on the push's snapshot stands on (`stood`, `Tops.stood`), which only
+ * a floor moving past it deletes; its outcome is decided here, and each field's seq when its
+ * sequencer places it.
  */
 export const enqueue = mutation({
   args: {
@@ -243,9 +248,11 @@ export const enqueue = mutation({
     inserted: v.array(
       v.object({ table: v.string(), id: v.string(), ordinal: v.number(), lineage: v.string() }),
     ),
+    stood: stoodValidator,
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
+    await Tops.stood(ctx.db, args.stood);
     const writer = Bytes.of(args.writer);
     const secret = Secret.open(ctx.db);
     const replicas = await Replicas.open(ctx.db, secret, args);
@@ -312,7 +319,8 @@ export const enqueue = mutation({
 /**
  * Settle a record whose handler threw, or that crossed a Convex limit alone: its counter is spent
  * and its receipt answers `outcome` with why, so its replica's later records are admitted in
- * order. Nothing is queued.
+ * order. Nothing is queued. A handler that threw read the `B` its read-ahead read on the push's
+ * snapshot, whose oldest version it reads again (`stood`), as `enqueue` does.
  */
 export const refuse = mutation({
   args: {
@@ -322,35 +330,37 @@ export const refuse = mutation({
     acked: v.number(),
     outcome: v.union(v.literal("rejected"), v.literal("limitExceeded")),
     error: v.optional(errorValidator),
+    stood: stoodValidator,
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
+    await Tops.stood(ctx.db, args.stood);
     const replicas = await Replicas.open(ctx.db, Secret.open(ctx.db), args);
     return replicas.answer() ?? (await replicas.settle(args.outcome, undefined, args.error));
   },
 });
 
 /**
- * A replica's pins (`Pins`), as its push carries them, as many as the call holds room for: each
- * raises or releases the replica's own, or starts one a page disclosed the field for. Answers each
- * it took up, taken or refused, in order; the device carries the rest again. It writes only the
+ * A replica's batch begins: its pins (`Pins`), as its push carries them, as many as the call holds
+ * room for, each raising or releasing the replica's own or starting one a page disclosed the field
+ * for, answered taken or refused in order, the device carrying the rest again. Beside them it reads
+ * the replica's admission row, which the call's first read-ahead reads on the push's snapshot and
+ * so outside its conflicts, so another push of the replica that settles a record still retries
+ * this one, whose answers to the records that do not run stand on it. It writes only the
  * replica's own pins.
  */
-export const pin = mutation({
+export const begin = mutation({
   args: {
     writer: v.bytes(),
     identity: v.optional(v.string()),
     pins: v.array(pinValidator),
   },
   returns: v.array(pinAnswerValidator),
-  handler: async (ctx, { writer, identity, pins }) =>
-    await Pins.apply(
-      ctx,
-      await Secret.find(ctx.db),
-      new Writer(Bytes.of(writer)).hex,
-      identity,
-      pins,
-    ),
+  handler: async (ctx, { writer, identity, pins }) => {
+    const hex = new Writer(Bytes.of(writer)).hex;
+    await Replicas.row(ctx.db, hex);
+    return await Pins.apply(ctx, await Secret.find(ctx.db), hex, identity, pins);
+  },
 });
 
 /**

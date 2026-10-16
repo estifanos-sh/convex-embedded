@@ -1,3 +1,5 @@
+import { type Infer, v } from "convex/values";
+
 import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Roots as Tops2 } from "../../sequence/v2/text";
@@ -6,6 +8,12 @@ import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
 import { type Held, Tracks } from "./tracks";
+
+/**
+ * Each field a record's read-ahead read on the push's snapshot (`sequencer.prepare`), with the
+ * oldest seq its `B` reads (`needs`), which its settle reads again.
+ */
+export const stoodValidator = v.array(v.object({ field: v.string(), needs: v.number() }));
 
 /** A text's version roots (architecture v2 §3.3, `versions`): one a batch, by seq. */
 export class Tops {
@@ -31,6 +39,17 @@ export class Tops {
     const top = decodeRoots(Bytes.of(row.roots)).order;
     const height = top === undefined ? 0 : top.key.position.level + 1;
     return row.pages + (commands + 1) * (height + Segments.LEVELS);
+  }
+
+  /**
+   * Read, in the caller's transaction, the version each `B` of `stood` stands on at its oldest:
+   * the newest at or below its `needs`, or the oldest held. Every version such a `B` reads is at
+   * or past it, and a floor deletes versions oldest first, so only a floor passing it changes the
+   * `B` (§8.3); a batch adds versions past its head only. A read-ahead read on a snapshot, which
+   * conflicts with nothing, so still retries its push then, and on nothing else.
+   */
+  static async stood(this: void, db: QueryCtx["db"], stood: Infer<typeof stoodValidator>) {
+    await Promise.all(stood.map(({ field, needs }) => new Tops(db, field).seq(needs)));
   }
 
   /**

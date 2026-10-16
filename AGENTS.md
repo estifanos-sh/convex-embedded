@@ -725,8 +725,11 @@ Nothing is added to an app table's schema.
   node's children's tree) are left out of every stored page and restored on open, so a field's
   stored bytes are about its values, ids and keys. Only a placement writes a field's head row and its
   version: a sequencer batch, or a hosted write in its own transaction; a push writes its own
-  records and queue rows and its replica's admission row, and reads only what no other push or
-  batch writes. A hosted write's record has no row or queue entry; a replica's record, merged or
+  records and queue rows and its replica's admission row. The call's first read-ahead reads on
+  the push's own snapshot (`useStaleSnapshot`), so a batch that places or collects what it read
+  meets no push; what that read stands on and another commit can move the push reads again in its
+  transaction: its admission row (`begin`), and in each record's settle the oldest version its
+  `B` stands on (`Tops.stood`), which only a floor passing it deletes. A hosted write's record has no row or queue entry; a replica's record, merged or
   Head, stays, since that replica's later pushes fold on it while its device names it pending: a
   push that moves the replica's release point (the lowest counter its device still names, kept on
   the admission row) carries it on its first queue row, and the batch that places that row deletes
@@ -1034,7 +1037,9 @@ record as authored, as one call of `embedded:push`. The call
 first admits every record ("Admission laws") and reads ahead the `B` of every field of each row each
 reads, as it stands once the records before it merged as authored (`sequencer.prepare`, one query a
 sequencer batch of records, `LIMITS.sequencerBatch`, under half of what the call holds, read again as
-the call reaches the end of the last, so no query folds more records than one batch); then each
+the call reaches the end of the last, so no query folds more records than one batch; the first on
+the push's own snapshot, outside its conflicts, and the rest, which read what the call's records
+wrote, in its transaction); then each
 admitted record runs its replicated mutation once,
 under the reserved argument `embeddedReplay`, in a nested `ctx.runMutation` of its own, under what
 the call has left less what settling a refusal spends (`Meter.SETTLE`). A record applies or is
@@ -1457,7 +1462,9 @@ at the head, each merged on its writer's branch, writes one immutable log page, 
 state and its head row once for the batch, and deletes the replica records below a release point
 its records carried ("App tables and the component"). The driver stops only by clearing its row under its
 term, then lists once more, and resumes for a record queued before its stop; a record queued after
-it wakes a fresh driver. No push reads anything a batch writes, so pushes conflict with nothing.
+it wakes a fresh driver. A push's first read-ahead reads on its snapshot, so a batch meets a push
+only by moving a floor past the oldest version a record's `B` stands on, or under a later read-ahead
+segment or `ahead`, which read in the push's transaction what the call's own records wrote.
 The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:
 `sequencerBatch`, `sequencerListing`, `sequencerRelay`, `snapshotPages`, `snapshotBytes`,
 `copyRebase`, `copySpan`); everything else is metered against Convex's own limits (`Meter`).

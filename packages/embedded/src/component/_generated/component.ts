@@ -388,6 +388,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         }>,
         Name
       >;
+      begin: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          identity?: string;
+          pins: Array<{
+            capability?: { cap: string; seq: number };
+            field: string;
+            seq?: number;
+          }>;
+          writer: ArrayBuffer;
+        },
+        Array<null | {
+          code: "EMBEDDED_INVALID_ARGUMENT";
+          refusal:
+            "capabilityMissing" | "capabilityForeign" | "capabilityStale";
+        }>,
+        Name
+      >;
       close: FunctionReference<
         "mutation",
         "internal",
@@ -448,6 +467,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           record: ArrayBuffer;
           released: number;
           root: string;
+          stood: Array<{ field: string; needs: number }>;
           wake: boolean;
           writer: ArrayBuffer;
           writes: Array<{
@@ -621,25 +641,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
         Name
       >;
-      pin: FunctionReference<
-        "mutation",
-        "internal",
-        {
-          identity?: string;
-          pins: Array<{
-            capability?: { cap: string; seq: number };
-            field: string;
-            seq?: number;
-          }>;
-          writer: ArrayBuffer;
-        },
-        Array<null | {
-          code: "EMBEDDED_INVALID_ARGUMENT";
-          refusal:
-            "capabilityMissing" | "capabilityForeign" | "capabilityStale";
-        }>,
-        Name
-      >;
       prepare: FunctionReference<
         "query",
         "internal",
@@ -772,6 +773,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             uploads: any;
           };
           record: ArrayBuffer;
+          stood: Array<{ field: string; needs: number }>;
           writer: ArrayBuffer;
         },
         {
