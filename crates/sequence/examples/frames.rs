@@ -582,6 +582,8 @@ fn main() {
         out.byte(1);
         out.byte(1);
         out.raw(&key(1));
+        out.u64(30);
+        out.byte(0);
         out.byte(1);
         out.raw(&[6; 32]);
         out.byte(2);

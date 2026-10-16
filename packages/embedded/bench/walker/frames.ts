@@ -386,6 +386,8 @@ export async function frames(): Promise<string[]> {
     out.byte(1);
     out.byte(1);
     out.raw(key(1));
+    out.count(30);
+    out.byte(0);
     out.byte(1);
     out.raw(new Uint8Array(32).fill(6));
     out.byte(2);
