@@ -304,6 +304,19 @@ export default defineSchema({
     ),
   }).index("by_field_and_last", ["field", "last"]),
   /**
+   * Where a batch placed each replica record's write of a field: its entry's seq, merged or the
+   * Head written for it. Only batches insert, and a push reads one by its exact record, never a
+   * range, so a batch placing other records meets no push; swept with the log below the floor.
+   */
+  placements: defineTable({
+    field: v.string(),
+    hex: v.string(),
+    counter: v.number(),
+    seq: v.number(),
+  })
+    .index("by_field_and_hex_and_counter", ["field", "hex", "counter"])
+    .index("by_field_and_seq", ["field", "seq"]),
+  /**
    * Each replica's pin of each field its device holds (`sequenced/pins.ts`): the seq every record
    * the device may still push of the field stands at or above. A field's floor never passes the
    * lowest. A table of its own, not the replica's admission row, so a batch reading the pins below

@@ -64,6 +64,12 @@ export class Place {
       row ??= await head.run((text) => Place.#refuse(text, record, placed));
       seq = placed;
       rows.push(row);
+      await this.ctx.db.insert("placements", {
+        field: doc.field,
+        hex: record.hex,
+        counter: record.counter,
+        seq,
+      });
       await this.ctx.db.delete(entry);
       await named.unfile(record._id);
     }

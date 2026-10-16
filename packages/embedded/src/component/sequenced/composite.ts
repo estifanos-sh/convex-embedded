@@ -261,7 +261,14 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       seq += 1;
       rows.push(Composite.#place(head, record, seq, hashes));
-      if (entry !== undefined) await db.delete(entry);
+      if (entry === undefined) continue;
+      await db.insert("placements", {
+        field: doc.field,
+        hex: record.hex,
+        counter: record.counter,
+        seq,
+      });
+      await db.delete(entry);
     }
     if (rows.length === 0) return;
     const kept = await new Floors(db).of(doc.field);

@@ -148,32 +148,15 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return read;
   }
 
-  /** The writer's records placed past a seq, by writer and seq: the log's tail read once. */
-  readonly #placed = new Map<string, Set<number>>();
-
-  async #past(writer: Writer, stand: number): Promise<Set<number>> {
-    const key = `${writer.hex}:${stand}`;
-    let past = this.#placed.get(key);
-    if (past === undefined) {
-      past = new Set<number>();
-      for (const row of await new Log(this.db, this.field).rows(stand, Number.MAX_SAFE_INTEGER))
-        if (new Writer(Bytes.of(row.head?.writer ?? row.writer)).equals(writer))
-          past.add(row.head?.counter ?? row.counter);
-      this.#placed.set(key, past);
-    }
-    return past;
-  }
-
   /**
    * The first counter of `from..to` from which every record of the writer's that wrote the field
-   * is one canonical(`stand`) lacks: queued, or placed past `stand`, as the log past it names them
-   * (a Head by the record it was written for). A writer's records of a field are placed in counter
-   * order, so those placed at or below `stand` come first; the boundary is found by halving, a
-   * record and its queue entry read a step, so a record standing below the floor reads no record it
-   * would not fold, however long its writer's backlog.
+   * is one canonical(`stand`) lacks: queued, or placed past `stand`. A writer's records of a field
+   * are placed in counter order, so those placed at or below `stand` come first; the boundary is
+   * found by halving, a record, its queue entry and its placement read a step, each by its exact
+   * key, so a record standing below the floor reads no record it would not fold, however long its
+   * writer's backlog, and nothing a batch placing other records writes.
    */
   async #lacking(writer: Writer, from: number, to: number, stand: number): Promise<number> {
-    const past = await this.#past(writer, stand);
     let low = from;
     let high = to;
     while (low < high) {
@@ -192,12 +175,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         high = middle;
         continue;
       }
-      const lacked =
-        past.has(record.counter) ||
-        (await this.db
-          .query("queue")
-          .withIndex("by_record", (q) => q.eq("record", record._id))
-          .first()) !== null;
+      const queued = await this.db
+        .query("queue")
+        .withIndex("by_record", (q) => q.eq("record", record._id))
+        .first();
+      // A record neither queued nor placed was placed below the floor, its placement swept.
+      const lacked = queued !== null || ((await this.#placed(writer, record.counter)) ?? 0) > stand;
       if (lacked) high = middle;
       else low = record.counter + 1;
     }
@@ -207,16 +190,28 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * For a writer a reclaim gave its replica, the entries the writers it succeeded placed past
    * `base`, in order, as they placed them: the records its device held pending when it authored
-   * the record, which its `B` folds first (§3.5). A reclaim is rare, so this reads the log past the
-   * base, and its `B` takes no cursor.
+   * the record, which its `B` folds first (§3.5). A writer a reclaim retired places nothing more,
+   * so its placements past the base are read whole, and then the log rows at them; its `B` takes no
+   * cursor.
    */
   async #succeeded(writer: Writer, base: number): Promise<Folded[] | undefined> {
     const ancestors = await new Ancestry(this.db).of(writer);
     if (ancestors.length === 0) return undefined;
+    const seqs: number[] = [];
+    for (const ancestor of ancestors)
+      for await (const placed of this.db
+        .query("placements")
+        .withIndex("by_field_and_hex_and_counter", (q) =>
+          q.eq("field", this.field).eq("hex", ancestor.hex),
+        )
+        .order("desc")) {
+        if (placed.seq <= base) break;
+        seqs.push(placed.seq);
+      }
     const out: Folded[] = [];
-    for (const row of await new Log(this.db, this.field).rows(base, Number.MAX_SAFE_INTEGER)) {
+    for (const row of await new Log(this.db, this.field).at(seqs.sort((a, b) => a - b))) {
       const owner = new Writer(Bytes.of(row.head?.writer ?? row.writer));
-      if (row.changes === undefined || !ancestors.some((held) => held.equals(owner))) continue;
+      if (row.changes === undefined) continue;
       out.push({
         counter: row.head?.counter ?? row.counter,
         base: row.base,
@@ -228,6 +223,17 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       });
     }
     return out;
+  }
+
+  /** The seq a batch placed the writer's record `counter` at, if it was placed and not swept. */
+  async #placed(writer: Writer, counter: number): Promise<number | undefined> {
+    const placed = await this.db
+      .query("placements")
+      .withIndex("by_field_and_hex_and_counter", (q) =>
+        q.eq("field", this.field).eq("hex", writer.hex).eq("counter", counter),
+      )
+      .unique();
+    return placed?.seq;
   }
 
   /** The floors of the first and the last of the records `from..to` that wrote the field. */

@@ -17,6 +17,7 @@ type Held =
   | "heads"
   | "floors"
   | "logPages"
+  | "placements"
   | "versions"
   | "folds"
   | "ids"
@@ -31,7 +32,7 @@ type Held =
  * The fields of deleted rows (AGENTS.md "Identity and lifecycle laws", Row deletion; "Retention
  * and recovery"): the mutation that deletes a row detaches each of its collaborative fields, and
  * a pass deletes what the field holds (its head, log, versions, fold cursors, id index and
- * pages and rendered rope, and its hosted writer's
+ * pages, placements and rendered rope, and its hosted writer's
  * admission) in bounded slices, each scheduling the next. The pass waits
  * while a pin or a snapshot hold of the field stands or a record of it is queued, with nothing
  * scheduled, until the event that ends the last of them wakes it: a pin released, a hold closed,
@@ -171,6 +172,14 @@ export class Detached {
           db
             .query("logPages")
             .withIndex("by_field_and_last", (q) => q.eq("field", field))
+            .take(take),
+      ],
+      [
+        "placements",
+        (take) =>
+          db
+            .query("placements")
+            .withIndex("by_field_and_seq", (q) => q.eq("field", field))
             .take(take),
       ],
       [

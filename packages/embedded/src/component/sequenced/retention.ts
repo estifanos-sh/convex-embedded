@@ -7,7 +7,7 @@ import { Folds } from "./folds";
 import { Pins } from "./pins";
 import { Tops } from "./tops";
 
-type Swept = "versions" | "logPages";
+type Swept = "versions" | "logPages" | "placements";
 
 /**
  * What a text keeps (architecture v2 §8.1, §8.4): the newest version at or below its floor, the
@@ -182,7 +182,7 @@ export class Retention {
     return Folds.collect(db, field, floor, meter);
   }
 
-  /** The ranges of versions and log pages below `kept`, the version the floor stands on. */
+  /** The ranges of versions, log pages and placements below `kept`, the version the floor stands on. */
   #swept(
     field: string,
     kept: number,
@@ -198,6 +198,11 @@ export class Retention {
         db
           .query("logPages")
           .withIndex("by_field_and_last", (q) => q.eq("field", field).lte("last", kept))
+          .take(take),
+      (take) =>
+        db
+          .query("placements")
+          .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
           .take(take),
     ];
   }
