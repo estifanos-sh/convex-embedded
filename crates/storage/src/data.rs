@@ -524,7 +524,7 @@ impl Records {
             first[..TEXT_LENGTH].copy_from_slice(&length.to_le_bytes());
         }
         pieces.push(rows);
-        Parts { pieces }
+        Parts::new(pieces)
     }
 
     /// Copies one value from `input` to `out`, each string's text moved to `text`: every other

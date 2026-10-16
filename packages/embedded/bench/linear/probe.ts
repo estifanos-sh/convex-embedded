@@ -220,20 +220,22 @@ class Probe {
     };
   }
 
-  /** The counting allocator's totals since the module started, read from its reply block. */
+  /** The counting allocator's totals since the module started, read from its reply. */
   private totals(): HeapCount | undefined {
     const heap = this.heap;
     const memory = this.memory;
     if (heap === undefined || memory === undefined) return undefined;
     const reply = heap.heap_read() >>> 0;
-    // The block is a four-byte length, then four eight-byte counters; a grown shared memory's
-    // older buffer keeps its old length, so the view is taken afresh.
+    // The reply's table names its one run, at its third four-byte number: four eight-byte
+    // counters. A grown shared memory's older buffer keeps its old length, so the view is taken
+    // afresh.
     const view = new DataView(memory.buffer);
+    const at = view.getUint32(reply + 8, true);
     const totals = {
-      allocated: Number(view.getBigUint64(reply + 4, true)),
-      blocks: Number(view.getBigUint64(reply + 12, true)),
-      live: Number(view.getBigInt64(reply + 20, true)),
-      peak: Number(view.getBigUint64(reply + 28, true)),
+      allocated: Number(view.getBigUint64(at, true)),
+      blocks: Number(view.getBigUint64(at + 8, true)),
+      live: Number(view.getBigInt64(at + 16, true)),
+      peak: Number(view.getBigUint64(at + 24, true)),
     };
     heap.binding_release(reply);
     return totals;

@@ -388,7 +388,7 @@ class Rust:
     def reply(self, operation: Operation, result: str) -> str:
         """Return the expression encoding `result`, the handler's answer, as the reply."""
         if operation.returns is None:
-            return f"Reply::done({result})"
+            return f"Reply::done({result}).into()"
         write = self.write(operation.returns, "&value", 1)
         return (
             f"match {result} {{\n"
@@ -397,9 +397,9 @@ class Rust:
             "                };\n"
             "                let mut size = Writer::measure();\n"
             "                encode(&mut size);\n"
-            "                let mut reply = Reply::ok(size.size());\n"
-            "                encode(&mut reply);\n                reply.finish()\n            }\n"
-            "            Err(failure) => Reply::failed(failure),\n        }"
+            "                let mut reply = Reply::sized(&size);\n"
+            "                encode(&mut reply);\n                reply.message()\n            }\n"
+            "            Err(failure) => Reply::failed(failure).into(),\n        }"
         )
 
     def handler(self, operation: Operation) -> str:
@@ -411,7 +411,7 @@ class Rust:
         head = (
             "#[inline(never)]\n"
             f"fn answer_{self.snake(operation.path)}<H: Handler>(\n"
-            "    handler: &H,\n    input: &mut Reader<'_>,\n) -> Result<Vec<u8>, Refusal> {\n"
+            "    handler: &H,\n    input: &mut Reader<'_>,\n) -> Result<Message, Refusal> {\n"
             f"{reads}    input.finish()?;\n"
         )
         if self.streamed(operation):
@@ -420,8 +420,8 @@ class Rust:
                 f"{head}    let mut reply = None;\n"
                 f"    let answered = handler.{self.snake(operation.path)}({names}, {sink});\n"
                 "    Ok(match answered {\n"
-                "        Ok(()) => reply.unwrap_or_else(Reply::none),\n"
-                "        Err(failure) => Reply::failed(failure),\n    })\n}\n\n"
+                "        Ok(()) => reply.unwrap_or_else(Reply::none).into(),\n"
+                "        Err(failure) => Reply::failed(failure).into(),\n    })\n}\n\n"
             )
         call = f"handler.{self.snake(operation.path)}({names})"
         return f"{head}    Ok({self.reply(operation, call)})\n}}\n\n"
@@ -457,13 +457,14 @@ class Rust:
             "pub fn mode(op: u64) -> Option<Mode> {\n    Some(match op {\n"
             f"{modes}        _ => return None,\n    }})\n}}\n\n"
             "/// The reply `handler` gives the store call `request` encodes.\n"
-            "pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Vec<u8> {\n"
+            "pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {\n"
             "    let mut input = Reader::new(request);\n"
             "    let answered = match input.u64() {\n"
             "        Err(refusal) => Err(refusal),\n"
             "        Ok(op) => match op {\n"
             f"{arms}            _ => Err(Refusal::operation()),\n"
-            "        },\n    };\n    answered.unwrap_or_else(Reply::refused)\n}\n\n"
+            "        },\n    };\n"
+            "    answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())\n}\n\n"
             + "".join(self.handler(op) for op in operations)
         )
 
@@ -483,7 +484,7 @@ class Rust:
         )
         replies = "".join(
             f"fn reply_{self.snake(op.path)}(result: Result<"
-            f"{'()' if op.returns is None else self.type(op.returns)}, Failure>) -> Vec<u8> {{\n"
+            f"{'()' if op.returns is None else self.type(op.returns)}, Failure>) -> Message {{\n"
             f"    {self.reply(op, 'result')}\n}}\n\n"
             for op in operations
         )
@@ -500,7 +501,7 @@ class Rust:
             f"{reads}            _ => return Err(Refusal::operation()),\n        }};\n"
             "        input.finish()?;\n        Ok(call)\n    }\n\n"
             "    /// The encoded reply `remote` gives this call, once it settles.\n"
-            "    pub async fn answer<R: Remote>(self, remote: &R) -> Vec<u8> {\n"
+            "    pub async fn answer<R: Remote>(self, remote: &R) -> Message {\n"
             f"        match self {{\n{answers}        }}\n    }}\n}}\n\n{replies}"
         )
 
@@ -593,8 +594,9 @@ class Rust:
         return (
             f"{self.HEADER}"
             "use std::collections::BTreeMap;\nuse std::future::Future;\n\n"
-            "use crate::{Failure, HostPort, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n"
-            "use crate::FRAME;\n\n"
+            "use crate::FRAME;\n"
+            "use crate::{Failure, HostPort, Message, Mode, Parts, Reader, Refusal, Reply, Value, "
+            "Writer};\n\n"
             f"{shapes}\n"
             f"{self.store(store)}\n{self.remote(remote)}\n{self.host(list(binding.host))}"
         )

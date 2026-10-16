@@ -138,13 +138,13 @@ impl StoreHost {
     pub(crate) fn call(&self, request: Vec<u8>) -> Vec<u8> {
         match binding::route(&request) {
             Some(Mode::Lane) => self.lane(request),
-            Some(Mode::Sync) => binding::run(&self.store, &request),
+            Some(Mode::Sync) => binding::run(&self.store, &request).join(),
             Some(Mode::Remote) => match binding::RemoteCall::decode(&request) {
                 // Every remote operation settles before its future is first polled.
-                Ok(call) => call
-                    .answer(self)
-                    .now_or_never()
-                    .unwrap_or_else(|| Reply::failed(Failure("remote call left pending".into()))),
+                Ok(call) => call.answer(self).now_or_never().map_or_else(
+                    || Reply::failed(Failure("remote call left pending".into())),
+                    binding::Message::join,
+                ),
                 Err(refusal) => Reply::refused(refusal),
             },
             None => Reply::refused(binding::Refusal::operation()),
@@ -154,7 +154,7 @@ impl StoreHost {
     fn lane(&self, request: Vec<u8>) -> Vec<u8> {
         let (tx, rx) = mpsc::sync_channel(1);
         let job: Job = Box::new(move |store| {
-            tx.send(binding::run(store, &request)).ok();
+            tx.send(binding::run(store, &request).join()).ok();
         });
         let sent = match lock(&self.jobs).as_ref() {
             Some(jobs) => jobs.send(job),

@@ -30,8 +30,8 @@ const DUE = 4;
 
 /**
  * The browser module instantiated on this worker, reached through its own exports. A request is
- * written into a block the module allocates and takes; a reply is a block it leaves, copied out
- * once and released. A reply the module answers off this worker is pending under a token, settled
+ * written into a block the module allocates and takes; a reply is left in the buffers it was built
+ * in, copied out once and released. A reply the module answers off this worker is pending under a token, settled
  * through the host queue, which this worker drains when a thread rings it: host calls go to the
  * host, store jobs run here, since only this worker reaches the store's files.
  */
@@ -150,17 +150,29 @@ export class WasmInstance {
     return { block: this.put(bytes), length: bytes.length };
   }
 
-  /** The reply block at `block`, copied out and released; `undefined` for none. */
+  /**
+   * The reply whose table is at `block`, its runs copied out into one buffer, once, and released;
+   * `undefined` for none (`crates/node/src/web/memory.rs`).
+   */
   take(block: number): Uint8Array | undefined {
     if (block === 0) return undefined;
-    let heap = this.view(block + 4);
-    const length =
-      (heap[block] | (heap[block + 1] << 8) | (heap[block + 2] << 16) | (heap[block + 3] << 24)) >>>
-      0;
-    heap = this.view(block + 4 + length);
-    const reply = heap.slice(block + 4, block + 4 + length);
+    const runs = this.word(block + 4);
+    const reply = new Uint8Array(this.word(block));
+    let at = 0;
+    for (let run = block + 8; run < block + 8 + 8 * runs; run += 8) {
+      const start = this.word(run);
+      const end = start + this.word(run + 4);
+      reply.set(this.view(end).subarray(start, end), at);
+      at += end - start;
+    }
     this.exports.binding_release(block);
     return reply;
+  }
+
+  /** The four-byte little-endian number at `at`. */
+  private word(at: number): number {
+    const heap = this.view(at + 4);
+    return (heap[at] | (heap[at + 1] << 8) | (heap[at + 2] << 16) | (heap[at + 3] << 24)) >>> 0;
   }
 
   /**

@@ -10,7 +10,7 @@ use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use binding::{Failure, Writer};
+use binding::{Failure, Message, Writer};
 use futures_channel::oneshot;
 use storage::EmbeddedStore;
 
@@ -30,7 +30,7 @@ unsafe extern "C" {
 /// What the owner has yet to take, and what it owes an answer to.
 #[derive(Default)]
 struct State {
-    messages: VecDeque<Vec<u8>>,
+    messages: VecDeque<(Vec<u8>, Message)>,
     replies: HashMap<u32, oneshot::Sender<Vec<u8>>>,
     jobs: HashMap<u32, Box<dyn FnOnce() + Send>>,
 }
@@ -58,16 +58,15 @@ impl Queue {
         Self::global().tokens.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn push(kind: u8, token: u32, bytes: Vec<u8>, state: impl FnOnce(&mut State)) {
-        let mut head = Writer::with_capacity(binding::FRAME);
+    fn push(kind: u8, token: u32, message: Message, state: impl FnOnce(&mut State)) {
+        let mut head = Writer::with_capacity(1 + 5 + 10);
         head.byte(kind);
         head.u32(token);
-        head.count(bytes.len());
-        let message = memory::frame(bytes, &head.finish());
+        head.count(message.len());
         {
             let mut locked = Self::global().lock();
             state(&mut locked);
-            locked.messages.push_back(message);
+            locked.messages.push_back((head.finish(), message));
         }
         // SAFETY: the import takes nothing and only posts a message or schedules a drain.
         unsafe { binding_notify() };
@@ -76,7 +75,7 @@ impl Queue {
     /// A store job for the owner to run, since only it can reach the store's files.
     pub(crate) fn job(job: Box<dyn FnOnce() + Send>) {
         let token = Self::token();
-        Self::push(JOB, token, Vec::new(), |state| {
+        Self::push(JOB, token, Message::default(), |state| {
             state.jobs.insert(token, job);
         });
     }
@@ -89,14 +88,14 @@ impl Queue {
             Self::push(
                 DUE,
                 u32::try_from(frames).unwrap_or(u32::MAX),
-                Vec::new(),
+                Message::default(),
                 |_| {},
             );
         }
     }
 
     /// The reply to the worker's call `token`, once it settled off the owner.
-    pub(crate) fn settled(token: u32, reply: Vec<u8>) {
+    pub(crate) fn settled(token: u32, reply: Message) {
         Self::push(SETTLED, token, reply, |_| {});
     }
 }
@@ -109,7 +108,7 @@ impl binding::HostPort for Port {
     fn call(&self, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send {
         let (sender, receiver) = oneshot::channel();
         let token = Queue::token();
-        Queue::push(CALL, token, request, |state| {
+        Queue::push(CALL, token, request.into(), |state| {
             state.replies.insert(token, sender);
         });
         async move {
@@ -124,7 +123,7 @@ impl binding::HostPort for Port {
 #[unsafe(no_mangle)]
 pub extern "C" fn host_next() -> *mut u8 {
     match Queue::global().lock().messages.pop_front() {
-        Some(message) => memory::leak(message),
+        Some((head, message)) => memory::hand(&head, message),
         None => std::ptr::null_mut(),
     }
 }
