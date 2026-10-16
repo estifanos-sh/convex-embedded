@@ -1,5 +1,4 @@
 import { EmbeddedInvariantError } from "../../lib/error";
-import { decodeEntry } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
 import { Aliases } from "../../sequence/v2/aliases";
 import { Field } from "../../sequence/v2/field";
@@ -9,7 +8,6 @@ import { Hashes } from "../../sequence/v2/view";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Head } from "./fields";
-import { Log } from "./log";
 import { Store } from "./store";
 import { Texts } from "./texts";
 import { Tracks } from "./tracks";
@@ -126,12 +124,12 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     );
   }
 
-  /** The root at `doc`'s head: the one its newest entry carries, or the empty field's before any. */
+  /**
+   * The root at `doc`'s head, read off its version: its log below the floor, the head's newest
+   * entry among it, may be collected.
+   */
   async root(doc: Head): Promise<Uint8Array> {
-    if (doc.seq === 0) return new Field(this.kind).root(new Hashes());
-    const [row] = await new Log(this.db, this.field).rows(doc.seq - 1, doc.seq);
-    if (row === undefined) throw new EmbeddedInvariantError("sequencer: the head's entry");
-    return decodeEntry(Bytes.of(row.entry)).root;
+    return (await this.open(Kinds.head(doc))).field.root(new Hashes());
   }
 
   /**

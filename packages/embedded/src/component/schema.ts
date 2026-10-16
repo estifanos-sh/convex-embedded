@@ -10,11 +10,10 @@ import { revisionOriginValidator, revisionStatusValidator } from "../contract/re
 export default defineSchema({
   /**
    * The sequenced protocol's fields (protocol §4.2, `sequenced/`). A field's head row holds its
-   * kind, its seq, the writers of its newest entries and its sequencer's state: for a text, its
-   * version's tops, whose pages (`orderPages`, `viewPages`) and roots (`versions`) are documents
-   * of their own (architecture v2 §5.1); for every other kind, the bases of its whole state
-   * (`states`). Its log and each writer's admission cursor and receipts are documents of their
-   * own. Only the sequencer and a hosted write write a head row, so pushes never conflict.
+   * kind, its seq, the writers of its newest entries and its version's tops, whose pages
+   * (`orderPages`, `viewPages`) and versions (`versions`) are documents of their own
+   * (architecture v2 §5.1). Its log and each writer's admission cursor and receipts are documents
+   * of their own. Only the sequencer and a hosted write write a head row, so pushes never conflict.
    */
   heads: defineTable({
     field: v.string(),
@@ -33,18 +32,6 @@ export default defineSchema({
     /** Open snapshot holds, and the lowest seq any of them pins. */
     holds: v.number(),
     pinned: v.optional(v.number()),
-    /**
-     * A kind other than text: entry bytes logged since the newest base, the bases kept, oldest
-     * first, each with its size (`states`), and the newest seq whose entry holds a fixup, past which
-     * a record's `B` is never the head as it stands.
-     */
-    state: v.optional(
-      v.object({
-        weight: v.number(),
-        bases: v.array(v.object({ seq: v.number(), bytes: v.number() })),
-        fixed: v.number(),
-      }),
-    ),
     /**
      * The stored pages a `B` at its head reads whole: a text's view pages, any other kind's every
      * page its tops reach.
@@ -193,13 +180,6 @@ export default defineSchema({
     /** A rich text's: its roots name a mark view too. */
     rich: v.optional(v.boolean()),
   }).index("by_field_and_seq", ["field", "seq"]),
-  /** A field's whole state at `seq`, in parts: a base canonical(S) stands on for a kind other than text. */
-  states: defineTable({
-    field: v.string(),
-    seq: v.number(),
-    part: v.number(),
-    data: v.bytes(),
-  }).index("by_field_and_seq_and_part", ["field", "seq", "part"]),
   /**
    * A record a push compiled and the sequencer has yet to place, or has placed: immutable, so a
    * later push of its replica reads it without conflicting with anything (the sequencer spike). The

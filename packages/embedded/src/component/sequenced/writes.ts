@@ -3,7 +3,6 @@ import { Field } from "../../sequence/v2/field";
 import { encodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
-import { State } from "../../sequence/state";
 import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 import { Bytes } from "./bytes";
@@ -16,7 +15,6 @@ import { Secret } from "./secret";
 import { Store } from "./store";
 import { Texts } from "./texts";
 import { Tops } from "./tops";
-import { Bases } from "./versions";
 
 /** What a batch, a seed or a collection writes of a field's pages and log. */
 export class Writes extends Fields {
@@ -83,11 +81,10 @@ export class Writes extends Fields {
         Texts.of(kind) === "rich",
       );
     } else {
-      const empty = new State(kind);
-      const bytes = await new Bases(this.db, field, kind).write(0, empty);
+      const empty = new Field(kind);
       const store = new Store(this.db, field, "", 0);
       store.indexed = false;
-      const version = await Kinds.write(this.db, field, store, new Field(kind), 0, 0);
+      const version = await Kinds.write(this.db, field, store, empty, 0, 0);
       await this.db.insert("heads", {
         ...head,
         kind,
@@ -96,9 +93,8 @@ export class Writes extends Fields {
         name: place.field,
         tops: Bytes.buffer(version.tops),
         pages: version.pages,
-        state: { weight: 0, bases: [{ seq: 0, bytes }], fixed: 0 },
       });
-      await new Rendered(this.db).start(place, field, empty.render([]), false);
+      await new Rendered(this.db).start(place, field, empty.value(), false);
     }
     if (this.#shared) return;
     this.#shared = true;

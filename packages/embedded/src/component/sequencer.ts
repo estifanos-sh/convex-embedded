@@ -5,7 +5,6 @@ import { LIMITS } from "../lib/limits";
 import { Writer } from "../sequence/id";
 import { decodeResolved, encodeHead, recordCommands } from "../sequence/op";
 import { decodeRoots, encodeRoots } from "../sequence/v2/roots";
-import type { Canon } from "../sequence/op";
 import { api, internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { Meter } from "./meter";
@@ -26,6 +25,7 @@ import { Compile, type Written } from "./sequenced/compile";
 import { deletedValidator, Detached } from "./sequenced/detached";
 import { Driver } from "./sequenced/driver";
 import { Fields } from "./sequenced/fields";
+import { Kinds } from "./sequenced/kinds";
 import { Floors } from "./sequenced/floors";
 import { Folds } from "./sequenced/folds";
 import { Hosted } from "./sequenced/hosted";
@@ -34,7 +34,6 @@ import { Log } from "./sequenced/log";
 import { Named } from "./sequenced/named";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
-import { Render } from "./sequenced/render";
 import { placeValidator, Rendered } from "./sequenced/rendered";
 import { basesValidator, type Read, readValidator, Reads, rowsValidator } from "./sequenced/reads";
 import { Replicas } from "./sequenced/replicas";
@@ -45,7 +44,6 @@ import { Snapshots } from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
 import { Texts } from "./sequenced/texts";
 import { Tops } from "./sequenced/tops";
-import { Unfold } from "./sequenced/unfold";
 import { Writes } from "./sequenced/writes";
 import { internalAction, internalMutation, internalQuery, mutation, query } from "./server";
 
@@ -377,7 +375,7 @@ export const floor = internalMutation({
 });
 
 /**
- * One metered slice of collecting a text below `floor`, which a batch or the floor pass moved it
+ * One metered slice of collecting a field below `floor`, which a batch or the floor pass moved it
  * to (architecture v2 §8.4): the page rows retired at or below the version the floor stands on,
  * the versions and log pages below it, and the fold cursors past it. It reads no head, pin or
  * queue, so no placement or push meets it, and a slice that leaves any schedules the next.
@@ -750,10 +748,7 @@ export const feed = query({
       }),
       seq: reached,
       capability: { seq: newest, cap: capabilities.cap(identity, field, newest) },
-      kept:
-        doc?.roots === undefined
-          ? ((doc?.state?.bases ?? [])[0]?.seq ?? 0)
-          : await Retention.kept(ctx.db, doc, floor),
+      kept: doc === null ? 0 : await Retention.kept(ctx.db, doc, floor),
     };
   },
 });
@@ -831,10 +826,10 @@ export const open = mutation({
       seq: doc.seq,
       root: Bytes.buffer(
         roots === undefined
-          ? await new Render(ctx.db).root(doc)
+          ? await new Kinds(ctx.db, field, doc.kind).root(doc)
           : Texts.root(roots, Texts.of(doc.kind) === "rich"),
       ),
-      tops: roots === undefined ? new ArrayBuffer(0) : Bytes.buffer(encodeRoots(roots)),
+      tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
       count: roots === undefined ? doc.count : (roots.view?.weight ?? 0),
       held: kept,
       capability: { seq: doc.seq, cap: capabilities.cap(identity, field, doc.seq) },
@@ -843,10 +838,10 @@ export const open = mutation({
 });
 
 /**
- * One answer page of a held snapshot from `after`, and where to go on: a text's leaf pages from
- * scalar `after`, at most `snapshotPages` of them and stopping past `snapshotBytes`; any other
- * kind's canonical ops that build its state (`Unfold`) from op `after`, one entry of them stopping
- * past `snapshotBytes`. A device stages a bounded answer whatever the field's size.
+ * One answer page of a held snapshot from `after`, and where to go on: the pinned version's pages
+ * in depth-first order, a text's trees' or any other kind's directory and the trees it names, at
+ * most `snapshotPages` of them and stopping past `snapshotBytes`. A device stages a bounded answer
+ * whatever the field's size.
  */
 export const read = query({
   args: { ...holdArgs, after: v.number() },
@@ -857,34 +852,27 @@ export const read = query({
       throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
     const doc = await new Fields(ctx.db).row(hold.field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
-    if (Texts.of(doc.kind) === undefined) {
-      const ops = new Unfold(await new Render(ctx.db).state(doc, hold.seq)).ops;
-      const page: Canon[] = [];
-      let bytes = 0;
-      for (const canon of ops.slice(args.after)) {
-        page.push(canon);
-        bytes += Unfold.size(canon);
-        if (bytes >= LIMITS.snapshotBytes) break;
-      }
-      const next = args.after + page.length;
-      return {
-        pages: [Bytes.buffer(Unfold.page(hold.seq, page))],
-        next,
-        done: next >= ops.length,
-      };
+    let page: { pages: Uint8Array[]; next: number; done: boolean };
+    if (hold.tops !== undefined)
+      page = await new Kinds(ctx.db, hold.field, doc.kind).snapshot(
+        { seq: hold.seq, tops: Bytes.of(hold.tops), pages: 0 },
+        hold.writer,
+        args.after,
+      );
+    else {
+      if (hold.roots === undefined)
+        throw new EmbeddedInvariantError("sequencer: a snapshot with no tops");
+      const roots = decodeRoots(Bytes.of(hold.roots));
+      page = await Texts.snapshot(
+        ctx.db,
+        hold.field,
+        hold.seq,
+        Store.tops(roots),
+        roots.aliases,
+        hold.writer,
+        args.after,
+      );
     }
-    if (hold.roots === undefined)
-      throw new EmbeddedInvariantError("sequencer: a text's snapshot with no roots");
-    const roots = decodeRoots(Bytes.of(hold.roots));
-    const page = await Texts.snapshot(
-      ctx.db,
-      hold.field,
-      hold.seq,
-      Store.tops(roots),
-      roots.aliases,
-      hold.writer,
-      args.after,
-    );
     return {
       pages: page.pages.map((bytes) => Bytes.buffer(bytes)),
       next: page.next,
@@ -980,7 +968,7 @@ export const stats = query({
       dropped: doc.dropped,
       root: Bytes.buffer(
         roots === undefined
-          ? await new Render(ctx.db).root(doc)
+          ? await new Kinds(ctx.db, field, doc.kind).root(doc)
           : Texts.root(roots, Texts.of(doc.kind) === "rich"),
       ),
     };

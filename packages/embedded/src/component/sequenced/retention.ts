@@ -110,7 +110,7 @@ export class Retention {
   }
 
   /**
-   * Stand a text's floor, moving from `kept` to `floor`, on a version: the newest at or below it,
+   * Stand a field's floor, moving from `kept` to `floor`, on a version: the newest at or below it,
    * every version below that deleted in the transaction that moves it, so a `B` read below the
    * floor, which reads the oldest version held, reads the floor's state (§8.3) and never a
    * version whose runs the head has since dropped and purged. Where `meter` leaves versions below,
