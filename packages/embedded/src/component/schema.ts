@@ -304,25 +304,6 @@ export default defineSchema({
     ),
   }).index("by_field_and_last", ["field", "last"]),
   /**
-   * Where the sequencer placed each replica record's write of a field: its entry's seq, merged or
-   * the Head written for it. A push of the writer reads the newest below the lowest record its
-   * device still names pending in the field, for how far past a record's base the log holds the
-   * writer's entries its device already took off its pending list; the sequencer only inserts,
-   * and only records at or past that one, so the read meets no batch. A `B` reads the writer's own
-   * entries past its base through them, never the other writers' entries between. They are kept
-   * with the log, and a batch collects them below its floor.
-   */
-  placements: defineTable({
-    field: v.string(),
-    hex: v.string(),
-    counter: v.number(),
-    seq: v.number(),
-    /** The seq the record stands on. */
-    base: v.number(),
-  })
-    .index("by_field_and_hex_and_counter", ["field", "hex", "counter"])
-    .index("by_field_and_seq", ["field", "seq"]),
-  /**
    * Each replica's pin of each field its device holds (`sequenced/pins.ts`): the seq every record
    * the device may still push of the field stands at or above. A field's floor never passes the
    * lowest. A table of its own, not the replica's admission row, so a batch reading the pins below

@@ -390,8 +390,8 @@ value, as Convex rewrites the whole row, so the compile scans the base and the v
 engine work (ops, ids, bytes) is bounded by the scalars, members or keys that changed. A keystroke in
 a large plain text is one scan and one hunk. A push reads `B` from immutable documents: the newest
 base at or below S and the log past it (a plain text's copy composes a cover of its spans), with
-the writer's own entries placed past S, found by where each was placed (`placements`), and its
-pending records folded on; a batch names the replica's pending records once, and each record's
+the writer's own records it authored the record on (those pending on its device then, from their
+rows) folded on; a batch names the replica's pending records once, and each record's
 `B` folds on only the batch-mates since the record before it read the field. A field of any kind
 but plain text is held whole on the deployment, within the inline bounds (`fits`), so its `B` and
 compile cost the value (finding 49).
@@ -1350,8 +1350,7 @@ floor, reading no head, pin or queue.
 
 A deleted row's fields are collected whole (`detached`, `component/sequenced/detached.ts`): each
 field its row's deletion detached is deleted by a pass of its own, its head first, so every path
-that finds a field by its head reads it as gone from the first slice, then its log, placements,
-copy, bases, tree pages and garbage, rendered rope, and its hosted writer's admission row. Each
+that finds a field by its head reads it as gone from the first slice, then its log, copy, bases, tree pages and garbage, rendered rope, and its hosted writer's admission row. Each
 slice is one mutation, bounded by its meter, that schedules the next with `ctx.scheduler`; nothing
 collects them from a caller. The pass never runs while a pin or a snapshot hold of the field
 stands or a record of it waits in the queue: it waits, with nothing scheduled, for the event that
@@ -1380,13 +1379,13 @@ device keeps only the pins the deployment took, in its store (`FieldPins`), so a
 raises or releases a pin of a field it no longer holds, and no pin stays behind its replica; a
 replica the store takes on (a clear, a partition move) holds none of another's and pins every field
 it holds. A refused first pin is held nowhere: as a refused feed read does, its device reads the
-pages that disclose the field again and pins it once one discloses it under another capability. A pin the deployment
-takes covers the branch a later `B` loads: it stands no higher than the base of any of its writer's
-entries placed past it, and of those placed past that base in turn (§4.4's fixpoint over
-`placements`, which record each entry's base). An offline replica so holds the floor where it left
-it: the field keeps the log, spans and bases written past its pin until it returns. A `B` reads its
-writer's own entries past its base by where each was placed (`placements`, kept with the log and
-collected below the floor), never the other writers' entries between them, and a batch places a
+pages that disclose the field again and pins it once one discloses it under another capability. A pin covers the branch a
+later `B` loads: each of the device's pending records holds it at the lowest base among the records
+pending when it was authored, itself included, which is every base its `B` folds a record from. An
+offline replica so holds the floor where it left it: the field keeps the log, spans and bases
+written past its pin until it returns. A `B` reads its writer's own records from their rows, kept
+while a record its device may still send names them, never the other writers' entries between
+them, and a batch places a
 writer's consecutive records on one branch, replaying the log past the branch's floor once. A
 branch never loads below the floor: a writer's entry standing on an older base,
 or a record whose pin was released or never landed, stands on the floor's state, so a device naming

@@ -5,7 +5,6 @@ import type { MutationCtx, QueryCtx } from "../server";
 import { Capabilities, type CapabilityCode, capabilityValidator } from "./capabilities";
 import { Detached } from "./detached";
 import { Retention } from "./retention";
-import { Placements } from "./placements";
 
 /**
  * One field's pin as a replica's push carries it: the seq every record its device may still push
@@ -108,14 +107,10 @@ export class Pins {
           continue;
         }
       }
-      // A record the device still holds folds the writer's own entries placed past its base,
-      // and the branch loads from the oldest base among them: the pin covers those too.
-      const floor = await new Placements(db).floor(field, writer, seq, meter);
-      if (floor === undefined) break;
       // A raise wakes no floor pass: the field's next placement, a batch's or a hosted write's,
       // moves its floor past it, so a pin raised on every push schedules nothing.
-      if (held === null) await db.insert("pins", { field, writer, seq: floor });
-      else if (floor > held.seq) await db.patch(held._id, { seq: floor });
+      if (held === null) await db.insert("pins", { field, writer, seq });
+      else if (seq > held.seq) await db.patch(held._id, { seq });
       answers.push(null);
     }
     return answers;
