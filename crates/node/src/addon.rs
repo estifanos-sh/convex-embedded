@@ -212,7 +212,7 @@ fn open_inner(
                     return;
                 }
             };
-            ready_tx.send(Ok(store.clone())).ok();
+            ready_tx.send(Ok(Arc::clone(&store))).ok();
             store.maintenance().serve(&jobs_rx);
         })
         .map_err(|e| napi::Error::from_reason(format!("failed to spawn storage thread: {e}")))?;

@@ -141,7 +141,7 @@ impl StoreHost {
                         return;
                     }
                 };
-                if ready_tx.send(Ok(store.clone())).is_err() {
+                if ready_tx.send(Ok(Arc::clone(&store))).is_err() {
                     return;
                 }
                 store.maintenance().serve(&jobs_rx);

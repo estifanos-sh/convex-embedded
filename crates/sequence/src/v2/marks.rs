@@ -230,7 +230,12 @@ impl Marks {
         for leaf in view.all() {
             let (first, last, key) = Self::decode(&leaf)?;
             let value = Arc::new(Self::value(&leaf)?);
-            ends.push((Self::rank(order, &first)?, true, key.clone(), value.clone()));
+            ends.push((
+                Self::rank(order, &first)?,
+                true,
+                key.clone(),
+                Arc::clone(&value),
+            ));
             ends.push((Self::rank(order, &last)? + 1, false, key, value));
         }
         // At one rank, the stretches ending there leave before those starting there arrive.
@@ -514,7 +519,7 @@ impl Marks {
                 halves.push(Stretch {
                     from: stretch.from,
                     to: rank,
-                    value: stretch.value.clone(),
+                    value: Arc::clone(&stretch.value),
                 });
                 halves.push(Stretch {
                     from: rank + len,
@@ -546,7 +551,7 @@ impl Marks {
                 pieces.push((
                     stretch.from,
                     stretch.to.min(from),
-                    Some(stretch.value.clone()),
+                    Some(Arc::clone(&stretch.value)),
                 ));
                 if stretch.to > to {
                     pieces.push((
@@ -595,12 +600,12 @@ impl Marks {
             pieces.push((
                 stretch.from,
                 stretch.to.min(from),
-                Some(stretch.value.clone()),
+                Some(Arc::clone(&stretch.value)),
             ));
             pieces.push((
                 stretch.from.max(to),
                 stretch.to,
-                Some(stretch.value.clone()),
+                Some(Arc::clone(&stretch.value)),
             ));
         }
         let leaves = Self::stretches(pieces)
@@ -616,7 +621,7 @@ impl Marks {
                 let mut marks = segment.marks.as_deref().cloned().unwrap_or_default();
                 match &value {
                     Some(value) => {
-                        marks.insert(key.to_owned(), value.clone());
+                        marks.insert(key.to_owned(), Arc::clone(value));
                     }
                     None => {
                         marks.remove(key);

@@ -264,7 +264,7 @@ impl EmbeddedStore {
     }
 
     pub(super) fn def(&self, table: &str) -> Result<Arc<TableDef>, StorageError> {
-        self.runtime(table).map(|table| table.def.clone())
+        self.runtime(table).map(|table| Arc::clone(&table.def))
     }
 
     pub(super) fn replicated_def(&self, table: &str) -> Result<Arc<TableDef>, StorageError> {

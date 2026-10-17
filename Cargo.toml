@@ -61,6 +61,9 @@ print_stdout = "deny"
 print_stderr = "deny"
 use_debug = "deny"
 format_push_string = "deny"
+# Borrow rather than clone (AGENTS.md "Shape"): a shared pointer's clone names its type, so it
+# never reads as a deep copy and a deep copy never hides behind one.
+clone_on_ref_ptr = "deny"
 # Pedantic noise we don't care about.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
