@@ -40,16 +40,18 @@ const ACTOR_ENDED = "the replication actor ended";
 /**
  * The one socket lifecycle. `idle` holds no socket; `connect` holds one that has not opened and
  * the rejection of the connect awaiting it; `open` holds a live one. `invalidated` is an offline
- * hint that has not cleared, still holding whatever socket it found; one that opens inside the
- * window is `refused` and closed once the hint clears. Every socket event checks that its socket
- * is still the one held, so a superseded or discarded socket cannot speak for the remote.
- * `networkOnline` stays outside because a device property outlives any one connection.
+ * event no socket has answered yet, still holding the open socket it found. A socket that opens
+ * proves the network, so it clears the offline event, as the `online` event does: browsers report
+ * `offline` while a connection still works, and nothing but an event decides which was right.
+ * Every socket event checks that its socket is still the one held, so a superseded or discarded
+ * socket cannot speak for the remote. `networkOnline` stays outside because a device property
+ * outlives any one connection.
  */
 export type RemoteSocketState =
   | { kind: "idle" }
   | { kind: "connect"; socket: WebSocket; reject: (error: Error) => void }
   | { kind: "open"; socket: WebSocket }
-  | { kind: "invalidated"; socket?: WebSocket; refused: boolean };
+  | { kind: "invalidated"; socket?: WebSocket };
 
 const RANKS: Readonly<Record<Standing, number>> = { standby: 0, held: 1, fresh: 2 };
 
@@ -202,7 +204,7 @@ export class WorkerRemote {
         if (this.stale(eventGeneration)) return;
         if (ready !== undefined && this.ready === ready) this.ready = undefined;
         const terminal = remoteDeploymentMismatch(error) || storeReopen(error);
-        const nextRunIn = terminal || this.networkOnline === false ? undefined : this.schedule();
+        const nextRunIn = terminal ? undefined : this.schedule();
         const status = terminal
           ? "error"
           : this.networkOnline === false
@@ -484,16 +486,13 @@ export class WorkerRemote {
       this.networkOnline = online;
       if (!online) {
         const previous = this.socket;
-        if (previous.kind === "idle") this.socket = { kind: "invalidated", refused: false };
-        else if (previous.kind !== "connect") {
-          const refused = previous.kind === "invalidated" && previous.refused;
-          this.socket = { kind: "invalidated", socket: previous.socket, refused };
-        }
+        if (previous.kind === "idle") this.socket = { kind: "invalidated" };
+        else if (previous.kind === "open")
+          this.socket = { kind: "invalidated", socket: previous.socket };
         if (wasOnline !== false && this.control !== undefined) void this.transport.close();
         this.emit("offline");
         return;
       }
-      if (this.socket.kind === "invalidated" && this.socket.refused) void this.transport.close();
       this.emit("starting");
       if (this.control) this.wake(true);
       else {
@@ -585,12 +584,9 @@ export class WorkerRemote {
       this.socket = { kind: "connect", socket, reject: settle };
       socket.onopen = () => {
         if (!live()) return;
-        if (this.networkOnline === false) {
-          this.socket = { kind: "invalidated", socket, refused: true };
-        } else {
-          this.socket = { kind: "open", socket };
-          this.emit("connected");
-        }
+        this.networkOnline = true;
+        this.socket = { kind: "open", socket };
+        this.emit("connected");
         this.host.recovery?.active();
         settle();
       };
@@ -630,8 +626,7 @@ export class WorkerRemote {
     if (previous.kind === "idle" || previous.socket !== socket) return;
     this.transfers.abort(error);
     this.transfers = new AbortController();
-    this.socket =
-      previous.kind === "invalidated" ? { kind: "invalidated", refused: false } : { kind: "idle" };
+    this.socket = previous.kind === "invalidated" ? { kind: "invalidated" } : { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);
     if (previous.kind === "open") this.emit("offline");
   }

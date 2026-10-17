@@ -121,9 +121,6 @@ type Frame = WorkerRequest extends infer R
     : never
   : never;
 
-const OFFLINE_HINT_PROBE_MS = 5_000;
-const OFFLINE_HINT_RELEASE_MS = 60_000;
-
 const mutation = (request: WorkerRequest): boolean =>
   request.op === "call" && request.path === "mutation";
 
@@ -136,7 +133,7 @@ declare const Worker:
  * under its own path. A generation is opened as storage owner or follower on the page's lock and
  * told when the lock arrives; it is terminated on page freeze and handoff and replaced on resume,
  * with the retained watches reattached. The worker's auth requests are answered from `auth`, and
- * the device's network hint is forwarded, damped, to the worker's remote.
+ * the device's `online` and `offline` events are forwarded to the worker's remote.
  */
 export class WorkerRunner implements EmbeddedRunner {
   state: "active" | "suspended" | "closed" = "active";
@@ -171,13 +168,6 @@ export class WorkerRunner implements EmbeddedRunner {
    */
   private compiled: Promise<Program | undefined> | undefined;
   private readonly global: BrowserGlobal = globalThis;
-  /**
-   * An offline hint is damped: browsers report `offline` while a connection still works, so the
-   * hint holds until the device reports online, a probe sees it online, or a release timer ends.
-   */
-  private damped:
-    | { probe: ReturnType<typeof setInterval>; release: ReturnType<typeof setTimeout> }
-    | undefined;
 
   constructor(
     private readonly init: WorkerRunnerInit,
@@ -195,25 +185,8 @@ export class WorkerRunner implements EmbeddedRunner {
     this.listeners.set("pageshow", resume);
     this.listeners.set("resume", resume);
     if (init.remote !== undefined) {
-      const release = () => {
-        if (!this.damped) return;
-        this.undamp();
-        this.hint(true);
-      };
-      this.listeners.set("online", () => {
-        this.undamp();
-        this.hint(true);
-      });
-      this.listeners.set("offline", () => {
-        if (this.damped) return;
-        this.damped = {
-          probe: setInterval(() => {
-            if (this.global.navigator?.onLine !== false) release();
-          }, OFFLINE_HINT_PROBE_MS),
-          release: setTimeout(release, OFFLINE_HINT_RELEASE_MS),
-        };
-        this.hint(false);
-      });
+      this.listeners.set("online", () => this.hint(true));
+      this.listeners.set("offline", () => this.hint(false));
     }
   }
 
@@ -463,7 +436,6 @@ export class WorkerRunner implements EmbeddedRunner {
       this.state = "closed";
       for (const [type, listener] of this.listeners)
         this.global.removeEventListener?.(type, listener);
-      this.undamp();
       return this.end();
     });
   }
@@ -736,13 +708,6 @@ export class WorkerRunner implements EmbeddedRunner {
 
   private hint(online: boolean): void {
     void this.remote.network.write(online).catch(() => undefined);
-  }
-
-  private undamp(): void {
-    if (!this.damped) return;
-    clearInterval(this.damped.probe);
-    clearTimeout(this.damped.release);
-    this.damped = undefined;
   }
 
   private startWatch(link: Link, watchId: number, watch: Watch): void {
