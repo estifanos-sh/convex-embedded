@@ -140,9 +140,10 @@ impl Settled {
 
 /// Dispatch one encoded call with no thread waiting on its reply: a sync call is answered on this
 /// thread and a lane call by its store job on the storage thread, each settling
-/// `settle(context, reply)` exactly once, before this returns or later. A remote call, which
-/// waits on the replication client, is not taken: this answers `false`, settles nothing, and the
-/// host sends it through `cem_request` on a thread that may block.
+/// `settle(context, reply)` exactly once, before this returns or later, and this answers `true`.
+/// A remote call, which waits on the replication client, is not taken: this answers `false`,
+/// `settle` is never called and `context` stays the host's, and the host sends the call through
+/// `cem_request` on a thread that may block.
 ///
 /// # Safety
 ///
@@ -157,21 +158,26 @@ pub unsafe extern "C" fn cem_call(
     context: *mut c_void,
     settle: CemSettle,
 ) -> bool {
+    // SAFETY: this exported function's contract requires `bytes` to describe `len` initialized
+    // bytes for this synchronous call, and a lane call copies them.
+    let request = unsafe { borrowed(bytes, len) };
+    if request
+        .as_ref()
+        .is_ok_and(|request| binding::route(request) == Some(binding::Mode::Remote))
+    {
+        return false;
+    }
+    // `context` passes from the host to the library here and nowhere else: `answer` hands it back
+    // through `settle` exactly once, sent or dropped unsent (a panic, a store closed under the
+    // call), and a remote call, refused above, never held it.
     let settled = Settled { context, settle };
     let answer = Answer::new(Box::new(move |reply| settled.send(reply)));
-    let result = catch_unwind(AssertUnwindSafe(move || {
-        // SAFETY: this exported function's contract requires `bytes` to describe `len`
-        // initialized bytes for this synchronous call, and a lane call copies them.
-        match unsafe { borrowed(bytes, len) } {
-            Ok(bytes) => post_bytes(handle, bytes, answer),
-            Err(error) => {
-                answer.send(binding::Reply::failed(binding::Failure(error.marker())));
-                true
-            }
-        }
-    }));
-    // A panic drops the answer it held, which settles it as the closing's failure.
-    result.unwrap_or(true)
+    catch_unwind(AssertUnwindSafe(move || match request {
+        Ok(bytes) => post_bytes(handle, bytes, answer),
+        Err(error) => answer.send(binding::Reply::failed(binding::Failure(error.marker()))),
+    }))
+    .ok();
+    true
 }
 
 /// Hand the replication client one UTF-8 frame its socket received, waiting until the actor has

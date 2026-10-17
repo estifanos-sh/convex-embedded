@@ -124,14 +124,10 @@ pub(crate) fn request_bytes(handle: u64, bytes: &[u8]) -> Vec<u8> {
     }
 }
 
-/// Answers the call `bytes` encodes through `answer` (`StoreHost::post`): `false`, `answer`
-/// unsent, for a remote call, which the host runs on a thread that may block.
-pub(crate) fn post_bytes(handle: u64, bytes: &[u8], answer: host::Answer) -> bool {
+/// Answers the call `bytes` encodes through `answer` (`StoreHost::post`).
+pub(crate) fn post_bytes(handle: u64, bytes: &[u8], answer: host::Answer) {
     match host::read(handle) {
         Ok(host) => host.post(bytes, answer),
-        Err(error) => {
-            answer.send(binding::Reply::failed(binding::Failure(error.marker())));
-            true
-        }
+        Err(error) => answer.send(binding::Reply::failed(binding::Failure(error.marker()))),
     }
 }

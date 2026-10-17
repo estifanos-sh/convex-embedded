@@ -168,16 +168,6 @@ impl StoreHost {
     /// The reply to one encoded call, waited for on this thread: a sync call answered here, a
     /// lane call by its store job, or the replication client's.
     pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
-        if binding::route(request) == Some(Mode::Remote) {
-            return match binding::RemoteCall::decode(request) {
-                // Every remote operation settles before its future is first polled.
-                Ok(call) => call.answer(self).now_or_never().map_or_else(
-                    || Reply::failed(Failure("remote call left pending".into())),
-                    binding::Message::join,
-                ),
-                Err(refusal) => Reply::refused(refusal),
-            };
-        }
         let (tx, rx) = mpsc::sync_channel(1);
         self.post(
             request,
@@ -188,11 +178,10 @@ impl StoreHost {
         rx.recv().unwrap_or_else(|_| Answer::closed())
     }
 
-    /// Answers one encoded call through `answer`, with no thread waiting on it: a sync call on
-    /// this thread, a lane call by its store job on the storage thread. A remote call waits on the
-    /// replication client, so it is the host's to run on a thread that may block (`call`): it
-    /// answers `false` and leaves `answer` unsent.
-    pub(crate) fn post(&self, request: &[u8], answer: Answer) -> bool {
+    /// Answers one encoded call through `answer`: a sync call on this thread, a lane call by its
+    /// store job on the storage thread, and a remote call, which may block on the replication
+    /// client, on this thread once it settles.
+    pub(crate) fn post(&self, request: &[u8], answer: Answer) {
         match binding::route(request) {
             Some(Mode::Lane) => self.lane(request, answer),
             Some(Mode::Behind) => {
@@ -207,10 +196,16 @@ impl StoreHost {
                 }
             }
             Some(Mode::Sync) => answer.send(binding::run(&self.store, request).join()),
-            Some(Mode::Remote) => return false,
+            Some(Mode::Remote) => answer.send(match binding::RemoteCall::decode(request) {
+                // Every remote operation settles before its future is first polled.
+                Ok(call) => call.answer(self).now_or_never().map_or_else(
+                    || Reply::failed(Failure("remote call left pending".into())),
+                    binding::Message::join,
+                ),
+                Err(refusal) => Reply::refused(refusal),
+            }),
             None => answer.send(Reply::refused(binding::Refusal::operation())),
         }
-        true
     }
 
     /// Posts `request` as a store job behind every job posted before it, which sends its reply
