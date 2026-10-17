@@ -189,9 +189,16 @@ export class Pump {
     this.timerAt = Number.POSITIVE_INFINITY;
   }
 
+  // A job due now runs on the event that made it due (its write, a cancel, a drain that left
+  // work); only a job due later waits for its own time, as Convex's scheduler runs a job at its
+  // `scheduledTime`.
   private schedule(delayMs: number): void {
     if (this.state === "stopped") return;
     const delay = clampSchedulerDelay(delayMs);
+    if (delay === 0) {
+      void this.drain();
+      return;
+    }
     const target = getTimerTime() + delay;
     if (this.timer !== undefined && this.timerAt <= target) return;
     if (this.timer !== undefined) clearTimeout(this.timer);

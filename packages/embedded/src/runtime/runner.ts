@@ -301,7 +301,6 @@ export class LocalRunner implements Runner {
     });
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
     this.pump = new Pump(core, calls);
-    this.pump.wake(0);
     this.partitions.subscribe(() => core.ids.renew());
     void this.core.queue(() => this.enter());
   }
