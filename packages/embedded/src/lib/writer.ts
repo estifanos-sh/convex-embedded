@@ -5,13 +5,6 @@ import { LIMITS } from "./limits";
 import { Minted } from "./minted";
 
 const encoder = new TextEncoder();
-/**
- * The longest text {@link Writer.str} copies itself: a call into the encoder costs V8 (Node's
- * encoder is a C++ binding) what a copy of about seventy code units does, and Hermes, which
- * interprets the copy, what one of about five does; measured on both (2026-10-17), eight keeps
- * field names off the encoder on V8 and costs Hermes little.
- */
-const COPIED = 8;
 const TWO_POW_32 = 2 ** 32;
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
@@ -230,40 +223,23 @@ export class Writer {
   }
 
   /**
-   * UTF-8 text behind its byte length. The length prefix is sized for the longest encoding the
-   * text can take; when the text encodes shorter and its length needs fewer groups, it moves back
-   * so the prefix stays canonical. Text of up to {@link COPIED} code units, as most field names
-   * are, is copied unit by unit when it is ASCII; anything longer goes to the encoder.
+   * UTF-8 text behind its byte length, encoded in place through a view bounded to the most bytes
+   * it can take. The prefix is sized for that most; when the text encodes shorter and its length
+   * needs fewer groups, the text moves back so the prefix stays canonical.
    */
   str(value: string): void {
-    if (value.length <= COPIED && this.ascii(value)) return;
     const most = value.length * 3;
     const width = Writer.width(most);
-    // The prefix is written after the text; reserving what its varint reserves keeps that write
-    // from growing the buffer past the text it has not counted yet.
-    this.reserve(Math.max(width + most, 8));
-    const start = this.at + width;
-    const { written } = encoder.encodeInto(value, this.buffer.subarray(start, start + most));
-    const needed = Writer.width(written);
-    if (needed < width) this.buffer.copyWithin(this.at + needed, start, start + written);
-    this.varint(written);
-    this.at += written;
-  }
-
-  /** Short ASCII text written byte for byte behind its one-byte length; else `false`. */
-  private ascii(value: string): boolean {
-    const length = value.length;
-    this.reserve(length + 1);
+    this.reserve(width + most);
     const buffer = this.buffer;
-    const start = this.at + 1;
-    for (let index = 0; index < length; index++) {
-      const code = value.charCodeAt(index);
-      if (code >= 0x80) return false;
-      buffer[start + index] = code;
-    }
-    buffer[this.at] = length;
-    this.at = start + length;
-    return true;
+    let at = this.at;
+    const start = at + width;
+    const { written } = encoder.encodeInto(value, new Uint8Array(buffer.buffer, start, most));
+    let rest = written;
+    for (; rest >= 0x80; rest = Math.floor(rest / 0x80)) buffer[at++] = (rest % 0x80) | 0x80;
+    buffer[at++] = rest;
+    if (at < start) buffer.copyWithin(at, start, start + written);
+    this.at = at + written;
   }
 
   /** The bytes a varint of `value` takes. */
@@ -362,36 +338,41 @@ export class Writer {
     for (const key of Object.keys(value)) {
       if (Reflect.get(value, key) === undefined) continue;
       // A stored object holds its fields in ascending order already, so most need no sort.
-      if (ordered && keys.length > 0 && compareText(keys[keys.length - 1], key) > 0)
-        ordered = false;
+      if (ordered && keys.length > 0 && keys[keys.length - 1] > key) ordered = false;
       keys.push(key);
     }
-    if (!ordered) keys.sort(compareText);
+    // Field names are ASCII (`field`), whose code unit order is UTF-8 byte order.
+    if (!ordered) keys.sort();
     this.byte(Tag.OBJECT);
     this.count(keys.length);
     for (const key of keys) {
-      this.str(key);
+      this.field(key);
       this.nested(Reflect.get(value, key), depth + 1);
     }
   }
-}
 
-/**
- * Text in UTF-8 byte order, which is code point order. UTF-16 code units order the same except
- * where a surrogate meets a unit from U+E000 up, so only such a pair is compared by code point.
- */
-function compareText(left: string, right: string): number {
-  const length = Math.min(left.length, right.length);
-  for (let index = 0; index < length; index++) {
-    const a = left.charCodeAt(index);
-    const b = right.charCodeAt(index);
-    if (a === b) continue;
-    if (a >= 0xd800 && b >= 0xd800) {
-      const pointA = left.codePointAt(index) ?? a;
-      const pointB = right.codePointAt(index) ?? b;
-      return pointA - pointB;
+  /**
+   * A field name behind its byte length. Convex holds every field name to non-control ASCII
+   * (convex-js `validateObjectField`), so its code units are its bytes, copied one by one; a unit
+   * past ASCII is refused in Convex's words.
+   */
+  private field(key: string): void {
+    const length = key.length;
+    this.reserve(length + 8);
+    const buffer = this.buffer;
+    let at = this.at;
+    let rest = length;
+    for (; rest >= 0x80; rest = Math.floor(rest / 0x80)) buffer[at++] = (rest % 0x80) | 0x80;
+    buffer[at++] = rest;
+    for (let index = 0; index < length; index++) {
+      const code = key.charCodeAt(index);
+      if (code >= 0x80) {
+        throw new EmbeddedInvalidArgumentError(
+          `Field name ${key} has invalid character '${key[index]}': Field names can only contain non-control ASCII characters`,
+        );
+      }
+      buffer[at++] = code;
     }
-    return a - b;
+    this.at = at;
   }
-  return left.length - right.length;
 }

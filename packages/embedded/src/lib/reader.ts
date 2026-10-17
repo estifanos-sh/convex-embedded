@@ -12,8 +12,6 @@ const TWO_POW_32 = 2 ** 32;
 const TWO_POW_35 = 2 ** 35;
 /** The high groups below which a zigzag value is a safe integer: under 2^53 in all. */
 const SAFE_HIGH = 2 ** 18;
-/** Below this length an ASCII string is read without a call into the decoder. */
-const SHORT_TEXT = 12;
 
 /**
  * What kind of wrong a refused byte string is (`Fault` in `crates/value`), which a codec with its
@@ -258,7 +256,7 @@ export class Reader {
     const from = this.at;
     const end = from + length;
     this.at = end;
-    return length > SHORT_TEXT ? this.text(from, end, start) : this.ascii(from, end, start);
+    return this.text(from, end, start);
   }
 
   /**
@@ -322,15 +320,29 @@ export class Reader {
     return text;
   }
 
-  /** Short text: ASCII read without a call into the decoder. */
-  private ascii(from: number, end: number, start: number): string {
+  /**
+   * A field name, which Convex holds to non-control ASCII (convex-js `validateObjectField`), so
+   * each byte is its code unit and code unit order is the byte order keys are written in; a byte
+   * past ASCII is refused.
+   */
+  private name(): string {
+    const start = this.at;
+    const length = this.count();
     const message = this.message;
+    const from = this.at;
+    const end = from + length;
+    if (end > message.length) this.fault("truncated", "a field name's bytes");
     let text = "";
-    let index = from;
-    for (; index < end && message[index] < 0x80; index++) {
-      text += String.fromCharCode(message[index]);
+    for (let index = from; index < end; index++) {
+      const byte = message[index];
+      if (byte >= 0x80) {
+        this.at = start;
+        this.fault("malformed", "a field name in ASCII");
+      }
+      text += String.fromCharCode(byte);
     }
-    return index === end ? text : this.text(from, end, start);
+    this.at = end;
+    return text;
   }
 
   private text(from: number, end: number, start: number): string {
@@ -506,20 +518,36 @@ export class Reader {
     const count = this.count();
     held.bytes += 48;
     const values: Record<string, ConvexValue> = {};
-    let last: Uint8Array | undefined;
+    let last: string | undefined;
     for (let index = 0; index < count; index++) {
       const at = this.at;
-      const key = this.bytes();
-      if (last !== undefined && compareBytes(last, key) >= 0) {
+      const name = this.name();
+      if (last !== undefined && last >= name) {
         this.at = at;
         this.fault("nonCanonical", "map keys in ascending order");
       }
-      last = key;
-      held.size += key.length + 1;
-      this.at = at;
-      const name = this.str();
+      last = name;
+      held.size += name.length + 1;
       held.bytes += 24 + name.length * 2;
       put(values, name, this.frozen(depth + 1, level + 1, held));
+    }
+    return values;
+  }
+
+  /** A Convex object's fields, each behind its {@link name}, in ascending order. */
+  private object(depth: number): Record<string, ConvexValue> {
+    const count = this.count();
+    const values: Record<string, ConvexValue> = {};
+    let last: string | undefined;
+    for (let index = 0; index < count; index++) {
+      const start = this.at;
+      const key = this.name();
+      if (last !== undefined && last >= key) {
+        this.at = start;
+        this.fault("nonCanonical", "map keys in ascending order");
+      }
+      last = key;
+      put(values, key, this.nested(depth + 1));
     }
     return values;
   }
@@ -567,7 +595,7 @@ export class Reader {
           for (let index = 0; index < count; index++) items.push(this.nested(depth + 1));
           return items;
         }
-        return this.map(() => this.nested(depth + 1));
+        return this.object(depth);
       case Tag.COMMIT_TS:
         return commitTsPlaceholder;
       default:

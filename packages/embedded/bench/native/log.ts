@@ -39,9 +39,9 @@ export class Log {
     const out = stream.stdout;
     if (out === null) return Promise.reject(new Error("the device's log is not piped"));
     return new Promise((resolve, reject) => {
-      let guard = setTimeout(() => this.#silent(logged, reject), SILENCE_MS);
       const lines = createInterface({ input: out });
       let settled = false;
+      let guard: ReturnType<typeof setTimeout> | undefined;
       // Closing the reader emits `close` synchronously, which must not settle the run again.
       const end = (error?: Error): void => {
         if (settled) return;
@@ -51,10 +51,15 @@ export class Log {
         else reject(error);
         lines.close();
       };
-      out.on("data", () => {
+      // The reader takes each chunk before this listener does, so the chunk that ends the run
+      // reaches it settled, and arming the guard then would hold the process for its whole span.
+      const arm = (): void => {
+        if (settled) return;
         clearTimeout(guard);
-        guard = setTimeout(() => this.#silent(logged, reject), SILENCE_MS);
-      });
+        guard = setTimeout(() => end(this.#silent(logged)), SILENCE_MS);
+      };
+      arm();
+      out.on("data", arm);
       lines.on("line", (line) => {
         if (this.#crash(line)) return end(new Error(`the diagnostics app crashed: ${line}`));
         const message = this.#message(line);
@@ -72,16 +77,14 @@ export class Log {
     });
   }
 
-  #silent(logged: Logged, reject: (error: Error) => void): void {
+  #silent(logged: Logged): Error {
     const last = logged.rows.at(-1)?.workload;
     const awaited =
       logged.rows.length === 0 && logged.errors.length === 0
         ? "the app's first diagnostics line (its JavaScript never ran a workload)"
         : `the app's next diagnostics line after ${typeof last === "string" ? last : "a workload error"}`;
-    reject(
-      new Error(
-        `${this.#device} logged nothing for ${SILENCE_MS / 60_000} minutes while the run waited for ${awaited}`,
-      ),
+    return new Error(
+      `${this.#device} logged nothing for ${SILENCE_MS / 60_000} minutes while the run waited for ${awaited}`,
     );
   }
 }
