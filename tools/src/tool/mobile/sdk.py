@@ -13,7 +13,7 @@ class Sdk:
     """The pinned mobile toolchain: the slices a build makes, and the Android SDK and NDK."""
 
     ANDROID_NDK_VERSION: ClassVar[str] = "28.1.13356709"
-    CARGO_NDK_VERSION: ClassVar[str] = "3.5.4"
+    CARGO_NDK_VERSION: ClassVar[str] = "4.1.2"
     IOS_DEPLOYMENT_TARGET: ClassVar[str] = "15.1"
     IOS_TRIPLES: ClassVar[tuple[str, ...]] = ("aarch64-apple-ios", "aarch64-apple-ios-sim")
     ANDROID_ABIS: ClassVar[tuple[str, ...]] = ("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
