@@ -35,7 +35,7 @@ export class Collection {
         if (room === 0) return true;
         const held = await this.ctx.db
           .query("holders")
-          .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", flag.pageId))
+          .withIndex("by_pageid_and_generation", (q) => q.eq("pageId", flag.pageId))
           .take(room);
         for (const holder of held) {
           if (await this.#meter.spent()) return true;

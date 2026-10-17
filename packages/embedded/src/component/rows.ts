@@ -10,11 +10,9 @@ import { Flags } from "./flags";
 import { Grants } from "./grants";
 import { Holders } from "./holders";
 import { Pages, pageInputValidator, pageValidator, scopeValidator } from "./pages";
-import { Pass, type Work } from "./pass";
+import { Pass } from "./pass";
 import { internalMutation, mutation, query, type Id, type MutationCtx } from "./server";
 
-/** Pending holders one place step reads; each scans the roots it bridges. */
-const PENDING_HOLDERS = 256;
 /** Stale holders one prune step reads, as its meter admits. */
 const PRUNED_HOLDERS = 256;
 
@@ -129,10 +127,6 @@ export const pass = internalMutation({
   handler: async (ctx, { key }) => {
     await new Pass(ctx).run(key, async (work) => {
       switch (work.pass) {
-        case "clusters":
-          return (await new Holders(ctx).sweep()) ? work : null;
-        case "place":
-          return await place(ctx, work);
         case "prune":
           return (await prune(ctx, work.pageId)) ? work : null;
         case "release":
@@ -144,39 +138,6 @@ export const pass = internalMutation({
     return null;
   },
 });
-
-/**
- * Files a page's `pending` holders as the clusters they bridge merge, in bounded steps, then
- * dirties the page: a write fanned while one was pending could not reach it.
- */
-async function place(
-  ctx: MutationCtx,
-  work: Extract<Work, { pass: "place" }>,
-): Promise<Work | null> {
-  const { pageId, settled } = work;
-  const meter = new Meter(ctx);
-  const holders = new Holders(ctx, meter);
-  const flags = new Flags(ctx);
-  const flag = await flags.read(pageId);
-  const room = await meter.room(PENDING_HOLDERS);
-  const waiting = await ctx.db
-    .query("holders")
-    .withIndex("by_pageid_and_pending", (q) => q.eq("pageId", pageId).eq("pending", true))
-    .take(room);
-  let filed = false;
-  let done = 0;
-  for (const holder of waiting) {
-    if (await meter.spent()) break;
-    if (flag === null || holder.generation < flag.generation) await holders.remove(holder);
-    else if (await holders.settle(holder)) filed = true;
-    else break;
-    done += 1;
-  }
-  if (done < waiting.length || waiting.length === room)
-    return { ...work, settled: settled || filed };
-  if (flag !== null && (settled || filed)) await flags.mark(pageId, flag.generation);
-  return null;
-}
 
 /**
  * Deletes a page's holders of generations before its flag's, or all of them once the page is

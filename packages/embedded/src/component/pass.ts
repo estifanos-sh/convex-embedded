@@ -16,10 +16,6 @@ export const collectionValidator = v.union(
 
 /** The work a pass does, with where its next step resumes. */
 export const workValidator = v.union(
-  // Clusters their last holder left.
-  v.object({ pass: v.literal("clusters") }),
-  // A page's pending holders, filed as the clusters they bridge merge.
-  v.object({ pass: v.literal("place"), pageId: v.id("pages"), settled: v.boolean() }),
   // A page's holders of generations before its flag's, or all of them once it is gone.
   v.object({ pass: v.literal("prune"), pageId: v.id("pages") }),
   // The pages a collection selects, and their holders.
@@ -73,9 +69,6 @@ export class Pass {
   /** The one pass a work names: per page, table or selection, and the sweep one. */
   static #key(work: Work): string {
     switch (work.pass) {
-      case "clusters":
-        return work.pass;
-      case "place":
       case "prune":
         return `${work.pass}:${work.pageId}`;
       case "release":

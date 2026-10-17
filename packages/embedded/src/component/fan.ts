@@ -7,8 +7,8 @@ import { internal } from "./_generated/api";
 import { Meter } from "./meter";
 import { changedRowValidator } from "./model";
 import { Flags } from "./flags";
-import { Holders, type Range } from "./holders";
-import type { Doc, Id, MutationCtx } from "./server";
+import { Holders } from "./holders";
+import type { Doc, MutationCtx } from "./server";
 
 /** Rows one fan job takes; a write of more schedules one job per this many. */
 export const FAN_ROWS = 1_024;
@@ -17,49 +17,31 @@ const ROW_HOLDERS = 64;
 /** Holders one `rows.touch` slice reads at most. */
 const TOUCH_HOLDERS = 1_000;
 
-/**
- * Where a replica's walk of a topic resumes: the cluster whose members it was reading (`null`
- * once it reads the holders from the topic's beginning) and the creation time of the last member
- * read.
- */
-const walkValidator = v.object({
-  replicaId: v.string(),
-  cluster: v.union(v.id("clusters"), v.null()),
-  after: v.union(v.number(), v.null()),
-});
-
 const shapeKeyValidator = v.object({ index: v.string(), length: v.number() });
 
 /**
- * Where a fan job resumes: the row, whether its id's holders are done, the shape being fanned
- * (`null` before the first), the last replica that shape's topic was scanned past, and the walk
- * of the replica after it when one was cut short. A shape is found by its key, so one inserted
- * meanwhile is fanned when it sorts after the cursor and skipped when it sorts before; a page
- * that registered it read after the write.
+ * Where a fan job resumes: the row, whether its id's holders are done, and the shape being fanned
+ * (`null` before the first). A shape is found by its key, so one inserted meanwhile is fanned when
+ * it sorts after the cursor and skipped when it sorts before; a page that registered it read after
+ * the write. A holder found is deleted, so the shape's topic is stabbed again from the start.
  */
 export const fanCursorValidator = v.object({
   row: v.number(),
   held: v.boolean(),
   shape: v.union(shapeKeyValidator, v.null()),
-  replica: v.union(v.string(), v.null()),
-  walk: v.optional(walkValidator),
 });
 
 export type ChangedRow = Infer<typeof changedRowValidator>;
 type FanCursor = Infer<typeof fanCursorValidator>;
 type ShapeKey = Infer<typeof shapeKeyValidator>;
-type Walk = Omit<Infer<typeof walkValidator>, "replicaId">;
 type Holder = Doc<"holders">;
 
-const INDEX = "by_topic_and_replicaid_and_lo_and_hi";
-const CLUSTERS = "by_topic_and_replicaid_and_parent_and_lo";
 const SHAPES = "by_table_and_index_and_length";
-const EMPTY = new ArrayBuffer(0);
 
 /**
  * Finds the holders a write reaches and dirties their pages. A holder found is deleted, so a page
  * whose replica never re-runs it costs each of its topics one hit. It writes only `holders`,
- * `clusters` and `flags`, which no replicated mutation reads, so it fans nothing further. Every
+ * `ranges` and `flags`, which no replicated mutation reads, so it fans nothing further. Every
  * read takes what its meter admits, and a job whose meter is spent answers where the
  * next resumes.
  */
@@ -104,51 +86,26 @@ export class Fan {
 
   /** Runs from `at` until every row is fanned, or answers where the next job resumes. */
   async run(rows: readonly ChangedRow[], at: FanCursor | undefined): Promise<FanCursor | null> {
-    let { row, held, shape, replica, walk } = at ?? {
-      row: 0,
-      held: false,
-      shape: null,
-      replica: null,
-    };
-    for (; row < rows.length; row += 1, held = false, shape = null, replica = null) {
+    let { row, held, shape } = at ?? { row: 0, held: false, shape: null };
+    for (; row < rows.length; row += 1, held = false, shape = null) {
       const changed = rows[row];
       if (changed === undefined) break;
       if (!held) {
-        if (!(await this.#held(changed))) return { row, held, shape, replica };
+        if (!(await this.#held(changed))) return { row, held, shape };
         held = true;
       }
       if (changed.keys.length === 0) continue;
       const keys = new Map(changed.keys.map(({ field, key }) => [field, key]));
-      if (await this.#meter.spent()) return { row, held, shape, replica, ...(walk && { walk }) };
+      if (await this.#meter.spent()) return { row, held, shape };
       let described = await (shape === null
         ? this.#shape(changed.table, undefined)
         : this.#exact(changed.table, shape));
-      for (; described !== null; replica = null) {
+      for (; described !== null; described = await this.#shape(changed.table, shape)) {
         shape = { index: described.index, length: described.length };
         const target = Fan.#target(keys, described);
-        while (target !== undefined) {
-          if (await this.#meter.spent())
-            return { row, held, shape, replica, ...(walk && { walk }) };
-          let replicaId = walk?.replicaId;
-          if (replicaId === undefined) {
-            const next = await this.ctx.db
-              .query("holders")
-              .withIndex(INDEX, (q) =>
-                replica === null
-                  ? q.eq("topic", target.topic)
-                  : q.eq("topic", target.topic).gt("replicaId", replica),
-              )
-              .first();
-            if (next === null) break;
-            replicaId = next.replicaId;
-          }
-          const left = await this.#containing(target.topic, replicaId, target.key, walk);
-          walk = undefined;
-          if (left !== null) return { row, held, shape, replica, walk: { replicaId, ...left } };
-          replica = replicaId;
-        }
-        if (await this.#meter.spent()) return { row, held, shape, replica };
-        described = await this.#shape(changed.table, shape);
+        if (target !== undefined && !(await this.#containing(target.topic, target.key)))
+          return { row, held, shape };
+        if (await this.#meter.spent()) return { row, held, shape };
       }
     }
     return null;
@@ -213,7 +170,7 @@ export class Fan {
       if (room === 0) return false;
       const held = await this.ctx.db
         .query("holders")
-        .withIndex(INDEX, (q) => q.eq("topic", topic))
+        .withIndex("by_topic", (q) => q.eq("topic", topic))
         .take(room);
       for (const holder of held) {
         if (await this.#meter.spent()) return false;
@@ -224,68 +181,29 @@ export class Fan {
   }
 
   /**
-   * Dirties each of one replica's holders on `topic` whose own range contains `key`: those in the
-   * tree whose root starts nearest below it, found by descending from that root into the one
-   * child whose range holds the key, and those reading from the topic's beginning. A replica's
-   * roots on one topic are disjoint, and so are a node's children, so no other node can hold a
-   * holder of the key. Answers where the walk resumes when the budget ran out first, else `null`.
+   * Dirties every holder on `topic`, of any replica, whose range holds `key`: the holders of each
+   * range a stab finds, every one a hit, the range deleted with its last. False when the budget
+   * ran out first; the next job stabs again, finding what is left.
    */
-  async #containing(
-    topic: ArrayBuffer,
-    replicaId: string,
-    key: ArrayBuffer,
-    from: Walk | undefined,
-  ): Promise<Walk | null> {
-    const reached = (range: Range): boolean =>
-      IndexKey.compare(new Uint8Array(key), new Uint8Array(range.hi)) <= 0;
-    // The node whose range holds the key among the children of `parent`, or among the roots.
-    const below = async (parent: Id<"clusters"> | null): Promise<Id<"clusters"> | null> => {
-      const nearest = await this.ctx.db
-        .query("clusters")
-        .withIndex(CLUSTERS, (q) =>
-          q.eq("topic", topic).eq("replicaId", replicaId).eq("parent", parent).lt("lo", key),
-        )
-        .order("desc")
-        .first();
-      return nearest !== null && reached(nearest) ? nearest._id : null;
-    };
-    let cluster = from === undefined ? await below(null) : from.cluster;
-    let after = from?.after ?? null;
-    while (cluster !== null) {
-      const node = cluster;
+  async #containing(topic: ArrayBuffer, key: ArrayBuffer): Promise<boolean> {
+    for (const range of await this.#holders.stab(topic, key)) {
       for (;;) {
         const room = await this.#meter.room(ROW_HOLDERS);
-        if (room === 0 || (await this.#meter.spent())) return { cluster: node, after };
-        const start = after;
+        if (room === 0) return false;
         const members = await this.ctx.db
           .query("holders")
-          .withIndex("by_cluster", (q) =>
-            start === null
-              ? q.eq("cluster", node)
-              : q.eq("cluster", node).gt("_creationTime", start),
-          )
+          .withIndex("by_range", (q) => q.eq("range", range._id))
           .take(room);
         for (const member of members) {
-          if (await this.#meter.spent()) return { cluster: node, after };
-          if (Holders.holds(member, key)) await this.#hit(member);
-          after = member._creationTime;
+          if (await this.#meter.spent()) return false;
+          await this.ctx.db.delete("holders", member._id);
+          await this.#flags.mark(member.pageId, member.generation);
         }
         if (members.length < room) break;
       }
-      cluster = await below(node);
-      after = null;
+      await this.ctx.db.delete("ranges", range._id);
     }
-    // Reads from the topic's beginning, widest first: each one whose `hi` reaches the key holds it.
-    for (;;) {
-      if (await this.#meter.spent()) return { cluster: null, after: null };
-      const next = await this.ctx.db
-        .query("holders")
-        .withIndex(INDEX, (q) => q.eq("topic", topic).eq("replicaId", replicaId).eq("lo", EMPTY))
-        .order("desc")
-        .first();
-      if (next === null || !reached(next)) return null;
-      await this.#hit(next);
-    }
+    return true;
   }
 
   async #hit(holder: Holder): Promise<void> {

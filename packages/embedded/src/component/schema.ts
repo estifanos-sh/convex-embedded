@@ -438,9 +438,8 @@ export default defineSchema({
     .index("by_epoch", ["epoch"]),
 
   /**
-   * One topic a clean page's reads depend on and the keys `lo < key <= hi` it covered there, in
-   * a cluster of the replica's holders on the topic (`Holders`). A read from the topic's beginning
-   * (empty `lo`) has none, and a `pending` one has none until the clusters it bridges are merged.
+   * One topic a clean page's reads depend on and the keys `lo < key <= hi` it covered there, filed
+   * in the range it reads (`Holders`), which every holder of that range on the topic shares.
    */
   holders: defineTable({
     topic: v.bytes(),
@@ -449,38 +448,31 @@ export default defineSchema({
     replicaId: v.string(),
     lo: v.bytes(),
     hi: v.bytes(),
-    cluster: v.optional(v.id("clusters")),
-    pending: v.optional(v.literal(true)),
+    range: v.id("ranges"),
     pageId: v.id("pages"),
     /** The page's generation that filed it; an earlier one than its flag's is stale. */
     generation: v.number(),
     /** The digest of its topic, table and range (`Holders.digest`). */
     digest: v.string(),
   })
-    .index("by_topic_and_replicaid_and_lo_and_hi", ["topic", "replicaId", "lo", "hi"])
-    .index("by_pageid_and_pending", ["pageId", "pending"])
+    .index("by_topic", ["topic"])
+    .index("by_range", ["range"])
     .index("by_pageid_and_digest", ["pageId", "digest"])
     .index("by_pageid_and_generation", ["pageId", "generation"])
-    .index("by_cluster", ["cluster"])
     .index("by_table", ["table"]),
 
   /**
-   * A node of a replica's cluster forest on one topic. A root (`parent` null) spans the union
-   * `lo < key <= hi` of every holder beneath it, and the roots on a topic are disjoint; a node
-   * merged under another keeps the range it had, which its siblings' do not cross. `count` is its
-   * holders and child nodes, and `rank` bounds its height (union by rank).
+   * A range `lo < key <= hi` some holder on a topic reads, filed in the lowest `layer` none of whose
+   * ranges it crosses, so a layer's ranges are disjoint (`Holders`). Deleted with its last holder.
    */
-  clusters: defineTable({
+  ranges: defineTable({
     topic: v.bytes(),
-    replicaId: v.string(),
-    parent: v.union(v.id("clusters"), v.null()),
+    layer: v.number(),
     lo: v.bytes(),
     hi: v.bytes(),
-    count: v.number(),
-    rank: v.number(),
   })
-    .index("by_topic_and_replicaid_and_parent_and_lo", ["topic", "replicaId", "parent", "lo"])
-    .index("by_count", ["count"]),
+    .index("by_topic_and_layer_and_lo", ["topic", "layer", "lo"])
+    .index("by_topic_and_lo_and_hi", ["topic", "lo", "hi"]),
 
   /**
    * The row-sync epoch, one document once `rows.rotate` first runs (epoch 0 before): every page
