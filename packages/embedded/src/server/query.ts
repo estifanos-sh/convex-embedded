@@ -93,6 +93,8 @@ const transportValidator = v.object({
    * the handler reads, it builds then (`Disclosure`).
    */
   built: v.optional(v.array(v.string())),
+  /** A page's watch: it registers nothing, so the run records only its paginated read. */
+  watch: v.optional(v.boolean()),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -232,7 +234,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
             disclosure,
             heads,
             undefined,
-            transport !== undefined,
+            transport === undefined ? "none" : transport.watch === true ? "paged" : "all",
           );
           capture = run;
           run.pages = pages;
@@ -260,6 +262,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                           stack,
                           ...(transport.page === undefined ? {} : { page: transport.page }),
                           ...(transport.built === undefined ? {} : { built: transport.built }),
+                          ...(transport.watch === undefined ? {} : { watch: transport.watch }),
                         }),
                         options,
                       ),
@@ -357,6 +360,7 @@ export async function invokeQueryCapture(
   boundary?: Boundary,
   measure?: Boundary,
   fields?: readonly string[],
+  watch = false,
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -377,6 +381,7 @@ export async function invokeQueryCapture(
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
         ...(fields === undefined ? {} : { built: [...fields] }),
+        ...(watch ? { watch } : {}),
       }),
       { transactionLimits: limits },
     ),

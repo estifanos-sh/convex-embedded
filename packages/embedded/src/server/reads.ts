@@ -21,13 +21,20 @@ export interface Paged {
 const EMPTY = new ArrayBuffer(0);
 const TOP = Uint8Array.of(0xff).buffer;
 
-/** The topics a replicated query's reads depend on, each once, in the order first read. */
+/**
+ * The topics a replicated query's reads depend on, each once, in the order first read; for a run
+ * that registers nothing (a page's watch), its paginated read alone, which places its page.
+ */
 export class Reads {
   readonly #reads = new Map<string, Read>();
 
-  constructor(private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>) {}
+  constructor(
+    private readonly indexes: ReadonlyMap<string, ReadonlyMap<string, string[]>>,
+    private readonly paged = false,
+  ) {}
 
   row(table: string, id: string): void {
+    if (this.paged) return;
     this.#add({ topic: bytes(IndexKey.topic([table, null, id])), table, lo: EMPTY, hi: EMPTY });
   }
 
@@ -44,6 +51,7 @@ export class Reads {
     const declared = this.indexes.get(table)?.get(index);
     if (declared === undefined)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `Unknown index ${table}.${index}.`);
+    if (this.paged && paged === undefined) return;
     const fields = IndexKey.fields(declared);
     const length = range.equal.length;
     const shape = { table, index, fields, length };
@@ -76,7 +84,7 @@ export class Reads {
   }
 
   add(reads: readonly Read[]): void {
-    for (const read of reads) this.#add(read);
+    for (const read of reads) if (!this.paged || read.page !== undefined) this.#add(read);
   }
 
   list(): Read[] {

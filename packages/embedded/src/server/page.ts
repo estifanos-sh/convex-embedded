@@ -191,6 +191,8 @@ interface Span {
   boundary?: Boundary;
   /** The collaborative fields its last run read, which a run builds before its handler reads. */
   built?: readonly string[];
+  /** A watch's span: its runs register nothing, so they record only their paginated read. */
+  watch?: true;
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -706,7 +708,7 @@ export class Page {
     const pageId = request.pageId;
     if (page === null || page === undefined) return { pageId, closed: true };
     if (page.dirty && page.members.length === 0) return { pageId, split: true };
-    const { pieces, prior, removed } = await this.reread(ctx, page);
+    const { pieces, prior, removed } = await this.reread(ctx, page, true);
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { pageId, split: true };
     const { input, run } = only;
@@ -737,8 +739,14 @@ export class Page {
   }
 
   /** A held page's span run again, and what it held that the run no longer returns. */
-  private async reread(ctx: Reader, page: HeldPage) {
-    const pieces = await this.tile(ctx, Page.span(page), page.rows, MAX_PIECES);
+  private async reread(ctx: Reader, page: HeldPage, watch = false) {
+    const span = Page.span(page);
+    const pieces = await this.tile(
+      ctx,
+      watch ? { ...span, watch: true as const } : span,
+      page.rows,
+      MAX_PIECES,
+    );
     const prior = new Map(
       page.members.map((member) => [memberKey(member.table, member.id), member]),
     );
@@ -792,6 +800,7 @@ export class Page {
       span.boundary,
       measure,
       span.built,
+      span.watch === true,
     );
     const answered = record(ran.result);
     const continueCursor =

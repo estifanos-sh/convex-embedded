@@ -99,12 +99,16 @@ export class Capture implements HostedWriter {
     /** Where its reads of collaborative fields come from. */
     private readonly source: Source,
     private readonly writes?: HostedWriter,
-    recording = false,
+    /** What a query's run records of its reads: every topic, its paginated read alone, or none. */
+    recording: "all" | "paged" | "none" = "none",
   ) {
     this.real = ctx.db;
     this.lineages = new Lineages(ctx, installation);
     this.tables = [...installation.tableNames, ...installation.placements.remoteTables];
-    this.reads = recording && writes === undefined ? new Reads(installation.indexes) : undefined;
+    this.reads =
+      recording !== "none" && writes === undefined
+        ? new Reads(installation.indexes, recording === "paged")
+        : undefined;
   }
 
   get placements(): Installation["placements"] {
