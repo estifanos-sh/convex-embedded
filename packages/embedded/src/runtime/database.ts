@@ -605,8 +605,6 @@ export class Writer<DM extends GenericDataModel>
     return copy[field] ?? value;
   }
 
-  /** The collaborative fields a patch writes, each refused here when it holds a set member the
-   * schema refuses. */
   /** The table's collaborative fields, whose values `fits` bounds. */
   private fitted(def: TableDef): ReadonlySet<string> {
     let merged = this.merged.get(def.name);
@@ -645,10 +643,6 @@ export class Writer<DM extends GenericDataModel>
     return written;
   }
 
-  /**
-   * Records the value each written collaborative field leaves, as the row's checked data holds
-   * it. A row this mutation inserted is staged whole by `settle`, from its row as it ends.
-   */
   /**
    * The collaborative fields a write's read of its row builds: none, since a mutation builds no
    * field of a row it only writes (AGENTS.md "Disclosure"), but each one nested in a plain value,
@@ -785,7 +779,6 @@ function optionalAtPath(validator: ValidatorJSON, [head, ...tail]: string[]): Va
   };
 }
 
-/** `data` without the collaborative fields `def` declares, copied only when it holds one. */
 /**
  * A staged row as its write stands: every value it holds, but no collaborative field a patch left
  * to build on read.

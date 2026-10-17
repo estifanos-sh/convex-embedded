@@ -1,5 +1,6 @@
 import { commitTsPlaceholder } from "../lib/commit";
-import { Stored, StoredMark, Value } from "../runtime/value";
+import { Value } from "../runtime/value";
+import { Stored, StoredMark } from "../lib/stored";
 import { Reader } from "../lib/reader";
 import { DocumentSize } from "../lib/size";
 import type { StoredDoc } from "./types";

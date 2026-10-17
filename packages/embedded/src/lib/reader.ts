@@ -5,6 +5,7 @@ import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
+import { Stored, StoredMark } from "./stored";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;
@@ -476,17 +477,32 @@ export class Reader {
     }
     if (depth >= LIMITS.valueNesting) this.refuse("a value nested within the depth limit");
     this.at = start + 1;
-    if (level + 1 > held.depth) held.depth = level + 1;
+    const { depth: deepest, binary, bytes, size } = held;
+    held.depth = level + 1;
+    held.binary = false;
     held.size += 2;
-    if (tag === Tag.ARRAY) {
-      const count = this.count();
-      held.bytes += 32 + count * 8;
-      const items: ConvexValue[] = [];
-      for (let index = 0; index < count; index++)
-        items.push(this.frozen(depth + 1, level + 1, held));
-      Object.freeze(items);
-      return items;
-    }
+    const value =
+      tag === Tag.ARRAY ? this.items(depth, level, held) : this.fields(depth, level, held);
+    if (!held.binary)
+      Stored.write(
+        value,
+        new StoredMark(held.depth - level - 1, held.bytes - bytes, held.size - size),
+      );
+    if (deepest > held.depth) held.depth = deepest;
+    held.binary ||= binary;
+    Object.freeze(value);
+    return value;
+  }
+
+  private items(depth: number, level: number, held: Held): ConvexValue[] {
+    const count = this.count();
+    held.bytes += 32 + count * 8;
+    const items: ConvexValue[] = [];
+    for (let index = 0; index < count; index++) items.push(this.frozen(depth + 1, level + 1, held));
+    return items;
+  }
+
+  private fields(depth: number, level: number, held: Held): Record<string, ConvexValue> {
     const count = this.count();
     held.bytes += 48;
     const values: Record<string, ConvexValue> = {};
@@ -505,7 +521,6 @@ export class Reader {
       held.bytes += 24 + name.length * 2;
       put(values, name, this.frozen(depth + 1, level + 1, held));
     }
-    Object.freeze(values);
     return values;
   }
 

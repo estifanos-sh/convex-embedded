@@ -12,6 +12,7 @@ import {
 import { pendingColumn } from "../storage/types";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
+import { Stored } from "../lib/stored";
 
 // convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`
 // and `crates/common/src/document.rs`; convex-js `src/values/value.ts`.
@@ -43,50 +44,6 @@ export type Copying = "copy" | "freeze" | "share";
 export interface Frozen {
   bytes: number;
   shareable: boolean;
-}
-
-/**
- * What a stored document's marker records: its deepest object's level below it, what holding it
- * costs, and its size as Convex measures it (`DocumentSize.value`) with the `_id` it holds.
- */
-export class StoredMark {
-  constructor(
-    readonly depth: number,
-    readonly bytes: number,
-    readonly size: number,
-  ) {}
-}
-
-/** A base whose constructor answers the object it is handed, so a subclass's fields land on it. */
-class Target {
-  constructor(target: object) {
-    return target;
-  }
-}
-
-/**
- * The {@link StoredMark} of a frozen, binary-free document the store's row decoder built from
- * bytes the artifact checked when it stored them. A check shares such a document without walking
- * it again, bounding only its depth, and a freeze answers its size. The mark is a private field
- * of the document: no key listing, spread, copy or clone carries it, so only the document the
- * decoder built is marked, and adding it is an ordinary property add where a non-enumerable
- * symbol needs a `defineProperty` call for every row.
- */
-export class Stored extends Target {
-  readonly #mark: StoredMark;
-
-  private constructor(target: object, mark: StoredMark) {
-    super(target);
-    this.#mark = mark;
-  }
-
-  static write(target: object, mark: StoredMark): void {
-    void new Stored(target, mark);
-  }
-
-  static read(value: object): StoredMark | undefined {
-    return #mark in value ? value.#mark : undefined;
-  }
 }
 
 /** Convex values as the runtime holds them: checked, copied, compared, frozen, and carried as text. */
@@ -182,12 +139,10 @@ export class Value {
   /**
    * A write's document data, checked, copied and measured in one walk; see {@link RowData}. Beside
    * every value's bounds it holds a document's: its fields with `_id` and `_creationTime` at most
-   * 1,024, no other field starting with `_`, and 16 levels of nesting.
-   */
-  /**
-   * A row's fields checked as Convex checks a document. A collaborative field's value (`merged`)
-   * is held to the field bounds its write law measures (`fits`), which refuse it `limitExceeded`,
-   * not to a document's count of array items and object fields.
+   * 1,024, no other field starting with `_`, and 16 levels of nesting. A collaborative field's
+   * value (`merged`) is held to the field bounds its write law measures (`fits`), which refuse it
+   * `limitExceeded`, not to a document's count of array items and object fields. A value the
+   * store's decoder built ({@link Stored}) is shared and measured by its mark, unwalked.
    */
   static data(fields: Record<string, unknown>, merged?: ReadonlySet<string>): RowData {
     const size = new DocumentSize();
@@ -547,9 +502,11 @@ class Walk {
     if (view) this.views = true;
     // An observed view reads through to the document it wraps, marker and all, but is not it.
     const stored = view ? undefined : Stored.read(value);
-    if (stored !== undefined && this.size === undefined) {
+    if (stored !== undefined) {
       if (depth + 1 + stored.depth > LIMITS.valueNesting) Walk.nested(this.#path());
       this.nesting = Math.max(this.nesting, depth + 1 + stored.depth);
+      // `node` counted the container's own two bytes, which its mark's size holds too.
+      if (this.size !== undefined) this.size.bytes += stored.size - 2;
       return value;
     }
     const frozen = Object.isFrozen(value);

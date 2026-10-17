@@ -576,7 +576,7 @@ impl Txn<'_> {
         if let Some(mut push) = options.push.take() {
             let mutation = push.mutation_id.clone();
             push.record.bases = self.fields_bases(&push.record.reads, &fresh, &writes)?;
-            let wrote = self.fields_commit(&mutation, &fresh, &writes)?;
+            let wrote = self.fields_commit(&mutation, &fresh, writes)?;
             for image in &mut push.record.after_images {
                 if let crate::push::Image::Value {
                     table,

@@ -9,7 +9,7 @@ import type { StoreBinding } from "../storage/binding";
 import type { TableDef } from "../storage/types";
 import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
 import { Journal } from "./journal";
-import { Stored } from "./value";
+import { Stored } from "../lib/stored";
 
 /** The metrics a read spends, which a nested run's rewind restores. */
 const READS: ReadonlySet<Metric> = new Set(["documentsRead", "bytesRead", "databaseQueries"]);

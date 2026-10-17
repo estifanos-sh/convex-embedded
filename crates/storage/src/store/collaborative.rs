@@ -52,18 +52,22 @@ impl Txn<'_> {
         &self,
         mutation: &str,
         fresh: &[RowKey],
-        writes: &[FieldWrite],
+        writes: Vec<FieldWrite>,
     ) -> Result<Vec<super::fields::Owned>, StorageError> {
         self.fields_writer()?;
+        let (writes, values): (Vec<(RowKey, String)>, Vec<Value>) = writes
+            .into_iter()
+            .map(|write| ((write.row, write.field), write.value))
+            .unzip();
         let kinds = writes
             .iter()
-            .map(|write| self.fields_kind(&write.row.table, &write.field))
+            .map(|(row, field)| self.fields_kind(&row.table, field))
             .collect::<Result<Vec<Kind>, _>>()?;
         let names = writes
             .iter()
-            .map(|write| {
-                if fresh.contains(&write.row) {
-                    reference(&write.row.table, &write.row.document_id, &write.field)
+            .map(|(row, field)| {
+                if fresh.contains(row) {
+                    reference(&row.table, &row.document_id, field)
                 } else {
                     String::new()
                 }
@@ -73,9 +77,9 @@ impl Txn<'_> {
             .iter()
             .zip(&kinds)
             .zip(&names)
-            .map(|((write, kind), name)| {
+            .map(|(((row, field), kind), name)| {
                 Field::new(
-                    FieldAt::new(&write.row.table, &write.row.document_id, &write.field),
+                    FieldAt::new(&row.table, &row.document_id, field),
                     name.as_bytes(),
                     kind,
                 )
@@ -88,8 +92,7 @@ impl Txn<'_> {
         }
         let written = fields
             .into_iter()
-            .zip(writes)
-            .map(|(field, write)| (field, write.value.clone()))
+            .zip(values)
             .collect::<Vec<(Field<'_>, Value)>>();
         let counter = self.fields_replica()?.next;
         let (_, places) = self.fields_author(counter, mutation, &written)?;
