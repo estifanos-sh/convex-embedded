@@ -167,9 +167,15 @@ The skills show each in real code. In brief:
 - **Hosts** (enforced: `no-array-copy-methods`, `no-hermes-gap`): code Expo reaches avoids what
   Hermes and React Native lack. Bench subjects and rival engines never reach shipped code
   (enforced: `no-bench-subject-import`, `no-bench-engine-crate`).
-- **Rust** (enforced by clippy `-D warnings`: pedantic, perf, the memory lints, waivers with a
-  `reason`): borrow rather than clone, return errors rather than `unwrap`, one error type per crate,
-  generic shells over one body, the binary codec off the sync edge. See `rust-patterns`.
+- **Rust** (enforced by clippy `-D warnings`: pedantic, perf, the memory and nursery waste lints,
+  waivers with a `reason`): return errors, never panic (`unwrap_used`, `expect_used`, `panic`,
+  `unreachable` and the rest of the family); no `anyhow` (`clippy.toml`); no output and no `Debug`
+  on a success path (`print_stdout`, `print_stderr`, `dbg_macro`, `use_debug`); a shared pointer's
+  clone names its type (`clone_on_ref_ptr`); every `unsafe` block says why it is sound
+  (`undocumented_unsafe_blocks`). Error construction is `#[cold]` and `#[inline(never)]` (enforced:
+  `cold-error-constructor`, which the hook also runs). Review holds what no lint sees: borrow rather
+  than clone, generic shells over one body, async functions that only await, the binary codec off
+  the sync edge. See `rust-patterns`.
 - **One implementation**: the engine has two ports, `crates/sequence` and `src/sequence`, held to
   one output by `--race merge`; a "reference" copy beside the product is dead code (enforced for
   TypeScript: `vp run dead`).

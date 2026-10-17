@@ -11,8 +11,11 @@ decides what LLVM can make small, so these rules are about shape as much as styl
 text is `docs/laws/shape.md` and `docs/laws/size.md`; this page shows them in our code.
 
 **Enforced** means `cargo clippy --workspace --all-targets --locked -- -D warnings` (the workspace
-lints in the root `Cargo.toml`, `clippy.toml`) or `cargo fmt --check` fails on it; the per-edit hook
-runs rustfmt and the `.ast-grep/rules` Rust rules on the file you save.
+lints in the root `Cargo.toml`, `clippy.toml`), `vp run shape` (the `.ast-grep/rules` Rust rules) or
+`cargo fmt --check` fails on it. The per-edit hook runs rustfmt and the ast-grep rules on the file
+you save, so those are reported as you write; clippy needs the crate graph and runs only in the
+checks. A harness (an example, `crates/race`) waives a lint it needs at its crate root with
+`#![expect(lint, reason = "...")]`; shipped code waives one only at the item, with its reason.
 
 ## Where this overrides `rust-best-practices`
 
@@ -23,7 +26,7 @@ Load the generic skill for idiom; where it disagrees with this page, this page w
 | Prefer generics (static dispatch); `dyn` only for heterogeneous collections    | `dyn` is the default off a hot path; a generic function is a thin shell over one non-generic body; a hot path stays generic only where the bench shows it pays |
 | Type-state pattern (`PhantomData` states) for compile-time safety              | A long-lived process is an explicit `enum` and its `impl` (`InboxState`); type states multiply monomorphized copies                                          |
 | `#[expect(lint)]` with a justification comment                                 | `#[expect(lint, reason = "...")]`: `allow_attributes` and `allow_attributes_without_reason` deny everything else (**enforced**)                              |
-| `thiserror` for libraries, `anyhow` for binaries                               | One concrete error type per crate, `thiserror` or hand-written; no `anyhow` in shipped code                                                                  |
+| `thiserror` for libraries, `anyhow` for binaries                               | One concrete error type per crate, `thiserror` or hand-written; no `anyhow` (**enforced**: `clippy.toml` disallows its `Error`, `anyhow!`, `bail!`, `ensure!`) |
 | Tests: descriptive names, one assertion each, `insta` snapshots, doc tests     | There are no test suites (owner's decision, 2026-10-09). Correctness is the bench's product checks and parity races, and cross-model review                |
 | `#![deny(missing_docs)]`; every `TODO` links an issue                          | Doc comments where the file around them has them, saying what the code cannot; no `TODO` left behind                                                        |
 | Benchmark with `--release`, criterion, flamegraph                              | Shipped artifacts build only through `node scripts/build.ts`; measure with the bench or an in-process A/B (the `spike-method` skill)                       |
@@ -81,6 +84,7 @@ impl dyn RemoteStore + Send {
 ```
 
 Closures reach the body as `&mut dyn FnMut` or `&dyn Fn` (`Source::keys`, `EmbeddedStore::job`).
+No lint can tell a thin shell from a thick one, so review holds this rule.
 
 ## 3. Async functions only await
 
@@ -91,7 +95,8 @@ async function sequence them; box a nested future at a lane boundary.
 **Canonical: `reconcile`, `crates/remote/src/driver/rows.rs`:** synchronous `restore`, `repin`,
 `supersede`, `plan`, `settle` around awaited lane steps, and
 `let taken: Step<'_, RemoteTick> = Box::pin(self.take(session, pushes, pulls));` where a lane's
-future would otherwise grow the caller's. `large_futures` is denied (**enforced**).
+future would otherwise grow the caller's. `large_futures` is denied (**enforced**); that an async
+function only awaits is a judgment no lint makes, so review holds it.
 
 Not yet held everywhere: `mutation_once` in `crates/remote/src/driver/session.rs` keeps its loop
 inline. Do not copy it.
@@ -100,8 +105,12 @@ inline. Do not copy it.
 
 Each crate has one concrete error (`StorageError`, `RemoteError`, `sequence::Error`, `lsm::Error`).
 Construction is `#[cold]` and `#[inline(never)]`, so failure paths stay out of the fast path and a
-call site passes a pointer and a length; formatting (`format!`, `Debug`) never runs on a success
-path.
+call site passes a pointer and a length (**enforced**: the ast-grep rule `cold-error-constructor`
+requires both on every shipped function that returns an error type, or `Self` in an error's own
+impl; an async function and a trait's method are exempt). Formatting (`format!`, `Debug`) never runs
+on a success path: `use_debug` and `format_push_string` are denied (**enforced**), and a refusal that
+repeats Convex's own Debug-formatted words waives `use_debug` at its function, with that reason
+(`show` in `crates/storage/src/query/expression.rs`).
 
 ```rust
 // crates/remote/src/error.rs
@@ -126,10 +135,17 @@ code is the owner's decision.
 
 ## 5. No unwrap; borrow, don't clone
 
-Return errors rather than `unwrap`/`expect` (one remains outside examples). Borrow rather than
-`.clone()`; `redundant_clone` is denied (**enforced**). A store job that panics ends its instance
-and answers `EMBEDDED_INVARIANT` (`EmbeddedStore::job`, `crates/storage/src/store/core.rs`), so a
-panic is never a way to report an expected failure.
+Return errors rather than `unwrap`/`expect` (**enforced**: `unwrap_used`, `expect_used`, `panic`,
+`todo`, `unimplemented`, `unreachable`, `unwrap_in_result`, `panic_in_result_fn` and `exit` are
+denied). A state an earlier branch answered is shaped out of the match (one `match` over every
+state, or a narrower enum for a narrower wait, as `Ingress` in `crates/remote/src/driver/mod.rs`),
+never answered with `unreachable!`; a constant checked at compile time is a `const` assertion
+(`terminated` in `crates/mobile/src/ffi.rs`). Borrow rather than `.clone()`: `redundant_clone` is
+denied, and `clone_on_ref_ptr` makes a shared pointer's clone read `Arc::clone(&x)`, so it never
+looks like a deep copy (**enforced**). A store job that panics ends its instance and answers
+`EMBEDDED_INVARIANT` (`EmbeddedStore::job`, `crates/storage/src/store/core.rs`), so a panic is never
+a way to report an expected failure. A library prints nothing: `dbg_macro`, `print_stdout` and
+`print_stderr` are denied (**enforced**).
 
 ## 6. One encoding
 
@@ -149,6 +165,13 @@ first-class cost.
   `large_futures`, `large_stack_frames`, `redundant_clone`, `needless_collect`, `iter_with_drain`,
   `collection_is_never_read`, `rc_buffer`, `mem_forget`, `large_include_file`, and `perf`
   (`large_enum_variant`, `box_collection`, `redundant_allocation`).
+- Waste the nursery catches, denied (**enforced**): `or_fun_call` (a default built though the branch
+  drops it), `significant_drop_in_scrutinee` (a lock guard a scrutinee keeps alive through every
+  arm: bind the value first, then match), `set_contains_or_insert`,
+  `unnecessary_struct_initialization`, `iter_on_single_items`, `string_lit_as_bytes`,
+  `read_zero_byte_vec`, `clear_with_drain`, `mutex_integer`, `trait_duplication_in_bounds`,
+  `type_repetition_in_bounds`, `debug_assert_with_mut_call`, `unused_peekable`,
+  `path_buf_push_overwrite`.
 - Stream, do not collect: an intermediate `Vec` of a whole table or field is a bug when an iterator
   or a bounded chunk serves.
 - One counting allocator, `crates/heap`, linked only into measured artifacts (`--heap`); memory is
@@ -166,6 +189,9 @@ first-class cost.
   Merge engines the race compares are dev-dependencies of `crates/race` alone (**enforced**:
   `no-bench-engine-crate`). `cargo machete` finds unused crates.
 - Speed is never bought with size without a measurement (brotli bytes beside the bench).
+- Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound, and no such comment
+  stands over safe code (**enforced**: `undocumented_unsafe_blocks`, `unnecessary_safety_comment`,
+  `unnecessary_safety_doc`).
 
 ## Review checklist
 
@@ -173,7 +199,8 @@ first-class cost.
 2. Is each new generic function a thin shell over one non-generic body, its closures `dyn`?
 3. Does each new `async fn` only await, with logic in sync helpers and lane futures boxed?
 4. Are errors the crate's one type, built `#[cold] #[inline(never)]`, with a lexicon code?
-5. Any `unwrap`, `expect`, needless `.clone()`, serde on a shipped path, or `anyhow`?
+5. Any needless `.clone()` or serde on a shipped path? (clippy refuses `unwrap`, `expect`, panics
+   and `anyhow`; it cannot see a deep clone a borrow would serve.)
 6. Any intermediate collection, large stack value or future, or a path that multiplies two sizes?
 7. Any `#[allow]`, or an `#[expect]` without a `reason`?
 8. Does the change move behaviour `docs/laws` states, and does the TypeScript port
