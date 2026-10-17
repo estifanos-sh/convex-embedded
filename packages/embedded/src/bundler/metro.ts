@@ -7,7 +7,13 @@ import type { EmbeddedSchema } from "../schema/define";
 import { Bundle } from "./bundle";
 import type { Layout } from "./plugin";
 import { Project } from "./project";
-import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
+import {
+  DEVICE_SERVER_ENTRY,
+  SERVER_ENTRY,
+  Virtual,
+  VIRTUAL_IDENTITY_MODULE_ID,
+  VIRTUAL_MODULE_ID,
+} from "./virtual";
 
 /**
  * Metro integration settings for an embedded Convex application.
@@ -100,6 +106,7 @@ class Metro {
     if (moduleName === VIRTUAL_IDENTITY_MODULE_ID) {
       return this.forward(context, this.identityPath, platform);
     }
+    if (moduleName === SERVER_ENTRY) return this.forward(context, DEVICE_SERVER_ENTRY, platform);
     if (moduleName.startsWith(Virtual.source.prefix)) {
       const source = Virtual.source.decode(moduleName);
       if (source === undefined || !this.files.has(source)) {

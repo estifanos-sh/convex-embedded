@@ -31,6 +31,7 @@ const entry = {
   "component/schema": "src/component/schema.ts",
   "devtools/index": "src/devtools.ts",
   "expo/index": "src/expo.ts",
+  "internal/device": "src/server/device/index.ts",
   "internal/local": "src/local/generated.ts",
   local: "src/local.ts",
   node: "src/node.ts",

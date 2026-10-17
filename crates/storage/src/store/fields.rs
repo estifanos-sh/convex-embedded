@@ -632,20 +632,18 @@ impl Txn<'_> {
             replica.low = record.since;
             staged.apply(keys);
             keys.field_replica_write(&identity, &replica)?;
-            keys.field_record_write(
-                &identity,
-                &Unsent {
-                    record: record.clone(),
-                    mutation: mutation.to_owned(),
-                    status: Status::Held,
-                    answered: false,
-                    left: u32::try_from(places.len()).unwrap_or(u32::MAX),
-                    places: places.clone(),
-                    floors,
-                    kept: None,
-                },
-            )?;
-            Ok((record, places))
+            let unsent = Unsent {
+                record,
+                mutation: mutation.to_owned(),
+                status: Status::Held,
+                answered: false,
+                left: u32::try_from(places.len()).unwrap_or(u32::MAX),
+                places,
+                floors,
+                kept: None,
+            };
+            keys.field_record_write(&identity, &unsent)?;
+            Ok((unsent.record, unsent.places))
         })
     }
 

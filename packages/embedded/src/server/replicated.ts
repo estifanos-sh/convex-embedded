@@ -5,10 +5,13 @@ import {
   type ArgsArrayForOptionalValidator,
   type ArgsArrayToObject,
   type DefaultArgsForOptionalValidator,
+  type FunctionVisibility,
   type GenericDatabaseWriter,
   type GenericDataModel,
   type GenericMutationCtx,
   type GenericQueryCtx,
+  type MutationBuilder,
+  type QueryBuilder,
   type RegisteredMutation,
   type RegisteredQuery,
   type ReturnValueForOptionalValidator,
@@ -16,8 +19,8 @@ import {
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
 import type { Installation } from "./installation";
-import { replicatedMutation } from "./mutation";
-import { replicatedQuery } from "./query";
+import type { MutationDefinition } from "./mutation";
+import type { QueryDefinition } from "./query";
 
 export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
@@ -67,6 +70,23 @@ type Builder<
   : RegisteredMutation<Visibility, ArgsArrayToObject<Rest>, Value>;
 
 /**
+ * How one build registers a replicated function: the deployment's registration also runs a
+ * device's record and serves a page, which a device's build never bundles.
+ */
+export interface Registrar {
+  query<Visibility extends FunctionVisibility, Ctx>(
+    base: QueryBuilder<GenericDataModel, Visibility>,
+    installation: Installation,
+    definition: QueryDefinition<Ctx>,
+  ): RegisteredQuery<Visibility, never, unknown>;
+  mutation<Visibility extends FunctionVisibility, Ctx>(
+    base: MutationBuilder<GenericDataModel, Visibility>,
+    installation: Installation,
+    definition: MutationDefinition<Ctx>,
+  ): RegisteredMutation<Visibility, never, unknown>;
+}
+
+/**
  * The builders for functions that can execute on a device as well as on the deployment. Each
  * takes a Convex definition and returns the registered function to export.
  *
@@ -74,12 +94,15 @@ type Builder<
  */
 export class Replicated<DataModel extends GenericDataModel> {
   readonly query: Builder<EmbeddedQueryCtx<DataModel>, "query", "public"> = (definition) =>
-    replicatedQuery(queryGeneric, this.installation, definition);
+    this.registrar.query(queryGeneric, this.installation, definition);
   readonly mutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "public"> = (definition) =>
-    replicatedMutation(mutationGeneric, this.installation, definition);
+    this.registrar.mutation(mutationGeneric, this.installation, definition);
   readonly internalMutation: Builder<EmbeddedMutationCtx<DataModel>, "mutation", "internal"> = (
     definition,
-  ) => replicatedMutation(internalMutationGeneric, this.installation, definition);
+  ) => this.registrar.mutation(internalMutationGeneric, this.installation, definition);
 
-  constructor(private readonly installation: Installation) {}
+  constructor(
+    private readonly installation: Installation,
+    private readonly registrar: Registrar,
+  ) {}
 }

@@ -1811,6 +1811,13 @@ How Rust turns source into bytes decides the size; this is advice for writing it
 - Dependencies. A crate earns its bytes. The host already provides sockets, HTTP, TLS, timers and
   randomness, so no runtime, TLS stack or HTTP client ships where the host provides one.
 
+A device's JavaScript is held to the same bar: its store worker parses every byte it bundles
+before the store opens. A device's build of the application reads the package's `server` entry
+as `internal/device` (`src/server/device`; the bundler's plugin and the Metro resolver map it):
+the replicated builders and revision helpers, registered as the application defined them, and
+never the deployment's run of a record or a page, nor its `pull`, `push` and `page` endpoints,
+which no device calls (`Registrar`, `src/server/replicated.ts`).
+
 Size is not gated: no gate or landing fails on bytes, and no lane is sent back to shrink.
 Optimization is deliberate work, never a limit a change must pass.
 

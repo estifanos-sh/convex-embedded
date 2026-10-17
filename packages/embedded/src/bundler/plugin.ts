@@ -4,7 +4,13 @@ import type { EmbeddedSchema } from "../schema/define";
 import { Bundle } from "./bundle";
 import { Project, type ProjectInput } from "./project";
 import { ShellWorker } from "./shell";
-import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
+import {
+  SERVER_ENTRY,
+  Virtual,
+  VIRTUAL_IDENTITY_MODULE_ID,
+  VIRTUAL_MODULE_ID,
+  VIRTUAL_SERVER_MODULE_ID,
+} from "./virtual";
 
 /** What a host bundler hands a load hook: where to register watched files and report. */
 export interface Host {
@@ -27,6 +33,7 @@ type State =
 
 const RESOLVED_REGISTRY = `\0${VIRTUAL_MODULE_ID}`;
 const RESOLVED_IDENTITY = `\0${VIRTUAL_IDENTITY_MODULE_ID}`;
+const RESOLVED_SERVER = `\0${VIRTUAL_SERVER_MODULE_ID}`;
 const RESOLVED_FACADE_PREFIX = `\0${Virtual.facade.prefix}`;
 
 /**
@@ -78,6 +85,7 @@ export class Plugin implements Bundler {
   resolve(id: string, importer?: string): Promise<string | null> | string | null {
     if (id === VIRTUAL_MODULE_ID) return RESOLVED_REGISTRY;
     if (id === VIRTUAL_IDENTITY_MODULE_ID) return RESOLVED_IDENTITY;
+    if (id === SERVER_ENTRY) return RESOLVED_SERVER;
     const source = Virtual.source.decode(id);
     if (source !== undefined)
       return this.use((bundle) => (bundle.files.has(source) ? source : null));
@@ -109,6 +117,7 @@ export class Plugin implements Bundler {
   }
 
   load(id: string, host: Host = {}): Promise<string | null> | string | null {
+    if (id === RESOLVED_SERVER) return Virtual.server();
     if (
       id !== RESOLVED_REGISTRY &&
       id !== RESOLVED_IDENTITY &&

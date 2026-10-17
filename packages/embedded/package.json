@@ -188,6 +188,10 @@
       "types": "./dist/local.d.mts",
       "import": "./dist/local.mjs"
     },
+    "./internal/device": {
+      "types": "./dist/internal/device.d.mts",
+      "import": "./dist/internal/device.mjs"
+    },
     "./internal/local": {
       "types": "./dist/internal/local.d.mts",
       "import": "./dist/internal/local.mjs"
