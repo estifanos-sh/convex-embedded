@@ -197,8 +197,8 @@ export class NativeStore implements StoreBinding {
       },
     };
     this.doc = {
-      // A point read is answered on the calling thread under the store's lock: a sequential run
-      // of gets never waits on the store thread's queue.
+      // A point read and a plan read are answered on the calling thread under the store's lock:
+      // a sequential run of gets or pages never waits on the store thread's queue.
       read: (table, ids, merge, early) =>
         decodeRows(shapes, doc.read(table, ids, merge, early), ids),
       held: (table, ids, fields) => doc.held(table, ids, fields),
@@ -215,7 +215,7 @@ export class NativeStore implements StoreBinding {
       },
       version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
       page: { read: async (spec) => decodePage(shapes, await doc.pageRead(encodeSpec(spec))) },
-      plan: { read: async (spec) => decodePlan(shapes, await doc.planRead(encodePlanSpec(spec))) },
+      plan: { read: async (spec) => decodePlan(shapes, doc.planRead(encodePlanSpec(spec))) },
       filter: {
         read: (filters, rows) => filter.read(filters.map(encodeFilter), rows.map(encodeDocData)),
       },

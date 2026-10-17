@@ -2656,7 +2656,7 @@ export interface NativeDoc {
   held(table: string, ids: readonly string[], fields: readonly string[]): boolean[];
   versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpec): Promise<Page>;
-  planRead(spec: PlanSpec): Promise<PlanPage>;
+  planRead(spec: PlanSpec): PlanPage;
   countRead(spec: CountSpec): Promise<number | null>;
   searchRead(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;
   searchRowsRead(
@@ -2714,10 +2714,10 @@ class DocCalls implements NativeDoc {
     requestDocPageRead(out, spec);
     return Reader.reply(await this.transport.call(out.finish()), (input) => readPage(input));
   }
-  async planRead(spec: PlanSpec): Promise<PlanPage> {
+  planRead(spec: PlanSpec): PlanPage {
     const out = new Writer();
     requestDocPlanRead(out, spec);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => readPlanPage(input));
+    return Reader.reply(this.transport.callSync(out.finish()), (input) => readPlanPage(input));
   }
   async countRead(spec: CountSpec): Promise<number | null> {
     const out = new Writer();

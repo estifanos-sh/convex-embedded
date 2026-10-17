@@ -10,8 +10,8 @@
  * value the JavaScript side holds parsed; a `flag` is a
  * boolean JavaScript may leave out for false. A struct is `fields`; a union is `variants` under the
  * discriminant `tag`; an enum is `values`. An operation's `mode` is `lane` (a store job, the
- * default), `sync` (answered on the calling thread without the database) or `remote` (the
- * replication client's). `remote.next` and `remote.answer` carry the host's calls over a
+ * default), `sync` (answered on the calling thread under the store's lock, never queued behind a
+ * store job) or `remote` (the replication client's). `remote.next` and `remote.answer` carry the host's calls over a
  * transport that cannot call its host (the mobile bridge), which polls for them instead;
  * `remote.frame`, `remote.closed` and `remote.wake` hand the client what its host's socket and
  * timers produced. `host` operations run the other way: the artifact calls the host and
@@ -546,7 +546,7 @@ export const BINDING_DECLARATION = {
     },
     "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
     "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
-    "doc.planRead": { args: { spec: "PlanSpec" }, returns: "PlanPage" },
+    "doc.planRead": { mode: "sync", args: { spec: "PlanSpec" }, returns: "PlanPage" },
     "filter.read": {
       mode: "sync",
       args: { filters: "FilterExpr[]", rows: "value[]" },

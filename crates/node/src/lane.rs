@@ -19,8 +19,8 @@ use crate::remote::Host;
 pub(crate) type Job = storage::StoreJob;
 
 pub(crate) struct Inner {
-    /// Shared so a sync call (clock-only, no I/O) can answer on the JS thread. No database call
-    /// may run through this handle outside the storage thread.
+    /// Shared so a sync call answers on the JS thread, under the store's lock: a read, or a call
+    /// that touches no database. Every write runs on the storage thread.
     pub(crate) store: Arc<EmbeddedStore>,
     pub(crate) jobs: std::sync::mpsc::Sender<Job>,
     pub(crate) remote: Option<Resident>,
