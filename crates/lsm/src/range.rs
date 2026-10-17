@@ -44,10 +44,31 @@ impl Ranges {
             .is_some_and(|(_, upper)| key < &**upper)
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        self.0.iter().map(|(lower, upper)| (&**lower, &**upper))
+    }
+
+    pub(crate) fn extend(&mut self, other: &Self) {
+        for (lower, upper) in other.iter() {
+            self.insert(lower.into(), upper.into());
+        }
+    }
+}
+
+/// Disjoint deleted key ranges a merge sweeps as it walks.
+pub(crate) trait Shadow {
     /// Whether a range holds `key`, and the boundary a walk from `key` in its direction crosses
     /// next, where that answer changes: ascending, a key at or past it; descending, a key below
     /// it.
-    pub(crate) fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
+    fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>);
+}
+
+impl Shadow for Ranges {
+    fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
         let below = self
             .0
             .range::<[u8], _>((Bound::Unbounded, Bound::Included(key)))
@@ -65,20 +86,6 @@ impl Ranges {
                     .next()
                     .map(|(lower, _)| &**lower),
             ),
-        }
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
-        self.0.iter().map(|(lower, upper)| (&**lower, &**upper))
-    }
-
-    pub(crate) fn extend(&mut self, other: &Self) {
-        for (lower, upper) in other.iter() {
-            self.insert(lower.into(), upper.into());
         }
     }
 }

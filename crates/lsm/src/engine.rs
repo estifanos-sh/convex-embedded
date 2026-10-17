@@ -8,7 +8,7 @@ use crate::log::Log;
 use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
 use crate::merge::Merge;
-use crate::range::{Layer, Ranges};
+use crate::range::{Layer, Ranges, Shadow};
 use crate::segment::{Builder, Reader, Segment};
 use crate::version::{Mem, Version};
 use crate::{Error, Io};
@@ -750,7 +750,7 @@ impl Engine {
         let mut ranges = Ranges::default();
         if !oldest {
             if let Some(mem) = &mem {
-                ranges.extend(&mem.ranges.merged);
+                mem.ranges.fill(&mut ranges);
             }
             for segment in &members {
                 ranges.extend(segment.ranges());
@@ -851,10 +851,10 @@ impl Engine {
             let resume = job.after.take();
             let lower = resume.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
             let mut sources = Vec::with_capacity(members.len() + 1);
-            let mut shadows = Vec::with_capacity(members.len() + 1);
+            let mut shadows: Vec<&dyn Shadow> = Vec::with_capacity(members.len() + 1);
             if let Some(mem) = &job.mem {
                 sources.push(mem.source(lower, Bound::Unbounded, false, u64::MAX));
-                shadows.push(&mem.ranges.merged);
+                shadows.push(&mem.ranges);
             }
             for (segment, reader) in members.iter().zip(job.readers.iter_mut()) {
                 sources.push(segment.range(lower, Bound::Unbounded, false, reader, Admit::Pass));

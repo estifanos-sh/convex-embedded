@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use crate::frame::{Item, Source};
-use crate::range::Ranges;
+use crate::range::Shadow;
 use crate::Error;
 
 /// Sorted sources merged into one, the earliest source winning a key several hold, and a key
@@ -23,7 +23,7 @@ pub(crate) struct Merge<'a> {
     /// for, so a scan that stops reads nothing past its last entry.
     taken: Option<usize>,
     /// Each source's range deletions, which hide what later sources hold.
-    shadows: Vec<&'a Ranges>,
+    shadows: Vec<&'a dyn Shadow>,
     /// Each source's next range boundary in the walk's direction, past which whether its ranges
     /// hold the walk's key changes.
     edges: BTreeSet<(&'a [u8], usize)>,
@@ -37,7 +37,7 @@ pub(crate) struct Merge<'a> {
 impl<'a> Merge<'a> {
     pub(crate) fn new(
         sources: Vec<Source<'a>>,
-        shadows: Vec<&'a Ranges>,
+        shadows: Vec<&'a dyn Shadow>,
         descending: bool,
     ) -> Self {
         let count = sources.len();
@@ -118,7 +118,7 @@ impl<'a> Merge<'a> {
 
     /// Places source `index`'s ranges at `key`: whether they hold it, and their next boundary.
     fn shade(&mut self, index: usize, key: &[u8]) {
-        let ranges: &'a Ranges = self.shadows[index];
+        let ranges: &'a dyn Shadow = self.shadows[index];
         let (inside, edge) = ranges.edge(key, self.descending);
         if inside {
             self.shaded.insert(index);

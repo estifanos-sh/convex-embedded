@@ -11,43 +11,23 @@ use crate::frame::length;
 use crate::frame::{Item, Source};
 use crate::memtable::{Entries, Memtable};
 use crate::merge::Merge;
-use crate::range::{Layer, Ranges};
+use crate::range::{Layer, Shadow};
+use crate::ranged::Ranged;
 use crate::segment::{Reach, Reader, Run, Segment};
 use crate::Error;
-
-/// A range deletion `[lower, upper)` and the stamp of its operation.
-type Deletion = (Box<[u8]>, Box<[u8]>, u64);
-
-/// A memtable's range deletions: each with the stamp of the operation that made it, and all of
-/// them coalesced, which shadow every older layer. They are rare, so each one copies the set the
-/// versions before it share.
-#[derive(Clone, Default)]
-pub(crate) struct Ranged {
-    list: Vec<Deletion>,
-    pub(crate) merged: Ranges,
-}
-
-impl Ranged {
-    /// Whether a deletion stamped after `stamp` covers `key`: the entry at `stamp` is deleted.
-    fn hides(&self, key: &[u8], stamp: u64) -> bool {
-        self.list
-            .iter()
-            .any(|(lower, upper, at)| *at > stamp && &**lower <= key && key < &**upper)
-    }
-}
 
 /// One memtable and its range deletions.
 #[derive(Clone)]
 pub(crate) struct Mem {
     pub(crate) memtable: Arc<Memtable>,
-    pub(crate) ranges: Arc<Ranged>,
+    pub(crate) ranges: Ranged,
 }
 
 impl Default for Mem {
     fn default() -> Self {
         Self {
             memtable: Arc::new(Memtable::default()),
-            ranges: Arc::new(Ranged::default()),
+            ranges: Ranged::default(),
         }
     }
 }
@@ -67,16 +47,11 @@ impl Mem {
 
     /// Deletes every key in `[lower, upper)` from the operation stamped `stamp` on.
     pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8], stamp: u64) {
-        if lower >= upper {
-            return;
-        }
-        let ranges = Arc::make_mut(&mut self.ranges);
-        ranges.list.push((lower.into(), upper.into(), stamp));
-        ranges.merged.insert(lower.into(), upper.into());
+        self.ranges.paint(lower, upper, stamp);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.memtable.is_empty() && self.ranges.merged.is_empty()
+        self.memtable.is_empty() && self.ranges.is_empty()
     }
 
     fn find(&self, key: &[u8], stamp: u64, value: &mut Vec<u8>) -> Found {
@@ -89,7 +64,7 @@ impl Mem {
             self.memtable.value(spot, value);
             return Found::Value;
         }
-        if self.ranges.merged.covers(key) {
+        if self.ranges.covers(key) {
             Found::Deleted
         } else {
             Found::Silent
@@ -166,7 +141,7 @@ struct Copies<'a> {
 impl Copies<'_> {
     fn fill(&mut self, copied: &mut Copied) {
         let memtable = &*self.mem.memtable;
-        let ranges = &*self.mem.ranges;
+        let ranges = &self.mem.ranges;
         copied.bytes.clear();
         copied.slots.clear();
         while copied.slots.len() < self.take && copied.bytes.len() < COPIED {
@@ -348,10 +323,10 @@ impl Version {
             .map(|_| Reader::new(self.segments.len()))
             .collect();
         let mut sources = vec![ordered(overlay, lower, upper, descending)];
-        let mut ranges = vec![&overlay.ranges];
+        let mut ranges: Vec<&dyn Shadow> = vec![&overlay.ranges];
         for mem in self.mems() {
             sources.push(mem.source(lower, upper, descending, self.stamp));
-            ranges.push(&mem.ranges.merged);
+            ranges.push(&mem.ranges);
         }
         for (segment, reader) in self.segments.iter().zip(readers.iter_mut()) {
             sources.push(segment.range(lower, upper, descending, reader, admit));

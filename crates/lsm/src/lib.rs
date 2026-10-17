@@ -30,6 +30,7 @@ mod merge;
 mod pages;
 mod pool;
 mod range;
+mod ranged;
 mod segment;
 mod version;
 #[cfg(target_arch = "wasm32")]

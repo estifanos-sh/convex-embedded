@@ -7,7 +7,7 @@
 //! snapshot takes, of each key, the first version stamped at or before it, and never sees a later
 //! commit's. A key's newest version is its chain's head, so a read of what was just written
 //! costs the search and one step, however often the key was rewritten. Range deletions are kept
-//! beside it by the engine's version, since they are rare.
+//! beside it, in the engine's version (`Ranged`).
 //!
 //! Nodes, links, keys and versions with their values lie in an arena of word chunks that are made
 //! once and never move, every word an atomic. The writer fills a record's words with relaxed

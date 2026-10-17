@@ -1,0 +1,195 @@
+use std::sync::Arc;
+
+use crate::range::{Ranges, Shadow};
+
+/// A memtable's range deletions, as fragments: disjoint key ranges `[lower, upper)`, each with
+/// the stamp of the newest deletion covering it. A deletion is newer than every one before it, so
+/// it paints its range over whatever fragments lay there, and an entry is deleted exactly when
+/// the fragment holding its key is stamped after it.
+///
+/// The fragments sit in a persistent treap ordered by lower bound: a deletion copies only the
+/// path it changes and shares the rest, so every version keeps the fragments it was captured
+/// with for the cost of a pointer, and a deletion, a lookup and a step of a walk each cost a
+/// logarithm of the fragments.
+#[derive(Clone, Default)]
+pub(crate) struct Ranged {
+    root: Link,
+    /// The `SplitMix64` state the next node's priority is drawn from.
+    seed: u64,
+}
+
+type Link = Option<Arc<Node>>;
+
+struct Node {
+    lower: Arc<[u8]>,
+    upper: Arc<[u8]>,
+    stamp: u64,
+    priority: u64,
+    left: Link,
+    right: Link,
+}
+
+impl Node {
+    fn with(&self, left: Link, right: Link) -> Arc<Self> {
+        Arc::new(Self {
+            lower: Arc::clone(&self.lower),
+            upper: Arc::clone(&self.upper),
+            stamp: self.stamp,
+            priority: self.priority,
+            left,
+            right,
+        })
+    }
+}
+
+/// Splits `link` into the fragments whose lower bound lies below `key` and the rest.
+fn split(link: &Link, key: &[u8]) -> (Link, Link) {
+    let Some(node) = link else {
+        return (None, None);
+    };
+    if *node.lower < *key {
+        let (left, right) = split(&node.right, key);
+        (Some(node.with(node.left.clone(), left)), right)
+    } else {
+        let (left, right) = split(&node.left, key);
+        (left, Some(node.with(right, node.right.clone())))
+    }
+}
+
+/// Joins two treaps, every fragment of `left` below every one of `right`.
+fn join(left: Link, right: Link) -> Link {
+    match (left, right) {
+        (None, link) | (link, None) => link,
+        (Some(left), Some(right)) => {
+            if left.priority >= right.priority {
+                Some(left.with(left.left.clone(), join(left.right.clone(), Some(right))))
+            } else {
+                Some(right.with(join(Some(left), right.left.clone()), right.right.clone()))
+            }
+        }
+    }
+}
+
+fn last(link: &Link) -> Option<&Node> {
+    let mut node = link.as_deref()?;
+    while let Some(right) = node.right.as_deref() {
+        node = right;
+    }
+    Some(node)
+}
+
+impl Ranged {
+    fn node(&mut self, lower: Arc<[u8]>, upper: Arc<[u8]>, stamp: u64) -> Arc<Node> {
+        self.seed = self.seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut drawn = self.seed;
+        drawn = (drawn ^ (drawn >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        drawn = (drawn ^ (drawn >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        Arc::new(Node {
+            lower,
+            upper,
+            stamp,
+            priority: drawn ^ (drawn >> 31),
+            left: None,
+            right: None,
+        })
+    }
+
+    /// Deletes every key in `[lower, upper)` from the operation stamped `stamp` on, which is
+    /// newer than every deletion it holds.
+    pub(crate) fn paint(&mut self, lower: &[u8], upper: &[u8], stamp: u64) {
+        if lower >= upper {
+            return;
+        }
+        let (lower, upper): (Arc<[u8]>, Arc<[u8]>) = (lower.into(), upper.into());
+        let (mut left, rest) = split(&self.root, &lower);
+        let (covered, right) = split(&rest, &upper);
+        let mut tail = last(&covered)
+            .filter(|node| node.upper > upper)
+            .map(|node| (Arc::clone(&node.upper), node.stamp));
+        let straddling = last(&left)
+            .filter(|node| node.upper > lower)
+            .map(|node| (Arc::clone(&node.lower), Arc::clone(&node.upper), node.stamp));
+        if let Some((start, end, at)) = straddling {
+            let (kept, _) = split(&left, &start);
+            if end > upper {
+                tail = Some((end, at));
+            }
+            let trimmed = self.node(start, Arc::clone(&lower), at);
+            left = join(kept, Some(trimmed));
+        }
+        let painted = Some(self.node(Arc::clone(&lower), Arc::clone(&upper), stamp));
+        let tail = tail.map(|(end, at)| self.node(upper, end, at));
+        self.root = join(join(join(left, painted), tail), right);
+    }
+
+    /// The fragment holding `key`.
+    fn holding(&self, key: &[u8]) -> Option<&Node> {
+        let mut link = &self.root;
+        let mut below = None;
+        while let Some(node) = link {
+            if *node.lower <= *key {
+                below = Some(&**node);
+                link = &node.right;
+            } else {
+                link = &node.left;
+            }
+        }
+        below.filter(|node| key < &*node.upper)
+    }
+
+    /// Whether a deletion stamped after `stamp` covers `key`: the entry at `stamp` is deleted.
+    pub(crate) fn hides(&self, key: &[u8], stamp: u64) -> bool {
+        self.holding(key).is_some_and(|node| node.stamp > stamp)
+    }
+
+    pub(crate) fn covers(&self, key: &[u8]) -> bool {
+        self.holding(key).is_some()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.root.is_none()
+    }
+
+    /// Adds every deleted range to `ranges`, which coalesces them.
+    pub(crate) fn fill(&self, ranges: &mut Ranges) {
+        let mut stack: Vec<&Node> = Vec::new();
+        let mut link = self.root.as_deref();
+        loop {
+            while let Some(node) = link {
+                stack.push(node);
+                link = node.left.as_deref();
+            }
+            let Some(node) = stack.pop() else {
+                return;
+            };
+            ranges.insert((*node.lower).into(), (*node.upper).into());
+            link = node.right.as_deref();
+        }
+    }
+}
+
+impl Shadow for Ranged {
+    fn edge(&self, key: &[u8], descending: bool) -> (bool, Option<&[u8]>) {
+        let mut link = &self.root;
+        let mut below: Option<&Node> = None;
+        let mut above: Option<&Node> = None;
+        while let Some(node) = link {
+            if *node.lower <= *key {
+                below = Some(node);
+                link = &node.right;
+            } else {
+                above = Some(node);
+                link = &node.left;
+            }
+        }
+        match below {
+            Some(node) if key < &*node.upper => (
+                true,
+                Some(if descending { &node.lower } else { &node.upper }),
+            ),
+            Some(node) if descending => (false, Some(&node.upper)),
+            _ if descending => (false, None),
+            _ => (false, above.map(|node| &*node.lower)),
+        }
+    }
+}
