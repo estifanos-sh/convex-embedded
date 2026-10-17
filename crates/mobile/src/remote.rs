@@ -3,7 +3,7 @@ use std::{
     future::Future,
     sync::{
         atomic::{AtomicU32, Ordering},
-        mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
 };
 
@@ -12,8 +12,6 @@ use futures_channel::oneshot;
 use remote::executor::block_on;
 use remote::AuthenticationToken;
 use remote::{RemoteAuth, RemoteConfig, RemoteError, RemoteScope, RemoteTick};
-
-use crate::host::Job;
 
 /// The host's calls the actor makes, queued for the device to poll: the bridge cannot call its
 /// host, so each waits here until `next` hands it over and, for one awaiting an answer, until
@@ -146,7 +144,7 @@ pub(crate) struct RemoteHost {
 }
 
 impl RemoteHost {
-    pub(crate) fn start(options: RemoteOptions, jobs: mpsc::Sender<Job>) -> Result<Self, Failure> {
+    pub(crate) fn start(options: RemoteOptions, jobs: storage::Jobs) -> Result<Self, Failure> {
         let mut config = RemoteConfig::try_from(options)?;
         let events = RemoteEvents::new();
         config.auth = events.auth();

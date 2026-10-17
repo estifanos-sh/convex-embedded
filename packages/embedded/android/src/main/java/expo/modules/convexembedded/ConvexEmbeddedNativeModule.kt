@@ -1,7 +1,7 @@
 package expo.modules.convexembedded
 
+import dev.convex.embedded.mobile.Jsi
 import dev.convex.embedded.mobile.Native
-import dev.convex.embedded.mobile.Rows
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.jni.JavaScriptObject
 import expo.modules.kotlin.jni.NativeArrayBuffer
@@ -30,8 +30,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.BufferedSink
 
-/** The global the row builder passes through, for the moment the module takes it back. */
-private const val ROWS = "__convexEmbeddedRows"
+/** The global the host functions pass through, for the moment the module takes them back. */
+private const val JSI = "__convexEmbeddedJsi"
+
+/** The host functions `Jsi.install` makes (`cpp/ConvexEmbeddedRows.cpp`, `ConvexEmbeddedCalls.cpp`). */
+private val INSTALLED = listOf("docs", "call", "callSync")
 
 class ConvexEmbeddedNativeModule : Module() {
   private val hold = Hold()
@@ -51,18 +54,22 @@ class ConvexEmbeddedNativeModule : Module() {
       Native.storageBindingContractId()
     }
 
-    // The row decoder Hermes runs a page through (`src/expo/decoder.ts`): sets `docs` on `target`,
-    // the JSI host function that builds a page's documents in the runtime. The module hands C++ no
-    // JSI object and returns none to JavaScript, so the builder passes through a global.
-    Function("rows") { target: JavaScriptObject ->
+    // The module's JSI host functions: sets on `target` `docs`, which builds a page's documents
+    // in the runtime (`src/expo/decoder.ts`), and `call` and `callSync`, the store's calls
+    // (`src/expo/store.ts`). The module hands C++ no JSI object and returns none to JavaScript,
+    // so they pass through a global.
+    Function("install") { target: JavaScriptObject ->
       val runtime = context().javaScriptContextHolder?.get()?.takeIf { it != 0L }
         ?: throw NativeStoreException("The JavaScript runtime is gone.")
-      Rows.install(runtime, ROWS)
+      Jsi.install(runtime, JSI)
       val global = appContext.runtime.jsiContext.global()
-      val docs = global.getProperty(ROWS)
-      global.setProperty(ROWS, null)
-      if (!docs.isFunction()) throw NativeStoreException("The row builder was not installed.")
-      target.setProperty("docs", docs)
+      val installed = global.getProperty(JSI)
+      global.setProperty(JSI, null)
+      if (!installed.isObject()) throw NativeStoreException("The host functions were not installed.")
+      val functions = installed.getObject()
+      for (name in INSTALLED) {
+        if (functions.hasProperty(name)) target.setProperty(name, functions.getProperty(name))
+      }
     }
 
     // Diagnostics for the memory reports, outside the package's API: the process's resident set
@@ -122,15 +129,14 @@ class ConvexEmbeddedNativeModule : Module() {
       Constructor { ->
         throw NativeStoreException("A store is opened with open(), not constructed.")
       }
-      // A request arrives as a buffer over the bytes JavaScript encoded, which the library copies
-      // once into the call it runs.
+      Function("handle") { store: ConvexEmbeddedNativeStore ->
+        store.openHandle()
+      }
+      // A remote-mode call, which blocks until the replication client answers: every other call
+      // goes through the host functions `install` sets (`cpp/ConvexEmbeddedCalls.cpp`).
       AsyncFunction("call") { store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer ->
         store.call(request)
       }.runOnQueue(appContext.backgroundCoroutineScope)
-      // A sync-mode call: the library answers it on this thread under the store's lock.
-      Function("callSync") { store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer ->
-        store.call(request)
-      }
       // The replication client's socket, owned here so its frames reach the client with no
       // JavaScript between: each is read only once the client took the one before it.
       AsyncFunction("socketOpen") { store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: Map<String, String>, promise: Promise ->
@@ -238,50 +244,35 @@ class ConvexEmbeddedNativeStore(
 
   /**
    * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's stage
-   * `stage`, each piece of `chunk` bytes (the last one shorter) resolved from `blobs` alone.
-   * Answers the heap refusal's text when the blob module's copy of a piece does not fit, else null.
+   * `stage`, in pieces of `chunk` bytes (the last one shorter). The blob module answers the whole
+   * blob's own array, which the library reads each piece out of once.
    */
-  fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int): String? {
+  fun importBlob(blobs: BlobModule, blobId: String, offset: Long, size: Long, stage: Long, chunk: Int) {
     val handle = openHandle()
-    val piece = ByteBuffer.allocateDirect(chunk)
-    var at = 0L
-    while (at < size) {
-      val length = minOf(chunk.toLong(), size - at).toInt()
-      val bytes = try {
-        blobs.resolve(blobId, (offset + at).toInt(), length)
-      } catch (_: OutOfMemoryError) {
-        return heapRefusal(size)
-      }
-      if (bytes == null || bytes.size != length) {
-        throw NativeStoreException("The Blob's bytes are no longer held.")
-      }
-      piece.clear()
-      piece.put(bytes)
-      Native.fileAppend(handle, stage, piece, length)
-      at += length
+    val data = blobs.resolve(blobId, 0, -1)
+    if (data == null || offset < 0 || size < 0 || offset + size > data.size) {
+      throw NativeStoreException("The Blob's bytes are no longer held.")
     }
-    return null
+    Native.fileImport(handle, stage, data, offset.toInt(), size.toInt(), chunk)
   }
 
   /**
    * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
    * and size, or null when the store holds no bytes for it. The module keeps a Blob's bytes as one
-   * array on the heap, so they are read whole, once, from a file written for it and removed; a
-   * file whose array the heap cannot hold answers the refusal's text as `refused`.
+   * array on the heap, so the library reads them into one array of their size, a chunk at a time;
+   * a file whose array the heap cannot hold answers the refusal's text as `refused`.
    */
   fun exportBlob(blobs: BlobModule, key: String): Map<String, Any>? {
-    val file = files.next(null)
-    if (!Native.exportFile(openHandle(), key, file.absolutePath)) return null
-    try {
-      val data = try {
-        file.readBytes()
-      } catch (_: OutOfMemoryError) {
-        return mapOf("refused" to heapRefusal(file.length()))
-      }
-      return mapOf("blobId" to blobs.store(data), "size" to data.size)
-    } finally {
-      file.delete()
+    val handle = openHandle()
+    val (content, size) = Native.fileBody(handle, key) ?: return null
+    if (size > Int.MAX_VALUE) return mapOf("refused" to heapRefusal(size))
+    val data = try {
+      ByteArray(size.toInt())
+    } catch (_: OutOfMemoryError) {
+      return mapOf("refused" to heapRefusal(size))
     }
+    if (!Native.fileFill(handle, content, size, data)) return null
+    return mapOf("blobId" to blobs.store(data), "size" to data.size)
   }
 
   /**
@@ -379,7 +370,7 @@ class ConvexEmbeddedNativeStore(
   }
 
   @Synchronized
-  private fun openHandle(): Long {
+  fun openHandle(): Long {
     if (handle == 0L) throw NativeStoreException("Native store is closed.")
     return handle
   }

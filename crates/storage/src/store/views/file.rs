@@ -17,6 +17,10 @@ use crate::types::Walk;
 
 scoped! { File }
 
+/// The bytes `out` holds before a chunk [`File::read_chunk`] reads in place: the record's checksum
+/// lands there while it is checked.
+pub const CHUNK_ROOM: usize = crate::arena::SUM;
+
 impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         self.store.read(|txn| {
@@ -64,30 +68,10 @@ impl File<'_> {
         })
     }
 
-    /// Hands chunk `index` of `content` to `visit`, once its record's checksum holds; `false`
-    /// once the bytes are gone: a body read across calls whose file was deleted between them reads
-    /// as absent.
-    pub fn chunk(
-        &self,
-        content: u64,
-        index: u32,
-        visit: &mut dyn FnMut(&[u8]),
-    ) -> Result<bool, StorageError> {
-        self.store.read(|txn| {
-            let Some((arena, at, len)) = Self::record(txn, content, index)? else {
-                return Ok(false);
-            };
-            txn.driver
-                .arenas()
-                .read(arena, at, len, visit)
-                .map_err(|error| txn.driver.failed(error))?;
-            Ok(true)
-        })
-    }
-
     /// Appends chunk `index` of `content` to `out`, read in place once its record's checksum
-    /// holds, after `head` has written what goes before it for its length; `false` once the
-    /// bytes are gone, as [`Self::chunk`] answers.
+    /// holds, after `head` has written what goes before it for its length, at least
+    /// [`CHUNK_ROOM`] bytes; `false` once the bytes are gone: a body read across calls whose file
+    /// was deleted between them reads as absent.
     pub fn read_chunk(
         &self,
         content: u64,

@@ -51,14 +51,11 @@ export class ExpoBlobs implements BlobSurface {
         "ctx.storage.store takes a React Native Blob on iOS and Android.",
       );
     this.reading.add(blob);
-    let refused: string | undefined;
     try {
-      refused = text(await this.native.importBlob(blobId, offset, blob.size, stage, chunk));
+      await this.native.importBlob(blobId, offset, blob.size, stage, chunk);
     } finally {
       this.reading.delete(blob);
     }
-    if (refused !== undefined)
-      throw new EmbeddedInadmissibleError("limitExceeded", { message: refused });
   }
 
   async read({ storageId: key, contentType }: FileMetadata): Promise<Blob | undefined> {

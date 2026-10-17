@@ -22,7 +22,7 @@ use crate::guarded::Guarded;
 /// less than half the time it took at 256 KiB, and a cleaning step copies at least one.
 pub(crate) const CHUNK: usize = 1024 * 1024;
 /// A record's checksum, before its payload.
-const SUM: usize = 4;
+pub(crate) const SUM: usize = 4;
 const HEADER: u64 = SUM as u64;
 /// The bytes a whole chunk's record spans.
 const STRIDE: u64 = HEADER + CHUNK as u64;

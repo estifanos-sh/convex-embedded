@@ -24,7 +24,8 @@ android {
 
   buildFeatures {
     buildConfig true
-    // React Native's JSI headers and library, which the row builder links (`CMakeLists.txt`).
+    // React Native's JSI and runtime scheduler, which the module's host functions link
+    // (`CMakeLists.txt`).
     prefab true
   }
 

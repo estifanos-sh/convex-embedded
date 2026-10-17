@@ -6,7 +6,7 @@ import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
 import { ExpoBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
-import { ExpoBinding } from "./store";
+import { ExpoBinding, type NativeCalls } from "./store";
 import { NativeDialer } from "./dialer";
 import { ExpoTransfer } from "./transfer";
 import { JsiDecoder, type NativeRows } from "./decoder";
@@ -14,9 +14,10 @@ import { JsiDecoder, type NativeRows } from "./decoder";
 export type NativeReply = Uint8Array | ArrayBuffer;
 
 export interface NativeStoreObject {
+  /** The library's handle of the store, which the JSI calls (`NativeCalls`) name it by. */
+  handle(): number;
+  /** A remote-mode call, which blocks until the replication client answers, on the module's queue. */
   call(request: Uint8Array): Promise<NativeReply>;
-  /** A call the store answers on the calling thread, as a sync-mode call is answered. */
-  callSync(request: Uint8Array): NativeReply;
   clockRead(): number;
   /**
    * Opens the replication client's socket `id`, resolving once it is open; the module hands each
@@ -36,8 +37,7 @@ export interface NativeStoreObject {
   releaseFile(url: string): void;
   /**
    * Appends the `size` bytes at `offset` of React Native's blob `blobId` to the store's `stage`,
-   * resolved from its blob module in pieces of `chunk` bytes, the last one shorter. Android
-   * answers the text of the refusal when the Java heap cannot hold a piece's copy.
+   * read in place from its blob module in pieces of `chunk` bytes, the last one shorter.
    */
   importBlob(
     blobId: string,
@@ -45,7 +45,7 @@ export interface NativeStoreObject {
     size: number,
     stage: number,
     chunk: number,
-  ): Promise<string | null | undefined>;
+  ): Promise<void>;
   /**
    * Hands React Native's blob module the bytes of the file `key` names, answering the blob's id
    * and size, or `null` when the store holds no bytes for it. Android answers `refused` with the
@@ -79,8 +79,12 @@ export interface NativeModule {
   wireContractId(): string;
   open(path: string, selectorKey: string, defaultIdentityKey: string): Promise<NativeStoreObject>;
   delete(path: string): Promise<void>;
-  /** Sets `docs` on `target`: the JSI row builder (`cpp/ConvexEmbeddedRows.cpp`, `JsiDecoder`). */
-  rows(target: Partial<NativeRows>): void;
+  /**
+   * Sets the module's JSI host functions on `target`: `docs`, the row builder
+   * (`cpp/ConvexEmbeddedRows.cpp`, `JsiDecoder`), and `call` and `callSync`, the store's calls
+   * (`cpp/ConvexEmbeddedCalls.cpp`, `NativeCalls`).
+   */
+  install(target: Partial<NativeRows & NativeCalls>): void;
 }
 
 const CONTRACTS = [
@@ -92,13 +96,17 @@ const CONTRACTS = [
 /** The linked native module, admitted only once it has proved it was built from this package. */
 export class ExpoRuntime {
   private readonly rows: JsiDecoder;
+  private readonly calls: NativeCalls;
 
   private constructor(private readonly native: NativeModule) {
-    const target: Partial<NativeRows> = {};
-    native.rows(target);
-    const { docs } = target;
+    const target: Partial<NativeRows & NativeCalls> = {};
+    native.install(target);
+    const { docs, call, callSync } = target;
     if (docs === undefined) throw new EmbeddedInvariantError("the module installed no row builder");
+    if (call === undefined || callSync === undefined)
+      throw new EmbeddedInvariantError("the module installed no calls");
     this.rows = new JsiDecoder({ docs });
+    this.calls = { call, callSync };
   }
 
   static open(native: NativeModule | null): ExpoRuntime {
@@ -138,7 +146,7 @@ export class ExpoRuntime {
       const native = await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
       return new Store(
         new NativeStore(
-          new ExpoBinding(native, host),
+          new ExpoBinding(native, this.calls, host),
           host,
           new ExpoTransfer(native),
           new NativeDialer(native),

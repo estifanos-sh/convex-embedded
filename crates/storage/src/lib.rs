@@ -23,6 +23,7 @@ pub use contract::{
 pub use error::{panic_message, StorageError};
 pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
 pub use store::views::fields::Fields;
+pub use store::views::file::CHUNK_ROOM;
 pub use store::walk;
 pub use store::{
     EmbeddedStore, FieldAt, Jobs, MaintenanceStep, MaintenanceWake, Samples, StoreJob,

@@ -50,14 +50,18 @@ public final class ConvexEmbeddedNativeModule: Module {
     }
     #endif
 
-    // The row decoder Hermes runs a page through (`src/expo/decoder.ts`): sets `docs` on `target`,
-    // the JSI host function that builds a page's documents in the runtime.
-    Function("rows") { (target: JavaScriptValue) throws in
+    // The module's JSI host functions: sets on `target` `docs`, which builds a page's documents
+    // in the runtime (`src/expo/decoder.ts`), and `call` and `callSync`, the store's calls
+    // (`src/expo/store.ts`).
+    Function("install") { (target: JavaScriptValue) throws in
       guard let runtime = try self.appContext?.runtime else {
         throw NativeStoreException("The JavaScript runtime is gone.")
       }
       runtime.withUnsafePointee { raw in
-        target.withUnsafePointee { value in ConvexEmbeddedRowsInstall(raw, value) }
+        target.withUnsafePointee { value in
+          ConvexEmbeddedRowsInstall(raw, value)
+          ConvexEmbeddedCallsInstall(raw, value)
+        }
       }
     }
 
@@ -94,15 +98,14 @@ public final class ConvexEmbeddedNativeModule: Module {
     }
 
     Class("Store", ConvexEmbeddedNativeStore.self) {
-      // A request arrives as a buffer over the bytes JavaScript encoded, which the library copies
-      // once into the call it runs.
+      Function("handle") { (store: ConvexEmbeddedNativeStore) in
+        try store.openHandle()
+      }
+      // A remote-mode call, which blocks until the replication client answers: every other call
+      // goes through the host functions `install` sets (`cpp/ConvexEmbeddedCalls.cpp`).
       AsyncFunction("call") { (store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer) in
         try store.call(request)
       }.runOnQueue(Self.storeQueue)
-      // A sync-mode call: the library answers it on this thread under the store's lock.
-      Function("callSync") { (store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer) in
-        try store.call(request)
-      }
       // The replication client's socket, owned here so its frames reach the client with no
       // JavaScript between: each is read only once the client took the one before it.
       AsyncFunction("socketOpen") {
@@ -304,9 +307,9 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   }
 
   /// Hands React Native's blob module the bytes of the file `key` names, answering the blob's
-  /// id and size, or nil when the store holds no bytes for it. The bytes are written to a file
-  /// of the store's cache directory and the blob module holds them mapped from it, unlinked at
-  /// once: mapped file pages are the kernel's to drop and read again, so a Blob a read hands out
+  /// id and size, or nil when the store holds no bytes for it. The blob module holds them mapped
+  /// from the file the store's export of `key` wrote (`Files`), which a URL of the same file
+  /// shares: mapped file pages are the kernel's to drop and read again, so a Blob a read hands out
   /// costs the app no memory of its own, where a copy would hold the whole file until Hermes
   /// collects the Blob.
   func exportBlob(_ blobs: NSObject, key: String) throws -> [String: Any]? {
@@ -314,11 +317,10 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     guard blobs.responds(to: store) else {
       throw NativeStoreException("React Native's blob module cannot store a Blob.")
     }
-    guard let url = try exportFile(key, contentType: nil), let file = URL(string: url) else {
+    let handle = try openHandle()
+    guard let data = try files.map(key, write: { path in try Self.export(handle, key: key, path: path) }) else {
       return nil
     }
-    defer { files.release(url) }
-    let data = try NSData(contentsOf: file, options: .alwaysMapped)
     guard let blobId = blobs.perform(store, with: data)?.takeUnretainedValue() as? String else {
       throw NativeStoreException("React Native's blob module did not store the file.")
     }
@@ -327,7 +329,8 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
 
   private static func chunk(_ handle: UInt64, content: Int64, index: UInt32) throws -> Data? {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-    let buffer = cem_file_chunk(handle, content, index, &error)
+    var start: UInt = 0
+    let buffer = cem_file_chunk(handle, content, index, &start, &error)
     guard error.len == 0 else {
       cem_buffer_free(buffer)
       throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
@@ -339,8 +342,8 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     guard let pointer = buffer.ptr else { return nil }
     // The chunk is handed to the stream in place; Rust frees it when the Data is released.
     return Data(
-      bytesNoCopy: pointer,
-      count: Int(buffer.len),
+      bytesNoCopy: pointer.advanced(by: Int(start)),
+      count: Int(buffer.len) - Int(start),
       deallocator: .custom { _, _ in cem_buffer_free(buffer) }
     )
   }
@@ -361,10 +364,16 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   /// A `file://` URL of the file `key` names, or nil when the store holds no bytes for it.
   func exportFile(_ key: String, contentType: String?) throws -> String? {
     let handle = try openHandle()
-    let file = try files.next(contentType: contentType)
+    return try files.link(key, contentType: contentType, write: { path in
+      try Self.export(handle, key: key, path: path)
+    })?.absoluteString
+  }
+
+  /// Writes the bytes of the file `key` names to `path`, answering whether the store holds them.
+  private static func export(_ handle: UInt64, key: String, path: String) throws -> Bool {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     let exported = key.withCString { keyPointer in
-      file.path.withCString { pathPointer in
+      path.withCString { pathPointer in
         cem_export_file(handle, keyPointer, pathPointer, &error)
       }
     }
@@ -375,7 +384,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
       ))
     }
     cem_buffer_free(error)
-    return exported ? file.absoluteString : nil
+    return exported
   }
 
   func call(_ request: NativeArrayBuffer) throws -> NativeArrayBuffer {
@@ -453,7 +462,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     try? close()
   }
 
-  private func openHandle() throws -> UInt64 {
+  func openHandle() throws -> UInt64 {
     lock.lock()
     defer { lock.unlock() }
     guard let handle else { throw NativeStoreException("Native store is closed.") }
@@ -461,13 +470,25 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   }
 }
 
-/// The files `getUrl` handed out for one store, in a cache directory of its own. Each lives until
-/// the runtime releases its URL (no watch names it, its file was deleted, or the partition moved)
-/// or the store closes; a process starts by removing what an earlier one left.
+/// The files `getUrl` handed out for one store, in a cache directory of its own. A file's bytes are
+/// written out once and shared: each URL handed out is a link of its own to that one export, and
+/// each Blob a read hands out maps it. A URL lives until the runtime releases it (no watch names
+/// it, its file was deleted, or the partition moved) or the store closes, and the export until
+/// nothing links or maps it; a process starts by removing what an earlier one left.
 final class Files {
   private static let lock = NSLock()
   private static var swept = false
   private let directory: URL
+  private let lock = NSLock()
+  /// Each file's export, by the file's key, and the key each URL handed out links, by its path.
+  private var exports: [String: Export] = [:]
+  private var links: [String: String] = [:]
+
+  /// One file's bytes as written out, and how many URLs and Blobs hold them.
+  private struct Export {
+    let file: URL
+    var holders: Int
+  }
 
   private init(directory: URL) {
     self.directory = directory
@@ -489,7 +510,92 @@ final class Files {
     return Files(directory: root.appendingPathComponent(UUID().uuidString, isDirectory: true))
   }
 
-  func next(contentType: String?) throws -> URL {
+  /// A new link to the export of `key`, named with `contentType`'s extension, or nil when `write`
+  /// finds no bytes to write it from.
+  func link(_ key: String, contentType: String?, write: (String) throws -> Bool) throws -> URL? {
+    guard let export = try hold(key, write: write) else { return nil }
+    let link = try next(contentType: contentType)
+    do {
+      try FileManager.default.linkItem(at: export, to: link)
+    } catch {
+      letGo(key)
+      throw error
+    }
+    lock.lock()
+    links[link.standardizedFileURL.path] = key
+    lock.unlock()
+    return link
+  }
+
+  /// The bytes of the export of `key`, mapped, holding it until they are released, or nil when
+  /// `write` finds no bytes to write it from.
+  func map(_ key: String, write: (String) throws -> Bool) throws -> NSData? {
+    guard let export = try hold(key, write: write) else { return nil }
+    do {
+      return try Self.mapped(export) { [weak self] in self?.letGo(key) }
+    } catch {
+      letGo(key)
+      throw error
+    }
+  }
+
+  func release(_ url: String) {
+    guard let file = URL(string: url), file.isFileURL else { return }
+    lock.lock()
+    let key = links.removeValue(forKey: file.standardizedFileURL.path)
+    lock.unlock()
+    guard let key else { return }
+    try? FileManager.default.removeItem(at: file)
+    letGo(key)
+  }
+
+  func clear() {
+    lock.lock()
+    exports.removeAll()
+    links.removeAll()
+    lock.unlock()
+    try? FileManager.default.removeItem(at: directory)
+  }
+
+  /// The export of `key`, written by `write` when none is held, with one more holder.
+  private func hold(_ key: String, write: (String) throws -> Bool) throws -> URL? {
+    lock.lock()
+    if var export = exports[key] {
+      export.holders += 1
+      exports[key] = export
+      lock.unlock()
+      return export.file
+    }
+    lock.unlock()
+    let file = try next(contentType: nil)
+    guard try write(file.path) else { return nil }
+    lock.lock()
+    defer { lock.unlock() }
+    if var export = exports[key] {
+      try? FileManager.default.removeItem(at: file)
+      export.holders += 1
+      exports[key] = export
+      return export.file
+    }
+    exports[key] = Export(file: file, holders: 1)
+    return file
+  }
+
+  /// Lets go of one holder of the export of `key`, removing it once none is left.
+  private func letGo(_ key: String) {
+    lock.lock()
+    guard var export = exports[key] else { return lock.unlock() }
+    export.holders -= 1
+    if export.holders > 0 {
+      exports[key] = export
+      return lock.unlock()
+    }
+    exports[key] = nil
+    lock.unlock()
+    try? FileManager.default.removeItem(at: export.file)
+  }
+
+  private func next(contentType: String?) throws -> URL {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let file = directory.appendingPathComponent(UUID().uuidString, isDirectory: false)
     guard
@@ -500,16 +606,30 @@ final class Files {
     return file.appendingPathExtension(fileExtension)
   }
 
-  func release(_ url: String) {
-    guard
-      let file = URL(string: url), file.isFileURL,
-      file.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL
-    else { return }
-    try? FileManager.default.removeItem(at: file)
-  }
-
-  func clear() {
-    try? FileManager.default.removeItem(at: directory)
+  /// The bytes of `file`, mapped read-only, calling `released` once they are unmapped.
+  private static func mapped(_ file: URL, released: @escaping () -> Void) throws -> NSData {
+    let descriptor = Darwin.open(file.path, O_RDONLY)
+    guard descriptor >= 0 else {
+      throw NativeStoreException("The exported file could not be opened: \(errno)")
+    }
+    defer { Darwin.close(descriptor) }
+    var status = stat()
+    guard fstat(descriptor, &status) == 0 else {
+      throw NativeStoreException("The exported file could not be read: \(errno)")
+    }
+    let length = Int(status.st_size)
+    guard length > 0 else {
+      released()
+      return NSData()
+    }
+    guard let bytes = mmap(nil, length, PROT_READ, MAP_PRIVATE, descriptor, 0), bytes != MAP_FAILED
+    else {
+      throw NativeStoreException("The exported file could not be mapped: \(errno)")
+    }
+    return NSData(bytesNoCopy: bytes, length: length) { pointer, length in
+      munmap(pointer, length)
+      released()
+    }
   }
 }
 

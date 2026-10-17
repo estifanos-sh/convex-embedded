@@ -1,9 +1,10 @@
 //! Mobile FFI host for the embedded store.
 //!
 //! The foreign-language layer owns opaque integer handles. A process registry resolves those
-//! handles to stores, and every database operation is serialized through one FIFO worker. Each
-//! request is one encoded call of the storage binding's table (`crates/binding`), and each
-//! response its encoded reply.
+//! handles to stores. Each request is one encoded call of the storage binding's table
+//! (`crates/binding`), and each response its encoded reply: a lane call runs as a job of the
+//! store's one FIFO worker, and a sync call, like a file's chunk read or append, on the calling
+//! thread under the store's lock.
 
 mod ffi;
 mod host;
@@ -13,9 +14,10 @@ mod remote;
 mod rows;
 
 pub use ffi::{
-    cem_bridge_contract_id, cem_buffer_free, cem_clock_read_value, cem_close, cem_delete_path,
-    cem_export_file, cem_file_append, cem_file_chunk, cem_frame, cem_open_path, cem_request,
-    cem_rows_walk, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer, CemRowSink,
+    cem_bridge_contract_id, cem_buffer_free, cem_call, cem_clock_read_value, cem_close,
+    cem_delete_path, cem_export_file, cem_file_append, cem_file_chunk, cem_frame, cem_open_path,
+    cem_request, cem_rows_walk, cem_storage_binding_contract_id, cem_wire_contract_id, CemBuffer,
+    CemRowSink, CemSettle,
 };
 
 use thiserror::Error;
@@ -71,19 +73,38 @@ pub(crate) fn clock_read(handle: u64) -> BridgeResult<f64> {
     host::read(handle)?.clock_read()
 }
 
-pub(crate) fn export_file(handle: u64, key: String, path: String) -> BridgeResult<bool> {
+pub(crate) fn export_file(handle: u64, key: &str, path: &str) -> BridgeResult<bool> {
     host::read(handle)?.export(key, path)
 }
 
-pub(crate) fn file_chunk(handle: u64, content: i64, index: u32) -> BridgeResult<Option<Vec<u8>>> {
-    host::read(handle)?.chunk(content_id(content)?, index)
+#[cfg(target_os = "android")]
+pub(crate) fn file_body(handle: u64, key: &str) -> BridgeResult<Option<host::Body>> {
+    host::read(handle)?.body(key)
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn file_chunks(
+    handle: u64,
+    body: host::Body,
+    visit: &mut dyn FnMut(&[u8]),
+) -> BridgeResult<bool> {
+    host::read(handle)?.chunks(body, visit)
+}
+
+pub(crate) fn file_chunk(
+    handle: u64,
+    content: i64,
+    index: u32,
+    out: &mut Vec<u8>,
+) -> BridgeResult<bool> {
+    host::read(handle)?.chunk(content_id(content)?, index, out)
 }
 
 pub(crate) fn frame(handle: u64, message: String) -> BridgeResult<bool> {
     host::read(handle)?.frame(message)
 }
 
-pub(crate) fn file_append(handle: u64, stage: i64, piece: Vec<u8>) -> BridgeResult<()> {
+pub(crate) fn file_append(handle: u64, stage: i64, piece: &[u8]) -> BridgeResult<()> {
     host::read(handle)?.append(content_id(stage)?, piece)
 }
 
@@ -96,9 +117,21 @@ pub(crate) fn close_handle(handle: u64) -> BridgeResult<()> {
     host::close(handle)
 }
 
-pub(crate) fn request_bytes(handle: u64, bytes: Vec<u8>) -> Vec<u8> {
+pub(crate) fn request_bytes(handle: u64, bytes: &[u8]) -> Vec<u8> {
     match host::read(handle) {
         Ok(host) => host.call(bytes),
         Err(error) => binding::Reply::failed(binding::Failure(error.marker())),
+    }
+}
+
+/// Answers the call `bytes` encodes through `answer` (`StoreHost::post`): `false`, `answer`
+/// unsent, for a remote call, which the host runs on a thread that may block.
+pub(crate) fn post_bytes(handle: u64, bytes: &[u8], answer: host::Answer) -> bool {
+    match host::read(handle) {
+        Ok(host) => host.post(bytes, answer),
+        Err(error) => {
+            answer.send(binding::Reply::failed(binding::Failure(error.marker())));
+            true
+        }
     }
 }

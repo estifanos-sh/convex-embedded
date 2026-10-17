@@ -12,20 +12,43 @@ import type { Host } from "../storage/host";
 import { Writer } from "../lib/writer";
 import type { NativeReply, NativeStoreObject } from "./runtime";
 
+/**
+ * The store's calls as the module installs them over JSI (`cpp/ConvexEmbeddedCalls.cpp`): each
+ * reply an `ArrayBuffer` over the library's own buffer, freed once the runtime collects it.
+ */
+export interface NativeCalls {
+  /**
+   * Posts one call: a sync-mode one is answered on the JavaScript thread, a lane one by its store
+   * job, whose thread settles the promise through the runtime's scheduler. `undefined` for a
+   * remote-mode call, which blocks: the module's queue runs it instead (`NativeStoreObject.call`).
+   */
+  call(handle: number, request: Uint8Array): Promise<ArrayBuffer> | undefined;
+  /** A call the store answers on the JavaScript thread, as a sync-mode call is answered. */
+  callSync(handle: number, request: Uint8Array): ArrayBuffer;
+}
+
 /** The mobile bridge as a call transport: one encoded call in, its encoded reply out. */
 class ExpoTransport implements Transport {
   private closed = false;
+  private readonly handle: number;
 
-  constructor(private readonly native: NativeStoreObject) {}
+  constructor(
+    private readonly native: NativeStoreObject,
+    private readonly calls: NativeCalls,
+  ) {
+    this.handle = native.handle();
+  }
 
   call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
     this.open();
-    return this.native.call(Writer.join(request, tail)).then(reply);
+    const joined = Writer.join(request, tail);
+    const posted = this.calls.call(this.handle, joined) ?? this.native.call(joined);
+    return posted.then(reply);
   }
 
   callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
     this.open();
-    return reply(this.native.callSync(Writer.join(request, tail)));
+    return new Uint8Array(this.calls.callSync(this.handle, Writer.join(request, tail)));
   }
 
   async close(): Promise<void> {
@@ -55,9 +78,10 @@ export class ExpoBinding extends CallBinding {
 
   constructor(
     private readonly native: NativeStoreObject,
+    calls: NativeCalls,
     host: Host,
   ) {
-    const transport = new ExpoTransport(native);
+    const transport = new ExpoTransport(native, calls);
     super(transport);
     this.bridge = transport;
     this.remoteReceiver = new ExpoRemote(super.remote(), new HostCalls(host));

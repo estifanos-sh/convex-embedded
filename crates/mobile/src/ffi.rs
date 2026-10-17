@@ -6,8 +6,9 @@ use std::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, frame, open_path,
-    request_bytes,
+    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, frame,
+    host::Answer,
+    open_path, post_bytes, request_bytes,
     rows::{Mark, Rows, Sink},
     BridgeError,
 };
@@ -96,26 +97,81 @@ pub unsafe extern "C" fn cem_open_path(
     .unwrap_or(0)
 }
 
-/// Dispatch one encoded call and return its encoded reply.
+/// Dispatch one encoded call and return its encoded reply, waiting for it on this thread.
 ///
 /// # Safety
 ///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes. The input only
-/// needs to remain valid for this synchronous call because it is copied before dispatch, and the
-/// copy is the request a store job owns.
+/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
+/// synchronous call; a lane call copies them into the store job it posts.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) -> CemBuffer {
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: this exported function's contract requires `bytes` to describe `len`
-        // initialized bytes for this synchronous call. Copying immediately prevents a borrowed
-        // foreign lifetime from escaping into the Rust host.
-        unsafe { owned_bytes(bytes, len) }.map(|bytes| request_bytes(handle, bytes))
+        // initialized bytes for this synchronous call, and nothing keeps the borrow past it.
+        unsafe { borrowed(bytes, len) }.map(|bytes| request_bytes(handle, bytes))
     }));
     match result {
         Ok(Ok(bytes)) => CemBuffer::from_vec(bytes),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(b"mobile request panicked".to_vec()),
     }
+}
+
+/// Where a posted call's reply goes: `settle(context, reply)`, called once, on this thread for
+/// a sync call and on the storage thread for a lane call. The reply is the host's to free with
+/// `cem_buffer_free`.
+pub type CemSettle = extern "C" fn(*mut c_void, CemBuffer);
+
+/// The host's context for one posted call, handed back to its `settle` on whichever thread
+/// answers.
+struct Settled {
+    context: *mut c_void,
+    settle: CemSettle,
+}
+
+// SAFETY: `cem_call`'s contract requires `context` to be usable by `settle` on any thread.
+unsafe impl Send for Settled {}
+
+impl Settled {
+    fn send(self, reply: Vec<u8>) {
+        (self.settle)(self.context, CemBuffer::from_vec(reply));
+    }
+}
+
+/// Dispatch one encoded call with no thread waiting on its reply: a sync call is answered on this
+/// thread and a lane call by its store job on the storage thread, each settling
+/// `settle(context, reply)` exactly once, before this returns or later. A remote call, which
+/// waits on the replication client, is not taken: this answers `false`, settles nothing, and the
+/// host sends it through `cem_request` on a thread that may block.
+///
+/// # Safety
+///
+/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
+/// synchronous call; a lane call copies them into the store job it posts. `settle` must accept
+/// `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_call(
+    handle: u64,
+    bytes: *const u8,
+    len: usize,
+    context: *mut c_void,
+    settle: CemSettle,
+) -> bool {
+    let settled = Settled { context, settle };
+    let answer = Answer::new(Box::new(move |reply| settled.send(reply)));
+    let result = catch_unwind(AssertUnwindSafe(move || {
+        // SAFETY: this exported function's contract requires `bytes` to describe `len`
+        // initialized bytes for this synchronous call, and a lane call copies them.
+        match unsafe { borrowed(bytes, len) } {
+            Ok(bytes) => post_bytes(handle, bytes, answer),
+            Err(error) => {
+                answer.send(binding::Reply::failed(binding::Failure(error.marker())));
+                true
+            }
+        }
+    }));
+    // A panic drops the answer it held, which settles it as the closing's failure.
+    result.unwrap_or(true)
 }
 
 /// Hand the replication client one UTF-8 frame its socket received, waiting until the actor has
@@ -200,29 +256,42 @@ pub unsafe extern "C" fn cem_export_file(
         let key = unsafe { required_string(key, "key")? };
         // SAFETY: same foreign-caller contract as above.
         let path = unsafe { required_string(path, "path")? };
-        export_file(handle, key, path)
+        export_file(handle, &key, &path)
     })
     .unwrap_or(false)
 }
 
-/// The `index`th chunk of the file content `content` names, for an upload the module streams.
+/// The `index`th chunk of the file content `content` names, for an upload the module streams:
+/// its bytes start `*start` bytes into the buffer, where the store read them in place.
 ///
 /// Past the last chunk, or on failure, this returns an empty buffer whose `ptr` is null; on
 /// failure it also writes a UTF-8 error into `error` when it is non-null.
 ///
 /// # Safety
 ///
-/// A non-null `error` must point to writable `CemBuffer` storage.
+/// `start` must point to writable `uintptr_t` storage. A non-null `error` must point to writable
+/// `CemBuffer` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_file_chunk(
     handle: u64,
     content: i64,
     index: u32,
+    start: *mut usize,
     error: *mut CemBuffer,
 ) -> CemBuffer {
-    ffi_result(error, || file_chunk(handle, content, index))
-        .flatten()
-        .map_or_else(CemBuffer::empty, CemBuffer::from_vec)
+    let chunk = ffi_result(error, || {
+        let mut out = Vec::new();
+        Ok(file_chunk(handle, content, index, &mut out)?.then_some(out))
+    })
+    .flatten();
+    let Some(out) = chunk else {
+        return CemBuffer::empty();
+    };
+    if !start.is_null() {
+        // SAFETY: the caller supplied a non-null pointer to writable `uintptr_t` storage.
+        unsafe { start.write(storage::CHUNK_ROOM) };
+    }
+    CemBuffer::from_vec(out)
 }
 
 /// Append one piece a download the module streams received to the stage `stage` names. The
@@ -231,7 +300,7 @@ pub unsafe extern "C" fn cem_file_chunk(
 /// # Safety
 ///
 /// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; they are copied before the store job that appends them.
+/// synchronous call, which appends them on this thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_file_append(
     handle: u64,
@@ -242,7 +311,7 @@ pub unsafe extern "C" fn cem_file_append(
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: this exported function's contract requires `bytes` to describe `len`
         // initialized bytes for this synchronous call.
-        unsafe { owned_bytes(bytes, len) }.and_then(|piece| file_append(handle, stage, piece))
+        unsafe { borrowed(bytes, len) }.and_then(|piece| file_append(handle, stage, piece))
     }));
     match result {
         Ok(Ok(())) => CemBuffer::empty(),

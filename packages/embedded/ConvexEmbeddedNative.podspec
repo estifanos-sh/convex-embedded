@@ -23,9 +23,13 @@ Pod::Spec.new do |s|
   s.static_framework = true
 
   s.dependency "ExpoModulesCore"
+  # The runtime scheduler the store's calls settle their promises through (`cpp/ConvexEmbeddedCalls.cpp`).
+  s.dependency "React-runtimescheduler"
   s.frameworks = "CoreFoundation"
   s.libraries = "iconv"
-  s.source_files = "ios/**/*.{h,m,mm,swift}", "cpp/**/*.{h,cpp}"
+  s.source_files = "ios/**/*.{h,m,mm,swift}", "cpp/**/*.{h,hpp,cpp}"
+  # C++ the module's C headers do not name, kept out of the module Swift imports.
+  s.private_header_files = "cpp/**/*.hpp"
   s.vendored_frameworks = "native/apple/ConvexEmbedded.xcframework"
   # The xcframework's only simulator slice is arm64, so a simulator build that also builds
   # x86_64 (a Release build builds every architecture) has no module to compile against.
@@ -44,7 +48,6 @@ Pod::Spec.new do |s|
   s.user_target_xcconfig = {
     "EXCLUDED_ARCHS[sdk=iphonesimulator*]" => "x86_64"
   }
-  # The JSI headers the row builder (`cpp/ConvexEmbeddedRows.cpp`, shared with Android) compiles
-  # against.
+  # The JSI headers the module's host functions (`cpp/`, shared with Android) compile against.
   install_modules_dependencies(s)
 end

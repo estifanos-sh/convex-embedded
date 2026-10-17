@@ -18,5 +18,8 @@ object Native {
   external fun exportFile(handle: Long, key: String, path: String): Boolean
   external fun fileChunk(handle: Long, content: Long, index: Int, reuse: ByteBuffer?): ByteBuffer?
   external fun fileAppend(handle: Long, stage: Long, piece: ByteBuffer, length: Int)
+  external fun fileImport(handle: Long, stage: Long, data: ByteArray, offset: Int, size: Int, chunk: Int)
+  external fun fileBody(handle: Long, key: String): LongArray?
+  external fun fileFill(handle: Long, content: Long, size: Long, target: ByteArray): Boolean
   external fun close(handle: Long)
 }

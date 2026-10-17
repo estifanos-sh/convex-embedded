@@ -1,15 +1,17 @@
 cmake_minimum_required(VERSION 3.22.1)
 
-project(convex_embedded_rows LANGUAGES CXX)
+project(convex_embedded_jsi LANGUAGES CXX)
 
-# The row builder Hermes runs a page through (`src/expo/decoder.ts`), the C++ the iOS module
-# compiles too, over the mobile library's walk (`cem_rows_walk`) and React Native's JSI.
-add_library(convex_embedded_rows SHARED
+# The module's JSI host functions, the C++ the iOS module compiles too: the row builder Hermes
+# runs a page through (`src/expo/decoder.ts`) over the mobile library's walk (`cem_rows_walk`),
+# and the store's calls (`src/expo/store.ts`), settled through React Native's runtime scheduler.
+add_library(convex_embedded_jsi SHARED
+  ../cpp/ConvexEmbeddedCalls.cpp
   ../cpp/ConvexEmbeddedRows.cpp
-  src/main/cpp/ConvexEmbeddedRowsJni.cpp
+  src/main/cpp/ConvexEmbeddedJsi.cpp
 )
 
-set_target_properties(convex_embedded_rows PROPERTIES
+set_target_properties(convex_embedded_jsi PROPERTIES
   CXX_STANDARD 20
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF
@@ -23,14 +25,15 @@ set_target_properties(convex_embedded_mobile PROPERTIES
   IMPORTED_NO_SONAME TRUE
 )
 
-target_include_directories(convex_embedded_rows PRIVATE
+target_include_directories(convex_embedded_jsi PRIVATE
   ../cpp
   ../native/android/include
 )
 
 find_package(ReactAndroid REQUIRED CONFIG)
 
-target_link_libraries(convex_embedded_rows
+target_link_libraries(convex_embedded_jsi
   ReactAndroid::jsi
+  ReactAndroid::reactnative
   convex_embedded_mobile
 )

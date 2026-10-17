@@ -15,8 +15,35 @@ use crate::{BridgeError, BridgeResult};
 
 pub(crate) type Job = storage::StoreJob;
 
-/// One piece of store work a bridge call waits on, run as a job on the storage thread.
-type Work<T> = Box<dyn FnOnce(&EmbeddedStore) -> BridgeResult<T> + Send>;
+/// Where one call's reply goes, sent exactly once: a store job dropped unrun, its store closed
+/// under it, sends the closing's failure instead.
+pub(crate) struct Answer(Option<Box<dyn FnOnce(Vec<u8>) + Send>>);
+
+impl Answer {
+    pub(crate) fn new(send: Box<dyn FnOnce(Vec<u8>) + Send>) -> Self {
+        Self(Some(send))
+    }
+
+    pub(crate) fn send(mut self, reply: Vec<u8>) {
+        if let Some(send) = self.0.take() {
+            send(reply);
+        }
+    }
+
+    fn closed() -> Vec<u8> {
+        Reply::failed(Failure(
+            "[convex-embedded:closed] storage thread terminated".into(),
+        ))
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        if let Some(send) = self.0.take() {
+            send(Self::closed());
+        }
+    }
+}
 
 /// The mobile store answers the remote calls itself: the bridge polls for its host's calls.
 impl binding::Remote for StoreHost {
@@ -81,9 +108,16 @@ impl binding::Remote for StoreHost {
     }
 }
 
+/// A file's bytes as the store holds them: their content id and size.
+#[derive(Clone, Copy)]
+pub(crate) struct Body {
+    pub(crate) content: u64,
+    pub(crate) size: u64,
+}
+
 pub(crate) struct StoreHost {
     store: Arc<EmbeddedStore>,
-    jobs: Mutex<Option<mpsc::Sender<Job>>>,
+    jobs: Mutex<Option<storage::Jobs>>,
     remote: Mutex<Option<crate::remote::RemoteHost>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -120,125 +154,160 @@ impl StoreHost {
             .map_err(|_| BridgeError::Closed("storage thread terminated during open".to_owned()))?
             .map_err(BridgeError::from)?;
         Ok(Self {
+            jobs: Mutex::new(Some(storage::Jobs::new(jobs_tx, Arc::clone(&store)))),
             store,
-            jobs: Mutex::new(Some(jobs_tx)),
             remote: Mutex::new(None),
             thread: Mutex::new(Some(thread)),
         })
     }
 
     pub(crate) fn clock_read(&self) -> BridgeResult<f64> {
-        let mut read = Ok(0.0);
-        self.store.job(&mut |store| read = store.clock().read())?;
-        read.map_err(BridgeError::from)
+        self.now(&mut |store| Ok(store.clock().read()?))
     }
 
-    /// The reply to one encoded call: a store job on the storage thread, a sync call on this one,
-    /// or the replication client's.
-    pub(crate) fn call(&self, request: Vec<u8>) -> Vec<u8> {
-        match binding::route(&request) {
-            Some(Mode::Lane | Mode::Behind) => self.lane(request),
-            Some(Mode::Sync) => binding::run(&self.store, &request).join(),
-            Some(Mode::Remote) => match binding::RemoteCall::decode(&request) {
+    /// The reply to one encoded call, waited for on this thread: a sync call answered here, a
+    /// lane call by its store job, or the replication client's.
+    pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
+        if binding::route(request) == Some(Mode::Remote) {
+            return match binding::RemoteCall::decode(request) {
                 // Every remote operation settles before its future is first polled.
                 Ok(call) => call.answer(self).now_or_never().map_or_else(
                     || Reply::failed(Failure("remote call left pending".into())),
                     binding::Message::join,
                 ),
                 Err(refusal) => Reply::refused(refusal),
-            },
-            None => Reply::refused(binding::Refusal::operation()),
+            };
         }
-    }
-
-    fn lane(&self, request: Vec<u8>) -> Vec<u8> {
         let (tx, rx) = mpsc::sync_channel(1);
-        let job: Job = Box::new(move |store| {
-            tx.send(binding::run(store, &request).join()).ok();
-        });
-        let sent = match lock(&self.jobs).as_ref() {
-            Some(jobs) => jobs.send(job),
-            None => {
-                return Reply::failed(Failure("[convex-embedded:closed] store is closed".into()))
-            }
-        };
-        match sent.ok().and_then(|()| rx.recv().ok()) {
-            Some(reply) => reply,
-            None => Reply::failed(Failure(
-                "[convex-embedded:closed] storage thread terminated".into(),
-            )),
-        }
+        self.post(
+            request,
+            Answer::new(Box::new(move |reply| {
+                tx.send(reply).ok();
+            })),
+        );
+        rx.recv().unwrap_or_else(|_| Answer::closed())
     }
 
-    /// Writes the bytes of the file `key` names to `path`, a chunk at a time on the storage
-    /// thread, answering whether the store holds them. The file appears whole or not at all: it
-    /// is written beside `path` and renamed into place.
-    pub(crate) fn export(&self, key: String, path: String) -> BridgeResult<bool> {
-        self.run(Box::new(move |store| Self::written(store, &key, &path)))
-    }
-
-    /// The `index`th chunk of the content `content` names, read on the storage thread for a
-    /// transfer the module streams; `None` past its last.
-    pub(crate) fn chunk(&self, content: u64, index: u32) -> BridgeResult<Option<Vec<u8>>> {
-        self.run(Box::new(move |store| {
-            let mut out = None;
-            store
-                .file()
-                .chunk(content, index, &mut |bytes| out = Some(bytes.to_vec()))?;
-            Ok(out)
-        }))
-    }
-
-    /// Appends one piece a transfer the module streams received to the stage `stage` names.
-    pub(crate) fn append(&self, stage: u64, piece: Vec<u8>) -> BridgeResult<()> {
-        self.run(Box::new(move |store| {
-            Ok(store.stage().append(stage, &piece)?)
-        }))
-    }
-
-    /// Runs `work` as a job on the storage thread, after every job queued before it, and answers
-    /// what it answered.
-    fn run<T: Send + 'static>(&self, work: Work<T>) -> BridgeResult<T> {
-        let (tx, rx) = mpsc::sync_channel(1);
-        let job: Job = Box::new(move |store| {
-            let mut work = Some(work);
-            let mut answer = Err(BridgeError::Closed("store job did not run".to_owned()));
-            let ran = store.job(&mut |store| {
-                if let Some(work) = work.take() {
-                    answer = work(store);
+    /// Answers one encoded call through `answer`, with no thread waiting on it: a sync call on
+    /// this thread, a lane call by its store job on the storage thread. A remote call waits on the
+    /// replication client, so it is the host's to run on a thread that may block (`call`): it
+    /// answers `false` and leaves `answer` unsent.
+    pub(crate) fn post(&self, request: &[u8], answer: Answer) -> bool {
+        match binding::route(request) {
+            Some(Mode::Lane) => self.lane(request, answer),
+            Some(Mode::Behind) => {
+                let jobs = lock(&self.jobs).clone();
+                let mut reply = None;
+                if let Some(jobs) = jobs {
+                    jobs.behind(&mut |store| reply = Some(binding::run(store, request).join()));
                 }
-            });
-            tx.send(ran.map_err(BridgeError::from).and(answer)).ok();
-        });
-        lock(&self.jobs)
-            .as_ref()
-            .ok_or_else(|| BridgeError::Closed("store is closed".to_owned()))?
-            .send(job)
-            .map_err(|_| BridgeError::Closed("storage thread terminated".to_owned()))?;
-        rx.recv()
-            .map_err(|_| BridgeError::Closed("storage thread terminated".to_owned()))?
+                match reply {
+                    Some(reply) => answer.send(reply),
+                    None => self.lane(request, answer),
+                }
+            }
+            Some(Mode::Sync) => answer.send(binding::run(&self.store, request).join()),
+            Some(Mode::Remote) => return false,
+            None => answer.send(Reply::refused(binding::Refusal::operation())),
+        }
+        true
     }
 
-    fn written(store: &EmbeddedStore, key: &str, path: &str) -> BridgeResult<bool> {
-        let Some(metadata) = store.file().read(key)? else {
-            return Ok(false);
-        };
-        let Some(body) = store.file().body(&metadata.sha256)? else {
+    /// Posts `request` as a store job behind every job posted before it, which sends its reply
+    /// to `answer`.
+    fn lane(&self, request: &[u8], answer: Answer) {
+        let request = request.to_vec();
+        let job: Job = Box::new(move |store| answer.send(binding::run(store, &request).join()));
+        if let Some(jobs) = lock(&self.jobs).as_ref() {
+            // A job the closed thread hands back is dropped, and its answer with it.
+            jobs.send(job).ok();
+        }
+    }
+
+    /// Runs `work` on this thread under the store's lock, as a sync call is answered.
+    fn now<T>(&self, work: &mut dyn FnMut(&EmbeddedStore) -> BridgeResult<T>) -> BridgeResult<T> {
+        let mut answer = None;
+        self.store.job(&mut |store| answer = Some(work(store)))?;
+        answer.unwrap_or_else(|| Err(BridgeError::Closed("store job did not run".to_owned())))
+    }
+
+    /// The bytes the file `key` names, or `None` when the store holds none.
+    pub(crate) fn body(&self, key: &str) -> BridgeResult<Option<Body>> {
+        self.now(&mut |store| {
+            let Some(metadata) = store.file().read(key)? else {
+                return Ok(None);
+            };
+            let body = store.file().body(&metadata.sha256)?;
+            Ok(body.map(|body| Body {
+                content: body.content,
+                size: body.size,
+            }))
+        })
+    }
+
+    /// Reads chunk `index` of the content `content` names into `out`, in place after
+    /// [`storage::CHUNK_ROOM`] bytes, on this thread under the store's lock; `false` past its
+    /// last, or once its bytes are gone.
+    pub(crate) fn chunk(&self, content: u64, index: u32, out: &mut Vec<u8>) -> BridgeResult<bool> {
+        out.clear();
+        self.now(&mut |store| {
+            Ok(store
+                .file()
+                .read_chunk(content, index, out, &mut |out, _| {
+                    out.resize(storage::CHUNK_ROOM, 0);
+                })?)
+        })
+    }
+
+    /// Hands every chunk of `body` to `visit` in order, a chunk under the store's lock at a time,
+    /// each read into one buffer the chunks share, answering whether they were all there: a file
+    /// deleted between two chunks reads as absent.
+    pub(crate) fn chunks(&self, body: Body, visit: &mut dyn FnMut(&[u8])) -> BridgeResult<bool> {
+        let mut out = Vec::new();
+        let mut read = 0u64;
+        let mut index = 0u32;
+        while self.chunk(body.content, index, &mut out)? {
+            let chunk = &out[storage::CHUNK_ROOM..];
+            read += chunk.len() as u64;
+            visit(chunk);
+            index += 1;
+        }
+        Ok(read == body.size)
+    }
+
+    /// Appends one piece a transfer received to the stage `stage` names, on this thread under the
+    /// store's lock.
+    pub(crate) fn append(&self, stage: u64, piece: &[u8]) -> BridgeResult<()> {
+        self.now(&mut |store| Ok(store.stage().append(stage, piece)?))
+    }
+
+    /// Writes the bytes of the file `key` names to `path`, answering whether the store holds them.
+    /// Each chunk is read and written under the store's lock and no longer, so store jobs run
+    /// between them. The file appears whole or not at all: it is written beside `path` and
+    /// renamed into place.
+    pub(crate) fn export(&self, key: &str, path: &str) -> BridgeResult<bool> {
+        let Some(body) = self.body(key)? else {
             return Ok(false);
         };
         let partial = format!("{path}.partial");
         let failed =
             |error: std::io::Error| BridgeError::Host(format!("file export failed: {error}"));
         let mut file = std::fs::File::create(&partial).map_err(failed)?;
-        let mut index = 0u32;
         let mut written = Ok(());
-        while store.file().chunk(body.content, index, &mut |chunk| {
-            written = std::io::Write::write_all(&mut file, chunk);
-        })? {
-            std::mem::replace(&mut written, Ok(())).map_err(failed)?;
-            index += 1;
-        }
+        let whole = self.chunks(body, &mut |chunk| {
+            if written.is_ok() {
+                written = std::io::Write::write_all(&mut file, chunk);
+            }
+        });
         drop(file);
+        let kept = whole.and_then(|whole| {
+            written.map_err(failed)?;
+            Ok(whole)
+        });
+        if !matches!(kept, Ok(true)) {
+            std::fs::remove_file(&partial).ok();
+            return kept;
+        }
         std::fs::rename(&partial, path).map_err(failed)?;
         Ok(true)
     }

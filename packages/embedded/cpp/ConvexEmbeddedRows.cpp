@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "ConvexEmbeddedViewed.hpp"
 #include "convex_embedded_mobile.h"
 
 using namespace facebook;
@@ -198,16 +199,6 @@ class Builder {
   std::vector<double> marks_;
 };
 
-/// The bytes a `Uint8Array` views.
-std::pair<const uint8_t *, size_t> viewed(jsi::Runtime &runtime, const jsi::Value &value) {
-  jsi::Object view = value.asObject(runtime);
-  jsi::ArrayBuffer buffer =
-      view.getProperty(runtime, "buffer").asObject(runtime).getArrayBuffer(runtime);
-  size_t offset = static_cast<size_t>(view.getProperty(runtime, "byteOffset").asNumber());
-  size_t length = static_cast<size_t>(view.getProperty(runtime, "byteLength").asNumber());
-  return {buffer.data(runtime) + offset, length};
-}
-
 /// The walk's refusal, as the text JavaScript raises its typed error with.
 jsi::Value refused(jsi::Runtime &runtime, CemBuffer error) {
   jsi::String message = jsi::String::createFromUtf8(runtime, error.ptr, error.len);
@@ -227,7 +218,7 @@ void ConvexEmbeddedRowsInstall(void *runtimePointer, const void *targetPointer) 
           [](jsi::Runtime &runtime, const jsi::Value &, const jsi::Value *args,
              size_t) -> jsi::Value {
             std::string names = args[0].asString(runtime).utf8(runtime);
-            auto [rows, length] = viewed(runtime, args[1]);
+            auto [rows, length] = convex_embedded::viewed(runtime, args[1]);
             Builder builder(runtime, names, args[2]);
             CemRowSink sink = builder.sink();
             CemBuffer error{nullptr, 0, 0};

@@ -58,14 +58,6 @@ impl LaneStore {
     }
 }
 
-/// The lane of a store thread serving the channel's receiver.
-#[cfg(not(target_arch = "wasm32"))]
-impl From<std::sync::mpsc::Sender<Job>> for LaneStore {
-    fn from(jobs: std::sync::mpsc::Sender<Job>) -> Self {
-        Self::new(move |job| jobs.send(job).map_err(|_| Self::ended()))
-    }
-}
-
 /// The lane of a store thread serving counted jobs, which a call answered behind them waits on.
 #[cfg(not(target_arch = "wasm32"))]
 impl From<storage::Jobs> for LaneStore {
