@@ -38,7 +38,7 @@ const pullRequestValidator = v.union(
     epoch: v.number(),
     runtime: runtimeRequestValidator,
   }),
-  // A field's feed (protocol §3.4): the canonical entries past `after`, one answer page, under
+  // A field's feed (docs/laws/pages.md): the canonical entries past `after`, one answer page, under
   // the capability of a seq a page disclosed, or a feed answer since.
   v.object({
     kind: v.literal("feed"),

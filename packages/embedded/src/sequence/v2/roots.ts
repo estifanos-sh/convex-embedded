@@ -1,9 +1,9 @@
 /**
- * A version's tops as a snapshot's opening names them (architecture v2 §7): `opt(key summary lazy)
- * opt(item) opt(item) aliases`, the order's, the view's and a rich text's mark view's, each item as
- * a view page holds it (`Item.write`), and the field's reclaims (`Aliases.write`). A device opens
- * the version from the snapshot's pages by these. `crates/sequence/src/v2/text.rs` `Roots` is the
- * same.
+ * A version's tops as a snapshot's opening names them:
+ * `opt(key summary lazy) opt(item) opt(item) aliases`, the order's, the view's and a rich text's
+ * mark view's, each item as a view page holds it (`Item.write`), and the field's reclaims
+ * (`Aliases.write`). A device opens the version from the snapshot's pages by these.
+ * `crates/sequence/src/v2/text.rs` `Roots` is the same.
  */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";

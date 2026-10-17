@@ -579,11 +579,11 @@ export class Diff {
   }
 
   /**
-   * A rich text's write against its base on the v2 engine (`arch/v2-interface.md` "richv2"): the
-   * text's hunk, then per key in key order each maximal run of the written text's scalars whose
-   * written mark differs from what renders there after the hunk (the base's marks on the scalars
-   * it keeps, none on those it inserts): a mark of the written value, absent where it retracts.
-   * `base.marks` is the base as it renders, `{ from, to, key, value }` over its scalars.
+   * A rich text's write against its base on the v2 engine (docs/laws/fields.md): the text's hunk,
+   * then per key in key order each maximal run of the written text's scalars whose written mark
+   * differs from what renders there after the hunk (the base's marks on the scalars it keeps, none
+   * on those it inserts): a mark of the written value, absent where it retracts. `base.marks` is
+   * the base as it renders, `{ from, to, key, value }` over its scalars.
    */
   static richChanges(
     base: {

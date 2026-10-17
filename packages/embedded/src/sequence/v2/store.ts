@@ -1,10 +1,10 @@
 /**
- * The page store's port (architecture v2 D13, §8.4): the persistence boundary. A container's order
- * and view trees live in memory, linked by handle and by pointer, and a write changes them in
- * place; at a batch end, a feed page or a snapshot, the trees write the nodes they changed as rows
- * at their tree position, one version a write. A parent page names its children's exact keys, so
- * a reader follows keys and a version is a root. `Memory` is the in-memory adapter the harnesses
- * run on. `crates/sequence/src/v2/store.rs` is the same.
+ * The page store's port (docs/laws/component.md): the persistence boundary. A container's order and
+ * view trees live in memory, linked by handle and by pointer, and a write changes them in place; at
+ * a batch end, a feed page or a snapshot, the trees write the nodes they changed as rows at their
+ * tree position, one version a write. A parent page names its children's exact keys, so a reader
+ * follows keys and a version is a root. `Memory` is the in-memory adapter the harnesses run on.
+ * `crates/sequence/src/v2/store.rs` is the same.
  */
 import { EmbeddedInvariantError, EmbeddedUnloadedError } from "../../lib/error";
 import type { Reader } from "../../lib/reader";
@@ -202,7 +202,7 @@ export class Memory implements Nodes {
 
   /**
    * Delete the rows retired at or below `floor`, which no version a reader may still hold reads
-   * (D13: collection below the oldest retained root).
+   * (docs/laws/retention.md: collection below the oldest retained version).
    */
   collect(floor: number): void {
     this.#retired = this.#retired.filter(([key, until]) => {

@@ -1,5 +1,5 @@
 //! A field of any kind but a plain text on the device, over the v2 engine's field
-//! (`arch/architecture-v2.md` §4.3-§4.7, §6): its canonical version is the field the feed builds,
+//! (docs/laws/retention.md): its canonical version is the field the feed builds,
 //! every container with this replica's unexpired overrides and own-authored-delete marks on its
 //! own items, held as pages under a generation (`Paged`) and named by its directory; its pending
 //! records are their resolved edits, standing on their base and the records before them. The
@@ -465,7 +465,7 @@ impl Composite {
         Ok(Some(resolved))
     }
 
-    /// Each pending record of `counters`' after-image (§2.7), oldest first: the one kept with it,
+    /// Each pending record of `counters`' after-image, oldest first: the one kept with it,
     /// else what the device showed (`showed`), read only when it is archived; `None` for one
     /// the field holds no such pending record for.
     pub(crate) fn images(
@@ -552,7 +552,7 @@ impl Composite {
     /// Records `moved` mint from new clocks (each counter with its first clock), and every id
     /// they minted is renamed by `renames`, in their edits and so in the overlay they fold to. A
     /// reclaim's fresh writer also takes the frame of the writer it replaces, in the canonical
-    /// version, which is a canonical step of its own (§3.5).
+    /// version, which is a canonical step of its own.
     pub(crate) fn reclock(
         &mut self,
         keys: &Keys<'_>,
@@ -587,15 +587,15 @@ impl Composite {
 
     /// The floor a record authored now takes: the seq the device holds, which its own base is, or
     /// lower, the floor of a pending record its `B` folds, since that record is placed at its own
-    /// floor (§3.5).
+    /// floor.
     fn floor(&self) -> u64 {
         self.records
             .floor()
             .map_or(self.meta.seq, |pin| pin.min(self.meta.seq))
     }
 
-    /// The pin this replica's records hold the field at (§8.1): the lowest floor a pending
-    /// record's `B` folds a record at, else the seq the device holds.
+    /// The pin this replica's records hold the field at (docs/laws/retention.md): the lowest floor
+    /// a pending record's `B` folds a record at, else the seq the device holds.
     pub(crate) fn pin(&self) -> u64 {
         self.records.floor().unwrap_or(self.meta.seq)
     }
@@ -641,7 +641,7 @@ impl Composite {
         Ok(())
     }
 
-    /// Install one answer page of canonical entries (§6.2), as a text's are (`shared::answer`):
+    /// Install one answer page of canonical entries, as a text's are (`shared::answer`):
     /// this replica's own records placed as its sequencer placed them, a Head entry for one of
     /// them as the deployment wrote it, every other entry applied by its ids, drops taken out
     /// at their seq; the root after the last entry checked, the overrides the replica's pin has
@@ -843,7 +843,7 @@ impl Composite {
         Ok(())
     }
 
-    /// Stage one page of snapshot answer `answer` at `seq` (§6.2), as a text's is
+    /// Stage one page of snapshot answer `answer` at `seq`, as a text's is
     /// (`shared::stage`): the last page names the version's field tops and its root; the field
     /// is opened from the staged pages and its root checked, then the field switches to the new
     /// generation; the records it holds (`held`) leave and the rest fold on it.

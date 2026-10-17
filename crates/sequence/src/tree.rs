@@ -1,4 +1,4 @@
-//! A counted B+tree of runs: the v2 order tree (architecture v2 §3.1), the rope and the marks are
+//! A counted B+tree of runs: the v2 order tree, the rope and the marks are
 //! this tree, each over its own run (`Unit`). Every item is in
 //! document order, as runs of items in leaves; nodes keep each child's summary, so each position
 //! asked for is one descent, and runs are indexed by their first key, so an item named by its key

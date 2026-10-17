@@ -1,4 +1,4 @@
-//! A field (architecture v2 §4.7): its schema's containers, each held by a handle its path
+//! A field: its schema's containers, each held by a handle its path
 //! resolves to once, and nested in its parent's slot by its root. A map's nested keys are made with
 //! the map, and a list item's or tree node's map with the placement that first places the item,
 //! kept for the field's life whether the item renders or not. A container that changes marks the
@@ -85,12 +85,12 @@ pub struct Field {
     next: u32,
     /// Every container and sibling list by path, with the tops its pages are read from.
     directory: View,
-    /// The sequence containers that may hold a tombstone, a dropped run, an override or a FIX 4
-    /// mark: joined by a change, left once collection or expiry finds one holding none, so they
-    /// visit what history holds, never every container.
+    /// The sequence containers that may hold a tombstone, a dropped run, an override or an
+    /// own-authored-delete mark: joined by a change, left once collection or expiry finds one
+    /// holding none, so they visit what history holds, never every container.
     history: Sorted<u32, ()>,
-    /// Each writer's sequence containers that may hold its overrides or FIX 4 marks: joined by
-    /// its own placement, left once its expiry finds one holding none.
+    /// Each writer's sequence containers that may hold its overrides or own-authored-delete marks:
+    /// joined by its own placement, left once its expiry finds one holding none.
     holding: Sorted<(Writer, u32), ()>,
     /// The containers changed since they were last written.
     changed: Sorted<u32, ()>,
@@ -297,7 +297,8 @@ impl Field {
         self.changed.insert(handle, ());
     }
 
-    /// `placing`'s writer may hold overrides or FIX 4 marks in `handle` once it placed there.
+    /// `placing`'s writer may hold overrides or own-authored-delete marks in `handle` once it
+    /// placed there.
     fn hold(&mut self, handle: u32, placing: &Placing) {
         if placing.own {
             self.holding.insert((placing.writer, handle), ());
@@ -638,7 +639,7 @@ impl Field {
         Ok(root)
     }
 
-    /// Purge every dropped run no record standing at or past `pin` can read (§8.3), in every
+    /// Purge every dropped run no record standing at or past `pin` can read, in every
     /// sequence container.
     pub fn purge(&mut self, pin: u64) -> Result<(), Error> {
         for handle in Self::handles(&self.history) {
@@ -657,7 +658,7 @@ impl Field {
         Ok(())
     }
 
-    /// The drops §8.2 allows at the head, one op a sequence container: every scalar or
+    /// The drops collection allows at the head, one op a sequence container: every scalar or
     /// placement taken out (deleted, or retracted) at or below both `floor` and `low` (the
     /// oldest base a queued record stands on), in a run no placement past the floor names.
     pub fn drops(&self, floor: u64, low: u64) -> Result<Vec<Op>, Error> {
@@ -763,7 +764,7 @@ impl Field {
         out
     }
 
-    /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every
+    /// Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in every
     /// sequence container.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let mut gone = 0;
@@ -813,7 +814,8 @@ impl Field {
         Ok(gone)
     }
 
-    /// A reclaim (§3.5): the fresh writer `to` takes `from`'s frame in every sequence container.
+    /// A reclaim (docs/laws/retention.md): the fresh writer `to` takes `from`'s frame in every
+    /// sequence container.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
             match &mut self.node(handle).body {
@@ -1066,7 +1068,7 @@ impl Field {
     }
 
     /// File every sequence container an open finds holding history, and each writer whose
-    /// overrides or FIX 4 marks it holds.
+    /// overrides or own-authored-delete marks it holds.
     fn index(&mut self) {
         for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
             let mut writers = BTreeSet::new();

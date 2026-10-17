@@ -19,8 +19,8 @@ export const runtimeRequestValidator = v.object({
 });
 
 /**
- * One record of a device's batch (protocol §3.1, D43): the replicated mutation its device ran and
- * its arguments (hosted ids), the record's bytes (its counter, its first clock and each
+ * One record of a device's batch (docs/laws/settlement.md): the replicated mutation its device ran
+ * and its arguments (hosted ids), the record's bytes (its counter, its first clock and each
  * collaborative field it wrote, by `fieldRef`, with the seq it stood on and its edits), and what
  * the run did besides that the deployment's run must match or answer.
  */
@@ -140,8 +140,9 @@ export const replayValidator = v.object({
 export type Replay = Infer<typeof replayValidator>;
 
 /**
- * What a record's claim names (§P6): the mutation, as the record (its `counter`) and its envelope
- * carry it. A resend of one counter with any of it changed is another claim.
+ * What a record's claim names (docs/laws/admission.md, Claim): the mutation, as the record (its
+ * `counter`) and its envelope carry it. A resend of one counter with any of it changed is another
+ * claim.
  */
 export class Envelopes {
   static of(

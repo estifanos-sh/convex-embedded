@@ -1,8 +1,8 @@
 /**
- * One sequence's placements, whatever they place (architecture v2 §3.1, §4.1, §4.3): the order tree
- * with its writers' overrides and FIX 4 marks. A text's scalars and a list's or tree's placements
- * are each placed here the one way, by `FugueMax` on the writer's branch, and a range of them
- * selected the one way, by head intervals; what a placement renders is its container's.
+ * One sequence's placements, whatever they place (docs/laws/conflicts.md): the order tree with its
+ * writers' overrides and own-authored-delete marks. A text's scalars and a list's or tree's
+ * placements are each placed here the one way, by `FugueMax` on the writer's branch, and a range of
+ * them selected the one way, by head intervals; what a placement renders is its container's.
  * `crates/sequence/src/v2/lane.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
@@ -17,7 +17,10 @@ import { Lazy } from "./summary";
 import type { Tag, Under } from "./tag";
 import type { Mark, Placing } from "./text";
 
-/** What a lane works on: a sequence's order, and its writers' overrides and FIX 4 marks. */
+/**
+ * What a lane works on: a sequence's order, and its writers' overrides and own-authored-delete
+ * marks.
+ */
 export interface Laned {
   order: Order;
   overrides: Held<Override>;
@@ -84,7 +87,7 @@ export class Lane {
 
   /**
    * Insert `run` where `placement` puts it, with its owner and its author's override when it is the
-   * writer's own, then raise `named` over what it can be read through (§8.3).
+   * writer's own, then raise `named` over what it can be read through (docs/laws/retention.md).
    */
   insert(
     placement: Placement,
@@ -114,9 +117,9 @@ export class Lane {
   }
 
   /**
-   * Raise `named` to `seq` (§8.3) on what the placement at `at` can be read through: its resolved
-   * origins, the tombstones between it and the next visible item, and its override's target. Each
-   * is one lazy raise.
+   * Raise `named` to `seq` (docs/laws/retention.md) on what the placement at `at` can be read
+   * through: its resolved origins, the tombstones between it and the next visible item, and its
+   * override's target. Each is one lazy raise.
    */
   #name(
     at: number,
@@ -161,7 +164,7 @@ export class Lane {
   /**
    * A selection's range, its ends standing at `ends`, expanded into the intervals it takes here;
    * the writer's own selection also marks what it names that another entry took out since its base
-   * (FIX 4), and answers those placements' shared positions.
+   * (docs/laws/conflicts.md, Branches), and answers those placements' shared positions.
    */
   select(range: Range, ends: readonly [Spot, Spot], placing: Placing): Selection {
     const held = this.held;
@@ -192,8 +195,8 @@ export class Lane {
   }
 
   /**
-   * Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5): its overrides at
-   * or below the floor its branch stands on for that pin (`Frame.floor`).
+   * Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached: its
+   * overrides at or below the floor its branch stands on for that pin (`Frame.floor`).
    */
   expire(writer: Writer, pin: number): number {
     const held = this.held;
@@ -231,10 +234,10 @@ export class Lane {
   }
 
   /**
-   * A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4 marks
-   * become `to`'s, and the order reads every run and authored placement of `from` as `to`'s
-   * through its aliases (`Order.author`), so nothing in the order is rewritten: the cost is the
-   * overrides and marks held.
+   * A reclaim (docs/laws/retention.md): the fresh writer `to` takes `from`'s frame. Its overrides
+   * and own-authored-delete marks become `to`'s, and the order reads every run and authored
+   * placement of `from` as `to`'s through its aliases (`Order.author`), so nothing in the order is
+   * rewritten: the cost is the overrides and marks held.
    */
   reclaim(from: Writer, to: Writer): void {
     const held = this.held;

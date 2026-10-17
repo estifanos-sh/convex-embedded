@@ -7,19 +7,21 @@ import type { Listed } from "../../sequence/v2/held";
 import { Tag, type Under } from "../../sequence/v2/tag";
 import type { Mark } from "../../sequence/v2/text";
 
-/** A text's standing overrides and FIX 4 marks: the index of what its order's runs carry. */
+/**
+ * A text's standing overrides and own-authored-delete marks: the index of what its order's runs
+ * carry.
+ */
 export interface Held {
   readonly overrides: Listed<Override>;
   readonly marks: Listed<Mark>;
 }
 
 /**
- * Overrides and FIX 4 marks (architecture v2 §3.5) as one writer's fold cursor and a `B`'s frame
- * keep them, and each entry as its `tracks` row holds it (`Standing`): a writer's branch is the
- * shared tree with its own overrides applied, so a placement and a `B` find them here, never by
- * walking the order.
- * `count (writer first under tag u64(pin))* count (writer u64(seq) first last)*`,
- * `under := 0x00 | 0x01 id`.
+ * Overrides and own-authored-delete marks (docs/laws/conflicts.md, Branches) as one writer's fold
+ * cursor and a `B`'s frame keep them, and each entry as its `tracks` row holds it (`Standing`): a
+ * writer's branch is the shared tree with its own overrides applied, so a placement and a `B` find
+ * them here, never by walking the order. `count (writer first under tag u64(pin))* count (writer
+ * u64(seq) first last)*`, `under := 0x00 | 0x01 id`.
  */
 export class Tracks {
   static encode(this: void, held: Held): ArrayBuffer {

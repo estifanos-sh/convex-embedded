@@ -1,7 +1,7 @@
 /**
- * A text (architecture v2 §4.1): an order tree of its scalars' placements and a view tree of its
- * visible scalars, leaves `0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8)` of 1–256 id-consecutive
- * scalars cut at every clock that is a multiple of 256 (protocol §2.5, unchanged).
+ * A text (docs/laws/conflicts.md, Positions): an order tree of its scalars' placements and a view
+ * tree of its visible scalars, leaves `0x01 ‖ scalar(first) ‖ u16be(n) ‖ lp(utf8)` of 1–256
+ * id-consecutive scalars cut at every clock that is a multiple of 256.
  *
  * - A record's insert names its origins and its first id; its delete is a framed range.
  * - The sequencer places an insert by `FugueMax` on its writer's branch and writes it right after
@@ -88,12 +88,12 @@ export interface Placed {
 
 /**
  * How an edit is placed: on whose branch, against what base, at what seq, whether the edit is that
- * writer's own (so it leaves overrides and FIX 4 marks), and whether its placement raises the
- * `named` watermark (only where collection reads it). `pin` is the record's floor: the lowest base
- * among its writer's records pending when it was authored, itself included. Its branch holds only
- * the writer's overrides placed past it, so the branch a record is resolved and placed on is a
- * function of the record, whichever side reads it and however each side's expiry (by the
- * replica's pin, never above a pending record's floor) has run (§3.5).
+ * writer's own (so it leaves overrides and own-authored-delete marks), and whether its placement
+ * raises the `named` watermark (only where collection reads it). `pin` is the record's floor: the
+ * lowest base among its writer's records pending when it was authored, itself included. Its branch
+ * holds only the writer's overrides placed past it, so the branch a record is resolved and placed
+ * on is a function of the record, whichever side reads it and however each side's expiry (by the
+ * replica's pin, never above a pending record's floor) has run (docs/laws/conflicts.md, Branches).
  */
 export interface Placing {
   readonly writer: Writer;
@@ -104,7 +104,7 @@ export interface Placing {
   readonly names: boolean;
 }
 
-/** A FIX 4 mark as the container's index holds it, for expiry. */
+/** An own-authored-delete mark as the container's index holds it, for expiry. */
 export interface Mark {
   readonly writer: Writer;
   readonly seq: number;
@@ -325,7 +325,7 @@ export class Text {
   #window: Window | undefined;
   overrides = new Held(OVERRIDE);
   marks = new Held(MARK);
-  /** A rich text's marks (§4.2); none for a plain text. */
+  /** A rich text's marks; none for a plain text. */
   rich: Marks | undefined;
 
   constructor(container: number, locator?: Locator) {
@@ -547,17 +547,20 @@ export class Text {
     else this.#view.load(page, key);
   }
 
-  /** A reclaim (§3.5) of this text: `Lane.reclaim`. */
+  /** A reclaim (docs/laws/retention.md) of this text: `Lane.reclaim`. */
   reclaim(from: Writer, to: Writer): void {
     new Lane(this).reclaim(from, to);
   }
 
-  /** Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5). */
+  /** Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached. */
   expire(writer: Writer, pin: number): number {
     return new Lane(this).expire(writer, pin);
   }
 
-  /** Purge every dropped run no record standing at or past `pin` can read (§8.3): whether it purged any. */
+  /**
+   * Purge every dropped run no record standing at or past `pin` can read (docs/laws/retention.md):
+   * whether it purged any.
+   */
   purge(pin: number): boolean {
     let at = 0;
     let purged = false;
@@ -619,8 +622,8 @@ export class Text {
     this.order.insertAfter(spot, run);
     this.rich?.inserted(this.order, rank, len, cut);
     this.#splice(rank, 0, new Chars(op.first, op.text, len));
-    // The left is the run's parent, which any branch reads as its left origin, so its `named`
-    // rises to the placement, as the sequencer's raise did (§8.3).
+    // The left is the run's parent, which any branch reads as its left origin, so its `named` rises
+    // to the placement, as the sequencer's raise did (docs/laws/retention.md).
     if (op.left !== undefined) {
       const left = this.order.locate(op.left);
       if (left !== undefined)

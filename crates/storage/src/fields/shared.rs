@@ -1,4 +1,4 @@
-//! A text on the device over the v2 engine (architecture v2 §6), plain or with marks: its
+//! A text on the device over the v2 engine (docs/laws/retention.md), plain or with marks: its
 //! canonical version is the shared tree the feed builds, with this replica's unexpired overrides
 //! and own-authored-delete marks on its own items, held as order and view pages (and a rich
 //! text's mark view pages) under a generation (`Paged`); its pending
@@ -249,7 +249,7 @@ impl Shared {
     }
 
     /// Where pending record `counter` folds: at its own floor, as it was placed when authored and
-    /// as a later record's `B` folds it (§3.5).
+    /// as a later record's `B` folds it.
     const fn placing(writer: Writer, counter: u64, held: &Pending) -> Placing {
         Placing {
             writer,
@@ -543,7 +543,7 @@ impl Shared {
         Ok(Some(resolved))
     }
 
-    /// Each pending record of `counters`' after-image (§2.7), oldest first: the one kept with it,
+    /// Each pending record of `counters`' after-image, oldest first: the one kept with it,
     /// else what the device showed (`showed`), read only when it is archived; `None` for one
     /// the field holds no such pending record for.
     pub(crate) fn images(
@@ -620,7 +620,7 @@ impl Shared {
     /// Records `moved` mint from new clocks (each counter with its first clock), and every id
     /// they minted is renamed by `renames`, in their edits and so in the overlay they fold to. A
     /// reclaim's fresh writer also takes the frame of the writer it replaces, in the canonical
-    /// version, which is a canonical step of its own (§3.5).
+    /// version, which is a canonical step of its own.
     pub(crate) fn reclock(
         &mut self,
         keys: &Keys<'_>,
@@ -657,17 +657,17 @@ impl Shared {
 
     /// The floor a record authored now takes: the seq the device holds, which its own base is, or
     /// lower, the floor of a pending record its `B` folds, since that record is placed at its own
-    /// floor (§3.5).
+    /// floor.
     fn floor(&self) -> u64 {
         self.records
             .floor()
             .map_or(self.meta.seq, |pin| pin.min(self.meta.seq))
     }
 
-    /// The pin this replica's records hold the field at (§8.1): the lowest base a pending
-    /// record's `B` folds a record at (its `pin`), else the seq the device holds. An override
-    /// placed past it can still decide where a pending record's fold sits, so it stays on both
-    /// sides; one at or below it decides nothing any pending or later record reads (§3.5).
+    /// The pin this replica's records hold the field at (docs/laws/retention.md): the lowest base a
+    /// pending record's `B` folds a record at (its `pin`), else the seq the device holds. An
+    /// override placed past it can still decide where a pending record's fold sits, so it stays on
+    /// both sides; one at or below it decides nothing any pending or later record reads.
     pub(crate) fn pin(&self) -> u64 {
         self.records.floor().unwrap_or(self.meta.seq)
     }
@@ -713,7 +713,7 @@ impl Shared {
         Ok(())
     }
 
-    /// Install one answer page of canonical entries (§6.2): this replica's own records placed as
+    /// Install one answer page of canonical entries: this replica's own records placed as
     /// its sequencer placed them, on its branch, which leaves its overrides; a Head entry for one
     /// of them as the deployment wrote it, as its own; every other entry applied by its ids;
     /// drops taken out at their seq. The root after the last entry is checked, the overrides
@@ -815,11 +815,11 @@ impl Shared {
         })
     }
 
-    /// Purge every dropped run no pending or later record of this replica can read (§8.3): its
+    /// Purge every dropped run no pending or later record of this replica can read: its
     /// drop and its `named` watermark at or below the replica's pin, and no override carrying or
-    /// naming it (FIX 3). A record standing below either may name it, or fold against an item
-    /// its contraction would re-parent; every later one stands past both. The descent visits
-    /// only subtrees holding dropped runs, which are few once each is purged.
+    /// naming it (docs/laws/retention.md). A record standing below either may name it, or fold
+    /// against an item its contraction would re-parent; every later one stands past both. The
+    /// descent visits only subtrees holding dropped runs, which are few once each is purged.
     fn purge(text: &mut Text, pin: u64) -> Result<(), StorageError> {
         text.purge(pin).map(|_| ()).map_err(engine)
     }
@@ -929,7 +929,7 @@ impl Shared {
         Ok(())
     }
 
-    /// Stage one page of snapshot answer `answer` at `seq` (§6.2): each item is a page's key and
+    /// Stage one page of snapshot answer `answer` at `seq`: each item is a page's key and
     /// the page, written under the field's next generation. The last page names the version's
     /// tops (`roots`) and its view root: the version is opened from the staged pages and its
     /// root checked, then the field switches to the new generation, the old one listed for the
@@ -955,7 +955,7 @@ impl Shared {
             .as_ref()
             .is_none_or(|stage| stage.answer != answer || stage.seq != seq)
         {
-            // A new answer clears whatever an earlier one staged (P5).
+            // A new answer clears whatever an earlier one staged.
             prefix.clear(next, staged);
             self.stage = Some(Stage {
                 answer: answer.to_vec(),

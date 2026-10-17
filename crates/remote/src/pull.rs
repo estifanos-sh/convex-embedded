@@ -56,9 +56,9 @@ impl PullChange {
     }
 }
 
-/// One collaborative field as a page carries it (protocol §3.6): where it is, its kind, and its
-/// `fieldRef`, which names it for its life and every record and entry of it; and what the page
-/// discloses of it.
+/// One collaborative field as a page carries it (docs/laws/disclosure.md): where it is, its kind,
+/// and its `fieldRef`, which names it for its life and every record and entry of it; and what the
+/// page discloses of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullMerge {
     pub table: String,

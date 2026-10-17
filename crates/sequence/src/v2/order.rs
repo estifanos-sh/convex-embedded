@@ -1,4 +1,4 @@
-//! A sequence container's order tree (architecture v2 §3.1): every placement, live and
+//! A sequence container's order tree: every placement, live and
 //! tombstoned, in the shared order, held as a counted B-tree of runs in pre-order of the origin
 //! tree. Sibling order is the sequence itself: a canonical insert goes right after its visible
 //! left, which is where a newest child sits, and a purge removes a run in place, so its children
@@ -365,7 +365,7 @@ impl Order {
             .unwrap_or_else(|| self.total()))
     }
 
-    /// The first position at or after `from` that no drop took out (FIX 2's read-through).
+    /// The first position at or after `from` that no drop took out (a right origin's read-through).
     pub fn undropped(&self, from: u64) -> Result<u64, Error> {
         Ok(self
             .find(

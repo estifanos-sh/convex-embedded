@@ -6,16 +6,17 @@ lineage id of a row a replica inserted offline; each replica's admission row; pa
 Nothing is added to an app table's schema.
 
 - A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
-  its kind and seq, the row and name it renders under, and its version's tops: a text's `roots`
-  (the order's, the view's, a rich text's mark view's, and the field's aliases) and the view pages
-  its tops reach; any other kind's `tops` (`Field.persist`: its directory's top and the next page
-  container) and every page they reach. A text's standing overrides and FIX 4 marks are rows of
-  their own (`tracks`, `component/sequenced/standing.ts`), one an entry with the seq it was placed
+  its kind and seq, the row and name it renders under, its version's tops (a text's `roots`: the
+  order's, the view's, a rich text's mark view's, and the field's aliases; any other kind's `tops`,
+  `Field.persist`: its directory's top and the next page container) and how many stored pages a
+  `B` at its head reads whole (`pages`: a text's view pages, any other kind's every page its tops
+  reach). A text's standing overrides and own-authored-delete marks are rows of their own (`tracks`, `component/sequenced/standing.ts`), one an entry with the seq it was placed
   at, its floor and the ids an override names: the placement that places an entry writes its row,
   and the one whose floor expires it, or a reclaim that renames it, deletes or rewrites it. A
   placement reads the writers it places and those its new floor may expire, and of every other
-  writer only whether an entry names a dropped run's ids and the least floor, each one index range
-  (`Held`'s `Outside`); a `B` reads its own writer's placed at or below its version. So a batch
+  writer only whether an entry names a dropped run's ids (an index range on each of the two ids an
+  override names) and the least floor of their overrides (one index range), through `Held`'s
+  `Outside`; a `B` reads its own writer's placed at or below its version. So a batch
   costs the entries it changes, never every writer's, and no head read carries them.
   Everything else is documents of its own, written once and never changed: each version
   (`versions`, one a batch: a text's `roots`, any other kind's `tops`); its order and view pages
@@ -24,8 +25,11 @@ Nothing is added to an app table's schema.
   exact keys, so a reader follows keys from a root and reads no range a batch writes; its id index
   (`ids`), a row a writer's bucket of clocks at one level as a version left it, naming the page that
   holds each piece (`component/sequenced/segments.ts`, `ids.ts`), so an id at version V is one read
-  a level; each version's retirement entry, naming the rows it replaced (`pageRetirements`); and each
-  writer's fold cursor (`folds`); and every field's log (`logPages`, one page a sequencer batch).
+  a level; each version's retirement entry, naming the rows it replaced (`pageRetirements`); and
+  every field's log (`logPages`, one page a sequencer batch). A writer's fold cursor (`folds`) is
+  the one row a later call rewrites: the call that extends it replaces it in place, and one of
+  another base or `since` replaces the row, leaving its old space's pages to collection
+  (`foldSpaces`).
   A field of any other kind is its containers' trees under a directory, a view tree of one entry a
   container or sibling list, keyed by its path, whose level-0 pages close about every page budget
   (24 KiB) by their entries' bytes (`Digest.sized`). A container whose level-0 pages fit the budget
@@ -34,9 +38,10 @@ Nothing is added to an app table's schema.
   budget it takes rows of its own, and moves back as it shrinks. A view leaf's bytes that its data
   or its nested container gives back (a value's digest, a nested container's slot root, a tree
   node's children's tree) are left out of every stored page and restored on open, so a field's
-  stored bytes are about its values, ids and keys. Only a placement writes a field's head row and its
-  version: a sequencer batch, or a hosted write in its own transaction; a push writes its own
-  records and queue rows and its replica's admission row. The call's first read-ahead reads on
+  stored bytes are about its values, ids and keys. Only a placement moves a field's head row and
+  writes its versions past seq 0: a sequencer batch, or a hosted write in its own transaction; a
+  push writes its own records and queue rows, its replica's admission row, and, for a field its
+  run starts, the empty head and seq-0 version (`Writes.create`). The call's first read-ahead reads on
   the push's own snapshot (`useStaleSnapshot`), so a batch that places or collects what it read
   meets no push; what that read stands on and another commit can move the push reads again in its
   transaction: its admission row (each record's settle, or `begin` at the call's end, with its

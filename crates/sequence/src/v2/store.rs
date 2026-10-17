@@ -1,4 +1,4 @@
-//! The page store's port (architecture v2 D13, §8.4): the persistence boundary. A container's order
+//! The page store's port (docs/laws/component.md): the persistence boundary. A container's order
 //! and view trees live in memory, linked by handle and by pointer, and a write changes them in
 //! place; at a batch end, a feed page or a snapshot, the trees write the nodes they changed as rows
 //! at their tree position, one version a write. A parent page names its children's exact keys, so
@@ -20,7 +20,7 @@ pub enum Tree {
     Order,
     #[default]
     View,
-    /// A rich text's mark view (§4.2), the same pages as a view.
+    /// A rich text's mark view, the same pages as a view.
     Marks,
     /// A field's directory of its containers and sibling lists by path, the same pages as a view.
     Directory,
@@ -175,7 +175,7 @@ impl Memory {
     }
 
     /// Delete the rows retired at or below `floor`, which no version a reader may still hold
-    /// reads (D13: collection below the oldest retained root).
+    /// reads (collection below the oldest retained root, docs/laws/retention.md).
     pub fn collect(&mut self, floor: u64) {
         let rows = &mut self.rows;
         self.retired.retain(|(key, until)| {

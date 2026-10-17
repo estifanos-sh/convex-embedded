@@ -56,7 +56,7 @@ export interface Cursor<D extends QueryCtx["db"] = QueryCtx["db"]> {
 }
 
 /**
- * A writer's branch of a text (architecture v2 §2.1): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
+ * A writer's branch of a text (docs/laws/fields.md): `B(r) = C_w(S) ⊕ fold(O)`. `C_w(S)` is the
  * newest version at or below S, its view pages read whole (the handler reads the whole value) and
  * its order descended into (`Descent`), then the entries of S's batch through S: the writer's own
  * placed as it placed them, so they keep their overrides, and every other writer's applied. `O`
@@ -116,8 +116,9 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * The branch `read` answers: from `cursor` when given (the writer's records it folded first),
    * else canonical at `base`, then `folds` folded on, each at its own floor. A record standing on
-   * the floor's state (`stand`, §8.3) reads it with every override and FIX 4 mark at or below the
-   * floor taken out, as the head takes them out, so its frame never reaches below the floor.
+   * the floor's state (`stand`, docs/laws/retention.md) reads it with every override and
+   * own-authored-delete mark at or below the floor taken out, as the head takes them out, so its
+   * frame never reaches below the floor.
    */
   async branch(
     writer: Writer,
@@ -154,8 +155,8 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * A reclaimed writer's frame becomes its successor's (§3.5, `Text.reclaim`), once the records it
-   * placed past the base are folded as its own.
+   * A reclaimed writer's frame becomes its successor's (docs/laws/retention.md, `Text.reclaim`),
+   * once the records it placed past the base are folded as its own.
    */
   static async #move<D extends QueryCtx["db"]>(
     this: void,

@@ -16,8 +16,7 @@ pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated"
 #[derive(Debug, Clone)]
 pub struct DeploymentUrl {
     sync: String,
-    /// `http(s)://authority`: the deployment a replica's writer is derived under (§2.1), and a
-    /// push names.
+    /// `http(s)://authority`: the deployment a push names.
     origin: String,
 }
 

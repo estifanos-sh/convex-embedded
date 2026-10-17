@@ -1,7 +1,7 @@
-//! The feed lane (protocol §3.4, §3.6): one `embedded:pull` subscription per collaborative field
-//! a held page discloses, keyed by the `{seq, cap}` it disclosed, whose answers the device's field
-//! store applies; the snapshot a field installs when its feed cannot continue the seq the device
-//! holds; and the release of a field once no held page discloses it.
+//! The feed lane (docs/laws/pages.md, docs/laws/disclosure.md): one `embedded:pull` subscription
+//! per collaborative field a held page discloses, keyed by the `{seq, cap}` it disclosed, whose
+//! answers the device's field store applies; the snapshot a field installs when its feed cannot
+//! continue the seq the device holds; and the release of a field once no held page discloses it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,7 +116,7 @@ pub(crate) struct Feeds {
 
 impl Feeds {
     /// Whether a snapshot is being installed: no batch is authored meanwhile, since the snapshot
-    /// authors the device's pending records again on what it installs (§2.7).
+    /// authors the device's pending records again on what it installs.
     pub(crate) fn installing(&self) -> bool {
         self.installing
     }
@@ -839,10 +839,10 @@ impl Feeds {
         })
     }
 
-    /// One snapshot (§3.4): `open` names the device's pending records in the field, each answer
+    /// One snapshot: `open` names the device's pending records in the field, each answer
     /// page is staged in a transaction of its own, the last checks the root and installs it, and
     /// `close` releases the hold. Every request goes on the session the replica's pushes go on,
-    /// in order, so `open` answers each pending record whose push went before it exactly (f.39).
+    /// in order, so `open` answers each pending record whose push went before it exactly.
     async fn install_one(
         &mut self,
         session: &mut Session,

@@ -8,13 +8,14 @@ export const runValidator = v.object({ low: v.number(), high: v.number() });
 export type Run = Infer<typeof runValidator>;
 
 /**
- * Which of a replica's pending records of a field a snapshot at the head holds (§2.7): each one
- * merged or Head'ed and placed. A record is admitted in its replica's counter order, so one past
- * `readyThrough` is not; one at or below it whose receipt has retired was acknowledged by its
- * device, which settles a refusal or a `none` in the transaction that takes its answer, so one
- * still pending was merged or Head'ed, and queued in every field it carries. A field's queue is
- * placed in the order its records were queued, a writer's in counter order, so the snapshot holds
- * each of those below the writer's first record still queued, and none from it on.
+ * Which of a replica's pending records of a field a snapshot at the head holds
+ * (docs/laws/pages.md): each one merged or Head'ed and placed. A record is admitted in its
+ * replica's counter order, so one past `readyThrough` is not; one at or below it whose receipt has
+ * retired was acknowledged by its device, which settles a refusal or a `none` in the transaction
+ * that takes its answer, so one still pending was merged or Head'ed, and queued in every field it
+ * carries. A field's queue is placed in the order its records were queued, a writer's in counter
+ * order, so the snapshot holds each of those below the writer's first record still queued, and none
+ * from it on.
  */
 export class Held {
   /** The runs of `pending`, ascending and disjoint, that the head holds. */

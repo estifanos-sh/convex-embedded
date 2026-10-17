@@ -3,10 +3,10 @@ import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 
 /**
- * The writers a replica's root pushed as before its current one (architecture v2 §3.5, §P6): a
- * reclaim gives the replica a fresh writer that takes every run, override and FIX 4 mark of the
- * writers before it as its own, so a `B` of the fresh writer and the sequencer's placement of its
- * records read them as its own. Each writer's row names the one it succeeded, written by its
+ * The writers a replica's root pushed as before its current one (docs/laws/retention.md): a reclaim
+ * gives the replica a fresh writer that takes every run, override and own-authored-delete mark of
+ * the writers before it as its own, so a `B` of the fresh writer and the sequencer's placement of
+ * its records read them as its own. Each writer's row names the one it succeeded, written by its
  * first admitted push and never changed, so reading it meets no other push.
  */
 export class Ancestry {

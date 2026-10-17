@@ -1,11 +1,12 @@
-//! Rich text marks (architecture v2 §4.2): a mark is a framed range of the text with a key and a
-//! value; at the head one op per interval, each an assignment over the visible scalars it covers.
+//! Rich text marks (docs/laws/conflicts.md, Marks): a mark is a framed range of the text with a key
+//! and a value; at the head one op per interval, each an assignment over the visible scalars it
+//! covers.
 //!
 //! Per key, a run tree of segments over the visible scalars (each a length and a value or none)
 //! holds what renders, so an assignment, an insert and a delete are each a split, replace and
 //! join of O(log n) runs, and no op scans the text. The mark view tree is its stretches: leaves
 //! `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)` keyed `scalar(first) ‖ lp(key)`,
-//! ordered by (key, rank), the maximal stretches of one key and value that render (protocol §2.5).
+//! ordered by (key, rank), the maximal stretches of one key and value that render.
 //! Each change lifts the leaves of the stretches it touches and lands those it leaves, at their
 //! (key, rank) place, so the view changes O(h) pages an interval. Ordered by key first, a key's
 //! stretches lie together in rank order, so the stretch holding a rank is found by one search of

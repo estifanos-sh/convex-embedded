@@ -1,4 +1,4 @@
-//! A container's pages held in its directory entry (architecture v2 §5.1): while a container's
+//! A container's pages held in its directory entry (docs/laws/component.md): while a container's
 //! level-0 pages hold at most `BUDGET` bytes, its trees persist into the entry that files its
 //! tops, and the directory's own grouping packs those entries into its rows, so a field of many
 //! small containers is as many rows as its bytes fill, not one a container. Past it, the

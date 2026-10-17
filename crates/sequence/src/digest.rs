@@ -1,4 +1,4 @@
-//! The visible digest (protocol §2.5): what renders, with its identities, hashed history-
+//! The visible digest: what renders, with its identities, hashed history-
 //! independently. Its grammar frames integers fixed-width and big-endian and a variable part as
 //! `lp(x) = u32be(len) ‖ x`; each hash is `H(domain, bytes)` under a registered `visible/*`
 //! domain. A container's leaves, keyed and ordered by its kind's rule, close a content-defined page

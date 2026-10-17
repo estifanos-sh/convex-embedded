@@ -105,10 +105,10 @@ const SEEDS: {
 };
 
 /**
- * What one write costs the deployment on a non-text field of a given size (wave 3): the field is
- * seeded a record at a time by one device, then each edit shape is written once on it and its
- * push's `B` (read alone), its push (`B` and the compile), its placement and the collection after
- * it are counted against Convex's transaction limits.
+ * What one write costs the deployment on a non-text field of a given size: the field is seeded a
+ * record at a time by one device, then each edit shape is written once on it and its push's `B`
+ * (read alone), its push (`B` and the compile), its placement and the collection after it are
+ * counted against Convex's transaction limits.
  */
 export class KindCost {
   static async run(kind: string, size: number): Promise<Record<string, unknown>[]> {

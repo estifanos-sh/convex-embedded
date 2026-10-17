@@ -1,11 +1,12 @@
 /**
- * Lists, trees and their moves (architecture v2 §4.3–§4.5): each sibling list (a list's one, a
- * tree's one per parent node) is an order tree of placements and a view tree of the items they
- * render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)` for a
- * tree node. A placement is keyed by its item's id (a first placement) or by the id its move minted
- * (D11), a moved item's placements chained in placement order (`next`) from its first, which names
- * its newest (`latest`). A retraction tags its placements lazily (`retractTag`); a tree node's flag
- * is its newest placement's, and a descendant is retracted only when a law reads it (FIX 1).
+ * Lists, trees and their moves (docs/laws/conflicts.md, Placements): each sibling list (a list's
+ * one, a tree's one per parent node) is an order tree of placements and a view tree of the items
+ * they render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)`
+ * for a tree node. A placement is keyed by its item's id (a first placement) or by the id its move
+ * minted (docs/laws/fields.md), a moved item's placements chained in placement order (`next`) from
+ * its first, which names its newest (`latest`). A retraction tags its placements lazily
+ * (`retractTag`); a tree node's flag is its newest placement's, and a descendant is retracted only
+ * when a law reads it.
  *
  * The sequencer's laws run once a record's edits have placed: an item placed again after it was
  * retracted is taken out, an item a retraction named that a concurrent move placed elsewhere is
@@ -143,8 +144,8 @@ interface Keyed {
 }
 
 /**
- * One sibling list: its placements' order tree with its writers' overrides and FIX 4 marks, and the
- * view tree of the items they render.
+ * One sibling list: its placements' order tree with its writers' overrides and own-authored-delete
+ * marks, and the view tree of the items they render.
  */
 export class Sibling {
   overrides = new Held(OVERRIDE);
@@ -379,7 +380,7 @@ export class List {
 
   /**
    * Whether a node above `item` has been collected: a node retracted past every record's reach
-   * takes every node under it out of reach with it (§8.6).
+   * takes every node under it out of reach with it (docs/laws/conflicts.md, Placements).
    */
   orphan(item: Id): boolean {
     const seen = new Set<string>();
@@ -414,8 +415,8 @@ export class List {
   }
 
   /**
-   * Whether `item` is retracted, and by which flag: its newest placement's own, or (FIX 1) a node's
-   * above it whose flag is newer than every placement on the way up to it.
+   * Whether `item` is retracted, and by which flag: its newest placement's own, or a node's above
+   * it whose flag is newer than every placement on the way up to it.
    */
   retracted(item: Id): Tag | undefined {
     const [above, spot] = this.#tail(item);
@@ -429,8 +430,8 @@ export class List {
       const node: Id = parent;
       if (seen.has(node.key)) break;
       seen.add(node.key);
-      // A node collection took out was retracted past every record's reach (§8.6), and every
-      // node under it with it.
+      // A node collection took out was retracted past every record's reach, and every node under it
+      // with it.
       if (!this.holds(node)) return new Tag(0, 0);
       const [higher, held] = this.#tail(node);
       const over = held.run.retracted;
@@ -678,10 +679,10 @@ export class List {
   }
 
   /**
-   * The laws a record's placements leave (protocol §3.3): its placements of retracted items and the
-   * other placements of the items it retracted taken out with their subtrees, its moved items'
-   * superseded placements taken out, and at the head a tree move that closes a cycle put back where
-   * it stood.
+   * The laws a record's placements leave (docs/laws/conflicts.md, Placements): its placements of
+   * retracted items and the other placements of the items it retracted taken out with their
+   * subtrees, its moved items' superseded placements taken out, and at the head a tree move that
+   * closes a cycle put back where it stood.
    */
   settle(settle: Settle, placing: Placing, op: { next: number }): Placed[] {
     const wanted: (readonly [Id, boolean, boolean])[] = [];
@@ -927,7 +928,7 @@ export class List {
       const order = this.#sibling(parent).order;
       order.insertAfter(cursor, run);
       // The left is the run's parent, which any branch reads as its left origin, so its `named`
-      // rises to the placement, as the sequencer's raise did (§8.3).
+      // rises to the placement, as the sequencer's raise did (docs/laws/retention.md).
       if (named !== undefined) order.tag(named, named + 1, new Lazy(undefined, undefined, tag.seq));
       this.#file(key, len, parent);
       let placed: Id[];
@@ -1025,7 +1026,7 @@ export class List {
     return Digest.root(new Grammar().byte(tag).raw(tree));
   }
 
-  /** A reclaim (§3.5) of every sibling list: `Lane.reclaim`, and the lists made later read it too. */
+  /** A reclaim of every sibling list: `Lane.reclaim`, and the lists made later read it too. */
   reclaim(from: Writer, to: Writer): void {
     for (let slot = 0; slot < this.#lists.length; slot++) {
       const own = this.#own(slot);
@@ -1044,7 +1045,7 @@ export class List {
 
   /**
    * Drop placements `first..first + len` at head seq `seq`, each stretch of them one sibling list
-   * holds together on its own (§8.3).
+   * holds together on its own (docs/laws/retention.md).
    */
   dropIds(first: Id, len: number, seq: number): void {
     const order = this.#sibling(this.holder(first)).order;
@@ -1076,7 +1077,7 @@ export class List {
     return true;
   }
 
-  /** Whether any sibling list holds `writer`'s overrides or FIX 4 marks. */
+  /** Whether any sibling list holds `writer`'s overrides or own-authored-delete marks. */
   keeps(writer: Writer): boolean {
     return this.siblings().some(
       (sibling) => sibling.overrides.of(writer).length > 0 || sibling.marks.of(writer).length > 0,
@@ -1084,8 +1085,8 @@ export class List {
   }
 
   /**
-   * Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every sibling
-   * list holding any.
+   * Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in every
+   * sibling list holding any.
    */
   expire(writer: Writer, pin: number): number {
     let gone = 0;
@@ -1104,7 +1105,8 @@ export class List {
 
   /**
    * Purge, in every sibling list, each dropped run no record standing at or past `pin` can read
-   * (§8.3), but an item's first placement that names its newest while that stands.
+   * (docs/laws/retention.md), but an item's first placement that names its newest while that
+   * stands.
    */
   collect(pin: number): boolean {
     let purged = false;

@@ -1,6 +1,6 @@
 //! Convex values as a field holds them where they are plain: read by shape, compared by their one
 //! encoding (`Value::encode`, which spells every NaN one way and keeps `-0` apart from `0`), and
-//! digested as the visible digest names a value (protocol §2.5, `val(v) = H(value, encode(v))`).
+//! digested as the visible digest names a value (`val(v) = H(value, encode(v))`).
 //! `packages/embedded/src/sequence/values.ts` is the same.
 
 use value::{Domain, Object, Value};

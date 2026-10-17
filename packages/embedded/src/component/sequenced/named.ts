@@ -10,9 +10,9 @@ export interface Name {
 }
 
 /**
- * The ids queued text records name (architecture v2 §8.2 rule 2): a tombstone an unresolved
+ * The ids queued text records name (docs/laws/retention.md): a tombstone an unresolved
  * record names as an origin or a range's end is never dropped, since a drop would move what the
- * record reads through it (FIX 2) and so where it lands. Each record's ride on its queue row, so
+ * record reads through it and so where it lands. Each record's ride on its queue row, so
  * they leave with it when it is placed, and a batch reads them only for the runs it would drop.
  */
 export class Named {
@@ -33,7 +33,7 @@ export class Named {
 
   /**
    * The runs of `due` no queued record names an id of, nor names as an origin an item of the gap
-   * before it (§8.2 rule 2 and the gap rule): a queued insert's left origin there may place it
+   * before it (the gap rule): a queued insert's left origin there may place it
    * reading through the run, so it stays until that record is placed.
    */
   static async free(

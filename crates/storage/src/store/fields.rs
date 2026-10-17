@@ -127,7 +127,8 @@ fn broken(what: &str) -> StorageError {
 }
 
 /// The most a counter or clock reaches: the deployment holds them as JavaScript numbers, exact
-/// through 2^53 − 1 (protocol §2.1), so a record that would mint past it is refused.
+/// through 2^53 − 1 (docs/laws/identity.md, Bounds), so a record that would mint past it is
+/// refused.
 const SAFE: u64 = (1 << 53) - 1;
 
 #[cold]
@@ -300,11 +301,11 @@ impl Txn<'_> {
         })
     }
 
-    /// The replica takes writer `to` (a reclaim, §P6): every record it holds unresolved, none of
-    /// which the deployment answered, goes again under `to`, its counter on the wire counted from
-    /// the oldest of them, its clocks kept, and every id it minted renamed to `to`'s wherever the
-    /// records and their fields' pending state name it. Each is held for the next batch. The
-    /// replica holds no pin: `to`'s are taken again.
+    /// The replica takes writer `to` (a reclaim, docs/laws/retention.md): every record it holds
+    /// unresolved, none of which the deployment answered, goes again under `to`, its counter on the
+    /// wire counted from the oldest of them, its clocks kept, and every id it minted renamed to
+    /// `to`'s wherever the records and their fields' pending state name it. Each is held for the
+    /// next batch. The replica holds no pin: `to`'s are taken again.
     pub(crate) fn fields_rotate(&self, to: Writer) -> Result<(), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
@@ -490,7 +491,7 @@ impl Txn<'_> {
         })
     }
 
-    /// Each record of `counters`' after-image of the field at `place` (§2.7), rendered by the
+    /// Each record of `counters`' after-image of the field at `place`, rendered by the
     /// field store while the record is pending there: `None` for one that is not.
     pub(crate) fn fields_images(
         &self,
@@ -780,7 +781,7 @@ impl Txn<'_> {
     /// The records the replica's push answered, which await their entries, then the next `limit`
     /// it holds unanswered, oldest first, each not in flight as it goes now: with the newest
     /// capability each field it writes holds, at the seq it was authored on, since its handler's
-    /// arguments mean what they meant on that base (§4.4). Nothing is written: `fields_send`
+    /// arguments mean what they meant on that base. Nothing is written: `fields_send`
     /// marks what the replica sends. One answered `OutOfOrder` or `Clock` goes again as it
     /// stands. It reads what it answers, never the records past them.
     pub(crate) fn fields_batch(&self, limit: usize) -> Result<Vec<Authored>, StorageError> {
@@ -888,11 +889,11 @@ impl Txn<'_> {
         })
     }
 
-    /// One feed answer page for `field` (§2.6, §4.1). A page that does not hold writes nothing
-    /// and drops the resident field. A Head the deployment wrote for a record its push answered
-    /// merged (one whose placement would cross a Convex limit) settles the record as Head: the
-    /// field takes the deployment's write, and the record's write is archived as its device
-    /// showed it, in the page's transaction.
+    /// One feed answer page for `field` (docs/laws/identity.md, Field scope). A page that does not
+    /// hold writes nothing and drops the resident field. A Head the deployment wrote for a record
+    /// its push answered merged (one whose placement would cross a Convex limit) settles the record
+    /// as Head: the field takes the deployment's write, and the record's write is archived as its
+    /// device showed it, in the page's transaction.
     pub(crate) fn fields_answer(
         &self,
         field: &Field<'_>,
@@ -1251,9 +1252,9 @@ impl Txn<'_> {
         keys.field_replica_write(identity, &replica)
     }
 
-    /// One snapshot answer page for `field` (§3.4). Answers, on the last page, the records the
-    /// snapshot holds; a root that does not check clears what was staged and drops the resident
-    /// field.
+    /// One snapshot answer page for `field` (docs/laws/pages.md). Answers, on the last page, the
+    /// records the snapshot holds; a root that does not check clears what was staged and drops the
+    /// resident field.
     pub(crate) fn fields_stage(
         &self,
         field: &Field<'_>,

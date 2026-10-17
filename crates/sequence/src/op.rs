@@ -1,4 +1,4 @@
-//! What travels (protocol §3.1, §3.3), for every kind, in the one strict codec (`crates/value`'s
+//! What travels, for every kind, in the one strict codec (`crates/value`'s
 //! `Writer` and `Reader`): a record's edits, each a change at a container's path, positional
 //! against the state the edits before it left; a canonical entry's ops, positional at the
 //! canonical state before each and carrying the ids they expect; and the push's answer. A path
@@ -116,8 +116,8 @@ pub struct Edit {
 }
 
 /// One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
-/// `cap` (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved:
-/// neither changes what the record means, so neither enters its claim.
+/// `cap` (the page answer's capability, docs/laws/disclosure.md) and `sig` (an author's signature)
+/// are reserved: neither changes what the record means, so neither enters its claim.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Write {
     pub field: Vec<u8>,
@@ -127,12 +127,12 @@ pub struct Write {
     pub sig: Option<[u8; 64]>,
 }
 
-/// A field's edits, `0x00 count v2edit*` or `0x01 view[32] count edit*`. A text's are resolved
-/// identities (architecture v2 §4.1, §7), standing on `base` and the writer's in-flight records,
-/// with no view: equal ids on another `B` are the same write (D4). Every other kind's are
-/// positional until wave 3 moves it, with the root of the view its device authored them on
-/// (canonical(S) and its pending records, §4.4), so a positional edit merges only where the
-/// deployment's `B` has that root.
+/// A field's edits, `0x00 count v2edit*` or `0x01 view[32] count edit*`. Resolved edits are
+/// identities, standing on `base` and the writer's in-flight records, with no view: equal ids
+/// on another `B` are the same write (docs/laws/fields.md, Merge); the device authors only these
+/// (`fields::held`). Positional edits carry the root of the view their device authored them on
+/// (canonical(S) and its pending records), so one merges only where the deployment's `B` has
+/// that root.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Edits {
     Resolved(Vec<crate::v2::Edit>),
@@ -169,10 +169,10 @@ pub struct Entry {
     pub resolved: Vec<crate::v2::Op>,
 }
 
-/// What a push answers for one record (§3.1). `Merge`, `Head`, `None` and `Rejected` settle it;
-/// `Acked` answers a counter at or below what the device acknowledged; `OutOfOrder` and `Clock`
-/// settle nothing and write nothing: the device resends from `ready_through + 1`, or after
-/// advancing its clock past `clock`.
+/// What a push answers for one record (docs/laws/admission.md, Verdict). `Merge`, `Head`, `None`
+/// and `Rejected` settle it; `Acked` answers a counter at or below what the device acknowledged;
+/// `OutOfOrder` and `Clock` settle nothing and write nothing: the device resends from
+/// `ready_through + 1`, or after advancing its clock past `clock`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
     Merge {
@@ -206,7 +206,7 @@ const CHANGES: u64 = 13;
 const ANSWERS: u64 = 7;
 
 impl Step {
-    /// `path := step*`, `step := 0x00 lp(key) | 0x01 item` (§2.1), behind the step count.
+    /// `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count.
     pub fn write(path: &[Self], out: &mut Bytes) {
         out.count(path.len());
         for step in path {

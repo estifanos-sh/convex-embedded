@@ -31,7 +31,7 @@ const TAGS = {
 } as const;
 
 export class Schema {
-  /** The kind's role tag in the digest (protocol §2.5). */
+  /** The kind's role tag in the visible digest. */
   static tag(kind: Kind): number {
     return TAGS[kind.kind];
   }

@@ -1,6 +1,5 @@
-//! The device field store's gates for a text on the v2 engine (architecture v2 §11, wave 2
-//! lane B): real stores, one a device, driven through the field store's receivers against an
-//! in-process deployment on the same engine.
+//! The device field store's gates for a text on the v2 engine: real stores, one a device, driven
+//! through the field store's receivers against an in-process deployment on the same engine.
 //!
 //! - `frame` (G1, G2): three devices type at in-flight depth `k`, each record's resolution on the
 //!   device compared with the deployment's on its `B`; with `events`, a snapshot install, a

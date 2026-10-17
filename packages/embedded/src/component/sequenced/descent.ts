@@ -13,7 +13,7 @@ import { Standing } from "./standing";
 import { Texts } from "./texts";
 
 /**
- * A text's version as a placement or a read descends into it (architecture v2 §5.2, D13): opened
+ * A text's version as a placement or a read descends into it (docs/laws/component.md): opened
  * from its tops with its order unloaded, each step run on a clone and run again once the page it
  * signalled for is loaded, so a batch or a `B` reads the order pages its steps touch and the path
  * above each, O(h) a position, never the whole order. An id no loaded leaf holds is found through

@@ -66,18 +66,16 @@ export interface Compiled {
 }
 
 /**
- * Model A (protocol §2.2, §4.4): the run's write of each field compiled against the `B` it read.
- * The record merges when every field's compile reproduces the id-form edits the record carries
- * for it byte for byte, on the `B` it was authored on, and no field the record does not carry is
- * written: its edits become canonical as authored.
- * Otherwise the run's writes stand (Head): each field's compile, minted under the record's Head
- * writer from clock 0 (`Writer.head`), so its ids are fixed before the sequencer places it, and
- * every field the record carries has a Head entry, an empty one where the run left it as `B` held
- * it, which its device waits for. A run that writes nothing a field does not already hold authors
- * nothing (`none`).
- * A record holds at most `recordCommands` commands across its fields: one that carries more, or
- * whose run compiles more, is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which the push
- * settles the record as.
+ * Model A (docs/laws/fields.md, Merge and Head): the run's write of each field compiled against the
+ * `B` it read. The record merges when every field's compile reproduces the id-form edits the record
+ * carries for it byte for byte, on the `B` it was authored on, and no field the record does not
+ * carry is written: its edits become canonical as authored. Otherwise the run's writes stand
+ * (Head): each field's compile, minted under the record's Head writer from clock 0 (`Writer.head`),
+ * so its ids are fixed before the sequencer places it, and every field the record carries has a
+ * Head entry, an empty one where the run left it as `B` held it, which its device waits for. A run
+ * that writes nothing a field does not already hold authors nothing (`none`). A record holds at
+ * most `recordCommands` commands across its fields: one that carries more, or whose run compiles
+ * more, is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, which the push settles the record as.
  */
 export class Compile {
   static async of(
@@ -124,7 +122,7 @@ export class Compile {
     if (authored.length === 0) return { outcome: "none", queued: [] };
     const written = new Set(authored.map(({ write }) => write.field));
     // A record's edits name ids, which mean one place on every `B`, whatever its kind
-    // (architecture v2 D4): equal bytes merge.
+    // (docs/laws/fields.md, Merge): equal bytes merge.
     const merged =
       [...carried.keys()].every((field) => written.has(field)) &&
       authored.every(({ write, bytes }) => {
@@ -173,7 +171,7 @@ export class Compile {
   }
 
   /**
-   * A text's write compiled against its `B` (architecture v2 §2.1, model A): the run's write diffed
+   * A text's write compiled against its `B` (docs/laws/fields.md, model A): the run's write diffed
    * against `B`'s text by the write law, its positions resolved to ids on `B`'s order (the token's
    * frame, descended into for the order pages the positions stand in) under the record's writer,
    * minting from `mint`: the record's clock for its own, its Head writer's from 0 for a Head. `B`
@@ -218,7 +216,7 @@ export class Compile {
   }
 
   /**
-   * A write of a field of any kind but text compiled against its `B` (wave 3, model A): the run's
+   * A write of a field of any kind but text compiled against its `B` (model A): the run's
    * value diffed against `B`'s field by the write law, its positions resolved to ids on the field
    * the token's frame names under the record's writer, minting from `mint`. `B` folds `folded` of
    * the writer's records, which the record stands after. Beside the edits, the pages the frame

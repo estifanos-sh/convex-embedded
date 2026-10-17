@@ -20,7 +20,7 @@ export interface Version {
 }
 
 /**
- * A field of any kind but text as the deployment stores it (architecture v2 §5.1): one version a
+ * A field of any kind but text as the deployment stores it (docs/laws/component.md): one version a
  * batch, a `versions` row naming its tops (`Field.persist`), over the field's order, view and
  * directory pages, rows written once at their tree position, as a text's are. The field is held
  * whole, within the inline bounds, so a read of a version takes every page it reaches, a level of

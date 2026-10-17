@@ -40,7 +40,7 @@ interface Waiting {
 }
 
 /**
- * A field of any kind but text on the v2 `Field` (architecture v2 §5.1, wave 3), as the deployment
+ * A field of any kind but text on the v2 `Field` (docs/laws/component.md), as the deployment
  * reads and places it: held whole, within the inline bounds. `B` is the version at the record's
  * base, the log stepped to it and the writer's records folded on (`read`), handed to the compile as
  * a frame of the pages it changed (`frame`, `open`); a batch places records at the head, writes
@@ -81,8 +81,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * `B` at `standing` with `folds`, the writer's records it lacks, in counter order: the newest
    * version at or below it, the log stepped up to it (the writer's own entries placed as its own,
    * every other applied), each fold placed at `FOLD` past its place. A record standing on the
-   * floor's state (`stand`, §8.3) reads it with every override and FIX 4 mark at or below the
-   * floor taken out, as the head takes them out.
+   * floor's state (`stand`, docs/laws/retention.md) reads it with every override and
+   * own-authored-delete mark at or below the floor taken out, as the head takes them out.
    */
   async read(
     writer: Writer,
@@ -136,8 +136,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * A reclaimed writer's frame becomes its successor's (§3.5, `Field.reclaim`) once the records it
-   * placed past the base are folded as its own.
+   * A reclaimed writer's frame becomes its successor's (docs/laws/retention.md, `Field.reclaim`)
+   * once the records it placed past the base are folded as its own.
    */
   static #move(
     this: void,
@@ -214,7 +214,10 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     );
   }
 
-  /** Take every writer's overrides and FIX 4 marks placed at or below `floor` out of `field`. */
+  /**
+   * Take every writer's overrides and own-authored-delete marks placed at or below `floor` out of
+   * `field`.
+   */
   static expire(this: void, field: Field, floor: number): void {
     const [overrides, marks] = field.frames();
     const writers = new Map<string, Writer>();
@@ -324,9 +327,10 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     let head = opened.field;
     const before = Rendered.encode(head.value());
     await Composite.#reclaim(db, head, waiting);
-    // The batch's log page is one document: the records are placed on a copy first, and those
-    // whose rows would carry the page past Convex's bound wait for the next batch, the head then
-    // taking the ones before them. A first record that cannot fit alone is refused (D12).
+    // The batch's log page is one document: the records are placed on a copy first, and those whose
+    // rows would carry the page past Convex's bound wait for the next batch, the head then taking
+    // the ones before them. A first record that cannot fit alone is refused (docs/laws/fields.md,
+    // Refusal).
     const trial = head.clone();
     const placed: Row[] = [];
     let bytes = Log.page(doc.field);

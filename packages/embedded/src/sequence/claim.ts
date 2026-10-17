@@ -1,10 +1,10 @@
 /**
- * A record's claim (protocol §P6): the one digest a ledger receipt is reserved and settled by,
- * under the registered `record-claim` domain, over exactly what the record means. `cap`, a
- * refreshable token, and the reserved `authSig` are not in it; its fields enter in `fieldRef` byte
- * order, so two encodings of one record give one claim. Every `Bytes(x)` part is the shipped strict
- * codec's encoding, which its caller hands over. `crates/sequence/src/claim.rs` derives the same
- * digest.
+ * A record's claim (docs/laws/admission.md, Claim): the one digest a ledger receipt is reserved and
+ * settled by, under the registered `record-claim` domain, over exactly what the record means.
+ * `cap`, a refreshable token, and the reserved `authSig` are not in it; its fields enter in
+ * `fieldRef` byte order, so two encodings of one record give one claim. Every `Bytes(x)` part is
+ * the shipped strict codec's encoding, which its caller hands over. `crates/sequence/src/claim.rs`
+ * derives the same digest.
  */
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";

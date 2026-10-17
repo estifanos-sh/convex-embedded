@@ -11,9 +11,9 @@ export const ADMISSION_CODES = ["limitExceeded"] as const;
 export type AdmissionCode = (typeof ADMISSION_CODES)[number];
 
 /**
- * Why a sequenced read refused the capability it was handed (protocol §2.3): none, one the
- * deployment did not mint for this identity, field and seq, or one minted at a seq the field's log
- * no longer keeps. Each is `EMBEDDED_INVALID_ARGUMENT`.
+ * Why a sequenced read refused the capability it was handed (docs/laws/disclosure.md): none, one
+ * the deployment did not mint for this identity, field and seq, or one minted at a seq the field's
+ * log no longer keeps. Each is `EMBEDDED_INVALID_ARGUMENT`.
  *
  * @public
  */

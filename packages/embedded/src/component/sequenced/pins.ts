@@ -10,7 +10,7 @@ import { Retention } from "./retention";
  * One field's pin as a replica's push carries it: the seq every record its device may still push
  * of the field reads at or above, the lowest floor among them (a record's base, or for a plain
  * text the lowest base among the field's records pending when it was authored, which its `B`
- * folds; architecture v2 §3.5), or the seq the device holds the field at when none is pending;
+ * folds), or the seq the device holds the field at when none is pending;
  * with the capability a page or feed handed the device for it, which a first pin shows; no seq
  * releases it.
  */
@@ -45,13 +45,14 @@ export const pinAnswerValidator = v.union(
 export type PinAnswer = Infer<typeof pinAnswerValidator>;
 
 /**
- * Each replica's pin of each field its device holds (`pins`, protocol §6 "Pins"): the lowest floor
- * among the device's unresolved records of the field, or the seq it holds the field at when it has
- * none. A field's floor never passes the lowest live pin, so a record still on a device, offline or
- * behind a slow push, stands on a base the field keeps. A pin moves only up, by its replica's own
- * pushes, and leaves only when its replica releases it, its replica is retired (its store cleared:
- * the remove its device sends for it) or a push of its writer is reclaimed: never by time. Only the replica's pushes write its rows, and a sequencer batch reads them only below
- * where its floor would move, so a push meets no batch.
+ * Each replica's pin of each field its device holds (`pins`, docs/laws/retention.md): the lowest
+ * floor among the device's unresolved records of the field, or the seq it holds the field at when
+ * it has none. A field's floor never passes the lowest live pin, so a record still on a device,
+ * offline or behind a slow push, stands on a base the field keeps. A pin moves only up, by its
+ * replica's own pushes, and leaves only when its replica releases it, its replica is retired (its
+ * store cleared: the remove its device sends for it) or a push of its writer is reclaimed: never by
+ * time. Only the replica's pushes write its rows, and a sequencer batch reads them only below where
+ * its floor would move, so a push meets no batch.
  */
 export class Pins {
   constructor(private readonly db: QueryCtx["db"]) {}

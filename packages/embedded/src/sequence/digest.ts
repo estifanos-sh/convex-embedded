@@ -1,12 +1,12 @@
 /**
- * The visible digest (protocol §2.5): what renders, with its identities, hashed history-
- * independently. Its grammar frames integers fixed-width and big-endian and a variable part as
- * `lp(x) = u32be(len) ‖ x`; each hash is `H(domain, bytes)` under a registered `visible/*` domain.
- * A container's leaves, keyed and ordered by its kind's rule, close a content-defined page after an
- * item whose key's level exceeds the page's, pages of pages up to the first level that closes
- * none, and the container's root is over that tree (or its slot). A nested container is its
- * parent's slot by its root, so a field has one root. `Pager` computes a whole state's root.
- * `crates/sequence/src/digest.rs` computes the same bytes.
+ * The visible digest: what renders, with its identities, hashed history- independently. Its grammar
+ * frames integers fixed-width and big-endian and a variable part as `lp(x) = u32be(len) ‖ x`; each
+ * hash is `H(domain, bytes)` under a registered `visible/*` domain. A container's leaves, keyed and
+ * ordered by its kind's rule, close a content-defined page after an item whose key's level exceeds
+ * the page's, pages of pages up to the first level that closes none, and the container's root is
+ * over that tree (or its slot). A nested container is its parent's slot by its root, so a field has
+ * one root. `Pager` computes a whole state's root. `crates/sequence/src/digest.rs` computes the
+ * same bytes.
  */
 import type { Value } from "convex/values";
 

@@ -6,7 +6,7 @@ import { decodeHead, encodeHead, readPath, writePath } from "../../sequence/op";
 
 /**
  * A merged record as its writer's branch replays it (`Own`): the base it was authored on, the first
- * clock it minted, its edits, and the repairs its `B` made of the writer's earlier records (§3.3),
+ * clock it minted, its edits, and the repairs its `B` made of the writer's earlier records (`Fix`),
  * which a log row keeps beside its entry so a later push on that branch replays it as authored.
  */
 export class Owns {

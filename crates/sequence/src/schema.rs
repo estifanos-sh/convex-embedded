@@ -5,7 +5,7 @@
 
 use crate::op::Step;
 
-/// A kind and its role tag in the digest (protocol §2.5).
+/// A kind and its role tag in the digest.
 #[derive(Clone, Debug)]
 pub enum Kind {
     Text,

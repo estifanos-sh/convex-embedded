@@ -1,8 +1,8 @@
 /**
  * Convex values as a field holds them where they are plain: read without a cast, compared by their
  * one encoding (`lib/writer.ts`, `crates/value`'s `Value::encode`), and digested as the visible
- * digest names a value (protocol §2.5, `val(v) = H(value, encode(v))`).
- * `crates/sequence/src/values.rs` is the same.
+ * digest names a value (`val(v) = H(value, encode(v))`). `crates/sequence/src/values.rs` is the
+ * same.
  */
 import { CommitTsPlaceholder, type Value } from "convex/values";
 

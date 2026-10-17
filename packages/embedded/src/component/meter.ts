@@ -19,7 +19,7 @@ type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /**
  * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries
- * no "This is a Convex limit" (finding 58): "Too many documents read in a single function
+ * no "This is a Convex limit": "Too many documents read in a single function
  * execution (limit: 48)".
  */
 const NESTED = /in a single function execution \(limit: \d+\)/;

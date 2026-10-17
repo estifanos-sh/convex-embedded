@@ -53,7 +53,10 @@ export class Rows {
     };
   }
 
-  /** The deployment's entry at `seq` of `ops`, the drops the floor allows (§8.3). */
+  /**
+   * The deployment's entry at `seq` of `ops`, the drops the floor allows
+   * (docs/laws/retention.md).
+   */
   static dropped(this: void, seq: number, ops: readonly Op[]): Row {
     const writer = Writer.deployment();
     const entry = encodeEntry({

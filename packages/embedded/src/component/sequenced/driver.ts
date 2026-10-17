@@ -8,7 +8,7 @@ export type Listing = { field: string; ids: Id<"queue">[] }[];
 
 /**
  * The sequencer driver: one action for every field's chain, so its cost follows how long anything
- * is being typed, not how many fields are (finding 37). Each field's chain is one batch after
+ * is being typed, not how many fields are. Each field's chain is one batch after
  * another, each its own transaction; different fields' batches touch disjoint rows and run at once.
  * A list of every queue, read in a query (a snapshot, conflicting with nothing), names each batch's
  * records, which the batch reads by id: a record a push commits after the list joins a later batch,
@@ -20,7 +20,7 @@ export type Listing = { field: string; ids: Id<"queue">[] }[];
  * before the stop is in that list, and the driver resumes unless a wake already started another;
  * one queued after it wakes a fresh driver. No chain mutation reads a queue's range, so none meets
  * a push. An action drives it rather than mutations rescheduling themselves: a scheduled mutation
- * due a few milliseconds ahead can leave the scheduler idle for five seconds (finding 30), and a
+ * due a few milliseconds ahead can leave the scheduler idle for five seconds (measured), and a
  * batch's optimistic concurrency retries run in the action's own call.
  */
 export class Driver {

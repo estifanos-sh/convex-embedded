@@ -1,9 +1,9 @@
 /**
- * The component's text path in one process (architecture v2 §11 G5–G13): devices typing a trace
- * as records of the v2 engine, each pushed through the component's own classes over an in-memory
- * deployment that counts every transaction (`deployment.ts`), the sequencer placing them in
- * batches, and every device learning the log as the feed carries it. Prints one JSON line per run:
- * convergence, outcomes, and what pushes and batches read and wrote.
+ * The component's text path in one process (gates G5–G13): devices typing a trace as records of the
+ * v2 engine, each pushed through the component's own classes over an in-memory deployment that
+ * counts every transaction (`deployment.ts`), the sequencer placing them in batches, and every
+ * device learning the log as the feed carries it. Prints one JSON line per run: convergence,
+ * outcomes, and what pushes and batches read and wrote.
  */
 import { decodeRoots } from "../../src/sequence/v2/roots";
 import { decodeEntry } from "../../src/sequence/op";
@@ -499,10 +499,10 @@ export class Simulation {
   readonly audited = { batches: 0, dropped: 0, named: 0, outside: 0, parted: 0, least: 0 };
 
   /**
-   * FIX 3 against the rows: for every dropped run of the head, whether any standing override
-   * names its ids, as the index of every writer's rows answers it, as the rows of writers not
-   * loaded answer it (`Standing`, nothing loaded), and as the head's order carries it
-   * (`Lane.indexed`); and the least floor each answers. Any that part is counted.
+   * The purge rule against the rows (docs/laws/retention.md): for every dropped run of the head,
+   * whether any standing override names its ids, as the index of every writer's rows answers it, as
+   * the rows of writers not loaded answer it (`Standing`, nothing loaded), and as the head's order
+   * carries it (`Lane.indexed`); and the least floor each answers. Any that part is counted.
    */
   async #audit(): Promise<void> {
     await this.deployment.run("audit", async (ctx: MutationCtx) => {
@@ -853,12 +853,12 @@ export class Simulation {
   }
 
   /**
-   * A device that stood below the floor (§8.3): device 1 types `records` of the trace offline on a
-   * seed, its pins released, while device 0 rewrites the whole text three times, so the floor
-   * passes device 1's base and the tombstones it read are dropped and purged. Device 1 then pushes
-   * a call of `call` records at a time, each placed before the next, so its later records fold
-   * records the floor has already passed. Every placement must hold, and device 0, which learns
-   * every entry, must agree with the head.
+   * A device that stood below the floor (docs/laws/retention.md): device 1 types `records` of the
+   * trace offline on a seed, its pins released, while device 0 rewrites the whole text three times,
+   * so the floor passes device 1's base and the tombstones it read are dropped and purged. Device 1
+   * then pushes a call of `call` records at a time, each placed before the next, so its later
+   * records fold records the floor has already passed. Every placement must hold, and device 0,
+   * which learns every entry, must agree with the head.
    */
   static async below(
     path: string,
@@ -911,12 +911,12 @@ export class Simulation {
   }
 
   /**
-   * A record whose `B` folds one standing on a floor below its own base (§3.5): device 0 authors
-   * z, then a while z is in flight (a's floor is z's base), pushes z and learns it, authors b while
-   * a is in flight, then pushes a and learns it. Device 1 types between each step, so every base
-   * differs, in the gap device 0 writes in, so where its records sit depends on their frames, and
-   * the floor would pass z's base once a resolves. Every record must merge: b's device's pin holds
-   * the field at a's floor, at which b's `B` places a.
+   * A record whose `B` folds one standing on a floor below its own base (docs/laws/retention.md,
+   * pins): device 0 authors z, then a while z is in flight (a's floor is z's base), pushes z and
+   * learns it, authors b while a is in flight, then pushes a and learns it. Device 1 types between
+   * each step, so every base differs, in the gap device 0 writes in, so where its records sit
+   * depends on their frames, and the floor would pass z's base once a resolves. Every record must
+   * merge: b's device's pin holds the field at a's floor, at which b's `B` places a.
    */
   static async transitive(): Promise<Record<string, unknown>> {
     const simulation = new Simulation(2, 1_000);
@@ -975,13 +975,13 @@ export class Simulation {
   }
 
   /**
-   * A fold cursor replaced (§2.5): device 0 types `records` of the trace offline, device 1 types
-   * between its two halves and device 0 learns that, so its second half stands on a later base.
-   * Its first half is pushed a call of `call` at a time, its cursor written after each; then the
-   * second half's cursor, at the later base, replaces it. The replacement writes rows, never
-   * deletes the old cursor's pages, which the field's collection takes. Every page the retained
-   * versions and cursor reach must read, the rows must be exactly those once collected, and both
-   * devices must agree with the head.
+   * A fold cursor replaced (docs/laws/fields.md): device 0 types `records` of the trace offline,
+   * device 1 types between its two halves and device 0 learns that, so its second half stands on a
+   * later base. Its first half is pushed a call of `call` at a time, its cursor written after each;
+   * then the second half's cursor, at the later base, replaces it. The replacement writes rows,
+   * never deletes the old cursor's pages, which the field's collection takes. Every page the
+   * retained versions and cursor reach must read, the rows must be exactly those once collected,
+   * and both devices must agree with the head.
    */
   static async replace(
     path: string,
@@ -1144,10 +1144,10 @@ export class Simulation {
   }
 
   /**
-   * G8 as revised (D12, no stages): device 1 selects all of a text of `size` characters offline
-   * while device 0 types `excluded` single characters inside it, each its own record and each
-   * between two characters the selection holds; then device 1's delete is pushed and placed, its
-   * range `excluded + 1` intervals at the head. Answers that one batch's cost against `LIMITS`.
+   * G8 (no placement stages): device 1 selects all of a text of `size` characters offline while
+   * device 0 types `excluded` single characters inside it, each its own record and each between two
+   * characters the selection holds; then device 1's delete is pushed and placed, its range
+   * `excluded + 1` intervals at the head. Answers that one batch's cost against `LIMITS`.
    */
   static async select(size: number, excluded: number): Promise<Record<string, unknown>> {
     const simulation = new Simulation(2, 1);

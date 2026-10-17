@@ -1,4 +1,4 @@
-//! Wave 3's cost gates on the v2 engine (architecture v2 §11):
+//! The cost gates on the v2 engine:
 //!
 //! - `marks` (G18): marks over rich texts of 1k and 100k characters already holding a stretch
 //!   every hundred; the mark view pages written and digested a mark, at most those at 1k plus

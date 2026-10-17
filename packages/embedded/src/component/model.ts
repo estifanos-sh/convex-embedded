@@ -22,11 +22,11 @@ export const changeValidator = v.union(
 );
 
 /**
- * A field's manifest as a page carries it (protocol §3.6): its `fieldRef`, which names the field
- * for its life and every record and entry of it, and, for a field the page's run read, the seq its
- * head stood at and the capability the page discloses, from which a replica follows its feed or
- * opens its snapshot. A `lazy` entry is a field the query did not disclose: kind and ref alone, so
- * a replica can hold the field and nothing of it.
+ * A field's manifest as a page carries it (docs/laws/disclosure.md): its `fieldRef`, which names
+ * the field for its life and every record and entry of it, and, for a field the page's run read,
+ * the seq its head stood at and the capability the page discloses, from which a replica follows its
+ * feed or opens its snapshot. A `lazy` entry is a field the query did not disclose: kind and ref
+ * alone, so a replica can hold the field and nothing of it.
  */
 export const pullMergeValidator = v.object({
   table: v.string(),

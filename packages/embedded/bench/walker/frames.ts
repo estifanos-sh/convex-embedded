@@ -381,9 +381,8 @@ export async function frames(): Promise<string[]> {
   });
   line("head.text", head);
   line("head.resolved", resolvedBytes(decodeHead(head).resolved));
-  // Every other kind's v2 forms, each in a container of its own, named by its path: a map's
-  // key, or a key under a tree node, what a record and an entry carry once every kind is
-  // resolved (wave 3).
+  // Every other kind's v2 forms, each in a container of its own, named by its path: a map's key, or
+  // a key under a tree node, what a record and an entry carry.
   const path = (at: number): Path =>
     at % 2 === 1 ? [{ key: `c${at}` }] : [{ key: "blocks" }, { item: id(at) }, { key: "content" }];
   const kinds: EditForm[] = [

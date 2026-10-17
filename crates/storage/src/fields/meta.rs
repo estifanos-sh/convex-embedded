@@ -7,8 +7,8 @@ use crate::types::push::Image;
 /// One of this replica's records as one field it writes keeps it, under its own key: the seq it
 /// stands on, its floor, its first clock and its write in the v2 record form (`resolved`, ids
 /// standing on that seq and the records before it), and the after-image it was authored with once
-/// a step moved what its after-image is read from (§2.7). A placed record is kept while a later
-/// pending record's after-image folds it.
+/// a step moved what its after-image is read from (docs/laws/settlement.md, Archive). A placed
+/// record is kept while a later pending record's after-image folds it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Pending {
     pub(crate) base: u64,
@@ -102,7 +102,7 @@ pub(crate) struct Meta {
     pub(crate) due: u64,
     pub(crate) ready: bool,
     /// The generation of its pages: a snapshot is staged under the next, and its last
-    /// answer page switches to it (§6.2).
+    /// answer page switches to it.
     pub(crate) generation: u32,
     /// Its canonical version, one a step: past every version its pages hold, a snapshot's
     /// included, so no write lands on a row a version still reads.
@@ -203,7 +203,7 @@ pub(crate) enum Status {
     Held,
     /// Sent, and not yet answered or resolved.
     Sent,
-    /// Sent, and answered `OutOfOrder` or `Clock` (§4.4 rows 7a and the clock check): the
+    /// Sent, and answered `OutOfOrder` or `Clock` (docs/laws/admission.md, Counter, Clock): the
     /// deployment holds nothing of it, and the next batch sends it again as it stands.
     Again,
 }

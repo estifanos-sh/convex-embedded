@@ -1,11 +1,11 @@
 /**
- * The component in one process, for its counted gates (architecture v2 §11 G5–G13): its tables
- * held in memory with their indexes as `schema.ts` declares them, each call a transaction that
- * counts the documents, bytes and index ranges it reads and the documents it writes, as Convex
- * counts them (`getTransactionMetrics`), and that rolls its writes back when it throws. A call
- * runs the registered function's own handler; a job it schedules is kept for the harness to run.
- * Convex's index order is followed for the values the component keys by: undefined, numbers,
- * booleans, strings, bytes.
+ * The component in one process, for its counted gates (G5–G13): its tables held in memory with
+ * their indexes as `schema.ts` declares them, each call a transaction that counts the documents,
+ * bytes and index ranges it reads and the documents it writes, as Convex counts them
+ * (`getTransactionMetrics`), and that rolls its writes back when it throws. A call runs the
+ * registered function's own handler; a job it schedules is kept for the harness to run. Convex's
+ * index order is followed for the values the component keys by: undefined, numbers, booleans,
+ * strings, bytes.
  */
 import { DocumentSize } from "../../src/lib/size";
 import { LIMITS } from "../../src/lib/limits";

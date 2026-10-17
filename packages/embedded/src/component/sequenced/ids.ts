@@ -19,13 +19,13 @@ export class Lookup {
 }
 
 /**
- * A version's id index as a placement's `Locator` (D13, `ids`): the leaf page holding an id at
- * version `version`, which the loaded tree does not reach. The id's piece is in one bucket at one
- * level, so a lookup reads, a level at a time, the newest row of the id's bucket at or below the
- * version until one holds it: at most one document a level, and a batch writes rows only past
- * its head, and collection deletes only rows a newer one at or below the floor replaced, so the
- * read meets neither. The engine reads synchronously, so an id not read yet signals a `Lookup`,
- * which the caller fetches before it runs the placement again; an id no piece holds is
+ * A version's id index as a placement's `Locator` (docs/laws/component.md, `ids`): the leaf page
+ * holding an id at version `version`, which the loaded tree does not reach. The id's piece is in
+ * one bucket at one level, so a lookup reads, a level at a time, the newest row of the id's bucket
+ * at or below the version until one holds it: at most one document a level, and a batch writes rows
+ * only past its head, and collection deletes only rows a newer one at or below the floor replaced,
+ * so the read meets neither. The engine reads synchronously, so an id not read yet signals a
+ * `Lookup`, which the caller fetches before it runs the placement again; an id no piece holds is
  * remembered as one the version does not hold.
  */
 export class Ids implements Locator {

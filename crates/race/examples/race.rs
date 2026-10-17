@@ -354,7 +354,7 @@ impl Subject for Yrs {
     }
 }
 
-/// The sequenced protocol's device (`arch/protocol.md` v2): a field's value is a rope, an edit is
+/// The sequenced protocol's device: a field's value is a rope, an edit is
 /// a rope edit, and a mutation's outgoing update is its whole push record. The record raced is the
 /// one an app mutation naming its edit sends (`{ id, at, remove, text }`); `Sequenced::detail`
 /// measures the rest of the protocol a row reports apart.
@@ -396,7 +396,7 @@ fn number(value: usize, out: &mut Vec<u8>) {
 }
 
 impl Sequenced {
-    /// The entry a reader applies (§3.3): replica index, counter delta, base delta, then the op.
+    /// The entry a reader applies: replica index, counter delta, base delta, then the op.
     fn entry(index: usize, remove: usize, insert: &str, out: &mut Vec<u8>) {
         let length = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
         value::Writer::varint(out, 0);
@@ -414,7 +414,7 @@ impl Sequenced {
         }
     }
 
-    /// A record's protocol header (§3.1): counter and time deltas, the runtime digest, the field
+    /// A record's protocol header: counter and time deltas, the runtime digest, the field
     /// it wrote (table, the row as the path of its id in the arguments, field) and its base. The
     /// base needs no capability here: the deployment knows the replica holds every entry it
     /// settled, and in a one-author trace those are all of them.

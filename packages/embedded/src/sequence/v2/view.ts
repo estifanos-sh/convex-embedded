@@ -1,8 +1,8 @@
 /**
- * A container's view tree (architecture v2 §3.2): its visible leaves in order, with their content,
- * in the content-defined pages of protocol §2.5. A level-`j` page closes after an item whose key's
- * level exceeds `j`, pages of pages up to the first level that closes none, so the shape is a
- * function of the leaves alone and the top digest is the old grammar's tree digest.
+ * A container's view tree (docs/laws/component.md): its visible leaves in order, with their
+ * content, in the visible digest's content-defined pages. A level-`j` page closes after an item
+ * whose key's level exceeds `j`, pages of pages up to the first level that closes none, so the
+ * shape is a function of the leaves alone and the top digest is the old grammar's tree digest.
  *
  * The tree lives in memory, a page holding its children by reference, shared with every view
  * cloned from it until either writes it (a page a view does not own is copied before it changes).
@@ -978,7 +978,7 @@ export class View {
     return digest;
   }
 
-  /** The tree digest, `tree(L)` of protocol §2.5, hashing whatever is not yet hashed. */
+  /** The tree digest, `tree(L)` of the visible digest, hashing whatever is not yet hashed. */
   digest(hashes: Hashes): Uint8Array {
     const top = this.#top;
     if (top === undefined) return Digest.tree(undefined);

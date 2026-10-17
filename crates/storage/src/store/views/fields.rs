@@ -133,7 +133,7 @@ impl Fields<'_> {
     }
 
     /// The records the replica's push answered, then the next `limit` of [`Self::records`], each
-    /// not in flight as it goes now, at the seq it was authored on (§4.4). None is marked sent:
+    /// not in flight as it goes now, at the seq it was authored on. None is marked sent:
     /// [`Self::send`] marks what the replica sends.
     pub fn batch(&self, limit: usize) -> Result<Vec<Authored>, StorageError> {
         self.store.lock().fields_batch(limit)
@@ -157,8 +157,8 @@ impl Fields<'_> {
         self.store.lock().fields_tombstones(field)
     }
 
-    /// Each record of `counters`' after-image of `field` (§2.7), what an archive of it holds:
-    /// `None` for one that is not pending there.
+    /// Each record of `counters`' after-image of `field` (docs/laws/settlement.md, Archive), what
+    /// an archive of it holds: `None` for one that is not pending there.
     pub fn images(
         &self,
         field: &Field<'_>,
@@ -220,7 +220,7 @@ impl Fields<'_> {
     }
 
     /// One page of snapshot answer `answer` (the id its open answered): a plain text's pages
-    /// are each a page's key and the page (architecture v2 §7: order and view pages), any other
+    /// are each a page's key and the page (its order and view pages), any other
     /// kind's entries of the ops that build its visible state from empty. The last (`root`, with
     /// a plain text's tops, `v2::Roots` encoded) installs it. A page of another answer than the
     /// one staged clears what that one staged first. Answers, on the last page, the records the

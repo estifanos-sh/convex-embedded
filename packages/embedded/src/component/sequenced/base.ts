@@ -27,17 +27,17 @@ export type Batched = ReadonlyMap<string, readonly Folded[]>;
 export type Unsealed = Omit<Based, "token">;
 
 /**
- * `B` for a record queued for the sequencer (protocol §4.2, §4.4): canonical at its authored base,
- * from the immutable copy (a text's) or bases (any other kind's), and its writer's earlier records
- * as they settled on top: a merged record as authored, a Head'ed one as the deployment wrote it,
- * which is its Head entry; a `none` or rejected record wrote no row and folds nothing. That is
- * Convex's in-order mutation semantics. Those records are the writer's records from the oldest its
- * device held pending when it authored the record (`since`), read from their rows, which stay
- * while a record its device may still send names them. The read
- * conflicts with no other push and with no sequencer batch, and costs the log between the
- * branch's floor and the writer's tail and its pending records, never more. It is handed to the push that compiles
- * against it sealed as a `base-token`, which names the writer, the field, the base, the oldest
- * seq its placement reads and what `B` holds.
+ * `B` for a record queued for the sequencer (docs/laws/fields.md, the base `B`): canonical at its
+ * authored base, from the immutable copy (a text's) or bases (any other kind's), and its writer's
+ * earlier records as they settled on top: a merged record as authored, a Head'ed one as the
+ * deployment wrote it, which is its Head entry; a `none` or rejected record wrote no row and folds
+ * nothing. That is Convex's in-order mutation semantics. Those records are the writer's records
+ * from the oldest its device held pending when it authored the record (`since`), read from their
+ * rows, which stay while a record its device may still send names them. The read conflicts with no
+ * other push and with no sequencer batch, and costs the log between the branch's floor and the
+ * writer's tail and its pending records, never more. It is handed to the push that compiles against
+ * it sealed as a `base-token`, which names the writer, the field, the base, the oldest seq its
+ * placement reads and what `B` holds.
  */
 export class Base {
   /** Each text field's branch, which a later batch-mate's read of the field folds on from. */
@@ -148,7 +148,7 @@ export class Base {
   }
 
   /**
-   * `B` of a field of any kind but text (architecture v2, wave 3): as a text's, on the v2 `Field`
+   * `B` of a field of any kind but text: as a text's, on the v2 `Field`
    * held whole (`Composite`), handed to the compile as a frame of the pages it changed.
    */
   async #field(
@@ -187,7 +187,7 @@ export class Base {
   }
 
   /**
-   * A text's `B` (architecture v2 §2.1): canonical at `base` with the writer's overrides, and the
+   * A text's `B` (docs/laws/fields.md): canonical at `base` with the writer's overrides, and the
    * records `pending` names folded on, in counter order: a batch-mate as it will merge, any other
    * as its row holds it, merged or Head'ed. A field's branch stays across the batch's reads, so a
    * later batch-mate's read folds only the records since.
@@ -205,8 +205,9 @@ export class Base {
       new Branch(this.db, field, undefined, this.tops(field), this.#ancestry);
     this.#branches.set(field, branch);
     const cursors = this.#folds(field);
-    // A record below the floor stands on the floor's state (§8.3): the oldest version held, which
-    // its compile and placement read from too (`Folds.resume` stands its folds and pin there).
+    // A record below the floor stands on the floor's state (docs/laws/retention.md): the oldest
+    // version held, which its compile and placement read from too (`Folds.resume` stands its folds
+    // and pin there).
     const standing = Math.max(base, await this.tops(field).seq(base));
     const { cursor, folds, pin, stand } = await cursors.resume(
       author,

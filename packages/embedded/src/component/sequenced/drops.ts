@@ -3,14 +3,14 @@ import { Collect } from "../../sequence/v2/collect";
 import type { Text } from "../../sequence/v2/text";
 
 /**
- * Collection as a causal event (architecture v2 §8.2, §8.3), at a text's head. A tombstone whose
+ * Collection as a causal event (docs/laws/retention.md), at a text's head. A tombstone whose
  * delete and `named` watermark the floor has passed, and that no queued record names (`Named`), is
  * dropped: an entry of its own takes it out
- * of every view at its seq, and a record standing below reads through it (FIX 2). A dropped run is
+ * of every view at its seq, and a record standing below reads through it. A dropped run is
  * purged once the floor has passed its drop and its `named` watermark, unless an override carries
- * it or names it (FIX 3): its children take its place, and it leaves. A walk passes over every
+ * it or names it: its children take its place, and it leaves. A walk passes over every
  * run the floor has not passed, so a batch walks only when its floor moved past the one its head
- * was swept at (`heads.swept`), and the runs retained then, which the floor keeps few (§8.2), bound
+ * was swept at (`heads.swept`), and the runs retained then, which the floor keeps few, bound
  * the work.
  */
 /**
@@ -87,8 +87,8 @@ export class Drops {
   }
 
   /**
-   * Take every writer's overrides and FIX 4 marks placed at or below `floor` out of `text` (§3.5):
-   * no record standing on the floor frames them.
+   * Take every writer's overrides and own-authored-delete marks placed at or below `floor` out of
+   * `text`: no record standing on the floor frames them.
    */
   static expire(this: void, text: Text, floor: number): void {
     const writers = new Map<string, Writer>();
@@ -109,7 +109,7 @@ export class Drops {
   static purge(this: void, text: Text, floor: number): number {
     const order = text.order;
     // A writer's frame reaches down to its overrides' floors, below the field's floor for a writer
-    // that stood below it (§8.3): a run dropped past the lowest of them may still be read through.
+    // that stood below it: a run dropped past the lowest of them may still be read through.
     const reach = Math.min(floor, text.overrides.least());
     let stays = 0;
     let at = 0;

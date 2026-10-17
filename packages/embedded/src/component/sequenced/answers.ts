@@ -42,7 +42,10 @@ export const errorValidator = v.object({
 });
 export type Refused = Infer<typeof errorValidator>;
 
-/** A record's receipt on its writer's admission row, until its device acknowledges it (§P6). */
+/**
+ * A record's receipt on its writer's admission row, until its device acknowledges it
+ * (docs/laws/admission.md, Receipts).
+ */
 export const receiptValidator = v.object({
   counter: v.number(),
   claim: v.string(),
@@ -54,12 +57,12 @@ export const receiptValidator = v.object({
 export type Receipt = Infer<typeof receiptValidator>;
 
 /**
- * A push's answer for one record (protocol §3.1): its settlement, or an answer that settles
- * nothing. `reclaimed` is a resend of a held or settled counter with another claim, which the
- * device takes as `EMBEDDED_REPLAY_RECLAIMED`; `acked` a counter its device already acknowledged;
- * `out-of-order` a counter past the next, which writes nothing and names `readyThrough`, from which
- * the device resends; `clock` a record minting below its replica's clock, which names the clock the
- * device's next record mints from.
+ * A push's answer for one record (docs/laws/admission.md, Verdict): its settlement, or an answer
+ * that settles nothing. `reclaimed` is a resend of a held or settled counter with another claim,
+ * which the device takes as `EMBEDDED_REPLAY_RECLAIMED`; `acked` a counter its device already
+ * acknowledged; `out-of-order` a counter past the next, which writes nothing and names
+ * `readyThrough`, from which the device resends; `clock` a record minting below its replica's
+ * clock, which names the clock the device's next record mints from.
  */
 export const answerValidator = v.object({
   outcome: v.union(
@@ -71,7 +74,7 @@ export const answerValidator = v.object({
   ),
   seq: v.number(),
   readyThrough: v.number(),
-  /** The deployment's handle on a settled record (§2.3). */
+  /** The deployment's handle on a settled record (docs/laws/disclosure.md). */
   handle: v.optional(v.string()),
   clock: v.optional(v.number()),
   effects: v.optional(effectsValidator),
@@ -105,7 +108,7 @@ export const baseValidator = v.object({
   folded: v.optional(v.number()),
   /**
    * A text's: the writer's pin when its device authored the record, the lowest base it stood on
-   * (§3.5): `B` holds only the writer's overrides it had not reached.
+   * (docs/laws/conflicts.md, Branches): `B` holds only the writer's overrides it had not reached.
    */
   pin: v.optional(v.number()),
   /**

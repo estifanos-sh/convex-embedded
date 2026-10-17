@@ -1,7 +1,8 @@
-//! Collection (architecture v2 §8): a drop takes tombstones out of every view at its seq, a purge
-//! takes a dropped run's bytes out once nothing retained or placed later can read it, and expiry
-//! clears a writer's overrides and FIX 4 marks once its pin reaches them. Which runs qualify is the
-//! caller's rule (§8.2, the `named` watermark, FIX 3); these are the writes.
+//! Collection (docs/laws/retention.md): a drop takes tombstones out of every view at its seq, a
+//! purge takes a dropped run's bytes out once nothing retained or placed later can read it, and
+//! expiry clears a writer's overrides and own-authored-delete marks once its pin reaches them.
+//! Which runs qualify is the caller's rule (the tombstone rule, the `named` watermark, an
+//! override's runs); these are the writes.
 
 use std::sync::Arc;
 
@@ -36,8 +37,8 @@ impl Order {
         Ok(())
     }
 
-    /// Purge the dropped items `first..first + len`, consecutive in one run, by contraction
-    /// (§8.3): the items they parent take their place under their parent, their subtree rises by
+    /// Purge the dropped items `first..first + len`, consecutive in one run, by contraction:
+    /// the items they parent take their place under their parent, their subtree rises by
     /// as many levels, and they leave. Origins naming them stay as they were.
     pub fn purge(&mut self, first: &Id, len: u32) -> Result<(), Error> {
         let spot = self
@@ -88,9 +89,9 @@ impl Order {
 }
 
 impl Lane<'_> {
-    /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5): its overrides
-    /// at or below the floor its branch stands on for that pin (`Override::floor`). Answers how
-    /// many it cleared.
+    /// Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached: its
+    /// overrides at or below the floor its branch stands on for that pin (`Override::floor`).
+    /// Answers how many it cleared.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let floor = Override::floor(self.overrides, writer, pin);
         let overrides = self.overrides.take(writer, floor);
@@ -126,7 +127,7 @@ impl Lane<'_> {
 }
 
 impl Text {
-    /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5).
+    /// Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         Lane {
             order: &mut self.order,
@@ -138,10 +139,10 @@ impl Text {
 }
 
 impl Lane<'_> {
-    /// A reclaim (§3.5): the fresh writer `to` takes `from`'s frame. Its overrides and FIX 4
-    /// marks become `to`'s, and the order reads every run and authored placement of `from` as
-    /// `to`'s through its aliases (`Order::author`), so nothing in the order is rewritten: the
-    /// cost is the overrides and marks held.
+    /// A reclaim: the fresh writer `to` takes `from`'s frame. Its overrides and
+    /// own-authored-delete marks become `to`'s, and the order reads every run and authored
+    /// placement of `from` as `to`'s through its aliases (`Order::author`), so nothing in the order
+    /// is rewritten: the cost is the overrides and marks held.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         if self.order.aliases.of(from) == to {
             return;
@@ -153,7 +154,7 @@ impl Lane<'_> {
 }
 
 impl Text {
-    /// A reclaim (§3.5) of this text: `Lane::reclaim`.
+    /// A reclaim of this text: `Lane::reclaim`.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         Lane {
             order: &mut self.order,
@@ -181,8 +182,8 @@ impl Order {
             .is_some())
     }
 
-    /// The first dropped run at or past `from` a purge at `pin` may take (§8.3): dropped and
-    /// named at or below the pin, and no override carrying or naming it (FIX 3, `overrides`).
+    /// The first dropped run at or past `from` a purge at `pin` may take: dropped and
+    /// named at or below the pin, and no override carrying or naming it (`overrides`).
     /// The descent enters only subtrees holding a run the pin has passed (`Summary::waits`).
     /// Answers its first id and length, and where the search goes on from.
     pub fn purgeable(
@@ -216,7 +217,7 @@ impl Order {
 }
 
 impl Text {
-    /// Purge every dropped run no record standing at or past `pin` can read (§8.3): whether it
+    /// Purge every dropped run no record standing at or past `pin` can read: whether it
     /// purged any.
     pub fn purge(&mut self, pin: u64) -> Result<bool, Error> {
         let mut at = 0;

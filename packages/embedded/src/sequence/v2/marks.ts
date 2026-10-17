@@ -1,15 +1,16 @@
 /**
- * Rich text marks (architecture v2 §4.2): a mark is a framed range of the text with a key and a
- * value; at the head one op per interval, each an assignment over the visible scalars it covers.
+ * Rich text marks (docs/laws/conflicts.md, Marks): a mark is a framed range of the text with a key
+ * and a value; at the head one op per interval, each an assignment over the visible scalars it
+ * covers.
  *
- * The mark view tree holds the maximal stretches of one key and value that render (protocol §2.5):
- * leaves `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)` keyed
- * `scalar(first) ‖ lp(key)`, ordered by (key, rank), so one key's stretches lie together in rank
- * order. Each change finds the keys whose stretches it meets by position (`Shown`: what renders at
- * each scalar, every key at once), then each such key's stretches by one search of the view, works
- * out the stretches it leaves there (split, trimmed, joined) and replaces those leaves, so its cost
- * is the keys it meets, never every key. A rich text is held whole (docs/laws/fields.md), so the
- * positions are read off its stretches once, the first time an insert or a removal asks.
+ * The mark view tree holds the maximal stretches of one key and value that render: leaves
+ * `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)` keyed `scalar(first) ‖ lp(key)`,
+ * ordered by (key, rank), so one key's stretches lie together in rank order. Each change finds the
+ * keys whose stretches it meets by position (`Shown`: what renders at each scalar, every key at
+ * once), then each such key's stretches by one search of the view, works out the stretches it
+ * leaves there (split, trimmed, joined) and replaces those leaves, so its cost is the keys it
+ * meets, never every key. A rich text is held whole (docs/laws/fields.md), so the positions are
+ * read off its stretches once, the first time an insert or a removal asks.
  * `crates/sequence/src/v2/marks.rs` writes the same leaves in the same order.
  */
 import type { Value } from "convex/values";

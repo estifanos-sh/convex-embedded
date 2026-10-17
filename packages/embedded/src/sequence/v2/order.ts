@@ -1,9 +1,9 @@
 /**
- * A sequence container's order tree (architecture v2 §3.1): every placement, live and tombstoned,
- * in the shared order, held as a counted B-tree of runs in pre-order of the origin tree. Sibling
- * order is the sequence itself: a canonical insert goes right after its visible left, which is
- * where a newest child sits, and a purge removes a run in place, so its children keep the slot
- * inherited keys kept for them.
+ * A sequence container's order tree (docs/laws/conflicts.md, Positions): every placement, live and
+ * tombstoned, in the shared order, held as a counted B-tree of runs in pre-order of the origin
+ * tree. Sibling order is the sequence itself: a canonical insert goes right after its visible left,
+ * which is where a newest child sits, and a purge removes a run in place, so its children keep the
+ * slot inherited keys kept for them.
  *
  * The tree is the walker's run tree (`../tree`) over v2's runs: the run-start index to the leaf,
  * the parent-pointer walk for an id's place, run joining, and the lazy delete, retract and `named`
@@ -554,7 +554,9 @@ export class Order {
     );
   }
 
-  /** The first position at or after `from` that no drop took out (FIX 2's read-through). */
+  /**
+   * The first position at or after `from` that no drop took out (a right origin's read-through).
+   */
   undropped(from: number): number {
     return (
       this.find(
@@ -615,10 +617,10 @@ export class Order {
   }
 
   /**
-   * The first dropped run at or past `from` a purge at `pin` may take (§8.3): dropped and named at
-   * or below the pin, and no override carrying or naming it (FIX 3, `overrides`). The descent
-   * enters only subtrees holding a run the pin has passed (`Summary.waits`). Answers where the
-   * search goes on from, and the run's first id and length when it may.
+   * The first dropped run at or past `from` a purge at `pin` may take (docs/laws/retention.md):
+   * dropped and named at or below the pin, and no override carrying or naming it (`overrides`). The
+   * descent enters only subtrees holding a run the pin has passed (`Summary.waits`). Answers where
+   * the search goes on from, and the run's first id and length when it may.
    */
   purgeable(
     from: number,

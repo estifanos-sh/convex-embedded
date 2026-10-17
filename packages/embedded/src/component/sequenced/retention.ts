@@ -7,7 +7,7 @@ import { Pins } from "./pins";
 import { Sweeps } from "./sweeps";
 
 /**
- * What a text keeps (architecture v2 §8.1, §8.4): the newest version at or below its floor, the
+ * What a text keeps (docs/laws/retention.md): the newest version at or below its floor, the
  * floor being the lowest pin, open snapshot and queued record's base, everything past it, and the
  * fold cursors standing at or past the floor. A row the version at `r` replaced is read by no
  * version past `r`, so the rows retired at or below the version the floor stands on, which their
@@ -106,7 +106,7 @@ export class Retention {
   /**
    * Stand a field's floor, moving from `kept` to `floor`, on a version: the newest at or below it,
    * every version below that deleted in the transaction that moves it, so a `B` read below the
-   * floor, which reads the oldest version held, reads the floor's state (§8.3) and never a
+   * floor, which reads the oldest version held, reads the floor's state and never a
    * version whose runs the head has since dropped and purged. Where `meter` leaves versions below,
    * the floor stands on the oldest of them.
    */

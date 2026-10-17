@@ -1,7 +1,7 @@
 use sequence::v2::{EditForm, ListEdit, TextEdit};
 use sequence::{v2, Id, Step, Writer};
 
-/// The ids a `Clock` answer or a reclaim moves (§2.1): each record of the retried suffix mints from
+/// The ids a `Clock` answer or a reclaim moves: each record of the retried suffix mints from
 /// a new first clock, and every id it minted moves with it, from writer `from` to `to` (the same
 /// writer for a `Clock` answer; the fresh replica's for a reclaim). The old ranges are disjoint,
 /// so each id is renamed by one lookup.

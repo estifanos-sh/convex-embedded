@@ -2,11 +2,11 @@ import type { Meter } from "../meter";
 import type { MutationCtx } from "../server";
 
 /**
- * The collection of a replica's record rows its pushes no longer read (protocol §4.2): those below
- * its release point, the lowest counter its device still named pending. A device names every
- * merged or Head'ed record whose entry it has not yet held canonical, and holds one canonical only
- * once the batch that placed it committed, so a record below the point is placed; one still queued
- * (a device that named its pending wrongly) stops the sweep, which never takes a record its
+ * The collection of a replica's record rows its pushes no longer read (docs/laws/component.md):
+ * those below its release point, the lowest counter its device still named pending. A device names
+ * every merged or Head'ed record whose entry it has not yet held canonical, and holds one canonical
+ * only once the batch that placed it committed, so a record below the point is placed; one still
+ * queued (a device that named its pending wrongly) stops the sweep, which never takes a record its
  * sequencer has yet to read. The batch placing the queue row a push moved the point on runs it, as
  * far as its meter leaves room for; a later move takes the rest. It never meets a push: a push
  * reads only the records its device still names, and writes records at or past the point.

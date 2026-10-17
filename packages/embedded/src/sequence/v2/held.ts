@@ -1,8 +1,8 @@
 /**
- * A container's overrides or FIX 4 marks (architecture v2 §3.5), by writer and then by the seq each
- * was placed at: a branch reads only its writer's placed past its floor, and expiry takes a
- * writer's oldest, so neither costs what the other writers hold. A clone shares each writer's
- * list, and either copies a list before it changes it.
+ * A container's overrides or own-authored-delete marks (docs/laws/conflicts.md, Branches), by
+ * writer and then by the seq each was placed at: a branch reads only its writer's placed past its
+ * floor, and expiry takes a writer's oldest, so neither costs what the other writers hold. A clone
+ * shares each writer's list, and either copies a list before it changes it.
  *
  * A branch's floor is the fixpoint of lowering a pin to the least floor among the entries placed
  * past it (`floor`). Beside the entries it keeps each writer's suffix minima: the entries whose
@@ -22,7 +22,7 @@ export interface Track<T> {
   seq(held: T): number;
   /** The floor of the record that placed it. */
   pin(held: T): number;
-  /** The ids it carries or names, which no purge takes while it stands (FIX 3). */
+  /** The ids it carries or names, which no purge takes while it stands (docs/laws/retention.md). */
   names(held: T): readonly (Id | undefined)[];
   /** The same entry, its writer `writer`. */
   with(held: T, writer: Writer): T;

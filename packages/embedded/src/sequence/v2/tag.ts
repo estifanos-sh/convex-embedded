@@ -1,4 +1,4 @@
-/** A placement's tag and an override's target (architecture v2 §3.1). */
+/** A placement's tag and an override's target. */
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
 import type { Id } from "../id";

@@ -1,10 +1,9 @@
 /**
- * What travels (protocol §3.1, §3.3), for every kind, in the one strict codec (`lib/writer.ts`,
- * `lib/reader.ts`): a record's edits, each a change at a container's path, positional against the
- * state the edits before it left; a canonical entry's ops, positional at the canonical state
- * before each and carrying the ids they expect; and the push's answer. A path names a nested
- * container for its life: a map key, or a list item or tree node. `crates/sequence/src/op.rs`
- * writes the same bytes.
+ * What travels, for every kind, in the one strict codec (`lib/writer.ts`, `lib/reader.ts`): a
+ * record's edits, each a change at a container's path, positional against the state the edits
+ * before it left; a canonical entry's ops, positional at the canonical state before each and
+ * carrying the ids they expect; and the push's answer. A path names a nested container for its
+ * life: a map key, or a list item or tree node. `crates/sequence/src/op.rs` writes the same bytes.
  */
 import type { Value } from "convex/values";
 
@@ -70,8 +69,8 @@ export interface Edit {
 
 /**
  * One field a record writes: the field, the canonical seq `S` its edits stand on, and its edits.
- * `cap` (the page answer's capability, §2.3) and `sig` (an author's signature) are reserved:
- * neither changes what the record means, so neither enters its claim.
+ * `cap` (the page answer's capability, docs/laws/disclosure.md) and `sig` (an author's signature)
+ * are reserved: neither changes what the record means, so neither enters its claim.
  */
 export interface Write {
   readonly field: Uint8Array;
@@ -83,11 +82,10 @@ export interface Write {
 
 /**
  * A field's edits, `0x00 count v2edit*` or `0x01 view[32] count edit*`. A text's are resolved
- * identities (architecture v2 §4.1, §7), standing on `base` and the writer's in-flight records,
- * with no view: equal ids on another `B` are the same write (D4). Every other kind's are
- * positional until wave 3 moves it, with the root of the view its device authored them on
- * (canonical(S) and its pending records, §4.4), so a positional edit merges only where the
- * deployment's `B` has that root.
+ * identities (docs/laws/fields.md), standing on `base` and the writer's in-flight records, with no
+ * view: equal ids on another `B` are the same write (docs/laws/fields.md, Merge). Every kind's
+ * edits are resolved; the positional form, with the root of the view its device authored them on,
+ * is decoded but no device authors it (only the store's samples and the wire fixtures write it).
  */
 export type Edits =
   | { readonly kind: "resolved"; readonly edits: readonly Resolved[] }
@@ -149,10 +147,10 @@ export interface HeadOf {
 }
 
 /**
- * What a push answers for one record (§3.1). `merge`, `head`, `none` and `rejected` settle it;
- * `acked` answers a counter at or below what the device acknowledged; `outOfOrder` and `clock`
- * settle nothing and write nothing: the device resends from `readyThrough + 1`, or after
- * advancing its clock past `clock`.
+ * What a push answers for one record (docs/laws/admission.md, Verdict). `merge`, `head`, `none` and
+ * `rejected` settle it; `acked` answers a counter at or below what the device acknowledged;
+ * `outOfOrder` and `clock` settle nothing and write nothing: the device resends from
+ * `readyThrough + 1`, or after advancing its clock past `clock`.
  */
 export type Answer =
   | { readonly kind: "merge"; readonly counter: number }
@@ -208,7 +206,7 @@ function readValue(reader: Reader): Value | undefined {
   return reader.bool() ? reader.value() : undefined;
 }
 
-/** `path := step*`, `step := 0x00 lp(key) | 0x01 item` (§2.1), behind the step count. */
+/** `path := step*`, `step := 0x00 lp(key) | 0x01 item`, behind the step count. */
 export function writePath(out: Bytes, path: Path): void {
   out.count(path.length);
   for (const step of path) {

@@ -1,8 +1,8 @@
 /**
- * What an order-tree node knows of its subtree (architecture v2 §3.1): counts and maxima that a
- * descent prunes by, and the lazy tags a range write leaves on the O(log n) nodes covering it. A
- * child's lazy tags live on its entry in its parent page, so pushing them one level down rewrites
- * only the page a path already rewrites. `crates/sequence/src/v2/summary.rs` is the same.
+ * What an order-tree node knows of its subtree: counts and maxima that a descent prunes by, and the
+ * lazy tags a range write leaves on the O(log n) nodes covering it. A child's lazy tags live on its
+ * entry in its parent page, so pushing them one level down rewrites only the page a path already
+ * rewrites. `crates/sequence/src/v2/summary.rs` is the same.
  */
 import type { Reader } from "../../lib/reader";
 import type { Writer as Bytes } from "../../lib/writer";
@@ -187,7 +187,7 @@ export class Lazy {
    * item out.
    */
   delete: Tag | undefined;
-  /** A retraction covering the subtree; combined by the newest (FIX 1). */
+  /** A retraction covering the subtree; combined by the newest. */
   retract: Tag | undefined;
   named: number;
   shift: number;

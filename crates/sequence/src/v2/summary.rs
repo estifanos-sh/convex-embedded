@@ -1,4 +1,4 @@
-//! What an order-tree node knows of its subtree (architecture v2 §3.1): counts and maxima that a
+//! What an order-tree node knows of its subtree: counts and maxima that a
 //! descent prunes by, and the lazy tags a range write leaves on the O(log n) nodes covering it.
 //! A child's lazy tags live on its entry in its parent page, so pushing them one level down
 //! rewrites only the page a path already rewrites.
@@ -37,7 +37,7 @@ pub struct Lazy {
     /// A delete covering the subtree; combined by the oldest, which is the one that took each
     /// covered item out.
     pub delete: Option<Tag>,
-    /// A retraction covering the subtree; combined by the newest (FIX 1).
+    /// A retraction covering the subtree; combined by the newest.
     pub retract: Option<Tag>,
     pub named: u64,
     pub shift: i64,

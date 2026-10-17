@@ -29,7 +29,7 @@ interface Held {
 }
 
 /**
- * A text's pages as the engine reads and writes them (architecture v2 D13, §8.4): each node
+ * A text's pages as the engine reads and writes them (docs/laws/component.md): each node
  * version is a row at its tree position (`orderPages`, `viewPages`), written at the seq `from` of
  * the version that made it and stamped `until` by the one that replaced it. The engine reads and
  * writes synchronously, so a read is served from the rows fetched before it ran (`fetch`, `load`)
@@ -249,7 +249,7 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   }
 
   /**
-   * File the version's changes in `ids` (D13), piece by piece (`Segments.pieces`): at each order
+   * File the version's changes in `ids`, piece by piece (`Segments.pieces`): at each order
    * leaf page it wrote or replaced, the pieces it holds that the page there before did not are
    * added to their buckets, and the pieces the page held that it no longer does taken out. Each
    * bucket changed is written again as a row of this version, and the row it replaced named in the

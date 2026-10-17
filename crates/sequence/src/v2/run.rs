@@ -1,8 +1,8 @@
-//! One order-tree entry (architecture v2 §3.1): a run of key-consecutive placements with one
+//! One order-tree entry: a run of key-consecutive placements with one
 //! parent and one placing entry. Item `i` of a run is a child of item `i - 1`, so a run is a
 //! chain in the origin tree and its items' depths rise by one. What few runs carry (a move's
-//! item, an override, a retraction, FIX 4 marks) is held apart behind a count, so a page of runs
-//! stays small to copy along a write's path and a copy shares it.
+//! item, an override, a retraction, own-authored-delete marks) is held apart behind a count, so a
+//! page of runs stays small to copy along a write's path and a copy shares it.
 //!
 //! A run keeps no origins: an author's own items are known to every record of its writer, so its
 //! resolved origins are never read, and every other branch derives them from the tree. What drop
@@ -24,7 +24,8 @@ pub struct Extra {
     /// With `under`: the floor of the record that placed the run, which its override stands on.
     pub pin: u64,
     pub retracted: Option<Tag>,
-    /// Per writer, the seq of a placed record of that writer that deleted the run (FIX 4).
+    /// Per writer, the seq of a placed record of that writer that deleted the run
+    /// (docs/laws/conflicts.md, Branches).
     pub authored: Vec<(Writer, u64)>,
     /// The writer whose branch placed the run as its own when its items are another writer's:
     /// a Head written for that writer's record, minted under the record's Head writer.
@@ -54,7 +55,7 @@ pub struct Run {
     pub slope: i8,
     /// The head seq the drop that took the run out of every view was appended at.
     pub dropped: Option<u64>,
-    /// The newest seq a placement made the run readable at (§8.3).
+    /// The newest seq a placement made the run readable at (docs/laws/retention.md).
     pub named: u64,
     pub extra: Option<Arc<Extra>>,
 }

@@ -2,7 +2,7 @@
 //! version, the log, each record as its writer's in-flight records fold it for a later `B`, and
 //! the deployment's half of a record's settlement: its run compiled on `B` and compared with the
 //! device's edits (model A), placed as written or as a Head. Collection drops and purges by the
-//! tombstone rule (§8.2) under a floor of the pins it was told.
+//! tombstone rule (docs/laws/retention.md) under a floor of the pins it was told.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

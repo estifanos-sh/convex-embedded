@@ -1,9 +1,9 @@
-//! A writer's branch (architecture v2 §3.5): the shared order with that writer's unexpired
-//! overrides applied. An overridden run is the root of its shared subtree, and its author's
-//! branch holds that subtree as the newest child of its `under`, right after it: every other
-//! child `under` has was placed before it, since `under` was a tombstone when the run was placed
-//! and tombstones take no canonical children. So the branch is the shared order cut into a few
-//! segments, each a shared interval at a depth offset, and every branch read is the order's own
+//! A writer's branch (docs/laws/conflicts.md, Branches): the shared order with that writer's
+//! unexpired overrides applied. An overridden run is the root of its shared subtree, and its
+//! author's branch holds that subtree as the newest child of its `under`, right after it: every
+//! other child `under` has was placed before it, since `under` was a tombstone when the run was
+//! placed and tombstones take no canonical children. So the branch is the shared order cut into a
+//! few segments, each a shared interval at a depth offset, and every branch read is the order's own
 //! read per segment. A writer with no overrides reads the shared order as it is.
 //!
 //! An override was placed on its record's branch: the writer's overrides placed past that
@@ -63,7 +63,7 @@ impl Track for Override {
 
 impl Override {
     /// The floor `writer`'s branch stands on for a record of floor `pin`: lowered to the floor of
-    /// every override it holds, until it holds none placed on a lower one (§3.5).
+    /// every override it holds, until it holds none placed on a lower one.
     #[must_use]
     pub fn floor(overrides: &Held<Self>, writer: Writer, pin: u64) -> u64 {
         overrides.floor(writer, pin)
@@ -333,7 +333,7 @@ impl Frame {
         })
     }
 
-    /// FIX 2's read-through, in branch order.
+    /// A right origin's read-through of drops, in branch order.
     pub fn undropped(&self, order: &Order, from: u64) -> Result<u64, Error> {
         self.first(order, from, &mut |order, start, end, _| {
             order.find(

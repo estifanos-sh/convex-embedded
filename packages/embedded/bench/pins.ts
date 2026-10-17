@@ -33,8 +33,8 @@ interface Stats {
 type Answer = null | { code: string; refusal: string };
 
 /**
- * The `pins` product check: protocol §6 "Pins" on the notes' plain text, against the private
- * backend `run.ts --venue backend` deployed the bench's application to.
+ * The `pins` product check: the pins of docs/laws/retention.md on the notes' plain text, against
+ * the private backend `run.ts --venue backend` deployed the bench's application to.
  *
  * 1. `refused`: a replica's first pin carrying a capability the deployment never minted is
  *    answered with its refusal (`capabilityForeign`) and pins nothing; the same pin under the

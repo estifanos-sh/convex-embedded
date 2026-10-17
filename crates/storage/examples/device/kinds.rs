@@ -1,9 +1,9 @@
-//! The device field store's gates for every kind but a text (architecture v2 §11, wave 3
-//! lane B): real stores driven through the field store's receivers against an in-process
-//! deployment holding the field as the v2 engine's `Field`. A record's handler is the kinds
-//! harness's application (`apps::mutate`), run by the device on its overlay and by the deployment
-//! on `B`; the deployment's compile of it is the device's edits exactly when they read the same
-//! value, and the record then merges as written, else settles as a Head.
+//! The device field store's gates for every kind but a text: real stores driven through the
+//! field store's receivers against an in-process deployment holding the field as the v2 engine's
+//! `Field`. A record's handler is the kinds harness's application (`apps::mutate`), run by the
+//! device on its overlay and by the deployment on `B`; the deployment's compile of it is the
+//! device's edits exactly when they read the same value, and the record then merges as written,
+//! else settles as a Head.
 //!
 //! - `kinds` (G1, G2, G6): three devices write at in-flight depth `k`, each record's resolution on
 //!   the device compared with the deployment's on its `B`; with events, a snapshot install, a
@@ -522,8 +522,8 @@ impl Deployment {
         Ok((self.seq, pages, tops, root, held))
     }
 
-    /// Drop every tombstone §8.2 allows at the head, as an entry, then purge every dropped run
-    /// the floor and its `named` watermark have passed.
+    /// Drop every tombstone collection allows at the head, as an entry, then purge every dropped
+    /// run the floor and its `named` watermark have passed.
     fn collect(&mut self) {
         let floor = self.floor();
         let low = self

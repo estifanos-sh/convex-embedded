@@ -12,12 +12,12 @@
  *   as `crates/race` `V2` does (`walker/head.ts`);
  * - `v2 marks` counts the pages one rich text batch loads from a head reopened with every page
  *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
- * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the component's text path
- *   over an in-memory deployment that counts every transaction (`walker/component.ts`); with
- *   `EMBEDDED_NAMED_AUDIT=1` every batch is followed by FIX 3's audit of the `tracks` rows, each
- *   dropped run's purge question answered from every writer's rows, from the rows of writers not
- *   loaded and from the order, which must never part (`audited`); it and the modes below built on
- *   it refuse a concurrent trace, whose transactions no device types;
+ * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the
+ *   component's text path over an in-memory deployment that counts every transaction
+ *   (`walker/component.ts`); with `EMBEDDED_NAMED_AUDIT=1` every batch is followed by an audit of
+ *   the `tracks` rows, each dropped run's purge question answered from every writer's rows, from
+ *   the rows of writers not loaded and from the order, which must never part (`audited`); it and
+ *   the modes below built on it refuse a concurrent trace, whose transactions no device types;
  * - `v2 lazyb <size> <edits> <sequential|random|multi|tombstones>...` reads a push's `B` over a text
  *   of each shape at `size` characters while `edits` versions land, and the `ids` rows each lookup
  *   reads (`walker/lazyb.ts`);
@@ -34,13 +34,14 @@
  * - `v2 scale <dir>` runs the quadratics audit's gates, each at `n` and `10n`, over the traces
  *   `crates/sequence/examples/parity.rs scale <dir>` wrote (`walker/scale.ts`);
  * - `v2 transitive` pushes a record whose `B` folds one standing on a floor below its own base,
- *   after that one resolved, and answers whether it merged (§3.5);
+ *   after that one resolved, and answers whether it merged (docs/laws/retention.md, pins);
  * - `v2 replace <records> <call> <trace.json>...` replaces a writer's fold cursor mid-drain and
  *   answers what the replacement wrote and the pages retained before and after collection;
  * - `v2 refold` pushes a record whose `since` names records of its writer placed at or below its
  *   base, one of them a run the head has since dropped and purged, and answers whether it merged;
  * - `v2 below <records> <call> <trace.json>...` has a device push records that stood below the
- *   floor, a call at a time, after the text they read was rewritten, dropped and purged (§8.3);
+ *   floor, a call at a time, after the text they read was rewritten, dropped and purged
+ *   (docs/laws/retention.md);
  * - `v2 kindcost <list|tree|doc> <size>...` seeds a field of each size and counts what one write of
  *   each shape spends reading its `B`, compiling, placing and collecting (`walker/kindcost.ts`);
  * - `v2 kinds3 <kind> <writers> <steps> <every> <seed>...` types a field of another kind through the

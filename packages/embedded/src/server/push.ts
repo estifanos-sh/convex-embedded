@@ -56,8 +56,8 @@ const pushRequestValidator = v.union(
     storageId: v.string(),
     runtime: runtimeRequestValidator,
   }),
-  // A snapshot of a field (protocol §3.4): `open` pins its head under a hold for the device whose
-  // records `pending` are still in flight, and `close` releases it once installed.
+  // A snapshot of a field (docs/laws/pages.md): `open` pins its head under a hold for the device
+  // whose records `pending` are still in flight, and `close` releases it once installed.
   v.object({
     kind: v.literal("open"),
     deployment: v.string(),
@@ -113,7 +113,7 @@ const PUSH = "embedded:push";
 type Ctx = GenericMutationCtx<GenericDataModel>;
 
 /**
- * The hosted endpoint a client pushes through: a device's batch of records (D43), each run in a
+ * The hosted endpoint a client pushes through: a device's batch of records, each run in a
  * subtransaction of its own; the reservation and binding of each file a replica uploads; and the
  * opening and closing of a field's snapshot.
  */
@@ -145,24 +145,24 @@ export class Push {
   }
 
   /**
-   * A device's batch (D43, protocol §4.4): each record runs its replicated mutation once, on the
-   * data the records before it left, in a nested `ctx.runMutation` of its own, so it applies or is
-   * refused alone and the batch commits as if the records ran back to back. Before any runs, one
+   * A device's batch (docs/laws/settlement.md): each record runs its replicated mutation once, on
+   * the data the records before it left, in a nested `ctx.runMutation` of its own, so it applies or
+   * is refused alone and the batch commits as if the records ran back to back. Before any runs, one
    * call answers each record that does not run (a receipt, an acknowledged, out-of-order or
    * clock-refused counter) and reads ahead the `B` of every field each reads, as it stands once the
-   * records before it merged (finding 62). A handler that throws settles its record rejected, which
-   * still spends its counter. Each record runs under what the transaction has left less a refusal's
-   * reserve (`Meter.SETTLE`), and starts only while the transaction holds that reserve and the most
-   * its run can spend before its handler's own reads (`Meter.record`, from the fields it names), as
-   * a segment's read-ahead starts only while it holds a call's load besides; otherwise, or once a
-   * record after the first crosses a Convex limit within it, the call answers the records it ran and
-   * the device sends the rest in the next, so a batch splits at a record boundary. The first record
-   * of a call that cannot fit, or that crosses a limit, is refused `limitExceeded`, since no fresher
-   * transaction would hold it. A record's run starts no nested call past what
-   * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed. The
-   * replica's pins go last, under half of what the call has left, each answered taken or refused
-   * in order. A record answered `reclaimed` or `acked` was pushed by a copy of its device's store
-   * (a store restored from an older copy, §P6): every record after it past the counter the
+   * records before it merged. A handler that throws settles its record rejected, which still spends
+   * its counter. Each record runs under what the transaction has left less a refusal's reserve
+   * (`Meter.SETTLE`), and starts only while the transaction holds that reserve and the most its run
+   * can spend before its handler's own reads (`Meter.record`, from the fields it names), as a
+   * segment's read-ahead starts only while it holds a call's load besides; otherwise, or once a
+   * record after the first crosses a Convex limit within it, the call answers the records it ran
+   * and the device sends the rest in the next, so a batch splits at a record boundary. The first
+   * record of a call that cannot fit, or that crosses a limit, is refused `limitExceeded`, since no
+   * fresher transaction would hold it. A record's run starts no nested call past what Convex reads
+   * before the call's handler (`Meter.guard`), so every crossing is typed. The replica's pins go
+   * last, under half of what the call has left, each answered taken or refused in order. A record
+   * answered `reclaimed` or `acked` was pushed by a copy of its device's store (a store restored
+   * from an older copy, docs/laws/admission.md, Claim): every record after it past the counter the
    * replica is settled through is answered `out-of-order`, writing nothing, so its device sends it
    * again under the fresh replica it takes, and every pin of the writer is released.
    */
@@ -327,9 +327,10 @@ export class Push {
   }
 
   /**
-   * Hand the fold of the call's records `from..to` on to the writer's fold cursors (architecture v2
-   * §2.5), so the reads after them, in this call or the next, fold only the records past them.
-   * Answers the records the cursors then hold: `to`, or `from` when the call has no room for it.
+   * Hand the fold of the call's records `from..to` on to the writer's fold cursors
+   * (docs/laws/fields.md), so the reads after them, in this call or the next, fold only the records
+   * past them. Answers the records the cursors then hold: `to`, or `from` when the call has no room
+   * for it.
    */
   async #fold(
     ctx: Ctx,

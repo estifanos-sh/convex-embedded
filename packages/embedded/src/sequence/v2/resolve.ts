@@ -1,10 +1,10 @@
 /**
- * Positions on `B` to identities, and a framed range back to the identities it names (architecture
- * v2 §2.1, D12). A range is two ids and the frame it is read in: exactly the items visible in its
- * record's `B` between them. At the head, or on a later `B`, it names the items between them that
- * the record knew and that still render, split into maximal intervals by the items it did not know
- * (concurrent ones, which a delete leaves and a mark does not cover). The branches show one visible
- * order, so the shared order answers. `crates/sequence/src/v2/resolve.rs` is the same.
+ * Positions on `B` to identities, and a framed range back to the identities it names
+ * (docs/laws/fields.md). A range is two ids and the frame it is read in: exactly the items visible
+ * in its record's `B` between them. At the head, or on a later `B`, it names the items between them
+ * that the record knew and that still render, split into maximal intervals by the items it did not
+ * know (concurrent ones, which a delete leaves and a mark does not cover). The branches show one
+ * visible order, so the shared order answers. `crates/sequence/src/v2/resolve.rs` is the same.
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
@@ -146,9 +146,9 @@ export class Resolve {
   }
 
   /**
-   * The runs between `first` and `last` in the writer's branch that the record knew rendering at its
-   * base and that another entry took out since: what its delete names though it is a no-op here
-   * (FIX 4). Shared positions, a range a run.
+   * The runs between `first` and `last` in the writer's branch that the record knew rendering at
+   * its base and that another entry took out since: what its delete names though it is a no-op here
+   * (docs/laws/conflicts.md, Branches). Shared positions, a range a run.
    */
   passed(frame: Frame, first: Spot, last: Spot): (readonly [number, number])[] {
     const [low, high] = Resolve.#ends(frame, first, last);

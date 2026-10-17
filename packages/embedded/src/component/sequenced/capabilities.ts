@@ -21,14 +21,14 @@ export type CapabilityCode = (typeof CAPABILITY_CODES)[number];
 /** A capability as an answer hands it: the seq it names, and its seal. */
 export const capabilityValidator = v.object({ seq: v.number(), cap: v.string() });
 
-/** Bytes a capability or a handle keeps of its seal (§2.3). */
+/** Bytes a capability or a handle keeps of its seal. */
 const SEAL = 16;
 
 /**
- * The deployment's capabilities and handles (protocol §2.3): `cap(I, F, s)` names what a page or
- * feed answer disclosed of field `F` to identity `I` at seq `s`, and `handle(R, c)` a replica's
- * settled record. Each is the deployment's keyed seal, so none can be forged and none names
- * anything another identity, field or replica could spend.
+ * The deployment's capabilities and handles (docs/laws/disclosure.md): `cap(I, F, s)` names what a
+ * page or feed answer disclosed of field `F` to identity `I` at seq `s`, and `handle(R, c)` a
+ * replica's settled record. Each is the deployment's keyed seal, so none can be forged and none
+ * names anything another identity, field or replica could spend.
  */
 export class Capabilities {
   #caps: Hasher | undefined;

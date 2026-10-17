@@ -1,7 +1,8 @@
-//! One sequence's placements, whatever they place (architecture v2 §3.1, §4.1, §4.3): the order
-//! tree with its writers' overrides and FIX 4 marks. A text's scalars and a list's or tree's
-//! placements are each placed here the one way, by `FugueMax` on the writer's branch, and a range
-//! of them selected the one way, by head intervals; what a placement renders is its container's.
+//! One sequence's placements, whatever they place: the order
+//! tree with its writers' overrides and own-authored-delete marks. A text's scalars and a list's or
+//! tree's placements are each placed here the one way, by `FugueMax` on the writer's branch, and a
+//! range of them selected the one way, by head intervals; what a placement renders is its
+//! container's.
 
 use crate::error::Error;
 use crate::id::Id;
@@ -86,7 +87,7 @@ impl Lane<'_> {
     }
 
     /// Insert `run` where `placement` puts it, with its owner and its author's override when it
-    /// is the writer's own, then raise `named` over what it can be read through (§8.3).
+    /// is the writer's own, then raise `named` over what it can be read through.
     pub fn insert(
         &mut self,
         placement: &Placement,
@@ -126,7 +127,7 @@ impl Lane<'_> {
         })
     }
 
-    /// Raise `named` to `seq` (§8.3) on what the placement at `at` can be read through: its
+    /// Raise `named` to `seq` on what the placement at `at` can be read through: its
     /// resolved origins, the tombstones between it and the next visible item, and its override's
     /// target. Each is one lazy raise.
     fn name(
@@ -187,7 +188,8 @@ impl Lane<'_> {
 
     /// A selection's range, its ends standing at `ends`, expanded into the intervals it takes
     /// here; the writer's own selection also marks what it names that another entry took out
-    /// since its base (FIX 4), and answers those placements' shared positions.
+    /// since its base (docs/laws/conflicts.md, Branches), and answers those placements' shared
+    /// positions.
     pub fn select(
         &mut self,
         range: &Range,

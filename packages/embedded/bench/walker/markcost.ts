@@ -1,10 +1,10 @@
 /**
- * What a rich text's batch reads on the deployment (architecture v2 §4.2, §11 "coordinator": per-batch
- * reads flat in the document): a rich text of `n` scalars holding a mark every tenth scalar (keys `b`
- * and `i` in turn) under one stretch of `u` over all of it is persisted and reopened with every page
- * unloaded, as a batch opens the head. One record is then placed that inserts inside a stretch,
- * marks a span and deletes across a stretch's end, in the middle of the text, and the pages it
- * loaded are counted. They must stay flat as `n` and the marks grow tenfold.
+ * What a rich text's batch reads on the deployment (per-batch reads flat in the document): a rich
+ * text of `n` scalars holding a mark every tenth scalar (keys `b` and `i` in turn) under one
+ * stretch of `u` over all of it is persisted and reopened with every page unloaded, as a batch
+ * opens the head. One record is then placed that inserts inside a stretch, marks a span and deletes
+ * across a stretch's end, in the middle of the text, and the pages it loaded are counted. They must
+ * stay flat as `n` and the marks grow tenfold.
  */
 import type { Change } from "../../src/sequence/op";
 import { Writer } from "../../src/sequence/id";

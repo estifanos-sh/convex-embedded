@@ -1,11 +1,11 @@
 /**
- * Collection in the v2 parity race (architecture v2 §8.2, §8.3), as `walker/v2.ts` and
+ * Collection in the v2 parity race (docs/laws/retention.md), as `walker/v2.ts` and
  * `crates/sequence/examples/parity/v2.rs` run it at the head: a tombstone whose delete and `named`
  * watermark the floor (every device's pin) has passed is dropped by an entry of its own, which
- * every device applies, unless a record still in flight names it (an origin or a delete's end:
- * §8.2's rule 2) or it lies in the gap after an in-flight insert's left, where that insert's
- * derived right origin can lie once placed, and a dropped run the floor and its `named` watermark have passed is purged at
- * the head unless an override carries it or names it (FIX 3). Devices never purge.
+ * every device applies, unless a record still in flight names it (an origin or a delete's end) or
+ * it lies in the gap after an in-flight insert's left, where that insert's derived right origin can
+ * lie once placed, and a dropped run the floor and its `named` watermark have passed is purged at
+ * the head unless an override carries it or names it. Devices never purge.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Id } from "../../src/sequence/id";

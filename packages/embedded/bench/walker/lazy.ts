@@ -2,9 +2,9 @@
  * The head as the deployment holds it, beside the race's in-memory head (`walker/v2.ts`): persisted
  * at seeded batch ends into a page store, reopened from its tops with every page unloaded, and each
  * placement run on a clone and run again once the page it signalled for is loaded (the component's
- * loop, `arch/v2-interface.md` "tsflat"). Its `ids` are kept as the component keeps them: each
- * order leaf page written files its runs' first ids under its position, and a leaf retired drops
- * them. Every op it places and every root it reads must equal the in-memory head's.
+ * loop). Its `ids` are kept as the component keeps them: each order leaf page written files its
+ * runs' first ids under its position, and a leaf retired drops them. Every op it places and every
+ * root it reads must equal the in-memory head's.
  */
 import { EmbeddedInvariantError } from "../../src/lib/error";
 import type { Id } from "../../src/sequence/id";

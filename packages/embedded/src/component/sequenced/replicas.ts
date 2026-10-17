@@ -22,12 +22,12 @@ export interface Claimed {
 }
 
 /**
- * A replica's admission (§P6, §4.4): one row holding its cursor, its clock and the counter its
- * device last acknowledged, and a document a receipt its device has not, so settling a record
- * writes its own receipt and never the others in flight. A push names the newest counter whose
- * answer its device holds (`acked`); the receipts through it retire. A record writes any number
- * of fields, and none: a mutation that writes no collaborative field is a record of no field,
- * admitted in the replica's one counter like any other.
+ * A replica's admission (docs/laws/admission.md): one row holding its cursor, its clock and the
+ * counter its device last acknowledged, and a document a receipt its device has not, so settling a
+ * record writes its own receipt and never the others in flight. A push names the newest counter
+ * whose answer its device holds (`acked`); the receipts through it retire. A record writes any
+ * number of fields, and none: a mutation that writes no collaborative field is a record of no
+ * field, admitted in the replica's one counter like any other.
  */
 export class Replicas {
   /** The release point this push moved the replica's to, when it moved it. */
@@ -77,8 +77,8 @@ export class Replicas {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: `a push names mutation ${pushed.push.mutationId} for record ${record.counter}`,
       });
-    // A replica writes only as the writer its replica id derives (§2.1), so no push admits,
-    // clocks or settles another replica's records.
+    // A replica writes only as the writer its replica id derives (docs/laws/admission.md, Writer),
+    // so no push admits, clocks or settles another replica's records.
     if (Writer.replica(pushed.push.replicaId).hex !== new Writer(Bytes.of(writer)).hex)
       throw new ConvexError({
         code: "EMBEDDED_INVALID_ARGUMENT",

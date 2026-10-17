@@ -1,10 +1,10 @@
 /**
- * Collection (architecture v2 §8): a drop takes tombstones out of every view at its seq, a purge
- * takes a dropped run's bytes out once nothing retained or placed later can read it, and expiry
- * clears a writer's overrides and FIX 4 marks once its pin reaches them. Which runs qualify is the
- * caller's rule (§8.2, the `named` watermark, FIX 3); these are the writes.
- * `crates/sequence/src/v2/collect.rs` is the same (`Order::drop_run`, `Order::purge`,
- * `Text::expire`).
+ * Collection (docs/laws/retention.md): a drop takes tombstones out of every view at its seq, a
+ * purge takes a dropped run's bytes out once nothing retained or placed later can read it, and
+ * expiry clears a writer's overrides and own-authored-delete marks once its pin reaches them. Which
+ * runs qualify is the caller's rule (the `named` watermark, and no override carrying or naming the
+ * run); these are the writes. `crates/sequence/src/v2/collect.rs` is the same (`Order::drop_run`,
+ * `Order::purge`, `Text::expire`).
  */
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
@@ -35,9 +35,9 @@ export class Collect {
   }
 
   /**
-   * Purge the dropped items `first..first + len`, consecutive in one run, by contraction (§8.3):
-   * the items they parent take their place under their parent, their subtree rises by as many
-   * levels, and they leave. Origins naming them stay as they were.
+   * Purge the dropped items `first..first + len`, consecutive in one run, by contraction: the items
+   * they parent take their place under their parent, their subtree rises by as many levels, and
+   * they leave. Origins naming them stay as they were.
    */
   static purge(this: void, order: Order, first: Id, len: number): void {
     const spot = order.locate(first);
@@ -74,7 +74,7 @@ export class Collect {
     }
   }
 
-  /** Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5). */
+  /** Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached. */
   static expire(this: void, text: Text, writer: Writer, pin: number): number {
     return text.expire(writer, pin);
   }

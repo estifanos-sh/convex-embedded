@@ -1,10 +1,10 @@
 /**
- * Model A end to end on the v2 field, in one process (protocol §2.2, §4.2, §4.4; architecture v2
- * §4.7): devices author resolved records on their overlay (their canonical field with their
- * pending records folded on), and a deployment builds each record's `B` (the version at its base
- * with its writer's records past it folded on), runs the handler there, compiles the run's write
- * on `B`, places the record as authored when the compile is its edits byte for byte and the run's
- * own compile as a Head otherwise, expires each writer's overrides at its pin and collects at the
+ * Model A end to end on the v2 field, in one process (docs/laws/fields.md, docs/laws/retention.md):
+ * devices author resolved records on their overlay (their canonical field with their pending
+ * records folded on), and a deployment builds each record's `B` (the version at its base with its
+ * writer's records past it folded on), runs the handler there, compiles the run's write on `B`,
+ * places the record as authored when the compile is its edits byte for byte and the run's own
+ * compile as a Head otherwise, expires each writer's overrides at its pin and collects at the
  * floor. Devices apply the feed: their own records and Heads on their branch, every other entry by
  * its ids, each checked against the entry's root. `crates/sequence/examples/kinds/sim.rs` is the
  * same.
@@ -242,8 +242,9 @@ export class Deployment {
   }
 
   /**
-   * Drop every tombstone §8.2 allows at the head, as an entry, then purge every dropped run the
-   * floor and its `named` watermark have passed: the drops' entry, when there are any.
+   * Drop every tombstone docs/laws/retention.md allows at the head, as an entry, then purge every
+   * dropped run the floor and its `named` watermark have passed: the drops' entry, when there are
+   * any.
    */
   collect(): Entry | undefined {
     const floor = this.#floor();

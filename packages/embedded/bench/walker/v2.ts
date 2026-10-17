@@ -1,18 +1,19 @@
 /**
- * The v2 engine's parity driver (architecture v2 §11 G14), the TypeScript half of
+ * The v2 engine's parity driver (G14), the TypeScript half of
  * `crates/sequence/examples/parity.rs v2`: a trace's transactions are typed by `writers` devices in
  * turn, each a record resolved on its device's `B` (its canonical copy with its in-flight records
  * folded), and the sequencer places a device's oldest record at the head whenever it holds `k` in
  * flight, after which that device learns the head. Every entry's canonical ops, the head's view
  * root and every device's convergence are printed as one JSON line per trace, so the two ports and
- * the Rust port's WebAssembly build are held to one digest. Beside the head, a `Shadow` places every
- * record as the deployment does, from pages it reopens at seeded batch ends and loads as placement
- * asks; `lazy` counts the ops, roots and text it parted from the head on. A rich replay (`rich`)
- * types the same trace into a rich text and marks a span after every third transaction, by one rule
- * both ports share (`Race.marking`), so the marks are held to the same digests. With `reclaims`,
- * the device about to type every `reclaims`-th transaction is reclaimed first (§3.5): it takes a
- * fresh writer, which its records in flight move to, and the head (and its shadow) and the device
- * give the fresh writer the old one's frame, so a device reclaimed again chains its writers.
+ * the Rust port's WebAssembly build are held to one digest. Beside the head, a `Shadow` places
+ * every record as the deployment does, from pages it reopens at seeded batch ends and loads as
+ * placement asks; `lazy` counts the ops, roots and text it parted from the head on. A rich replay
+ * (`rich`) types the same trace into a rich text and marks a span after every third transaction, by
+ * one rule both ports share (`Race.marking`), so the marks are held to the same digests. With
+ * `reclaims`, the device about to type every `reclaims`-th transaction is reclaimed first
+ * (docs/laws/retention.md): it takes a fresh writer, which its records in flight move to, and the
+ * head (and its shadow) and the device give the fresh writer the old one's frame, so a device
+ * reclaimed again chains its writers.
  */
 import { readFileSync } from "node:fs";
 

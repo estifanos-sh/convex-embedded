@@ -1,10 +1,10 @@
-//! Placement by `FugueMax` (`YjsMod`, `arch/spike-summary/vendor/sequence/src/rlanes.rs` `insert`)
+//! Placement by `FugueMax` (`YjsMod`)
 //! on a writer's branch: the scan from the item after the left origin up to the right origin
 //! passes only what the record could not know (placed after its base by another writer), and
 //! stops at the first item it knows. An item a drop at or before the base took out is absent
-//! from the record and passed over; a right origin reads through every drop (FIX 2). An item of
-//! another writer reads its origins from the branch's tree: its left is its parent, its right the
-//! first item placed before it that follows its subtree.
+//! from the record and passed over; a right origin reads through every drop
+//! (docs/laws/retention.md). An item of another writer reads its origins from the branch's tree:
+//! its left is its parent, its right the first item placed before it that follows its subtree.
 //!
 //! The scan's tie-break on placement order never decides here: a record is integrated after every
 //! entry its scan can meet, and its own earlier items are known, so the item being placed always

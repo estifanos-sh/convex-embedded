@@ -34,7 +34,7 @@ export interface Resumed<D extends QueryCtx["db"]> {
 }
 
 /**
- * A writer's fold cursor of a text (architecture v2 §2.5): its `B` at a base with its pending
+ * A writer's fold cursor of a text (docs/laws/fields.md): its `B` at a base with its pending
  * records through a counter folded, as a root over the rows the fold changed, which live in the
  * writer's own space (`fold:<writer>`) at `FOLD` past that counter, every other row read from the
  * shared tree. A push call its meter cut writes it, so the next resumes from it and folds only its
@@ -102,9 +102,10 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       base,
     );
     // The record's floor is the lowest of its base and the floors of the records it folds, each
-    // placed at its own (§3.5). Those floors fall from the first of `O` to the last, but for a
-    // record that resolved between two authorings, so the two ends bound it from above: a record
-    // below the floor is known before its `O` is read, and one above it reads `O` whole anyway.
+    // placed at its own (docs/laws/retention.md). Those floors fall from the first of `O` to the
+    // last, but for a record that resolved between two authorings, so the two ends bound it from
+    // above: a record below the floor is known before its `O` is read, and one above it reads `O`
+    // whole anyway.
     const bound = Math.min(
       cursor?.pin ?? base,
       ...(await this.#ends(writer, start, span.counter, mates)),
@@ -121,12 +122,12 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
           pin,
         };
     }
-    // Below the floor the log no longer holds what the record and its folds stood on: they stand
-    // on the floor's state (§8.3), each at the floor at least, so no frame reads through a run the
-    // head has since dropped and purged. canonical(stand) already holds the writer's records placed
-    // at or below it, so only those it lacks fold: a batch-mate, one still queued, or one placed
-    // past it. A cursor written below the floor stands at it, so a later call standing at the same
-    // floor folds on from it.
+    // Below the floor the log no longer holds what the record and its folds stood on: they stand on
+    // the floor's state (docs/laws/retention.md), each at the floor at least, so no frame reads
+    // through a run the head has since dropped and purged. canonical(stand) already holds the
+    // writer's records placed at or below it, so only those it lacks fold: a batch-mate, one still
+    // queued, or one placed past it. A cursor written below the floor stands at it, so a later call
+    // standing at the same floor folds on from it.
     const held = cursor !== undefined && cursor.pin === stand ? cursor : undefined;
     const from = await this.#lacking(
       writer,
@@ -189,7 +190,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /**
    * For a writer a reclaim gave its replica, the entries the writers it succeeded placed past
    * `base`, in order, as they placed them: the records its device held pending when it authored
-   * the record, which its `B` folds first (§3.5). A writer a reclaim retired places nothing more,
+   * the record, which its `B` folds first. A writer a reclaim retired places nothing more,
    * so its placements past the base are read whole, and then the log rows at them; its `B` takes no
    * cursor.
    */

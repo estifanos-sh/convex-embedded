@@ -24,7 +24,7 @@ export interface Filed {
 }
 
 /**
- * The id index's segments (architecture v2 D13, `ids`): the clocks of each writer an order leaf
+ * The id index's segments (docs/laws/component.md, `ids`): the clocks of each writer an order leaf
  * page holds, coalesced across its runs, and how a segment is filed. A segment's level is set by
  * its length, `64^level ≤ len < 64^(level+1)` (the last level taking every longer one), and it is
  * cut at its level's buckets, `64^(level+1)` clocks wide, so a segment is at most two pieces below

@@ -111,10 +111,10 @@ class Device {
 }
 
 /**
- * The component's text-free path over an in-memory deployment (wave 3): devices on the v2 `Field`
- * author records by the write law, push them through `Base` and `Compile`, and the sequencer
- * places them with `Composite`; each device learns the log as a feed delivers it, its own entries
- * placed as its own and every other applied. Every device must end on the head's value and root.
+ * The component's text-free path over an in-memory deployment: devices on the v2 `Field` author
+ * records by the write law, push them through `Base` and `Compile`, and the sequencer places them
+ * with `Composite`; each device learns the log as a feed delivers it, its own entries placed as its
+ * own and every other applied. Every device must end on the head's value and root.
  */
 export class Kinds3 {
   readonly deployment = new Deployment();

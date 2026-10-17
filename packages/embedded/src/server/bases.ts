@@ -16,11 +16,11 @@ interface Held {
 }
 
 /**
- * A mutation's reads of collaborative fields (protocol §4.2): each field's `B`, read once and kept
- * for the write that compiles against it, from what a batch's prepare read ahead (the fields the
- * device's run read, at the seqs it read them) or from the component when the run first reads a
- * field. A read of a row builds every field of it; a field written but never read (a blind patch)
- * is read alone when its write compiles, so a write with no read stands on the same `B` as a
+ * A mutation's reads of collaborative fields (docs/laws/fields.md, Base): each field's `B`, read
+ * once and kept for the write that compiles against it, from what a batch's prepare read ahead (the
+ * fields the device's run read, at the seqs it read them) or from the component when the run first
+ * reads a field. A read of a row builds every field of it; a field written but never read (a blind
+ * patch) is read alone when its write compiles, so a write with no read stands on the same `B` as a
  * read-then-write and reads no other field of its row.
  */
 export class Bases implements Source {

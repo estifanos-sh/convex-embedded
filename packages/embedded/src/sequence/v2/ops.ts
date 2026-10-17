@@ -1,10 +1,10 @@
 /**
- * The record and canonical forms of every kind (architecture v2 §4, §7): an edit or op names its
- * container by its path (`step*`, protocol §2.1; the field's root is the empty path, so a text's
- * bytes are a container varint of 0, as before), then its kind's form. A record's edits are resolved
+ * The record and canonical forms of every kind (docs/laws/fields.md): an edit or op names its
+ * container by its path (`step*`; the field's root is the empty path, so a text's bytes are a
+ * container varint of 0, as before), then its kind's form. A record's edits are resolved
  * identities; an entry's ops are id form, with ranks gone from the wire. A drop
- * (`0x0F count (first u64(len))*`) takes id runs out of every view at its entry's seq (§8.3).
- * `crates/sequence/src/v2/ops.rs` is the same.
+ * (`0x0F count (first u64(len))*`) takes id runs out of every view at its entry's seq
+ * (docs/laws/retention.md). `crates/sequence/src/v2/ops.rs` is the same.
  */
 import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
@@ -69,7 +69,7 @@ export class Edit {
     return reader.refuse("an edit");
   }
 
-  /** The ids it mints in the record's one walk (§7). */
+  /** The ids it mints in the record's one walk (`mint.ts`). */
   get minted(): number {
     const form = this.form;
     if (form.kind === "text") return Text.minted(form.edit);

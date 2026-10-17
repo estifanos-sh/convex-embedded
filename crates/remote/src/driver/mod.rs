@@ -50,7 +50,7 @@ const RECEIVE_DRAIN_LIMIT: usize = 4;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
 const DOWNLOAD_DRAIN_LIMIT: usize = 4;
 
-/// The pull subscription a client publishes (§11 D3): the query `fn(args)` the server re-runs to
+/// The pull subscription a client publishes: the query `fn(args)` the server re-runs to
 /// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so the
 /// client publishes exact query descriptors rather than a client-computed range.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,7 +59,7 @@ pub struct RemoteSubscription {
     pub pull_fn: String,
     /// The query's args after validator-derived local ids have been translated to hosted ids.
     pub pull_args: Value,
-    /// TS-authoritative retained-result cache key (Cut 7 §1/§14), stored verbatim by the pull apply.
+    /// TS-authoritative retained-result cache key, stored verbatim by the pull apply.
     pub result_cache_key: String,
     pub cursor: Option<RemoteCursor>,
     /// Where the device pinned the query's page end, as `{ boundary }`: past the boundary row, or

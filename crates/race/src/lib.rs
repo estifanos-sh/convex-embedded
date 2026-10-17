@@ -8,7 +8,7 @@ mod wasm;
 use sequence::v2::{EditForm, Mint, Placing, Text, TextEdit};
 use sequence::{Change, Writer};
 
-/// One text field on the v2 engine (`arch/architecture-v2.md`): each patch a record of the one
+/// One text field on the v2 engine: each patch a record of the one
 /// writer resolved at the head (its `B`) and placed there, as the sequencer places a record whose
 /// base is the head. Its update is the record's resolved edits.
 pub struct V2 {

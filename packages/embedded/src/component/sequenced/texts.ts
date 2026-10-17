@@ -29,8 +29,9 @@ export interface Walked {
 }
 
 /**
- * A text's version as a hosted read, a snapshot and the field's counts read it (architecture v2
- * §3.2, §5.2): its value from its view's leaves, its root from its view's top, and its pages.
+ * A text's version as a hosted read, a snapshot and the field's counts read it
+ * (docs/laws/component.md): its value from its view's leaves, its root from its view's top, and its
+ * pages.
  */
 export class Texts {
   /** Which text a field of `kind` is, plain or rich, both on the v2 engine; none for another kind. */
@@ -132,11 +133,11 @@ export class Texts {
    * One answer page of a snapshot of the version at `seq` whose trees' tops are `tops`, from
    * `after`: its pages in depth-first order, at most `snapshotPages` of them and stopping past
    * `snapshotBytes`, each `key ‖ page`, and where the next answer goes on. An order page keeps only
-   * the overrides and FIX 4 marks the writer `writer` (hex) authored (its own, its Heads', read
-   * through its container's aliases): nothing another writer authored is disclosed (§3.5). The
-   * walk's place is the index it stands at in each list of pages on its path down from `tops`,
-   * each list `below` the page before it, so an answer reads the pages it returns and the path
-   * above the first, never the tree again.
+   * the overrides and own-authored-delete marks the writer `writer` (hex) authored (its own, its
+   * Heads', read through its container's aliases): nothing another writer authored is disclosed
+   * (docs/laws/conflicts.md, Branches). The walk's place is the index it stands at in each list of
+   * pages on its path down from `tops`, each list `below` the page before it, so an answer reads
+   * the pages it returns and the path above the first, never the tree again.
    */
   static async snapshot(
     this: void,

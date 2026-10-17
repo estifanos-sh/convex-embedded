@@ -1,11 +1,11 @@
-//! Lists, trees and their moves (architecture v2 §4.3–§4.5): each sibling list (a list's one, a
-//! tree's one per parent node) is an order tree of placements and a view tree of the items they
-//! render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)` for
-//! a tree node. A placement is keyed by its item's id (a first placement) or by the id its move
-//! minted (D11), a moved item's placements chained in placement order (`next`) from its first,
+//! Lists, trees and their moves (docs/laws/conflicts.md, Placements): each sibling list (a list's
+//! one, a tree's one per parent node) is an order tree of placements and a view tree of the items
+//! they render, `0x03 ‖ item(id) ‖ slot` for a list and `0x04 ‖ item(id) ‖ slot ‖ tree(children)`
+//! for a tree node. A placement is keyed by its item's id (a first placement) or by the id its move
+//! minted, a moved item's placements chained in placement order (`next`) from its first,
 //! which names its newest (`latest`). A retraction tags its placements lazily (`retractTag`); a
 //! tree node's flag is its newest placement's, and a descendant is retracted only when a law reads
-//! it (FIX 1).
+//! it.
 //!
 //! The sequencer's laws run once a record's edits have placed: an item placed again after it was
 //! retracted is taken out, an item a retraction named that a concurrent move placed elsewhere is
@@ -259,8 +259,8 @@ impl ListOp {
 /// A sibling list a persist wrote: its parent, its tops and the pages its entry holds.
 pub type Persisted = (Option<Id>, Roots, Option<Inline>);
 
-/// One sibling list: its placements' order tree with its writers' overrides and FIX 4 marks, and
-/// the view tree of the items they render.
+/// One sibling list: its placements' order tree with its writers' overrides and own-authored-delete
+/// marks, and the view tree of the items they render.
 #[derive(Clone, Debug)]
 pub struct Sibling {
     /// The node it is the children of; none for a list, or a tree's root list.
@@ -490,7 +490,7 @@ impl List {
     }
 
     /// Whether a node above `item` has been collected: a node retracted past every record's
-    /// reach takes every node under it out of reach with it (§8.6).
+    /// reach takes every node under it out of reach with it.
     pub fn orphan(&self, item: &Id) -> Result<bool, Error> {
         let mut seen = HashSet::new();
         let mut at = *item;
@@ -535,7 +535,7 @@ impl List {
         Ok(false)
     }
 
-    /// Whether `item` is retracted, and by which flag: its newest placement's own, or (FIX 1) a
+    /// Whether `item` is retracted, and by which flag: its newest placement's own, or a
     /// node's above it whose flag is newer than every placement on the way up to it.
     pub fn retracted(&self, item: &Id) -> Result<Option<Tag>, Error> {
         let (mut parent, spot) = self.tail(item)?;
@@ -551,7 +551,7 @@ impl List {
             if !seen.insert(node) {
                 break;
             }
-            // A node collection took out was retracted past every record's reach (§8.6), and
+            // A node collection took out was retracted past every record's reach, and
             // every node under it with it.
             if !self.holds(&node) {
                 return Ok(Some(Tag::default()));
@@ -899,10 +899,10 @@ impl List {
         Ok(out)
     }
 
-    /// The laws a record's placements leave (protocol §3.3): its placements of retracted items
-    /// and the other placements of the items it retracted taken out with their subtrees, its
-    /// moved items' superseded placements taken out, and at the head a tree move that closes a
-    /// cycle put back where it stood.
+    /// The laws a record's placements leave (docs/laws/conflicts.md, Placements): its placements of
+    /// retracted items and the other placements of the items it retracted taken out with their
+    /// subtrees, its moved items' superseded placements taken out, and at the head a tree move that
+    /// closes a cycle put back where it stood.
     pub fn settle(
         &mut self,
         settle: &Settle,
@@ -1245,7 +1245,7 @@ impl List {
             let order = &mut self.sibling(parent).order;
             order.insert_after(cursor.as_ref(), run)?;
             // The left is the run's parent, which any branch reads as its left origin, so its
-            // `named` rises to the placement, as the sequencer's raise did (§8.3).
+            // `named` rises to the placement, as the sequencer's raise did.
             if let Some(total) = named {
                 order.tag(
                     total,
@@ -1380,8 +1380,8 @@ impl List {
         Ok(Digest::root(&parts.0))
     }
 
-    /// A reclaim (§3.5) of every sibling list: `Lane::reclaim`, and the lists made later read it
-    /// too.
+    /// A reclaim (docs/laws/retention.md) of every sibling list: `Lane::reclaim`, and the lists
+    /// made later read it too.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
         for slot in 0..self.lists.len() {
             self.lists[slot].lane().reclaim(from, to);
@@ -1414,7 +1414,7 @@ impl List {
     }
 
     /// Drop placements `first..first + len` at head seq `seq`, each stretch of them one sibling
-    /// list holds together on its own (§8.3).
+    /// list holds together on its own.
     pub fn drop_ids(&mut self, first: &Id, len: u32, seq: u64) -> Result<(), Error> {
         let parent = self.holder(first)?;
         let order = &mut self.sibling(parent).order;
@@ -1449,7 +1449,7 @@ impl List {
     }
 
     /// Purge, in every sibling list, each dropped run no record standing at or past `pin` can
-    /// read (§8.3), but an item's first placement that names its newest while that stands.
+    /// read, but an item's first placement that names its newest while that stands.
     pub fn collect(&mut self, pin: u64) -> Result<bool, Error> {
         let mut purged = false;
         for slot in 0..self.lists.len() {
@@ -1473,7 +1473,7 @@ impl List {
         Ok(purged)
     }
 
-    /// Whether any sibling list holds `writer`'s overrides or FIX 4 marks.
+    /// Whether any sibling list holds `writer`'s overrides or own-authored-delete marks.
     #[must_use]
     pub fn keeps(&self, writer: Writer) -> bool {
         self.siblings().any(|sibling| {
@@ -1482,7 +1482,7 @@ impl List {
         })
     }
 
-    /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every
+    /// Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in every
     /// sibling list holding any.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let mut gone = 0;

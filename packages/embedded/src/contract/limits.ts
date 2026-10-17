@@ -58,21 +58,21 @@ export const LIMITS_DECLARATION = {
   searchResults: 1024,
   searchFilters: 8,
   /**
-   * The sequenced protocol's bound on one record: the edits it carries across its fields (spec
-   * §2.4, `K`).
+   * The sequenced protocol's bound on one record: the edits it carries across its fields
+   * (docs/laws/fields.md).
    */
   recordCommands: 256,
   /**
-   * The sequencer's declared bounds (protocol §3.4, §4.2), which no transaction metric decides:
+   * The sequencer's declared bounds (docs/laws/retention.md), which no transaction metric decides:
    * Convex's one-second execution limit and an action's life are not in `getTransactionMetrics`.
    * `sequencerBatch`: records one batch mutation places at most; on a cloud deployment a batch of
    * 16 ran about 160 ms, half of it fixed, and at 32 ten typists hold with batches at most
-   * 290–551 ms (findings 37, 38). `sequencerListing`: queue documents one listing query reads, so
-   * a backlog never runs a listing past its time (finding 55: no listing came near it).
+   * 290–551 ms. `sequencerListing`: queue documents one listing query reads, so a backlog never
+   * runs a listing past its time (no measured listing came near it).
    * `sequencerRelay`: batches one driver action starts before it hands over to a fresh one, well
    * inside an action's life at ~150 ms a batch. `snapshotPages` and `snapshotBytes`: what one
    * snapshot answer page carries, so a device stages a bounded page whatever the field's size
-   * (finding 31: 6.0 MB peak heap installing a million characters, against 146 MB unbounded).
+   * (measured: 6.0 MB peak heap installing a million characters, against 146 MB unbounded).
    * `copyRebase`: span bytes the text copy holds before it writes a new base, however short the
    * text, so a short text is not rewritten whole every few batches. `copySpan`: level L−1 spans
    * one level-L span composes, so a cover reads fewer than `copySpan` spans a level.

@@ -1,11 +1,12 @@
-//! Model A end to end on the v2 field, in one process (protocol §2.2, §4.2, §4.4; architecture
-//! v2 §4.7): devices author resolved records on their overlay (their canonical field with their
-//! pending records folded on), and a deployment builds each record's `B` (the version at its base
-//! with its writer's records past it folded on), runs the handler there, compiles the run's write
-//! on `B`, places the record as authored when the compile is its edits byte for byte and the
-//! run's own compile as a Head otherwise, expires each writer's overrides at its pin and collects
-//! at the floor. Devices apply the feed: their own records and Heads on their branch, every other
-//! entry by its ids, each checked against the entry's root. `bench/walker/sim.ts` is the same.
+//! Model A end to end on the v2 field, in one process (docs/laws/fields.md,
+//! docs/laws/retention.md): devices author resolved records on their overlay (their canonical field
+//! with their pending records folded on), and a deployment builds each record's `B` (the version at
+//! its base with its writer's records past it folded on), runs the handler there, compiles the
+//! run's write on `B`, places the record as authored when the compile is its edits byte for byte
+//! and the run's own compile as a Head otherwise, expires each writer's overrides at its pin and
+//! collects at the floor. Devices apply the feed: their own records and Heads on their branch,
+//! every other entry by its ids, each checked against the entry's root. `bench/walker/sim.ts` is
+//! the same.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -296,8 +297,8 @@ impl Deployment {
         self.pins.values().copied().min().unwrap_or(0)
     }
 
-    /// Drop every tombstone §8.2 allows at the head, as an entry, then purge every dropped run
-    /// the floor and its `named` watermark have passed: the drops' entry, when there are any.
+    /// Drop every tombstone collection allows at the head, as an entry, then purge every dropped
+    /// run the floor and its `named` watermark have passed: the drops' entry, when there are any.
     pub(crate) fn collect(&mut self) -> Result<Option<Entry>, Error> {
         let floor = self.floor();
         let low = self

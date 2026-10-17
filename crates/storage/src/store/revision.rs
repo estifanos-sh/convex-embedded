@@ -345,7 +345,8 @@ impl Txn<'_> {
         }) = image
         {
             // The push names the collaborative fields its write wrote, whose values the field
-            // store renders at the write's record while it is pending (§2.7); every other field
+            // store renders at the write's record while it is pending (docs/laws/settlement.md,
+            // Archive); every other field
             // the row holds is rendered as the device holds it now.
             let mut value = value.clone();
             if let value::Value::Object(fields) = &mut value {

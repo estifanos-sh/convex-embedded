@@ -40,14 +40,14 @@ export class Least {
 }
 
 /**
- * A text's standing overrides and FIX 4 marks as rows of their own (architecture v2 §3.5,
- * `tracks`), a row an entry: a placement loads the writers it places and those its floor expires
- * into its text's index (`Held`), each entry it read once, and asks the rest only what reads
- * across every writer, through `Outside`: whether any names a run's ids, and their least floor.
- * Its publish writes the entries the batch added and deletes those it took, so a batch costs the
- * entries it changes and the writers it touches, never every writer's. Only entries placed at or
- * below `version` are read, which is what a `B` at that version stood among; an entry a floor has
- * expired no `B` at or past that floor reads.
+ * A text's standing overrides and own-authored-delete marks as rows of their own
+ * (docs/laws/component.md, `tracks`), a row an entry: a placement loads the writers it places and
+ * those its floor expires into its text's index (`Held`), each entry it read once, and asks the
+ * rest only what reads across every writer, through `Outside`: whether any names a run's ids, and
+ * their least floor. Its publish writes the entries the batch added and deletes those it took, so a
+ * batch costs the entries it changes and the writers it touches, never every writer's. Only entries
+ * placed at or below `version` are read, which is what a `B` at that version stood among; an entry
+ * a floor has expired no `B` at or past that floor reads.
  *
  * The rows are the entries themselves, and `#named` in `Held` counts the two ids each override
  * names: the indexes on `first` and `under` answer exactly what it would hold for the writers not

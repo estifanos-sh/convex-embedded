@@ -1,4 +1,4 @@
-//! The sequenced protocol's engine (`arch/protocol.md` v27), apart from the store: the v2 engine
+//! The sequenced protocol's engine, apart from the store: the v2 engine
 //! (`v2`: one persistent state per collaborative field, placement by `FugueMax` with the log
 //! sequence as the tie-break); model A's write law for every collaborative kind over Convex values
 //! (`diff`); the digest grammar; the wire messages in the one strict codec; and a record's claim.

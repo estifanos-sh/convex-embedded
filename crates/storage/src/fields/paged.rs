@@ -22,7 +22,7 @@ fn refused(refusal: &Refusal) -> sequence::Error {
     sequence::Error::Store(format!("a field's page: {refusal}"))
 }
 
-/// A plain text's pages as one operation reads and writes them (architecture v2 §6.1): rows of
+/// A plain text's pages as one operation reads and writes them: rows of
 /// `[FieldOrder]` and `[FieldView]` under the field's generation, each at its page's key. What the
 /// operation writes is readable at once and staged with its other writes. A row the trees stop
 /// reaching is listed in `[FieldGone]` under the version that stopped it, never deleted in the

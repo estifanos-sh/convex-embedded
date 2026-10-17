@@ -1,19 +1,19 @@
-//! The v2 engine's parity driver (`arch/architecture-v2.md` §11 G14), the Rust half of
+//! The v2 engine's parity driver (gate G14), the Rust half of
 //! `packages/embedded/bench/walker/v2.ts`: a trace's transactions are typed by `writers` devices
 //! in turn, each a record resolved on its device's `B` (its canonical copy with its in-flight
 //! records folded), and the sequencer places a device's oldest record at the head whenever it
 //! holds `k` in flight, after which that device learns the head. Every entry's canonical ops, the
 //! head's view root and every device's convergence are printed as one JSON line per trace. After
-//! every eighth placement the head collects at the floor every device's pin holds (§8.2, §8.3):
-//! the tombstones it has passed are dropped by an entry of their own, which every device applies,
-//! unless a record still in flight names them (an origin or a delete's end: §8.2's rule 2) or they
-//! lie in the gap after an in-flight insert's left, where its derived right origin can lie, and
-//! the dropped runs it and their `named` watermark have passed are purged at the head unless
-//! an override carries or names them (FIX 3). Devices never purge. `walker/collect.ts` is the same.
+//! every eighth placement the head collects at the floor every device's pin holds
+//! (docs/laws/retention.md): the tombstones it has passed are dropped by an entry of their own,
+//! which every device applies, unless a record still in flight names them (an origin or a delete's
+//! end) or they lie in the gap after an in-flight insert's left, where its derived right origin can
+//! lie, and the dropped runs it and their `named` watermark have passed are purged at the head
+//! unless an override carries or names them. Devices never purge. `walker/collect.ts` is the same.
 //! A rich replay types the same trace into a rich text and marks a span after every third
 //! transaction, by the rule `walker/v2.ts` `Race.marking` shares, so the marks are held to the same
 //! digests. With `reclaims`, the device about to type every `reclaims`-th transaction is reclaimed
-//! first (§3.5): it takes a fresh writer, which its records in flight move to, and the head and the
+//! first: it takes a fresh writer, which its records in flight move to, and the head and the
 //! device give the fresh writer the old one's frame, so a device reclaimed again chains its
 //! writers.
 

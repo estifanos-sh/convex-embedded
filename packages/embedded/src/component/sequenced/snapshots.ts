@@ -3,9 +3,9 @@ import { Capabilities } from "./capabilities";
 import type { Head } from "./fields";
 
 /**
- * The snapshot holds a device pages through (protocol §3.4), each under its own capability: one a
- * replica and field, so a replica's open replaces the hold its earlier open of the field left, and
- * a retried or abandoned open pins nothing past the replica's next.
+ * The snapshot holds a device pages through (docs/laws/pages.md), each under its own capability:
+ * one a replica and field, so a replica's open replaces the hold its earlier open of the field
+ * left, and a retried or abandoned open pins nothing past the replica's next.
  */
 export class Snapshots {
   constructor(private readonly db: QueryCtx["db"]) {}

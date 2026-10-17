@@ -1,10 +1,11 @@
 /**
- * Map, set, count and cell (architecture v2 §4.6): a view tree only, one leaf a key or member
- * (protocol §2.5's grammar: map `0x05 ‖ lp(key) ‖ slot` keyed `lp(key)` in the key's byte order,
- * set `0x06 ‖ lp(memberKey) ‖ val(member)` keyed by the member's index key), replaced on its path,
- * and a count's or cell's root over its one slot. Their records and ops are the same forms and mean
- * the same on any `B`, but a count's: a record carries its difference, an op the count it reaches.
- * `crates/sequence/src/v2/keyed.rs` is the same (its `Map` is `Mapping` here, its `Set` `Members`).
+ * Map, set, count and cell (docs/laws/conflicts.md, Keyed slots): a view tree only, one leaf a key
+ * or member (the visible digest's grammar: map `0x05 ‖ lp(key) ‖ slot` keyed `lp(key)` in the key's
+ * byte order, set `0x06 ‖ lp(memberKey) ‖ val(member)` keyed by the member's index key), replaced
+ * on its path, and a count's or cell's root over its one slot. Their records and ops are the same
+ * forms and mean the same on any `B`, but a count's: a record carries its difference, an op the
+ * count it reaches. `crates/sequence/src/v2/keyed.rs` is the same (its `Map` is `Mapping` here, its
+ * `Set` `Members`).
  */
 import type { Value } from "convex/values";
 

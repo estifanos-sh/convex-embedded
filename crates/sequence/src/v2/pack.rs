@@ -1,4 +1,4 @@
-//! A stored order page's runs, packed against each other (architecture v2 §8.4): a page names its
+//! A stored order page's runs, packed against each other: a page names its
 //! writers once, and each run spells its ids, depth and tags as differences from the run before
 //! it, so a run of a fragmented text costs a few bytes rather than its ids' 50. Only a stored leaf
 //! page is packed; a run crossing the wire keeps `Run::write`.

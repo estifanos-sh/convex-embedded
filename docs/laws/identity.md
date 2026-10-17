@@ -4,8 +4,8 @@ Ids are opaque and scoped to one field. A writer is a namespace byte and a 16-by
 replica's, `0x02` the deployment's. A scalar, list item or tree node is its writer and that
 writer's clock (`Id`), minted in order from the record's `clock`; a path names a nested container
 for its life: a map key, or a list item or tree node. Every op carries the ids it expects (an
-insert's left neighbour, a delete's, mark's or unplace's first and last), and applies only where
-they hold, so no op lands by position alone.
+insert's or a placement's left neighbour, a delete's, mark's or retraction's first and last, an
+unplace's target), and applies only where they hold, so no op lands by position alone.
 
 - Containers: a document's nested containers are its schema's, made with the field; a list item's
   or tree node's is made by the op that places the item, under its id, and kept for the field's
@@ -36,8 +36,9 @@ they hold, so no op lands by position alone.
 - Owner: a replica writes every field as one writer, `0x01 ‖ H(author, lp(replicaId))` cut to 16
   bytes (`Writer::replica`), which names no deployment, so a store authors before it learns one: its
   one counter numbers its records and its one clock names the scalars and items they mint, across
-  its fields. The deployment's writers (`0x02`) name Head outcomes and hosted writes, and no replica
-  writes as one. A replica's owner is its root, the replica id its partition was first minted
+  its fields. The deployment's writers (`0x02`) name Head outcomes, hosted writes, drops (the
+  deployment's own writer) and the cycle law's reverts (`Writer::revert`), and no replica writes as
+  one. A replica's owner is its root, the replica id its partition was first minted
   with, which a reclaim's fresh replica id keeps (`ReplicaRecord`, `Replica::root`); a push
   carries both ids (`replicaId`, `replicaRoot`). The first insert under an id prefix binds the
   prefix to the owner of the replica that inserted it (`minters`), and a replay claiming an id
@@ -144,12 +145,12 @@ they hold, so no op lands by position alone.
   would cross one is `limitExceeded` and lands nothing, in a device's mutation and in the
   deployment's compile of its run alike. Only a write is measured: a value concurrent writes merge
   past a bound, each within it, renders as merged. A record whose counter or clock would pass
-  2^53 − 1, which the deployment holds exactly, is `limitExceeded` too. A record's write of a field is logged as one row of its batch's log page, one Convex document: its entry (the ops placed, none larger than the edits they place) and its edits, a text's inserted text held once, in the entry, and read back from it wherever the record form is replayed. A write whose row, measured Convex's way with every key and envelope a row takes, could pass `documentBytes` on a page of its own is `limitExceeded` with nothing written, checked by one function in each language (`Logged`, `crates/sequence/src/logged.rs`, `src/sequence/logged.ts`) when the device authors the record and when the deployment compiles a run or a hosted write, so it binds before `fits` at the edge (a plain text of ASCII passes up to 1,048,075 characters). A batch places records while its log page stays within `documentBytes` and the next record waits for the next batch; the runs its drops take are cut to the room left; and a first record whose placed row still passes it, which only an interval a placement splits can cause, is refused as a Head that writes nothing (D12). A feed answers whole log pages, the first always, and a next one while twice its page's bytes keep the answer within a function's 16 MiB result (`functionResultBytes`). A row is one Convex document, held to Convex's own document
+  2^53 − 1, which the deployment holds exactly, is `limitExceeded` too. A record's write of a field is logged as one row of its batch's log page, one Convex document: its entry (the ops placed, none larger than the edits they place) and its edits, a text's inserted text held once, in the entry, and read back from it wherever the record form is replayed. A write whose row, measured Convex's way with every key and envelope a row takes, could pass `documentBytes` on a page of its own is `limitExceeded` with nothing written, checked by one function in each language (`Logged`, `crates/sequence/src/logged.rs`, `src/sequence/logged.ts`) when the device authors the record and when the deployment compiles a run or a hosted write, so it binds before `fits` at the edge (a plain text of ASCII passes up to 1,048,075 characters). A batch places records while its log page stays within `documentBytes` and the next record waits for the next batch; the runs its drops take are cut to the room left; and a first record whose placed row still passes it, which only an interval a placement splits can cause, is refused as a Head that writes nothing ("Fields", Refusal). A feed answers whole log pages, the first always, and a next one while the answer holds at most the entries its device asked for, within one Convex array (`arrayItems`), twice its pages' bytes stay within a function's 16 MiB result (`functionResultBytes`), and the call's meter can read another page. A row is one Convex document, held to Convex's own document
   limits measured Convex's way (`fits` is the projection's bound alone): its size by convex-js
   `getDocumentSize` and convex-backend `size.rs` (a scalar's marker, 9 bytes a number or int64,
   text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
-  the `_id` the deployment gives the row, at most 1 MiB (`src/lib/size.ts`, and the binding's
-  `sized` in Rust, which agree). Every hosted id of one table has its table number's length (31
+  the `_id` the deployment gives the row, at most 1 MiB (`DocumentSize`, `src/lib/size.ts` and
+  `crates/storage/src/types/size.rs`, which agree). Every hosted id of one table has its table number's length (31
   to 37 characters, `lib/table.ts`). A device reads it off the rows the deployment answers: a
   page or settlement carrying a row of the table at snapshot `at` shows the length of the
   incarnation live then, and the device keeps the length the latest snapshot showed and measures

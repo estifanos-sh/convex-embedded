@@ -1,4 +1,4 @@
-//! The v2 engine (`arch/architecture-v2.md`): one persistent state per collaborative field, the
+//! The v2 engine: one persistent state per collaborative field, the
 //! same on the deployment and the device. Each sequence container keeps an order tree (every
 //! placement in the shared order, tombstones included, with each writer's few overrides), and
 //! every container a view tree (its visible leaves and their content, hashed content-defined).
@@ -12,7 +12,7 @@
 //! - `order`, `view`: the two trees.
 //! - `frame`: a writer's branch, the shared order with its overrides spliced in.
 //! - `integrate`, `resolve`: placement by `FugueMax`, and positions on `B` to identities
-//!   (framed ranges, FIX 4), expanded at the head into intervals.
+//!   (framed ranges), expanded at the head into intervals.
 //! - `ops`, `mint`: the record and canonical forms, and the one mint walk.
 //! - `collect`: drop, purge with contraction, and expiry by pin.
 //! - `text`, `marks`, `list`, `tree`, `keyed`: the kinds.

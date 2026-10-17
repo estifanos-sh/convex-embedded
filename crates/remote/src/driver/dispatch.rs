@@ -1,5 +1,5 @@
-//! The push lane (protocol §4.4, D43): the replica's queued mutations, each with its record, sent
-//! as one `embedded:push` batch call while nothing it sent awaits the feed, and each answer
+//! The push lane (docs/laws/settlement.md): the replica's queued mutations, each with its record,
+//! sent as one `embedded:push` batch call while nothing it sent awaits the feed, and each answer
 //! settled in counter order.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -95,8 +95,8 @@ pub(crate) struct PushLane {
     acked: Option<u64>,
     /// The counter, as the device keeps it, through which the deployment settled a replica a push
     /// of which it answered reclaimed or acked: a copy of this store pushed under this replica
-    /// (a store restored from an older copy of itself, §P6). Once every record through it is
-    /// answered, the store takes a fresh replica and the rest go under it.
+    /// (a store restored from an older copy of itself, docs/laws/retention.md). Once every record
+    /// through it is answered, the store takes a fresh replica and the rest go under it.
     reclaimed: Option<u64>,
     /// The records past what the last call answered go at once, ahead of the feed: a split at a
     /// record boundary, a resend from `readyThrough + 1`, or a record authored again past a clock.
@@ -639,7 +639,7 @@ impl PushLane {
 
     /// Send the next batch: every queued mutation with its record, once no call is on the wire,
     /// no snapshot is being installed, the feeds have reached what the last refusal or install
-    /// waits for, and nothing sent awaits its entries through the feed (author on send, §4.4),
+    /// waits for, and nothing sent awaits its entries through the feed,
     /// unless the last call left a remainder.
     pub(crate) async fn dispatch(
         &mut self,

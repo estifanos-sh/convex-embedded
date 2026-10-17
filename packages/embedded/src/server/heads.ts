@@ -16,8 +16,9 @@ export interface Held {
   /** What it renders, each id inside it as the field holds it: a row's lineage id; a field built. */
   readonly value?: Value;
   /**
-   * What a page that reads it discloses (§3.6): the seq it stands at, and its capability; neither
-   * for a field the read did not build once it has started, which a page holds as a manifest.
+   * What a page that reads it discloses (docs/laws/disclosure.md): the seq it stands at, and its
+   * capability; neither for a field the read did not build once it has started, which a page holds
+   * as a manifest.
    */
   readonly seq?: number;
   readonly cap?: string;
@@ -43,8 +44,8 @@ export interface Source {
 }
 
 /**
- * Hosted reads as a query or a page reads them (protocol §3.6): every collaborative field at its
- * head, the value of each the read builds, with the seq and capability the page discloses to
+ * Hosted reads as a query or a page reads them (docs/laws/component.md): every collaborative field
+ * at its head, the value of each the read builds, with the seq and capability the page discloses to
  * `identity`.
  */
 export class Heads implements Source {

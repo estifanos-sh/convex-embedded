@@ -1,11 +1,11 @@
 /**
- * A push's `B` over a text near the value bound (architecture v2 §2.1, D13): a text typed in one of
- * four shapes up to `size` characters, every version persisted through the component's own store
- * into an in-memory deployment that counts every transaction (`deployment.ts`), then `edits` more
- * versions, one an edit, collected as the floor trails the head. Every tenth edit a `B` at a recent
- * version is read and its run's write compiled, each one transaction, and ids of the head are
- * looked up at versions trailing it: one JSON line a shape, with what the reads spent and the most
- * `ids` rows one lookup read, early and late, which must not grow with the edits.
+ * A push's `B` over a text near the value bound (docs/laws/fields.md): a text typed in one of four
+ * shapes up to `size` characters, every version persisted through the component's own store into an
+ * in-memory deployment that counts every transaction (`deployment.ts`), then `edits` more versions,
+ * one an edit, collected as the floor trails the head. Every tenth edit a `B` at a recent version
+ * is read and its run's write compiled, each one transaction, and ids of the head are looked up at
+ * versions trailing it: one JSON line a shape, with what the reads spent and the most `ids` rows
+ * one lookup read, early and late, which must not grow with the edits.
  */
 import { Id, Writer } from "../../src/sequence/id";
 import { Mint } from "../../src/sequence/v2/mint";

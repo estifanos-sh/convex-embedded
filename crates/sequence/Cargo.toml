@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The sequenced protocol's engine (`arch/protocol.md` v27): Eg-walker's replay, model A's write law, compile and merge for every collaborative kind, canonical entries by visible rank, and the visible digest, held line for line to `packages/embedded/src/sequence`"
+description = "The sequenced protocol's engine: Eg-walker's replay, model A's write law, compile and merge for every collaborative kind, canonical entries by visible rank, and the visible digest, held line for line to `packages/embedded/src/sequence`"
 
 [lints]
 workspace = true

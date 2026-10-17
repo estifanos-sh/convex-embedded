@@ -17,7 +17,7 @@ import { Standing } from "./standing";
 import { type Held, Tracks } from "./tracks";
 
 /**
- * `B`'s order as a push's compile reads it (architecture v2 §2.1, `Branch.frame`): the version its
+ * `B`'s order as a push's compile reads it (docs/laws/fields.md, `Branch.frame`): the version its
  * branch stands on, the fold space it read (its writer's cursor's, or none), its top, the order
  * pages the branch changed or read from that space (keyed at `FRAME`), its overrides and marks,
  * and its aliases. Every other page is the version's or the fold space's, read by its exact key as

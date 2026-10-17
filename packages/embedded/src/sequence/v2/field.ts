@@ -1,5 +1,5 @@
 /**
- * A field (architecture v2 §4.7): its schema's containers, each held by a handle its path resolves
+ * A field (docs/laws/fields.md): its schema's containers, each held by a handle its path resolves
  * to once, and nested in its parent's slot by its root. A map's nested keys are made with the map,
  * and a list item's or tree node's map with the placement that first places the item, kept for the
  * field's life whether the item renders or not. A container that changes marks the slots above it
@@ -186,14 +186,14 @@ export class Field implements Base {
   #directory = View.of(0, "directory");
   #owner: object = {};
   /**
-   * The sequence containers that may hold a tombstone, a dropped run, an override or a FIX 4 mark:
-   * joined by a change, left once collection or expiry finds one holding none, so they visit what
-   * history holds, never every container.
+   * The sequence containers that may hold a tombstone, a dropped run, an override or an
+   * own-authored-delete mark: joined by a change, left once collection or expiry finds one holding
+   * none, so they visit what history holds, never every container.
    */
   #history = new Starts();
   /**
-   * Each writer's sequence containers that may hold its overrides or FIX 4 marks: joined by its own
-   * placement, left once its expiry finds one holding none.
+   * Each writer's sequence containers that may hold its overrides or own-authored-delete marks:
+   * joined by its own placement, left once its expiry finds one holding none.
    */
   #holding = new Map<string, { readonly writer: Writer; readonly handles: Starts }>();
   /** The containers changed since they were last written. */
@@ -362,7 +362,7 @@ export class Field implements Base {
     this.#changed.set(handle, 1);
   }
 
-  /** `writer` may hold overrides or FIX 4 marks in `handle`. */
+  /** `writer` may hold overrides or own-authored-delete marks in `handle`. */
   #hold(handle: number, writer: Writer): void {
     let held = this.#holding.get(writer.hex);
     if (held === undefined)
@@ -630,7 +630,10 @@ export class Field implements Base {
     return [];
   }
 
-  /** Purge every dropped run no record standing at or past `pin` can read (§8.3), in every sequence container. */
+  /**
+   * Purge every dropped run no record standing at or past `pin` can read (docs/laws/retention.md),
+   * in every sequence container.
+   */
   purge(pin: number): void {
     for (const handle of this.#history.keys()) {
       const body = this.#node(handle).body;
@@ -643,9 +646,9 @@ export class Field implements Base {
   }
 
   /**
-   * The drops §8.2 allows at the head, one op a sequence container: every scalar or placement taken
-   * out (deleted, or retracted) at or below both `floor` and `low` (the oldest base a queued record
-   * stands on), in a run no placement past the floor names.
+   * The drops docs/laws/retention.md allows at the head, one op a sequence container: every scalar
+   * or placement taken out (deleted, or retracted) at or below both `floor` and `low` (the oldest
+   * base a queued record stands on), in a run no placement past the floor names.
    */
   drops(floor: number, low: number): Op[] {
     const out: Op[] = [];
@@ -725,8 +728,8 @@ export class Field implements Base {
   }
 
   /**
-   * Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every sequence
-   * container.
+   * Clear `writer`'s overrides and own-authored-delete marks its pin `pin` has reached, in every
+   * sequence container.
    */
   expire(writer: Writer, pin: number): number {
     let gone = 0;
@@ -758,7 +761,10 @@ export class Field implements Base {
     return gone;
   }
 
-  /** A reclaim (§3.5): the fresh writer `to` takes `from`'s frame in every sequence container. */
+  /**
+   * A reclaim (docs/laws/retention.md): the fresh writer `to` takes `from`'s frame in every
+   * container.
+   */
   reclaim(from: Writer, to: Writer): void {
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       const kind = this.#held(handle).body.kind;
@@ -1012,7 +1018,10 @@ export class Field implements Base {
     return field;
   }
 
-  /** File every sequence container an open finds holding history, and each writer whose overrides or FIX 4 marks it holds. */
+  /**
+   * File every sequence container an open finds holding history, and each writer whose overrides or
+   * own-authored-delete marks it holds.
+   */
   #index(): void {
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       const body = this.#held(handle).body;

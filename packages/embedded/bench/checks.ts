@@ -63,9 +63,9 @@ import { Verdict } from "./verdict";
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the
  *   device, so a read of it waits or is refused rather than answering empty (`unread.ts`).
- * - `pins`: protocol §6's pins: a first pin refused for its capability holds nothing and one taken
- *   holds the floor until released, and a cleared device's retired replica releases its pins
- *   (`pins.ts`).
+ * - `pins`: docs/laws/retention.md's pins: a first pin refused for its capability holds nothing and
+ *   one taken holds the floor until released, and a cleared device's retired replica releases its
+ *   pins (`pins.ts`).
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
  *   copy already spent: the deployment answers it reclaimed, the device takes a fresh replica and
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).

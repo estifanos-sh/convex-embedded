@@ -6,7 +6,7 @@ import { recordClaim } from "../../sequence/claim";
 import type { Record } from "../../sequence/op";
 import { Bytes } from "./bytes";
 
-/** What a push carries of the mutation a record ran (protocol §3.1), which its claim names. */
+/** What a push carries of the mutation a record ran, which its claim names. */
 export const envelopeValidator = v.object({
   deployment: v.string(),
   replicaId: v.string(),
@@ -27,9 +27,10 @@ export const envelopeValidator = v.object({
 export type Envelope = Infer<typeof envelopeValidator>;
 
 /**
- * A record's claim (protocol §P6): the engine's `record-claim` digest (`recordClaim`) of the record
- * and the push's envelope, each `Bytes(x)` part the shipped strict codec's encoding of its value,
- * so a resend of one counter with other content is told apart from a resend of the same.
+ * A record's claim (docs/laws/admission.md, Claim): the engine's `record-claim` digest
+ * (`recordClaim`) of the record and the push's envelope, each `Bytes(x)` part the shipped strict
+ * codec's encoding of its value, so a resend of one counter with other content is told apart from a
+ * resend of the same.
  */
 export class Claim {
   static of(this: void, push: Envelope, record: Record): string {

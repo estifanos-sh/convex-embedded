@@ -15,7 +15,7 @@ import { Segments } from "./segments";
 export const stoodValidator = v.array(v.object({ field: v.string(), needs: v.number() }));
 
 /**
- * A field's versions (architecture v2 §3.3, `versions`): one a batch, by seq. A version is
+ * A field's versions (docs/laws/component.md, `versions`): one a batch, by seq. A version is
  * immutable, so each row is read once a `Tops`, found again by the seq asked for or its own.
  */
 export class Tops {
@@ -43,11 +43,11 @@ export class Tops {
   }
 
   /**
-   * Read, in the caller's transaction, the version each `B` of `stood` stands on at its oldest:
-   * the newest at or below its `needs`, or the oldest held. Every version such a `B` reads is at
-   * or past it, and a floor deletes versions oldest first, so only a floor passing it changes the
-   * `B` (§8.3); a batch adds versions past its head only. A read-ahead read on a snapshot, which
-   * conflicts with nothing, so still retries its push then, and on nothing else.
+   * Read, in the caller's transaction, the version each `B` of `stood` stands on at its oldest: the
+   * newest at or below its `needs`, or the oldest held. Every version such a `B` reads is at or
+   * past it, and a floor deletes versions oldest first, so only a floor passing it changes the `B`
+   * (docs/laws/retention.md); a batch adds versions past its head only. A read-ahead read on a
+   * snapshot, which conflicts with nothing, so still retries its push then, and on nothing else.
    */
   static async stood(this: void, db: QueryCtx["db"], stood: Infer<typeof stoodValidator>) {
     await Promise.all(stood.map(({ field, needs }) => new Tops(db, field).seq(needs)));
@@ -99,7 +99,7 @@ export class Tops {
     readonly rich: boolean;
   }> {
     // A seq below the floor (a record whose device's pin never landed) is read at the oldest
-    // version kept, where it resolves to what the field still holds (§8.3).
+    // version kept, where it resolves to what the field still holds (docs/laws/retention.md).
     const row = await this.row(seq);
     if (row.roots === undefined)
       throw new EmbeddedInvariantError(`sequencer: ${this.field}'s version is no text's`);

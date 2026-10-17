@@ -1,7 +1,8 @@
-//! The sequenced protocol's wire fixtures (`wire` contract, D28): fixed messages of every form,
-//! written by the shipped codec, and the digests both languages derive, one line each as
-//! `name hex`. `scripts/generate.ts` digests this output; `bench/walker.ts frames` prints the same lines
-//! from the TypeScript port, so a codec or digest the two ports part on shows as a line.
+//! The sequenced protocol's wire fixtures (`wire` contract, docs/laws/contracts.md): fixed messages
+//! of every form, written by the shipped codec, and the digests both languages derive, one line
+//! each as `name hex`. `scripts/generate.ts` digests this output; `bench/walker.ts frames` prints
+//! the same lines from the TypeScript port, so a codec or digest the two ports part on shows as a
+//! line.
 
 use sequence::v2::{
     self, Content, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm,
@@ -506,8 +507,7 @@ fn main() {
         Err(_) => println!("head.resolved refused"),
     }
     // Every other kind's v2 forms, each in a container of its own, named by its path: a map's
-    // key, or a key under a tree node, what a record and an entry carry once every kind is
-    // resolved (wave 3).
+    // key, or a key under a tree node, what a record and an entry carry for every kind.
     let path = |at: u32| -> sequence::Path {
         if at % 2 == 1 {
             vec![Step::Key(format!("c{at}"))]

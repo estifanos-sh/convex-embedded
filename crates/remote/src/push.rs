@@ -1,5 +1,5 @@
-//! A device's batch push (protocol §3.1, D43): the records it sends in one `embedded:push` call,
-//! each beside the mutation that authored it, and the deployment's answer for each.
+//! A device's batch push (docs/laws/settlement.md): the records it sends in one `embedded:push`
+//! call, each beside the mutation that authored it, and the deployment's answer for each.
 
 use sequence::Record;
 use storage::push::Image;
@@ -52,7 +52,8 @@ impl RuntimeWireIdentity {
     }
 }
 
-/// One queued local mutation: what its record travels with, everything its claim names (§P6),
+/// One queued local mutation: what its record travels with, everything its claim names
+/// (docs/laws/admission.md, Claim),
 /// and what the deployment's run of it must match or answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushEnvelope {
@@ -555,9 +556,9 @@ impl RejectionCode {
     }
 }
 
-/// How the deployment answered one record (protocol §3.1). `Merge`, `Head` and `None` apply the
-/// mutation: merged as authored, its run's write sequenced under the deployment's writer, or its
-/// run writing no collaborative field. The rest settle nothing.
+/// How the deployment answered one record (docs/laws/admission.md, Verdict). `Merge`, `Head` and
+/// `None` apply the mutation: merged as authored, its run's write sequenced under the deployment's
+/// writer, or its run writing no collaborative field. The rest settle nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Merge,

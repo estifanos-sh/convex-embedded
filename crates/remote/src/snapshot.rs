@@ -1,6 +1,6 @@
-//! A collaborative field's snapshot (protocol §3.4): `open` through `embedded:push` pins the head
-//! under a hold and answers which of the opener's pending records it holds, each `read` through
-//! `embedded:pull` is one answer page of it, and `close` releases the hold once installed.
+//! A collaborative field's snapshot (docs/laws/pages.md): `open` through `embedded:push` pins the
+//! head under a hold and answers which of the opener's pending records it holds, each `read`
+//! through `embedded:pull` is one answer page of it, and `close` releases the hold once installed.
 
 use crate::{
     codec::Object,
@@ -41,7 +41,7 @@ pub(crate) struct Snapshot<'a> {
 impl Snapshot<'_> {
     /// `open`, naming every record the replica holds pending in the field: the deployment answers
     /// each its batch placed at or below the pinned seq. It is exact because each pending record's
-    /// push went before it on the replica's one session, which runs them in order (f.39).
+    /// push went before it on the replica's one session, which runs them in order.
     pub(crate) fn open(
         &self,
         deployment: &str,

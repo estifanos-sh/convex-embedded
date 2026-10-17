@@ -1,8 +1,8 @@
 /**
- * Identities (protocol §2.1): a writer is a namespace byte and a 16-byte author id, and an id
- * (a scalar, a list item or tree node, a record) is its writer and a u64 of that writer's: its
- * clock, or its counter. An application reads a list item's or tree node's id as `_id`, the 25
- * bytes in base64url without padding. `crates/sequence/src/id.rs` is the same.
+ * Identities (docs/laws/identity.md, Owner and Widths): a writer is a namespace byte and a 16-byte
+ * author id, and an id (a scalar, a list item or tree node, a record) is its writer and a u64 of
+ * that writer's: its clock, or its counter. An application reads a list item's or tree node's id as
+ * `_id`, the 25 bytes in base64url without padding. `crates/sequence/src/id.rs` is the same.
  */
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -80,8 +80,9 @@ export class Writer {
 
 /**
  * `writer ‖ u64be(clock)`: an element named by its writer's clock, which the writer's replica
- * advances by one for each scalar or item it mints, across its records and fields (§2.1, finding
- * 12), so a typed run is id-consecutive; or a record named by its writer's counter.
+ * advances by one for each scalar or item it mints, across its records and fields
+ * (docs/laws/identity.md, Owner), so a typed run is id-consecutive; or a record named by its
+ * writer's counter.
  */
 export class Id {
   constructor(

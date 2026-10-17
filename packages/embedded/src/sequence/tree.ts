@@ -1,9 +1,9 @@
 /**
- * A counted B+tree of runs: the v2 order tree (architecture v2 §3.1) is this tree over its own run
- * (`Kind`). Every item is in
- * document order, as runs of items in leaves; nodes keep each child's summary, so each position
- * asked for is one descent, and runs are indexed by their first key, so an item named by its key
- * is one ordered lookup, a scan of one leaf and a walk up the parents.
+ * A counted B+tree of runs: the v2 order tree (docs/laws/conflicts.md, Positions) is this tree over
+ * its own run (`Kind`). Every item is in document order, as runs of items in leaves; nodes keep
+ * each child's summary, so each position asked for is one descent, and runs are indexed by their
+ * first key, so an item named by its key is one ordered lookup, a scan of one leaf and a walk up
+ * the parents.
  *
  * A run is items `key..` placed together, each continuing the one before, sharing one state. A
  * node also keeps a tag pending over each child (the v2 order's lazy delete, retract and `named`

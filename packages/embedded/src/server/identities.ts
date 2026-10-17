@@ -6,7 +6,8 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 
 /**
  * The caller's identity as the deployment names it: a key derived from its token's identifier, the
- * one every capability a page or feed mints is sealed to (§2.3), and every upload is reserved under.
+ * one every capability a page or feed mints is sealed to (docs/laws/disclosure.md), and every
+ * upload is reserved under.
  */
 export class Identities {
   static async of(

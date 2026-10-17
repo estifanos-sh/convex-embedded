@@ -1,5 +1,5 @@
-//! A container's view tree (architecture v2 §3.2): its visible leaves in order, with their content,
-//! in the content-defined pages of protocol §2.5. A level-`j` page closes after an item whose
+//! A container's view tree: its visible leaves in order, with their content,
+//! in content-defined pages. A level-`j` page closes after an item whose
 //! key's level exceeds `j`, pages of pages up to the first level that closes none, so the shape is
 //! a function of the leaves alone and the top digest is the old grammar's tree digest.
 //!
@@ -784,7 +784,7 @@ impl View {
         }
     }
 
-    /// The tree digest, `tree(L)` of protocol §2.5, hashing whatever is not yet hashed.
+    /// The tree digest, `tree(L)`, hashing whatever is not yet hashed.
     pub fn digest(&mut self, hashes: &mut Hashes) -> [u8; 32] {
         let Some(top) = &mut self.top else {
             return Digest::tree(None);

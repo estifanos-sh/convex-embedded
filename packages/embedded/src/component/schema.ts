@@ -9,11 +9,11 @@ import { revisionOriginValidator, revisionStatusValidator } from "../contract/re
 
 export default defineSchema({
   /**
-   * The sequenced protocol's fields (protocol §4.2, `sequenced/`). A field's head row holds its
+   * The sequenced fields (docs/laws/component.md, `sequenced/`). A field's head row holds its
    * kind, its seq, the writers of its newest entries and its version's tops, whose pages
-   * (`orderPages`, `viewPages`) and versions (`versions`) are documents of their own
-   * (architecture v2 §5.1). Its log and each writer's admission cursor and receipts are documents
-   * of their own. Only the sequencer and a hosted write write a head row, so pushes never conflict.
+   * (`orderPages`, `viewPages`) and versions (`versions`) are documents of their own. Its log and
+   * each writer's admission cursor and receipts are documents of their own. Only the sequencer and
+   * a hosted write move a head row, so pushes never conflict; a push writes one only to start it.
    */
   heads: defineTable(headFields)
     .index("by_field", ["field"])
@@ -51,7 +51,7 @@ export default defineSchema({
     .index("by_table_and_rowid_and_field_and_part", ["table", "rowId", "field", "part"])
     .index("by_ref_and_part", ["ref", "part"]),
   /**
-   * A text's id index (architecture v2 §3.4, D13), one for every version: a row is one bucket of a
+   * A text's id index (docs/laws/component.md), one for every version: a row is one bucket of a
    * writer's clocks at one level (`sequenced/segments.ts`) as the version `from` left it, every
    * piece of the writer's clocks there and the position of the order leaf page holding it. A
    * version writes a row for each bucket whose pieces it changed and never changes one; the row
@@ -75,7 +75,7 @@ export default defineSchema({
     "from",
   ]),
   /**
-   * A text's pages (architecture v2 §3, D13): every version of a node of its order tree
+   * A text's pages (docs/laws/component.md): every version of a node of its order tree
    * (`orderPages`) or view tree (`viewPages`) is a row at its tree position, written once at the
    * seq `from` of the version that made it and never written again. A parent names its children's
    * exact keys (position and `from`), so a reader follows keys from a version's root and reads no
@@ -109,10 +109,11 @@ export default defineSchema({
     pages: v.array(v.union(v.id("orderPages"), v.id("viewPages"), v.id("ids"))),
   }).index("by_field_and_retiredAt", ["field", "retiredAt"]),
   /**
-   * A writer's fold cursor of a text (architecture v2 §2.5): its `B` at `base` with its pending
-   * records `since..through` folded (`folded` of them, at floor `pin`), as a root in the page codec
-   * over its own space of rows (`space`, `fold:` and the row's id), which reads the shared tree's
-   * rows it did not change. A push call its meter cut writes it, and the next resumes from it.
+   * A writer's fold cursor of a text (docs/laws/fields.md, the base `B`): its `B` at `base` with
+   * its pending records `since..through` folded (`folded` of them, at floor `pin`), as a root in
+   * the page codec over its own space of rows (`space`, `fold:` and the row's id), which reads the
+   * shared tree's rows it did not change. A push call its meter cut writes it, and the next resumes
+   * from it.
    */
   folds: defineTable({
     field: v.string(),
@@ -135,14 +136,14 @@ export default defineSchema({
    */
   foldSpaces: defineTable({ field: v.string(), space: v.string() }).index("by_field", ["field"]),
   /**
-   * A text's standing overrides and FIX 4 marks (architecture v2 §3.5, `sequenced/standing.ts`),
-   * a row each: written by the placement that places it, deleted by the one whose floor expires
-   * it or renamed by a reclaim, so a batch writes the entries it changes. A placement reads the
-   * writers it places and those the floor expires (`by_field_and_writer_and_seq`,
-   * `by_field_and_seq`), the least floor across writers from `by_field_and_kind_and_pin`, and a
-   * purge whether any entry names a dropped run's ids from the two indexes on the ids an override
-   * names, which hold exactly what the index of named ids (`Held.names`) counts. A `B` at a version
-   * reads its writer's placed at or below it.
+   * A text's standing overrides and own-authored-delete marks (docs/laws/conflicts.md, Branches;
+   * `sequenced/standing.ts`), a row each: written by the placement that places it, deleted by the
+   * one whose floor expires it or renamed by a reclaim, so a batch writes the entries it changes. A
+   * placement reads the writers it places and those the floor expires
+   * (`by_field_and_writer_and_seq`, `by_field_and_seq`), the least floor across writers from
+   * `by_field_and_kind_and_pin`, and a purge whether any entry names a dropped run's ids from the
+   * two indexes on the ids an override names, which hold exactly what the index of named ids
+   * (`Held.names`) counts. A `B` at a version reads its writer's placed at or below it.
    */
   tracks: defineTable({
     field: v.string(),
@@ -165,7 +166,7 @@ export default defineSchema({
     .index("by_field_and_kind_and_pin", ["field", "kind", "pin"])
     .index("by_field_and_first", ["field", "first", "firstClock"])
     .index("by_field_and_under", ["field", "under", "underClock"]),
-  /** A text's version root at every batch boundary (§3.3): its order and view tops at `seq`. */
+  /** A text's version root at every batch boundary: its order and view tops at `seq`. */
   versions: defineTable({
     field: v.string(),
     seq: v.number(),
@@ -201,7 +202,8 @@ export default defineSchema({
     merged: v.boolean(),
     /**
      * A text's, and only a text's: the record's floor, `min(base, bases of the writer's records it
-     * folds)`, at which every placement of it frames its writer's branch (§3.5).
+     * folds)`, at which every placement of it frames its writer's branch (docs/laws/conflicts.md,
+     * Branches).
      */
     pin: v.optional(v.number()),
     /**
@@ -212,7 +214,7 @@ export default defineSchema({
     changes: v.bytes(),
     /** An old-engine text's: what the changes' deletes take from `B`. */
     removed: v.optional(v.string()),
-    /** A kind other than text: the repairs its `B` made of its writer's earlier records (§3.3). */
+    /** A kind other than text: the repairs its `B` made of its writer's earlier records (`Fix`). */
     fixes: v.optional(v.bytes()),
   })
     .index("by_hex_and_counter_and_field", ["hex", "counter", "field"])
@@ -349,8 +351,8 @@ export default defineSchema({
     .index("by_field_and_seq", ["field", "seq"]),
   /**
    * The writers a replica's root has pushed as, each beside the one it succeeded (`prior`): a
-   * reclaim gives the replica a fresh writer under the same root (§P6), which takes every run and
-   * override of the writers before it as its own (architecture v2 §3.5). Written once, by the
+   * reclaim gives the replica a fresh writer under the same root, which takes every run and
+   * override of the writers before it as its own (docs/laws/retention.md). Written once, by the
    * writer's first admitted push; never changed.
    */
   ancestry: defineTable({
@@ -362,8 +364,9 @@ export default defineSchema({
     .index("by_root", ["root"])
     .index("by_hex", ["hex"]),
   /**
-   * Each writer's admission (§P6): its cursor, its clock and the counter its device last
-   * acknowledged. A replica's writer is its device's; a field's hosted writer has one too.
+   * Each writer's admission (docs/laws/admission.md): its cursor, its clock and the counter its
+   * device last acknowledged. A replica's writer is its device's; a field's hosted writer has one
+   * too.
    */
   admissions: defineTable({
     writer: v.string(),
@@ -375,7 +378,10 @@ export default defineSchema({
     /** A replica's release point: its record rows below it are collected (`Release`). */
     released: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
-  /** A writer's receipt its device has not acknowledged, one a record in flight (§P6). */
+  /**
+   * A writer's receipt its device has not acknowledged, one a record in flight
+   * (docs/laws/admission.md, Receipts).
+   */
   receipts: defineTable({ writer: v.string(), ...receiptValidator.fields }).index(
     "by_writer_and_counter",
     ["writer", "counter"],

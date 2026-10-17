@@ -1,7 +1,7 @@
-//! Gates G9 and G15 (architecture v2 §11), counted on the v2 engine:
+//! Gates G9 and G15, counted on the v2 engine:
 //!
 //! - `chains`: a pinned chain of 0, 10², 10³ and 10⁴ dropped tombstone runs after one item; the
-//!   read-through of a right origin into it (FIX 2) and the `named` raise over its gap each walk
+//!   read-through of a right origin into it and the `named` raise over its gap each walk
 //!   a number of nodes flat in the chain's length, at most two a level of height.
 //! - `hashes`: one-character edits on texts of 1k, 100k and 1M characters typed in runs by ten
 //!   writers; the view pages hashed per edit, its mean flat in the text's size and its max at
@@ -240,7 +240,7 @@ fn deleted(size: u64, len: u64) -> Result<(u64, u64), String> {
     Ok((read, hashes.pages))
 }
 
-/// D12: a range delete costs O(h), whatever the range holds.
+/// A range delete costs O(h), whatever the range holds.
 pub(crate) fn ranges() -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for size in [100_000u64, 1_000_000] {
@@ -335,9 +335,9 @@ pub(crate) fn hashes(edits: u64) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// §8.3's boundary: a record whose base is a drop's own seq. Its gap's right origin is the first
-/// item after its left that it holds, which a drop at its base has taken out, and its placement
-/// reads its right through drops either way.
+/// Collection's boundary: a record whose base is a drop's own seq. Its gap's right origin is the
+/// first item after its left that it holds, which a drop at its base has taken out, and its
+/// placement reads its right through drops either way.
 pub(crate) fn dropcase() -> Result<Vec<String>, String> {
     let mut text = Text::new(0);
     let typist = writer(0);
