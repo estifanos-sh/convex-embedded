@@ -55,5 +55,6 @@ Two codes name an outcome the caller cannot learn from the call itself:
   no engine store holds. Open refuses it and leaves every byte as it was, and it opens only after
   the application resets it.
 - `EMBEDDED_HOSTED_INDETERMINATE`: a hosted mutation or action returned no definitive result
-  before the hosted timeout; the deployment may have committed it, so it is not retried blindly.
-  A hosted query in the same case is `EMBEDDED_OFFLINE`, since a read changes nothing.
+  before the client closed; the deployment may have committed it, so it is not retried blindly.
+  A hosted call otherwise waits as Convex's client does, for its reply (an action whose connection
+  was lost fails with Convex's own error), and a hosted query the close ends is `EMBEDDED_CLOSED`.

@@ -152,8 +152,6 @@ export interface EmbeddedClientOptions {
   runner?: EmbeddedRunner;
 }
 
-const HOSTED_TIMEOUT_MS = 30_000;
-
 /** A launched runtime: the runner the client calls, and how its owner lets go of it. @internal */
 export interface ClientState {
   close: () => Promise<void>;
@@ -953,29 +951,34 @@ export class EmbeddedClient {
     }
   }
 
-  // A hosted write that never settled is indeterminate: the deployment may have committed it.
+  // A hosted call waits as Convex's client does: for its reply, which that client resends a
+  // mutation for across reconnects and fails an action with once its connection was lost. Only
+  // this client's close ends it sooner, and a write it ends is indeterminate: the deployment may
+  // have committed it.
   private async runHosted(
     run: (client: ConvexClient) => Promise<unknown>,
     write?: "mutation" | "action",
   ): Promise<unknown> {
     const client = this.requireHostedClient();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const message = "Hosted transport failed: Hosted operation timed out.";
+    let stop: (() => void) | undefined;
+    const closed = new Promise<never>((_, reject) => {
+      const ended = (state: EmbeddedConnectionState): void => {
+        if (state.local.status !== "closed") return;
         reject(
           write === undefined
-            ? new EmbeddedOfflineError(message)
+            ? new EmbeddedClosedError()
             : new EmbeddedHostedWriteIndeterminateError(
-                `Hosted ${write} did not return a definitive result: ${message}`,
+                `Hosted ${write} did not return a definitive result before the client closed.`,
               ),
         );
-      }, HOSTED_TIMEOUT_MS);
+      };
+      stop = this.state.subscribe(ended);
+      ended(this.state.get());
     });
     try {
-      return await Promise.race([run(client), timeout]);
+      return await Promise.race([run(client), closed]);
     } finally {
-      clearTimeout(timer);
+      stop?.();
     }
   }
 
