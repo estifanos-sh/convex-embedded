@@ -67,6 +67,22 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
   }
 
   /**
+   * `run` for work that writes nothing: on the head itself, which a load fills and nothing else
+   * changes, so no step clones it.
+   */
+  async read<T>(work: (text: Text) => T): Promise<T> {
+    for (;;) {
+      try {
+        const out = work(this.text);
+        this.#last = undefined;
+        return out;
+      } catch (error) {
+        if (!(await this.#signalled(error))) throw error;
+      }
+    }
+  }
+
+  /**
    * `run`, while the transaction holds `meter`'s step back and `keep` takes what it answers:
    * `undefined`, the head as it was, once a load would read into the step or `keep` refuses. A
    * placement is metered by the work it does, never by a constant.

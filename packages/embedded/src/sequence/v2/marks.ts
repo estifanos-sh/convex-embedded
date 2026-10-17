@@ -371,6 +371,14 @@ export class Marks {
   }
 
   /** The marks as they render: each stretch as `[from, to, key, value]`, by `from`, then key. */
+  /** The scalars every mark's ends stand on, which its render ranks. */
+  ends(): Id[] {
+    return this.view.all().flatMap((leaf) => {
+      const held = Marks.#held(leaf);
+      return [held.first, held.last];
+    });
+  }
+
   render(order: Order): [number, number, string, Value][] {
     const out: [number, number, string, Value][] = [];
     for (const leaf of this.view.all()) {
