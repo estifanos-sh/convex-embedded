@@ -5,6 +5,7 @@
 //! `[IdMappingsDeletedByConvex]` the same way.
 
 use super::documents::{id_field, read_id};
+use super::hosted::Hosted;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -66,6 +67,22 @@ impl Keys<'_> {
         Ok(Some(
             id_field(key, &mapping.table, &mapping.local_id).into_bytes(),
         ))
+    }
+
+    /// The internal id of the live hosted id `table`'s row `local_id` maps to, if any.
+    pub(crate) fn id_mapping_internal(
+        &mut self,
+        identity: &str,
+        table: &str,
+        local_id: &str,
+    ) -> Result<Option<[u8; 16]>, StorageError> {
+        Ok(self
+            .id_mapping_read(identity, table, local_id)?
+            .and_then(|mapping| match mapping.mapping {
+                IdMappingContent::Mapped { convex_id } => Hosted::decode(&convex_id),
+                _ => None,
+            })
+            .map(|hosted| hosted.internal))
     }
 
     pub(crate) fn id_mapping_read(

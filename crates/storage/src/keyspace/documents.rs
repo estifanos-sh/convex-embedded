@@ -1183,7 +1183,7 @@ impl Documents<'_, '_> {
             let entry = doc
                 .zip(fields.clone())
                 .map(|(doc, mut fields)| index.entry(&mut fields, doc.creation_time()));
-            let mut search = super::search::Search::new(self.keys, base, self.table);
+            let mut search = super::search::Search::new(self.keys, base, self.table, self.identity);
             let stored = if insert { None } else { search.head(id)? };
             // A collaborative text's terms follow its edits; a write of its row moves the head.
             if let (Some(entry), Some(stored), true) = (&entry, &stored, index.merged) {
@@ -1225,7 +1225,8 @@ impl Documents<'_, '_> {
             let Some(base) = self.search_base(&prefix, index, false)? else {
                 continue;
             };
-            super::search::Search::new(self.keys, base, self.table).adjust(id, &delta, length)?;
+            super::search::Search::new(self.keys, base, self.table, self.identity)
+                .adjust(id, &delta, length)?;
         }
         Ok(())
     }
@@ -1250,7 +1251,13 @@ impl Documents<'_, '_> {
         let Some(base) = self.search_base(&prefix, index, false)? else {
             return Ok(None);
         };
-        work(&mut super::search::Search::new(self.keys, base, self.table)).map(Some)
+        work(&mut super::search::Search::new(
+            self.keys,
+            base,
+            self.table,
+            self.identity,
+        ))
+        .map(Some)
     }
 
     /// The documents `found` names, each by id and creation time, read in order into `visit`.

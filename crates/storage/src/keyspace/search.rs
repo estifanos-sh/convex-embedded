@@ -329,8 +329,9 @@ impl Hit {
     }
 }
 
-/// A ranked row: its id, score and creation time.
-pub(crate) type Ranked = (String, f32, f64);
+/// A ranked row: its id, score, creation time, and the internal id of the hosted id the store
+/// maps it to, when it maps it to one.
+pub(crate) type Ranked = (String, f32, f64, Option<[u8; 16]>);
 
 /// Relevance order, as Convex's `PostingListMatch` sorts descending: the higher score first, then
 /// the newer row, then the greater internal id.
@@ -339,7 +340,7 @@ pub(crate) fn rank(left: &Ranked, right: &Ranked) -> Ordering {
         .1
         .total_cmp(&left.1)
         .then_with(|| right.2.total_cmp(&left.2))
-        .then_with(|| Tiebreak::new(&right.0).cmp(&Tiebreak::new(&left.0)))
+        .then_with(|| Tiebreak::of(right).cmp(&Tiebreak::of(left)))
 }
 
 /// One query term's BM25 weight, as Tantivy's `Bm25Weight` computes it in `f32`: `idf × (1 + k1) ×
@@ -470,41 +471,18 @@ pub(crate) fn fieldnorm(length: u32) -> u32 {
     decode(low)
 }
 
-/// A row id's place among equal scores and creation times: a deployment id by its internal id's
-/// sixteen bytes, as Convex's `PostingListMatch` orders them, and any other id after none of them.
+/// A row's place among equal scores and creation times: a row the store maps to a hosted id by
+/// that id's sixteen internal bytes, as Convex's `PostingListMatch` orders them, and a row no
+/// hosted id names yet below all of them.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Tiebreak<'i> {
+enum Tiebreak<'i> {
     Local(&'i str),
     Hosted([u8; 16]),
 }
 
 impl<'i> Tiebreak<'i> {
-    /// A deployment id is base32 text of its table number, internal id and a two-byte checksum.
-    pub(crate) fn new(id: &'i str) -> Self {
-        const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
-        let mut bytes = Vec::with_capacity(id.len() * 5 / 8);
-        let (mut acc, mut bits) = (0u32, 0u32);
-        for &char in id.as_bytes() {
-            let Some(value) = ALPHABET.iter().position(|held| *held == char) else {
-                return Self::Local(id);
-            };
-            acc = (acc << 5) | u32::try_from(value).unwrap_or(0);
-            bits += 5;
-            if bits >= 8 {
-                bits -= 8;
-                bytes.push(u8::try_from((acc >> bits) & 0xFF).unwrap_or(0));
-            }
-        }
-        match bytes
-            .len()
-            .checked_sub(18)
-            .and_then(|at| bytes.get(at..at + 16))
-        {
-            Some(internal) if bytes.len() >= 19 => {
-                internal.try_into().map_or(Self::Local(id), Self::Hosted)
-            }
-            _ => Self::Local(id),
-        }
+    fn of(ranked: &'i Ranked) -> Self {
+        ranked.3.map_or(Self::Local(&ranked.0), Self::Hosted)
     }
 }
 
@@ -523,11 +501,27 @@ pub(crate) struct Search<'k, 't> {
     keys: &'k mut Keys<'t>,
     base: Key,
     table: &'k str,
+    identity: &'k str,
 }
 
 impl<'k, 't> Search<'k, 't> {
-    pub(crate) fn new(keys: &'k mut Keys<'t>, base: Key, table: &'k str) -> Self {
-        Self { keys, base, table }
+    pub(crate) fn new(
+        keys: &'k mut Keys<'t>,
+        base: Key,
+        table: &'k str,
+        identity: &'k str,
+    ) -> Self {
+        Self {
+            keys,
+            base,
+            table,
+            identity,
+        }
+    }
+
+    /// The internal id of the hosted id the store maps row `id` to, when it maps it to one.
+    pub(crate) fn hosted(&mut self, id: &str) -> Result<Option<[u8; 16]>, StorageError> {
+        self.keys.id_mapping_internal(self.identity, self.table, id)
     }
 
     fn head_key(&self, id: &str) -> Key {

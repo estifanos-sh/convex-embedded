@@ -90,30 +90,45 @@ impl Txn<'_> {
         let (mut ranked, offered) =
             self.search_ranked(&runtime, &spec.index, &spec.query, &wanted, &staged)?;
         let capped = offered >= value::Limits::SEARCH_RESULTS;
+        let identity = self.identity_key.read();
+        let hosted = |id: &str| {
+            self.driver
+                .keys(&mut |keys| keys.id_mapping_internal(&identity, &spec.table, id))
+        };
         sort(&mut ranked, &mut rank);
-        let start = spec.after.as_ref().map_or(0, |after| {
+        let start = spec.after.as_ref().map_or(Ok(0), |after| {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "a cursor's score is an f32 score widened"
             )]
-            let after: Ranked = (after.id.clone(), after.score as f32, after.creation_time);
-            ranked.partition_point(|held| rank(held, &after) != Ordering::Greater)
-        });
+            let after: Ranked = (
+                after.id.clone(),
+                after.score as f32,
+                after.creation_time,
+                hosted(&after.id)?,
+            );
+            Ok::<_, StorageError>(
+                ranked.partition_point(|held| rank(held, &after) != Ordering::Greater),
+            )
+        })?;
         let stored = ranked[start..]
             .iter()
             .take(rows)
-            .filter(|(id, _, _)| !staged.holds(id))
-            .map(|(id, _, time)| (id.clone(), *time))
+            .filter(|(id, _, _, _)| !staged.holds(id))
+            .map(|(id, _, time, _)| (id.clone(), *time))
             .collect::<Vec<_>>();
         let (fields, reader) = super::documents::reading(&runtime.def, merge);
         let page = self.rows_read(&runtime, &stored, &fields, reader)?;
         let scores = ranked[start..]
             .iter()
-            .map(|(_, score, _)| f64::from(*score))
+            .map(|(_, score, _, _)| f64::from(*score))
             .collect();
-        let times = ranked[start..].iter().map(|(_, _, time)| *time).collect();
+        let times = ranked[start..]
+            .iter()
+            .map(|(_, _, time, _)| *time)
+            .collect();
         Ok(SearchRanked {
-            ids: ranked.drain(start..).map(|(id, _, _)| id).collect(),
+            ids: ranked.drain(start..).map(|(id, _, _, _)| id).collect(),
             scores,
             times,
             capped,
@@ -277,7 +292,10 @@ impl Txn<'_> {
         if empty {
             return Ok((Vec::new(), 0));
         }
-        staged_offer(staged, &scored, wanted, &mut ranking);
+        staged_offer(staged, &scored, wanted, &mut ranking, &mut |id| {
+            self.driver
+                .keys(&mut |keys| keys.id_mapping_internal(&identity, &runtime.def.name, id))
+        })?;
         Ok(ranking.ranked())
     }
 }
@@ -334,11 +352,15 @@ fn merged(
             }
         }
         if let Some(score) = score {
-            ranking.offer((id, score, head.creation_time));
+            let hosted = search.hosted(&id)?;
+            ranking.offer((id, score, head.creation_time, hosted));
         }
     }
     Ok(())
 }
+
+/// The internal id of the hosted id the store maps a row to, when it maps it to one.
+type Internal<'h> = dyn FnMut(&str) -> Result<Option<[u8; 16]>, StorageError> + 'h;
 
 /// Scores the staged rows, which no posting holds, over the same terms in the same order, and
 /// offers each to `ranking`.
@@ -347,7 +369,8 @@ fn staged_offer(
     scored: &[(String, Weight)],
     wanted: &[(usize, Vec<u8>)],
     ranking: &mut Ranking,
-) {
+    hosted: &mut Internal<'_>,
+) -> Result<(), StorageError> {
     for (row, entry) in staged.rows.iter().zip(&staged.entries) {
         if !entry.head.admits(wanted) {
             continue;
@@ -365,7 +388,13 @@ fn staged_offer(
             }
         }
         if let Some(score) = score {
-            ranking.offer((row.id.clone(), score, entry.head.creation_time));
+            ranking.offer((
+                row.id.clone(),
+                score,
+                entry.head.creation_time,
+                hosted(&row.id)?,
+            ));
         }
     }
+    Ok(())
 }

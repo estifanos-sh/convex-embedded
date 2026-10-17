@@ -18,6 +18,9 @@
 //! - `cost`: a keystroke's allocations and time in the store's write, typing at a caret, at a
 //!   text's length, its marks (`RICH=1`) and with that many records pending.
 //!
+//! - `ties`: a search over rows equal in score and creation time orders them as Convex does
+//!   (`ties.rs`).
+//!
 //! With `RICH=1` the field is a text with marks, and every handler is the kinds harness's rich
 //! application (`apps::mutate`).
 //!
@@ -29,6 +32,7 @@ mod deployment;
 mod device;
 mod kinds;
 mod memory;
+mod ties;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -43,7 +47,7 @@ static HEAP: heap::Heap = heap::Heap::new();
 pub(crate) struct Random(u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -775,6 +779,7 @@ fn main() -> ExitCode {
         .into_iter()
         .try_for_each(|(size, keep)| cost(&dir, size, keep)),
         "memory" => memory::run(&dir),
+        "ties" => ties::ties(&dir),
         _ => Err(StorageError::InvalidArgument(format!("no mode {mode}"))),
     };
     match result {
