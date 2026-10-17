@@ -2,15 +2,10 @@ import type {
   RemoteInit,
   RuntimeIdentity,
   SerializedError,
+  Term,
   WorkerRequest,
   WorkerResponse,
-} from "../protocol";
-
-/** One leader's term: its fence and the worker that holds it, which leads at most once. */
-export interface Term {
-  fence: string;
-  leaderId: string;
-}
+} from "../../worker/protocol";
 
 /**
  * The channels of one storage scope. Each frame reaches every other open channel of its name, so

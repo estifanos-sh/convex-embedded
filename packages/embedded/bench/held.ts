@@ -148,7 +148,7 @@ export class HeldCheck {
       while (performance.now() < slice)
         for (const [at, id] of moved.entries()) {
           reads += 1;
-          if (!left.has(at) && !device.holds("notes", id)) left.set(at, reached());
+          if (!left.has(at) && !(await device.holds("notes", id))) left.set(at, reached());
         }
       await new Promise((resolve) => setImmediate(resolve));
     }
@@ -197,7 +197,9 @@ export class HeldCheck {
       const value = ((await hosted.query(text, { id })) as string | null) ?? "";
       if (value.includes("F")) failures.push(`pending: refused note ${at} applied its keystroke`);
     }
-    const kept = ids.slice(MOVED).filter((id) => device.holds("notes", id)).length;
+    const kept = (
+      await Promise.all(ids.slice(MOVED).map((id) => device.holds("notes", id)))
+    ).filter(Boolean).length;
     if (kept !== NOTES - MOVED)
       failures.push(`release: ${NOTES - MOVED - kept} notes the list still holds left the store`);
     stopAgain();
@@ -258,7 +260,7 @@ export class HeldCheck {
     );
     if (renumbered === undefined)
       failures.push(`unmade: the device's rows to read ${expected} within ${settleMs} ms`);
-    const unmade = device.holds("attachments", made);
+    const unmade = await device.holds("attachments", made);
     if (unmade) failures.push("unmade: the row the deployment's run did not make is still held");
     stopJotted();
 
@@ -344,7 +346,7 @@ export class HeldCheck {
       while (performance.now() < slice) {
         for (const id of rows) {
           reads += 1;
-          if (!device.holds("notes", id)) left += 1;
+          if (!(await device.holds("notes", id))) left += 1;
         }
         if (rows.length === 0) break;
       }

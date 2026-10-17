@@ -1,6 +1,3 @@
-import type { Dialer, Line, LineEvents } from "../../src/storage/socket";
-import { WsDialer } from "../../src/node/socket";
-
 const size = (data: unknown): number => {
   if (typeof data === "string") return Buffer.byteLength(data, "utf8");
   if (data instanceof ArrayBuffer) return data.byteLength;
@@ -10,7 +7,7 @@ const size = (data: unknown): number => {
 };
 
 /**
- * The bytes a device's socket sent and received: the embedded device's (`dialer`) and a Convex
+ * The bytes a device's socket sent and received: the embedded device's (`taps`) and a Convex
  * client's (`socket`, its `webSocketConstructor`), counted as frames' payloads.
  */
 export class Wire {
@@ -27,27 +24,11 @@ export class Wire {
     this.received += received;
   };
 
-  get dialer(): Dialer {
-    const count = this.#count;
-    const inner = new WsDialer();
+  /** The device's frames as its store's thread hands them over, counted as they cross. */
+  get taps(): { sent: (text: string) => void; received: (text: string) => void } {
     return {
-      dial(url: string, headers: Record<string, string>, events: LineEvents): Line {
-        const line = inner.dial(url, headers, {
-          open: () => events.open(),
-          message: (text: string) => {
-            count(0, size(text));
-            return events.message(text);
-          },
-          gone: (reason: string) => events.gone(reason),
-        });
-        return {
-          send: (message) => {
-            count(size(message), 0);
-            line.send(message);
-          },
-          close: (code, reason) => line.close(code, reason),
-        };
-      },
+      sent: (text) => this.#count(size(text), 0),
+      received: (text) => this.#count(0, size(text)),
     };
   }
 

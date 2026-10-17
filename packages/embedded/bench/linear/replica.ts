@@ -3,22 +3,12 @@ import { basename, dirname, join } from "node:path";
 
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
-import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
-import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { NativeHost } from "../../src/node/host";
-import { NodeTransfer } from "../../src/node/transfer";
-import { WsDialer } from "../../src/node/socket";
-import type { Dialer } from "../../src/storage/socket";
-import type { Transfer } from "../../src/storage/transfer";
 import type { LocalFunctionReturns, PublicLocalAction } from "../../src/local/types";
 import type { EmbeddedClient, LocalArgs, Watch } from "../../src/runtime/client";
-import { ProcessClient } from "../../src/runtime/process";
 import { handle } from "../../src/runtime/handle";
-import { NativeStore } from "../../src/storage/native";
 import type { Attributes, Span } from "../../src/runtime/trace";
-import { Store } from "../../src/storage/store";
+import { Threaded, type Instruments } from "./threaded";
 
 /** What a product check's device drives: its store on a host, replicating while online. */
 export interface ReplicaPort {
@@ -48,54 +38,26 @@ export interface ReplicaPort {
 
 /**
  * A device the replication workloads measure: the embedded store in this Node process, on the
- * addon an application loads, replicating with the deployment at `url` while it is online and
- * running on what it holds while it is not.
+ * addon an application loads, run as the product runs it, on a thread of its own, replicating
+ * with the deployment at `url` while it is online and running on what it holds while it is not.
  */
 export class Replica implements ReplicaPort {
-  private readonly artifact = NativeHost.artifact();
-  private client: EmbeddedClient | undefined;
-  /** The store the client opened, which `holds` reads directly. */
-  private store: Store | undefined;
+  private device: Threaded | undefined;
 
   /** `path` is the store's file; its engine keeps its other files beside it. */
   constructor(
     private readonly path: string,
     private readonly url: string,
-    private readonly dialer: Dialer = new WsDialer(),
-    private readonly transfer: Transfer = new NodeTransfer(),
+    private readonly instruments: Instruments = {},
   ) {}
 
   /** Opens the store, replicating when `online`. */
   async open(online: boolean): Promise<void> {
     await mkdir(dirname(this.path), { recursive: true });
-    const { artifact, path } = this;
-    const client = new ProcessClient({
-      ...(online ? { hosted: { url: this.url } } : {}),
-      localModules,
-      moduleGraphHash: embeddedIdentity.moduleGraphHash,
-      store: {
-        manifest: embeddedManifest,
-        modules,
-        schema: embeddedSchema.runtimeStoreSchema,
-        delete: () => this.delete(),
-        open: async () => {
-          this.store = new Store(
-            await NativeStore.open(
-              artifact.module.Store,
-              this.transfer,
-              this.dialer,
-              path,
-              path,
-              EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-            ),
-          );
-          return this.store;
-        },
-      },
-    });
-    client.trace.subscribe((span) => this.count(span));
-    await client.open();
-    this.client = client;
+    const device = new Threaded(this.path, online ? this.url : undefined, this.instruments);
+    device.client.trace.subscribe((span) => this.count(span));
+    await device.client.open();
+    this.device = device;
   }
 
   /** Totals of the spans the client published, by `name` and `name.attribute`. */
@@ -124,7 +86,7 @@ export class Replica implements ReplicaPort {
     reference: FunctionReference<"mutation">,
     args: Record<string, Value>,
   ): Promise<unknown> {
-    return this.opened().mutation(reference, args);
+    return this.client().mutation(reference, args);
   }
 
   /** Runs a device-only action of the bench's application. */
@@ -132,12 +94,12 @@ export class Replica implements ReplicaPort {
     reference: Action,
     ...args: LocalArgs<Action>
   ): LocalFunctionReturns<Action> {
-    return this.opened().action(reference, ...args);
+    return this.client().action(reference, ...args);
   }
 
   /** Runs `reference` on the device: from its store alone while it is offline. */
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown> {
-    return this.opened().query(reference, args);
+    return this.client().query(reference, args);
   }
 
   /**
@@ -149,7 +111,7 @@ export class Replica implements ReplicaPort {
     args: Record<string, Value>,
     settled: (answer: T) => boolean,
   ): Promise<T> {
-    const watch = this.opened().watch(reference, args) as Watch<T>;
+    const watch = this.client().watch(reference, args) as Watch<T>;
     return new Promise<T>((resolve) => {
       const check = () => {
         let answer: T | undefined;
@@ -176,7 +138,7 @@ export class Replica implements ReplicaPort {
     args: Record<string, Value>,
     answered: (answer: T) => void,
   ): () => void {
-    const watch = this.opened().watch(reference, args) as Watch<T>;
+    const watch = this.client().watch(reference, args) as Watch<T>;
     const check = () => {
       let answer: T | undefined;
       try {
@@ -197,27 +159,35 @@ export class Replica implements ReplicaPort {
    * fresh replica, keeping the one it left for the deployment to retire.
    */
   clear(): Promise<void> {
-    return this.opened()[handle].store.clear();
+    return this.client()[handle].store.clear();
   }
 
   /**
    * Whether the store holds the row, read at once from its current state as devtools reads rows:
    * no query runs, so the read holds nothing and waits for nothing.
    */
-  holds(table: string, id: string): boolean {
-    if (this.store === undefined) throw new Error("replica is not open");
-    return this.store.doc.read(table, [id])[0] !== undefined;
+  holds(table: string, id: string): Promise<boolean> {
+    return this.opened.holds(table, id);
   }
 
   /** Whether any of `places` holds a record of this device the deployment has not placed back. */
   ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean> {
-    if (this.store === undefined) throw new Error("replica is not open");
-    return this.store.field.ahead(places);
+    return this.opened.ahead(places);
+  }
+
+  /** Stops handing this thread the socket's frames. */
+  untap(): void {
+    this.opened.untap();
+  }
+
+  /** The device's network, which its store's thread dials over. */
+  get network(): Threaded["network"] {
+    return this.opened.network;
   }
 
   /** The client's connection state, for a workload that reports where it stalled. */
   state(): unknown {
-    return this.opened().connection.get();
+    return this.client().connection.get();
   }
 
   /**
@@ -225,8 +195,8 @@ export class Replica implements ReplicaPort {
    * failed with, or its replication blocked or ended with.
    */
   get fault(): string | undefined {
-    if (this.client === undefined) return undefined;
-    const { local, replication } = this.client.connection.get();
+    if (this.device === undefined) return undefined;
+    const { local, replication } = this.device.client.connection.get();
     const held = local.status === "failed" ? local : replication;
     return "error" in held ? `${held.error.code}: ${held.error.message}` : undefined;
   }
@@ -240,7 +210,7 @@ export class Replica implements ReplicaPort {
   replication(
     reached: (state: ReturnType<EmbeddedClient["connection"]["get"]>["replication"]) => boolean,
   ): Promise<void> {
-    const client = this.opened();
+    const client = this.client();
     return new Promise<void>((resolve) => {
       const check = (state: ReturnType<EmbeddedClient["connection"]["get"]>) => {
         if (!reached(state.replication)) return;
@@ -253,9 +223,8 @@ export class Replica implements ReplicaPort {
   }
 
   async close(): Promise<void> {
-    await this.client?.close();
-    this.client = undefined;
-    this.store = undefined;
+    await this.device?.close();
+    this.device = undefined;
   }
 
   async destroy(): Promise<void> {
@@ -264,16 +233,19 @@ export class Replica implements ReplicaPort {
   }
 
   private async delete(): Promise<void> {
-    await this.artifact.module.Store.delete?.(this.path);
     const name = basename(this.path);
     const entries = await readdir(dirname(this.path)).catch(() => []);
     for (const entry of entries.filter((held) => held.startsWith(name))) {
-      await rm(join(dirname(this.path), entry), { force: true });
+      await rm(join(dirname(this.path), entry), { force: true, recursive: true });
     }
   }
 
-  private opened(): EmbeddedClient {
-    if (this.client === undefined) throw new Error("replica is not open");
-    return this.client;
+  private get opened(): Threaded {
+    if (this.device === undefined) throw new Error("replica is not open");
+    return this.device;
+  }
+
+  private client(): EmbeddedClient {
+    return this.opened.client;
   }
 }

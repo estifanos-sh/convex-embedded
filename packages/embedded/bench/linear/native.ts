@@ -3,16 +3,8 @@ import { basename, dirname, join } from "node:path";
 
 import { makeFunctionReference } from "convex/server";
 import type { GenericId } from "convex/values";
-import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
-import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { NativeHost } from "../../src/node/host";
-import { WsDialer } from "../../src/node/socket";
-import { NodeTransfer } from "../../src/node/transfer";
-import { ProcessClient } from "../../src/runtime/process";
-import { NativeStore } from "../../src/storage/native";
-import { Store } from "../../src/storage/store";
+import type { EmbeddedClient } from "../../src/runtime/client";
 import type { HeapCounter } from "./counter";
 import { LinearApp, type Ids } from "./app";
 import type { Batch, Dataset } from "./data";
@@ -20,15 +12,15 @@ import { Footprint } from "./footprint";
 import * as files from "./local/files";
 import type { IoCount, Memory } from "./probe";
 import type { Durability, Fields, Subject } from "./subject";
+import { Threaded } from "./threaded";
 
 /**
- * The embedded store in a Node process, through the addon an application loads: the client the
- * Node entry builds, over the module graph and stamped device-only modules the bundler generates,
- * which this build carries the way an application's own build would.
+ * The embedded store in a Node process, through the addon an application loads, on the store's
+ * own thread as the Node client runs it, over the module graph and stamped device-only modules the
+ * bundler generates, which this build carries the way an application's own build would.
  */
 export class NativeSubject implements Subject, Fields {
   readonly name: string;
-  private readonly artifact = NativeHost.artifact();
   readonly certificate = {
     role: "product",
     thread: "worker",
@@ -37,7 +29,7 @@ export class NativeSubject implements Subject, Fields {
     rows: "Convex documents in the engine's binary codec, with the schema's indexes",
     build: "production",
   } as const;
-  private client: ProcessClient | undefined;
+  private device: Threaded | undefined;
   private durability: Durability = "grouped";
   private readonly app = new LinearApp(() => {
     const client = this.opened();
@@ -78,30 +70,14 @@ export class NativeSubject implements Subject, Fields {
   async open(durability: Durability = "grouped"): Promise<void> {
     this.durability = durability;
     await mkdir(dirname(this.path), { recursive: true });
-    const { artifact, path } = this;
-    const client = new ProcessClient({
-      localModules,
-      moduleGraphHash: embeddedIdentity.moduleGraphHash,
-      store: {
-        manifest: embeddedManifest,
-        modules,
-        schema: embeddedSchema.runtimeStoreSchema,
-        delete: () => this.delete(),
-        open: async () =>
-          new Store(
-            await NativeStore.open(
-              artifact.module.Store,
-              new NodeTransfer(),
-              new WsDialer(),
-              path,
-              path,
-              EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-            ),
-          ),
-      },
-    });
-    await client.open();
-    this.client = client;
+    const device = new Threaded(this.path, undefined);
+    await device.client.open();
+    this.device = device;
+  }
+
+  /** The device's store thread, which counts its own JavaScript heap's allocations. */
+  get thread(): Threaded | undefined {
+    return this.device;
   }
 
   load(dataset: Dataset, batches: readonly Batch[]): Promise<void> {
@@ -165,8 +141,8 @@ export class NativeSubject implements Subject, Fields {
   }
 
   async close(): Promise<void> {
-    await this.client?.close();
-    this.client = undefined;
+    await this.device?.close();
+    this.device = undefined;
   }
 
   async size(): Promise<number> {
@@ -198,8 +174,7 @@ export class NativeSubject implements Subject, Fields {
   }
 
   private async delete(): Promise<void> {
-    await this.artifact.module.Store.delete?.(this.path);
-    for (const file of await this.files()) await rm(file, { force: true });
+    for (const file of await this.files()) await rm(file, { force: true, recursive: true });
     await rm(this.ids, { force: true });
   }
 
@@ -212,8 +187,8 @@ export class NativeSubject implements Subject, Fields {
       .map((entry) => join(dirname(this.path), entry));
   }
 
-  private opened(): ProcessClient {
-    if (this.client === undefined) throw new Error("embedded subject is not open");
-    return this.client;
+  private opened(): EmbeddedClient {
+    if (this.device === undefined) throw new Error("embedded subject is not open");
+    return this.device.client;
   }
 }

@@ -244,6 +244,14 @@ terminated worker's acknowledged commits are in the file, as a crashed tab's are
 posted to it and not answered settles indeterminate. A store running in memory (`durable: false`) holds
 its bytes in the worker, so its worker is kept through a suspension.
 
+A Node or Bun client runs its store, the application's handlers and replication on a
+`worker_threads` Worker it owns, and its main thread holds none of them: it posts each call and
+watch to the worker, as a page does, and answers the worker's token requests, each by its id. The
+worker ends only by the client's close, answered once the store closed, after which it exits on
+its own; a worker that fails (`error`, `messageerror`, or an exit no close asked for) fails the
+client `EMBEDDED_RUNTIME`, and every request it held settles at once, a mutation posted to it as
+indeterminate.
+
 Connection status is one cell, read by `connection.get` and observed by `connection.subscribe`:
 the local runtime's state and replication's, each its own machine. Replication `online` is `idle`
 only while nothing is queued, in flight or owed: a merged record whose entries the feed has not

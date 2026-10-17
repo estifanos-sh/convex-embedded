@@ -58,6 +58,7 @@ export class DeviceAb {
     await client.open();
     try {
       if (store === undefined) throw new Error("the client opened no store");
+      const opened = store;
       const meter: Meter =
         allocated() === undefined
           ? { now: () => performance.now() }
@@ -70,7 +71,8 @@ export class DeviceAb {
           query: (name: string, args: Record<string, unknown>) =>
             client.query(makeFunctionReference<"query">(name), args),
         },
-        store,
+        read: async (table: string, id: string) =>
+          opened.doc.read(table, [id], ["doc"], false)[0]?.doc ?? null,
         schema: tables(embeddedSchema.runtimeStoreSchema),
         meter,
         items: this.items,

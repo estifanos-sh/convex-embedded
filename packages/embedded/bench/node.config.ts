@@ -29,9 +29,10 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The Linear race, the replication workloads and checks `run.ts --venue backend` runs, and the
-      // A/B harness.
+      // The Linear race, the replication workloads and checks `run.ts --venue backend` runs, the
+      // A/B harness, and the store thread each of them runs its device on.
       input: {
+        "device-worker": fileURLToPath(new URL("./linear/device-worker.ts", import.meta.url)),
         node: fileURLToPath(new URL("./node.ts", import.meta.url)),
         replication: fileURLToPath(new URL("./replication.ts", import.meta.url)),
         checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),

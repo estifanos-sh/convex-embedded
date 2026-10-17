@@ -4,6 +4,8 @@
 import { defineLocal } from "@estifanos-sh/convex-embedded/internal/local";
 import schema from "./schema.js";
 
+export { schema };
+
 export const embeddedManifest = {
   documents: {
     blocks: {
@@ -153,5 +155,23 @@ export const embeddedManifest = {
     },
   },
 } as const;
+
+export const moduleGraphHash = "06cc94de2e3e563797abdbaf32b1d513abfb6e572c43e5266864b31268736282";
+
+export const modules = {
+  documents: () => import("./documents.js"),
+  files: () => import("./files.js"),
+  meta: () => import("./meta.js"),
+  rev: () => import("./rev.js"),
+  review: () => import("./review.js"),
+};
+
+// Device-only modules by their specifiers from this module, never as `import()`: a bundler
+// follows a literal `import()` even where nothing calls it, and this module is in the
+// deployment's bundle, where device-only code never goes.
+export const localModules = {
+  "local/attachments": "../local/attachments.js",
+  "local/pins": "../local/pins.js",
+};
 
 export const local: ReturnType<typeof defineLocal<typeof schema>> = defineLocal(schema);

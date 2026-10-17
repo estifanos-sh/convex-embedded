@@ -174,7 +174,8 @@ comma-separated).
 builds with the counting allocator) on the addon in Node processes, the load and then each workload
 a process of its own over the store the load left, so each row's `maxRss` is that workload's alone
 (`bench/node.ts`, built as an application's server build through the embedded plugin by
-`bench/node.config.ts`; the workload loop and its checks are shared with the browsers in
+`bench/node.config.ts`; each store runs on a worker thread of its own as the Node client runs it,
+`bench/linear/device-worker.ts`, whose probe port answers what a check reads of the store; the workload loop and its checks are shared with the browsers in
 `bench/linear/measure.ts`), gathered into `linear.node.json`, whose memory is the process's
 (`process`: rss, external, arrayBuffers, maxRss) and the addon's counted heap. Beside the Linear
 reads and writes, the embedded subjects run the field and file workloads: `text` (keystrokes typed
@@ -208,7 +209,7 @@ TypeScript, `crates/sequence/examples/parity.rs` and `bench/walker.ts`) are held
 records of several devices with some in flight, and any digest they part on fails the bench. The
 engines it races are its dependencies alone: npm devDependencies of the bench and dev-dependencies
 of `crates/race`, which `no-bench-subject-import` and `no-bench-engine-crate` refuse anywhere else.
-`--host node --venue backend` races the replication workloads (`remote-edits`, `catch-up`, `push`)
+`--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`
 (`PREFIX.backend.functions.json`, shown as a table), and the revisions each workload wrote by table,
@@ -218,7 +219,7 @@ log's `occInfo`: the writer, the table, the attempt a retry reached, and the mut
 after their retries), and each transaction limit a function came near (the backend's warning past a
 share of one, naming the nested call it was in) or crossed, each shown as a table. Beside them it
 runs the product checks (`bench/checks.ts`), the workloads the rebuild is held to, each device a
-Node process of its own on the addon typing replicated mutations of the bench's application
+Node or Bun process of its own, its store on a worker thread over the addon, typing replicated mutations of the bench's application
 (`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at
 random places in one note), `head` (every fourth of one device's keystrokes through a handler the
 deployment runs another way, a flag only the deployment holds deciding it), `refuse` (every fifth

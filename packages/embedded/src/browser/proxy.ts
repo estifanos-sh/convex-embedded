@@ -1,41 +1,14 @@
-import type { Handoff, Runner, RunnerCall, RunnerPath, Standing } from "../runtime/runner";
-import type { RunMutationOptions } from "../runtime/mutation";
-import type { RunOptions } from "../runtime/execute";
-import type { Committed, StopOnUpdate } from "../runtime/watch";
-import { functionName } from "../runtime/service";
-import { failed, type ConnectionFrame } from "../runtime/connection";
-import type {
-  ConvexEmbeddedRemoteOptions,
-  EmbeddedAuthState,
-  EmbeddedRunner,
-} from "../runtime/client";
-import type { FunctionReference } from "../runtime/functions";
-import {
-  EmbeddedClosedError,
-  EmbeddedError,
-  EmbeddedInvariantError,
-  EmbeddedNotOpenError,
-  IndeterminateMutationError,
-} from "../lib/error";
-import { Signal } from "../lib/signal";
+import { failed } from "../runtime/connection";
+import type { ConvexEmbeddedRemoteOptions, EmbeddedAuthState } from "../runtime/client";
+import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
 import { randomId } from "../lib/random";
-import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
-import { runtimeScope, type BundleIdentity } from "./identity";
+import { runtimeScope, type BundleIdentity } from "../worker/identity";
 import { Opfs } from "./opfs";
-import { Patch, type WatchPatch } from "../runtime/patch";
 import { Program } from "./program";
-import {
-  deserializeError,
-  serializeError,
-  type EmbeddedWorker,
-  type RuntimeIdentity,
-  type SerializedError,
-  type WorkerRequest,
-  type WorkerResponse,
-} from "./protocol";
+import type { EmbeddedWorker, RuntimeIdentity, WorkerResponse } from "../worker/protocol";
+import { asError, PortRunner, type Link as PortLink } from "../worker/port";
 import { record } from "../lib/record";
-import { Value } from "../runtime/value";
 import { browserStorageId, browserStoragePath } from "./storage";
 import { Once } from "../lib/once";
 
@@ -68,61 +41,17 @@ export interface BrowserGlobal {
  * `posted` settles once the init is on its way, which is all an ownership grant waits for: a
  * follower's init answers only once some leader serves it, and that leader may be this page.
  */
-interface Link {
-  /** What ended the generation, once it is disposed. */
-  ended?: Error;
+interface Link extends PortLink {
   owner: boolean;
   readonly claim: PromiseWithResolvers<boolean>;
   readonly posted: PromiseWithResolvers<void>;
   readonly queued: AbortController;
   readonly released: PromiseWithResolvers<void>;
-  ready: Promise<void>;
-  readonly runnerId: string;
   /** The worker's own lock, which it holds from its `leased` frame until it dies. */
   readonly lock: string;
   readonly stop: () => void;
   readonly worker: EmbeddedWorker;
 }
-
-interface PendingRequest {
-  reject(error: unknown): void;
-  link: Link;
-  request: WorkerRequest;
-  resolve(value: unknown): void;
-}
-
-interface Subscriber {
-  callback(value: unknown): void;
-  onError(error: unknown): void;
-}
-
-/**
- * One query the page watches across its worker, however many of the page's subscribers ask for
- * it: each answer crosses once and is handed to every subscriber here.
- */
-interface Watch {
-  args: Record<string, unknown>;
-  key: string;
-  lastValue: unknown;
-  /** Whether the watch has answered: its first answer stands whatever sequence it was read at. */
-  answered?: boolean;
-  /** The error the worker last answered, which a subscriber joining since hears. */
-  failed?: { error: unknown };
-  name: string;
-  options: RunOptions;
-  started: boolean;
-  stopped: boolean;
-  subscribers: Set<Subscriber>;
-}
-
-type Frame = WorkerRequest extends infer R
-  ? R extends WorkerRequest
-    ? Omit<R, "id">
-    : never
-  : never;
-
-const mutation = (request: WorkerRequest): boolean =>
-  request.op === "call" && request.path === "mutation";
 
 declare const Worker:
   | undefined
@@ -135,30 +64,14 @@ declare const Worker:
  * with the retained watches reattached. The worker's auth requests are answered from `auth`, and
  * the device's `online` and `offline` events are forwarded to the worker's remote.
  */
-export class WorkerRunner implements EmbeddedRunner {
-  state: "active" | "suspended" | "closed" = "active";
-  readonly local = { configured: false };
-  private link: Link | undefined;
-  /** What ended the current generation, when it was not a suspension. */
-  private error: Error | undefined;
-  private uncertain: IndeterminateMutationError | undefined;
+export class WorkerRunner extends PortRunner<Link> {
   private runtime: RuntimeIdentity | undefined;
-  private nextId = 1;
-  private nextWatchId = 1;
-  private observed = false;
   private networkOnline: boolean | undefined;
-  private memory = false;
-  private readonly pending = new Map<number, PendingRequest>();
   private readonly closing = new Once();
-  private readonly watches = new Map<number, Watch>();
-  /** The id of the watch each query is shared under, by name, arguments and auth. */
-  private readonly shared = new Map<string, number>();
   /** Every runner id this page's workers took: a session's page is named by one of them. */
   private readonly mine = new Set<string>();
   /** The leader of the term this page last heard from, and the runner whose page holds its session. */
   private ownership: { leader?: string; owner?: string } = {};
-  /** The commit of the newest mutation resolved here: no later answer is read before it. */
-  private written: Committed | undefined;
   private readonly listeners = new Map<BrowserEvent, () => void>();
   /** The worker started at construction, until the first generation takes it. */
   private started: EmbeddedWorker | undefined;
@@ -171,8 +84,9 @@ export class WorkerRunner implements EmbeddedRunner {
 
   constructor(
     private readonly init: WorkerRunnerInit,
-    private readonly auth?: EmbeddedAuthState,
+    auth?: EmbeddedAuthState,
   ) {
+    super(auth);
     // The worker starts with the client, so an open finds its script loaded; it touches no origin
     // storage. A worker that cannot start is reported by `open`.
     try {
@@ -234,171 +148,13 @@ export class WorkerRunner implements EmbeddedRunner {
     await new Opfs().delete(browserStoragePath(this.runtime?.storageId ?? browserStorageId()));
   }
 
-  /**
-   * One port call, answered by the leader's runner. The frame around the result crossed the
-   * worker boundary typed by this build; the value inside is the port's own. It settles by its
-   * answer or by its worker's end, however long it takes; a mutation posted to the worker settles
-   * indeterminate when the worker ends unanswered, since the worker may have run it.
-   */
-  async invoke<P extends RunnerPath>(
-    path: P,
-    args: RunnerCall<P>["args"],
-  ): Promise<RunnerCall<P>["result"]> {
-    const link = this.current();
+  /** Tells the worker's remote the device's network hint, now and after every resume. */
+  private async network(online: boolean): Promise<void> {
+    this.networkOnline = online;
+    const link = this.link;
+    if (!link || this.state !== "active") return;
     await link.ready;
-    const result = await this.request(link, { args, op: "call", path });
-    return result as RunnerCall<P>["result"];
-  }
-
-  readonly identity: Runner["identity"] = {
-    read: () => this.invoke("identity.read", []),
-    write: (identityKey) => this.invoke("identity.write", [identityKey]),
-  };
-
-  readonly remote = {
-    identity: {
-      read: () => this.invoke("remote.identity.read", []),
-      claim: (standing: Standing) => this.invoke("remote.identity.claim", [standing]),
-    },
-    partition: new Signal<string>(""),
-    handoff: new Signal<Handoff | undefined>(undefined),
-    network: {
-      write: async (online: boolean): Promise<void> => {
-        this.networkOnline = online;
-        const link = this.link;
-        if (!link || this.state !== "active") return;
-        await link.ready;
-        await this.send(link, { online, op: "network" });
-      },
-    },
-    scope: { write: () => this.invoke("remote.scope.write", []) },
-  };
-
-  flush(): Promise<void> {
-    return this.invoke("flush", []);
-  }
-
-  route(
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    kind: "query" | "mutation" | "action",
-    options: RunOptions = {},
-  ) {
-    return this.invoke("route", [functionName(ref), args, kind, { auth: options.auth }]);
-  }
-
-  query(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
-    return this.invoke("query", [functionName(ref), args, { auth: options.auth }]);
-  }
-
-  async mutation(
-    ref: FunctionReference,
-    args: Record<string, unknown> = {},
-    options: RunMutationOptions = {},
-  ): Promise<unknown> {
-    const name = functionName(ref);
-    return await this.invoke("mutation", [
-      name,
-      args,
-      {
-        auth: options.auth,
-        mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
-        ...(options.pushCall === undefined ? {} : { pushCall: options.pushCall }),
-      },
-    ]);
-  }
-
-  action(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
-    return this.invoke("action", [functionName(ref), args, { auth: options.auth }]);
-  }
-
-  upload(url: string, blob: Blob, options: RunOptions = {}) {
-    return this.invoke("upload", [url, blob, { auth: options.auth }]);
-  }
-
-  readonly schema: Runner["schema"] = { read: () => this.invoke("schema.read", []) };
-
-  readonly rows: Runner["rows"] = {
-    read: (table, cursor, options = {}) =>
-      this.invoke("rows.read", [table, cursor, { auth: options.auth }]),
-    write: (table, id, fields, options = {}) =>
-      this.invoke("rows.write", [table, id, fields, { auth: options.auth }]),
-    delete: (table, id, options = {}) =>
-      this.invoke("rows.delete", [table, id, { auth: options.auth }]),
-    clear: (options = {}) => this.invoke("rows.clear", [{ auth: options.auth }]),
-  };
-
-  /** One trace across worker generations; the worker forwards its spans while anyone listens. */
-  readonly trace = new Trace("page", {
-    observe: (observed) => {
-      this.observed = observed;
-      if (this.link) this.observe(this.link);
-    },
-  });
-
-  readonly changes = this.trace.commits;
-
-  readonly turns = new Signal<number>(0);
-
-  readonly connection = new Signal<ConnectionFrame>({});
-
-  get durable(): boolean {
-    return !this.memory;
-  }
-
-  invalidate(): void {}
-
-  rerun(): void {}
-
-  watch(
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    callback: (value: unknown) => void,
-    onError: (error: unknown) => void = () => undefined,
-    options: RunOptions = {},
-  ): StopOnUpdate {
-    this.ensureOpen();
-    const name = functionName(ref);
-    const key = JSON.stringify({
-      args: Value.json(Value.object(args, 1)),
-      auth: options.auth ?? null,
-      name,
-    });
-    const subscriber: Subscriber = { callback, onError };
-    const sharedId = this.shared.get(key);
-    let watchId = sharedId ?? 0;
-    let watch = sharedId === undefined ? undefined : this.watches.get(sharedId);
-    if (watch === undefined) {
-      watchId = this.nextWatchId++;
-      watch = {
-        args,
-        key,
-        lastValue: undefined,
-        name,
-        options,
-        started: false,
-        stopped: false,
-        subscribers: new Set([subscriber]),
-      };
-      this.watches.set(watchId, watch);
-      this.shared.set(key, watchId);
-      if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
-    } else {
-      const joined = watch;
-      joined.subscribers.add(subscriber);
-      queueMicrotask(() => {
-        if (!joined.subscribers.has(subscriber) || joined.stopped) return;
-        if (joined.failed !== undefined) callSafely(() => onError(joined.failed?.error));
-        else if (joined.answered === true) callSafely(() => callback(joined.lastValue));
-      });
-    }
-    const held = watch;
-    const id = watchId;
-    return () => {
-      if (!held.subscribers.delete(subscriber) || held.subscribers.size > 0) return;
-      this.drop(id, held);
-      if (this.link && held.started) this.closeWatch(this.link, id);
-    };
+    await this.send(link, { online, op: "network" });
   }
 
   suspend(): void {
@@ -426,7 +182,7 @@ export class WorkerRunner implements EmbeddedRunner {
     this.link = link;
     for (const [watchId, watch] of this.watches) this.startWatch(link, watchId, watch);
     if (this.networkOnline !== undefined) {
-      await this.remote.network.write(this.networkOnline).catch(() => undefined);
+      await this.network(this.networkOnline).catch(() => undefined);
     }
   }
 
@@ -474,20 +230,6 @@ export class WorkerRunner implements EmbeddedRunner {
     this.dispose(link, new EmbeddedClosedError());
   }
 
-  [Symbol.asyncDispose](): Promise<void> {
-    return this.close();
-  }
-
-  /**
-   * Ends the current generation at once, without a closing handshake: a frozen or hidden page,
-   * or a generation that already failed.
-   */
-  private terminate(error: Error): void {
-    const link = this.link;
-    this.link = undefined;
-    if (link) this.dispose(link, error);
-  }
-
   private spawn(): Link {
     const { runtime: identity } = this;
     if (identity === undefined)
@@ -515,6 +257,7 @@ export class WorkerRunner implements EmbeddedRunner {
       claim: Promise.withResolvers<boolean>(),
       lock,
       owner: false,
+      port: worker,
       posted: Promise.withResolvers<void>(),
       queued: new AbortController(),
       ready: Promise.resolve(),
@@ -575,7 +318,7 @@ export class WorkerRunner implements EmbeddedRunner {
    * the page whose claim held it under the old leader claims it again, and when that page went
    * with the old leader, every page may.
    */
-  private lead(leader: string | undefined): void {
+  protected override lead(leader: string | undefined): void {
     if (leader === undefined || leader === this.ownership.leader) return;
     const { leader: previous, owner } = this.ownership;
     this.ownership = { leader };
@@ -689,7 +432,7 @@ export class WorkerRunner implements EmbeddedRunner {
    * Watches the worker's own lock, which it holds from its `leased` frame until it dies: a worker
    * the browser kills answers nothing, so its death reaches the page only through that lock.
    */
-  private leased(link: Link): void {
+  protected override leased(link: Link): void {
     void this.global.navigator?.locks
       ?.request(link.lock, { signal: link.queued.signal }, () => {
         if (this.link !== link) return;
@@ -700,96 +443,11 @@ export class WorkerRunner implements EmbeddedRunner {
       .catch(() => undefined);
   }
 
-  private observe(link: Link): void {
-    void link.ready
-      .then(() => this.send(link, { op: "observe", spans: this.observed }))
-      .catch(() => undefined);
-  }
-
   private hint(online: boolean): void {
-    void this.remote.network.write(online).catch(() => undefined);
+    void this.network(online).catch(() => undefined);
   }
 
-  private startWatch(link: Link, watchId: number, watch: Watch): void {
-    watch.lastValue = undefined;
-    watch.failed = undefined;
-    watch.started = false;
-    void link.ready
-      .then(async () => {
-        if (watch.stopped || this.link !== link) return;
-        watch.started = true;
-        await this.request(link, {
-          args: watch.args,
-          auth: watch.options.auth,
-          name: watch.name,
-          op: "watch.open",
-          watchId,
-        });
-        if (watch.stopped && this.link === link) this.closeWatch(link, watchId);
-      })
-      .catch((error: unknown) => {
-        if (this.link !== link) return;
-        this.drop(watchId, watch);
-        this.fan(watch, (subscriber) => subscriber.onError(error));
-      });
-  }
-
-  private closeWatch(link: Link, watchId: number): void {
-    void link.ready
-      .then(() => this.send(link, { op: "watch.close", watchId }))
-      .catch(() => undefined);
-  }
-
-  private send(link: Link, frame: Frame): Promise<unknown> {
-    return this.request(link, frame);
-  }
-
-  private request(link: Link, frame: Frame): Promise<unknown> {
-    if (link.ended) return Promise.reject(link.ended);
-    return new Promise((resolve, reject) => {
-      const request: WorkerRequest = { ...frame, id: this.nextId++ };
-      const pending: PendingRequest = { link, reject, request, resolve };
-      this.pending.set(request.id, pending);
-      try {
-        link.worker.postMessage(request);
-      } catch (error) {
-        this.pending.delete(request.id);
-        reject(error);
-      }
-    });
-  }
-
-  private current(): Link {
-    this.ensureOpen();
-    if (this.error) throw this.error;
-    if (!this.link || this.state !== "active") {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "ConvexEmbeddedClient browser runtime is suspended.",
-      );
-    }
-    return this.link;
-  }
-
-  private ensureOpen(): void {
-    if (this.state === "closed") throw new EmbeddedClosedError();
-  }
-
-  /** The generation died: it is terminated, and every watch hears why. */
-  private fail(link: Link, error: Error): void {
-    if (this.link !== link) return;
-    this.error = error;
-    this.terminate(error);
-    for (const watch of this.watches.values()) {
-      if (watch.stopped) continue;
-      this.fan(watch, (subscriber) => subscriber.onError(error));
-    }
-    this.watches.clear();
-    this.shared.clear();
-  }
-
-  private dispose(link: Link, error: Error): void {
-    link.ended = error;
+  protected release(link: Link, error: Error): void {
     link.stop();
     link.claim.reject(error);
     link.posted.reject(error);
@@ -797,168 +455,12 @@ export class WorkerRunner implements EmbeddedRunner {
     link.released.resolve();
     link.worker.close?.();
     link.worker.terminate?.();
-    for (const pending of this.pending.values()) {
-      pending.reject(mutation(pending.request) ? new IndeterminateMutationError() : error);
-    }
-    this.pending.clear();
   }
 
-  private receive(link: Link, message: WorkerResponse): void {
-    switch (message.op) {
-      case "result":
-        if (message.at !== undefined) this.write(message.at);
-        return this.settle(message.id, message.error, message.result);
-      case "watch.value":
-        if (this.stale(message.watchId, message.at)) return;
-        return this.deliver(message.watchId, message.value);
-      case "watch.patch":
-        if (this.stale(message.watchId, message.at)) return;
-        return this.patch(message.watchId, message.patch);
-      case "watch.error": {
-        const watch = this.watches.get(message.watchId);
-        if (watch === undefined || watch.stopped) return;
-        const error = deserializeError(message.error);
-        watch.failed = { error };
-        this.fan(watch, (subscriber) => subscriber.onError(error));
-        return;
-      }
-      case "span":
-        return this.trace.publish(message.span);
-      case "connection": {
-        this.lead(message.frame.fence?.incarnation);
-        const local = message.frame.local;
-        if (local?.status === "ready" && !local.durable) this.memory = true;
-        this.connection.write(message.frame);
-        if (message.frame.turned === true) this.turns.write(this.turns.get() + 1);
-        const replication = message.frame.replication;
-        if (
-          replication?.status === "error" &&
-          replication.error.code === "EMBEDDED_COMMIT_INDETERMINATE"
-        ) {
-          const error = new IndeterminateMutationError(replication.error.message);
-          this.uncertain = error;
-          this.connection.write(failed(error));
-          this.fail(link, error);
-        }
-        return;
-      }
-      case "auth":
-        return this.answerAuth(link, message);
-      case "partition":
-        return this.remote.partition.write(message.key);
-      case "owner":
-        this.lead(message.leader);
-        this.ownership.owner = message.runner;
-        return;
-      case "leased":
-        return this.leased(link);
-      case "terminal":
-        return this.fail(link, deserializeError(message.error));
-    }
+  protected override owned(leader: string, runner: string | undefined): void {
+    this.lead(leader);
+    this.ownership.owner = runner;
   }
-
-  private settle(id: number, error: SerializedError | undefined, result: unknown): void {
-    const pending = this.pending.get(id);
-    if (!pending) return;
-    this.pending.delete(id);
-    if (error) pending.reject(deserializeError(error));
-    else pending.resolve(result);
-  }
-
-  /**
-   * Whether an answer was read before a write this page already saw resolve. The worker posts every
-   * answer a write changed before that write's result, so one arriving after it is a broken
-   * ordering: the watch fails rather than show what the write replaced.
-   */
-  private stale(watchId: number, at: Committed | undefined): boolean {
-    const watch = this.watches.get(watchId);
-    const written = this.written;
-    if (!watch?.answered || at === undefined || written === undefined) return false;
-    // Another runtime over the store counts its own sequence; its answers follow what it read.
-    if (at.run !== written.run || at.seq >= written.seq) return false;
-    if (!watch.stopped) {
-      const error = new EmbeddedInvariantError(
-        `A watch answer read at commit ${at.seq} arrived after a write committed at ${written.seq}.`,
-      );
-      this.fan(watch, (subscriber) => subscriber.onError(error));
-    }
-    return true;
-  }
-
-  private write(at: Committed): void {
-    const written = this.written;
-    if (written === undefined || written.run !== at.run || written.seq < at.seq) this.written = at;
-  }
-
-  private deliver(watchId: number, value: unknown): void {
-    const watch = this.watches.get(watchId);
-    if (!watch || watch.stopped) return;
-    watch.answered = true;
-    watch.failed = undefined;
-    watch.lastValue = value;
-    this.fan(watch, (subscriber) => subscriber.callback(value));
-  }
-
-  /** Takes a watch out of the page's watches and the query's share. */
-  private drop(watchId: number, watch: Watch): void {
-    watch.stopped = true;
-    this.watches.delete(watchId);
-    if (this.shared.get(watch.key) === watchId) this.shared.delete(watch.key);
-  }
-
-  /** Hands an answer to each subscriber; one that throws keeps it from none of the others. */
-  private fan(watch: Watch, call: (subscriber: Subscriber) => void): void {
-    for (const subscriber of Array.from(watch.subscribers)) callSafely(() => call(subscriber));
-  }
-
-  private patch(watchId: number, patch: WatchPatch): void {
-    const watch = this.watches.get(watchId);
-    if (!watch || watch.stopped) return;
-    try {
-      const value = Patch.apply(watch.lastValue, patch);
-      watch.answered = true;
-      watch.failed = undefined;
-      watch.lastValue = value;
-      this.fan(watch, (subscriber) => subscriber.callback(value));
-    } catch (error) {
-      this.fan(watch, (subscriber) => subscriber.onError(error));
-    }
-  }
-
-  /**
-   * Answers a session's token request from the provider installed now, and refuses a session
-   * bound to an earlier one: a session authenticates only as the identity it was started for, so
-   * the writes its partition holds are never pushed under the next.
-   */
-  private answerAuth(link: Link, request: Extract<WorkerResponse, { op: "auth" }>): void {
-    const { authRequestId, forceRefreshToken } = request;
-    const answer = (frame: Frame) =>
-      link.worker.postMessage({
-        ...frame,
-        id: this.nextId++,
-      } satisfies WorkerRequest);
-    const provider = this.auth?.provider ?? 0;
-    const replaced = () => (this.auth?.provider ?? 0) !== provider;
-    if (request.provider !== undefined && request.provider !== provider) {
-      answer({ authRequestId, op: "auth", replaced: true });
-      return;
-    }
-    void Promise.resolve()
-      .then(async () => (await this.auth?.fetchToken?.({ forceRefreshToken })) ?? null)
-      .then(
-        (token) =>
-          answer(
-            replaced()
-              ? { authRequestId, op: "auth", replaced: true }
-              : { authRequestId, op: "auth", provider, token },
-          ),
-        (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
-      );
-  }
-}
-
-function asError(error: unknown): Error {
-  return error instanceof Error ? error : new EmbeddedError("EMBEDDED_RUNTIME", String(error));
 }
 
 function workerEventError(event: unknown): Error {
@@ -982,10 +484,4 @@ function workerEventLocation(value: Record<string, unknown>): string {
   const column = typeof value.colno === "number" ? value.colno : undefined;
   if (line === undefined) return value.filename;
   return column === undefined ? `${value.filename}:${line}` : `${value.filename}:${line}:${column}`;
-}
-
-function callSafely(call: () => void): void {
-  try {
-    call();
-  } catch {}
 }

@@ -1,7 +1,5 @@
-import type { ConvexModules } from "../runtime/client";
 import { failed, type ConnectionFrame } from "../runtime/connection";
-import { Trace, type Attributes, type Span } from "../runtime/trace";
-import { Setup } from "../storage/setup";
+import { Trace, type Attributes } from "../runtime/trace";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import {
   EmbeddedDefinitionError,
@@ -9,31 +7,17 @@ import {
   errorMessage,
   StorageUnavailableError,
 } from "../lib/error";
-import { LocalRunner, type Runner } from "../runtime/runner";
-import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
-import type { StoreSchema } from "../storage/types";
 import { record, text } from "../lib/record";
 import { WasmArtifact, type WasmSource } from "./artifact";
-import type { Threads } from "./threads";
-import type { Recovery } from "./recovery";
+import { Recovery } from "./recovery";
 import { Opfs, type OpfsDebug } from "./opfs";
 import { Program } from "./program";
 import { Store } from "../storage/store";
-import { WhatwgDialer } from "../storage/whatwg";
+import { BrowserDialer } from "./dialer";
 import { BrowserTransfer } from "./transfer";
 import { WasmStore } from "./store";
-import type { InitRequest, WorkerResponse } from "./protocol";
-import { WorkerRemote } from "./remote";
-import { Once } from "../lib/once";
-
-/** What the application's bundle gives the runtime: its functions and its schema. */
-export interface WorkerBundle {
-  localModules?: LocalModuleMap;
-  modules: ConvexModules;
-  manifest?: RuntimeFunctionManifest;
-  moduleGraphHash?: string;
-  storeSchema: StoreSchema;
-}
+import type { InitRequest, WorkerResponse } from "../worker/protocol";
+import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
 
 /** Where the runtime's store lives, what it runs on, and the page it reports to. */
 export interface WorkerStorage {
@@ -62,14 +46,6 @@ export interface WorkerPreload {
   readonly cell: WorkerCell;
 }
 
-/** The page side of the worker: where spans and connection frames go. */
-export interface WorkerPage {
-  span(span: Span): void;
-  frame(frame: ConnectionFrame): void;
-  /** Whether any page currently listens to spans; unforwarded spans cost nothing. */
-  observed(): boolean;
-}
-
 /** The `runtime.open` milestone each instance phase marks; `degraded` marks itself. */
 const OPEN_EVENT_BY_PHASE: Record<string, string> = {
   degraded: "degraded",
@@ -82,37 +58,11 @@ const OPEN_EVENT_BY_PHASE: Record<string, string> = {
 const STARTING: ConnectionFrame = { local: { status: "starting" } };
 
 /**
- * The worker's runtime over one opened store: its runner, its trace, its page, and its remote.
- * `open` runs the store instance and candidate setup, reporting each milestone on the
- * `runtime.open` span and the page's local connection state. The leader attaches its page after
- * the store opens, so the trace reads `page` at each span rather than holding one. `abandoned`
- * is a store instance the recovery gave up on: its threads are gone, so closing skips the store.
+ * The browser's worker runtime: the store instance in OPFS on the WASM module, and its candidate
+ * setup, each milestone reported on the `runtime.open` span and the page's local connection
+ * state. A store OPFS cannot hold opens in memory instead (`durable: false`).
  */
-export class Worker {
-  state: "open" | "abandoned" | "closed" = "open";
-  private readonly closing = new Once();
-  /** The leader term that fences every replication frame this runtime produces. */
-  term?: { leader: string; incarnation: string };
-  recovery?: Recovery;
-  /**
-   * Set by the owner of this store instance. Called when a page commit's outcome is unknown: the
-   * owner reopens the same store under a new term, which resolves the page against its receipt.
-   */
-  reopen?: (error: unknown) => void;
-  readonly stops = new Map<number, () => void>();
-  readonly remote: WorkerRemote;
-
-  constructor(
-    readonly trace: Trace,
-    public page: WorkerPage | undefined,
-    readonly opfs: Opfs,
-    readonly runner: Runner,
-    readonly store: Store<WasmStore>,
-    readonly wasm?: { readonly pthreads: Pick<Threads, "close">; readonly stderr: string },
-  ) {
-    this.remote = new WorkerRemote(this);
-  }
-
+export class BrowserWorker {
   /**
    * The worker the page's init request asks for, over the bundle the adapter compiled in. The
    * store opens while the bundle loads; only its setup waits for the bundle.
@@ -122,9 +72,9 @@ export class Worker {
     post: (message: WorkerResponse) => void,
     preload: WorkerPreload,
   ): Promise<Worker> {
-    const bundle = Worker.bundle(request, preload.embedded);
+    const bundle = BrowserWorker.bundle(request, preload.embedded);
     bundle.catch(() => undefined);
-    return Worker.boot(
+    return BrowserWorker.boot(
       {
         page: {
           frame: (frame) => post({ frame, op: "connection" }),
@@ -203,8 +153,8 @@ export class Worker {
     };
     const opfs = options.cell?.opfs ?? new Opfs();
     opfs.debug = phase;
+    const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
     let store: Store<WasmStore> | undefined;
-    let artifact: WasmArtifact | undefined;
     try {
       let storagePath = options.storagePath;
       const program = options.program ?? Program.open(options.wasm, phase);
@@ -233,13 +183,12 @@ export class Worker {
         opfs,
         program: await program,
       });
-      artifact = wasm;
       phase("worker:store:open:start");
       const opened = new Store(
         await WasmStore.open(
           wasm.module.Store,
-          new BrowserTransfer(),
-          new WhatwgDialer(),
+          performers.transfer,
+          performers.dialer,
           storagePath,
           storagePath,
           EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -248,23 +197,29 @@ export class Worker {
       store = opened;
       progress({ name: "store-setup" });
       const bundle = await loading;
-      const runner = await new Setup<LocalRunner>(opened, {
-        runner: async ({ schema: runnerSchema, remote }) =>
-          new LocalRunner(bundle.modules, opened, runnerSchema, {
-            localModules: bundle.localModules,
-            moduleGraphHash: bundle.moduleGraphHash,
-            manifest: bundle.manifest,
-            remote,
-            trace,
-          }),
-        progress: () => progress({ name: "store-setup" }),
-        remote: options.deployment !== "",
-        schema: bundle.storeSchema,
-      }).open();
+      const runner = await Worker.runner(opened, bundle, trace, options.deployment !== "", () =>
+        progress({ name: "store-setup" }),
+      );
       opening.event("ready");
       trace.close(opening);
       page()?.frame({ local: { durable, status: "ready" } });
-      worker = new Worker(trace, options.page, opfs, runner, opened, artifact);
+      const threads = wasm;
+      worker = new Worker(
+        trace,
+        options.page,
+        runner,
+        opened,
+        performers,
+        () => {
+          threads.pthreads.close();
+          opfs.close();
+        },
+        (supervised, abandon) => {
+          const recovery = new Recovery(supervised, () => threads.stderr, abandon);
+          opened.binding.due((frames) => recovery.changed(frames));
+          return recovery;
+        },
+      );
       return worker;
     } catch (error) {
       opening.event("degraded", {
@@ -277,42 +232,6 @@ export class Worker {
       opfs.close();
       throw error;
     }
-  }
-
-  get closed(): boolean {
-    return this.state === "closed";
-  }
-
-  get abandoned(): boolean {
-    return this.state === "abandoned";
-  }
-
-  /** Marks the store instance dead: nothing is awaited on it again, and `close` skips it. */
-  abandon(): void {
-    if (this.state === "open") this.state = "abandoned";
-  }
-
-  close(): Promise<void> {
-    return this.closing.run(() => this.shutdown());
-  }
-
-  private async shutdown(): Promise<void> {
-    const abandoned = this.abandoned;
-    this.state = "closed";
-    this.recovery?.close();
-    await this.remote.close(!abandoned);
-    for (const stop of this.stops.values()) stop();
-    this.stops.clear();
-    try {
-      if (!abandoned) await this.store.close();
-    } finally {
-      this.wasm?.pthreads.close();
-      this.opfs.close();
-    }
-  }
-
-  async [Symbol.asyncDispose](): Promise<void> {
-    await this.close();
   }
 }
 

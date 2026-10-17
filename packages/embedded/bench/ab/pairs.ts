@@ -1,3 +1,14 @@
+import type { MainThread } from "../linear/thread";
+
+/**
+ * What a side's counted pass reads beside the main thread's probe: totals over the pass, each
+ * divided by its operations in the report.
+ */
+export interface Counter {
+  start(): Promise<void>;
+  stop(): Promise<Record<string, number>>;
+}
+
 /**
  * The two sides of one candidate move over the same input: `a` the path the product runs today,
  * `b` the one that would replace it. Each runs one operation and answers what it produced, which
@@ -10,10 +21,15 @@ export interface Pair {
   readonly same?: (a: unknown, b: unknown) => boolean;
   /** What one operation of each side moves across the host's boundary to the store, in bytes. */
   readonly crossed?: { readonly a: number; readonly b: number };
+  /** Each side's counters, read over a counted pass after the timed rounds. */
+  readonly counted?: { readonly a?: Counter; readonly b?: Counter };
   /** Releases what `open` made. */
   readonly close?: () => Promise<void>;
   /** Each side's running totals beside time, read before and after each counted operation. */
-  readonly counts?: { readonly a: () => Counts; readonly b: () => Counts };
+  readonly counts?: {
+    readonly a: () => Counts | Promise<Counts>;
+    readonly b: () => Counts | Promise<Counts>;
+  };
 }
 
 /** What a side's operations have cost beside time, as running totals. */
@@ -42,12 +58,14 @@ export interface Count {
 export interface Case<H> {
   readonly name: string;
   /** The operation the pass belongs to: a keystroke, a list append or a page read. */
-  readonly workload: "text" | "items" | "page";
+  readonly workload: "text" | "items" | "page" | "load" | "open";
   /**
    * Whether the pair races two paths inside one build over its own store's values, which another
    * build's store holds under other ids: such a case is never raced across builds.
    */
   readonly local?: true;
+  /** The operations of each side's counted pass (default 200). */
+  readonly counted?: number;
   open(host: H): Promise<Pair>;
 }
 
@@ -78,16 +96,38 @@ export interface Paired {
   readonly change: number;
   /** `faster` or `slower` when the interval excludes zero, `neutral` otherwise. */
   readonly verdict: "faster" | "slower" | "neutral";
+  /**
+   * Each side's counted pass: the main thread's busy time per operation and its longest gap, both
+   * from a `MessageChannel` probe (`linear/thread.ts`), and each counter per operation.
+   */
+  readonly counted?: { readonly ops: number; readonly a: Counted; readonly b: Counted };
   readonly error?: string;
 }
 
-/** What the host measures with: its monotonic clock, in ms, and its heap's allocation counter. */
+/** One side's counted pass. */
+export interface Counted {
+  readonly busyMs: number;
+  readonly maxGapMs: number;
+  readonly counts: Record<string, number>;
+}
+
+/**
+ * What the host measures with: its monotonic clock, in ms, its heap's allocation counter, and the
+ * main-thread probe a counted pass runs under, where the host has one.
+ */
 export interface Meter {
   readonly now: () => number;
   readonly allocated?: () => number;
   /** The bytes the JavaScript heap holds, read after `collect`, where the host offers both. */
   readonly held?: () => number;
   readonly collect?: () => void;
+  readonly thread?: () => Promise<MainThread>;
+}
+
+interface Tally {
+  busy: number;
+  gap: number;
+  counts: Record<string, number>;
 }
 
 /** The operations of each side counted after its timing. */
@@ -133,6 +173,7 @@ export class Pairs {
               a: await this.count(pair.a, pair.counts.a),
               b: await this.count(pair.b, pair.counts.b),
             };
+      const passed = await this.pass(pair, test.counted ?? 200);
       const diffs = bs.map((tb, at) => tb - (as[at] ?? 0));
       const diff = Pairs.interval(diffs);
       const ma = Pairs.quantile(as, 0.5);
@@ -157,12 +198,61 @@ export class Pairs {
         diff,
         change: ma === 0 ? 0 : diff.median / ma,
         verdict: diff.high < 0 ? "faster" : diff.low > 0 ? "slower" : "neutral",
+        counted: passed,
       };
     } catch (error) {
       return this.failed(host, test, error instanceof Error ? error.message : String(error));
     } finally {
       await pair.close?.();
     }
+  }
+
+  /**
+   * Each side's counted pass, untimed: `ops` operations under the main-thread probe, then `ops`
+   * more under the side's counters alone, since the probe's own tasks allocate; each as two halves
+   * interleaved `a`, `b`, `b`, `a`, so drift falls on both alike.
+   */
+  private async pass(pair: Pair, ops: number): Promise<Paired["counted"]> {
+    if (this.meter.thread === undefined) return undefined;
+    const probe = await this.meter.thread();
+    const half = Math.max(1, Math.floor(ops / 2));
+    const sides: Record<"a" | "b", Tally> = {
+      a: { busy: 0, gap: 0, counts: {} },
+      b: { busy: 0, gap: 0, counts: {} },
+    };
+    const run = async (side: "a" | "b") => {
+      for (let at = 0; at < half; at += 1) {
+        const answer = pair[side]();
+        if (answer instanceof Promise) await answer;
+      }
+    };
+    for (const side of ["a", "b", "b", "a"] as const) {
+      probe.start();
+      await run(side);
+      const cost = await probe.stop();
+      const held = sides[side];
+      held.busy += cost.busyMs;
+      held.gap = Math.max(held.gap, cost.maxGapMs);
+    }
+    probe.close();
+    for (const side of ["a", "b", "b", "a"] as const) {
+      const counter = pair.counted?.[side];
+      await counter?.start();
+      await run(side);
+      const counts = (await counter?.stop()) ?? {};
+      const held = sides[side];
+      for (const [name, value] of Object.entries(counts))
+        held.counts[name] = (held.counts[name] ?? 0) + value;
+    }
+    const total = 2 * half;
+    const each = (held: Tally): Counted => ({
+      busyMs: held.busy / total,
+      maxGapMs: held.gap,
+      counts: Object.fromEntries(
+        Object.entries(held.counts).map(([name, value]) => [name, value / total]),
+      ),
+    });
+    return { ops: total, a: each(sides.a), b: each(sides.b) };
   }
 
   /**
@@ -220,7 +310,7 @@ export class Pairs {
    * between two readings of the JavaScript heap with a collection before the first, so a
    * collection never runs inside it (the Node harness runs with a young space of 128 MB).
    */
-  private async count(side: () => unknown, read: () => Counts): Promise<Count> {
+  private async count(side: () => unknown, read: () => Counts | Promise<Counts>): Promise<Count> {
     const { held, collect } = this.meter;
     const samples: {
       calls: number[];
@@ -232,10 +322,10 @@ export class Pairs {
     for (let at = 0; at < COUNTED; at += 1) {
       collect?.();
       const heap = held?.();
-      const before = read();
+      const before = await read();
       const answer = side();
       if (answer instanceof Promise) await answer;
-      const after = read();
+      const after = await read();
       const left = held?.();
       samples.calls.push(after.calls - before.calls);
       samples.waits.push(after.waits - before.waits);

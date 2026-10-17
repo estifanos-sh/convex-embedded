@@ -31,7 +31,7 @@ import {
   encodeSpec,
 } from "./shape";
 import { WebBlobs } from "./blobs";
-import type { BlobSurface, StoreSchema } from "./types";
+import type { BlobSurface, RemoteTransportIngress, StoreSchema } from "./types";
 
 export type * from "./call";
 
@@ -132,8 +132,17 @@ export class NativeStore implements StoreBinding {
   readonly schedule: StoreBinding["schedule"];
   readonly remote: StoreBinding["remote"];
   readonly leader: StoreBinding["leader"];
+  /**
+   * Where a host that drives the replication client's socket itself (a worker host's remote)
+   * hands it the socket's frames, closes and wakes. A close and a wake go one at a time, in the
+   * order they happened, since the addon answers its calls concurrently.
+   */
+  readonly remoteIngress: RemoteTransportIngress;
+  /** Runs the replication actor on the caller's turns, for an artifact whose actor has no thread. */
+  readonly remoteRun?: () => Promise<void>;
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
+  private ingressTail: Promise<void> = Promise.resolve();
 
   /**
    * @param transfer How the host moves a file's bytes between the store and the deployment.
@@ -377,6 +386,15 @@ export class NativeStore implements StoreBinding {
       token: { read: () => this.host.token },
     };
     this.leader = { fence: native.fence() };
+    const deliver = (call: () => Promise<void>): void => {
+      this.ingressTail = this.ingressTail.then(call).catch(() => undefined);
+    };
+    this.remoteIngress = {
+      frame: (message) => remote.frame(message),
+      closed: (reason) => deliver(() => remote.closed(reason)),
+      wake: () => deliver(() => remote.wake()),
+      settled: () => this.ingressTail,
+    };
   }
 
   static async open(

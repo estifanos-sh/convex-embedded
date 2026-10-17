@@ -73,10 +73,12 @@ Rules:
 - `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
 - `schema/define.ts`, `schema/field.ts`: `fields.md` (kinds), `lexicon.md`.
 
-### Hosts: `packages/embedded/src/browser/`, `storage/`, `expo/`, `bundler/`
+### Hosts: `packages/embedded/src/browser/`, `worker/`, `node/`, `storage/`, `expo/`, `bundler/`
 
-- `browser/coordinator/`, `browser/runtime.ts`, `proxy.ts`, `identity.ts`: `tabs.md`;
-  `identity.md` (tabs share one partition).
+- `browser/coordinator/`, `browser/runtime.ts`, `proxy.ts`, `worker/leader.ts`, `worker/port.ts`,
+  `worker/identity.ts`: `tabs.md`; `identity.md` (tabs share one partition).
+- `node/thread.ts`, `node/runner.ts`, `worker/runtime.ts`, `worker/remote.ts`: `settlement.md`
+  (the Node and Bun worker thread, the worker's replication session).
 - `browser/recovery.ts`, `opfs.ts`, `store.ts`, `instance.ts`, `threads.ts`: `settlement.md`
   (maintenance pacing, store ends by events, OPFS durability, inbound frames).
 - `browser/shell.ts`, `bundler/shell.ts`: `offline-shell.md`.

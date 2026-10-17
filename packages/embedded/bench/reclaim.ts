@@ -8,8 +8,6 @@ import type { GenericId } from "convex/values";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica } from "./linear/replica";
-import { WsDialer } from "../src/node/socket";
-import type { Dialer } from "../src/storage/socket";
 import type { Setting } from "./search";
 import { Verdict } from "./verdict";
 
@@ -103,29 +101,14 @@ export class ReclaimCheck {
       ).page.length;
 
     const wire: Wire = { batches: [], removed: [], outcomes: new Map() };
-    const ws = new WsDialer();
-    const dialer: Dialer = {
-      dial: (to, headers, events) => {
-        const line = ws.dial(to, headers, {
-          open: () => events.open(),
-          gone: (reason) => events.gone(reason),
-          message: (message) => {
-            ReclaimCheck.received(wire, message);
-            return events.message(message);
-          },
-        });
-        return {
-          send: (message) => {
-            ReclaimCheck.sent(wire, message);
-            line.send(message);
-          },
-          close: (code, reason) => line.close(code, reason),
-        };
-      },
-    };
     const path = join(stores, `reclaim-${run}`, "store.db");
     const copy = join(stores, `reclaim-${run}-copy`);
-    const device = new Replica(path, url, dialer);
+    const device = new Replica(path, url, {
+      taps: {
+        sent: (message) => ReclaimCheck.sent(wire, message),
+        received: (message) => ReclaimCheck.received(wire, message),
+      },
+    });
     let marker = 0;
     const next = () => String.fromCodePoint(MARKS + marker++);
     /** The device holds the note while a watch reads its text, until its client closes. */

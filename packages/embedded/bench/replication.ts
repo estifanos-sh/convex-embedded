@@ -94,7 +94,9 @@ const single = workload === "keystrokes" || workload === "text-catch-up";
 const listArgs = { run, paginationOpts: { numItems: single ? 1 : notes, cursor: null } };
 const typed = (answer: Listed) => answer.page.reduce((total, note) => total + note.length, 0);
 const wire = new Wire();
-const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), url, wire.dialer);
+const replica = new Replica(join(stores, `replication-${workload}-${run}.db`), url, {
+  taps: wire.taps,
+});
 const latencies: number[] = [];
 
 const hostedIds = (await hosted.mutation(seed, {

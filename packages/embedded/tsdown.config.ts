@@ -22,6 +22,7 @@ const entry = {
   "browser-embedded": "src/browser/embedded.ts",
   browser: "src/browser.ts",
   bun: "src/bun.ts",
+  "bun/worker": "src/bun/worker.ts",
   "component/convex.config": "src/component/convex.config.ts",
   "component/_generated/component": "src/component/_generated/component.ts",
   "component/protocol": "src/component/protocol.ts",
@@ -35,6 +36,7 @@ const entry = {
   "internal/local": "src/local/generated.ts",
   local: "src/local.ts",
   node: "src/node.ts",
+  "node/worker": "src/node/worker.ts",
   schema: "src/schema.ts",
   server: "src/server.ts",
   unplugin: "src/unplugin.ts",
@@ -55,6 +57,8 @@ const neverBundle = [
   // The Bun addon entry names its `.node` artifact with a literal specifier so that
   // `bun build --compile` can embed it. Resolving it here would inline a 21 MB binary.
   /\.node$/,
+  // The Bun worker loads its addon through that entry, which builds apart (`bunAddon`).
+  "@estifanos-sh/convex-embedded/bun/native",
 ];
 
 const main = defineConfig({
@@ -76,6 +80,11 @@ const main = defineConfig({
     "dist/bun/*.d.mts",
     "dist/bun/*.d.ts",
     "dist/bun/*.map",
+    "dist/node/*.mjs",
+    "dist/node/*.js",
+    "dist/node/*.d.mts",
+    "dist/node/*.d.ts",
+    "dist/node/*.map",
     "dist/component/**/*.mjs",
     "dist/component/**/*.js",
     "dist/component/**/*.d.mts",

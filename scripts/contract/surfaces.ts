@@ -63,8 +63,8 @@ const DECLARATIONS: Record<string, string[]> = {
   mobile: ["src/expo/runtime.ts", "src/expo/store.ts"],
   browser: [
     "src/browser/coordinator/protocol.ts",
-    "src/browser/protocol.ts",
-    "src/browser/identity.ts",
+    "src/worker/protocol.ts",
+    "src/worker/identity.ts",
   ],
   script: [],
 };

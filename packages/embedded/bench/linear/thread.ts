@@ -93,6 +93,11 @@ export class MainThread {
     };
   }
 
+  /** Lets go of the probe's channel, which would otherwise keep a Node or Bun process running. */
+  close(): void {
+    this.channel.port1.close();
+  }
+
   private tick(): void {
     if (!this.running) return;
     const now = performance.now();

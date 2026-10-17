@@ -31,9 +31,10 @@ export interface ProcessClientOptions extends EmbeddedClientOptions {
 }
 
 /**
- * The client of a host that runs the store in its own process (Node, Bun, Expo): it opens the
- * store and its runner here and replicates in this realm. A page's client reaches its store
- * through a worker's runner instead, so nothing here is in a page's module graph.
+ * The client of a host that runs the store in the application's own realm (Expo, until its
+ * handlers move into the core's thread): it opens the store and its runner here and replicates
+ * in this realm. A page's, Node's or Bun's client reaches its store through a worker's runner
+ * instead, so nothing here is in their module graphs.
  * @internal
  */
 export class ProcessClient extends EmbeddedClient {

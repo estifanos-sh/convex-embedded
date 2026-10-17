@@ -1,5 +1,5 @@
 import { EmbeddedAuthState, EmbeddedClient } from "../runtime/client";
-import type { BundleIdentity } from "./identity";
+import type { BundleIdentity } from "../worker/identity";
 import type { LocalModuleMap } from "../runtime/registry";
 import { WorkerRunner } from "./proxy";
 

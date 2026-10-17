@@ -51,11 +51,22 @@
     "crates/script/probes/entry.js",
     "crates/script/probes/node.mjs"
   ],
-  "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
+  "dynamicallyLoaded": [
+    "packages/embedded/src/browser/worker.ts",
+    "packages/embedded/src/node/worker.ts",
+    "packages/embedded/src/bun/worker.ts",
+    "packages/embedded/bench/linear/device-worker.ts"
+  ],
   "workspaces": {
     "patterns": ["packages/*", "demos/notes/*"]
   },
   "ignoreExportsUsedInFile": true,
+  "ignoreExports": [
+    {
+      "file": "**/embedded.generated.ts",
+      "exports": ["schema", "modules", "localModules", "moduleGraphHash"]
+    }
+  ],
   "ignoreDependencies": [
     "binaryen",
     "@estifanos-sh/convex-embedded-darwin-arm64",

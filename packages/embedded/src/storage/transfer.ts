@@ -60,6 +60,25 @@ export async function* chunks(
 }
 
 /**
+ * The bytes `upload` names as one Blob of chunk Blobs, each chunk read as its own store call: a
+ * Blob gives a request a known length on every engine, and a Blob built of Blobs shares their
+ * bytes.
+ */
+export async function gather(
+  file: Pick<FileSurface, "chunk">,
+  upload: Outgoing,
+  signal: AbortSignal,
+): Promise<Blob> {
+  const parts: Blob[] = [];
+  for await (const piece of chunks(file, upload.content, upload.size, signal))
+    parts.push(new Blob([piece]));
+  return new Blob(
+    parts,
+    upload.contentType === undefined ? undefined : { type: upload.contentType },
+  );
+}
+
+/**
  * Appends the body of `response` to `stage` in appends of exactly `chunk` bytes but the last, so
  * no append holds more than a chunk in the store's memory however the platform's reader cuts the
  * body: a long piece is cut, and short ones gather in one chunk-sized buffer. Answers the status;

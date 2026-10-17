@@ -41,7 +41,7 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             case's two sides interleaved operation by operation in one process
                             (bench/ab; iOS and Android: native/diagnose.ts --ab)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
-  --venue device|backend    with --host node or browser: the store alone (default), or
+  --venue device|backend    with --host node, bun or browser: the store alone (default), or
                             replicating with a private local backend (scales are notes, default
                             200); in the browsers the product checks run on browser devices
   --scales N,...            issue counts (default 10000,100000)
@@ -356,6 +356,7 @@ const abRace = async (prefix: string): Promise<void> => {
       env: workspace.environment({
         ...given,
         ...(against === undefined ? {} : { EMBEDDED_AB_AGAINST: against }),
+        ...(heap ? { EMBEDDED_LINEAR_HEAP: "1" } : {}),
         CONVEX_EMBEDDED_NATIVE: addon,
         EMBEDDED_AB_STORES: stores,
         EMBEDDED_AB_OUT: at(prefix, `${runtime}.json`),
@@ -369,7 +370,7 @@ const abRace = async (prefix: string): Promise<void> => {
 /**
  * The A/B harness module and addon of revision `rev`, built in a checkout of their own under the
  * machine's temporary directory, kept by commit so a later race against it builds nothing:
- * `MODULE|ADDON`, which `ab.mjs` loads beside its own build.
+ * `MODULE|ADDON`, which `ab.mjs` loads beside its own build. With `heap`, the addon counts its heap.
  */
 const abBuilt = async (rev: string, heap: boolean): Promise<string> => {
   const commit = workspace
@@ -618,10 +619,12 @@ const timed = (path: string, ran: [number, number]): [number, number] => {
 
 /**
  * The replication workloads and product checks against a private local backend the bench's
- * application is deployed to, each in a Node process of its own; then what the backend ran over
- * each timed part, and the checks' verdicts. A red check is a counted result: the rest still run.
+ * application is deployed to, each in a Node or Bun (`runtime`) process of its own; then what the
+ * backend ran over each timed part, and the checks' verdicts. A red check is a counted result: the
+ * rest still run.
  */
 const backendRace = async (
+  runtime: string,
   prefix: string,
   scales: number[],
   heap: boolean,
@@ -691,27 +694,33 @@ const backendRace = async (
       };
       for (const scale of scales) {
         for (const workload of names) {
-          for (const host of browsers ?? ["node"]) {
+          for (const host of browsers ?? [runtime]) {
             const from = nanoseconds();
             const started = Date.now() / 1000;
-            const check = CHECKS.includes(workload) || TYPISTS.test(workload) || host !== "node";
-            const out = host === "node" ? prefix : `${prefix}.${host}`;
+            /** Whether the devices are this race's runtime's processes, not browser pages. */
+            const native = browsers === undefined;
+            const check = CHECKS.includes(workload) || TYPISTS.test(workload) || !native;
+            const out = native ? prefix : `${prefix}.${host}`;
             const report = at(out, `backend.${scale}.${workload}.json`);
             rmSync(report, { force: true });
             const runner =
               workload === "revisions" ? "revisions.mjs" : check ? "checks.mjs" : "replication.mjs";
-            const code = await workspace.run("node", [join(nodeRunners(), runner)], {
-              cwd: workspace.package,
-              env: {
-                ...env,
-                ...(host === "node" ? {} : { EMBEDDED_CHECKS_BROWSER: host }),
-                EMBEDDED_LINEAR_OUT: out,
-                EMBEDDED_LINEAR_SCALES: String(scale),
-                EMBEDDED_LINEAR_PHASE: workload,
+            const code = await workspace.run(
+              native ? runtime : "node",
+              [join(nodeRunners(), runner)],
+              {
+                cwd: workspace.package,
+                env: {
+                  ...env,
+                  ...(native ? {} : { EMBEDDED_CHECKS_BROWSER: host }),
+                  EMBEDDED_LINEAR_OUT: out,
+                  EMBEDDED_LINEAR_SCALES: String(scale),
+                  EMBEDDED_LINEAR_PHASE: workload,
+                },
+                ...(native ? {} : { message }),
               },
-              ...(host === "node" ? {} : { message }),
-            });
-            const name = host === "node" ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
+            );
+            const name = native ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
             if (code !== 0 && !check) throw new Error(`the ${name} workload exited ${code}`);
             if (code !== 0) red.push(name);
             const [first, last] = timed(report, [started, Date.now() / 1000]);
@@ -743,7 +752,7 @@ const backendRace = async (
     writeFileSync(
       at(prefix, "backend.json"),
       JSON.stringify(
-        { browser: "node", rows: written.flatMap((path) => records(load(path)?.rows)) },
+        { browser: runtime, rows: written.flatMap((path) => records(load(path)?.rows)) },
         null,
         2,
       ),
@@ -985,12 +994,18 @@ const main = async (): Promise<void> => {
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)
       throw new Error(`--trace is Chromium's; drop it with --host ${values.host}`);
-    if (values.venue === "backend" && values.host === "node") {
-      await backendRace(out("linear"), numbers(values.scales) ?? [200], heap, undefined);
+    if (values.venue === "backend") {
+      await backendRace(
+        values.host,
+        out("linear"),
+        numbers(values.scales) ?? [200],
+        heap,
+        undefined,
+      );
     } else if (values.venue === "device") {
       await nodeRace(values.host, out("linear"), numbers(values.scales) ?? [10_000, 100_000], heap);
     } else {
-      throw new Error(`--venue is device, or backend with --host node; not ${values.venue}`);
+      throw new Error(`--venue is device or backend; not ${values.venue}`);
     }
     return;
   }
@@ -998,6 +1013,7 @@ const main = async (): Promise<void> => {
     throw new Error(`--host is browser, node or bun, not ${values.host}`);
   if (values.venue === "backend") {
     await backendRace(
+      "node",
       out("linear"),
       numbers(values.scales) ?? [200],
       false,

@@ -31,8 +31,10 @@ it; never work around the check.
 
 - `packages/embedded`: the one npm package, `@estifanos-sh/convex-embedded`. `src/runtime` runs
   Convex functions on the device (client, executors, meter, watches); `src/storage` is the binding
-  to the Rust store; `src/browser` the worker, OPFS and the tabs coordinator (`coordinator/`);
-  `src/node`, `src/bun`, `src/expo` the other hosts; `src/bundler` the unplugin, Vite and Metro
+  to the Rust store; `src/worker` the worker runtime the browser, Node and Bun share (its leader,
+  remote, protocol, and the page's port); `src/browser` the page's runner, OPFS, the WASM boot and
+  the tabs coordinator (`coordinator/`); `src/node` and `src/bun` the worker thread's host and its
+  main-thread client; `src/expo` the other host; `src/bundler` the unplugin, Vite and Metro
   adapters; `src/server` the replicated builders and the deployment's run of a record or page
   (`server/device` is what a device bundles); `src/component` the Convex component
   (`component/sequenced` the sequencer); `src/sequence` the engine's TypeScript port; `src/schema`,

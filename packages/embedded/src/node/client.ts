@@ -1,25 +1,26 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { EmbeddedAuthState, EmbeddedClient } from "../runtime/client";
 import type { OpenTelemetry } from "../runtime/otel";
-import type { ConvexModules } from "../runtime/client";
-import { ProcessClient } from "../runtime/process";
-import type { EmbeddedSchema } from "../schema/define";
-import { NativeHost } from "./host";
+import { Application } from "./application";
+import type { ThreadData } from "./host";
+import { ThreadRunner } from "./runner";
 
 /**
- * Options for the Node native-storage client.
+ * Options for the Node and Bun native-storage clients.
  *
- * @remarks Provide the generated module graph and schema when opening a process. The native
- * store owns durable local state; a hosted `url` is optional.
+ * @remarks The store, its runtime and the application's functions run on a worker thread the
+ * client owns; a hosted `url` is optional.
  * @public
  */
 export interface ConvexEmbeddedClientOptions {
-  /** Placement-aware application schema generated for this process. */
-  schema: EmbeddedSchema;
-
-  /** Host and device-callable application modules. */
-  modules: ConvexModules;
-
-  /** Lazy loaders for device-only modules referenced by local setup actions. */
-  local?: Record<string, () => Promise<unknown>>;
+  /**
+   * The application's generated module, `convex/embedded.generated.ts` as the build emits it: a
+   * `file:` URL, or a path resolved from the working directory. The store's worker thread loads
+   * the application's schema and functions from it.
+   */
+  application: URL | string;
 
   /** Durable native-store path owned by this client. */
   path: string;
@@ -32,6 +33,43 @@ export interface ConvexEmbeddedClientOptions {
 }
 
 /**
+ * The client of a host that runs the device in a `worker_threads` Worker (Node, Bun): the
+ * application's main thread posts its calls to the thread `entry` runs, as a browser page posts
+ * to its worker.
+ * @internal
+ */
+export class ThreadClient extends EmbeddedClient {
+  constructor(options: ConvexEmbeddedClientOptions, entry: URL) {
+    const authState = new EmbeddedAuthState();
+    const remote = options.url === undefined ? undefined : { url: options.url };
+    const { application, path } = options;
+    const href = (
+      application instanceof URL
+        ? application
+        : application.startsWith("file:")
+          ? new URL(application)
+          : pathToFileURL(resolve(application))
+    ).href;
+    const data: ThreadData = { application: href, path };
+    super({
+      authState,
+      hosted: remote,
+      otel: options.otel,
+      runner: new ThreadRunner(
+        {
+          application: () => Application.open(href),
+          entry,
+          path,
+          remote,
+          start: () => ({ data }),
+        },
+        remote === undefined ? undefined : authState,
+      ),
+    });
+  }
+}
+
+/**
  * Node client backed by the packaged native storage artifact; `CONVEX_EMBEDDED_NATIVE` names a
  * source-built one instead.
  *
@@ -39,13 +77,13 @@ export interface ConvexEmbeddedClientOptions {
  * running functions.
  * @public
  */
-export class ConvexEmbeddedClient extends ProcessClient {
+export class ConvexEmbeddedClient extends ThreadClient {
   /**
-   * Loads the native addon without opening the durable store.
+   * Starts nothing: `open()` starts the store's worker thread.
    *
-   * @param options Module graph, store, and optional hosted replication settings.
+   * @param options The application's generated module, the store, and optional hosted replication.
    */
   constructor(options: ConvexEmbeddedClientOptions) {
-    super(NativeHost.options(options, NativeHost.artifact()));
+    super(options, new URL("./node/worker.mjs", import.meta.url));
   }
 }

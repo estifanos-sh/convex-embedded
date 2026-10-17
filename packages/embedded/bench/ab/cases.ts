@@ -14,8 +14,7 @@ const CARDS = 50;
 async function held(host: Host, id: string, count: number): Promise<void> {
   const def = host.schema.get("notes");
   if (def === undefined) throw new Error("the bench application declares no notes");
-  const [row] = host.store.doc.read(def.name, [id], ["doc"], false);
-  const doc = row?.doc;
+  const doc = await host.read(def.name, id);
   const items = typeof doc === "object" && doc !== null && "items" in doc ? doc.items : undefined;
   const ns = Array.isArray(items) ? items.map((item: unknown) => Value.plain(item)?.n) : [];
   if (ns.length !== count || ns.some((n, at) => n !== at))
@@ -78,8 +77,7 @@ export const CASES: readonly Case<Host>[] = [
       for (let n = 0; n < host.items; n += 1) await host.calls.mutation("notes:append", { id, n });
       const def = host.schema.get("notes");
       if (def === undefined) throw new Error("the bench application declares no notes");
-      const [row] = host.store.doc.read(def.name, [id], ["doc"], false);
-      const read = row?.doc;
+      const read = await host.read(def.name, id);
       const items = typeof read === "object" && read !== null && "items" in read ? read.items : [];
       const written = { items: [...(Array.isArray(items) ? items : []), { n: -1 }] };
       const encode = () => Writer.encode((out) => out.value(written));

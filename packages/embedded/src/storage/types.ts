@@ -597,6 +597,8 @@ export interface RemoteTransportIngress {
   /** Queues a frame now; resolves once the actor took it, `false` once the actor has ended. */
   frame(message: string): Promise<boolean>;
   wake(): void;
+  /** Resolves once every `closed` and `wake` given so far reached the actor, in order. */
+  settled(): Promise<void>;
 }
 
 export interface RemoteIdentity {

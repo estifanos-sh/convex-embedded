@@ -7,20 +7,21 @@ import {
 } from "../../lib/error";
 import { record } from "../../lib/record";
 import { REPLAY_SAFE } from "../../runtime/runner";
-import { BundleIdentity, runtimeScope } from "../identity";
+import { BundleIdentity, runtimeScope } from "../../worker/identity";
 import {
   deserializeError,
   serializeError,
   type InitRequest,
   type ProgramImage,
   type RuntimeIdentity,
+  type Term,
   type WorkerRequest,
   type WorkerResponse,
-} from "../protocol";
-import type { Worker } from "../runtime";
+} from "../../worker/protocol";
+import type { Worker } from "../../worker/runtime";
 import { Opfs } from "../opfs";
 import { Program } from "../program";
-import { Leader, type RunnerState } from "./leader";
+import { Leader, type RunnerState } from "../../worker/leader";
 import { Peer } from "./peer";
 import {
   compareFence,
@@ -31,7 +32,6 @@ import {
   type BroadcastChannelLike,
   type LockManagerLike,
   type Message,
-  type Term,
 } from "./protocol";
 import { Once } from "../../lib/once";
 
@@ -836,8 +836,8 @@ async function openBundledRuntime(
   Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
   const embedded = import("virtual:convex-embedded");
   embedded.catch(() => undefined);
-  const { Worker } = await import("../runtime");
-  return Worker.init(request, post, { embedded, program, cell: { opfs, acquired } });
+  const { BrowserWorker } = await import("../runtime");
+  return BrowserWorker.init(request, post, { embedded, program, cell: { opfs, acquired } });
 }
 
 function requiredLockManager(): LockManagerLike {

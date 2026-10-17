@@ -1,27 +1,27 @@
-import { Value } from "../../runtime/value";
+import { Value } from "../runtime/value";
 import type { UserIdentity } from "convex/server";
-import { record } from "../../lib/record";
-import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../../lib/error";
+import { record } from "../lib/record";
+import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../lib/error";
 import { convexToJson } from "convex/values";
-import type { ConnectionFrame } from "../../runtime/connection";
-import type { Span } from "../../runtime/trace";
-import { Patch, type WatchPatch } from "../../runtime/patch";
-import { Recovery } from "../recovery";
-import { assertSameRuntimeIdentity } from "../identity";
+import type { ConnectionFrame } from "../runtime/connection";
+import type { Span } from "../runtime/trace";
+import { Patch, type WatchPatch } from "../runtime/patch";
+import { assertSameRuntimeIdentity } from "./identity";
 import {
   serializeError,
   type RemoteInit,
   type RuntimeIdentity,
   type SerializedError,
+  type Term,
   type WorkerRequest,
   type WorkerResponse,
-} from "../protocol";
-import { decodeStanding, type RunnerPath } from "../../runtime/runner";
-import type { Committed, StopOnUpdate, WatchUpdateInfo } from "../../runtime/watch";
-import type { Worker } from "../runtime";
-import type { Peer } from "./peer";
-import type { Message, Term } from "./protocol";
-import { Once } from "../../lib/once";
+} from "./protocol";
+import { decodeStanding, type RunnerPath } from "../runtime/runner";
+import type { Committed, StopOnUpdate, WatchUpdateInfo } from "../runtime/watch";
+import type { Worker } from "./runtime";
+import type { Peer } from "../browser/coordinator/peer";
+import type { Message } from "../browser/coordinator/protocol";
+import { Once } from "../lib/once";
 
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
@@ -121,14 +121,13 @@ export class Leader {
       span: (span) => this.span(span),
     };
     runtime.term = { incarnation: term.leaderId, leader: term.fence };
-    runtime.recovery = new Recovery(runtime, (error) => {
+    runtime.supervise((error) => {
       runtime.abandon();
       this.deadError = error;
       for (const mutation of this.mutations.values()) mutation.reject(error);
       this.mutations.clear();
       onDead(error);
     });
-    runtime.store.binding.due((frames) => runtime.recovery?.changed(frames));
   }
 
   attach(runner: RunnerState): void {

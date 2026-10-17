@@ -1,4 +1,4 @@
-import type { Paired } from "./pairs";
+import type { Counted, Paired } from "./pairs";
 
 /** One measured pair as the table shows it. */
 export class Table {
@@ -16,6 +16,19 @@ export class Table {
     ].join("");
   }
 
+  /** Each side's counted pass, `a→b` per operation: busy µs, the longest gap, then each count. */
+  private static counted(counted: NonNullable<Paired["counted"]>): string {
+    const { a, b } = counted;
+    const names = [...new Set([...Object.keys(a.counts), ...Object.keys(b.counts)])].sort();
+    const pair = (x: number, y: number, digits = 0) => `${x.toFixed(digits)}→${y.toFixed(digits)}`;
+    const count = (side: Counted, name: string) => side.counts[name] ?? 0;
+    return [
+      ` | per op over ${counted.ops}: busy ${pair(a.busyMs * 1000, b.busyMs * 1000)} µs`,
+      `gap ${pair(a.maxGapMs, b.maxGapMs, 2)} ms`,
+      ...names.map((name) => `${name} ${pair(count(a, name), count(b, name), 1)}`),
+    ].join(", ");
+  }
+
   static line(row: Paired): string {
     if (row.error !== undefined) return `${row.host}  ${row.case}  error: ${row.error}`;
     const us = (value: number) => value.toFixed(1).padStart(8);
@@ -26,6 +39,7 @@ export class Table {
         : ` alloc ${Math.round(row.a.allocated)}→${Math.round(row.b.allocated ?? 0)} B`,
       row.a.crossed === undefined ? "" : ` crossed ${row.a.crossed}→${row.b.crossed ?? 0} B`,
       Table.count(row),
+      row.counted === undefined ? "" : Table.counted(row.counted),
     ].join("");
     return [
       row.host.padEnd(9),

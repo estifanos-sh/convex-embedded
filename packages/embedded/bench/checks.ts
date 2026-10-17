@@ -11,8 +11,6 @@ import { Lineage } from "../src/component/sequenced/lineage";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
 import { Replica, type ReplicaPort } from "./linear/replica";
-import { WsDialer } from "../src/node/socket";
-import type { Dialer } from "../src/storage/socket";
 import { CollectCheck } from "./collect";
 import { FilesCheck } from "./files";
 import { HeldCheck } from "./held";
@@ -386,25 +384,25 @@ async function device(index: number): Promise<void> {
   const into = spec!.into(index);
   /** The device's replica id, read off the calls it sends: `drain-text` releases its pins. */
   let replicaId: string | undefined;
-  const ws = new WsDialer();
-  const dialer: Dialer = {
-    dial: (to, headers, events) => {
-      const line = ws.dial(to, headers, events);
-      return {
-        send: (message) => {
-          replicaId ??= /"replicaId":"([0-9a-f]{32})"/.exec(message)?.[1];
-          line.send(message);
-        },
-        close: (code, reason) => line.close(code, reason),
-      };
-    },
-  };
   const at = join(stores, `checks-${run}-d${index}`);
   const tabs =
     browser === undefined || built === undefined
       ? undefined
       : new BrowserReplica(browser, at, built, deployment, failover === undefined ? 1 : 2);
-  const replica: ReplicaPort = tabs ?? new Replica(join(at, "store.db"), url!, dialer);
+  /** The device on this process's store thread, its replica id read off the first call naming it. */
+  const threaded = (): Replica => {
+    const device: Replica = new Replica(join(at, "store.db"), url!, {
+      taps: {
+        sent: (message) => {
+          if (replicaId !== undefined) return;
+          replicaId = /"replicaId":"([0-9a-f]{32})"/.exec(message)?.[1];
+          if (replicaId !== undefined) device.untap();
+        },
+      },
+    });
+    return device;
+  };
+  const replica: ReplicaPort = tabs ?? threaded();
   const browsing = (): BrowserReplica => {
     if (tabs === undefined) throw new Error(`${workload} runs on browser devices`);
     return tabs;

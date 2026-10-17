@@ -1,7 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import { record, text } from "../lib/record";
 import { failed } from "../runtime/connection";
-import type { Worker } from "./runtime";
+import type { Supervisor, Worker } from "../worker/runtime";
 
 type RecoveryState = { kind: "open" } | { kind: "closed" };
 
@@ -52,7 +52,7 @@ function trapped(event: unknown): Error | undefined {
  * delivers store jobs on either path — and is failed the moment it does, with the panic message
  * the artifact wrote to stderr.
  */
-export class Recovery {
+export class Recovery implements Supervisor {
   state: RecoveryState = { kind: "open" };
   /** Whether a run of maintenance steps is under way, and whether the store changed since. */
   private pacing = false;
@@ -61,6 +61,8 @@ export class Recovery {
 
   constructor(
     private readonly worker: Worker,
+    /** What the module last wrote to stderr: a panic's message, once one aborted it. */
+    private readonly stderr: () => string,
     private readonly abandon: (error: Error) => void,
   ) {
     this.unwatch = this.watch();
@@ -87,7 +89,7 @@ export class Recovery {
 
   /** Only a listener calls it, and closing removes the listeners first. */
   private trapped(error: Error): void {
-    const stderr = this.worker.wasm?.stderr;
+    const stderr = this.stderr();
     this.fail(
       new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${stderr || error.message}`),
     );
@@ -96,7 +98,7 @@ export class Recovery {
   /** A WASM thread died, by its own `error` or `messageerror`: the instance is ended. */
   crashed(): void {
     if (this.state.kind === "closed") return;
-    const context = this.worker.wasm?.stderr;
+    const context = this.stderr();
     this.fail(
       new EmbeddedError(
         "EMBEDDED_RUNTIME",

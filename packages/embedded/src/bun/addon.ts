@@ -1,8 +1,9 @@
 /**
- * Every branch below names its addon with a literal `require` specifier: `bun build --compile` can
- * only embed a file it resolves statically, and `vp pack` transpiles this module rather than
- * bundling it because every bundler in the chain rewrites a bare `require` into a `createRequire`
- * call that resolves at runtime. The literal `require` calls must survive to the published file,
+ * The Bun worker loads its addon through this module: the one `CONVEX_EMBEDDED_NATIVE` names, or
+ * the packaged one for this platform. Every packaged branch below names its addon with a literal
+ * `require` specifier: `bun build --compile` can only embed a file it resolves statically, and
+ * `vp pack` transpiles this module rather than bundling it because every bundler in the chain
+ * rewrites a bare `require` into a `createRequire` call that resolves at runtime. The literal `require` calls must survive to the published file,
  * `dist/bun/native.mjs`, whose `../native/<target>` is the package's own `dist/native/<target>`.
  *
  * Transpiled alone, this module reaches the typed error through the package's own `bun` entry, so a
@@ -13,6 +14,8 @@ import { EmbeddedError } from "@estifanos-sh/convex-embedded/bun";
 export const native: unknown = requirePlatformAddon();
 
 function requirePlatformAddon(): unknown {
+  const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
+  if (explicit !== undefined) return require(explicit);
   if (process.platform === "darwin" && process.arch === "arm64") {
     return require("../native/darwin-arm64/convex-embedded.node");
   }

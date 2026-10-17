@@ -10,12 +10,7 @@ import type { GenericId } from "convex/values";
 import { Footprint } from "./linear/footprint";
 import * as files from "./linear/local/files";
 import type { Row } from "./linear/measure";
-import { Outage } from "./linear/outage";
 import { Replica } from "./linear/replica";
-import { NodeTransfer } from "../src/node/transfer";
-import { WsDialer } from "../src/node/socket";
-import type { Incoming, Outgoing, Transfer } from "../src/storage/transfer";
-import type { FileSurface } from "../src/storage/types";
 import type { Setting } from "./search";
 import { Device } from "./device";
 import { Verdict } from "./verdict";
@@ -38,11 +33,6 @@ const MARKS = 0x4e00;
 const MARKED = 0x9fff - MARKS;
 /** How often the typist types while the uploading device stores and posts its file. */
 const TYPE_MS = 20;
-/**
- * The uploading device's uplink, in bytes a millisecond (10 MiB/s): a POST to a backend on this
- * machine ends between two of the typist's deliveries, where one over a real uplink spans many.
- */
-const UPLINK = (10 * 1024 * 1024) / 1000;
 const now = () => performance.timeOrigin + performance.now();
 
 interface Listed {
@@ -107,36 +97,30 @@ export class FilesCheck {
   async device(index: number, run: string): Promise<void> {
     process.on("disconnect", () => process.exit(1));
     const { url, stores, settleMs } = this.setting;
-    const network = new Outage(new WsDialer(), index === 0);
     const send = (report: Report) => process.send!(report);
     /** The online file's size, whose POST's answer cuts the network once. */
     let trip: number | undefined;
     let tripped = 0;
-    const posts = new Posts(
-      (size, post) => send({ done: "posted", size, post }),
-      async (size) => {
-        if (size !== trip) return;
-        tripped += 1;
-        if (tripped > 1) return;
-        network.cut();
-        await Promise.race([
-          replica.replication((state) => state.status === "offline"),
-          new Promise((resolve) => setTimeout(resolve, settleMs)),
-        ]);
-        void Promise.race([
-          replica.replication((state) => state.status === "error"),
-          new Promise((resolve) => setTimeout(resolve, settleMs)),
-        ]).then(() => {
-          network.down = false;
-        });
+    const replica: Replica = new Replica(join(stores, `files-${run}-d${index}`, "store.db"), url, {
+      down: index === 0,
+      posts: {
+        posted: (size, post) => send({ done: "posted", size, post }),
+        answered: async (size) => {
+          if (size !== trip) return;
+          tripped += 1;
+          if (tripped > 1) return;
+          replica.network.cut();
+          await Promise.race([
+            replica.replication((state) => state.status === "offline"),
+            new Promise((resolve) => setTimeout(resolve, settleMs)),
+          ]);
+          void Promise.race([
+            replica.replication((state) => state.status === "error"),
+            new Promise((resolve) => setTimeout(resolve, settleMs)),
+          ]).then(() => replica.network.raise());
+        },
       },
-    );
-    const replica = new Replica(
-      join(stores, `files-${run}-d${index}`, "store.db"),
-      url,
-      network,
-      posts,
-    );
+    });
     const me = new Device(replica, settleMs);
     me.watch();
     await replica.open(true);
@@ -214,7 +198,7 @@ export class FilesCheck {
               await replica.mutation(attach, { run, n: n + 1 });
             });
           }
-          network.down = false;
+          replica.network.raise();
           send({ done: "stored", files: stored, errors });
         } else if (order.go === "online") {
           trip = order.bytes;
@@ -565,44 +549,5 @@ export class FilesCheck {
   /** A `_storage` document's base64 digest as hex. */
   static #hex(this: void, base64: string): string {
     return Buffer.from(base64, "base64").toString("hex");
-  }
-}
-
-/**
- * Node's transfer over an uplink of `UPLINK`, each chunk sent no sooner than the uplink carries
- * the ones before it, reporting each upload's size and when its POST began and answered, and
- * handing the device its answer only once `answered` has run.
- */
-class Posts implements Transfer {
-  private readonly inner = new NodeTransfer();
-
-  constructor(
-    private readonly posted: (size: number, post: [number, number]) => void,
-    private readonly answered: (size: number) => Promise<void>,
-  ) {}
-
-  async upload(
-    file: Pick<FileSurface, "chunk">,
-    upload: Outgoing,
-    signal: AbortSignal,
-  ): Promise<{ status: number; body: string }> {
-    const from = now();
-    let sent = 0;
-    const paced = {
-      chunk: async (content: number, index: number) => {
-        const piece = await file.chunk(content, index);
-        sent += piece?.length ?? 0;
-        await new Promise((resolve) => setTimeout(resolve, from + sent / UPLINK - now()));
-        return piece;
-      },
-    };
-    const answer = await this.inner.upload(paced, upload, signal);
-    this.posted(upload.size, [from, now()]);
-    await this.answered(upload.size);
-    return answer;
-  }
-
-  download(file: Pick<FileSurface, "append">, download: Incoming, signal: AbortSignal) {
-    return this.inner.download(file, download, signal);
   }
 }

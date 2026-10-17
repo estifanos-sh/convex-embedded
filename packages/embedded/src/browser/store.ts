@@ -7,10 +7,10 @@ import type { RemoteTransportIngress } from "../storage/types";
 import { ScriptDecoder } from "../storage/decoder";
 import { WasmAddon } from "./addon";
 
-/** The port over the WASM artifact, plus the transport the browser drives its remote actor with. */
+/** The port over the WASM artifact, whose remote actor runs on this worker's calls into it. */
 export class WasmStore extends NativeStore {
-  readonly remoteIngress: RemoteTransportIngress | undefined;
-  readonly remoteRun: (() => Promise<void>) | undefined;
+  override readonly remoteIngress: RemoteTransportIngress;
+  override readonly remoteRun: () => Promise<void>;
   /** Hands `owing` each maintenance step any commit of the store owes, in frames. */
   readonly due: (owing: (frames: number) => void) => void;
 
@@ -22,6 +22,8 @@ export class WasmStore extends NativeStore {
       closed: (reason) => addon.transportClosed(reason),
       frame: (message) => addon.transportFrame(message),
       wake: () => addon.transportWake(),
+      // The module takes each one synchronously, so every one given has reached the actor.
+      settled: () => Promise.resolve(),
     };
   }
 

@@ -1,0 +1,239 @@
+import { Worker as Thread, type Transferable } from "node:worker_threads";
+
+import { failed } from "../runtime/connection";
+import type { ConvexEmbeddedRemoteOptions, EmbeddedAuthState } from "../runtime/client";
+import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
+import { Once } from "../lib/once";
+import { randomId } from "../lib/random";
+import { asError, PortRunner, type Link } from "../worker/port";
+import type { RuntimeIdentity, WorkerResponse } from "../worker/protocol";
+import type { Application } from "./application";
+
+/** What one thread is started with: its `workerData`, and the ports that data carries. */
+export interface ThreadStart {
+  readonly data: unknown;
+  readonly transfer?: readonly Transferable[];
+}
+
+/** Where a client's store runs: the thread's entry, the application, the store, the deployment. */
+export interface ThreadRunnerInit {
+  /** The worker entry the thread runs: the package's own, or a build's. */
+  readonly entry: URL;
+  /** The application as this thread loads it; the entry loads it in the thread too. */
+  readonly application: () => Promise<Application>;
+  /** What each thread the runner starts is handed, which the entry reads. */
+  readonly start: () => ThreadStart;
+  readonly path: string;
+  readonly remote?: ConvexEmbeddedRemoteOptions;
+}
+
+/** One thread generation: the `worker_threads` Worker, and whether it has exited. */
+interface ThreadLink extends Link {
+  readonly thread: Thread;
+  /** Settles once the thread exited. */
+  readonly exited: Promise<void>;
+  /** Whether its end is this runner's own close, which its exit then confirms. */
+  closing: boolean;
+  gone: boolean;
+  readonly stop: () => void;
+}
+
+/**
+ * The runner of a Node or Bun client's main thread over the thread that runs its store
+ * (`Thread`): the client posts each call and watch as the browser's page does, and nothing on
+ * this thread reads the store. The thread ends only by this runner's close, which waits for its
+ * answer and then for the thread's exit; a thread that fails (`error`, `messageerror`, or an
+ * exit no close asked for) fails the client with a typed error, and every request still waiting
+ * on it settles at once. Only the documented `worker_threads` subset Bun implements is used.
+ */
+export class ThreadRunner extends PortRunner<ThreadLink> {
+  private runtime: RuntimeIdentity | undefined;
+  private application: Promise<Application> | undefined;
+  private readonly closing = new Once();
+
+  constructor(
+    private readonly init: ThreadRunnerInit,
+    auth?: EmbeddedAuthState,
+  ) {
+    super(auth);
+  }
+
+  /**
+   * Loads the application here, naming its device-only functions in this realm, and opens a
+   * thread over the store, resolving once its init is answered; a thread whose open failed is
+   * replaced by the next `open`.
+   */
+  async open(): Promise<void> {
+    this.ensureOpen();
+    if (this.uncertain) throw this.uncertain;
+    const application = await (this.application ??= this.load());
+    this.runtime = application.identity.runtime(this.init.path);
+    this.error = undefined;
+    const link = this.spawn(true);
+    this.link = link;
+    await link.ready;
+  }
+
+  /**
+   * Deletes the store. A live thread closes it, deletes it and opens it again, answering once the
+   * fresh store serves; without one (the open failed or never ran) a thread of its own deletes it,
+   * and the next `open` starts fresh.
+   */
+  async reset(): Promise<void> {
+    const link = this.link;
+    const live =
+      link !== undefined &&
+      link.ended === undefined &&
+      this.error === undefined &&
+      (await link.ready.then(
+        () => true,
+        () => false,
+      ));
+    if (live) {
+      await this.request(link, { op: "reset" });
+      return;
+    }
+    await this.end();
+    const deleting = this.spawn(false);
+    this.link = deleting;
+    await this.request(deleting, { op: "reset" });
+    await this.end();
+  }
+
+  /** Idempotent: every call answers what the one close did. */
+  close(): Promise<void> {
+    return this.closing.run(() => {
+      this.state = "closed";
+      return this.end();
+    });
+  }
+
+  private async load(): Promise<Application> {
+    const application = await this.init.application();
+    await application.stamp();
+    return application;
+  }
+
+  /**
+   * Ends the current thread: its watches, and the store it holds. It waits for the thread's close
+   * answer, which comes once the store closed, and then for the thread's exit, or for its failure,
+   * and rejects with the failure either one names.
+   */
+  private async end(): Promise<void> {
+    for (const watch of this.watches.values()) watch.stopped = true;
+    this.watches.clear();
+    this.shared.clear();
+    const link = this.link;
+    if (!link) return;
+    link.closing = true;
+    // A thread that ended on its own before it read the close answers nothing; its exit is the end.
+    const answered = this.request(link, { op: "close" });
+    answered.catch(() => undefined);
+    try {
+      await Promise.race([answered, link.exited]);
+    } catch (error) {
+      if (this.link === link) {
+        this.link = undefined;
+        this.dispose(link, asError(error));
+      }
+      throw error;
+    }
+    await link.exited;
+    if (this.link !== link) return;
+    this.link = undefined;
+    this.dispose(link, new EmbeddedClosedError());
+  }
+
+  /** A thread over the store; `init` opens it at once, where a reset's thread only deletes it. */
+  private spawn(init: boolean): ThreadLink {
+    const { runtime } = this;
+    if (runtime === undefined)
+      throw new EmbeddedNotOpenError("ConvexEmbeddedClient has not been opened.");
+    const { path, remote, entry } = this.init;
+    const start = this.init.start();
+    const thread = new Thread(entry, {
+      workerData: start.data,
+      ...(start.transfer === undefined ? {} : { transferList: [...start.transfer] }),
+    });
+    const runnerId = randomId("runner");
+    const exited = Promise.withResolvers<void>();
+    const onMessage = (message: WorkerResponse) => {
+      if (this.link === link) this.receive(link, message);
+    };
+    const onError = (error: unknown) => {
+      if (this.link !== link) return;
+      const failure = new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `ConvexEmbeddedClient worker failed: ${asError(error).message}`,
+        { cause: error },
+      );
+      this.connection.write(failed(failure));
+      this.fail(link, failure);
+    };
+    const onExit = (code: number) => {
+      link.gone = true;
+      exited.resolve();
+      if (this.link !== link || link.closing) return;
+      const failure = new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `ConvexEmbeddedClient worker exited with code ${code}.`,
+      );
+      this.connection.write(failed(failure));
+      this.fail(link, failure);
+    };
+    thread.on("message", onMessage);
+    thread.on("error", onError);
+    thread.on("messageerror", onError);
+    thread.on("exit", onExit);
+    const link: ThreadLink = {
+      closing: false,
+      exited: exited.promise,
+      gone: false,
+      port: thread,
+      ready: Promise.resolve(),
+      runnerId,
+      stop: () => {
+        thread.off("message", onMessage);
+        thread.off("error", onError);
+        thread.off("messageerror", onError);
+      },
+      thread,
+    };
+    if (!init) return link;
+    link.ready = this.request(link, {
+      identity: runtime,
+      op: "init",
+      remote:
+        remote === undefined
+          ? undefined
+          : {
+              authFetchToken: this.auth !== undefined,
+              convexClientHeader: remote.convexClientHeader,
+              contractId: runtime.contractId,
+              moduleGraphHash: runtime.moduleGraphHash,
+              schemaHash: runtime.schemaHash,
+              url: remote.url,
+            },
+      runnerId,
+      storagePath: path,
+    }).then((localConfigured) => {
+      this.local.configured = localConfigured === true;
+      if (this.observed) this.observe(link);
+    });
+    link.ready.catch((error: unknown) => this.fail(link, asError(error)));
+    return link;
+  }
+
+  /**
+   * Lets go of a thread this runner no longer serves through. One still running is asked to close,
+   * so it closes its store and exits on its own rather than being terminated with native work in
+   * flight, and no longer holds the process open.
+   */
+  protected release(link: ThreadLink): void {
+    link.stop();
+    if (link.gone || link.closing) return;
+    link.closing = true;
+    link.thread.postMessage({ id: this.nextId++, op: "close" });
+    link.thread.unref();
+  }
+}

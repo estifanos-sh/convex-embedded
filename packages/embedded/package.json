@@ -31,6 +31,8 @@
     "dist/bun.mjs",
     "dist/bun/native.d.mts",
     "dist/bun/native.mjs",
+    "dist/bun/worker.d.mts",
+    "dist/bun/worker.mjs",
     "dist/bundler.d.mts",
     "dist/bundler.mjs",
     "dist/component/_generated/component.d.mts",
@@ -57,6 +59,8 @@
     "dist/local.mjs",
     "dist/node.d.mts",
     "dist/node.mjs",
+    "dist/node/worker.d.mts",
+    "dist/node/worker.mjs",
     "dist/native/*/convex-embedded.node",
     "dist/metro.cjs",
     "dist/metro.d.cts",
@@ -124,6 +128,10 @@
       "types": "./dist/bun/native.d.mts",
       "import": "./dist/bun/native.mjs"
     },
+    "./bun/worker": {
+      "types": "./dist/bun/worker.d.mts",
+      "import": "./dist/bun/worker.mjs"
+    },
     "./devtools": {
       "types": "./dist/devtools/index.d.mts",
       "import": "./dist/devtools/index.mjs"
@@ -131,6 +139,10 @@
     "./node": {
       "types": "./dist/node.d.mts",
       "import": "./dist/node.mjs"
+    },
+    "./node/worker": {
+      "types": "./dist/node/worker.d.mts",
+      "import": "./dist/node/worker.mjs"
     },
     "./expo": {
       "types": "./dist/expo/index.d.mts",

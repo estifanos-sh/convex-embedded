@@ -1,0 +1,282 @@
+import { serialize } from "node:v8";
+import { MessagePort, parentPort, workerData } from "node:worker_threads";
+
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import type { Application } from "../../src/node/application";
+import { NativeHost } from "../../src/node/host";
+import { WsDialer } from "../../src/node/socket";
+import { Thread, type ThreadHost, type ThreadPort } from "../../src/node/thread";
+import { NodeTransfer } from "../../src/node/transfer";
+import { NativeStore } from "../../src/storage/native";
+import type { Dialer } from "../../src/storage/socket";
+import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
+import { record, text } from "../../src/lib/record";
+import { Store } from "../../src/storage/store";
+import type { Incoming, Outgoing, Transfer } from "../../src/storage/transfer";
+import type { FileSurface } from "../../src/storage/types";
+import { Crossings as Calls } from "../ab/crossings";
+import { Allocations } from "./allocations";
+import { benchApplication } from "./application";
+import { Outage } from "./outage";
+import type { Asked, Told } from "./threaded";
+
+/**
+ * The uploading device's uplink, in bytes a millisecond (10 MiB/s): a POST to a backend on this
+ * machine ends between two of the typist's deliveries, where one over a real uplink spans many.
+ */
+const UPLINK = (10 * 1024 * 1024) / 1000;
+
+/** Epoch milliseconds, which the main thread's own clock reads alike. */
+const now = (): number => performance.timeOrigin + performance.now();
+
+/** What the bench hands its store thread: the store, its instruments, and its probe port. */
+export interface DeviceWorkerData {
+  readonly path: string;
+  readonly probe: MessagePort;
+  /** The frames the main thread taps, each handed to it as it crosses the socket. */
+  readonly taps?: { readonly sent?: boolean; readonly received?: boolean };
+  /** Whether the network starts down: every dial fails until the main thread raises it. */
+  readonly down?: boolean;
+  /** Whether uploads ride a paced uplink, each answer held until the main thread answers it. */
+  readonly posts?: boolean;
+}
+
+/**
+ * The thread's port to the main thread, counting while asked the messages that cross it each way
+ * and their bytes as the structured clone serializes them.
+ */
+class Crossings implements ThreadPort {
+  counting = false;
+  messages = 0;
+  bytes = 0;
+
+  constructor(private readonly port: ThreadPort) {}
+
+  on(event: "message", listener: (request: WorkerRequest) => void): void {
+    this.port.on(event, (request) => {
+      this.count(request);
+      listener(request);
+    });
+  }
+
+  postMessage(response: WorkerResponse): void {
+    this.count(response);
+    this.port.postMessage(response);
+  }
+
+  close(): void {
+    this.port.close();
+  }
+
+  private count(message: unknown): void {
+    if (!this.counting) return;
+    this.messages += 1;
+    this.bytes += serialize(message).byteLength;
+  }
+}
+
+/**
+ * The bench's store thread: the product's `Thread` over the bench's application, which this build
+ * carries as an application's own build would, its sockets and transfers instrumented as a check
+ * asks, and a probe port of its own that answers what a check reads of the store and the thread
+ * (`Asked`, `Told`). The product's protocol carries none of it.
+ */
+class DeviceHost implements ThreadHost {
+  readonly path: string;
+  readonly performers: { dialer: Dialer; transfer: Transfer };
+  private readonly artifact = NativeHost.artifact();
+  /** Every store call the addon answers, counted from before the store opens. */
+  private readonly calls = Calls.wrap(this.artifact.module);
+  private store: Store<NativeStore> | undefined;
+  private readonly asked = new Map<number, () => void>();
+  private next = 1;
+  private tapped: boolean;
+  private readonly allocations = new Allocations();
+  private readonly outage: Outage;
+
+  constructor(
+    private readonly data: DeviceWorkerData,
+    private readonly probe: MessagePort,
+    private readonly crossings: Crossings,
+  ) {
+    this.path = data.path;
+    this.tapped = data.taps !== undefined;
+    this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
+    this.performers = {
+      dialer: this.outage,
+      transfer: data.posts === true ? new Posts(this) : new NodeTransfer(),
+    };
+    probe.on("message", (asked: Asked) => void this.answer(asked));
+    // The probe answers while the thread runs and never keeps it running past its close.
+    probe.unref();
+  }
+
+  application(): Promise<Application> {
+    return Promise.resolve(benchApplication());
+  }
+
+  async open(path: string): Promise<Store<NativeStore>> {
+    const store = new Store(
+      await NativeStore.open(
+        this.artifact.module.Store,
+        this.performers.transfer,
+        this.performers.dialer,
+        path,
+        path,
+        EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+      ),
+    );
+    this.store = store;
+    return store;
+  }
+
+  async delete(path: string): Promise<void> {
+    await this.artifact.module.Store.delete?.(path);
+  }
+
+  /** Tells the main thread `told` and waits for its answer. */
+  ask(told: (id: number) => Told): Promise<void> {
+    const id = this.next++;
+    return new Promise((resolve) => {
+      this.asked.set(id, resolve);
+      this.probe.postMessage(told(id));
+    });
+  }
+
+  private async answer(asked: Asked): Promise<void> {
+    switch (asked.op) {
+      case "answer":
+        this.asked.get(asked.id)?.();
+        this.asked.delete(asked.id);
+        return;
+      case "untap":
+        this.tapped = false;
+        return;
+      case "network":
+        if (asked.cut === true) this.outage.cut();
+        else this.outage.down = asked.down;
+        return;
+      case "holds":
+        return this.reply(
+          asked.id,
+          this.opened.doc.read(asked.table, [asked.row])[0] !== undefined,
+        );
+      case "read":
+        return this.reply(
+          asked.id,
+          this.opened.doc.read(asked.table, [asked.row], ["doc"], false)[0]?.doc ?? null,
+        );
+      case "ahead":
+        return this.reply(asked.id, await this.opened.field.ahead(asked.places));
+      case "allocations":
+        return this.reply(asked.id, this.allocations.read());
+      case "calls":
+        return this.reply(asked.id, this.calls.read());
+      case "count": {
+        const { crossings } = this;
+        this.reply(asked.id, { bytes: crossings.bytes, messages: crossings.messages });
+        crossings.counting = asked.on;
+        crossings.messages = 0;
+        crossings.bytes = 0;
+        return;
+      }
+    }
+  }
+
+  private get opened(): Store<NativeStore> {
+    if (this.store === undefined) throw new Error("the bench thread has no store open");
+    return this.store;
+  }
+
+  private reply(id: number, value: unknown): void {
+    this.probe.postMessage({ id, op: "answer", value } satisfies Told);
+  }
+
+  /** `dialer`'s sockets, each frame handed to the main thread while a check taps them. */
+  private tap(dialer: Dialer): Dialer {
+    const { taps } = this.data;
+    if (taps === undefined) return dialer;
+    const told = (direction: "sent" | "received", text: string) => {
+      if (this.tapped && taps[direction] === true)
+        this.probe.postMessage({ direction, op: "frame", text } satisfies Told);
+    };
+    return {
+      dial: (url, headers, events) => {
+        const line = dialer.dial(url, headers, {
+          open: () => events.open(),
+          gone: (reason) => events.gone(reason),
+          message: (text) => {
+            told("received", text);
+            return events.message(text);
+          },
+        });
+        return {
+          send: (message) => {
+            told("sent", message);
+            line.send(message);
+          },
+          close: (code, reason) => line.close(code, reason),
+        };
+      },
+    };
+  }
+}
+
+/**
+ * Node's transfer over an uplink of `UPLINK`, each chunk sent no sooner than the uplink carries
+ * the ones before it, telling the main thread each upload's size and when its POST began and
+ * answered, and handing the device its answer only once the main thread answered that.
+ */
+class Posts implements Transfer {
+  private readonly inner = new NodeTransfer();
+
+  constructor(private readonly host: DeviceHost) {}
+
+  async upload(
+    file: Pick<FileSurface, "chunk">,
+    upload: Outgoing,
+    signal: AbortSignal,
+  ): Promise<{ status: number; body: string }> {
+    const from = now();
+    let sent = 0;
+    const paced = {
+      chunk: async (content: number, index: number) => {
+        const piece = await file.chunk(content, index);
+        sent += piece?.length ?? 0;
+        await new Promise((resolve) => setTimeout(resolve, from + sent / UPLINK - now()));
+        return piece;
+      },
+    };
+    const answer = await this.inner.upload(paced, upload, signal);
+    await this.host.ask((id) => ({ id, op: "posted", post: [from, now()], size: upload.size }));
+    return answer;
+  }
+
+  download(file: Pick<FileSurface, "append">, download: Incoming, signal: AbortSignal) {
+    return this.inner.download(file, download, signal);
+  }
+}
+
+/** What the bench's main thread handed this thread, or `undefined` for anything else. */
+function decodeData(input: unknown): DeviceWorkerData | undefined {
+  const fields = record(input);
+  const path = text(fields?.path);
+  const probe = fields?.probe;
+  if (path === undefined || !(probe instanceof MessagePort)) return undefined;
+  const taps = record(fields?.taps);
+  return {
+    path,
+    probe,
+    ...(taps === undefined
+      ? {}
+      : { taps: { sent: taps.sent === true, received: taps.received === true } }),
+    ...(fields?.down === true ? { down: true } : {}),
+    ...(fields?.posts === true ? { posts: true } : {}),
+  };
+}
+
+const data = decodeData(workerData);
+if (parentPort === null || data === undefined)
+  throw new Error("the bench thread was started outside the bench's device");
+const crossings = new Crossings(parentPort);
+new Thread(crossings, new DeviceHost(data, data.probe, crossings));

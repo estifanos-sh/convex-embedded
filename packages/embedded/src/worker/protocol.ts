@@ -10,7 +10,7 @@ import {
 } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
 import type { AdmissionCode, CapabilityCode } from "../lib/refusal";
-import type { Program } from "./program";
+import type { Program } from "../browser/program";
 
 /**
  * A connection frame the worker produces; `fence` orders the frames of one leader term across
@@ -29,6 +29,12 @@ import type { RunnerPath } from "../runtime/runner";
 import type { Committed } from "../runtime/watch";
 import type { WatchPatch } from "../runtime/patch";
 import type { Span } from "../runtime/trace";
+
+/** One leader's term: its fence and the worker that holds it, which leads at most once. */
+export interface Term {
+  fence: string;
+  leaderId: string;
+}
 
 /** The page's port to its worker; the frames cross typed by this build, which the worker admits. */
 export type EmbeddedWorker = {

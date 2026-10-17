@@ -1,6 +1,6 @@
 import { UploadToken } from "../runtime/upload-token";
-import type { Incoming, Outgoing } from "../storage/transfer";
-import { BrowserTransfer } from "./transfer";
+import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/transfer";
+import type { Dialer, Line } from "../storage/socket";
 import type { Standing } from "../runtime/runner";
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { Retry } from "../lib/retry";
@@ -30,7 +30,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
-import type { Worker } from "./runtime";
+import type { Performers, Worker } from "./runtime";
 
 /** The actor reading this socket's frames has ended, so nothing reads them any more. */
 const ACTOR_ENDED = "the replication actor ended";
@@ -54,9 +54,9 @@ const SILENCE_MS = 60_000;
  */
 export type RemoteSocketState =
   | { kind: "idle" }
-  | { kind: "connect"; socket: WebSocket; reject: (error: Error) => void }
-  | { kind: "open"; socket: WebSocket }
-  | { kind: "invalidated"; socket?: WebSocket };
+  | { kind: "connect"; socket: Line; reject: (error: Error) => void }
+  | { kind: "open"; socket: Line }
+  | { kind: "invalidated"; socket?: Line };
 
 const RANKS: Readonly<Record<Standing, number>> = { standby: 0, held: 1, fresh: 2 };
 
@@ -133,9 +133,16 @@ export class WorkerRemote {
   private authPending?: Map<number, RemoteAuthPending>;
   private authRequestId = 0;
 
-  private readonly transfer = new BrowserTransfer();
+  private readonly dialer: Dialer;
+  private readonly transfer: Transfer;
 
-  constructor(private readonly host: Worker) {}
+  constructor(
+    private readonly host: Worker,
+    { dialer, transfer }: Performers,
+  ) {
+    this.dialer = dialer;
+    this.transfer = transfer;
+  }
 
   /** Whether a start is scheduled, running, or looping. */
   get active(): boolean {
@@ -168,7 +175,7 @@ export class WorkerRemote {
     if (!this.adopt(init)) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
-        "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
+        "ConvexEmbeddedClient cannot attach to an existing runtime with a different remote configuration.",
       );
     }
     // The page the session takes its tokens from stays its owner until another claims it.
@@ -291,15 +298,7 @@ export class WorkerRemote {
     const host = this.host;
     const { remote } = host.store;
     const { remoteIngress: ingress, remoteRun } = host.store.binding;
-    if (!remote || !ingress || !remoteRun) {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "Browser remote replication requires a WASM artifact with remote support.",
-      );
-    }
-    this.rejectAuth(
-      new EmbeddedError("EMBEDDED_REPLICATION", "Browser remote replication restarting."),
-    );
+    this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication restarting."));
     const pendingAuth = new Map<number, RemoteAuthPending>();
     this.authPending = pendingAuth;
     // The page's token provider this session's first token came from. Every later token must come
@@ -313,7 +312,7 @@ export class WorkerRemote {
               reject(
                 new EmbeddedError(
                   "EMBEDDED_REPLICATION",
-                  "Browser remote replication auth request is stale.",
+                  "Remote replication auth request is stale.",
                 ),
               );
               return;
@@ -326,7 +325,7 @@ export class WorkerRemote {
                   reject(
                     new EmbeddedError(
                       "EMBEDDED_REPLICATION",
-                      "Browser remote replication auth answered another token provider.",
+                      "Remote replication auth answered another token provider.",
                     ),
                   );
                   return;
@@ -362,14 +361,15 @@ export class WorkerRemote {
       url: init.url,
     });
     if (this.stale(eventGeneration)) return;
-    // The resident actor runs for the store's lifetime; if it returns, the driver is gone and
-    // every command on its channel fails from here on. A fresh actor is started in its place,
-    // backing off like a start that failed.
-    void remoteRun().then(
+    // An actor run on this worker's turns (the WASM module's) runs for the store's lifetime; if it
+    // returns, the driver is gone and every command on its channel fails from here on. A fresh
+    // actor is started in its place, backing off like a start that failed. The addon runs its
+    // actor on a thread of its own.
+    void remoteRun?.().then(
       () => {
         if (this.stale(eventGeneration)) return;
         void this.restart(
-          new EmbeddedError("EMBEDDED_REPLICATION", "Browser remote replication actor exited."),
+          new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication actor exited."),
         );
       },
       (error: unknown) => {
@@ -413,7 +413,7 @@ export class WorkerRemote {
 
   private closeResident(): Promise<void> {
     if (this.closing) return this.closing;
-    const closed = this.host.store.remote?.close().catch(() => undefined) ?? Promise.resolve();
+    const closed = this.host.store.remote.close().catch(() => undefined);
     const closing = closed.finally(() => {
       if (this.closing === closing) this.closing = undefined;
     });
@@ -478,9 +478,7 @@ export class WorkerRemote {
     this.key = undefined;
     this.pullDiagnostic = undefined;
     this.storeChanged = undefined;
-    this.rejectAuth(
-      new EmbeddedError("EMBEDDED_REPLICATION", "Browser remote replication closed."),
-    );
+    this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));
     if (closeRemote) await this.closeResident();
     this.disarm();
   }
@@ -505,7 +503,7 @@ export class WorkerRemote {
       this.emit("starting");
       // The loop waits for the session's reconnect, which wakes it: a pull before then finds no
       // socket.
-      if (this.control) void this.host.store.remote?.online().catch(() => undefined);
+      if (this.control) void this.host.store.remote.online().catch(() => undefined);
       else {
         this.starts.reset();
         if (this.startTimer !== undefined) {
@@ -530,7 +528,7 @@ export class WorkerRemote {
         pending.reject(
           new EmbeddedError(
             "EMBEDDED_REPLICATION",
-            "Browser remote replication auth provider was replaced.",
+            "Remote replication auth provider was replaced.",
           ),
         );
         void this.reset();
@@ -554,20 +552,14 @@ export class WorkerRemote {
       this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
       this.closed("client closed");
     },
-    // A browser `WebSocket` takes no request headers, so the Convex-Client header stays unsent.
-    connect: ({ url }): Promise<void> => this.connect(url),
+    connect: ({ url, convexClientHeader }): Promise<void> => this.connect(url, convexClientHeader),
     monotonicMs: getTimerTime,
     nowMs: getTimerTime,
     runStoreJob: (): void => undefined,
     send: async ({ message }): Promise<void> => {
-      if (this.socket.kind !== "open" || this.socket.socket.readyState !== WebSocket.OPEN) {
+      if (this.socket.kind !== "open")
         throw new EmbeddedError("EMBEDDED_REPLICATION", "websocket is not connected");
-      }
-      try {
-        this.socket.socket.send(message);
-      } catch (cause) {
-        throw new EmbeddedError("EMBEDDED_REPLICATION", "websocket send failed", { cause });
-      }
+      this.socket.socket.send(message);
     },
     sleep: ({ timeoutMs }): Promise<void> =>
       new Promise<void>((resolve) => {
@@ -577,13 +569,18 @@ export class WorkerRemote {
     download: (args) => this.download(args),
   };
 
-  private connect(url: string): Promise<void> {
+  /**
+   * Dials the host's socket. Every close and wake a superseded socket handed the actor reaches it
+   * first, so nothing that socket said lands after the client resets its channel.
+   */
+  private async connect(url: string, convexClientHeader: string): Promise<void> {
+    this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
+    await this.ingress?.settled();
     return new Promise<void>((resolve, reject) => {
-      this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
-      const socket = new WebSocket(url);
-      this.listen(socket);
+      let socket: Line | undefined;
       let settled = false;
-      const live = () => this.socket.kind !== "idle" && this.socket.socket === socket;
+      const live = () =>
+        socket !== undefined && this.socket.kind !== "idle" && this.socket.socket === socket;
       // The handshake ends by the socket's own `open`, `error` or `close`, never by how long it
       // takes, as Convex's client waits on its `WebSocket`.
       const settle = (error?: Error) => {
@@ -592,47 +589,46 @@ export class WorkerRemote {
         if (error === undefined) resolve();
         else reject(error);
       };
+      // A frame is queued for the actor as it arrives, in order; a socket that can stop reading
+      // waits for the actor to take it, so TCP holds the rest back at the server.
+      const ended = (): void => {
+        this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
+        this.closed(ACTOR_ENDED);
+      };
+      socket = this.dialer.dial(
+        url,
+        { "Convex-Client": convexClientHeader },
+        {
+          open: () => {
+            if (socket === undefined || !live()) return;
+            this.networkOnline = true;
+            this.socket = { kind: "open", socket };
+            this.emit("connected");
+            this.listen(socket);
+            settle();
+          },
+          gone: (reason) => {
+            if (socket === undefined || !live()) return;
+            this.gone(socket, new EmbeddedError("EMBEDDED_REPLICATION", reason));
+            this.closed(reason);
+          },
+          message: async (text) => {
+            if (socket === undefined || !live()) return;
+            this.listen(socket);
+            const taken = this.ingress?.frame(text);
+            if (taken === undefined) return ended();
+            this.wake();
+            if (!(await taken) && live()) ended();
+          },
+        },
+      );
       this.socket = { kind: "connect", socket, reject: settle };
-      socket.onopen = () => {
-        if (!live()) return;
-        this.networkOnline = true;
-        this.socket = { kind: "open", socket };
-        this.emit("connected");
-        this.listen(socket);
-        settle();
-      };
-      socket.onerror = () => {
-        if (!live()) return;
-        this.gone(socket, new EmbeddedError("EMBEDDED_REPLICATION", "websocket error"));
-        this.closed("websocket error");
-      };
-      socket.onclose = (event) => {
-        if (!live()) return;
-        const reason = event.reason || `websocket closed with code ${event.code}`;
-        this.gone(socket, new EmbeddedError("EMBEDDED_REPLICATION", reason));
-        this.closed(reason);
-      };
-      socket.onmessage = (event) => {
-        if (!live() || typeof event.data !== "string") return;
-        this.listen(socket);
-        // The browser's socket cannot be held back, so each frame is queued as it arrives and
-        // its answer only says whether the actor still reads.
-        const ended = (): void => {
-          this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
-          this.closed(ACTOR_ENDED);
-        };
-        const taken = this.ingress?.frame(event.data);
-        if (taken === undefined) return ended();
-        this.wake();
-        void taken.then((reads) => {
-          if (!reads && live()) ended();
-        });
-      };
+      this.listen(socket);
     });
   }
 
   /** The socket is gone: a connect awaiting it rejects; an open one reports offline. */
-  private gone(socket: WebSocket, error: Error): void {
+  private gone(socket: Line, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
     this.hush();
@@ -660,7 +656,7 @@ export class WorkerRemote {
    * Arms the silence timer for `socket` again, as Convex's client does on a connect, an open and
    * every frame.
    */
-  private listen(socket: WebSocket): void {
+  private listen(socket: Line): void {
     clearTimeout(this.silence);
     this.silence = setTimeout(() => {
       this.silence = undefined;
@@ -681,19 +677,11 @@ export class WorkerRemote {
     this.wakeTimer = undefined;
   }
 
-  // A socket still connecting closes once it opens; closing it earlier is an error in the browser.
-  private discard(socket: WebSocket, code?: number, reason?: string): void {
-    const close = () => {
-      socket.onopen = null;
-      try {
-        socket.close(code, reason);
-      } catch {}
-    };
-    socket.onclose = null;
-    socket.onerror = null;
-    socket.onmessage = null;
-    if (socket.readyState === WebSocket.CONNECTING) socket.onopen = close;
-    else close();
+  /** Lets go of `socket`: none of its events reaches this remote again. */
+  private discard(socket: Line, code?: number, reason?: string): void {
+    try {
+      socket.close(code, reason);
+    } catch {}
   }
 
   /** An embedded upload URL hands the file's Blob to the runner, answering as the deployment would. */
@@ -702,7 +690,7 @@ export class WorkerRemote {
     if (UploadToken.decode(upload.uploadUrl) !== undefined) {
       const stored = await this.host.runner.upload(
         upload.uploadUrl,
-        await this.transfer.blob(file, upload, this.transfers.signal),
+        await gather(file, upload, this.transfers.signal),
       );
       return { status: 200, body: JSON.stringify(stored) };
     }
@@ -867,12 +855,6 @@ export class WorkerRemote {
   loop(eventGeneration: number = this.eventGeneration): void {
     const host = this.host;
     const remote = host.store.remote;
-    if (!remote) {
-      throw new EmbeddedError(
-        "EMBEDDED_RUNTIME",
-        "Browser remote replication requires a WASM artifact with remote support.",
-      );
-    }
     const control = new Replication(
       remote,
       host.runner,

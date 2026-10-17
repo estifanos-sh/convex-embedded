@@ -121,7 +121,7 @@ export class Bundle {
       return { contentHash: hashBytes(graph.source(file).source), exports, id };
     });
     this.moduleGraphHash = hashJson({ manifest: this.manifest, modules });
-    this.generated = new Generated(project, this.manifest);
+    this.generated = new Generated(project, this);
     this.virtual = new Virtual(this);
   }
 

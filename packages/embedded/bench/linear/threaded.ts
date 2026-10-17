@@ -1,0 +1,224 @@
+import { MessageChannel, type MessagePort } from "node:worker_threads";
+import { pathToFileURL } from "node:url";
+
+import { EmbeddedAuthState, EmbeddedClient } from "../../src/runtime/client";
+import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
+import type { Counts } from "../ab/pairs";
+import { benchApplication } from "./application";
+import type { DeviceWorkerData } from "./device-worker";
+
+/** What the main thread asks the bench's store thread over its probe port. */
+export type Asked =
+  | { readonly op: "answer"; readonly id: number }
+  | { readonly op: "untap" }
+  | { readonly op: "network"; readonly down: boolean; readonly cut?: boolean }
+  | {
+      readonly op: "holds" | "read";
+      readonly id: number;
+      readonly table: string;
+      readonly row: string;
+    }
+  | {
+      readonly op: "ahead";
+      readonly id: number;
+      readonly places: readonly { table: string; id: string; field: string }[];
+    }
+  | { readonly op: "allocations"; readonly id: number }
+  | { readonly op: "calls"; readonly id: number }
+  /** Answers the crossings counted since the last `count`, and counts from now while `on`. */
+  | { readonly op: "count"; readonly id: number; readonly on: boolean };
+
+/** What the bench's store thread tells the main thread over its probe port. */
+export type Told =
+  | { readonly op: "answer"; readonly id: number; readonly value: unknown }
+  | { readonly op: "frame"; readonly direction: "sent" | "received"; readonly text: string }
+  | {
+      readonly op: "posted";
+      readonly id: number;
+      readonly size: number;
+      readonly post: [number, number];
+    };
+
+/** How a check instruments its device's socket and uploads, which run on the store's thread. */
+export interface Instruments {
+  readonly taps?: {
+    readonly sent?: (text: string) => void;
+    readonly received?: (text: string) => void;
+  };
+  /** Whether the network starts down. */
+  readonly down?: boolean;
+  /** Each upload over a paced uplink: its size and POST, answered to the device after `answered`. */
+  readonly posts?: {
+    readonly posted: (size: number, post: [number, number]) => void;
+    readonly answered: (size: number) => Promise<void>;
+  };
+}
+
+/**
+ * A bench device as the product runs one on Node and Bun: the client on this thread, its store,
+ * runtime and replication on the store's thread (`device-worker.ts`, built beside the bench's
+ * entries), reached for what a check reads of the store through the thread's probe port.
+ */
+export class Threaded {
+  readonly client: EmbeddedClient;
+  private probe: MessagePort | undefined;
+  private readonly waiting = new Map<number, (value: unknown) => void>();
+  private next = 1;
+  private down: boolean;
+
+  constructor(
+    path: string,
+    url: string | undefined,
+    private readonly instruments: Instruments = {},
+  ) {
+    this.down = instruments.down === true;
+    const authState = new EmbeddedAuthState();
+    const remote = url === undefined ? undefined : { url };
+    const entry = process.argv[1];
+    if (entry === undefined) throw new Error("the bench runs from an entry file");
+    this.client = new EmbeddedClient({
+      authState,
+      hosted: remote,
+      runner: new ThreadRunner(
+        {
+          application: () => Promise.resolve(benchApplication()),
+          entry: new URL("device-worker.mjs", pathToFileURL(entry)),
+          path,
+          remote,
+          start: () => this.start(path),
+        },
+        remote === undefined ? undefined : authState,
+      ),
+    });
+  }
+
+  /** Whether the store holds the row, read at once from its current state. */
+  holds(table: string, row: string): Promise<boolean> {
+    return this.ask((id) => ({ id, op: "holds", row, table })).then((held) => held === true);
+  }
+
+  /** The row's document as the store holds it, or `null`. */
+  read(table: string, row: string): Promise<unknown> {
+    return this.ask((id) => ({ id, op: "read", row, table }));
+  }
+
+  /** Whether any of `places` holds a record of this device the deployment has not placed back. */
+  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean> {
+    return this.ask((id) => ({ id, op: "ahead", places })).then((ahead) => ahead === true);
+  }
+
+  /** What the store thread's JavaScript heap has allocated since it started, in bytes. */
+  allocations(): Promise<number> {
+    return this.ask((id) => ({ id, op: "allocations" })).then((bytes) =>
+      typeof bytes === "number" ? bytes : 0,
+    );
+  }
+
+  /** The store calls the store thread's addon answered, as running totals. */
+  calls(): Promise<Counts> {
+    return this.ask((id) => ({ id, op: "calls" })).then((counted) => {
+      const fields = typeof counted === "object" && counted !== null ? counted : {};
+      const total = (name: string): number => {
+        const value: unknown = Reflect.get(fields, name);
+        return typeof value === "number" ? value : 0;
+      };
+      const native: unknown = Reflect.get(fields, "native");
+      return {
+        calls: total("calls"),
+        waits: total("waits"),
+        bytes: total("bytes"),
+        ...(typeof native === "number" ? { native } : {}),
+      };
+    });
+  }
+
+  /**
+   * The messages that crossed between the threads, and their serialized bytes, since the last
+   * call; counting goes on from now while `on`.
+   */
+  count(on: boolean): Promise<{ messages: number; bytes: number }> {
+    return this.ask((id) => ({ id, on, op: "count" })).then((counted) => {
+      const fields = typeof counted === "object" && counted !== null ? counted : {};
+      const messages = "messages" in fields ? fields.messages : 0;
+      const bytes = "bytes" in fields ? fields.bytes : 0;
+      return {
+        messages: typeof messages === "number" ? messages : 0,
+        bytes: typeof bytes === "number" ? bytes : 0,
+      };
+    });
+  }
+
+  /** Stops handing the main thread the socket's frames. */
+  untap(): void {
+    this.probe?.postMessage({ op: "untap" } satisfies Asked);
+  }
+
+  /** The device's network: down fails every dial; `cut` takes it down and ends every socket. */
+  readonly network = {
+    cut: (): void => {
+      this.down = true;
+      this.probe?.postMessage({ cut: true, down: true, op: "network" } satisfies Asked);
+    },
+    raise: (): void => {
+      this.down = false;
+      this.probe?.postMessage({ down: false, op: "network" } satisfies Asked);
+    },
+  };
+
+  async close(): Promise<void> {
+    try {
+      await this.client.close();
+    } finally {
+      this.probe?.close();
+      this.probe = undefined;
+    }
+  }
+
+  private start(path: string): ThreadStart {
+    this.probe?.close();
+    const { port1, port2 } = new MessageChannel();
+    this.probe = port1;
+    port1.on("message", (told: Told) => void this.told(port1, told));
+    const { taps, posts } = this.instruments;
+    const data: DeviceWorkerData = {
+      path,
+      probe: port2,
+      ...(taps === undefined
+        ? {}
+        : { taps: { sent: taps.sent !== undefined, received: taps.received !== undefined } }),
+      ...(this.down ? { down: true } : {}),
+      ...(posts === undefined ? {} : { posts: true }),
+    };
+    return { data, transfer: [port2] };
+  }
+
+  private async told(port: MessagePort, told: Told): Promise<void> {
+    switch (told.op) {
+      case "answer":
+        this.waiting.get(told.id)?.(told.value);
+        this.waiting.delete(told.id);
+        return;
+      case "frame":
+        if (told.direction === "sent") this.instruments.taps?.sent?.(told.text);
+        else this.instruments.taps?.received?.(told.text);
+        return;
+      case "posted": {
+        const { posts } = this.instruments;
+        posts?.posted(told.size, told.post);
+        await posts?.answered(told.size);
+        port.postMessage({ id: told.id, op: "answer" } satisfies Asked);
+        return;
+      }
+    }
+  }
+
+  private ask(asked: (id: number) => Asked): Promise<unknown> {
+    const probe = this.probe;
+    if (probe === undefined) return Promise.reject(new Error("the device is not open"));
+    const id = this.next++;
+    return new Promise((resolve) => {
+      this.waiting.set(id, resolve);
+      probe.postMessage(asked(id));
+    });
+  }
+}

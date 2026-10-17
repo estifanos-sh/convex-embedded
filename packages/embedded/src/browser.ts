@@ -1,6 +1,6 @@
 import { embeddedIdentity, embeddedShell } from "virtual:convex-embedded/identity";
 import { localModules } from "virtual:convex-embedded";
-import { BundleIdentity } from "./browser/identity";
+import { BundleIdentity } from "./worker/identity";
 import { EmbeddedDefinitionError } from "./lib/error";
 import { BrowserClient, type ConvexEmbeddedClientOptions } from "./browser/client";
 import { Shell } from "./browser/shell";
