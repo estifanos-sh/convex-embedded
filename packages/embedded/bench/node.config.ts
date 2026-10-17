@@ -38,6 +38,8 @@ export default defineConfig({
         revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
         ab: fileURLToPath(new URL("./ab/node.ts", import.meta.url)),
       },
+      // The browser devices' driver, which launches its browsers from its own install.
+      external: ["playwright"],
       output: { entryFileNames: "[name].mjs" },
     },
   },

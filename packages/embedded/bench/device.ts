@@ -1,4 +1,4 @@
-import type { Replica } from "./linear/replica";
+import type { ReplicaPort } from "./linear/replica";
 import { Verdict } from "./verdict";
 
 /**
@@ -8,7 +8,7 @@ import { Verdict } from "./verdict";
  */
 export class Device {
   constructor(
-    private readonly replica: Replica,
+    private readonly replica: ReplicaPort,
     private readonly settleMs: number,
   ) {}
 

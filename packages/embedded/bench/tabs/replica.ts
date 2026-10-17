@@ -1,0 +1,342 @@
+import { readFile, rm } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { extname, join, normalize } from "node:path";
+
+import { getFunctionName, type FunctionReference } from "convex/server";
+import { convexToJson, type Value } from "convex/values";
+import { chromium, webkit, type BrowserContext, type Page } from "playwright";
+
+import type { EmbeddedConnectionState } from "../../src/runtime/connection";
+import type { ReplicaPort } from "../linear/replica";
+
+const TYPES: Record<string, string> = {
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+};
+/** Arguments as they cross to a tab: Convex's JSON encoding of its values, as text. */
+const encoded = (args: Record<string, Value>): string => JSON.stringify(convexToJson(args));
+const INDEX = '<!doctype html><meta charset="utf-8"><script type="module" src="/page.js"></script>';
+
+/** How a leader tab ends: it closes, or its renderer crashes, which Chromium alone offers. */
+export type Ending = "close" | "crash";
+
+/** One failover: how the leader tab ended, and whether the tab that followed it took the store. */
+export interface Promotion {
+  readonly ending: Ending;
+  /** Whether the follower's first request after its leader went was answered. */
+  readonly promoted: boolean;
+  /** Why it was not: the request's refusal, or the tab's local state. */
+  readonly error?: string;
+  /** From the leader's end to that answer. */
+  readonly ms: number;
+}
+
+/**
+ * A browser device: a browser of its own on a profile of its own, so its origin's store is the
+ * device's alone, serving the bench's application page (`bench/tabs/page.ts`, built by
+ * `bench/tabs.config.ts`) to each of its tabs. The first tab to open leads the store and every
+ * later one follows it; calls go to the newest tab. Its network goes down and up as the browser's
+ * own (`setOffline`), which the page hears as `offline` and `online`.
+ */
+export class BrowserReplica implements ReplicaPort {
+  refused: string | undefined;
+  /** How often the calling tab's replication left `online`, once it had reached it. */
+  drops = 0;
+  private context: BrowserContext | undefined;
+  private server: Server | undefined;
+  private origin = "";
+  /** The open tabs in the order they opened. */
+  private readonly tabs: Page[] = [];
+  /** The tabs the device itself ends, whose crash is no fault. */
+  private readonly ending = new Set<Page>();
+  private readonly states = new Map<Page, EmbeddedConnectionState>();
+  private readonly answers = new Map<number, (answer: unknown) => void>();
+  private readonly listeners = new Set<() => void>();
+  private readonly errors: string[] = [];
+  private watches = 0;
+
+  constructor(
+    private readonly browser: string,
+    private readonly profile: string,
+    /** The built page's directory. */
+    private readonly built: string,
+    private readonly url: string,
+    /** The tabs the device opens: a leader, and followers after it. */
+    private readonly count: number,
+  ) {}
+
+  /** Opens the device's tabs, one after another, replicating when `online`. */
+  async open(online: boolean): Promise<void> {
+    for (let at = 0; at < this.count; at += 1) await this.add(online);
+  }
+
+  async close(): Promise<void> {
+    for (const page of this.tabs.slice().reverse()) await this.end(page);
+  }
+
+  async destroy(): Promise<void> {
+    await this.close();
+    await this.context?.close();
+    this.context = undefined;
+    this.server?.close();
+    this.server = undefined;
+    await rm(this.profile, { recursive: true, force: true });
+  }
+
+  mutation(
+    reference: FunctionReference<"mutation">,
+    args: Record<string, Value>,
+  ): Promise<unknown> {
+    return this.calling().evaluate(([name, held]) => tab.mutation(name, held), [
+      getFunctionName(reference),
+      encoded(args),
+    ] as const);
+  }
+
+  query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown> {
+    return this.calling().evaluate(([name, held]) => tab.query(name, held), [
+      getFunctionName(reference),
+      encoded(args),
+    ] as const);
+  }
+
+  until(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    settled: (answer: unknown) => boolean,
+  ): Promise<unknown> {
+    return new Promise((resolve) => {
+      const stop = this.watch(reference, args, (answer) => {
+        if (!settled(answer)) return;
+        stop();
+        resolve(answer);
+      });
+    });
+  }
+
+  watch(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    answered: (answer: unknown) => void,
+  ): () => void {
+    const page = this.calling();
+    this.watches += 1;
+    const id = this.watches;
+    this.answers.set(id, answered);
+    void page
+      .evaluate(([at, name, held]) => tab.watch(at, name, held), [
+        id,
+        getFunctionName(reference),
+        encoded(args),
+      ] as const)
+      .catch((error: unknown) => this.note(`watch: ${String(error)}`));
+    return () => {
+      this.answers.delete(id);
+      void page.evaluate((at) => tab.unwatch(at), id).catch(() => undefined);
+    };
+  }
+
+  /**
+   * Whether the device still owes a write. The store lives in the leader's worker, which answers
+   * no field reads to a page, so a device owes one while its replication is not online and idle;
+   * the check's verdict reads every value from the store offline either way.
+   */
+  ahead(): Promise<boolean> {
+    const replication = this.state()?.replication;
+    return Promise.resolve(!(replication?.status === "online" && replication.sync === "idle"));
+  }
+
+  idle(): Promise<void> {
+    return this.reach(
+      ({ replication }) => replication.status === "online" && replication.sync === "idle",
+    );
+  }
+
+  /** The calling tab's connection state. */
+  state(): EmbeddedConnectionState | undefined {
+    const page = this.tabs.at(-1);
+    return page === undefined ? undefined : this.states.get(page);
+  }
+
+  /** What the calling tab's connection says of why it is not replicating, and what its pages threw. */
+  get fault(): string | undefined {
+    const state = this.state();
+    const said = this.errors.slice(-3);
+    if (state !== undefined) {
+      const held = state.local.status === "failed" ? state.local : state.replication;
+      if ("error" in held) said.unshift(`${held.error.code}: ${held.error.message}`);
+    }
+    return said.length === 0 ? undefined : said.join("; ");
+  }
+
+  /** Takes the browser's network down or up, resolving once the calling tab's replication says so. */
+  async network(online: boolean): Promise<void> {
+    await (await this.launch()).setOffline(!online);
+    await this.reach(({ replication }) => replication.status === (online ? "online" : "offline"));
+  }
+
+  /**
+   * Ends the leader tab while the calling tab follows it, and answers whether the follower took
+   * the store: `probe` is a request on the calling tab, which its worker holds until a leader
+   * answers it. A follower whose promotion failed has lost its client, so the device opens again
+   * in fresh tabs; either way it ends with a leader and a newer follower that it calls.
+   */
+  async failover(ending: Ending, probe: () => Promise<unknown>): Promise<Promotion> {
+    const [leader] = this.tabs;
+    const follower = this.tabs.at(-1);
+    if (leader === undefined || follower === undefined || leader === follower)
+      throw new Error("a failover needs a leader tab and a tab following it");
+    const how: Ending = ending === "crash" && this.browser === "chromium" ? "crash" : "close";
+    this.ending.add(leader);
+    if (how === "crash") {
+      const crashed = leader.waitForEvent("crash");
+      const session = await (await this.launch()).newCDPSession(leader);
+      void session.send("Page.crash").catch(() => undefined);
+      await crashed;
+    }
+    await leader.close({ runBeforeUnload: false });
+    this.forget(leader);
+    const from = performance.now();
+    let error: string | undefined;
+    try {
+      await probe();
+    } catch (refused) {
+      error = String(refused).slice(0, 300);
+    }
+    const ms = performance.now() - from;
+    const local = this.states.get(follower)?.local;
+    if (local?.status === "failed") error ??= `${local.error.code}: ${local.error.message}`;
+    if (error !== undefined) {
+      await this.end(follower, true);
+      await this.add(true);
+    }
+    await this.add(true);
+    return {
+      ending: how,
+      promoted: error === undefined,
+      ...(error === undefined ? {} : { error }),
+      ms,
+    };
+  }
+
+  private async add(online: boolean): Promise<void> {
+    const context = await this.launch();
+    const page = await context.newPage();
+    page.on("pageerror", (error) => this.note(`page: ${error.message}`));
+    page.on("crash", () => {
+      if (!this.ending.has(page)) this.note("a tab crashed");
+    });
+    page.on("console", (message) => {
+      if (message.type() === "error") this.note(`console: ${message.text()}`);
+    });
+    await page.goto(this.origin);
+    this.tabs.push(page);
+    await page.evaluate((url) => tab.open(url), online ? this.url : null);
+  }
+
+  /** Closes a tab's client and the tab; `quiet` for a tab whose client already failed. */
+  private async end(page: Page, quiet = false): Promise<void> {
+    this.ending.add(page);
+    const closed = page.evaluate(() => tab.close());
+    await (quiet ? closed.catch(() => undefined) : closed);
+    await page.close();
+    this.forget(page);
+  }
+
+  private forget(page: Page): void {
+    const at = this.tabs.indexOf(page);
+    if (at >= 0) this.tabs.splice(at, 1);
+    this.states.delete(page);
+  }
+
+  private note(error: string): void {
+    this.errors.push(error.slice(0, 300));
+  }
+
+  private calling(): Page {
+    const page = this.tabs.at(-1);
+    if (page === undefined) throw new Error("the browser device has no open tab");
+    return page;
+  }
+
+  private observe(page: Page, state: EmbeddedConnectionState): void {
+    const previous = this.states.get(page)?.replication.status;
+    this.states.set(page, state);
+    if (page !== this.tabs.at(-1)) return;
+    const now = state.replication.status;
+    if (previous === "online" && now !== "online" && now !== "closed") this.drops += 1;
+    for (const listener of this.listeners) listener();
+  }
+
+  /** Resolves once the calling tab's state satisfies `reached`. */
+  private reach(reached: (state: EmbeddedConnectionState) => boolean): Promise<void> {
+    return new Promise((resolve) => {
+      const check = () => {
+        const state = this.state();
+        if (state === undefined || !reached(state)) return;
+        this.listeners.delete(check);
+        resolve();
+      };
+      this.listeners.add(check);
+      check();
+    });
+  }
+
+  /** The device's browser on its profile, and the server its tabs load the page from. */
+  private async launch(): Promise<BrowserContext> {
+    if (this.context !== undefined) return this.context;
+    const type =
+      this.browser === "chromium" ? chromium : this.browser === "webkit" ? webkit : undefined;
+    if (type === undefined)
+      throw new Error(`a browser device runs in chromium or webkit, not ${this.browser}`);
+    const root = normalize(this.built);
+    const server = createServer((request, response) => {
+      const path = (request.url ?? "/").split("?")[0] ?? "/";
+      // The store's module shares its memory with its threads, which cross-origin isolation allows.
+      response.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+      response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      if (path === "/") {
+        response.setHeader("Content-Type", "text/html");
+        response.end(INDEX);
+        return;
+      }
+      const file = normalize(join(root, path));
+      if (!file.startsWith(root)) {
+        response.statusCode = 404;
+        response.end();
+        return;
+      }
+      readFile(file).then(
+        (body) => {
+          response.setHeader("Content-Type", TYPES[extname(file)] ?? "application/octet-stream");
+          response.end(body);
+        },
+        () => {
+          response.statusCode = 404;
+          response.end();
+        },
+      );
+    });
+    this.server = server;
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
+    const address = server.address();
+    if (typeof address !== "object" || address === null)
+      throw new Error("the page server has no port");
+    this.origin = `http://127.0.0.1:${address.port}/`;
+    const context = await type.launchPersistentContext(this.profile, { headless: true });
+    await context.exposeBinding("tabAnswered", (_source, id: number, answer: unknown) =>
+      this.answers.get(id)?.(answer),
+    );
+    await context.exposeBinding("tabRefused", (_source, _id: number, error: string) => {
+      this.refused = error;
+    });
+    await context.exposeBinding("tabState", ({ page }, state: EmbeddedConnectionState) =>
+      this.observe(page, state),
+    );
+    this.context = context;
+    return context;
+  }
+}

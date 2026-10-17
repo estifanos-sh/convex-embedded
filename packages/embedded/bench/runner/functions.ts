@@ -320,7 +320,9 @@ export class Verdicts {
       const report = load(path);
       const [row] = records(report?.rows);
       if (report !== undefined && record(report.check) && row !== undefined) {
-        rows.push([`${text(row.scale)} ${text(row.workload)}`, report]);
+        const host =
+          row.browser === undefined || row.browser === "node" ? "" : ` ${text(row.browser)}`;
+        rows.push([`${text(row.scale)}${host} ${text(row.workload)}`, report]);
       }
     }
     const named = new Set(rows.map(([name]) => name));

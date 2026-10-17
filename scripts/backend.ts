@@ -38,15 +38,18 @@ export class Backend {
   readonly key: string;
   /** The SQLite file it persists to, which the bench reads its revision counts from. */
   readonly database: string;
-  readonly #process: ChildProcess;
+  #process: ChildProcess;
   readonly #scratch: string;
+  /** How it was started, so a restart runs it again on the same ports and storage. */
+  readonly #start: () => ChildProcess;
 
-  private constructor(url: string, key: string, scratch: string, process: ChildProcess) {
+  private constructor(url: string, key: string, scratch: string, start: () => ChildProcess) {
     this.url = url;
     this.key = key;
     this.database = join(scratch, "db.sqlite3");
     this.#scratch = scratch;
-    this.#process = process;
+    this.#start = start;
+    this.#process = start();
   }
 
   /** What points the Convex CLI at this backend instead of `.env.local`'s deployment. */
@@ -75,25 +78,26 @@ export class Backend {
     const [cloud, site] = [await port(), await port()];
     const scratch = mkdtempSync(join(tmpdir(), `convex-backend-${name}-`));
     const log = openSync(join(scratch, "backend.log"), "w");
-    const child = spawn(
-      binary,
-      [
-        "--port",
-        String(cloud),
-        "--site-proxy-port",
-        String(site),
-        "--instance-name",
-        name,
-        "--instance-secret",
-        secret,
-        "--local-storage",
-        join(scratch, "storage"),
-        "--disable-beacon",
-        join(scratch, "db.sqlite3"),
-      ],
-      { stdio: ["ignore", log, log] },
-    );
-    const backend = new Backend(`http://127.0.0.1:${cloud}`, key, scratch, child);
+    const start = () =>
+      spawn(
+        binary,
+        [
+          "--port",
+          String(cloud),
+          "--site-proxy-port",
+          String(site),
+          "--instance-name",
+          name,
+          "--instance-secret",
+          secret,
+          "--local-storage",
+          join(scratch, "storage"),
+          "--disable-beacon",
+          join(scratch, "db.sqlite3"),
+        ],
+        { stdio: ["ignore", log, log] },
+      );
+    const backend = new Backend(`http://127.0.0.1:${cloud}`, key, scratch, start);
     try {
       await backend.#ready();
     } catch (error) {
@@ -144,6 +148,13 @@ export class Backend {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     throw new Error(`convex-local-backend: no answer on ${this.url}`);
+  }
+
+  /** Stop the backend and start it again on its ports and what it persisted, as a deployment restarts. */
+  async restart(): Promise<void> {
+    await this.stop();
+    this.#process = this.#start();
+    await this.#ready();
   }
 
   /** Stop the backend, keeping what it persisted until `close`. */

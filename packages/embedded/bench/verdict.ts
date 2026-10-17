@@ -15,6 +15,8 @@ export class Verdict {
     private readonly out: string | undefined,
     private readonly scale: number,
     private readonly workload: string,
+    /** The host its devices ran on: `node`, or the browser. */
+    private readonly host = "node",
   ) {}
 
   /** Ends the check red on any throw the run did not catch. */
@@ -28,7 +30,7 @@ export class Verdict {
     console.error(`check ${this.workload}: ${failure}`);
     if (this.out !== undefined) {
       const row: Row = {
-        browser: "node",
+        browser: this.host,
         scale: this.scale,
         subject: "embedded",
         workload: this.workload,
@@ -44,7 +46,7 @@ export class Verdict {
         path,
         JSON.stringify(
           {
-            browser: "node",
+            browser: this.host,
             rows: [row],
             check: {
               pass: false,

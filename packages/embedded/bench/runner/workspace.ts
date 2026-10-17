@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type Serializable } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseEnv } from "node:util";
@@ -45,18 +45,28 @@ export class Workspace {
     return { ...process.env, ...file, ...set, ...extra };
   }
 
-  /** Run a program to its end with the terminal; resolve its exit code. */
+  /**
+   * Run a program to its end with the terminal; resolve its exit code. With `message`, the program
+   * is given a channel, and each message it sends is handed over with a way to answer it.
+   */
   run(
     program: string,
     args: readonly string[],
-    options: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
+    options: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      message?: (sent: unknown, answer: (reply: Serializable) => void) => void;
+    } = {},
   ): Promise<number> {
     return new Promise((done, fail) => {
+      const { message } = options;
       const child = spawn(program, args, {
         cwd: options.cwd ?? this.root,
         env: options.env ?? this.environment(),
-        stdio: "inherit",
+        stdio: message === undefined ? "inherit" : ["inherit", "inherit", "inherit", "ipc"],
       });
+      if (message !== undefined)
+        child.on("message", (sent) => message(sent, (reply) => child.send(reply)));
       child.once("error", fail);
       child.once("exit", (code, signal) => done(code ?? (signal === null ? 1 : 128)));
     });

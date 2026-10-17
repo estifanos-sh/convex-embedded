@@ -250,6 +250,20 @@ and every device went idle; the field's root is not one the product exposes. Eve
 product is bounded by `EMBEDDED_CHECKS_SETTLE_MS` (60 s) and the run by `EMBEDDED_BENCH_GUARD_MS`,
 so a red check is a counted result: the rest still run, a table shows each verdict with the calls
 that ran and documents per keystroke from the backend's completions (beside them the query results
-Convex's cache answered, which run nothing), its write conflicts and the nearest it came to a limit, and `run.ts` fails naming the red ones. The bench lives in
+Convex's cache answered, which run nothing), its write conflicts and the nearest it came to a limit, and `run.ts` fails naming the red ones.
+`--host browser --venue backend` runs the same checks, verdicts and table on browser devices, in
+each of `--browsers` (Chromium and WebKit by default): each device is a Playwright browser on a
+profile of its own (so its origin's store is the device's alone) whose tabs load the bench's
+application as a production build makes it (`bench/tabs.config.ts`, `bench/tabs/page.ts`), driven
+by the check's device process (`bench/tabs/replica.ts`). They run `converge`; `offline`, `drain`
+with the returning device's network going down and up (`context.setOffline`) while its store stays
+open, which it must report as `offline`; `failover`, a device of two tabs whose leader tab ends
+every 25 keystrokes (closing, and in Chromium crashing in turn) while the tab that types follows
+it, which must take the store with every write in flight (`tabs.md`, Failover and Handoff), each
+promotion reported with whether its store opened and why not; and `restart`, devices typing while
+`run.ts` restarts the backend on its ports and storage, each of which must lose the deployment and
+reconnect on its backoff. A browser's store lives in its leader's worker, which answers a page no
+field reads, so a browser device owes a write while its replication is not online and idle; every
+verdict still reads its values from the store offline. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the
 workspace for it alone.

@@ -20,12 +20,38 @@ import { NativeStore } from "../../src/storage/native";
 import type { Attributes, Span } from "../../src/runtime/trace";
 import { Store } from "../../src/storage/store";
 
+/** What a product check's device drives: its store on a host, replicating while online. */
+export interface ReplicaPort {
+  /** The latest refusal a watch answered. */
+  readonly refused: string | undefined;
+  /** Why the device is not replicating, read off its connection. */
+  readonly fault: string | undefined;
+  open(online: boolean): Promise<void>;
+  close(): Promise<void>;
+  destroy(): Promise<void>;
+  mutation(reference: FunctionReference<"mutation">, args: Record<string, Value>): Promise<unknown>;
+  query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown>;
+  until(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    settled: (answer: unknown) => boolean,
+  ): Promise<unknown>;
+  watch(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+    answered: (answer: unknown) => void,
+  ): () => void;
+  ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean>;
+  idle(): Promise<void>;
+  state(): unknown;
+}
+
 /**
  * A device the replication workloads measure: the embedded store in this Node process, on the
  * addon an application loads, replicating with the deployment at `url` while it is online and
  * running on what it holds while it is not.
  */
-export class Replica {
+export class Replica implements ReplicaPort {
   private readonly artifact = NativeHost.artifact();
   private client: EmbeddedClient | undefined;
   /** The store the client opened, which `holds` reads directly. */

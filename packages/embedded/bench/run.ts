@@ -41,8 +41,9 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             case's two sides interleaved operation by operation in one process
                             (bench/ab; iOS and Android: native/diagnose.ts --ab)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
-  --venue device|backend    with --host node: the store alone (default), or replicating with a
-                            private local backend (scales are notes, default 200)
+  --venue device|backend    with --host node or browser: the store alone (default), or
+                            replicating with a private local backend (scales are notes, default
+                            200); in the browsers the product checks run on browser devices
   --scales N,...            issue counts (default 10000,100000)
   --operations N            reads and writes per workload (default 200)
   --batch N                 rows per load transaction (default 500)
@@ -53,7 +54,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --browsers B,...          chromium, webkit, firefox (default chromium,webkit; merge: chromium)
   --workloads W,...         after load: hydrate, list, filter, point, detail, write, text, items,
                             page, files; with --venue backend the replication workloads and
-                            product checks (converge, kinds, drain-text, ..., typists-N[-fields-F])
+                            product checks (converge, kinds, drain-text, ..., typists-N[-fields-F]),
+                            in the browsers converge, offline, failover, restart
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
   --cases C,...             the A/B cases to run, by name prefix (default every case)
@@ -106,6 +108,9 @@ const CHECKS = [
   "typists-10-fields-5",
 ];
 const TYPISTS = /^typists-[1-9]\d*(-fields-[1-9]\d*)?$/;
+// The product checks on browser devices, in the order they run: `restart` last, so a function log
+// stream its restart breaks loses no other check's functions.
+const BROWSER_CHECKS = ["converge", "offline", "failover", "restart"];
 // The workloads of the backend venue, in the order it runs them (bench/replication.ts).
 const REPLICATION = [
   "remote-edits",
@@ -230,6 +235,23 @@ const nodeBuild = async (heap: boolean): Promise<string> => {
     : join(workspace.package, "dist/native", addonTarget(), "convex-embedded.node");
 };
 const nodeRunners = (): string => join(workspace.package, "node_modules/.cache/linear-node-build");
+
+/**
+ * Build what the product checks on browser devices load: the package with its browser module,
+ * the checks' Node build, which drives each device's browser, and the page each device serves
+ * (`bench/tabs.config.ts`), whose directory it answers.
+ */
+const pageBuild = async (): Promise<string> => {
+  await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
+  await workspace.build("wasm");
+  await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
+    cwd: workspace.package,
+  });
+  await workspace.must(workspace.vp, ["build", "--config", "bench/tabs.config.ts"], {
+    cwd: workspace.package,
+  });
+  return join(workspace.package, "node_modules/.cache/tabs-build");
+};
 
 /**
  * The embedded store in Node or Bun (`runtime`) processes on the addon: each scale loads in a
@@ -587,13 +609,27 @@ const timed = (path: string, ran: [number, number]): [number, number] => {
  * application is deployed to, each in a Node process of its own; then what the backend ran over
  * each timed part, and the checks' verdicts. A red check is a counted result: the rest still run.
  */
-const backendRace = async (prefix: string, scales: number[], heap: boolean): Promise<void> => {
-  const names = list(values.workloads) ?? REPLICATION;
-  const unknown = names.filter((name) => !REPLICATION.includes(name) && !TYPISTS.test(name));
+const backendRace = async (
+  prefix: string,
+  scales: number[],
+  heap: boolean,
+  browsers: readonly string[] | undefined,
+): Promise<void> => {
+  const known = browsers === undefined ? REPLICATION : BROWSER_CHECKS;
+  const names = list(values.workloads) ?? known;
+  const unknown = names.filter(
+    (name) => !known.includes(name) && (browsers !== undefined || !TYPISTS.test(name)),
+  );
   if (unknown.length > 0) {
-    throw new Error(`unknown workloads ${unknown.join(", ")}; one of ${REPLICATION.join(", ")}`);
+    throw new Error(`unknown workloads ${unknown.join(", ")}; one of ${known.join(", ")}`);
   }
-  const addon = await nodeBuild(heap);
+  const strange = browsers?.filter((browser) => browser !== "chromium" && browser !== "webkit");
+  if (strange !== undefined && strange.length > 0)
+    throw new Error(`browser devices run in chromium or webkit, not ${strange.join(", ")}`);
+  const built: Record<string, string> =
+    browsers === undefined
+      ? { CONVEX_EMBEDDED_NATIVE: await nodeBuild(heap) }
+      : { EMBEDDED_CHECKS_PAGE: await pageBuild() };
   // The devices' stores are this race's alone: another race of the checkout beside it never
   // removes a store a device still reopens.
   const stores = mkdtempSync(join(tmpdir(), "bench-replication-"));
@@ -625,31 +661,52 @@ const backendRace = async (prefix: string, scales: number[], heap: boolean): Pro
           EMBEDDED_LINEAR_OPERATIONS: values.operations,
           EMBEDDED_LINEAR_HEAP: heap ? "1" : undefined,
         }),
-        EMBEDDED_LINEAR_OUT: prefix,
-        CONVEX_EMBEDDED_NATIVE: addon,
+        ...built,
         EMBEDDED_LINEAR_STORES: stores,
         EMBEDDED_BENCH_URL: backend.url,
       });
+      // The check `restart` asks for the backend's restart over its channel, and is answered
+      // once the backend answers again.
+      const message = (sent: unknown, answer: (reply: Json) => void): void => {
+        if (!record(sent) || sent.restart !== true) return;
+        void backend.restart().then(
+          () => answer({ restarted: true }),
+          (error: unknown) => {
+            console.error(`the backend did not restart: ${String(error)}`);
+            answer({ restarted: false });
+          },
+        );
+      };
       for (const scale of scales) {
         for (const workload of names) {
-          const from = nanoseconds();
-          const started = Date.now() / 1000;
-          const check = CHECKS.includes(workload) || TYPISTS.test(workload);
-          const report = at(prefix, `backend.${scale}.${workload}.json`);
-          rmSync(report, { force: true });
-          const runner =
-            workload === "revisions" ? "revisions.mjs" : check ? "checks.mjs" : "replication.mjs";
-          const code = await workspace.run("node", [join(nodeRunners(), runner)], {
-            cwd: workspace.package,
-            env: { ...env, EMBEDDED_LINEAR_SCALES: String(scale), EMBEDDED_LINEAR_PHASE: workload },
-          });
-          const name = `${scale} ${workload}`;
-          if (code !== 0 && !check) throw new Error(`the ${name} workload exited ${code}`);
-          if (code !== 0) red.push(name);
-          const [first, last] = timed(report, [started, Date.now() / 1000]);
-          windows.push({ name, first, last });
-          spans.push({ name, from, to: nanoseconds() });
-          written.push(report);
+          for (const host of browsers ?? ["node"]) {
+            const from = nanoseconds();
+            const started = Date.now() / 1000;
+            const check = CHECKS.includes(workload) || TYPISTS.test(workload) || host !== "node";
+            const out = host === "node" ? prefix : `${prefix}.${host}`;
+            const report = at(out, `backend.${scale}.${workload}.json`);
+            rmSync(report, { force: true });
+            const runner =
+              workload === "revisions" ? "revisions.mjs" : check ? "checks.mjs" : "replication.mjs";
+            const code = await workspace.run("node", [join(nodeRunners(), runner)], {
+              cwd: workspace.package,
+              env: {
+                ...env,
+                ...(host === "node" ? {} : { EMBEDDED_CHECKS_BROWSER: host }),
+                EMBEDDED_LINEAR_OUT: out,
+                EMBEDDED_LINEAR_SCALES: String(scale),
+                EMBEDDED_LINEAR_PHASE: workload,
+              },
+              ...(host === "node" ? {} : { message }),
+            });
+            const name = host === "node" ? `${scale} ${workload}` : `${scale} ${host} ${workload}`;
+            if (code !== 0 && !check) throw new Error(`the ${name} workload exited ${code}`);
+            if (code !== 0) red.push(name);
+            const [first, last] = timed(report, [started, Date.now() / 1000]);
+            windows.push({ name, first, last });
+            spans.push({ name, from, to: nanoseconds() });
+            written.push(report);
+          }
         }
       }
     } finally {
@@ -669,15 +726,18 @@ const backendRace = async (prefix: string, scales: number[], heap: boolean): Pro
   }
   const stats = new Functions(functions, windows, counted);
   writeFileSync(at(prefix, "backend.functions.json"), JSON.stringify(stats.report(), null, 2));
-  writeFileSync(
-    at(prefix, "backend.json"),
-    JSON.stringify(
-      { browser: "node", rows: written.flatMap((path) => records(load(path)?.rows)) },
-      null,
-      2,
-    ),
-  );
-  show(prefix, "backend");
+  // A browser check's row is its parent process's, which drives the devices and measures none.
+  if (browsers === undefined) {
+    writeFileSync(
+      at(prefix, "backend.json"),
+      JSON.stringify(
+        { browser: "node", rows: written.flatMap((path) => records(load(path)?.rows)) },
+        null,
+        2,
+      ),
+    );
+    show(prefix, "backend");
+  }
   console.log(stats.table().text);
   for (const table of stats.health()) if (table.rows.length > 0) console.log(table.text);
   const verdicts = new Verdicts(written, stats, red);
@@ -914,7 +974,7 @@ const main = async (): Promise<void> => {
     if (values.trace !== undefined)
       throw new Error(`--trace is Chromium's; drop it with --host ${values.host}`);
     if (values.venue === "backend" && values.host === "node") {
-      await backendRace(out("linear"), numbers(values.scales) ?? [200], heap);
+      await backendRace(out("linear"), numbers(values.scales) ?? [200], heap, undefined);
     } else if (values.venue === "device") {
       await nodeRace(values.host, out("linear"), numbers(values.scales) ?? [10_000, 100_000], heap);
     } else {
@@ -924,7 +984,17 @@ const main = async (): Promise<void> => {
   }
   if (values.host !== "browser")
     throw new Error(`--host is browser, node or bun, not ${values.host}`);
-  if (values.venue !== "device") throw new Error("--venue backend runs with --host node");
+  if (values.venue === "backend") {
+    await backendRace(
+      out("linear"),
+      numbers(values.scales) ?? [200],
+      false,
+      list(values.browsers) ?? ["chromium", "webkit"],
+    );
+    return;
+  }
+  if (values.venue !== "device")
+    throw new Error(`--venue is device or backend, not ${values.venue}`);
   await browserRace(out("linear"));
 };
 

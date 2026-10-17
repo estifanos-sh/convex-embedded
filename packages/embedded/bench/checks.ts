@@ -10,7 +10,7 @@ import type { GenericId } from "convex/values";
 import { Lineage } from "../src/component/sequenced/lineage";
 import { Footprint } from "./linear/footprint";
 import type { Row } from "./linear/measure";
-import { Replica } from "./linear/replica";
+import { Replica, type ReplicaPort } from "./linear/replica";
 import { WsDialer } from "../src/node/socket";
 import type { Dialer } from "../src/storage/socket";
 import { CollectCheck } from "./collect";
@@ -24,6 +24,7 @@ import { ReclaimCheck } from "./reclaim";
 import { SearchCheck } from "./search";
 import { UnreadCheck } from "./unread";
 import { Device } from "./device";
+import { BrowserReplica, type Promotion } from "./tabs/replica";
 import { Verdict } from "./verdict";
 
 /**
@@ -77,6 +78,17 @@ import { Verdict } from "./verdict";
  * - `collect`: a hosted mutation deletes notes a device holds whole: once the device releases its
  *   pins, every document of their fields is collected, the kept note's fields stay, and a
  *   retained revision still restores (`collect.ts`).
+ * - `offline` (browsers): `drain` with the returning device's network going down and up
+ *   (`context.setOffline`) while its store stays open, which its page hears as `offline` and
+ *   `online`: it must report offline, and every keystroke it typed meanwhile lands once it is back.
+ * - `restart` (browsers): two devices type while the deployment restarts under them (`run.ts` stops the
+ *   backend and starts it on the same ports and storage): each must lose it and reconnect on its
+ *   backoff, and every keystroke lands.
+ * - `failover` (browsers): two devices, the first holding two tabs: every `FAILOVER`th keystroke
+ *   its leader tab ends (closing, or in Chromium crashing in turn) while the tab it types in
+ *   follows it, which must take the store and keep its writes, docs/laws/tabs.md (Failover,
+ *   Handoff). A promotion whose open failed is counted with its error, and the device opens again
+ *   in fresh tabs so the rest still run.
  * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.
@@ -121,6 +133,13 @@ const settleMs = Number(env.EMBEDDED_CHECKS_SETTLE_MS ?? 60_000);
 const drawSeed = Number(env.EMBEDDED_CHECKS_SEED ?? 7);
 const guardMs = Number(env.EMBEDDED_BENCH_GUARD_MS ?? 1_200_000);
 const hostedRate = Number(env.EMBEDDED_CHECKS_HOSTED_RATE ?? 6);
+/** The browser each device runs in (`run.ts --host browser`), else each is a Node process. */
+const browser = env.EMBEDDED_CHECKS_BROWSER;
+const host = browser ?? "node";
+/** The browser devices' built page (`bench/tabs.config.ts`). */
+const built = env.EMBEDDED_CHECKS_PAGE;
+/** Keystrokes of `failover`'s first device between the ends of its leader tab. */
+const FAILOVER = 25;
 
 /** How each check's devices type. */
 interface Spec {
@@ -145,6 +164,12 @@ interface Spec {
   readonly hosted?: boolean;
   /** The deployment reads the note right after each of its own writes. */
   readonly readBack?: boolean;
+  /** The returning device's network goes down and up while its store stays open. */
+  readonly network?: boolean;
+  /** The deployment restarts while the devices type. */
+  readonly restart?: boolean;
+  /** Every `failover`th keystroke of the first device, its leader tab ends. */
+  readonly failover?: number;
 }
 
 const one = () => [0];
@@ -162,6 +187,9 @@ const SPECS: Record<string, Spec> = {
   hosted: { devices: 2, notes: 1, into: one, hosted: true },
   "hosted-read": { devices: 2, notes: 1, into: one, hosted: true, readBack: true },
   kinds: { devices: 3, notes: 6, into: one, kinds: true },
+  offline: { devices: 2, notes: 1, into: one, drain: true, network: true },
+  restart: { devices: 2, notes: 1, into: one, restart: true },
+  failover: { devices: 2, notes: 1, into: one, failover: FAILOVER },
   // Each its own devices and rows (`search.ts`, `files.ts`, `pins.ts`, `parts.ts`, `unread.ts`, `held.ts`, `collect.ts`): the rest of this file
   // never reads them.
   search: { devices: 3, notes: 0, into: one },
@@ -186,10 +214,15 @@ const spec: Spec | undefined =
 const returning = spec?.late === true ? 0 : 1;
 /** The field a check's keystrokes, reads and archives name: the plain text where its spec says. */
 const on: Record<string, boolean> = spec?.plain === true ? { plain: true } : {};
+if (browser !== undefined && built === undefined)
+  throw new Error("browser devices need EMBEDDED_CHECKS_PAGE, the page bench/tabs.config.ts built");
 if (url === undefined || spec === undefined)
   throw new Error(
     `the product checks need EMBEDDED_BENCH_URL and EMBEDDED_LINEAR_PHASE, one of ${Object.keys(SPECS).join(", ")}, typists-N or typists-N-fields-F`,
   );
+/** What the browser checks' devices and their parent read of the spec. */
+const { failover, network, restart } = spec;
+const deployment: string = url;
 
 const seed = makeFunctionReference<"mutation">("notes:seed");
 const type = makeFunctionReference<"mutation">("notes:type");
@@ -244,6 +277,19 @@ const marker = (ch: string): number | undefined => {
   const typed = code >= SHIFT ? code - SHIFT : code;
   return typed >= MARKS && typed < MARKS + writers * operations ? typed : undefined;
 };
+/** The ids of the notes a `notes:list` page holds, or `undefined` for another answer. */
+const decodeNoteIds = (answer: unknown): string[] | undefined => {
+  if (typeof answer !== "object" || answer === null || !("page" in answer)) return undefined;
+  if (!Array.isArray(answer.page)) return undefined;
+  const page: unknown[] = answer.page;
+  const ids: string[] = [];
+  for (const note of page) {
+    if (typeof note !== "object" || note === null || !("_id" in note)) return undefined;
+    if (typeof note._id !== "string") return undefined;
+    ids.push(note._id);
+  }
+  return ids;
+};
 const quantiles = (values: readonly number[]) => {
   const sorted = [...values].sort((a, b) => a - b);
   const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))];
@@ -271,10 +317,19 @@ type Report =
       local: number[];
       errors: string[];
       reopened: number;
+      /** Each end of the device's leader tab, and whether the tab it typed in took over. */
+      promotions: Promotion[];
     }
   | { done: "offline"; replicaId: string | undefined }
   | { done: "online" }
-  | { done: "settled"; idle: boolean; state: unknown; fault: string | undefined }
+  | {
+      done: "settled";
+      idle: boolean;
+      state: unknown;
+      fault: string | undefined;
+      /** How often a browser device's replication left `online`. */
+      drops: number | undefined;
+    }
   | { done: "showing"; shown: string[]; seen: [number, number][]; owes: boolean }
   | {
       done: "shown";
@@ -295,7 +350,7 @@ type Report =
   | { done: "failed"; error: string };
 
 const role = env.EMBEDDED_CHECKS_DEVICE;
-const verdict = new Verdict(out, scale, workload);
+const verdict = new Verdict(out, scale, workload, host);
 if (role === undefined) verdict.watch();
 if (workload === "search") {
   const check = new SearchCheck({ url, scale, operations, out, stores, settleMs, guardMs });
@@ -344,12 +399,21 @@ async function device(index: number): Promise<void> {
       };
     },
   };
-  const replica = new Replica(join(stores, `checks-${run}-d${index}`, "store.db"), url!, dialer);
+  const at = join(stores, `checks-${run}-d${index}`);
+  const tabs =
+    browser === undefined || built === undefined
+      ? undefined
+      : new BrowserReplica(browser, at, built, deployment, failover === undefined ? 1 : 2);
+  const replica: ReplicaPort = tabs ?? new Replica(join(at, "store.db"), url!, dialer);
+  const browsing = (): BrowserReplica => {
+    if (tabs === undefined) throw new Error(`${workload} runs on browser devices`);
+    return tabs;
+  };
   const send = (report: Report) => process.send!(report);
   const me = new Device(replica, settleMs);
   me.watch();
   const seen = new Map<number, number>();
-  let ids: GenericId<"notes">[] = [];
+  let ids: string[] = [];
   let kindsRow: string | undefined;
   let reporting: ReturnType<typeof setInterval> | undefined;
   /**
@@ -373,13 +437,13 @@ async function device(index: number): Promise<void> {
     for (const stop of stops.splice(0)) stop();
     const held = await me.within(
       () => "the run's notes to land",
-      replica.until<{ page: { _id: GenericId<"notes"> }[] }>(
+      replica.until(
         list,
         { run, paginationOpts: { numItems: spec!.notes, cursor: null } },
-        (answer) => answer.page.length === spec!.notes,
+        (answer) => decodeNoteIds(answer)?.length === spec!.notes,
       ),
     );
-    ids = held.page.map((note) => note._id);
+    ids = decodeNoteIds(held) ?? [];
     if (spec!.kinds) {
       // An `ids` edit reads the run's notes, and a mutation builds every field of a row it reads:
       // the device holds them, fields loaded, for as long as it edits.
@@ -387,8 +451,8 @@ async function device(index: number): Promise<void> {
         () => "the run's notes to load",
         new Promise<void>((ready) => {
           stops.push(
-            replica.watch<unknown[]>(kindsNotes, { run }, (answer) => {
-              if (answer.length === spec!.notes) ready();
+            replica.watch(kindsNotes, { run }, (answer) => {
+              if (Array.isArray(answer) && answer.length === spec!.notes) ready();
             }),
           );
         }),
@@ -397,7 +461,7 @@ async function device(index: number): Promise<void> {
         () => "the kinds row to land",
         new Promise<void>((ready) => {
           stops.push(
-            replica.watch<unknown>(kindsGet, { run }, (row) => {
+            replica.watch(kindsGet, { run }, (row) => {
               if (row === null) return;
               shown = [JSON.stringify(row)];
               kindsRow = (row as { _id: string })._id;
@@ -417,8 +481,8 @@ async function device(index: number): Promise<void> {
           (note) =>
             new Promise<void>((ready) => {
               stops.push(
-                replica.watch<string | null>(text, { id: ids[note]!, ...on }, (answer) => {
-                  if (answer === null) return;
+                replica.watch(text, { id: ids[note]!, ...on }, (answer) => {
+                  if (typeof answer !== "string") return;
                   const at = now();
                   shown[note] = answer;
                   for (const ch of answer) {
@@ -467,6 +531,7 @@ async function device(index: number): Promise<void> {
     const failed: number[] = [];
     const local: number[] = [];
     const errors: string[] = [];
+    const promotions: Promotion[] = [];
     let reopened = 0;
     // drain-text's returning device's first record names ids the floor's version no longer holds,
     // and each later one stands on its own Head'ed predecessors, whose ids the deployment minted:
@@ -488,6 +553,19 @@ async function device(index: number): Promise<void> {
         await replica.open(true);
         await attach();
         reopened += 1;
+      }
+      if (failover !== undefined && index === 0 && at % failover === failover - 1) {
+        // Closing and crashing in turn; the keystrokes in flight cross the failover.
+        const ending = promotions.length % 2 === 0 ? "close" : "crash";
+        promotions.push(
+          await me.within(
+            () => "the leader tab's failover",
+            browsing().failover(ending, () =>
+              replica.query(list, { run, paginationOpts: { numItems: 1, cursor: null } }),
+            ),
+          ),
+        );
+        await attach();
       }
       const arrived = now();
       const record = MARKS + index * operations + at;
@@ -564,7 +642,18 @@ async function device(index: number): Promise<void> {
       cursors.set(note, cursor + (back ? -1 : 1));
     }
     await Promise.all(typed);
-    send({ done: "typed", born, removed, shouted, heads, failed, local, errors, reopened });
+    send({
+      done: "typed",
+      born,
+      removed,
+      shouted,
+      heads,
+      failed,
+      local,
+      errors,
+      reopened,
+      promotions,
+    });
   };
   /** What the device holds, read from its store alone, and its archives against its images. */
   const show = async () => {
@@ -637,20 +726,33 @@ async function device(index: number): Promise<void> {
         // A device goes offline once it is idle: its pins have landed, so the field keeps the
         // base every record it types offline stands on.
         await replica.idle();
-        await replica.close();
-        await replica.open(false);
+        if (network) await me.within(() => "the device to go offline", browsing().network(false));
+        else {
+          await replica.close();
+          await replica.open(false);
+        }
         send({ done: "offline", replicaId });
       } else if (order.go === "online") {
-        await replica.close();
-        await replica.open(true);
-        await attach();
+        if (network)
+          await me.within(() => "the device to come back online", browsing().network(true));
+        else {
+          await replica.close();
+          await replica.open(true);
+          await attach();
+        }
         send({ done: "online" });
       } else if (order.go === "settle") {
         const idle = await Promise.race([
           replica.idle().then(() => true),
           new Promise<boolean>((resolve) => setTimeout(() => resolve(false), settleMs)),
         ]);
-        send({ done: "settled", idle, state: replica.state(), fault: me.reason });
+        send({
+          done: "settled",
+          idle,
+          state: replica.state(),
+          fault: me.reason,
+          drops: tabs?.drops,
+        });
       } else if (order.go === "show") {
         showing = true;
         await report([...seen]);
@@ -832,6 +934,7 @@ async function parent(): Promise<void> {
       local: [],
       errors,
       reopened: 0,
+      promotions: [],
     };
   };
 
@@ -868,13 +971,46 @@ async function parent(): Promise<void> {
         await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
+  /**
+   * Asks `run.ts`, which runs the backend, to restart it; resolves with how long the deployment
+   * was gone, once it answers again.
+   */
+  const askRestart = (): Promise<number> =>
+    new Promise((resolve, reject) => {
+      const asked = now();
+      if (process.send === undefined) {
+        reject(new Error("the restart check needs run.ts's channel to the backend"));
+        return;
+      }
+      process.once("message", (answer: unknown) => {
+        const restarted =
+          typeof answer === "object" && answer !== null && "restarted" in answer
+            ? answer.restarted
+            : false;
+        if (restarted === true) resolve(now() - asked);
+        else reject(new Error("the backend did not restart"));
+      });
+      process.send({ restart: true });
+    });
   let started = now();
   stage.at = "type";
   send({ go: "type", at: started });
   const typedHosted = spec!.hosted ? typeHosted(started) : undefined;
+  const restarted = restart ? askRestart() : undefined;
   const typed = await all("typed");
   const hostedTyped = await typedHosted;
+  if (restarted !== undefined) extra.restartMs = await restarted;
   const finished = now();
+  const promotions = typed.flatMap((report) => report.promotions);
+  const unpromoted = promotions.filter((promotion) => !promotion.promoted);
+  if (failover !== undefined)
+    extra.failovers = {
+      count: promotions.length,
+      failed: unpromoted.length,
+      crashed: promotions.filter((promotion) => promotion.ending === "crash").length,
+      ms: quantiles(promotions.map((promotion) => promotion.ms)),
+      errors: [...new Set(unpromoted.map((promotion) => promotion.error))].slice(0, 3),
+    };
   if (spec!.plain === true) {
     // The witness the check exists for: the field's floor passed the base the returning device
     // left at, while it was away. Its records then merge or Head on the oldest version kept.
@@ -1110,6 +1246,18 @@ async function parent(): Promise<void> {
       ? []
       : [`${outcomes.fail.merge + outcomes.fail.head} keystrokes meant to be refused applied`]),
     ...(agreed ? [] : ["the devices never agreed with the deployment"]),
+    // A restart the devices never noticed checked nothing of their reconnect.
+    ...(restart
+      ? settled.flatMap((held, index) =>
+          held.drops === 0 ? [`device ${index} never lost the deployment to its restart`] : [],
+        )
+      : []),
+    ...(failover !== undefined && promotions.length === 0 ? ["no leader tab ended"] : []),
+    ...(unpromoted.length === 0
+      ? []
+      : [
+          `${unpromoted.length} of ${promotions.length} promotions failed: ${unpromoted[0]?.error ?? ""}`,
+        ]),
     ...(hostedTyped === undefined || hostedTyped.errors.length === 0
       ? []
       : [`the deployment's own writer failed ${hostedTyped.errors.length} keystrokes`]),
@@ -1137,7 +1285,7 @@ async function parent(): Promise<void> {
     }
   const keystrokes = spec!.drain ? operations : operations * count;
   const row: Row = {
-    browser: "node",
+    browser: host,
     scale,
     subject: "embedded",
     workload,
@@ -1148,7 +1296,7 @@ async function parent(): Promise<void> {
     memory: { process: Footprint.read() },
   };
   const report = {
-    browser: "node",
+    browser: host,
     rows: [row],
     timed: [started / 1000, ended / 1000],
     check: {
