@@ -598,7 +598,7 @@ export const BINDING_DECLARATION = {
     "file.write": { args: { stage: "i64", input: "FileStoreInput" }, returns: "FileMetadata" },
     "file.body": { args: { sha256: "str" }, returns: "FileBody?" },
     "file.chunk": { args: { content: "i64", index: "u32" }, returns: "bytes?" },
-    "file.read": { args: { storageId: "str" }, returns: "FileMetadata?" },
+    "file.read": { mode: "sync", args: { storageId: "str" }, returns: "FileMetadata?" },
     "file.delete": { args: { storageId: "str" } },
     "file.list": { args: { walk: "Walk" }, returns: "FileMetadata[]" },
     "file.waiting": { returns: "bool" },

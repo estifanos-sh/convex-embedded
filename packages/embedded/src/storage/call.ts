@@ -2971,7 +2971,7 @@ export interface NativeFile {
   write(stage: number, input: FileStoreInput): Promise<FileMetadata>;
   body(sha256: string): Promise<FileBody | null>;
   chunk(content: number, index: number): Promise<Uint8Array | null>;
-  read(storageId: string): Promise<FileMetadata | null>;
+  read(storageId: string): FileMetadata | null;
   delete(storageId: string): Promise<void>;
   list(walk: Walk): Promise<FileMetadata[]>;
   waiting(): Promise<boolean>;
@@ -3015,10 +3015,10 @@ class FileCalls implements NativeFile {
       input.bool() ? input.bytes() : null,
     );
   }
-  async read(storageId: string): Promise<FileMetadata | null> {
+  read(storageId: string): FileMetadata | null {
     const out = new Writer();
     requestFileRead(out, storageId);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
+    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
       input.bool() ? readFileMetadata(input) : null,
     );
   }

@@ -298,7 +298,7 @@ export class NativeStore implements StoreBinding {
       write: async (stage, input) => file.write(stage, input),
       body: async (sha256) => maybe(await file.body(sha256)),
       chunk: async (content, index) => maybe(await file.chunk(content, index)),
-      read: async (storageId) => maybe(await file.read(storageId)),
+      read: async (storageId) => maybe(file.read(storageId)),
       delete: async (storageId) => file.delete(storageId),
       page: { read: async (walk) => file.list(walk) },
       waiting: { read: async () => file.waiting() },
