@@ -62,10 +62,7 @@ export class Batch {
    * the field's value (its head row, tree and rendered value) and its own admission row: nothing a
    * push, a pin or a batch's collection writes.
    */
-  async hosted(field: string, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<void> {
-    const writes = new Writes(this.ctx.db);
-    const doc = await writes.row(field);
-    if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
+  async hosted(doc: Head, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<void> {
     if (Batch.text(doc)) await new Place(this.ctx).hosted(doc, record);
     else await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], true, pages);
   }
@@ -75,15 +72,13 @@ export class Batch {
    * step on the head (`Place.compiled`): the scalars it minted, or nothing when it changes nothing.
    */
   async compiled(
-    field: string,
+    doc: Head,
     writer: Writer,
     counter: number,
     clock: number,
     read: Based,
     written: Value,
   ): Promise<number | undefined> {
-    const doc = await new Writes(this.ctx.db).row(field);
-    if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
     return await new Place(this.ctx).compiled(doc, writer, counter, clock, read, written);
   }
 

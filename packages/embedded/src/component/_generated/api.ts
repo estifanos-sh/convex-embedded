@@ -43,6 +43,7 @@ import type * as sequenced_fields from "../sequenced/fields.js";
 import type * as sequenced_floors from "../sequenced/floors.js";
 import type * as sequenced_folds from "../sequenced/folds.js";
 import type * as sequenced_frame from "../sequenced/frame.js";
+import type * as sequenced_head from "../sequenced/head.js";
 import type * as sequenced_held from "../sequenced/held.js";
 import type * as sequenced_hosted from "../sequenced/hosted.js";
 import type * as sequenced_ids from "../sequenced/ids.js";
@@ -120,6 +121,7 @@ const fullApi: ApiFromModules<{
   "sequenced/floors": typeof sequenced_floors;
   "sequenced/folds": typeof sequenced_folds;
   "sequenced/frame": typeof sequenced_frame;
+  "sequenced/head": typeof sequenced_head;
   "sequenced/held": typeof sequenced_held;
   "sequenced/hosted": typeof sequenced_hosted;
   "sequenced/ids": typeof sequenced_ids;

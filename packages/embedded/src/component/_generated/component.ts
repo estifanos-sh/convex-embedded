@@ -369,6 +369,31 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              head?: {
+                _creationTime: number;
+                _id: string;
+                count: number;
+                dropped: number;
+                field: string;
+                kind?: any;
+                last?: { seq: number; writer: string };
+                name?: string;
+                pages?: number;
+                prior: number;
+                roots?: ArrayBuffer;
+                rowId?: string;
+                search?: {
+                  field: string;
+                  handle: string;
+                  id: string;
+                  table: string;
+                };
+                seq: number;
+                swept?: number;
+                table?: string;
+                tops?: ArrayBuffer;
+                tracks?: ArrayBuffer;
+              };
               marks?: Array<{
                 from: number;
                 key: string;
@@ -479,6 +504,31 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              head?: {
+                _creationTime: number;
+                _id: string;
+                count: number;
+                dropped: number;
+                field: string;
+                kind?: any;
+                last?: { seq: number; writer: string };
+                name?: string;
+                pages?: number;
+                prior: number;
+                roots?: ArrayBuffer;
+                rowId?: string;
+                search?: {
+                  field: string;
+                  handle: string;
+                  id: string;
+                  table: string;
+                };
+                seq: number;
+                swept?: number;
+                table?: string;
+                tops?: ArrayBuffer;
+                tracks?: ArrayBuffer;
+              };
               marks?: Array<{
                 from: number;
                 key: string;
@@ -579,6 +629,31 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              head?: {
+                _creationTime: number;
+                _id: string;
+                count: number;
+                dropped: number;
+                field: string;
+                kind?: any;
+                last?: { seq: number; writer: string };
+                name?: string;
+                pages?: number;
+                prior: number;
+                roots?: ArrayBuffer;
+                rowId?: string;
+                search?: {
+                  field: string;
+                  handle: string;
+                  id: string;
+                  table: string;
+                };
+                seq: number;
+                swept?: number;
+                table?: string;
+                tops?: ArrayBuffer;
+                tracks?: ArrayBuffer;
+              };
               marks?: Array<{
                 from: number;
                 key: string;
@@ -715,6 +790,31 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   fixes?: ArrayBuffer;
                   folded?: number;
                   frame?: ArrayBuffer;
+                  head?: {
+                    _creationTime: number;
+                    _id: string;
+                    count: number;
+                    dropped: number;
+                    field: string;
+                    kind?: any;
+                    last?: { seq: number; writer: string };
+                    name?: string;
+                    pages?: number;
+                    prior: number;
+                    roots?: ArrayBuffer;
+                    rowId?: string;
+                    search?: {
+                      field: string;
+                      handle: string;
+                      id: string;
+                      table: string;
+                    };
+                    seq: number;
+                    swept?: number;
+                    table?: string;
+                    tops?: ArrayBuffer;
+                    tracks?: ArrayBuffer;
+                  };
                   marks?: Array<{
                     from: number;
                     key: string;
@@ -865,6 +965,31 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               fixes?: ArrayBuffer;
               folded?: number;
               frame?: ArrayBuffer;
+              head?: {
+                _creationTime: number;
+                _id: string;
+                count: number;
+                dropped: number;
+                field: string;
+                kind?: any;
+                last?: { seq: number; writer: string };
+                name?: string;
+                pages?: number;
+                prior: number;
+                roots?: ArrayBuffer;
+                rowId?: string;
+                search?: {
+                  field: string;
+                  handle: string;
+                  id: string;
+                  table: string;
+                };
+                seq: number;
+                swept?: number;
+                table?: string;
+                tops?: ArrayBuffer;
+                tracks?: ArrayBuffer;
+              };
               marks?: Array<{
                 from: number;
                 key: string;

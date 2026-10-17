@@ -1,6 +1,7 @@
 import type { Value } from "convex/values";
 
 import { Hasher } from "../../lib/digest";
+import { EmbeddedInvariantError } from "../../lib/error";
 import { Domain } from "../../lib/domain";
 import { Writer } from "../../sequence/id";
 import { resolvedBytes } from "../../sequence/op";
@@ -66,7 +67,7 @@ export class Hosted {
     if (doc === null) return Base.empty(this.kind);
     if (doc.roots !== undefined && Texts.of(this.kind) !== undefined) {
       const roots = decodeRoots(Bytes.of(doc.roots));
-      const held = { base: doc.seq, needs: doc.seq, token: Hosted.TOKEN };
+      const held = { base: doc.seq, needs: doc.seq, head: doc, token: Hosted.TOKEN };
       if (Texts.of(this.kind) !== "rich") {
         const value = await Texts.value(db, this.field, doc.seq, roots, false);
         return { ...held, text: typeof value === "string" ? value : "" };
@@ -92,7 +93,7 @@ export class Hosted {
       undefined,
       true,
     );
-    return { ...read, token: Hosted.TOKEN };
+    return { ...read, head: doc, token: Hosted.TOKEN };
   }
 
   /** Move the writer's admission past `counter` and the scalars it minted. */
@@ -113,20 +114,22 @@ export class Hosted {
    * whether it placed a record.
    */
   async write(ctx: MutationCtx, read: Based, written: Value, fresh: boolean): Promise<boolean> {
+    // A field this transaction started has no head its read could hand over.
+    const id = read.head === undefined ? null : ctx.db.normalizeId("heads", read.head._id);
+    const doc =
+      read.head === undefined
+        ? await new Fields(ctx.db).row(this.field)
+        : id === null
+          ? null
+          : { ...read.head, _id: id };
+    if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
     const admission = fresh ? null : await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;
     const clock = admission?.clock ?? 0;
     if (read.text !== undefined) {
       // A text compiles where it is placed, on the head itself: the hosted read loads its value
       // alone, never its order.
-      const minted = await new Batch(ctx).compiled(
-        this.field,
-        this.writer,
-        counter,
-        clock,
-        read,
-        written,
-      );
+      const minted = await new Batch(ctx).compiled(doc, this.writer, counter, clock, read, written);
       if (minted === undefined) return false;
       await this.#admit(ctx.db, admission, counter, clock + minted);
       return true;
@@ -139,7 +142,7 @@ export class Hosted {
     if (edits.length === 0) return false;
     await this.#admit(ctx.db, admission, counter, mint.clock);
     await new Batch(ctx).hosted(
-      this.field,
+      doc,
       {
         field: this.field,
         writer: Bytes.buffer(this.writer.bytes),

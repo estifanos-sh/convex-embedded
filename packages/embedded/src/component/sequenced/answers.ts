@@ -1,5 +1,7 @@
 import { type Infer, v } from "convex/values";
 
+import { headValidator } from "./head";
+
 /**
  * How a record settled, kept as its receipt: merged as authored, its run's write sequenced under
  * the deployment's writer (`head`), nothing written (`none`), or refused, by its handler or by a
@@ -113,6 +115,12 @@ export const baseValidator = v.object({
   state: v.optional(v.bytes()),
   value: v.optional(v.any()),
   fixes: v.optional(v.bytes()),
+  /**
+   * A hosted `B`'s head row as its read found it, which the write that places on it in the same
+   * transaction takes instead of reading it again: no write of the field runs between them, since
+   * a replicated mutation places its writes once, after its handler.
+   */
+  head: v.optional(headValidator),
   token: v.string(),
   needs: v.number(),
 });

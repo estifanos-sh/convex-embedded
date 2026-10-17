@@ -1,0 +1,53 @@
+import { v } from "convex/values";
+
+import { searchValidator } from "./search";
+
+/** A field's head row (`heads`), as `schema.ts` defines its table. */
+export const headFields = {
+  field: v.string(),
+  /** The field's declared kind (`sequence/schema.ts` `Kind`); a text when absent. */
+  kind: v.optional(v.any()),
+  seq: v.number(),
+  count: v.number(),
+  /**
+   * The writer of the newest entry (a Head's, the writer of the record it was written for), and
+   * the newest seq any other writer's entry holds.
+   */
+  last: v.optional(v.object({ writer: v.string(), seq: v.number() })),
+  prior: v.number(),
+  /** Log rows collected. */
+  dropped: v.number(),
+  /** A text's floor at which its last batch left no tombstone a drop or purge may take. */
+  swept: v.optional(v.number()),
+  /**
+   * The stored pages a `B` at its head reads whole: a text's view pages, any other kind's every
+   * page its tops reach.
+   */
+  pages: v.optional(v.number()),
+  /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
+  roots: v.optional(v.bytes()),
+  /** Any other kind's version tops at its seq (`Field.persist`), whose pages it reads whole. */
+  tops: v.optional(v.bytes()),
+  /** A text's standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
+  tracks: v.optional(v.bytes()),
+  /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
+  table: v.optional(v.string()),
+  rowId: v.optional(v.string()),
+  name: v.optional(v.string()),
+  /**
+   * A searched text's plain copy in its app row (AGENTS.md "Search"): the handle of the app's
+   * generated internal mutation that writes it, and the row and field it writes, which each
+   * batch that moves the text calls in its own transaction.
+   */
+  search: v.optional(searchValidator),
+};
+
+/**
+ * A head row as a hosted read hands it to the write that places on it (`Hosted.read`): its id as
+ * a string, since the application it passes through names no component table.
+ */
+export const headValidator = v.object({
+  _id: v.string(),
+  _creationTime: v.number(),
+  ...headFields,
+});

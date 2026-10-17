@@ -3,7 +3,7 @@ import { v } from "convex/values";
 
 import { workValidator } from "./pass";
 import { receiptValidator } from "./sequenced/answers";
-import { searchValidator } from "./sequenced/search";
+import { headFields } from "./sequenced/head";
 import { shapeValidator, storedPageValidator } from "./pages";
 import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 
@@ -15,44 +15,7 @@ export default defineSchema({
    * (architecture v2 §5.1). Its log and each writer's admission cursor and receipts are documents
    * of their own. Only the sequencer and a hosted write write a head row, so pushes never conflict.
    */
-  heads: defineTable({
-    field: v.string(),
-    /** The field's declared kind (`sequence/schema.ts` `Kind`); a text when absent. */
-    kind: v.optional(v.any()),
-    seq: v.number(),
-    count: v.number(),
-    /**
-     * The writer of the newest entry (a Head's, the writer of the record it was written for), and
-     * the newest seq any other writer's entry holds.
-     */
-    last: v.optional(v.object({ writer: v.string(), seq: v.number() })),
-    prior: v.number(),
-    /** Log rows collected. */
-    dropped: v.number(),
-    /** A text's floor at which its last batch left no tombstone a drop or purge may take. */
-    swept: v.optional(v.number()),
-    /**
-     * The stored pages a `B` at its head reads whole: a text's view pages, any other kind's every
-     * page its tops reach.
-     */
-    pages: v.optional(v.number()),
-    /** A text's version tops at its seq (`sequence/v2/roots.ts`): the order's and the view's. */
-    roots: v.optional(v.bytes()),
-    /** Any other kind's version tops at its seq (`Field.persist`), whose pages it reads whole. */
-    tops: v.optional(v.bytes()),
-    /** A text's standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
-    tracks: v.optional(v.bytes()),
-    /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
-    table: v.optional(v.string()),
-    rowId: v.optional(v.string()),
-    name: v.optional(v.string()),
-    /**
-     * A searched text's plain copy in its app row (AGENTS.md "Search"): the handle of the app's
-     * generated internal mutation that writes it, and the row and field it writes, which each
-     * batch that moves the text calls in its own transaction.
-     */
-    search: v.optional(searchValidator),
-  })
+  heads: defineTable(headFields)
     .index("by_field", ["field"])
     .index("by_table_and_rowid_and_name", ["table", "rowId", "name"]),
   /**
