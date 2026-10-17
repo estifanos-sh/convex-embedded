@@ -8,6 +8,10 @@
 //! - `trees` (G20): the pages hashed by a move of a node with a 1-node and with a 1,000-node
 //!   subtree, equal and at most depth + 6; the pages written by retracting either, equal; and a
 //!   view holding a cycle, which every walk ends on, each node rendered once.
+//! - `churn` (G21): texts typed to 10k and 100k characters at random places, deleted back to 1k
+//!   and collected; the order's height, the pages a persist of it writes and the descents a
+//!   keystroke takes after it, the same whatever the history, since the tree's leaves and nodes
+//!   follow what it holds.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -507,6 +511,105 @@ pub(crate) fn trees() -> Result<Vec<String>, String> {
         "g20 a view holding a cycle of 5 nodes of 10: render, root and an ancestor walk end; nodes rendered {} (each once: {}), the cycle's node retracted {looped:?}",
         seen.len(),
         !twice
+    ));
+    Ok(out)
+}
+
+/// A text typed one character at a time at random places to `size` characters, every character
+/// but `keep` deleted, the deletes dropped and purged: its order's height, the pages a persist
+/// writes and the mean descents of 1,000 keystrokes after it.
+fn churned(size: u64, keep: u64) -> Result<(u8, u64, f64), String> {
+    let fail = |error: sequence::Error| error.to_string();
+    let mut text = Text::new(0);
+    let mut random = Random(0xc4 ^ size);
+    let (mut seq, mut clock) = (0, 0);
+    let insert = |text: &mut Text, rank: u64, seq: &mut u64, clock: &mut u64| {
+        let left = match rank {
+            0 => None,
+            rank => Some(
+                text.order
+                    .seek_visible(rank - 1)
+                    .map_err(fail)?
+                    .ok_or("a rank past the text")?
+                    .id(),
+            ),
+        };
+        *seq += 1;
+        *clock += 1;
+        text.apply(
+            &OpForm::Text(TextOp::Insert {
+                left,
+                first: id(*clock),
+                text: "k".to_owned(),
+            }),
+            Tag::new(*seq, 0),
+            None,
+        )
+        .map_err(fail)
+    };
+    for _ in 0..size {
+        let rank = random.below(text.order.visible() + 1);
+        insert(&mut text, rank, &mut seq, &mut clock)?;
+    }
+    let mut gone = Vec::new();
+    while text.order.visible() > keep {
+        let rank = random.below(text.order.visible());
+        let first = text
+            .order
+            .seek_visible(rank)
+            .map_err(fail)?
+            .ok_or("a rank past the text")?
+            .id();
+        seq += 1;
+        text.apply(
+            &OpForm::Text(TextOp::Delete(Interval { first, last: first })),
+            Tag::new(seq, 0),
+            None,
+        )
+        .map_err(fail)?;
+        gone.push((first, 1));
+    }
+    seq += 1;
+    text.apply(&OpForm::Drop(gone), Tag::new(seq, 0), None)
+        .map_err(fail)?;
+    text.purge(seq + 1).map_err(fail)?;
+    let mut memory = Memory::new();
+    memory.stamp(seq + 1);
+    text.persist(&mut memory, &mut Hashes::default())
+        .map_err(fail)?;
+    let pages = memory.counts().1;
+    let height = text.order.height();
+    let before = text.order.reads();
+    for _ in 0..1_000 {
+        let rank = random.below(text.order.visible() + 1);
+        insert(&mut text, rank, &mut seq, &mut clock)?;
+    }
+    Ok((
+        height,
+        pages,
+        (text.order.reads() - before) as f64 / 1_000.0,
+    ))
+}
+
+pub(crate) fn churn() -> Result<Vec<String>, String> {
+    let small = churned(10_000, 1_000)?;
+    let large = churned(100_000, 1_000)?;
+    let mut out = Vec::new();
+    for (size, held) in [(10_000, small), (100_000, large)] {
+        out.push(format!(
+            "g21 typed {size} kept 1000: order height {} pages persisted {} descents a keystroke {:.1}",
+            held.0, held.1, held.2
+        ));
+    }
+    out.push(format!(
+        "g21 after 10x the history: height {} -> {}, pages {} -> {}, descents a keystroke {:.1} -> {:.1}; flat: {}",
+        small.0,
+        large.0,
+        small.1,
+        large.1,
+        small.2,
+        large.2,
+        large.0 <= small.0 && large.1 * 2 <= small.1 * 3 && large.2 <= small.2 + 1.0
     ));
     Ok(out)
 }

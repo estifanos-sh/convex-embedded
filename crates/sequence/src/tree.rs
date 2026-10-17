@@ -182,6 +182,17 @@ impl Clone for Steps {
     }
 }
 
+/// The leaves a range write left emptied, past their cap, and under a quarter of it, and the
+/// nodes it left a child short.
+#[derive(Default)]
+struct Left {
+    emptied: Vec<u32>,
+    grown: Vec<u32>,
+    thin: Vec<u32>,
+    /// Nodes that lost a child.
+    nodes: Vec<u32>,
+}
+
 fn index_of(children: &[u32], child: u32) -> usize {
     children.iter().position(|held| *held == child).unwrap_or(0)
 }
@@ -1049,13 +1060,14 @@ impl<U: Unit> Tree<U> {
             let tag = std::mem::take(&mut self.tag);
             self.push(Slot::Node(self.root), &tag);
         }
-        let mut grown = Vec::new();
-        let mut emptied = Vec::new();
-        self.visit(self.root, (from, to), write, &mut grown, &mut emptied);
-        for leaf in emptied {
-            self.drop_leaf(leaf);
+        let mut left = Left::default();
+        self.visit(self.root, (from, to), write, &mut left);
+        for leaf in left.emptied {
+            if let Some(node) = self.drop_leaf(leaf) {
+                left.nodes.push(node);
+            }
         }
-        for leaf in grown {
+        for leaf in left.grown {
             if self.leaves[wide(leaf)].units.len() > U::CAP {
                 self.split_leaf(
                     leaf,
@@ -1067,7 +1079,153 @@ impl<U: Unit> Tree<U> {
                 );
             }
         }
+        for leaf in left.thin {
+            if let Some(node) = self.mend(leaf) {
+                left.nodes.push(node);
+            }
+        }
+        for node in left.nodes {
+            self.mend_node(node);
+        }
         self.shrink();
+    }
+
+    /// Join `leaf`, left with under a quarter of its cap, to a sibling of its parent's when the
+    /// two hold at most half of it: its next sibling first, else its previous. A leaf the pass
+    /// already joined to another is skipped. Answers the parent that lost a child.
+    fn mend(&mut self, leaf: u32) -> Option<u32> {
+        let held = &self.leaves[wide(leaf)];
+        if held.parent == NIL || held.units.len() >= U::CAP / 4 {
+            return None;
+        }
+        let node = held.parent;
+        let children = &self.nodes[wide(node)].children;
+        let at = index_of(children, leaf);
+        let fits = |a: u32, b: u32| {
+            self.leaves[wide(a)].units.len() + self.leaves[wide(b)].units.len() <= U::CAP / 2
+        };
+        let at = if at + 1 < children.len() && fits(leaf, children[at + 1]) {
+            at
+        } else if at > 0 && fits(children[at - 1], leaf) {
+            at - 1
+        } else {
+            return None;
+        };
+        self.join(node, at);
+        Some(node)
+    }
+
+    /// [`Self::mend`] for `node` and each node above it a join leaves under a quarter of its
+    /// children: joined to a sibling node when the two name at most half of them. A node a join
+    /// or a drop emptied, and the root, are left.
+    fn mend_node(&mut self, mut node: u32) {
+        loop {
+            let held = &self.nodes[wide(node)];
+            if node == self.root
+                || held.children.is_empty()
+                || held.children.len() >= NODE_CHILDREN / 4
+            {
+                return;
+            }
+            let parent = held.parent;
+            let siblings = &self.nodes[wide(parent)].children;
+            let at = index_of(siblings, node);
+            let fits = |a: u32, b: u32| {
+                self.nodes[wide(a)].children.len() + self.nodes[wide(b)].children.len()
+                    <= NODE_CHILDREN / 2
+            };
+            let at = if at + 1 < siblings.len() && fits(node, siblings[at + 1]) {
+                at
+            } else if at > 0 && fits(siblings[at - 1], node) {
+                at - 1
+            } else {
+                return;
+            };
+            self.adjoin(parent, at);
+            node = parent;
+        }
+    }
+
+    /// Move the children of `node`'s child node `at + 1` onto its child node `at`, with the tags
+    /// pending over each pushed into it, and free the emptied node.
+    fn adjoin(&mut self, node: u32, at: usize) {
+        let (left, right) = {
+            let held = &self.nodes[wide(node)];
+            (held.children[at], held.children[at + 1])
+        };
+        for (index, child) in [(at, left), (at + 1, right)] {
+            let tag = std::mem::take(&mut self.nodes[wide(node)].tags[index]);
+            self.push(Slot::Node(child), &tag);
+        }
+        let held = &mut self.nodes[wide(right)];
+        let children = std::mem::take(&mut held.children);
+        let sums = std::mem::take(&mut held.sums);
+        let tags = std::mem::take(&mut held.tags);
+        let leaves = held.leaves;
+        for child in &children {
+            if leaves {
+                let leaf = &mut self.leaves[wide(*child)];
+                leaf.parent = left;
+                leaf.dirty = true;
+            } else {
+                let moved = &mut self.nodes[wide(*child)];
+                moved.parent = left;
+                moved.dirty = true;
+            }
+        }
+        let held = &mut self.nodes[wide(left)];
+        held.children.extend(children);
+        held.sums.extend(sums);
+        held.tags.extend(tags);
+        held.dirty = true;
+        let parent = &mut self.nodes[wide(node)];
+        parent.children.remove(at + 1);
+        parent.sums.remove(at + 1);
+        parent.tags.remove(at + 1);
+        self.free_nodes.push(right);
+        self.freed.push(Slot::Node(right));
+        let sum = self.sum_of(left);
+        let parent = &mut self.nodes[wide(node)];
+        parent.sums[at] = sum;
+        parent.dirty = true;
+        self.lift(node);
+    }
+
+    /// Move the runs of `node`'s child `at + 1` onto its child `at`, both leaves, with the tags
+    /// pending over each pushed into it, and free the emptied leaf.
+    fn join(&mut self, node: u32, at: usize) {
+        let (left, right) = {
+            let held = &self.nodes[wide(node)];
+            (held.children[at], held.children[at + 1])
+        };
+        for (index, leaf) in [(at, left), (at + 1, right)] {
+            let tag = std::mem::take(&mut self.nodes[wide(node)].tags[index]);
+            self.push(Slot::Leaf(leaf), &tag);
+        }
+        let units = std::mem::take(&mut self.leaves[wide(right)].units);
+        for unit in &units {
+            self.refile(unit.key(), unit.last(), left);
+        }
+        let next = self.leaves[wide(right)].next;
+        let held = &mut self.leaves[wide(left)];
+        let seam = held.units.len();
+        held.units.extend(units);
+        if seam > 0 && held.units[seam - 1].continues(&held.units[seam]) {
+            let joined = held.units.remove(seam);
+            held.units[seam - 1].absorb(&joined);
+        }
+        held.next = next;
+        if next != NIL {
+            self.leaves[wide(next)].prev = left;
+        }
+        let parent = &mut self.nodes[wide(node)];
+        parent.children.remove(at + 1);
+        parent.sums.remove(at + 1);
+        parent.tags.remove(at + 1);
+        self.leaves[wide(right)].parent = NIL;
+        self.free_leaves.push(right);
+        self.freed.push(Slot::Leaf(right));
+        self.refresh(left);
     }
 
     fn visit(
@@ -1075,8 +1233,7 @@ impl<U: Unit> Tree<U> {
         node: u32,
         (from, to): (u64, u64),
         write: &mut Write<'_, U>,
-        grown: &mut Vec<u32>,
-        emptied: &mut Vec<u32>,
+        left: &mut Left,
     ) {
         self.step();
         let leaves = self.nodes[wide(node)].leaves;
@@ -1098,11 +1255,11 @@ impl<U: Unit> Tree<U> {
                     let range = (from.max(at) - at, to.min(end) - at);
                     let fresh = if leaves {
                         self.push(Slot::Leaf(child), &own);
-                        self.change(child, range, write, grown, emptied);
+                        self.change(child, range, write, left);
                         self.leaf_sum(child)
                     } else {
                         self.push(Slot::Node(child), &own);
-                        self.visit(child, range, write, grown, emptied);
+                        self.visit(child, range, write, left);
                         self.sum_of(child)
                     };
                     let held = &mut self.nodes[wide(node)];
@@ -1122,8 +1279,7 @@ impl<U: Unit> Tree<U> {
         leaf: u32,
         (from, to): (u64, u64),
         write: &mut Write<'_, U>,
-        grown: &mut Vec<u32>,
-        emptied: &mut Vec<u32>,
+        left: &mut Left,
     ) {
         self.step();
         let low = self.place_of(leaf, from);
@@ -1176,9 +1332,11 @@ impl<U: Unit> Tree<U> {
             }
         }
         if empty {
-            emptied.push(leaf);
+            left.emptied.push(leaf);
         } else if len > U::CAP {
-            grown.push(leaf);
+            left.grown.push(leaf);
+        } else if len < U::CAP / 4 {
+            left.thin.push(leaf);
         }
     }
 
@@ -1203,14 +1361,15 @@ impl<U: Unit> Tree<U> {
         }
     }
 
-    /// Take an emptied leaf out of the tree, and every node it empties.
-    fn drop_leaf(&mut self, leaf: u32) {
+    /// Take an emptied leaf out of the tree, and every node it empties. Answers the node that
+    /// lost a child and still holds others.
+    fn drop_leaf(&mut self, leaf: u32) -> Option<u32> {
         let (prev, next, parent) = {
             let held = &self.leaves[wide(leaf)];
             (held.prev, held.next, held.parent)
         };
         if prev == NIL && next == NIL {
-            return;
+            return None;
         }
         if prev == NIL {
             self.first = next;
@@ -1233,7 +1392,7 @@ impl<U: Unit> Tree<U> {
             held.dirty = true;
             if !held.children.is_empty() {
                 self.lift(node);
-                return;
+                return Some(node);
             }
             let parent = held.parent;
             self.free_nodes.push(node);
@@ -1241,6 +1400,7 @@ impl<U: Unit> Tree<U> {
             child = node;
             node = parent;
         }
+        None
     }
 
     /// Collapse a root over one node into that node.

@@ -9,8 +9,8 @@
 //!   push. It prints one line per event (every record's and entry's bytes, every root and every
 //!   reopen), then whether every device converged on the deployment's root. `bench/walker.ts
 //!   kinds run` prints the same lines from the TypeScript port;
-//! - `ranges`, `dropcase`, `chains`, `hashes` (G9, G15; `gates.rs`) and `g18`, `g19`, `g20`
-//!   (`costs.rs`) are the v2 engine's counted gates.
+//! - `ranges`, `dropcase`, `chains`, `hashes` (G9, G15; `gates.rs`) and `g18`, `g19`, `g20`,
+//!   `g21` (`costs.rs`) are the v2 engine's counted gates.
 
 #![expect(
     clippy::cast_precision_loss,
@@ -413,9 +413,10 @@ fn main() -> ExitCode {
         Some("g18") => report(costs::marks(number(1, 500))),
         Some("g19") => report(costs::lists()),
         Some("g20") => report(costs::trees()),
+        Some("g21") => report(costs::churn()),
         _ => {
             eprintln!(
-                "usage: kinds script <kind> <seed> <steps> <writers> <out.json> | run <script.json>... | ranges | dropcase | chains | hashes [edits] | g18 [marks] | g19 | g20"
+                "usage: kinds script <kind> <seed> <steps> <writers> <out.json> | run <script.json>... | ranges | dropcase | chains | hashes [edits] | g18 [marks] | g19 | g20 | g21"
             );
             ExitCode::FAILURE
         }

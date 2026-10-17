@@ -187,9 +187,14 @@ export class Tree<U, S, T, K> {
   readonly #zero: S;
   /** The sum `total` answers. */
   readonly #total: S;
-  /** Leaves a range write emptied, and leaves it grew past their cap. */
+  /**
+   * Leaves a range write emptied, grew past their cap and left under a quarter of it, and nodes it
+   * left a child short.
+   */
   readonly #emptied: number[] = [];
   readonly #grown: number[] = [];
+  readonly #thin: number[] = [];
+  readonly #short: number[] = [];
 
   constructor(protected readonly kind: Kind<U, S, T, K>) {
     this.#scratch = kind.zero();
@@ -992,14 +997,166 @@ export class Tree<U, S, T, K> {
     }
     const grown = this.#grown;
     const emptied = this.#emptied;
+    const thin = this.#thin;
+    const short = this.#short;
     this.#visit(this.#root, from, to, write);
-    for (const leaf of emptied) this.#dropLeaf(leaf);
+    for (const leaf of emptied) {
+      const node = this.#dropLeaf(leaf);
+      if (node !== undefined) short.push(node);
+    }
     for (const leaf of grown)
       if (this.#leaf(leaf).units.length > kind.cap)
         this.#splitLeaf(leaf, { leaf, span: 0, item: 0 });
+    for (const leaf of thin) {
+      const node = this.#mend(leaf);
+      if (node !== undefined) short.push(node);
+    }
+    for (const node of short) this.#mendNode(node);
     grown.length = 0;
     emptied.length = 0;
+    thin.length = 0;
+    short.length = 0;
     this.#shrink();
+  }
+
+  /**
+   * Join `leaf`, left with under a quarter of its cap, to a sibling of its parent's when the two
+   * hold at most half of it: its next sibling first, else its previous. A leaf the pass already
+   * joined to another is skipped. Answers the parent that lost a child.
+   */
+  #mend(leaf: number): number | undefined {
+    const cap = this.kind.cap;
+    const held = this.#leaf(leaf);
+    if (held.parent === NIL || held.units.length >= cap >> 2) return undefined;
+    const node = held.parent;
+    const children = this.#node(node).children;
+    const at = children.indexOf(leaf);
+    const fits = (a: number, b: number) =>
+      this.#leaf(a).units.length + this.#leaf(b).units.length <= cap >> 1;
+    let left: number;
+    if (at + 1 < children.length && fits(leaf, children[at + 1] as number)) left = at;
+    else if (at > 0 && fits(children[at - 1] as number, leaf)) left = at - 1;
+    else return undefined;
+    this.#join(node, left);
+    return node;
+  }
+
+  /**
+   * Move the runs of `node`'s child `at + 1` onto its child `at`, both leaves, with the tags
+   * pending over each pushed into it, and free the emptied leaf.
+   */
+  #join(node: number, at: number): void {
+    const kind = this.kind;
+    const read = this.#node(node);
+    const left = read.children[at] as number;
+    const right = read.children[at + 1] as number;
+    for (const [index, leaf] of [
+      [at, left],
+      [at + 1, right],
+    ] as const) {
+      const held = this.#nodeMut(node);
+      const tag = held.tags[index] as T;
+      if (kind.empty(tag)) continue;
+      held.tags[index] = kind.none();
+      this.#push(leafSlot(leaf), tag);
+    }
+    const gone = this.#leafMut(right);
+    const units = gone.units;
+    gone.units = [];
+    gone.parent = NIL;
+    for (const unit of units) this.#index.refile(kind.key(unit), kind.last(unit), left);
+    const held = this.#leafMut(left);
+    const seam = held.units.length;
+    for (const unit of units) held.units.push(unit);
+    const before = held.units[seam - 1];
+    const after = held.units[seam];
+    if (before !== undefined && after !== undefined && kind.continues(before, after)) {
+      held.units.splice(seam, 1);
+      kind.absorb(before, after);
+    }
+    const parent = this.#nodeMut(node);
+    parent.children.splice(at + 1, 1);
+    parent.sums.splice(at + 1, 1);
+    parent.tags.splice(at + 1, 1);
+    this.#freed.push(leafSlot(right));
+    this.refresh(left);
+  }
+
+  /**
+   * `#mend` for `node` and each node above it a join leaves under a quarter of its children:
+   * joined to a sibling node when the two name at most half of them. A node a join or a drop
+   * emptied, and the root, are left.
+   */
+  #mendNode(start: number): void {
+    let node = start;
+    for (;;) {
+      const held = this.#node(node);
+      if (
+        node === this.#root ||
+        held.children.length === 0 ||
+        held.children.length >= NODE_CHILDREN >> 2
+      )
+        return;
+      const parent = held.parent;
+      const siblings = this.#node(parent).children;
+      const at = siblings.indexOf(node);
+      const fits = (a: number, b: number) =>
+        this.#node(a).children.length + this.#node(b).children.length <= NODE_CHILDREN >> 1;
+      let left: number;
+      if (at + 1 < siblings.length && fits(node, siblings[at + 1] as number)) left = at;
+      else if (at > 0 && fits(siblings[at - 1] as number, node)) left = at - 1;
+      else return;
+      this.#adjoin(parent, left);
+      node = parent;
+    }
+  }
+
+  /**
+   * Move the children of `node`'s child node `at + 1` onto its child node `at`, with the tags
+   * pending over each pushed into it, and free the emptied node.
+   */
+  #adjoin(node: number, at: number): void {
+    const kind = this.kind;
+    const read = this.#node(node);
+    const left = read.children[at] as number;
+    const right = read.children[at + 1] as number;
+    for (const [index, child] of [
+      [at, left],
+      [at + 1, right],
+    ] as const) {
+      const held = this.#nodeMut(node);
+      const tag = held.tags[index] as T;
+      if (kind.empty(tag)) continue;
+      held.tags[index] = kind.none();
+      this.#push(nodeSlot(child), tag);
+    }
+    const gone = this.#nodeMut(right);
+    const { children, sums, tags, leaves } = gone;
+    gone.children = [];
+    gone.sums = [];
+    gone.tags = [];
+    for (const moved of children) {
+      const slot = leaves ? this.#leafMut(moved) : this.#nodeMut(moved);
+      slot.parent = left;
+      slot.dirty = true;
+    }
+    const held = this.#nodeMut(left);
+    for (let index = 0; index < children.length; index++) {
+      held.children.push(children[index] as number);
+      held.sums.push(sums[index] as S);
+      held.tags.push(tags[index] as T);
+    }
+    held.dirty = true;
+    const parent = this.#nodeMut(node);
+    parent.children.splice(at + 1, 1);
+    parent.sums.splice(at + 1, 1);
+    parent.tags.splice(at + 1, 1);
+    this.#freed.push(nodeSlot(right));
+    const sum = this.#before;
+    this.#sumInto(sum, left);
+    this.#entry(parent, at, sum);
+    parent.dirty = true;
+    this.#lift(node);
   }
 
   #visit(node: number, from: number, to: number, write: Write<U, T>): void {
@@ -1070,6 +1227,7 @@ export class Tree<U, S, T, K> {
     if (removed.length > 0) for (const unit of units) this.#index.set(kind.key(unit), leaf);
     if (units.length === 0) this.#emptied.push(leaf);
     else if (units.length > kind.cap) this.#grown.push(leaf);
+    else if (units.length < kind.cap >> 2) this.#thin.push(leaf);
   }
 
   /** The insertion point before item `item` of `leaf`, counted from the leaf's start. */
@@ -1096,9 +1254,12 @@ export class Tree<U, S, T, K> {
     return true;
   }
 
-  /** Take an emptied leaf out of the tree, and every node it empties. */
-  #dropLeaf(leaf: number): void {
-    if (this.#alone(leaf)) return;
+  /**
+   * Take an emptied leaf out of the tree, and every node it empties. Answers the node that lost a
+   * child and still holds others.
+   */
+  #dropLeaf(leaf: number): number | undefined {
+    if (this.#alone(leaf)) return undefined;
     this.#freed.push(leafSlot(leaf));
     let child = leaf;
     let node = this.#leaf(leaf).parent;
@@ -1111,13 +1272,14 @@ export class Tree<U, S, T, K> {
       branch.dirty = true;
       if (branch.children.length > 0) {
         this.#lift(node);
-        return;
+        return node;
       }
       const above = branch.parent;
       this.#freed.push(nodeSlot(node));
       child = node;
       node = above;
     }
+    return undefined;
   }
 
   /** Collapse a root over one node into that node. */
