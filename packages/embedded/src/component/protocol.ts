@@ -17,7 +17,7 @@ export const bind = mutation({
   handler: (ctx, args) => new Uploads(ctx).bind(args.request),
 });
 
-/** Forget the upload a file deleted through an embedded mutation was bound to. */
+/** Forget the upload a file deleted through a replicated mutation was bound to. */
 export const forget = mutation({
   args: { storageId: v.string() },
   returns: v.null(),

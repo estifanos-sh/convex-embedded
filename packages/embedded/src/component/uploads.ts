@@ -28,9 +28,11 @@ type Key = Infer<typeof reserveRequestValidator>;
 
 /**
  * Each replica's uploads, from the reservation an upload URL is issued against to the `_storage`
- * file bound to it. A bound reservation is the file's provenance and lasts as long as the file:
- * a reserve or a bind retried after a lost answer reads it back rather than uploading again, and
- * the mutation that deletes the file through `ctx.storage` forgets it.
+ * file bound to it. A bound reservation is the file's provenance: a reserve or a bind retried
+ * after a lost answer reads it back rather than uploading again, and a replicated mutation that
+ * deletes the file through `ctx.storage` forgets it. A component sees no delete outside it, so a
+ * file deleted by any other function leaves its reservation, which answers a retry with the
+ * deleted id as the lost answer would have (`docs/laws/files.md`, Upload).
  */
 export class Uploads {
   constructor(private readonly ctx: MutationCtx) {}

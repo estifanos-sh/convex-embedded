@@ -293,8 +293,8 @@ export class Mutation {
       generateUploadUrl: () => ctx.storage.generateUploadUrl(),
       getUrl: (id: GenericId<"_storage">) => ctx.storage.getUrl(id),
       getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
-      // A file deleted through a replicated mutation forgets the upload it was bound to, which
-      // lasts as long as the file.
+      // A file deleted through a replicated mutation forgets the upload it was bound to; a delete
+      // anywhere else is invisible to the component and leaves it (`docs/laws/files.md`, Upload).
       delete: async (id: GenericId<"_storage">) => {
         await ctx.storage.delete(id);
         await ctx.runMutation(this.installation.component.protocol.forget, { storageId: id });
