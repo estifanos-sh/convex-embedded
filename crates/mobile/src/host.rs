@@ -137,7 +137,7 @@ impl StoreHost {
     /// or the replication client's.
     pub(crate) fn call(&self, request: Vec<u8>) -> Vec<u8> {
         match binding::route(&request) {
-            Some(Mode::Lane) => self.lane(request),
+            Some(Mode::Lane | Mode::Behind) => self.lane(request),
             Some(Mode::Sync) => binding::run(&self.store, &request).join(),
             Some(Mode::Remote) => match binding::RemoteCall::decode(&request) {
                 // Every remote operation settles before its future is first polled.

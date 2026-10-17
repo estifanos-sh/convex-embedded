@@ -11,7 +11,9 @@
  * boolean JavaScript may leave out for false. A struct is `fields`; a union is `variants` under the
  * discriminant `tag`; an enum is `values`. An operation's `mode` is `lane` (a store job, the
  * default), `sync` (answered on the calling thread under the store's lock, never queued behind a
- * store job) or `remote` (the replication client's). `remote.next` and `remote.answer` carry the host's calls over a
+ * store job), `behind` (behind every store job already posted: on the calling thread when none
+ * is queued or running, else as a store job; it must not wait on the store thread) or `remote`
+ * (the replication client's). `remote.next` and `remote.answer` carry the host's calls over a
  * transport that cannot call its host (the mobile bridge), which polls for them instead;
  * `remote.frame`, `remote.closed` and `remote.wake` hand the client what its host's socket and
  * timers produced. `host` operations run the other way: the artifact calls the host and
@@ -565,7 +567,7 @@ export const BINDING_DECLARATION = {
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "wal.fenceWrite": {},
-    "gate.write": {},
+    "gate.write": { mode: "behind" },
     "gate.delete": {},
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },

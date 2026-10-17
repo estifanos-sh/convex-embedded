@@ -49,6 +49,10 @@ impl Store {
         match binding::route(&request) {
             Some(Mode::Lane) => Ok(Either::B(self.lane.run(request.to_vec())?)),
             Some(Mode::Sync) => Ok(reply(binding::run(&*self.lane.store()?, &request))),
+            Some(Mode::Behind) => Ok(match self.lane.behind(&request)? {
+                Either::A(answered) => Either::A(Uint8Array::from(answered)),
+                Either::B(ticket) => Either::B(ticket),
+            }),
             Some(Mode::Remote) => self.remote_call(&request),
             None => Ok(reply(Reply::refused(binding::Refusal::operation()))),
         }
@@ -208,8 +212,8 @@ fn open_inner(
         .map_err(|_| napi::Error::from_reason("storage thread terminated during open"))?
         .map_err(crate::lane::storage_error)?;
     Ok(Inner {
+        jobs: storage::Jobs::new(jobs_tx, Arc::clone(&store)),
         store,
-        jobs: jobs_tx,
         remote: None,
         host: None,
         settle: None,

@@ -131,7 +131,7 @@ pub unsafe extern "C" fn store_call(handle: u32, request: *mut u8, len: usize) -
         Err(failure) => return memory::reply(Reply::failed(failure)),
     };
     match binding::route(&request) {
-        Some(Mode::Lane | Mode::Sync) => {
+        Some(Mode::Lane | Mode::Sync | Mode::Behind) => {
             let reply = binding::run(&web.store, &request);
             Queue::owed(&web.store);
             memory::reply(reply)

@@ -66,6 +66,14 @@ impl From<std::sync::mpsc::Sender<Job>> for LaneStore {
     }
 }
 
+/// The lane of a store thread serving counted jobs, which a call answered behind them waits on.
+#[cfg(not(target_arch = "wasm32"))]
+impl From<storage::Jobs> for LaneStore {
+    fn from(jobs: storage::Jobs) -> Self {
+        Self::new(move |job| jobs.send(job).map_err(|_| Self::ended()))
+    }
+}
+
 impl RemoteStore for LaneStore {
     fn jobs(&self) -> StoreJobs {
         StoreJobs {

@@ -1,0 +1,74 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+
+use crate::guarded::Guarded;
+use crate::store::{EmbeddedStore, StorageError, StoreJob};
+
+/// What a native host's posts and its store thread share: how many jobs [`Jobs::send`] posted
+/// that have not finished, and the lock the thread runs each job under
+/// ([`crate::store::views::maintenance::Maintenance::serve`]).
+#[derive(Default)]
+pub(crate) struct Posted {
+    count: AtomicUsize,
+    serving: Guarded<()>,
+}
+
+impl Posted {
+    /// Runs `job` as the store thread does: under the serving lock, so no call [`Jobs::behind`]
+    /// answers runs beside it.
+    pub(crate) fn run(&self, job: StoreJob, store: &EmbeddedStore) {
+        let _serving = self.serving.lock();
+        job(store);
+    }
+}
+
+/// The jobs a native host posts to its store thread, counted until each has run: a call that must
+/// run behind every job already posted runs at once on the calling thread when none stands.
+#[derive(Clone)]
+pub struct Jobs {
+    sender: Sender<StoreJob>,
+    store: Arc<EmbeddedStore>,
+}
+
+impl Jobs {
+    #[must_use]
+    pub const fn new(sender: Sender<StoreJob>, store: Arc<EmbeddedStore>) -> Self {
+        Self { sender, store }
+    }
+
+    /// Posts `job` behind every job posted before it.
+    pub fn send(&self, job: StoreJob) -> Result<(), StorageError> {
+        let posted = &self.store.posted;
+        posted.count.fetch_add(1, Ordering::SeqCst);
+        self.sender
+            .send(Box::new(move |store| {
+                job(store);
+                store.posted.count.fetch_sub(1, Ordering::SeqCst);
+            }))
+            .map_err(|_| {
+                posted.count.fetch_sub(1, Ordering::SeqCst);
+                StorageError::Ended
+            })
+    }
+
+    /// Runs `work` on the calling thread when no job posted through these jobs is queued or
+    /// running, answering whether it did; the caller posts it as a job otherwise. A job posted
+    /// while `work` runs waits for it under the serving lock, so `work` stands exactly where a job
+    /// posted now would, behind every job posted before it and before every one after.
+    pub fn behind(&self, work: &mut dyn FnMut(&EmbeddedStore)) -> bool {
+        let posted = &self.store.posted;
+        let _serving = posted.serving.lock();
+        if posted.count.load(Ordering::SeqCst) > 0 {
+            return false;
+        }
+        work(&self.store);
+        true
+    }
+}
+
+impl From<Jobs> for Sender<StoreJob> {
+    fn from(jobs: Jobs) -> Self {
+        jobs.sender
+    }
+}

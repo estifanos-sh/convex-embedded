@@ -40,11 +40,14 @@ impl From<Refusal> for Failure {
     }
 }
 
-/// How a call is answered: as a store job, on the calling thread, or by the replication client.
+/// How a call is answered: as a store job, on the calling thread, behind every store job already
+/// posted (on the calling thread when none stands, [`storage::Jobs::behind`], else as a store
+/// job), or by the replication client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Lane,
     Sync,
+    Behind,
     Remote,
 }
 
@@ -70,9 +73,10 @@ pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
 /// close that panicked answering `EMBEDDED_INVARIANT` like any store job.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn close(
-    jobs: std::sync::mpsc::Sender<storage::StoreJob>,
+    jobs: impl Into<std::sync::mpsc::Sender<storage::StoreJob>>,
     thread: std::thread::JoinHandle<()>,
 ) -> Result<(), storage::StorageError> {
+    let jobs = jobs.into();
     let (closed, answer) = std::sync::mpsc::sync_channel(1);
     jobs.send(Box::new(move |store: &storage::EmbeddedStore| {
         closed.send(store.close()).ok();

@@ -21,7 +21,7 @@ class Binding:
     """
 
     PATH: ClassVar[re.Pattern[str]] = re.compile(r"[a-z][A-Za-z]*(\.[a-z][A-Za-z]*)?")
-    TABLE: ClassVar[frozenset[str]] = frozenset({"lane", "sync", "remote"})
+    TABLE: ClassVar[frozenset[str]] = frozenset({"lane", "sync", "behind", "remote"})
     HOST: ClassVar[frozenset[str]] = frozenset({"host"})
 
     shapes: tuple[Shape, ...]

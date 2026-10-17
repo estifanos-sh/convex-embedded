@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use napi::bindgen_prelude::{FnArgs, Uint8Array};
+use napi::bindgen_prelude::{Either, FnArgs, Uint8Array};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi::Status;
 use storage::{EmbeddedStore, StorageError};
@@ -23,7 +23,7 @@ pub(crate) struct Inner {
     /// Shared so a sync call answers on the JS thread, under the store's lock: a read, or a call
     /// that touches no database. Every write runs on the storage thread.
     pub(crate) store: Arc<EmbeddedStore>,
-    pub(crate) jobs: std::sync::mpsc::Sender<Job>,
+    pub(crate) jobs: storage::Jobs,
     pub(crate) remote: Option<Resident>,
     pub(crate) host: Option<Host>,
     pub(crate) settle: Option<Settle>,
@@ -102,6 +102,17 @@ impl Lane {
             }))
             .map_err(|_| napi::Error::from_reason("storage thread terminated"))?;
         Ok(ticket)
+    }
+
+    /// Answers the call on this thread when no job is posted or running, as a job posted now
+    /// would stand; posts it otherwise, answering its ticket.
+    pub(crate) fn behind(&self, request: &[u8]) -> napi::Result<Either<Vec<u8>, u32>> {
+        let jobs = self.lock().as_ref().ok_or_else(store_closed)?.jobs.clone();
+        let mut reply = Vec::new();
+        if jobs.behind(&mut |store| reply = binding::run(store, request).join()) {
+            return Ok(Either::A(reply));
+        }
+        Ok(Either::B(self.run(request.to_vec())?))
     }
 
     /// Where the replies of the store's later calls go.

@@ -2,6 +2,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A mutex whose guarded state is coherent at every release point, so a poisoned lock is taken
 /// as it stands rather than propagated as a panic.
+#[derive(Default)]
 pub(crate) struct Guarded<T>(Mutex<T>);
 
 impl<T> Guarded<T> {

@@ -447,7 +447,7 @@ class Rust:
         modes = "".join(
             f"        {self.numbers([table.index(op) for op in table if op.mode == mode])}"
             f" => Mode::{self.pascal(mode)},\n"
-            for mode in ("lane", "sync", "remote")
+            for mode in ("lane", "sync", "behind", "remote")
         )
         return (
             "/// What answers the store calls: one method per operation, its arguments decoded.\n"

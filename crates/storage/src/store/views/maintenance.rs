@@ -58,11 +58,12 @@ impl Maintenance<'_> {
         })
     }
 
-    /// A native host's store thread: runs `jobs` in order until every sender is gone, and while
-    /// none is queued runs the steps an idle wake asks for, checking the queue after each, so a
-    /// job waits behind at most one step. A failed step ends nothing here; the next job answers
-    /// the store's error. A job or step that panics ends the instance and the thread serves on,
-    /// so every later job answers [`StorageError::Ended`] instead of waiting on a dead thread.
+    /// A native host's store thread: runs `jobs` in order until every sender is gone, each under
+    /// the serving lock ([`crate::Jobs::behind`]), and while none is queued runs the steps an idle
+    /// wake asks for, checking the queue after each, so a job waits behind at most one step. A
+    /// failed step ends nothing here; the next job answers the store's error. A job or step that
+    /// panics ends the instance and the thread serves on, so every later job answers
+    /// [`StorageError::Ended`] instead of waiting on a dead thread.
     pub fn serve(&self, jobs: &Receiver<StoreJob>) {
         loop {
             let job = match jobs.try_recv() {
@@ -83,7 +84,9 @@ impl Maintenance<'_> {
                     }
                 }
             };
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| job(self.store))) {
+            if let Err(panic) =
+                catch_unwind(AssertUnwindSafe(|| self.store.posted.run(job, self.store)))
+            {
                 self.store.panicked(&*panic);
             }
         }
