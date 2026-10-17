@@ -16,7 +16,8 @@
  *   over an in-memory deployment that counts every transaction (`walker/component.ts`); with
  *   `EMBEDDED_NAMED_AUDIT=1` every batch is followed by FIX 3's audit of the `tracks` rows, each
  *   dropped run's purge question answered from every writer's rows, from the rows of writers not
- *   loaded and from the order, which must never part (`audited`);
+ *   loaded and from the order, which must never part (`audited`); it and the modes below built on
+ *   it refuse a concurrent trace, whose transactions no device types;
  * - `v2 lazyb <size> <edits> <sequential|random|multi|tombstones>...` reads a push's `B` over a text
  *   of each shape at `size` characters while `edits` versions land, and the `ids` rows each lookup
  *   reads (`walker/lazyb.ts`);

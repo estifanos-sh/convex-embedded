@@ -73,6 +73,8 @@ interface Rec {
 const FIELD = "notes|n1|body";
 /** `EMBEDDED_RICH`: the field is a rich text, its writers marking a span every third record. */
 const RICH = process.env.EMBEDDED_RICH === "1";
+/** `EMBEDDED_RECLAIM_SPLIT`: a reclaimed device pushes its moved records one call each. */
+const SPLIT = process.env.EMBEDDED_RECLAIM_SPLIT === "1";
 const KIND: Kind | undefined = RICH ? { kind: "rich" } : undefined;
 
 /** What a text renders, for comparing: its string, or a rich text's value as JSON. */
@@ -185,6 +187,24 @@ export class Simulation {
     this.push.add(spent);
     device.take(rec);
     if (device.inflight.length >= this.k) await this.sequence(w);
+  }
+
+  /**
+   * The trace at `path`, typed here transaction by transaction on each device's overlay. A
+   * concurrent trace's transactions are positioned on branches of its history (their `parents`),
+   * which no device's overlay holds: typed here, they would author edits its history never made
+   * (A1's text passes a field's 1 MiB bound within 300 transactions), so it is refused.
+   */
+  static #trace(path: string): { readonly txns: readonly Txn[] } {
+    const read = JSON.parse(readFileSync(path, "utf8")) as {
+      readonly kind?: string;
+      readonly txns: readonly Txn[];
+    };
+    if (read.kind === "concurrent")
+      throw new Error(
+        `${path} is a concurrent trace, whose transactions no device's overlay holds`,
+      );
+    return read;
   }
 
   /** `patches` as one record on the device's overlay, authored by the write law. */
@@ -318,7 +338,9 @@ export class Simulation {
    * G2's reclaim: device `w` types `txns` offline while its pushed records are placed, learns
    * them, then takes a fresh writer under its root (a copy of its store pushed under its replica):
    * the records it typed offline move to the fresh writer, each id they minted renamed to it, its
-   * old writer's runs, overrides and marks become the fresh writer's own, and it pushes them.
+   * old writer's runs, overrides and marks become the fresh writer's own, and it pushes them: in
+   * one call, or with `EMBEDDED_RECLAIM_SPLIT=1` one a call, each placed before the next is pushed,
+   * so a later one's `B` stands below the batch that moved its old writer's rows to the fresh one.
    */
   async reclaim(w: number, txns: readonly Txn[]): Promise<void> {
     const device = this.devices[w] as Device;
@@ -377,11 +399,15 @@ export class Simulation {
     });
     await this.pins();
     const recs = [...device.inflight];
-    const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) => {
-      const base = new Base(ctx.db, SECRET);
-      for (const rec of recs) await this.#push(ctx, base, device, rec);
-    });
-    this.push.add(spent);
+    const calls = SPLIT ? recs.map((rec) => [rec]) : [recs];
+    for (const [at, call] of calls.entries()) {
+      if (at > 0) await this.sequence(w);
+      const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) => {
+        const base = new Base(ctx.db, SECRET);
+        for (const rec of call) await this.#push(ctx, base, device, rec);
+      });
+      this.push.add(spent);
+    }
     this.reclaimed += 1;
   }
 
@@ -763,7 +789,7 @@ export class Simulation {
     every: number,
     calls: readonly number[],
   ): Promise<Record<string, unknown>[]> {
-    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const read = Simulation.#trace(path);
     const out: Record<string, unknown>[] = [];
     let uncut: { digest: string; root: string } | undefined;
     for (const call of [records, ...calls]) {
@@ -839,7 +865,7 @@ export class Simulation {
     records: number,
     call: number,
   ): Promise<Record<string, unknown>> {
-    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const read = Simulation.#trace(path);
     const simulation = new Simulation(2, 1);
     await simulation.start();
     await simulation.author(0, [[0, 0, "the seed text of a note. ".repeat(8)]]);
@@ -962,7 +988,7 @@ export class Simulation {
     records: number,
     call: number,
   ): Promise<Record<string, unknown>> {
-    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const read = Simulation.#trace(path);
     const simulation = new Simulation(2, 1);
     await simulation.start();
     await simulation.author(1, [[0, 0, "the seed text of a note. ".repeat(8)]]);
@@ -1305,7 +1331,7 @@ export class Simulation {
     limit = Number.POSITIVE_INFINITY,
     reclaim = 0,
   ): Promise<Record<string, unknown>> {
-    const read = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
+    const read = Simulation.#trace(path);
     const loaded = { txns: read.txns.slice(0, limit) };
     const simulation = new Simulation(writers, k);
     await simulation.start();

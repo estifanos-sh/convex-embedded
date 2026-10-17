@@ -73,9 +73,9 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         cursor: string | undefined;
         folded: number;
         descent: Descent<D>;
-        /** The writers it succeeded, and whether their runs are its own yet. */
+        /** The writers it succeeded, nearest first, and the one their runs are moved into yet. */
         ancestors: readonly Writer[];
-        moved: boolean;
+        moved: Writer | undefined;
       }
     | undefined;
 
@@ -139,13 +139,13 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         cursor === undefined
           ? await this.canonical(writer, base, this.space)
           : { descent: await cursor.open(), ancestors: [] };
-      held = { base, stand, cursor: cursor?.key, folded: start, moved: false, ...opened };
+      held = { base, stand, cursor: cursor?.key, folded: start, moved: undefined, ...opened };
       this.#held = held;
       if (stand !== undefined) await held.descent.run((text) => Drops.expire(text, stand));
     }
     for (; held.folded < start + folds.length; held.folded++) {
       const folded = folds[held.folded - start] as Folded;
-      if (folded.writer === undefined) await Branch.#move(held, writer);
+      await Branch.#move(held, folded.writer ?? writer);
       const at = held.folded;
       await held.descent.run((text) => Branch.fold(text, folded.writer ?? writer, folded, at));
     }
@@ -159,13 +159,22 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
    */
   static async #move<D extends QueryCtx["db"]>(
     this: void,
-    held: { descent: Descent<D>; ancestors: readonly Writer[]; moved: boolean },
+    held: { descent: Descent<D>; ancestors: readonly Writer[]; moved: Writer | undefined },
     writer: Writer,
   ): Promise<void> {
-    if (held.moved) return;
-    held.moved = true;
-    for (const ancestor of held.ancestors)
-      await held.descent.run((text) => text.reclaim(ancestor, writer));
+    if (held.moved?.equals(writer) === true) return;
+    held.moved = writer;
+    await held.descent.run((text) => Branch.#succeed(text, writer, held.ancestors));
+  }
+
+  /**
+   * `owner`, the writer or one of `ancestors` (the writers it succeeded, nearest first), takes the
+   * frame of every ancestor older than it: the frame its device authored its records on, and the
+   * one the head placed them on (`Place.#reclaim`).
+   */
+  static #succeed(this: void, text: Text, owner: Writer, ancestors: readonly Writer[]): void {
+    for (const ancestor of ancestors.slice(ancestors.findIndex((held) => held.equals(owner)) + 1))
+      text.reclaim(ancestor, owner);
   }
 
   /** A rich text's marks as it renders them, `{ from, to, key, value }` by `from`; none for a plain one. */
@@ -248,7 +257,16 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const empty = { overrides: [], marks: [] };
     const descent = await Branch.open(store, version.roots, empty, version.rich, ids, standing);
     const ancestors = await this.ancestry.of(writer);
-    await standing.load(descent.text, [writer, ...ancestors]);
+    const chain = [writer, ...ancestors];
+    await standing.load(descent.text, chain);
+    // A head reclaim rewrites a retired writer's rows under its successor, placed seqs kept: at
+    // this version every one of the chain's entries was the writer its aliases name for the oldest.
+    const holder = descent.text.order.aliases.of(chain.at(-1) ?? writer);
+    for (const held of chain)
+      if (!held.equals(holder)) {
+        descent.text.overrides.rename(held, holder);
+        descent.text.marks.rename(held, holder);
+      }
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
       await descent.run((text) => Branch.step(text, writer, row, ancestors));
     return { descent, ancestors };
@@ -267,6 +285,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     // A reclaimed writer's entries are placed as its own, then re-attributed with its runs.
     const own = owner.equals(writer) || ancestors.some((ancestor) => ancestor.equals(owner));
     if (own && row.changes !== undefined) {
+      Branch.#succeed(text, owner, ancestors);
       const op = { next: 0 };
       for (const edit of Rows.changes(row))
         if (edit.form.kind === "text" || edit.form.kind === "mark")
