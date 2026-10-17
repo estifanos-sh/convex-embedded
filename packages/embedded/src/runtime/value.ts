@@ -545,6 +545,20 @@ class Walk {
           throw new EmbeddedInvalidArgumentError(
             `undefined array element at ${this.#path()}[${index}]`,
           );
+        // A stored item is shared as it is, measured by its mark, as `#visit` shares it, without
+        // the call: a list a handler read and wrote back holds thousands. A view, whose read
+        // traps forward its document's fields, holds no mark of its own.
+        const stored = typeof entry === "object" && entry !== null ? Stored.read(entry) : undefined;
+        if (stored !== undefined) {
+          if (depth + 2 + stored.depth > LIMITS.valueNesting) {
+            this.#trail.push(index);
+            Walk.nested(this.#path());
+          }
+          if (depth + 2 + stored.depth > this.nesting) this.nesting = depth + 2 + stored.depth;
+          if (this.size !== undefined) this.size.bytes += stored.size;
+          if (out !== undefined) out[index] = entry;
+          continue;
+        }
         this.#trail.push(index);
         const next = this.#visit(entry, depth + 1, copy);
         this.#trail.pop();
