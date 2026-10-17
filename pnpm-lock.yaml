@@ -135,9 +135,6 @@ catalogs:
     tailwindcss:
       specifier: ^4.3.0
       version: 4.3.3
-    tsx:
-      specifier: ^4.23.15
-      version: 4.23.15
     typescript:
       specifier: ~7.0.2
       version: 7.0.2
@@ -326,9 +323,6 @@ importers:
       '@types/react':
         specifier: 'catalog:'
         version: 19.2.18
-      tsx:
-        specifier: 'catalog:'
-        version: 4.23.15
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
@@ -9489,6 +9483,7 @@ snapshots:
       '@esbuild/win32-arm64': 0.28.2
       '@esbuild/win32-ia32': 0.28.2
       '@esbuild/win32-x64': 0.28.2
+    optional: true
 
   escalade@3.2.0: {}
 
@@ -11736,6 +11731,7 @@ snapshots:
       esbuild: 0.28.2
     optionalDependencies:
       fsevents: 2.3.3
+    optional: true
 
   type-fest@0.21.3: {}
 

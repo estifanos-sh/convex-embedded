@@ -1,3 +1,6 @@
 {
-  "functions": "demos/app/convex/"
+  "functions": "demos/app/convex/",
+  "codegen": {
+    "fileType": "ts"
+  }
 }

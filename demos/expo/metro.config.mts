@@ -1,12 +1,12 @@
 import path from "node:path";
 
 import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
-import { getDefaultConfig } from "expo/metro-config";
+import { getDefaultConfig } from "expo/metro-config.js";
 
-import benchSchema from "../../packages/embedded/bench/linear/convex/schema";
-import demoSchema from "../app/convex/schema";
+import benchSchema from "../../packages/embedded/bench/linear/convex/schema.ts";
+import demoSchema from "../app/convex/schema.ts";
 
-const projectRoot = __dirname;
+const projectRoot = import.meta.dirname;
 const workspaceRoot = path.resolve(projectRoot, "../..");
 // The memory diagnostics' build (`node demos/expo/diagnostics/diagnose.ts`) bundles the bench's
 // application under its own entry (`diagnostics/index.tsx`), so the device runs the bench's

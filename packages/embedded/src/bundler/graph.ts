@@ -61,8 +61,8 @@ export class ModuleGraph {
   private async walk(file: string, entry: string): Promise<void> {
     if (this.files.has(file)) return;
     this.files.add(file);
-    for (const { specifier } of (await this.read(file)).imports) {
-      if (this.project.generated(file, specifier)) continue;
+    for (const { specifier, type } of (await this.read(file)).imports) {
+      if (type || this.project.generated(file, specifier)) continue;
       const target = this.resolver.resolve(file, specifier);
       if (target === undefined || target === this.project.generatedPath) continue;
       let placement = this.placements.get(target);

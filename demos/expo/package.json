@@ -32,7 +32,6 @@
   "devDependencies": {
     "@types/node": "catalog:",
     "@types/react": "catalog:",
-    "tsx": "catalog:",
     "typescript": "catalog:"
   },
   "expo": {

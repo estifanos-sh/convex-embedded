@@ -1,6 +1,7 @@
 // Regenerates everything derived from the package's source: the contract identities and every
-// output they write, the component API (Convex codegen against a private backend), `dist`, and
-// each application's checked-in `embedded.generated.ts` and `embeddedSearch.ts`.
+// output they write, the component API (Convex codegen against a private backend), `dist`, each
+// application's checked-in `embedded.generated.ts` and `embeddedSearch.ts`, and the root
+// application's API (Convex codegen again).
 //
 //   node scripts/generate.ts                 regenerate; print what was rewritten
 //   node scripts/generate.ts --check         fail if any contract output drifted from its sources
@@ -12,6 +13,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -26,6 +28,9 @@ const root = resolve(import.meta.dirname, "..");
 const pkg = join(root, "packages/embedded");
 const target = resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
 const vp = process.env.CONVEX_EMBEDDED_VP ?? bin(root, "vp");
+
+// The root application's functions, which the root `convex.json` names.
+const APP_FUNCTIONS = "demos/app/convex";
 
 // Each application with a checked-in `embedded.generated.ts`, laid out as its build's plugin lays
 // it out: its root, Convex directory, device-only directory and schema module.
@@ -48,44 +53,72 @@ const APPLICATIONS = [
 const shown = (paths: string[]): string =>
   paths.map((path) => relative(root, path)).join(", ") || "nothing";
 
-/** The package's sources outside `_generated/` and the Convex CLI's version: what codegen reads. */
-const inputs = (): string => {
+/** A digest of `paths` under the root, each directory's files outside `_generated/` included. */
+const digest = (paths: string[]): string => {
   const hash = createHash("sha256");
-  const files = readdirSync(join(pkg, "src"), { recursive: true, encoding: "utf8" })
-    .map((path) => join("src", path))
-    .filter((path) => !path.includes("_generated/"))
-    .toSorted();
-  for (const path of [...files, "package.json", "node_modules/convex/package.json"]) {
-    const file = join(pkg, path);
+  const files = paths.flatMap((path) =>
+    statSync(join(root, path), { throwIfNoEntry: false })?.isDirectory()
+      ? readdirSync(join(root, path), { recursive: true, encoding: "utf8" })
+          .map((file) => join(path, file))
+          .filter((file) => !file.includes("_generated/"))
+          .toSorted()
+      : [path],
+  );
+  for (const path of files) {
     let content: Buffer | string = "";
     try {
-      content = readFileSync(file);
+      content = readFileSync(join(root, path));
     } catch {}
     hash.update(path).update("\0").update(content).update("\0");
   }
   return hash.digest("hex");
 };
 
-/** Regenerate the component API unless its inputs match the last run's. */
-const api = async (): Promise<void> => {
-  const key = inputs();
-  const record = join(target, "generate/codegen.key");
-  const generated = join(pkg, "src/component/_generated");
+/**
+ * Run `convex codegen` with `args` in `cwd` against a private backend, unless `inputs`, what it
+ * reads, match the last run's and its `_generated` directory stands.
+ */
+const codegen = async (
+  name: string,
+  cwd: string,
+  args: string[],
+  generated: string,
+  inputs: string[],
+): Promise<void> => {
+  const key = digest([...inputs, "packages/embedded/node_modules/convex/package.json"]);
+  const record = join(target, `generate/${name}.key`);
   if (existsSync(generated) && existsSync(record) && readFileSync(record, "utf8") === key) {
-    process.stdout.write("convex codegen: component unchanged\n");
+    process.stdout.write(`convex codegen: ${name} unchanged\n`);
     return;
   }
   const convex = bin(root, "convex");
   // A backend of its own never contends for a fixed port and never reaches a cloud deployment.
   await using backend = await Backend.open(`codegen-${process.pid}`, convex, pkg);
-  execFileSync(convex, ["codegen", "--component-dir", "src/component", "--typecheck", "disable"], {
-    cwd: pkg,
+  execFileSync(convex, ["codegen", ...args, "--typecheck", "disable"], {
+    cwd,
     env: { ...process.env, ...backend.env },
     stdio: "inherit",
   });
   mkdirSync(join(target, "generate"), { recursive: true });
   writeFileSync(record, key);
 };
+
+const component = (): Promise<void> =>
+  codegen(
+    "component",
+    pkg,
+    ["--component-dir", "src/component"],
+    join(pkg, "src/component/_generated"),
+    ["packages/embedded/src", "packages/embedded/package.json"],
+  );
+
+// It reads the component through `dist` and names the modules `applications` writes, so it runs
+// after both.
+const application = (): Promise<void> =>
+  codegen("application", root, [], join(root, APP_FUNCTIONS, "_generated"), [
+    APP_FUNCTIONS,
+    "convex.json",
+  ]);
 
 /** Write every application's embedded contract through the built bundler; return which moved. */
 const applications = (): string[] => {
@@ -132,9 +165,10 @@ try {
     const staged = await stage(root);
     const written = (await derive()).write(root, target);
     const rewritten = [...new Set([...staged, ...written])].toSorted();
-    await api();
+    await component();
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
     rewritten.push(...applications());
+    await application();
     // `convex dev` resolves the component through `dist/` and rebundles only when its config
     // changes, so a running one picks the rebuild up from this touch.
     const config = join(root, "demos/app/convex/convex.config.ts");

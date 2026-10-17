@@ -8,24 +8,24 @@ description: Configure Metro and use the native Embedded store on iOS and Androi
 Expo development and release builds use
 `@estifanos-sh/convex-embedded/expo`. Expo Go cannot load the native module.
 
-Metro currently needs a JavaScript entry that loads the TypeScript config:
-
-```js
-require("tsx/cjs");
-module.exports = require("./metro.config.ts").default;
-```
+Write the Metro config as `metro.config.mts`. Expo and Metro load it as an ES module with
+Node's own type stripping, so its relative imports name their files with the extension, and a
+package without an `exports` map, such as `expo`, is imported by its file:
 
 ```ts
 import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
-import { getDefaultConfig } from "expo/metro-config";
+import { getDefaultConfig } from "expo/metro-config.js";
 
-import schema from "./convex/schema";
+import schema from "./convex/schema.ts";
 
-export default withConvexEmbedded(getDefaultConfig(__dirname), {
+export default withConvexEmbedded(getDefaultConfig(import.meta.dirname), {
   local: "local",
   schema,
 });
 ```
+
+Importing `./convex/schema.ts` by its extension needs `allowImportingTsExtensions` in the app's
+`tsconfig.json`.
 
 The adapter generates the Embedded contract and local module registry when
 Metro loads. Restart Metro after changing the schema or device function graph.
