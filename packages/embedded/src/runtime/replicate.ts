@@ -17,8 +17,6 @@ interface ReplicationOptions {
   terminal?: (error: unknown) => boolean;
   /** Called once the loop has stopped on a terminal error, after that error was reported. */
   ended?: (error: unknown) => void;
-  /** A turn starts, and ends: `failed` when it threw and the loop now waits for its event. */
-  lifecycle?: { active: () => void; settled: (failed: boolean) => void };
 }
 
 /**
@@ -26,8 +24,8 @@ interface ReplicationOptions {
  * tick the session delivered schedules a pull. A pull that fails, or reports a diagnostic, waits
  * for the next of those: the session it runs on reconnects and says so, as Convex's client
  * resends once its socket opens. Only an attach that failed, which leaves no session to say
- * anything, is asked again after a backoff, doubling until one succeeds, and a wake that proved
- * the deployment reachable cuts it short. A refused query is reported on its own watch, never
+ * anything, is asked again after Convex's reconnect backoff (`Retry`), and a wake that proved the
+ * deployment reachable cuts it short. A refused query is reported on its own watch, never
  * here.
  */
 export class Replication {
@@ -191,9 +189,7 @@ export class Replication {
     const progress = this.progress;
     this.progress = false;
     this.attempt += 1;
-    this.options.lifecycle?.active();
     let nextDelay: number | undefined;
-    let failed = false;
     const requestedWakes = this.wakes;
     this.wakes = 0;
     let attached = false;
@@ -232,7 +228,6 @@ export class Replication {
       })
       .catch((error: unknown) => {
         if (this.stale()) return;
-        failed = true;
         if (progress) this.progress = true;
         if (this.options.terminal?.(error) === true) {
           this.state = "stopped";
@@ -267,7 +262,6 @@ export class Replication {
       .finally(() => {
         this.runner.trace.close(live);
         if (this.state === "pull") this.state = "idle";
-        this.options.lifecycle?.settled(failed);
         if (this.paused()) return;
         if (this.woken) {
           this.schedule(Math.max(0, this.notBefore - getTimerTime()));

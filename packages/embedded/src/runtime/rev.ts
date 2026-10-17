@@ -73,19 +73,6 @@ export function remoteTickChangesStore(tick: RemoteTick): boolean {
   );
 }
 
-export function remoteTickHasLiveness(tick: RemoteTick): boolean {
-  return (
-    tick.received > 0 ||
-    tick.pullSnapshots > 0 ||
-    tick.rowsApplied > 0 ||
-    tick.pullChangesApplied > 0 ||
-    tick.pushAccepted > 0 ||
-    carries(tick, ["settlement", "result", "revision"]) ||
-    tick.connected !== undefined ||
-    tick.reconnected
-  );
-}
-
 /** The diagnostics `tick` reports, in order, those a later turn already cleared included. */
 export function remoteDiagnostics(tick: RemoteTick): string[] {
   return tick.events.flatMap((event) => (event.kind === "diagnostic" ? [event.error] : []));
@@ -95,10 +82,6 @@ export function remoteDiagnostics(tick: RemoteTick): string[] {
 export function remotePullError(tick: RemoteTick): string | undefined {
   if (tick.pullDiagnostics === 0) return undefined;
   return remoteDiagnostics(tick).at(-1) ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
-}
-
-export function remotePendingOwesPull(pending: RemotePending | undefined): boolean {
-  return (pending?.scope ?? 0) > 0;
 }
 
 export function remotePendingIsEmpty(pending: RemotePending | undefined): boolean {

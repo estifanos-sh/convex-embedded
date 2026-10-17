@@ -118,7 +118,7 @@ A class with a `state` union and transition methods, never a closure holding loc
 **Canonical: `Recovery`, `packages/embedded/src/browser/recovery.ts`:**
 
 ```ts
-type RecoveryState = { kind: "idle" } | { kind: "armed"; silence: Timeout } | { kind: "closed" };
+type RecoveryState = { kind: "open" } | { kind: "closed" };
 export class Recovery {
   state: RecoveryState = { kind: "idle" };
   ...
@@ -126,8 +126,7 @@ export class Recovery {
 ```
 
 Its doc comment states the events that end it (Principle 3): elapsed time never decides an
-outcome, and every wait ends on its event. Its one timer, for a socket silent too long, exists
-only because a half-open socket raises none, and says so.
+outcome, and every wait ends on its event.
 
 ## 7. Lifecycle and state ownership
 

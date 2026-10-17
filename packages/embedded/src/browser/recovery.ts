@@ -1,28 +1,9 @@
 import { EmbeddedError } from "../lib/error";
 import { record, text } from "../lib/record";
-import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
 import type { Worker } from "./runtime";
 
-/**
- * How long a socket under a held lane may stay silent before it is closed and reconnected. A
- * half-open socket raises no event: Convex's client closes one silent for 60 s the same way
- * (`serverInactivityThreshold`), and the deployment pings an idle socket every 15 s.
- */
-export const RECOVERY_IDLE_MS = 20_000;
-
-export type RecoveryLane = "pull" | "remote-start" | "wal-write";
-
-interface Lane {
-  /** Whether a silent transport already reconnected once for this hold. */
-  reconnected: boolean;
-}
-
-type Timeout = ReturnType<typeof setTimeout>;
-
-type RecoveryState = { kind: "idle" } | { kind: "armed"; silence: Timeout } | { kind: "closed" };
-
-const LANES: readonly RecoveryLane[] = ["pull", "remote-start", "wal-write"];
+type RecoveryState = { kind: "open" } | { kind: "closed" };
 
 interface TrapScope {
   addEventListener?: (type: string, listener: (event: unknown) => void) => void;
@@ -53,13 +34,10 @@ function trapped(event: unknown): Error | undefined {
 }
 
 /**
- * One store instance's supervisor. `idle` holds no lane; `armed` holds one timer, due when the
- * socket will have been silent for the idle interval, while any lane is held, and closes a
- * socket silent under a hosted lane once, so the actor reconnects: a retry, whose outcome is the
- * same whenever it runs, and the one timer it keeps, since a silent socket has no event. Elapsed time never ends the instance. Only an event does:
- * a trap on the worker global, a thread's `error` or `messageerror`, which fail the page's local
- * connection, abandon the instance through `abandon` and close the recovery. A store slow by
- * any amount is waited for, and one that stops with no event (a deadlock) hangs, as a page's own
+ * One store instance's supervisor. Elapsed time never ends the instance. Only an event does: a
+ * trap on the worker global, a thread's `error` or `messageerror`, which fail the page's local
+ * connection, abandon the instance through `abandon` and close the recovery. A store slow by any
+ * amount is waited for, and one that stops with no event (a deadlock) hangs, as a page's own
  * infinite loop would.
  *
  * It runs the store's maintenance as the store's own machine asks, with no timer: each step it
@@ -75,19 +53,16 @@ function trapped(event: unknown): Error | undefined {
  * the artifact wrote to stderr.
  */
 export class Recovery {
-  state: RecoveryState = { kind: "idle" };
-  private readonly lanes: { [L in RecoveryLane]?: Lane } = {};
+  state: RecoveryState = { kind: "open" };
   /** Whether a run of maintenance steps is under way, and whether the store changed since. */
   private pacing = false;
   private changedSince = false;
-  private lastTransportActivityAt: number;
   private readonly unwatch: () => void;
 
   constructor(
     private readonly worker: Worker,
     private readonly abandon: (error: Error) => void,
   ) {
-    this.lastTransportActivityAt = getTimerTime();
     this.unwatch = this.watch();
   }
 
@@ -118,29 +93,6 @@ export class Recovery {
     );
   }
 
-  /** Holds `lane` until the returned disarm runs; a lane already held stays held as it was. */
-  arm(lane: RecoveryLane): () => void {
-    if (this.state.kind === "closed" || this.lanes[lane] !== undefined) return () => undefined;
-    const held: Lane = { reconnected: false };
-    this.lanes[lane] = held;
-    if (this.state.kind === "idle") this.state = { kind: "armed", silence: this.silence() };
-    return () => {
-      if (this.lanes[lane] !== held) return;
-      this.lanes[lane] = undefined;
-      this.settle();
-    };
-  }
-
-  /** Ingress on `lane`, which the transport carried. */
-  progress(_lane: RecoveryLane): void {
-    this.active();
-  }
-
-  /** The socket opened, spoke, or was spoken to. */
-  active(): void {
-    this.lastTransportActivityAt = getTimerTime();
-  }
-
   /** A WASM thread died, by its own `error` or `messageerror`: the instance is ended. */
   crashed(): void {
     if (this.state.kind === "closed") return;
@@ -169,53 +121,14 @@ export class Recovery {
 
   close(): void {
     if (this.state.kind === "closed") return;
-    if (this.state.kind !== "idle") clearTimeout(this.state.silence);
     this.state = { kind: "closed" };
-    for (const lane of LANES) this.lanes[lane] = undefined;
     this.unwatch();
-  }
-
-  /** Closes a silent socket once for `held`; the actor reconnects, and the lane starts afresh. */
-  private reconnect(held: Lane): void {
-    held.reconnected = true;
-    this.worker.remote.error("embedded remote replication offline; reconnecting");
-    void this.worker.remote.transport.close();
   }
 
   private fail(error: Error): void {
     this.worker.page?.frame(failed(error));
     this.close();
     this.abandon(error);
-  }
-
-  /** Disarms once no lane is held; a suspicion with no lane left has nothing to retry. */
-  private settle(): void {
-    if (this.state.kind === "idle" || this.state.kind === "closed") return;
-    if (LANES.some((lane) => this.lanes[lane] !== undefined)) return;
-    clearTimeout(this.state.silence);
-    this.state = { kind: "idle" };
-  }
-
-  /** The timer due once the socket, active last at `lastTransportActivityAt`, is silent too long. */
-  private silence(): Timeout {
-    const silent = getTimerTime() - this.lastTransportActivityAt;
-    return setTimeout(() => this.check(), Math.max(0, RECOVERY_IDLE_MS - silent));
-  }
-
-  /**
-   * Closes a socket silent for the idle interval under a held hosted lane, once per hold, and
-   * arms again for the silence still to come.
-   */
-  private check(): void {
-    if (this.state.kind !== "armed") return;
-    if (getTimerTime() - this.lastTransportActivityAt >= RECOVERY_IDLE_MS) {
-      const held = LANES.map((lane) => (lane === "wal-write" ? undefined : this.lanes[lane])).find(
-        (lane) => lane !== undefined && !lane.reconnected,
-      );
-      if (held !== undefined) this.reconnect(held);
-      this.active();
-    }
-    this.state = { kind: "armed", silence: this.silence() };
   }
 
   /**
@@ -226,7 +139,6 @@ export class Recovery {
    */
   private async pace(step: number): Promise<void> {
     const { store, trace } = this.worker;
-    const disarm = this.arm("wal-write");
     try {
       let budget = step;
       for (;;) {
@@ -234,7 +146,6 @@ export class Recovery {
         if (budget === 0) {
           this.changedSince = false;
           budget = await store.maintenance.wake("idle");
-          this.progress("wal-write");
           if (budget === 0 && !this.changedSince) return;
           continue;
         }
@@ -244,13 +155,11 @@ export class Recovery {
           live.set({ frames: stepped.frames, remaining: stepped.remaining });
           return stepped;
         });
-        this.progress("wal-write");
         budget = done.next;
       }
     } catch (error) {
       trace.close(trace.open("store.maintenance", {}), error);
     } finally {
-      disarm();
       this.pacing = false;
     }
   }
