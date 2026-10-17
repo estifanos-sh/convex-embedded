@@ -56,7 +56,7 @@ no `createX`, `buildX`, `bindX` or `makeX` functions; `create` is reserved for p
 ## 3. Receivers compose as `noun.noun.verb`
 
 Receivers are one-word nouns; nouns are fields; a call reads `client.connection.subscribe`,
-`store.fields.read`, `watch.open`. Shared runtime state is built once and handed whole, never as a
+`store.field.read`, `watch.open`. Shared runtime state is built once and handed whole, never as a
 bag of callbacks.
 
 **Canonical: `Core`, `packages/embedded/src/runtime/core.ts`**: the store, schema, registry, ids

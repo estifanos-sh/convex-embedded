@@ -7,8 +7,11 @@ protocols, and tool configuration keep their native spelling.
 ## Patterns
 
 - Entity verbs: `get`, `list`, `create`, `update`, `upsert`, `remove`. The application names its
-  functions with them: `documents.body`, `documents.updateBody`.
-- Storage verbs: `read`, `write`, `delete`, `clear`, `encode`, `decode`, `has`, `push`, `pull`.
+  functions with them: `review.get`, `review.update`, `documents.list`, `files.remove`.
+- Storage verbs, as the binding's receivers use them: `read`, `write`, `delete`, `clear`, `list`,
+  `pull`, `setup`, `commit`, `close`, `wake`, `step`; a migration's `prepare`, `copy`, `bind`,
+  `materialize`, `unbind`, `finalize`, `cutover`; and the reads named by the subset they answer,
+  `ahead`, `held`, `pending`, `since` (`field.ahead`, `doc.held`, `id.pending`, `result.since`).
   Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
   their names.
 - Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,

@@ -152,7 +152,7 @@ The skills show each in real code. In brief:
 - **Behaviour is a class, data is a record** (enforced for exported object literals with methods:
   `no-namespace-object`). Construction is `new`; the one factory is `static open(...)` for
   construction that does I/O; no `createX`/`buildX`/`makeX`. One receiver per file;
-  `noun.noun.verb` composition (`store.fields.read`). Builders (`replicated.query(def)`) are the
+  `noun.noun.verb` composition (`store.field.read`). Builders (`replicated.query(def)`) are the
   only higher-order functions. A long-lived process is a class with a `state` union. One
   observable, `Signal<T>`. Lifecycle is `open`/`close` and `Symbol.asyncDispose`. No module
   state, no side tables; one composition root.
