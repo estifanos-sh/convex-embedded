@@ -22,6 +22,12 @@ const PACKED_TEXT: u8 = 0;
 /// table number and internal id.
 const PACKED_HOSTED: u8 = 3;
 
+/// The prefixes a packed text field recognizes before a SHA-256 digest in lowercase hex, by tag
+/// from [`PACKED_DIGEST`]: the digest itself (a retained result's key), and a page's
+/// subscription.
+const DIGESTS: [&str; 2] = ["", "page:"];
+const PACKED_DIGEST: u8 = 4;
+
 /// A client's mutation id, `client:<uuid>:<n>` with its uuid in lowercase hyphenated form and
 /// `n` a decimal without leading zeros: its uuid's sixteen bytes and `n`, or `None` for any
 /// other text.
@@ -95,7 +101,8 @@ impl Key {
 
     /// A text field whose common shapes pack to bytes: a client's mutation id, alone or after a
     /// prefix [`PACKED`] names, is its uuid's sixteen bytes and its sequence; a deployment's
-    /// document id its table number and sixteen bytes; any other text is itself. Each reads back
+    /// document id its table number and sixteen bytes; a digest in lowercase hex, alone or after
+    /// a prefix [`DIGESTS`] names, its thirty-two bytes; any other text is itself. Each reads back
     /// as the text it was.
     #[must_use]
     pub(crate) fn packed(self, value: &str) -> Self {
@@ -110,6 +117,12 @@ impl Key {
                 .tag(PACKED_HOSTED)
                 .ordinal(u64::from(hosted.table))
                 .fixed(&hosted.internal);
+        }
+        for (at, prefix) in DIGESTS.iter().enumerate() {
+            if let Some(digest) = value.strip_prefix(prefix).and_then(value::Hex::array::<32>) {
+                let tag = PACKED_DIGEST + u8::try_from(at).unwrap_or(u8::MAX);
+                return self.tag(tag).fixed(&digest);
+            }
         }
         self.tag(PACKED_TEXT).text(value)
     }
@@ -216,6 +229,12 @@ impl<'a> Fields<'a> {
                 .try_into()
                 .map_err(|_| corrupt("a hosted id"))?;
             return Ok(Hosted { table, internal }.text());
+        }
+        if let Some(prefix) = tag
+            .checked_sub(PACKED_DIGEST)
+            .and_then(|at| DIGESTS.get(usize::from(at)))
+        {
+            return Ok(format!("{prefix}{}", value::Hex::encode(self.fixed(32)?)));
         }
         let prefix = PACKED
             .get(usize::from(tag) - 1)

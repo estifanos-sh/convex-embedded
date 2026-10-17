@@ -29,6 +29,26 @@ pub struct MaintenanceStep {
 }
 
 impl Maintenance<'_> {
+    /// Every entry the store holds, by keyspace or table: how many, and their keys' and values'
+    /// bytes, for a report of where a store's bytes go. It reads the whole store.
+    pub fn tally(&self) -> Result<Vec<(String, u64, u64, u64)>, StorageError> {
+        let entries = self
+            .store
+            .read(|txn| txn.driver.keys(&mut |keys| keys.entries()))?;
+        let mut tally: std::collections::BTreeMap<String, (u64, u64, u64)> =
+            std::collections::BTreeMap::new();
+        for (label, key, value) in entries {
+            let held = tally.entry(label).or_default();
+            held.0 += 1;
+            held.1 += key.len() as u64;
+            held.2 += value.len() as u64;
+        }
+        Ok(tally
+            .into_iter()
+            .map(|(label, (entries, keys, values))| (label, entries, keys, values))
+            .collect())
+    }
+
     /// Entries the engine's scans stepped onto so far, deletions included: what a queue read from
     /// its prefix rather than its front would multiply, counted for the store's gates.
     pub fn steps(&self) -> u64 {

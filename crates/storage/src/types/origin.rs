@@ -92,7 +92,7 @@ impl Origin {
             .text(&head.current_rev_id)
             .packed(&head.server_document_id)
             .bytes(&head.projection_hash)
-            .opt_text(head.server_base.as_deref())
+            .opt_packed(head.server_base.as_deref())
             .opt_value(row)
             .real(head.logical_clock)
             .int(head.updated_time)
@@ -126,7 +126,7 @@ impl Origin {
             .bytes()?
             .try_into()
             .map_err(|_| invalid("projection digest"))?;
-        let server_base = values.opt_text()?;
+        let server_base = values.opt_packed()?;
         let row = values.opt_value()?;
         Ok(Self::RemoteProjection {
             head: RowHead {

@@ -5,9 +5,11 @@
 
 const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
-/// The first byte of a packed column ([`Hosted::column`]): text as itself, or a hosted id.
+/// The first byte of a packed column ([`Hosted::column`]): text as itself, a hosted id, or a
+/// digest in lowercase hex as its thirty-two bytes.
 const TEXT: u8 = 0;
 const HOSTED: u8 = 1;
+const DIGEST: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Hosted {
@@ -81,12 +83,19 @@ impl Hosted {
     }
 
     /// `text` as a packed column holds it: a hosted id as its table number and sixteen bytes
-    /// behind [`HOSTED`], any other text as itself behind [`TEXT`].
+    /// behind [`HOSTED`], a digest in lowercase hex as its bytes behind [`DIGEST`], any other
+    /// text as itself behind [`TEXT`].
     pub(crate) fn column(text: &str) -> Vec<u8> {
         if let Some(hosted) = Self::decode(text) {
             let mut bytes = Vec::with_capacity(22);
             bytes.push(HOSTED);
             hosted.pack(&mut bytes);
+            return bytes;
+        }
+        if let Some(digest) = value::Hex::array::<32>(text) {
+            let mut bytes = Vec::with_capacity(33);
+            bytes.push(DIGEST);
+            bytes.extend_from_slice(&digest);
             return bytes;
         }
         let mut bytes = Vec::with_capacity(1 + text.len());
@@ -99,6 +108,7 @@ impl Hosted {
     pub(crate) fn uncolumn(bytes: &[u8]) -> Option<String> {
         match bytes.split_first()? {
             (&HOSTED, rest) => Self::unpacked(rest).map(|hosted| hosted.text()),
+            (&DIGEST, rest) => (rest.len() == 32).then(|| value::Hex::encode(rest)),
             (&TEXT, rest) => String::from_utf8(rest.to_vec()).ok(),
             _ => None,
         }

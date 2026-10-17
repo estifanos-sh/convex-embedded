@@ -1572,11 +1572,8 @@ impl Txn<'_> {
         server_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
         let identity = self.identity_key.read();
-        Ok(self
-            .driver
-            .keys(&mut |keys| keys.projections_by_server(&identity, table, server_document_id))?
-            .into_iter()
-            .next())
+        self.driver
+            .keys(&mut |keys| keys.projection_by_server(&identity, table, server_document_id))
     }
 
     /// Whether the store holds one delivered row as delivered: one projection read and, for a

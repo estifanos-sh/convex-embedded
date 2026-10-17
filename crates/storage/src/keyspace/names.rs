@@ -18,7 +18,7 @@ use super::key::{Fields, Key};
 use super::Keys;
 use crate::error::StorageError;
 
-const NAMES: u8 = 0x12;
+pub(crate) const NAMES: u8 = 0x12;
 const FORWARD: u8 = 0;
 const REVERSE: u8 = 1;
 

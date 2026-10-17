@@ -28,7 +28,7 @@ use crate::data::Data;
 use crate::error::StorageError;
 use crate::types::{ColValue, TableDef};
 
-const DOCUMENTS: u8 = 0x10;
+pub(crate) const DOCUMENTS: u8 = 0x10;
 const ROWS: u8 = 0;
 const ORDER: u8 = 1;
 const INDEX: u8 = 2;
@@ -666,6 +666,18 @@ impl<'t> Keys<'t> {
 }
 
 impl Documents<'_, '_> {
+    /// The name of the documents keyspace `tag` names, for a tally of the store's entries.
+    pub(crate) fn space(tag: u8) -> String {
+        match tag {
+            ROWS => "Documents rows",
+            ORDER => "Documents order",
+            INDEX => "Documents index",
+            SEARCH => "Documents search",
+            _ => "Documents ?",
+        }
+        .to_owned()
+    }
+
     /// The partition's prefix; `None` when it holds nothing and `create` is not set, else with
     /// its names assigned ordinals.
     fn partition(&mut self, create: bool) -> Result<Option<Key>, StorageError> {

@@ -38,7 +38,6 @@ pub(crate) enum Table {
     DirtyHeads = 16,
     DirtyHeadsBySeq = 17,
     Projections = 27,
-    ProjectionsByServer = 28,
     Memberships = 29,
     MembershipsByRow = 30,
     Results = 31,
@@ -91,7 +90,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 47] = [
+    pub(crate) const GENERATION: [Self; 46] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -99,7 +98,6 @@ impl Table {
         Self::DirtyHeads,
         Self::DirtyHeadsBySeq,
         Self::Projections,
-        Self::ProjectionsByServer,
         Self::Memberships,
         Self::MembershipsByRow,
         Self::Results,
@@ -147,7 +145,7 @@ impl Table {
     /// stored files, page memberships, retained results and synced rows' heads; and of `Counts`
     /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
     /// outlives a schema change.
-    pub(crate) const CARRIED: [Self; 30] = [
+    pub(crate) const CARRIED: [Self; 29] = [
         Self::FieldMeta,
         Self::FieldOrder,
         Self::FieldView,
@@ -175,7 +173,6 @@ impl Table {
         Self::ResultsLeft,
         Self::ResultDigests,
         Self::Projections,
-        Self::ProjectionsByServer,
         Self::Counts,
         Self::Meta,
     ];
@@ -497,6 +494,15 @@ impl Keys<'_> {
                             .find(|table| **table as u8 == tag)
                             .map_or_else(|| format!("table {tag}"), |table| format!("{table:?}"))
                     }
+                    Some(&super::documents::DOCUMENTS) => {
+                        let mut fields = Fields::new(&key, 1);
+                        fields.ordinal()?;
+                        fields.ordinal()?;
+                        fields.ordinal()?;
+                        super::documents::Documents::space(fields.tag()?)
+                    }
+                    Some(&super::names::NAMES) => "Names".to_owned(),
+                    Some(&super::marks::MARKS) => "Marks".to_owned(),
                     Some(space) => format!("space {space:#x}"),
                     None => "empty".to_owned(),
                 };

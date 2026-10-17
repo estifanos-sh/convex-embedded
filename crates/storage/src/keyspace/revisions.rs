@@ -51,7 +51,7 @@ impl Dirty {
             .int(self.created_time)
             .int(self.updated_time)
             .opt_packed(self.server_document_id.as_deref())
-            .opt_text(self.base_projection_hash.as_deref())
+            .opt_packed(self.base_projection_hash.as_deref())
             .real(self.logical_clock)
             .into_bytes()
     }
@@ -68,7 +68,7 @@ impl Dirty {
             created_time: values.int()?,
             updated_time: values.int()?,
             server_document_id: values.opt_packed()?,
-            base_projection_hash: values.opt_text()?,
+            base_projection_hash: values.opt_packed()?,
             logical_clock: values.real()?,
         })
     }

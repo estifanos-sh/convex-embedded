@@ -29,7 +29,7 @@ use super::{fresh, Random};
 
 const NOTES: &str = "notes";
 const DRAFTS: &str = "drafts";
-const NUMBER: u32 = 10_045;
+pub(crate) const NUMBER: u32 = 10_045;
 const BODY: &str = "body";
 static TEXT: Kind = Kind::Text;
 
@@ -60,7 +60,7 @@ fn typed(store: &EmbeddedStore) -> Result<(), StorageError> {
     Ok(())
 }
 
-fn schema(indexed: bool) -> StoreSchema {
+pub(crate) fn schema(indexed: bool) -> StoreSchema {
     let by_n = if indexed {
         vec![IndexDef {
             name: "by_n".to_owned(),
@@ -105,7 +105,7 @@ fn schema(indexed: bool) -> StoreSchema {
     }
 }
 
-fn open(path: &str, cut: &Cut) -> Result<EmbeddedStore, StorageError> {
+pub(crate) fn open(path: &str, cut: &Cut) -> Result<EmbeddedStore, StorageError> {
     let io: Arc<dyn lsm::Io> = Arc::new(cut.clone());
     EmbeddedStore::open_on(path, "selector", "identity", Some(io))
 }
@@ -114,7 +114,7 @@ fn float(at: usize) -> f64 {
     f64::from(u32::try_from(at).unwrap_or(u32::MAX))
 }
 
-fn internal(at: usize) -> [u8; 16] {
+pub(crate) fn internal(at: usize) -> [u8; 16] {
     let mut out = [0u8; 16];
     out[..8].copy_from_slice(&(at as u64 + 1).to_be_bytes());
     out[8..].copy_from_slice(
@@ -125,7 +125,7 @@ fn internal(at: usize) -> [u8; 16] {
     out
 }
 
-fn note(id: &str, at: usize) -> Value {
+pub(crate) fn note(id: &str, at: usize) -> Value {
     Value::Object(Object::from([
         ("_id", Value::String(id.to_owned())),
         ("_creationTime", Value::Float64(1_000.0 + float(at))),
@@ -137,58 +137,71 @@ fn note(id: &str, at: usize) -> Value {
     ]))
 }
 
-/// `rows` synced rows: one page holding them, and a retained result naming its first ten.
-fn synced(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
+/// The retained result of the query the synced rows' pages answer, as the runtime keys one.
+pub(crate) const RESULT: &str = "6f1e0c3b2a594d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d4e";
+
+/// `rows` synced rows, in pages of 100 as a paginated query reads them: each page's members and
+/// projections under its own subscription, and its part of the query's retained result, which
+/// names every row the page holds.
+pub(crate) fn synced(store: &EmbeddedStore, rows: usize) -> Result<(), StorageError> {
     let ids: Vec<String> = (0..rows).map(|at| hosted(NUMBER, internal(at))).collect();
-    let members = ids
-        .iter()
-        .map(|id| RemoteMember {
-            table: NOTES.to_owned(),
-            server_document_id: id.clone(),
-        })
-        .collect();
-    let projections = ids
-        .iter()
-        .enumerate()
-        .map(|(at, id)| AuthoritativeRow {
-            table: NOTES.to_owned(),
-            local_document_id: None,
-            server_document_id: id.clone(),
-            plain_hash: format!("{at:064x}"),
-            projection_hash: [u8::try_from(at % 251).unwrap_or(0); 32],
-            row: Some(note(id, at)),
-            logical_clock: Some(1.0),
-            received_time: 2_000,
-        })
-        .collect();
-    let result = ResultEntry {
-        key: "result:notes".to_owned(),
-        position: String::new(),
-        skeleton: Value::Array(vec![Value::Null; 10.min(rows)]),
-        rows: ids
+    for (page, chunk) in ids.chunks(100).enumerate() {
+        let members = chunk
             .iter()
-            .take(10)
-            .enumerate()
-            .map(|(at, id)| ResultRow {
-                path: format!("/{at}"),
+            .map(|id| RemoteMember {
                 table: NOTES.to_owned(),
-                row_id: id.clone(),
+                server_document_id: id.clone(),
             })
-            .collect(),
-        fields: Vec::new(),
-        members: Vec::new(),
-        skeleton_hash: [7; 32],
-    };
-    store.remote().page().write(RemotePageWrite {
-        subscription: "notes:list".to_owned(),
-        members,
-        projections,
-        files: Vec::new(),
-        received_time: 2_000,
-        results: vec![result],
-        kept: false,
-        observed: None,
-    })?;
+            .collect();
+        let projections = chunk
+            .iter()
+            .enumerate()
+            .map(|(at, id)| {
+                let at = page * 100 + at;
+                AuthoritativeRow {
+                    table: NOTES.to_owned(),
+                    local_document_id: None,
+                    server_document_id: id.clone(),
+                    plain_hash: format!("{at:064x}"),
+                    projection_hash: [u8::try_from(at % 251).unwrap_or(0); 32],
+                    row: Some(note(id, at)),
+                    logical_clock: Some(1.0),
+                    received_time: 2_000,
+                }
+            })
+            .collect();
+        let result = ResultEntry {
+            key: RESULT.to_owned(),
+            position: if page == 0 {
+                String::new()
+            } else {
+                format!("{page:04}")
+            },
+            skeleton: Value::Array(vec![Value::Null; chunk.len()]),
+            rows: chunk
+                .iter()
+                .enumerate()
+                .map(|(at, id)| ResultRow {
+                    path: format!("/{at}"),
+                    table: NOTES.to_owned(),
+                    row_id: id.clone(),
+                })
+                .collect(),
+            fields: Vec::new(),
+            members: Vec::new(),
+            skeleton_hash: [u8::try_from(page).unwrap_or(0); 32],
+        };
+        store.remote().page().write(RemotePageWrite {
+            subscription: format!("page:{:064x}", page + 1),
+            members,
+            projections,
+            files: Vec::new(),
+            received_time: 2_000,
+            results: vec![result],
+            kept: false,
+            observed: None,
+        })?;
+    }
     Ok(())
 }
 
@@ -369,7 +382,7 @@ fn state(store: &EmbeddedStore) -> Result<String, StorageError> {
         ));
     }
     out.push(format!("{:?}\n", store.fields().records()?));
-    out.push(format!("{:?}\n", store.result().read("result:notes")?));
+    out.push(format!("{:?}\n", store.result().read(RESULT)?));
     out.push(format!("{:?}\n", store.remote().envelope().list(64)?));
     out.push(format!(
         "{:?}\n",

@@ -24,6 +24,9 @@
 //! - `ties`: a search over rows equal in score and creation time orders them as Convex does
 //!   (`ties.rs`).
 //!
+//! - `bytes`: where 1,000 synced rows' bytes go, by keyspace and table; `tally <store>` the same
+//!   for a store another program left, each keyspace's share of `ROWS` rows (`bytes.rs`).
+//!
 //! - `migrate`: a schema change against a populated store, step by step, a power cut after each
 //!   step reopened (`migrate.rs`, `cut.rs`).
 //!
@@ -34,6 +37,7 @@
 
 #[path = "../../../sequence/examples/kinds/apps.rs"]
 mod apps;
+mod bytes;
 mod cut;
 mod deployment;
 mod device;
@@ -792,6 +796,14 @@ fn main() -> ExitCode {
         "scale" => scale::run(&dir),
         "ties" => ties::ties(&dir),
         "migrate" => migrate::run(&dir),
+        "bytes" => bytes::run(&dir),
+        "tally" => bytes::tally(
+            &dir.to_string_lossy(),
+            std::env::var("ROWS")
+                .ok()
+                .and_then(|rows| rows.parse().ok())
+                .unwrap_or(1),
+        ),
         _ => Err(StorageError::InvalidArgument(format!("no mode {mode}"))),
     };
     match result {

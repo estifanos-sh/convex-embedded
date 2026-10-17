@@ -875,7 +875,6 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
         | Table::ResultDigests
         | Table::MutationsByOwner
         | Table::DirtyHeadsBySeq
-        | Table::ProjectionsByServer
         | Table::MembershipsByRow
         | Table::IdMappingsByConvex
         | Table::IdMappingsDeletedByConvex

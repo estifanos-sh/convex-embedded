@@ -1,11 +1,11 @@
 //! What the store adopted from the server, per identity:
 //!
-//! - projections: `[Projections][identity][table][row]` → the row's head, with
-//!   `[ProjectionsByServer][identity][table][server id][row]` finding it by server id;
+//! - projections: `[Projections][identity][table][row]` → the row's head but its hosted id, which
+//!   the row's id mapping holds (`mappings`), as it finds the row by hosted id;
 //! - results: `[Results][identity][key]` → a retained query result, with
-//!   `[ResultsByMember][identity][table][server id][key]` → empty for each row it discloses.
+//!   `[ResultsByMember][identity][table][server id][part]` → empty for each row a part of it
+//!   discloses, the part its key (a packed field, [`Key::packed`]) and its position.
 
-use super::documents::{id_field, read_id};
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -13,12 +13,29 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::{RemoteMember, ResultEntry, ResultSince, RowHead};
 
+/// A retained result's part (`ResultEntry::part`, its key and any position after a NUL) as a
+/// key's last fields: the key packed, then the position as text.
+fn part_field(key: Key, part: &str) -> Key {
+    let (result, position) = part.split_once('\u{0}').unwrap_or((part, ""));
+    key.packed(result).text(position)
+}
+
+/// The part [`part_field`] wrote.
+fn read_part(fields: &mut super::key::Fields<'_>) -> Result<String, StorageError> {
+    let result = fields.packed()?;
+    let position = fields.text()?;
+    Ok(if position.is_empty() {
+        result
+    } else {
+        format!("{result}\u{0}{position}")
+    })
+}
+
 fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
         .text(&head.current_rev_id)
-        .packed(&head.server_document_id)
         .bytes(&head.projection_hash)
-        .opt_text(head.server_base.as_deref())
+        .opt_packed(head.server_base.as_deref())
         .int(head.updated_time)
         .real(head.logical_clock)
         .into_bytes()
@@ -35,6 +52,7 @@ fn digest(bytes: &[u8]) -> Result<crate::types::Digest, StorageError> {
 fn head_decode(
     table: &str,
     local_document_id: &str,
+    server_document_id: String,
     bytes: &[u8],
 ) -> Result<RowHead, StorageError> {
     let mut values = Values::new(bytes);
@@ -42,31 +60,25 @@ fn head_decode(
         table: table.to_owned(),
         local_document_id: local_document_id.to_owned(),
         current_rev_id: values.text()?,
-        server_document_id: values.packed()?,
+        server_document_id,
         projection_hash: digest(values.bytes()?)?,
-        server_base: values.opt_text()?,
+        server_base: values.opt_packed()?,
         updated_time: values.int()?,
         logical_clock: values.real()?,
     })
 }
 
-impl Keys<'_> {
-    fn projection_server_key(
-        &self,
-        identity: &str,
-        table: &str,
-        server_document_id: &str,
-        local_document_id: &str,
-    ) -> Result<Vec<u8>, StorageError> {
-        Ok(id_field(
-            self.tabled(Table::ProjectionsByServer, identity, table)?
-                .packed(server_document_id),
-            table,
-            local_document_id,
-        )
-        .into_bytes())
-    }
+/// A head's logical clock, its last column.
+fn head_clock(bytes: &[u8]) -> Result<f64, StorageError> {
+    let mut values = Values::new(bytes);
+    values.text_ref()?;
+    values.bytes()?;
+    values.opt_packed()?;
+    values.int()?;
+    values.real()
+}
 
+impl Keys<'_> {
     pub(crate) fn projection_read(
         &mut self,
         identity: &str,
@@ -74,9 +86,18 @@ impl Keys<'_> {
         local_document_id: &str,
     ) -> Result<Option<RowHead>, StorageError> {
         let key = self.rowed(Table::Projections, identity, table, local_document_id)?;
-        self.read(key.as_bytes())?
-            .map(|bytes| head_decode(table, local_document_id, &bytes))
-            .transpose()
+        let Some(bytes) = self.read(key.as_bytes())? else {
+            return Ok(None);
+        };
+        let server_document_id = self
+            .id_mapping_read(identity, table, local_document_id)?
+            .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+            .ok_or_else(|| StorageError::Decode {
+                expected: "the hosted id a projected row maps to",
+                index: 0,
+                got: "no mapping".to_owned(),
+            })?;
+        head_decode(table, local_document_id, server_document_id, &bytes).map(Some)
     }
 
     /// Hands the logical clock of each of `local_ids`' projections that exists to `visit`.
@@ -101,8 +122,8 @@ impl Keys<'_> {
         let mut failed = None;
         self.read_many(&borrowed, &mut |at, bytes| {
             let local_id = local_ids[order[at]];
-            match head_decode(table, local_id, bytes) {
-                Ok(head) => visit(local_id, head.logical_clock),
+            match head_clock(bytes) {
+                Ok(clock) => visit(local_id, clock),
                 Err(error) => failed = Some(error),
             }
         })?;
@@ -114,14 +135,6 @@ impl Keys<'_> {
         identity: &str,
         head: &RowHead,
     ) -> Result<(), StorageError> {
-        self.projection_delete(identity, &head.table, &head.local_document_id)?;
-        let index = self.projection_server_key(
-            identity,
-            &head.table,
-            &head.server_document_id,
-            &head.local_document_id,
-        )?;
-        self.write(index, Vec::new());
         let key = self
             .rowed(
                 Table::Projections,
@@ -144,55 +157,24 @@ impl Keys<'_> {
         let key = self
             .rowed(Table::Projections, identity, table, local_document_id)?
             .into_bytes();
-        // Only the server id is read, from the head's second column, borrowed where the engine
-        // keeps it.
-        let mut server = None;
-        let held = self.read_with(&key, &mut |bytes| {
-            let mut values = Values::new(bytes);
-            server = values.text_ref().and_then(|_| values.packed()).ok();
-        })?;
-        if !held {
-            return Ok(false);
+        let held = self.read_with(&key, &mut |_| {})?;
+        if held {
+            self.delete(key);
         }
-        let server = server.ok_or_else(|| StorageError::Decode {
-            expected: "projection head",
-            index: 0,
-            got: "a malformed record".to_owned(),
-        })?;
-        let index = self.projection_server_key(identity, table, &server, local_document_id)?;
-        self.delete(index);
-        self.delete(key);
-        Ok(true)
+        Ok(held)
     }
 
-    /// Every projection whose server id is `server_document_id`, by local id.
-    pub(crate) fn projections_by_server(
+    /// The projection of the row the live mapping of hosted id `server_document_id` names.
+    pub(crate) fn projection_by_server(
         &mut self,
         identity: &str,
         table: &str,
         server_document_id: &str,
-    ) -> Result<Vec<RowHead>, StorageError> {
-        let prefix = self
-            .tabled(Table::ProjectionsByServer, identity, table)?
-            .packed(server_document_id);
-        let mut local_ids = Vec::new();
-        self.range(
-            &prefix,
-            None,
-            lsm::Order::Asc,
-            usize::MAX,
-            &mut |mut fields, _| {
-                local_ids.push(read_id(&mut fields, table)?);
-                Ok(true)
-            },
-        )?;
-        let mut out = Vec::with_capacity(local_ids.len());
-        for local_id in &local_ids {
-            if let Some(head) = self.projection_read(identity, table, local_id)? {
-                out.push(head);
-            }
-        }
-        Ok(out)
+    ) -> Result<Option<RowHead>, StorageError> {
+        let Some(mapping) = self.id_mapping_by_convex(identity, table, server_document_id)? else {
+            return Ok(None);
+        };
+        self.projection_read(identity, table, &mapping.local_id)
     }
 
     fn result_key(&self, identity: &str, key: &str, position: &str) -> Result<Key, StorageError> {
@@ -439,9 +421,8 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let entry = self
             .tabled(Table::ResultsByMember, identity, &member.table)?
-            .packed(&member.server_document_id)
-            .text(key)
-            .into_bytes();
+            .packed(&member.server_document_id);
+        let entry = part_field(entry, key).into_bytes();
         if held {
             self.write(entry, Vec::new());
         } else {
@@ -467,7 +448,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             except.len() + 1,
             &mut |mut fields, _| {
-                let part = fields.text()?;
+                let part = read_part(&mut fields)?;
                 disclosed = !except.contains(&part);
                 Ok(!disclosed)
             },

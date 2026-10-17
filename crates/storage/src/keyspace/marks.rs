@@ -7,7 +7,7 @@ use super::names::Kind;
 use super::Keys;
 use crate::error::StorageError;
 
-const MARKS: u8 = 0x11;
+pub(crate) const MARKS: u8 = 0x11;
 
 /// A mark the store keeps per identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

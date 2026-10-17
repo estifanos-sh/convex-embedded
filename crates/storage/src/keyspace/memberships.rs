@@ -1,6 +1,7 @@
 //! Which rows each subscription holds: `[Memberships][identity][subscription][table][server id]`
 //! → the range the row was read under, and `[MembershipsByRow][identity][table][server id]
-//! [subscription]` → empty, so a row finds the subscriptions holding it.
+//! [subscription]` → empty, so a row finds the subscriptions holding it. A subscription is a
+//! packed field ([`Key::packed`]): a page's is its digest's bytes.
 
 use super::key::Key;
 use super::record::Record;
@@ -24,7 +25,9 @@ impl Keys<'_> {
         subscription: &str,
         member: &RemoteMember,
     ) -> Result<Key, StorageError> {
-        let key = self.keyed(Table::Memberships, identity, &[subscription])?;
+        let key = self
+            .scoped(Table::Memberships, identity)?
+            .packed(subscription);
         Ok(self
             .table_named(key, &member.table)?
             .packed(&member.server_document_id))
@@ -39,7 +42,7 @@ impl Keys<'_> {
         Ok(self
             .tabled(Table::MembershipsByRow, identity, &member.table)?
             .packed(&member.server_document_id)
-            .text(subscription))
+            .packed(subscription))
     }
 
     pub(crate) fn membership_write(
@@ -87,7 +90,9 @@ impl Keys<'_> {
         identity: &str,
         subscription: &str,
     ) -> Result<Vec<RemoteMember>, StorageError> {
-        let prefix = self.keyed(Table::Memberships, identity, &[subscription])?;
+        let prefix = self
+            .scoped(Table::Memberships, identity)?
+            .packed(subscription);
         let keys = &*self;
         let mut out = Vec::new();
         self.range(
@@ -114,7 +119,7 @@ impl Keys<'_> {
         let prefix = self.scoped(Table::Memberships, identity)?;
         let mut out: Vec<String> = Vec::new();
         loop {
-            let after = out.last().map(|last| prefix.clone().text(last).end());
+            let after = out.last().map(|last| prefix.clone().packed(last).end());
             let mut next = None;
             self.range(
                 &prefix,
@@ -122,7 +127,7 @@ impl Keys<'_> {
                 lsm::Order::Asc,
                 1,
                 &mut |mut fields, _| {
-                    next = Some(fields.text()?);
+                    next = Some(fields.packed()?);
                     Ok(false)
                 },
             )?;
@@ -151,7 +156,7 @@ impl Keys<'_> {
             lsm::Order::Asc,
             limit,
             &mut |mut fields, _| {
-                out.push(fields.text()?);
+                out.push(fields.packed()?);
                 Ok(true)
             },
         )?;
