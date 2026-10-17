@@ -3,6 +3,11 @@
 //! logarithm of them, where a list copied whole by each deletion cost every deletion before it.
 //! Each is counted on the allocator at `n` and `10n` deletions held in one memtable, and is flat
 //! when its allocations at `10n` are at most twice those at `n`.
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a harness: its output is its report"
+)]
 
 use std::ops::Bound;
 use std::process::ExitCode;

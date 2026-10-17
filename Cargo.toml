@@ -54,6 +54,13 @@ unreachable = "deny"
 unwrap_in_result = "deny"
 panic_in_result_fn = "deny"
 exit = "deny"
+# A library writes no output of its own, and Debug formatting is for failures, never a success
+# path (AGENTS.md "Size"). A harness's output is its report, so it waives the print lints.
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+use_debug = "deny"
+format_push_string = "deny"
 # Pedantic noise we don't care about.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"

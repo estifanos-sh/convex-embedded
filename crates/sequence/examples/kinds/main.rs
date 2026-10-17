@@ -11,7 +11,11 @@
 //!   kinds run` prints the same lines from the TypeScript port;
 //! - `ranges`, `dropcase`, `chains`, `hashes` (G9, G15; `gates.rs`) and `g18`, `g19`, `g20`,
 //!   `g21` (`costs.rs`) are the v2 engine's counted gates.
-
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a harness: its output is its report"
+)]
 #![expect(
     clippy::cast_precision_loss,
     reason = "a measurement harness: its sizes and counts stay far below 2^52"

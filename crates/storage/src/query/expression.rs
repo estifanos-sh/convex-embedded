@@ -433,13 +433,17 @@ impl fmt::Display for Shown<'_> {
     }
 }
 
+#[expect(
+    clippy::use_debug,
+    reason = "convex-backend's Display writes floats, strings and bytes with Debug, and a refusal keeps its words"
+)]
 fn show(value: &Value, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match value {
         Value::Null => f.write_str("null"),
         Value::Int64(n) => write!(f, "{n}"),
         Value::CommitTs => write!(f, "{}", i64::MAX),
         Value::Float64(n) => write!(f, "{n:?}"),
-        Value::Boolean(b) => write!(f, "{b:?}"),
+        Value::Boolean(b) => write!(f, "{b}"),
         Value::String(s) => write!(f, "{s:?}"),
         Value::Bytes(b) => write!(f, "b{:?}", STANDARD.encode(b)),
         Value::Array(items) => {

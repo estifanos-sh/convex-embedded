@@ -16,6 +16,7 @@
     clippy::panic,
     reason = "a bench harness: an engine that refuses a trace ends the race loudly"
 )]
+#![expect(clippy::print_stderr, reason = "a harness: its output is its report")]
 
 use std::fs;
 use std::process::ExitCode;

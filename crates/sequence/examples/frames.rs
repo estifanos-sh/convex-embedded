@@ -3,6 +3,7 @@
 //! each as `name hex`. `scripts/generate.ts` digests this output; `bench/walker.ts frames` prints
 //! the same lines from the TypeScript port, so a codec or digest the two ports part on shows as a
 //! line.
+#![expect(clippy::print_stdout, reason = "a harness: its output is its report")]
 
 use sequence::v2::{
     self, Content, EditForm, Interval, KeyedEdit, ListEdit, ListOp, MarkEdit, MarkOp, OpForm,

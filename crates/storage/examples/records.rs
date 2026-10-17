@@ -1,6 +1,7 @@
 //! The bytes every record codec writes for the store's samples (`storage::Samples`), which
 //! `node scripts/generate.ts` writes to `src/keyspace/records.txt` for the layout identity to
 //! digest.
+#![expect(clippy::print_stderr, reason = "a harness: its output is its report")]
 
 use std::io::Write as _;
 use std::process::ExitCode;

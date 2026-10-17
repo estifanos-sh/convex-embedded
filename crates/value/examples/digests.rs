@@ -1,5 +1,6 @@
 //! Prints every registered domain's digest over the fixed parts `node scripts/generate.ts` derives
 //! the fixtures from (`scripts/contract/digests.ts`), a line each: its name and its hex.
+#![expect(clippy::print_stdout, reason = "a harness: its output is its report")]
 use value::{Domain, Hasher, Hex, Keyed};
 
 const TEXT: &[u8] = b"convex-embedded";

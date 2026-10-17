@@ -33,6 +33,11 @@
 //! application (`apps::mutate`).
 //!
 //! `cargo run --release -p storage --example device -- <mode> [dir]`.
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a harness: its output is its report"
+)]
 
 #[path = "../../../sequence/examples/kinds/apps.rs"]
 mod apps;

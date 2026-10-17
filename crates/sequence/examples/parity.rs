@@ -9,6 +9,11 @@
 //! - `parity scale <dir>` holds the overrides quadratic's gate (`scale`).
 //!
 //! `packages/embedded/bench/walker.ts` is the TypeScript half; both must print the same lines.
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "a harness: its output is its report"
+)]
 
 use std::process::ExitCode;
 
