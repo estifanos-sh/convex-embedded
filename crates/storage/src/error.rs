@@ -130,6 +130,8 @@ impl StorageError {
     }
 
     /// This error after the rollback it forced, which either succeeded or compounds it.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn with_rollback(self, rollback: Result<(), Self>) -> Self {
         match (self, rollback) {
             (error, Ok(())) => error,

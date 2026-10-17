@@ -23,6 +23,8 @@ pub enum Error {
 }
 
 impl Error {
+    #[cold]
+    #[inline(never)]
     pub(crate) fn corrupt(what: &'static str, detail: impl Into<String>) -> Self {
         Self::Corrupt {
             what,

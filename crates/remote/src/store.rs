@@ -43,6 +43,8 @@ pub trait RemoteStore {
     fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()>;
 }
 
+#[cold]
+#[inline(never)]
 fn terminated() -> StorageError {
     StorageError::Unsatisfiable(
         "store job did not run: the store ended, or left the session's identity partition"

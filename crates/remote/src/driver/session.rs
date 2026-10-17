@@ -661,6 +661,8 @@ impl Session {
 }
 
 #[must_use]
+#[cold]
+#[inline(never)]
 pub(crate) fn function_result_error(function_name: &str, result: &FunctionResult) -> RemoteError {
     match result {
         FunctionResult::Value(_) => RemoteError::Protocol(format!(

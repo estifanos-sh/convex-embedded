@@ -1503,6 +1503,7 @@ fn range(
 }
 
 #[cold]
+#[inline(never)]
 fn decoded(what: &'static str) -> StorageError {
     StorageError::Decode {
         expected: what,

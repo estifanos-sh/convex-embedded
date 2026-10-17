@@ -164,6 +164,7 @@ impl Key {
 pub(crate) struct Fields<'a>(&'a [u8]);
 
 #[cold]
+#[inline(never)]
 fn corrupt(what: &'static str) -> StorageError {
     StorageError::Decode {
         expected: what,

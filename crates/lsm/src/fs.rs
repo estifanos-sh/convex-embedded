@@ -14,6 +14,8 @@ struct FsFile {
     file: fs::File,
 }
 
+#[cold]
+#[inline(never)]
 fn failed(name: &str, error: &std::io::Error) -> Error {
     Error::Io {
         file: name.to_owned(),

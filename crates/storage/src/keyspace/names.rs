@@ -87,6 +87,7 @@ fn reverse(kind: Kind) -> Key {
 }
 
 #[cold]
+#[inline(never)]
 fn corrupt() -> StorageError {
     StorageError::IncompatibleStore("a name's ordinal is malformed".to_owned())
 }

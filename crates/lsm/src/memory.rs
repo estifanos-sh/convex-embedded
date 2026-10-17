@@ -115,6 +115,8 @@ impl Io for MemoryIo {
 }
 
 impl MemoryFile {
+    #[cold]
+    #[inline(never)]
     fn missing(&self) -> Error {
         Error::Io {
             file: self.name.clone(),

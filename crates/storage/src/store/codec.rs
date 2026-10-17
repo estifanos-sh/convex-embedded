@@ -139,6 +139,8 @@ pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
     key.finish()
 }
 
+#[cold]
+#[inline(never)]
 pub(super) fn json_decode(got: &str) -> StorageError {
     StorageError::Decode {
         expected: "decodable JSON field",

@@ -1,0 +1,66 @@
+id: cold-error-constructor
+valid:
+  - |
+    impl Error {
+        #[cold]
+        #[inline(never)]
+        pub fn invalid(what: &str) -> Self {
+            Self::Invalid(what.to_owned())
+        }
+    }
+  - |
+    /// Every refusal the driver authors is built here.
+    #[cold]
+    /// What it refuses.
+    #[inline(never)]
+    fn refused(what: &str) -> StorageError {
+        StorageError::InvalidArgument(what.to_owned())
+    }
+  - |
+    impl From<Refusal> for Error {
+        fn from(error: Refusal) -> Self {
+            Self::Decode(error)
+        }
+    }
+  - |
+    impl Text {
+        pub fn new() -> Self {
+            Self { runs: Vec::new() }
+        }
+    }
+  - |
+    async fn exited(&self) -> RemoteError {
+        self.exit.wait().await
+    }
+  - "fn read(&self) -> Result<Value, StorageError> { self.value() }"
+invalid:
+  - |
+    fn failed(name: &str) -> lsm::Error {
+        lsm::Error::Io { file: name.to_owned(), detail: String::new() }
+    }
+  - |
+    impl Error {
+        pub(crate) fn corrupt(what: &'static str, detail: impl Into<String>) -> Self {
+            Self::Corrupt { what, detail: detail.into() }
+        }
+    }
+  - |
+    #[cold]
+    fn missing(id: &str) -> StorageError {
+        StorageError::Invariant(id.to_owned())
+    }
+  - |
+    #[inline(never)]
+    pub(crate) fn engine(error: lsm::Error) -> StorageError {
+        StorageError::Engine(error)
+    }
+  - |
+    #[cold]
+    #[inline(never)]
+    fn refused(what: &str) -> StorageError {
+        StorageError::InvalidArgument(what.to_owned())
+    }
+
+    fn missing(id: &str) -> StorageError {
+        StorageError::Invariant(id.to_owned())
+    }

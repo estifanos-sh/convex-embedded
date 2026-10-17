@@ -40,6 +40,8 @@ impl Fields {
         RemoteError::Protocol(format!("{what}: {name}: expected {expected}"))
     }
 
+    #[cold]
+    #[inline(never)]
     pub(crate) fn invalid(&self, name: &str, expected: &str) -> RemoteError {
         Self::refuse(self.what, name, expected)
     }

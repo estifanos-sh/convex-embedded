@@ -167,6 +167,8 @@ impl Settle {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn store_closed() -> napi::Error {
     napi::Error::from_reason("Store is closed")
 }
@@ -180,6 +182,8 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     clippy::needless_pass_by_value,
     reason = "passed as a fn item to Result::map_err, which hands over the error by value"
 )]
+#[cold]
+#[inline(never)]
 pub(crate) fn storage_error(e: StorageError) -> napi::Error {
     napi::Error::from_reason(format!("[convex-embedded:{}] {e}", e.code()))
 }

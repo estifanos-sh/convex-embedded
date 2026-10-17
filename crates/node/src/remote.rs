@@ -208,6 +208,8 @@ impl Lane {
     }
 }
 
+#[cold]
+#[inline(never)]
 pub(crate) fn remote_error(e: RemoteError) -> napi::Error {
     napi::Error::from_reason(Failure::from(e).0)
 }

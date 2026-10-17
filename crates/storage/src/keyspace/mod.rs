@@ -34,6 +34,7 @@ use crate::guarded::Guarded;
 /// An engine failure as the store answers it: a failed durable sync is indeterminate, and an
 /// engine it ended answers every later call as ended.
 #[cold]
+#[inline(never)]
 pub(crate) fn engine(error: lsm::Error) -> StorageError {
     match error {
         lsm::Error::Indeterminate | lsm::Error::Withdrawn => {

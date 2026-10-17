@@ -333,6 +333,8 @@ impl Driver {
 
     /// An engine error, ending the instance when the engine ended: a failed sync, not a
     /// withdrawn write.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn failed(&self, error: lsm::Error) -> StorageError {
         if matches!(
             error,

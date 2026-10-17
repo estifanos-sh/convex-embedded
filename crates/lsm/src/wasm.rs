@@ -43,6 +43,8 @@ fn integer(value: f64) -> Result<u64, Error> {
     Ok(value as u64)
 }
 
+#[cold]
+#[inline(never)]
 fn failed(what: &str) -> Error {
     Error::Io {
         file: "pool slot".to_owned(),

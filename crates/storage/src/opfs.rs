@@ -20,6 +20,8 @@ struct Handle(i32);
 /// The largest integer a JavaScript number holds exactly; offsets and sizes cross as numbers.
 const SAFE: u64 = (1 << 53) - 1;
 
+#[cold]
+#[inline(never)]
 fn failed(what: &str) -> lsm::Error {
     lsm::Error::Io {
         file: "OPFS pool file".to_owned(),
