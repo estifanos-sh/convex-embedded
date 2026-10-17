@@ -67,7 +67,6 @@ interface WatchSubscriber {
   runner: RunnerState;
   /** The answer last posted to the subscriber; a first answer is patched from nothing. */
   deliveredValue?: unknown;
-  pendingTimer?: ReturnType<typeof setTimeout>;
   pendingUpdate?: Extract<WorkerResponse, { op: "watch.patch" } | { op: "watch.value" }>;
   pendingValue?: unknown;
   remoteConfigured: boolean;
@@ -676,20 +675,14 @@ function enqueueWatchUpdate(
       ? { op: "watch.value", value, watchId: subscriber.watchId, ...at }
       : { op: "watch.patch", patch, watchId: subscriber.watchId, ...at };
   subscriber.runner.pending.add(subscriber);
-  if (subscriber.pendingTimer !== undefined) return;
-  subscriber.pendingTimer = setTimeout(() => {
-    subscriber.pendingTimer = undefined;
-    if (subscriber.runner.activeMutations > 0) return;
-    postWatchUpdate(subscriber);
-  }, 0);
+  if (subscriber.runner.activeMutations > 0) return;
+  postWatchUpdate(subscriber);
 }
 
-/** Posts the subscriber's held answer now, in place of its timer. */
+/** Posts the subscriber's held answer: at once, or once the mutations that held it settle. */
 function postWatchUpdate(subscriber: WatchSubscriber): void {
-  if (subscriber.pendingTimer !== undefined) clearTimeout(subscriber.pendingTimer);
   const update = subscriber.pendingUpdate;
   const deliveredValue = subscriber.pendingValue;
-  subscriber.pendingTimer = undefined;
   subscriber.pendingUpdate = undefined;
   subscriber.pendingValue = undefined;
   subscriber.runner.pending.delete(subscriber);
@@ -701,8 +694,6 @@ function postWatchUpdate(subscriber: WatchSubscriber): void {
 
 function clearPendingWatchUpdate(subscriber: WatchSubscriber | undefined): void {
   if (!subscriber) return;
-  if (subscriber.pendingTimer !== undefined) clearTimeout(subscriber.pendingTimer);
-  subscriber.pendingTimer = undefined;
   subscriber.pendingUpdate = undefined;
   subscriber.pendingValue = undefined;
   subscriber.runner.pending.delete(subscriber);

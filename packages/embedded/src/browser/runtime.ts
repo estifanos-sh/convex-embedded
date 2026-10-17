@@ -262,9 +262,6 @@ export class Worker {
       const runner = await new Setup<LocalRunner>(opened, {
         runner: async ({ schema: runnerSchema, remote }) =>
           new LocalRunner(bundle.modules, opened, runnerSchema, {
-            deferNotify: (run: () => void) => {
-              setTimeout(run, 0);
-            },
             localModules: bundle.localModules,
             moduleGraphHash: bundle.moduleGraphHash,
             manifest: bundle.manifest,

@@ -196,12 +196,8 @@ export class Watch {
   /** Each refused hosted result's refusal, which every watcher answering into it reports. */
   private readonly refusals = new Map<string, EmbeddedError>();
   private scopeIdentity: string | undefined;
-  private notifyQueued = false;
   /** How many changes the watchers have been notified of. */
   private notified = 0;
-  /** The sequence of the first change queued since the watchers were last judged. */
-  private queuedFrom = 0;
-  private queued = new Change();
   private remoteScopeWritten = false;
   private remoteScopeRefresh = 0;
   private remoteScopeVersion = 0;
@@ -315,15 +311,7 @@ export class Watch {
       this.owe(watcher);
     }
     this.changes.write({ change, source });
-    this.queued.add(change);
-    if (this.notifyQueued) return;
-    this.queuedFrom = this.sequence;
-    this.notifyQueued = true;
-    try {
-      this.core.defer(() => this.flush());
-    } catch {
-      queueMicrotask(() => this.flush());
-    }
+    this.flush(change, this.sequence);
   }
 
   /**
@@ -345,7 +333,7 @@ export class Watch {
   }
 
   private answered(): void {
-    if (this.notifyQueued || this.answering === this.waiting.length) return;
+    if (this.answering === this.waiting.length) return;
     const { oldest } = this.owed;
     for (let waiter = this.waiting[this.answering]; waiter !== undefined;) {
       if (oldest <= waiter.seq) break;
@@ -526,11 +514,7 @@ export class Watch {
     if (this.owed.pay(watcher)) queueMicrotask(() => this.answered());
   }
 
-  private flush(): void {
-    this.notifyQueued = false;
-    const from = this.queuedFrom;
-    const change = this.queued;
-    this.queued = new Change();
+  private flush(change: Change, from: number): void {
     if (!this.watchers.size || change.empty) {
       this.answered();
       return;

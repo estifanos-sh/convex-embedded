@@ -20,7 +20,6 @@ export type InvalidationKey = string;
 export type Stop = () => void;
 
 export interface CoreOptions {
-  deferNotify?(this: void, run: () => void): void;
   localModules?: LocalModuleMap;
   moduleGraphHash?: string;
   manifest?: RuntimeFunctionManifest;
@@ -50,7 +49,6 @@ export class Core {
   partition: string | undefined;
   readonly objects: Objects;
   readonly trace: Trace;
-  readonly defer: (run: () => void) => void;
   private queued: Promise<void> | null = null;
   // The store clock read once and advanced by the timer, so schedule times stay monotonic.
   private readonly anchor: { absolute: number; timer: number };
@@ -75,7 +73,6 @@ export class Core {
     );
     this.trace = options.trace ?? new Trace("runner");
     this.objects = new Objects(store.blob.url);
-    this.defer = options.deferNotify ?? ((run) => run());
     this.anchor = { absolute: store.clock.read(), timer: getTimerTime() };
   }
 
