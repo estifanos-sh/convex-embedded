@@ -26,6 +26,9 @@ pub enum StorageError {
     #[error("reserved column name: {0}")]
     ReservedColumn(String),
 
+    /// The store holds bytes this engine cannot read: a corrupt manifest, a missing contract or
+    /// generation, a record no codec decodes. It is preserved, and only a reset opens a store
+    /// here again (`docs/laws/errors.md`).
     #[error("incompatible store: {0}")]
     IncompatibleStore(String),
 
@@ -96,7 +99,7 @@ impl StorageError {
             Self::Inadmissible(..) => "EMBEDDED_INADMISSIBLE",
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
-            Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
+            Self::IncompatibleStore(_) | Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
             _ => "EMBEDDED_STORAGE",
         }
     }
