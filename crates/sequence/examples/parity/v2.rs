@@ -597,7 +597,9 @@ fn pages(store: &dyn Nodes, tops: &[Key]) -> Result<Vec<std::sync::Arc<Page>>, S
     Ok(out)
 }
 
-/// Replay the trace at `path` with the head's root read as `roots` says.
+/// Replay the trace at `path` with the head's root read as `roots` says. With `hold`, the first
+/// device types its first transaction and nothing more, its record in flight until the end, so
+/// its pin holds the floor every collection reads.
 fn run(
     path: &str,
     writers: usize,
@@ -605,6 +607,7 @@ fn run(
     roots: Roots,
     rich: bool,
     reclaims: u64,
+    hold: bool,
 ) -> Result<Race, String> {
     let text = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
     let loaded: Json = serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?;
@@ -612,6 +615,9 @@ fn run(
     let mut race = Race::new(writers, k, roots, rich, reclaims);
     for (at, txn) in txns.iter().enumerate() {
         let patches = txn["patches"].as_array().ok_or("a transaction's patches")?;
+        if hold && at % writers == 0 && at > 0 {
+            continue;
+        }
         race.author(at % writers, at as u64, patches)?;
     }
     race.drain()?;
@@ -665,12 +671,20 @@ pub(super) fn replay(
     reclaims: u64,
 ) -> Result<Json, String> {
     let started = Instant::now();
-    let mut race = run(path, writers, k, Roots::End, rich, reclaims)?;
+    let mut race = run(path, writers, k, Roots::End, rich, reclaims, false)?;
     let ms = started.elapsed().as_secs_f64() * 1e3;
     // A root read after every placement, at batch ends, or once at the end is one root: the view
     // projected over whatever changed since the last read.
-    let every = run(path, writers, k, Roots::Every, rich, reclaims)?;
-    let batches = run(path, writers, k, Roots::Batches(0x5eed), rich, reclaims)?;
+    let every = run(path, writers, k, Roots::Every, rich, reclaims, false)?;
+    let batches = run(
+        path,
+        writers,
+        k,
+        Roots::Batches(0x5eed),
+        rich,
+        reclaims,
+        false,
+    )?;
     let mut roots = Fnv(0x811c_9dc5);
     for (_, root) in &every.read {
         roots.bytes(root);
@@ -748,4 +762,18 @@ pub(super) fn replay(
         "converged": format!("{converged}/{writers}"),
         "ms": ms,
     }))
+}
+
+/// The trace at `path` typed by `writers` devices with `k` in flight while the first device holds
+/// the floor: the records placed, and the order's descents the head and every
+/// device took for them.
+pub(super) fn held(path: &str, writers: usize, k: usize) -> Result<(u64, u64), String> {
+    let race = run(path, writers, k, Roots::End, false, 0, true)?;
+    let reads = race.text.order.reads()
+        + race
+            .devices
+            .iter()
+            .map(|device| device.text.order.reads())
+            .sum::<u64>();
+    Ok((race.entries.len() as u64, reads))
 }

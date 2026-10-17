@@ -139,6 +139,18 @@ fn exhausted() -> StorageError {
     )
 }
 
+#[cold]
+#[inline(never)]
+fn crowded() -> StorageError {
+    StorageError::Inadmissible(
+        crate::types::Refusal::LimitExceeded,
+        format!(
+            "a record holds more than {} commands",
+            Limits::RECORD_COMMANDS
+        ),
+    )
+}
+
 /// `at` advanced by `by`, within `SAFE`.
 fn advance(at: u64, by: u64) -> Result<u64, StorageError> {
     at.checked_add(by)
@@ -658,7 +670,7 @@ impl Txn<'_> {
                 }
                 commands += edits.len();
                 if commands > Limits::RECORD_COMMANDS {
-                    return Err(exhausted());
+                    return Err(crowded());
                 }
                 let meta = held.meta();
                 let write = Write {

@@ -993,6 +993,48 @@ export class Simulation {
   }
 
   /**
+   * The quadratics audit's fourth item, held: `records` keystrokes typed offline and pushed in
+   * calls of `call` records, answering the bytes the calls read and wrote a record. A record's
+   * receipt is a document of its own, so a call costs its records, whatever their count.
+   */
+  static async receipts(records: number, call: number): Promise<{ read: number; written: number }> {
+    const simulation = new Simulation(1, 1);
+    await simulation.start();
+    await simulation.author(0, [[0, 0, "a"]]);
+    await simulation.drain();
+    const txns: Txn[] = Array.from({ length: records }, (_, at) => ({
+      patches: [[at + 1, 0, "b"]],
+    }));
+    const drained = await simulation.offline(0, txns, call);
+    const spent = new Spent();
+    for (const each of drained.calls) spent.add(each);
+    return {
+      read: Math.round(spent.bytesRead / drained.records),
+      written: Math.round(spent.bytesWritten / drained.records),
+    };
+  }
+
+  /**
+   * The quadratics audit's fifth item, held: a device pins the floor at the text's start while
+   * another pastes `size` characters, deletes every fourth, and types 40 keystrokes, each record
+   * its own batch; answers the documents a keystroke's batch reads. A drop's walk enters only subtrees
+   * holding a tombstone the floor lets it take, so a batch costs its path, whatever the deletions
+   * the floor holds.
+   */
+  static async tombstones(size: number): Promise<number> {
+    const simulation = new Simulation(2, 1);
+    await simulation.start();
+    await simulation.author(0, [[0, 0, "a".repeat(size)]]);
+    // A record's write is one hunk, so each tombstone is a record of its own.
+    for (let at = size - 4; at >= 0; at -= 4) await simulation.author(0, [[at, 1, ""]]);
+    const middle = Math.floor((size - size / 4) / 2);
+    const read = simulation.batch.documentsRead;
+    const batches = simulation.batches;
+    for (let at = 0; at < 40; at++) await simulation.author(0, [[middle + at, 0, "x"]]);
+    return +((simulation.batch.documentsRead - read) / (simulation.batches - batches)).toFixed(1);
+  }
+
+  /**
    * G8 as revised (D12, no stages): device 1 selects all of a text of `size` characters offline
    * while device 0 types `excluded` single characters inside it, each its own record and each
    * between two characters the selection holds; then device 1's delete is pushed and placed, its

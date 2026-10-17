@@ -75,7 +75,7 @@ pub(crate) struct Device {
     pub(crate) empty: u64,
 }
 
-fn schema() -> StoreSchema {
+pub(crate) fn schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
         tables: vec![TableDef {

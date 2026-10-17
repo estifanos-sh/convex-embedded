@@ -383,7 +383,11 @@ export class Race {
     return device;
   }
 
-  /** Replay the trace at `path` with the head's root read as `roots` says. */
+  /**
+   * Replay the trace at `path` with the head's root read as `roots` says. With `hold`, the first
+   * device types its first transaction and nothing more, its record in flight until the end, so
+   * its pin holds the floor every collection reads.
+   */
   static run(
     path: string,
     writers: number,
@@ -391,12 +395,31 @@ export class Race {
     roots: Roots,
     rich: boolean,
     reclaims: number,
+    hold = false,
   ): Race {
     const loaded = JSON.parse(readFileSync(path, "utf8")) as { readonly txns: readonly Txn[] };
     const race = new Race(writers, k, roots, rich, reclaims);
-    loaded.txns.forEach((txn, at) => race.author(at % writers, at, txn.patches));
+    loaded.txns.forEach((txn, at) => {
+      if (!hold || at % writers !== 0 || at === 0) race.author(at % writers, at, txn.patches);
+    });
     race.drain();
     return race;
+  }
+
+  /**
+   * The trace at `path` typed by `writers` devices with `k` in flight while the first holds the
+   * floor, as `parity.rs scale` types it: the records placed, and the order's descents the head
+   * and every device took for them.
+   */
+  static held(path: string, writers: number, k: number): { records: number; reads: number } {
+    const race = Race.run(path, writers, k, { kind: "end" }, false, 0, true);
+    return {
+      records: race.entries.length,
+      reads: race.devices.reduce(
+        (sum, device) => sum + device.text.order.reads,
+        race.text.order.reads,
+      ),
+    };
   }
 
   /** Every page the tops reach, from `store`, top first, each tree's subtrees last child first. */

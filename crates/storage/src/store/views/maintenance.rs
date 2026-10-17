@@ -29,6 +29,12 @@ pub struct MaintenanceStep {
 }
 
 impl Maintenance<'_> {
+    /// Entries the engine's scans stepped onto so far, deletions included: what a queue read from
+    /// its prefix rather than its front would multiply, counted for the store's gates.
+    pub fn steps(&self) -> u64 {
+        self.store.driver.steps()
+    }
+
     /// Asks the engine's maintenance machine for a step: the budget in frames of one step the
     /// host queues at the tail of its store jobs, or 0. A commit's wake hands out at most one
     /// step at a time; an idle host has no step queued, so its wake may always take one.

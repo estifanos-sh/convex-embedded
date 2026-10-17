@@ -312,9 +312,9 @@ impl Version {
         limit: usize,
         admit: Admit,
         visit: &mut dyn FnMut(&[u8], &[u8]),
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         if crossed(lower, upper) {
-            return Ok(());
+            return Ok(0);
         }
         let descending = order == Order::Desc;
         let mut readers: Vec<Reader> = self
@@ -333,17 +333,19 @@ impl Version {
             ranges.push(segment.ranges());
         }
         let mut visited = 0;
+        let mut stepped = 0;
         for item in Merge::new(sources, ranges, descending) {
             if visited >= limit {
                 break;
             }
             let item = item?;
+            stepped += 1;
             if let Some(value) = item.value() {
                 visit(item.key(), value);
                 visited += 1;
             }
         }
-        Ok(())
+        Ok(stepped)
     }
 }
 

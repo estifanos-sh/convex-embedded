@@ -27,6 +27,8 @@
  *   device of every `every`-th record taking a fresh writer under its root once it is placed (G2);
  * - `v2 drain <online> <records> <every> <call,...> <trace.json>...` types `online` records, then
  *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
+ * - `v2 scale <dir>` runs the quadratics audit's gates, each at `n` and `10n`, over the traces
+ *   `crates/sequence/examples/parity.rs scale <dir>` wrote (`walker/scale.ts`);
  * - `v2 transitive` pushes a record whose `B` folds one standing on a floor below its own base,
  *   after that one resolved, and answers whether it merged (§3.5);
  * - `v2 replace <records> <call> <trace.json>...` replaces a writer's fold cursor mid-drain and
@@ -63,6 +65,7 @@ import { Kinds3 } from "./walker/composite";
 import { LazyB } from "./walker/lazyb";
 import { Head } from "./walker/head";
 import { Race } from "./walker/v2";
+import { Scale } from "./walker/scale";
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
@@ -113,6 +116,10 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
       (calls ?? "").split(",").map(Number),
     ))
       process.stdout.write(`${JSON.stringify(row)}\n`);
+} else if (command === "v2" && rest[0] === "scale" && rest[1] !== undefined) {
+  const { lines, flat } = await Scale.run(rest[1]);
+  for (const line of lines) process.stdout.write(`${line}\n`);
+  if (!flat) process.exitCode = 1;
 } else if (command === "v2" && rest[0] === "transitive") {
   process.stdout.write(`${JSON.stringify(await Simulation.transitive())}\n`);
 } else if (command === "v2" && rest[0] === "replace" && rest.length > 3) {

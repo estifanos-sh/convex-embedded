@@ -23,6 +23,7 @@ use std::process::ExitCode;
 mod apps;
 mod costs;
 mod gates;
+mod scale;
 mod sim;
 
 use apps::{diverge, mutate};
@@ -30,6 +31,9 @@ use sequence::{Entry, Kind, Own, Record, Writer};
 use serde_json::{json, Value as Json};
 use sim::{field, short, Deployment, Device};
 use value::Value;
+
+#[global_allocator]
+static HEAP: heap::Heap = heap::Heap::new();
 
 type Fail = Box<dyn std::error::Error>;
 
@@ -414,6 +418,7 @@ fn main() -> ExitCode {
         Some("g19") => report(costs::lists()),
         Some("g20") => report(costs::trees()),
         Some("g21") => report(costs::churn()),
+        Some("scale") => report(scale::run()),
         _ => {
             eprintln!(
                 "usage: kinds script <kind> <seed> <steps> <writers> <out.json> | run <script.json>... | ranges | dropcase | chains | hashes [edits] | g18 [marks] | g19 | g20 | g21"

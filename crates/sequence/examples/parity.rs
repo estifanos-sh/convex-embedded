@@ -5,7 +5,8 @@
 //! - `parity generate <seed> <events> <writers> <out.json>` writes a concurrent history in the
 //!   concurrent-trace format: writers editing their own texts, catching up with the head or each
 //!   other at random, often inserting into the gap another writer is typing in, so concurrent
-//!   insertions meet in one gap. Its `endContent` is the head each edit also landed on.
+//!   insertions meet in one gap. Its `endContent` is the head each edit also landed on;
+//! - `parity scale <dir>` holds the overrides quadratic's gate (`scale`).
 //!
 //! `packages/embedded/bench/walker.ts` is the TypeScript half; both must print the same lines.
 
@@ -123,6 +124,33 @@ fn generate(seed: u64, events: u32, writers: usize, out: &str) -> Result<(), Str
     std::fs::write(out, trace.to_string()).map_err(|error| format!("{out}: {error}"))
 }
 
+/// The quadratics audit's sixth item, held: four writers typing with 8 records in flight while a
+/// fifth holds the floor with a record it never sends, so collection keeps every tombstone and the
+/// other writers' overrides stand on a floor that never moves, at `n` and `10n` events. A writer's
+/// branch reads only its own overrides past its pin, so the order's descents a record takes are
+/// flat when those at `10n` are at most twice those at `n`.
+fn scale(dir: &str) -> Result<(), String> {
+    let mut per = Vec::new();
+    for events in [2_000u32, 20_000] {
+        let path = format!("{dir}/scale-{events}.json");
+        generate(0x5eed, events, 5, &path)?;
+        let (records, reads) = v2::held(&path, 5, 8)?;
+        let records = records.max(1);
+        per.push(reads / records);
+        println!(
+            "scale overrides: events={events} records={records} reads={reads} reads a record={}",
+            reads / records
+        );
+    }
+    let flat = per[1] <= 2 * per[0].max(1);
+    println!("scale overrides: flat: {flat}");
+    if flat {
+        Ok(())
+    } else {
+        Err("scale overrides: not flat".to_owned())
+    }
+}
+
 fn run(arguments: &[String]) -> Result<(), String> {
     match arguments {
         [command, reclaims, every, rich, writers, k, traces @ ..]
@@ -163,6 +191,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        [command, dir] if command == "scale" => scale(dir),
         [command, seed, events, writers, out] if command == "generate" => {
             let number = |text: &str| text.parse::<u64>().map_err(|error| format!("{text}: {error}"));
             generate(
@@ -172,7 +201,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
                 out,
             )
         }
-        _ => Err("usage: parity v2 [reclaims <every>] [rich] <writers> <k> <trace.json>... | parity generate <seed> <events> <writers> <out.json>".to_owned()),
+        _ => Err("usage: parity v2 [reclaims <every>] [rich] <writers> <k> <trace.json>... | parity generate <seed> <events> <writers> <out.json> | parity scale <dir>".to_owned()),
     }
 }
 

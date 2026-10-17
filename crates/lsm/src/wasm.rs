@@ -285,19 +285,22 @@ pub(crate) unsafe extern "C" fn lsm_scan(
         } else {
             Order::Desc
         };
-        engine.pin()?.visit_over(
-            &Layer::default(),
-            (Bound::Included(lower), upper),
-            order,
-            limit as usize,
-            crate::Admit::Cache,
-            &mut |key, value| {
-                result.extend_from_slice(&length(key.len()).to_le_bytes());
-                result.extend_from_slice(key);
-                result.extend_from_slice(&length(value.len()).to_le_bytes());
-                result.extend_from_slice(value);
-            },
-        )
+        engine
+            .pin()?
+            .visit_over(
+                &Layer::default(),
+                (Bound::Included(lower), upper),
+                order,
+                limit as usize,
+                crate::Admit::Cache,
+                &mut |key, value| {
+                    result.extend_from_slice(&length(key.len()).to_le_bytes());
+                    result.extend_from_slice(key);
+                    result.extend_from_slice(&length(value.len()).to_le_bytes());
+                    result.extend_from_slice(value);
+                },
+            )
+            .map(drop)
     })
 }
 

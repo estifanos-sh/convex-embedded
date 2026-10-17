@@ -18,6 +18,9 @@
 //! - `cost`: a keystroke's allocations and time in the store's write, typing at a caret, at a
 //!   text's length, its marks (`RICH=1`) and with that many records pending.
 //!
+//! - `scale`: the paths the quadratics audit found growing with what the replica held, each at `n`
+//!   and `10n`, flat (`scale.rs`).
+//!
 //! - `ties`: a search over rows equal in score and creation time orders them as Convex does
 //!   (`ties.rs`).
 //!
@@ -32,6 +35,7 @@ mod deployment;
 mod device;
 mod kinds;
 mod memory;
+mod scale;
 mod ties;
 
 use std::path::{Path, PathBuf};
@@ -779,6 +783,7 @@ fn main() -> ExitCode {
         .into_iter()
         .try_for_each(|(size, keep)| cost(&dir, size, keep)),
         "memory" => memory::run(&dir),
+        "scale" => scale::run(&dir),
         "ties" => ties::ties(&dir),
         _ => Err(StorageError::InvalidArgument(format!("no mode {mode}"))),
     };

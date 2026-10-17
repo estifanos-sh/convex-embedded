@@ -1138,6 +1138,7 @@ dependencies = [
 name = "lsm"
 version = "0.0.0"
 dependencies = [
+ "heap",
  "libc",
  "thiserror 2.0.21",
  "value",

@@ -234,6 +234,11 @@ impl Driver {
         self.engine.options().step()
     }
 
+    /// Entries the engine's scans stepped onto so far, deletions included.
+    pub(crate) fn steps(&self) -> u64 {
+        self.engine.steps()
+    }
+
     pub(crate) fn generation(&self) -> i64 {
         self.generation.load(Ordering::Acquire)
     }

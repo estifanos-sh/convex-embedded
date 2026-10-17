@@ -44,14 +44,14 @@ impl Random {
     }
 }
 
-fn id(clock: u64) -> Id {
+pub(crate) fn id(clock: u64) -> Id {
     Id {
         writer: Writer::replica("costs typist"),
         clock,
     }
 }
 
-fn mark(
+pub(crate) fn mark(
     text: &mut Text,
     from: u64,
     to: u64,
@@ -195,12 +195,12 @@ impl Nodes for Counted {
     }
 }
 
-fn typist() -> Writer {
+pub(crate) fn typist() -> Writer {
     Writer::replica("costs typist")
 }
 
 /// One writer's record placed at the head as the sequencer places it, at `seq`.
-fn place(field: &mut Field, seq: u64, clock: u64, edits: &[Edit]) -> Result<(), String> {
+pub(crate) fn place(field: &mut Field, seq: u64, clock: u64, edits: &[Edit]) -> Result<(), String> {
     let placing = Placing {
         writer: typist(),
         base: seq - 1,
@@ -215,7 +215,7 @@ fn place(field: &mut Field, seq: u64, clock: u64, edits: &[Edit]) -> Result<(), 
         .map_err(|error| error.to_string())
 }
 
-fn edit(path: Vec<sequence::Step>, form: ListEdit) -> Vec<Edit> {
+pub(crate) fn edit(path: Vec<sequence::Step>, form: ListEdit) -> Vec<Edit> {
     vec![Edit {
         path,
         form: EditForm::List(form),

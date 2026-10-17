@@ -21,3 +21,6 @@ value = { workspace = true }
 # `F_BARRIERFSYNC`, which std does not expose: maintenance orders its writes with it.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = { workspace = true }
+
+[dev-dependencies]
+heap = { workspace = true }

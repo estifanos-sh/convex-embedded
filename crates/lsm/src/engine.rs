@@ -1,5 +1,5 @@
 use std::ops::Bound;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::cache::Cache;
@@ -132,6 +132,8 @@ pub struct Engine {
     current: Mutex<Arc<Version>>,
     /// Whether durability became unknown and the engine answers nothing more.
     ended: AtomicBool,
+    /// Entries scans stepped onto, live or deleted (`Engine::steps`).
+    steps: AtomicU64,
 }
 
 /// What steps write between publishes: the frozen log's fold and the merges under way, each
@@ -317,6 +319,7 @@ impl Engine {
             work: Mutex::new(Work::default()),
             current,
             ended: AtomicBool::new(false),
+            steps: AtomicU64::new(0),
             io,
         })
     }
@@ -431,6 +434,12 @@ impl Engine {
         let mut out = None;
         self.read_with(key, Admit::Cache, &mut |value| out = Some(value.to_vec()))?;
         Ok(out)
+    }
+
+    /// Entries every scan so far stepped onto, deletions included: a scan's cost, which grows
+    /// with the deletions it steps over until a merge drops them, counted for the store's gates.
+    pub fn steps(&self) -> u64 {
+        self.steps.load(Ordering::Relaxed)
     }
 
     /// Hands the live value of `key` to `visit`; answers whether there was one.
@@ -1350,8 +1359,16 @@ impl Transaction {
         admit: Admit,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
-        self.version()?
-            .visit_over(&self.overlay, (lower, upper), order, limit, admit, visit)
+        let stepped = self.version()?.visit_over(
+            &self.overlay,
+            (lower, upper),
+            order,
+            limit,
+            admit,
+            visit,
+        )?;
+        self.engine.steps.fetch_add(stepped, Ordering::Relaxed);
+        Ok(())
     }
 
     pub fn write(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
