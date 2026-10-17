@@ -47,9 +47,10 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   nothing. A mutation cannot run twice, so it holds the store's gate for its run (`store.gate`,
   `crates/storage/src/store/views/gate.rs`), taken behind every job already posted (on a native
   host on the calling thread when none is queued or running, under the serving lock every store
-  job runs under, `storage::Jobs::behind`, else as a store job; in the browser at once on the
-  worker's one thread, which runs every store call and every job, a job queued before it running
-  through the gate after the run) and before its handler's first read, since its reads answer on the calling thread from the last
+  job runs under, `storage::Jobs::behind`, else as a store job, so the calling thread never waits
+  on a job the store thread is running; in the browser at once on the worker's one thread, which
+  runs every store call and every job, a job queued before it running through the gate after the
+  run) and before its handler's first read, since its reads answer on the calling thread from the last
   commit and a job still running would land between them and its commit: the gate counts its
   holders, and every job the replication client posts (a pulled page, a settlement, a file it installs) waits behind it, in
   order, and runs once the last holder has committed or failed, however runs overlap. Every

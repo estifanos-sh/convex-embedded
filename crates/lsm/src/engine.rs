@@ -550,18 +550,33 @@ impl Engine {
     }
 
     /// One bounded step of about `budget` bytes of work, or of the debt when that is more, up to
-    /// the most a step does, so steps keep pace with commits queued ahead of them. It writes
-    /// holding only the work lock, and takes the state lock to read what it slices and to
-    /// publish what it finished.
+    /// the most a step does, so steps keep pace with commits queued ahead of them: the log's
+    /// zeros when it calls for them, then fold and merge work with what the budget leaves. It
+    /// writes the zeros under the state lock, so no frame lands among them, and the rest holding
+    /// only the work lock, taking the state lock to read what it slices and to publish what it
+    /// finished.
     pub(crate) fn step(&self, budget: usize) -> Result<Step, Error> {
         let mut work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
-        let (phase, budget) = {
+        let (phase, budget, reserved) = {
             let mut state = self.state()?;
             state.stepping = false;
+            let reserved = if self.reserving(&state) {
+                state.log.reserve(self.options.step())?;
+                self.options.step()
+            } else {
+                0
+            };
             let owed = usize::try_from(state.debt).unwrap_or(usize::MAX);
-            (state.phase, budget.max(owed.min(self.options.step())))
+            (
+                state.phase,
+                budget.max(owed.min(self.options.step())),
+                reserved,
+            )
         };
-        let stepped = self.stepped(&mut work, phase, budget);
+        let stepped = match budget.saturating_sub(reserved) {
+            0 => Ok(0),
+            left => self.stepped(&mut work, phase, left),
+        };
         let mut state = self.state()?;
         let result = match stepped {
             Err(Error::Indeterminate) => {
@@ -586,7 +601,7 @@ impl Engine {
                     self.cache.clear();
                 }
                 Ok(Step {
-                    work: done,
+                    work: done + reserved,
                     remaining: self.pending(&state),
                 })
             }
@@ -633,7 +648,19 @@ impl Engine {
         let planned = Self::planned(free).map_or(0, |end| {
             free[..end].iter().map(|segment| segment.work).sum()
         });
-        folding + merging + planned
+        let reserving = if self.reserving(state) {
+            self.options.step() as u64
+        } else {
+            0
+        };
+        folding + merging + planned + reserving
+    }
+
+    /// Whether the live log holds less than a step of zeros past its last frame: the step that
+    /// finds it so writes another step of them, so commits land in bytes the file already holds
+    /// between one and two steps ahead.
+    fn reserving(&self, state: &State) -> bool {
+        state.phase == Phase::Open && state.log.ahead() < self.options.step() as u64
     }
 
     /// Whether the file bound holds a fold back: the segments and merge outputs reach it and a

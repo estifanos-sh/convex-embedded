@@ -154,7 +154,8 @@ does no fold or merge work: it accrues debt in proportion to the bytes it append
 twice the store's levels (eight at least; twice that while a fold is under way and the log is past
 its backlog or the fold waits on the file bound), and steps pay it. Steps run one at a time under
 the engine's work lock, never the store's: a step slices its fold or merge holding that lock alone,
-and takes the state lock commits take only to read what it slices and to publish (a freeze of a log
+and takes the state lock commits take only to read what it slices, to write the log's zeros, and
+to publish (a freeze of a log
 past its backlog, or a finished segment named by a synced manifest, and the version readers pin),
 LevelDB's and RocksDB's compaction discipline, so a commit or a wake waits on a publish at most and
 a read on neither lock. A commit pays its share at once only as backpressure, while its log is past its
@@ -169,7 +170,14 @@ mobile library's) runs those idle steps itself between jobs, checking its queue 
 paces maintenance by a timer: the browser's `Recovery` issues each step the machine asks for as one
 store job behind those already queued, and one idle wake when a run of steps ends. Only a log past
 its backlog, or a close, calls for a fold: an idle wake runs work already under way or called for
-and never creates any. The log is synced only by a fence (`flush`, close, a FULL commit), and a
+and never creates any. A live log holding less than a step of zeros past its last frame calls for
+more: the next step writes a step of them (one write, under the state lock, so no frame lands
+among them, and no sync) as its work, its fold and merge taking what its budget leaves, and pays
+no debt with them, so a commit's frame lands in bytes the log's file already holds and never
+grows the file. Growing a file is a metadata transaction that APFS queues behind every other
+process's sync on the volume: measured with another process syncing, a frame that grows its file
+waits about 3 ms at the median and up to hundreds, one written into zeros the file holds about
+10 µs. Zeros never parse as a frame, and an open cuts them with any tail that holds none. The log is synced only by a fence (`flush`, close, a FULL commit), and a
 fence with nothing appended since the last sync syncs nothing, so one sync answers every fence of a
 drained queue. Maintenance only orders its writes (the log before the manifest naming the next, a
 segment before the manifest naming it, a manifest before the files it retires). A fold at the

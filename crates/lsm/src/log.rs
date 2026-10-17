@@ -15,6 +15,8 @@ const WINDOW: usize = 64 * 1024;
 pub(crate) struct Log {
     file: Arc<dyn File>,
     end: u64,
+    /// The bytes the file holds: its frames, then the zeros [`Self::reserve`] wrote past them.
+    held: u64,
     next: u64,
     /// The end the log was last synced to: a sync with nothing past it has nothing to make
     /// durable, so every fence after one sync, until the next commit, is answered by it. Nothing
@@ -118,6 +120,7 @@ impl Log {
         Ok(Self {
             file,
             end,
+            held: end,
             next,
             synced,
             window: Vec::new(),
@@ -132,12 +135,14 @@ impl Log {
             // A write that reports failure may have landed in part or whole, and a later sync
             // would make it durable behind the caller's back: cut it, or end the engine when even
             // the cut fails.
+            self.held = self.end;
             return Err(match self.file.truncate(self.end) {
                 Ok(()) => Error::Withdrawn,
                 Err(_) => Error::Indeterminate,
             });
         }
         self.end += (HEADER + size) as u64;
+        self.held = self.held.max(self.end);
         self.next += 1;
         if durable {
             self.sync()?;
@@ -199,6 +204,22 @@ impl Log {
         }
         *at += out.len() as u64;
         out.clear();
+        Ok(())
+    }
+
+    /// The zeros the file holds past the last frame.
+    pub(crate) const fn ahead(&self) -> u64 {
+        self.held - self.end
+    }
+
+    /// Writes `bytes` of zeros past what the file holds, in one write. A frame written into them
+    /// grows no file, which on APFS is a metadata transaction that waits behind every other
+    /// process's sync on the volume (milliseconds while any syncs, against microseconds for a
+    /// write the file already holds). Zeros never parse as a frame, so they need no sync and an
+    /// open cuts them as it cuts any tail that holds no frame.
+    pub(crate) fn reserve(&mut self, bytes: usize) -> Result<(), Error> {
+        self.file.write(self.held, &vec![0; bytes])?;
+        self.held += bytes as u64;
         Ok(())
     }
 

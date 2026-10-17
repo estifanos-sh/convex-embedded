@@ -53,12 +53,15 @@ impl Jobs {
     }
 
     /// Runs `work` on the calling thread when no job posted through these jobs is queued or
-    /// running, answering whether it did; the caller posts it as a job otherwise. A job posted
-    /// while `work` runs waits for it under the serving lock, so `work` stands exactly where a job
-    /// posted now would, behind every job posted before it and before every one after.
+    /// running, answering whether it did; the caller posts it as a job otherwise, so the calling
+    /// thread never waits on a job the store thread is running. A job posted while `work` runs
+    /// waits for it under the serving lock, so `work` stands exactly where a job posted now
+    /// would, behind every job posted before it and before every one after.
     pub fn behind(&self, work: &mut dyn FnMut(&EmbeddedStore)) -> bool {
         let posted = &self.store.posted;
-        let _serving = posted.serving.lock();
+        let Some(_serving) = posted.serving.try_lock() else {
+            return false;
+        };
         if posted.count.load(Ordering::SeqCst) > 0 {
             return false;
         }

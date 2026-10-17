@@ -817,6 +817,10 @@ export class Watch {
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
       return { value, cache: false, complete: true, local: true };
     }
+    // Every read here is a crossing to the store's thread: the one no other waits on goes out
+    // beside the rest.
+    const ahead = this.ahead(reads);
+    ahead.catch(() => undefined);
     const identity = await this.identityKey();
     const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
     const entry = key === undefined ? undefined : await this.retained(watcher, key);
@@ -826,7 +830,7 @@ export class Watch {
     }
     // A field the run read that holds the device's own record ahead of the deployment is an
     // optimistic edit, as a changed plain field is: the device shows its own write.
-    if (await this.ahead(reads)) return { value, cache: false, complete: true };
+    if (await ahead) return { value, cache: false, complete: true };
     const retained = new Retained(entry, store);
     const standing = await retained.stands(authority, visibleDocIds(value), core.mergeFields);
     watcher.coveredMemo = standing.covered ? entry.skeletonHash : undefined;
