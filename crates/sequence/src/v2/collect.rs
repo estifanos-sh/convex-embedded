@@ -9,6 +9,7 @@ use crate::error::Error;
 use crate::id::{Id, Writer};
 
 use super::frame::Override;
+use super::held::Held;
 use super::lane::Lane;
 use super::order::Order;
 use super::summary::Lazy;
@@ -181,20 +182,21 @@ impl Order {
     }
 
     /// The first dropped run at or past `from` a purge at `pin` may take (§8.3): dropped and
-    /// named at or below the pin, and no override carrying or naming it (FIX 3, `overridden`).
+    /// named at or below the pin, and no override carrying or naming it (FIX 3, `overrides`).
+    /// The descent enters only subtrees holding a run the pin has passed (`Summary::waits`).
     /// Answers its first id and length, and where the search goes on from.
     pub fn purgeable(
         &self,
         from: u64,
         pin: u64,
-        overridden: &std::collections::HashSet<Id>,
+        overrides: &Held<Override>,
     ) -> Result<Option<Purgeable>, Error> {
         let total = self.total();
         let Some(found) = self.find(
             from,
             total,
-            &|summary| summary.dropped > 0,
-            &|run| run.dropped.is_some(),
+            &|summary| summary.waits <= pin,
+            &|run| run.dropped.is_some_and(|dropped| dropped <= pin) && run.named <= pin,
             false,
         )?
         else {
@@ -205,32 +207,11 @@ impl Order {
             .ok_or_else(|| Error::mismatch("a dropped run past the order"))?;
         let len = spot.run.len - spot.offset;
         let first = spot.id();
-        let named = (0..len).any(|offset| overridden.contains(&first.add(offset)));
-        let ready = spot.run.dropped.is_some_and(|dropped| dropped <= pin)
-            && spot.run.named <= pin
-            && !named;
-        Ok(Some(if ready {
-            (found, Some((first, len)))
-        } else {
+        Ok(Some(if overrides.names(&first, len) {
             (found + u64::from(len), None)
+        } else {
+            (found, Some((first, len)))
         }))
-    }
-}
-
-impl Lane<'_> {
-    /// What the writers' overrides carry or name: no purge takes it (FIX 3).
-    #[must_use]
-    pub fn overridden(
-        overrides: &super::held::Held<super::frame::Override>,
-    ) -> std::collections::HashSet<Id> {
-        let mut out = std::collections::HashSet::new();
-        for held in overrides {
-            out.insert(held.first);
-            if let super::tag::Under::After(id) = held.under {
-                out.insert(id);
-            }
-        }
-        out
     }
 }
 
@@ -238,10 +219,9 @@ impl Text {
     /// Purge every dropped run no record standing at or past `pin` can read (§8.3): whether it
     /// purged any.
     pub fn purge(&mut self, pin: u64) -> Result<bool, Error> {
-        let overridden = Lane::overridden(&self.overrides);
         let mut at = 0;
         let mut purged = false;
-        while let Some((next, ready)) = self.order.purgeable(at, pin, &overridden)? {
+        while let Some((next, ready)) = self.order.purgeable(at, pin, &self.overrides)? {
             match ready {
                 Some((first, len)) => {
                     self.order.purge(&first, len)?;

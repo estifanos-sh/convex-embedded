@@ -64,16 +64,6 @@ export class Lane {
     return [new Held(OVERRIDE, overrides), new Held(MARK, marks)];
   }
 
-  /** What the writers' overrides carry or name, by id key: no purge takes it (FIX 3). */
-  static overridden(this: void, overrides: Iterable<Override>): Set<string> {
-    const out = new Set<string>();
-    for (const held of overrides) {
-      out.add(held.first.key);
-      if (held.under.kind === "after") out.add(held.under.id.key);
-    }
-    return out;
-  }
-
   constructor(private readonly held: Laned) {}
 
   /** `placing.writer`'s branch as the record reads it. */

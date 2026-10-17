@@ -27,6 +27,12 @@ export class Summary {
     public dropped = 0,
     /** The newest seq that took an item out, 0 when none. */
     public removed = 0,
+    /**
+     * The least seq a dropped run waits for before a purge may take it: its drop or its `named`
+     * watermark, the later; `Infinity` when none is dropped. A purge at a pin descends only where
+     * one is ready.
+     */
+    public waits = Number.POSITIVE_INFINITY,
   ) {}
 
   static of(run: Run): Summary {
@@ -44,6 +50,8 @@ export class Summary {
     this.depth = run.depth;
     this.dropped = run.dropped ?? 0;
     this.removed = run.removed;
+    this.waits =
+      run.dropped === undefined ? Number.POSITIVE_INFINITY : Math.max(run.dropped, run.named);
     return this;
   }
 
@@ -56,6 +64,7 @@ export class Summary {
     this.depth = other.depth;
     this.dropped = other.dropped;
     this.removed = other.removed;
+    this.waits = other.waits;
   }
 
   clone(): Summary {
@@ -67,6 +76,7 @@ export class Summary {
       this.depth,
       this.dropped,
       this.removed,
+      this.waits,
     );
   }
 
@@ -78,6 +88,7 @@ export class Summary {
     this.depth = Math.min(this.depth, other.depth);
     this.dropped = Math.max(this.dropped, other.dropped);
     this.removed = Math.max(this.removed, other.removed);
+    this.waits = Math.min(this.waits, other.waits);
   }
 
   write(out: Bytes): void {
@@ -88,6 +99,7 @@ export class Summary {
     out.u32(this.depth);
     out.count(this.dropped);
     out.count(this.removed);
+    out.count(this.waits === Number.POSITIVE_INFINITY ? 0 : this.waits);
   }
 
   static read(reader: Reader): Summary {
@@ -98,7 +110,18 @@ export class Summary {
     const newest = number();
     const depth = reader.u32();
     const dropped = number();
-    return new Summary(total, visible, undropped, newest, depth, dropped, number());
+    const removed = number();
+    const waits = number();
+    return new Summary(
+      total,
+      visible,
+      undropped,
+      newest,
+      depth,
+      dropped,
+      removed,
+      waits === 0 ? Number.POSITIVE_INFINITY : waits,
+    );
   }
 
   static sum(parts: Iterable<Summary>): Summary {
@@ -126,6 +149,7 @@ export class Summary {
       this.newest = 0;
     }
     if (this.depth !== DEEPEST) this.depth = shifted(this.depth, lazy.shift);
+    if (this.waits !== Number.POSITIVE_INFINITY) this.waits = Math.max(this.waits, lazy.named);
   }
 }
 

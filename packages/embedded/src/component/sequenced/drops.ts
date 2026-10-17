@@ -1,6 +1,5 @@
 import type { Id, Writer } from "../../sequence/id";
 import { Collect } from "../../sequence/v2/collect";
-import type { Run } from "../../sequence/v2/run";
 import type { Text } from "../../sequence/v2/text";
 
 /**
@@ -109,15 +108,9 @@ export class Drops {
    */
   static purge(this: void, text: Text, floor: number): number {
     const order = text.order;
-    const held: Id[] = [];
-    for (const override of text.overrides) {
-      held.push(override.first);
-      if (override.under.kind === "after") held.push(override.under.id);
-    }
-    const holds = (run: Run) => held.some((id) => run.offset(id) !== undefined);
     // A writer's frame reaches down to its overrides' floors, below the field's floor for a writer
     // that stood below it (§8.3): a run dropped past the lowest of them may still be read through.
-    const reach = Math.min(floor, ...Array.from(text.overrides, (override) => override.pin));
+    const reach = Math.min(floor, text.overrides.least());
     let stays = 0;
     let at = 0;
     for (;;) {
@@ -132,7 +125,11 @@ export class Drops {
       const spot = order.seek(found);
       if (spot === undefined) break;
       const { run } = spot;
-      if ((run.dropped ?? floor) <= reach && run.named <= floor && !holds(run)) {
+      if (
+        (run.dropped ?? floor) <= reach &&
+        run.named <= floor &&
+        !text.overrides.names(run.first, run.len)
+      ) {
         Collect.purge(order, spot.id, run.len);
         at = found;
       } else {

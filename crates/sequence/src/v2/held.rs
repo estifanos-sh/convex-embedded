@@ -8,7 +8,7 @@
 //! floor is below every later one's, so the least floor past any seq is the first of them past
 //! it, and each step of the fixpoint is one search, whatever the writer holds above the floor.
 
-use crate::id::Writer;
+use crate::id::{Id, Writer};
 use crate::shared::{Map as _, Sorted};
 
 /// What a container holds per writer: its writer and the seq it was placed at.
@@ -17,6 +17,8 @@ pub trait Track: Copy {
     fn seq(&self) -> u64;
     /// The floor of the record that placed it.
     fn pin(&self) -> u64;
+    /// The ids it carries or names, which no purge takes while it stands (FIX 3).
+    fn names(&self) -> [Option<Id>; 2];
     /// The same entry, its writer `writer`.
     #[must_use]
     fn with(self, writer: Writer) -> Self;
@@ -30,6 +32,8 @@ pub struct Held<T> {
     entries: Sorted<Key, T>,
     /// Each writer's suffix minima by `pin`: their pins rise with their keys.
     minima: Sorted<Key, T>,
+    /// The ids the entries carry or name, each with how many do.
+    named: Sorted<Id, u32>,
     len: usize,
     next: u64,
 }
@@ -39,6 +43,7 @@ impl<T> Default for Held<T> {
         Self {
             entries: Sorted::default(),
             minima: Sorted::default(),
+            named: Sorted::default(),
             len: 0,
             next: 0,
         }
@@ -57,6 +62,7 @@ impl<T: Track> Held<T> {
         self.entries.insert(key, held);
         self.next += 1;
         self.len += 1;
+        self.name(&held, 1);
         if last {
             loop {
                 let top = self
@@ -72,6 +78,31 @@ impl<T: Track> Held<T> {
         } else {
             self.minimize(writer);
         }
+    }
+
+    /// Count `held`'s names `by` more (`1`) or fewer (`-1`).
+    fn name(&mut self, held: &T, by: i32) {
+        for id in held.names().into_iter().flatten() {
+            let count = self
+                .named
+                .below(&id)
+                .filter(|(at, _)| *at == id)
+                .map_or(0, |(_, count)| count);
+            match count.checked_add_signed(by) {
+                Some(0) | None => self.named.remove(&id, &id),
+                Some(count) => self.named.insert(id, count),
+            }
+        }
+    }
+
+    /// Whether an entry carries or names any of the ids `first..first + len`.
+    #[must_use]
+    pub fn names(&self, first: &Id, len: u32) -> bool {
+        len > 0
+            && self
+                .named
+                .below(&first.add(len - 1))
+                .is_some_and(|(at, _)| at >= *first)
     }
 
     const fn low(writer: Writer) -> Key {
@@ -161,6 +192,9 @@ impl<T: Track> Held<T> {
             self.entries.remove(&low, &high);
             self.minima.remove(&low, &high);
             self.len -= out.len();
+            for held in &out {
+                self.name(held, -1);
+            }
         }
         out
     }
@@ -176,6 +210,7 @@ impl<T: Track> Held<T> {
             self.entries.insert((to, held.seq(), self.next), held);
             self.next += 1;
             self.len += 1;
+            self.name(&held, 1);
         }
         self.minimize(to);
     }
@@ -191,6 +226,7 @@ impl<T: Track> FromIterator<T> for Held<T> {
                 .insert((held.writer(), held.seq(), out.next), held);
             out.next += 1;
             out.len += 1;
+            out.name(&held, 1);
         }
         for writer in writers {
             out.minimize(writer);

@@ -20,6 +20,8 @@ import { Starts } from "../starts";
 import { type At, type Index, type Kind, type Slot, Tree } from "../tree";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
+import type { Override } from "./frame";
+import type { Held } from "./held";
 import { Pack } from "./pack";
 import { Run } from "./run";
 import { BUDGET, Key, type Locator, Need, type Nodes, Position } from "./store";
@@ -616,19 +618,20 @@ export class Order {
 
   /**
    * The first dropped run at or past `from` a purge at `pin` may take (§8.3): dropped and named at
-   * or below the pin, and no override carrying or naming it (FIX 3, `overridden`, by id key).
-   * Answers where the search goes on from, and the run's first id and length when it may.
+   * or below the pin, and no override carrying or naming it (FIX 3, `overrides`). The descent
+   * enters only subtrees holding a run the pin has passed (`Summary.waits`). Answers where the
+   * search goes on from, and the run's first id and length when it may.
    */
   purgeable(
     from: number,
     pin: number,
-    overridden: ReadonlySet<string>,
+    overrides: Held<Override>,
   ): readonly [number, readonly [Id, number] | undefined] | undefined {
     const found = this.find(
       from,
       this.total,
-      (summary) => summary.dropped > 0,
-      (run) => run.dropped !== undefined,
+      (summary) => summary.waits <= pin,
+      (run) => run.dropped !== undefined && run.dropped <= pin && run.named <= pin,
       false,
     );
     if (found === undefined) return undefined;
@@ -637,12 +640,7 @@ export class Order {
       throw new EmbeddedInvariantError("sequence: a dropped run past the order");
     const len = spot.run.len - spot.offset;
     const first = spot.id;
-    let named = false;
-    for (let offset = 0; offset < len && !named; offset++)
-      named = overridden.has(first.add(offset).key);
-    const dropped = spot.run.dropped;
-    const ready = dropped !== undefined && dropped <= pin && spot.run.named <= pin && !named;
-    return ready ? [found, [first, len]] : [found + len, undefined];
+    return overrides.names(first, len) ? [found + len, undefined] : [found, [first, len]];
   }
 
   /** Every run in order, each with the tags over it applied: a whole-tree walk. */

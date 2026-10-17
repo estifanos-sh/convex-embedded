@@ -20,6 +20,10 @@ pub struct Summary {
     pub dropped: u64,
     /// The newest seq that took an item out, 0 when none.
     pub removed: u64,
+    /// The least seq a dropped run waits for before a purge may take it: its drop or its `named`
+    /// watermark, the later; `u64::MAX` when none is dropped. A purge at a pin descends only
+    /// where one is ready.
+    pub waits: u64,
 }
 
 /// Tags pending over a whole subtree.
@@ -43,6 +47,7 @@ impl Summary {
         depth: u32::MAX,
         dropped: 0,
         removed: 0,
+        waits: u64::MAX,
     };
 
     #[must_use]
@@ -57,6 +62,9 @@ impl Summary {
             depth: run.depth,
             dropped: run.dropped.unwrap_or(0),
             removed: run.removed(),
+            waits: run
+                .dropped
+                .map_or(u64::MAX, |dropped| dropped.max(run.named)),
         }
     }
 
@@ -68,6 +76,7 @@ impl Summary {
         self.depth = self.depth.min(other.depth);
         self.dropped = self.dropped.max(other.dropped);
         self.removed = self.removed.max(other.removed);
+        self.waits = self.waits.min(other.waits);
     }
 
     #[must_use]
@@ -95,6 +104,9 @@ impl Summary {
         }
         if self.depth != u32::MAX {
             self.depth = shifted(self.depth, lazy.shift);
+        }
+        if self.waits != u64::MAX {
+            self.waits = self.waits.max(lazy.named);
         }
         self
     }
@@ -152,6 +164,11 @@ impl Summary {
         out.u32(self.depth);
         out.u64(self.dropped);
         out.u64(self.removed);
+        out.u64(if self.waits == u64::MAX {
+            0
+        } else {
+            self.waits
+        });
     }
 
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
@@ -163,6 +180,10 @@ impl Summary {
             depth: reader.u32()?,
             dropped: reader.u64()?,
             removed: reader.u64()?,
+            waits: match reader.u64()? {
+                0 => u64::MAX,
+                waits => waits,
+            },
         })
     }
 }

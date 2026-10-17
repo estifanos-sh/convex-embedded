@@ -1103,10 +1103,9 @@ export class List {
     let purged = false;
     for (let slot = 0; slot < this.#lists.length; slot++) {
       const held = this.#lists.get(slot);
-      const overridden = Lane.overridden(held.overrides);
       let at = 0;
       for (;;) {
-        const found = this.#lists.get(slot).order.purgeable(at, pin, overridden);
+        const found = this.#lists.get(slot).order.purgeable(at, pin, held.overrides);
         if (found === undefined) break;
         const [next, ready] = found;
         at = next;

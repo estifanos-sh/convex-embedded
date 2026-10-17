@@ -1453,13 +1453,11 @@ impl List {
     pub fn collect(&mut self, pin: u64) -> Result<bool, Error> {
         let mut purged = false;
         for slot in 0..self.lists.len() {
-            let (overridden, parent) = {
-                let held = &self.lists[slot];
-                (Lane::overridden(&held.overrides), held.parent)
-            };
+            let parent = self.lists[slot].parent;
             let mut at = 0;
             loop {
-                let found = self.lists[slot].order.purgeable(at, pin, &overridden)?;
+                let held = &self.lists[slot];
+                let found = held.order.purgeable(at, pin, &held.overrides)?;
                 let Some((next, ready)) = found else { break };
                 at = next;
                 if let Some((first, len)) = ready {

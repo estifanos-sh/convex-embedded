@@ -48,6 +48,14 @@ impl Track for Override {
         self.pin
     }
 
+    fn names(&self) -> [Option<Id>; 2] {
+        let under = match self.under {
+            Under::After(id) => Some(id),
+            Under::Start => None,
+        };
+        [Some(self.first), under]
+    }
+
     fn with(self, writer: Writer) -> Self {
         Self { writer, ..self }
     }

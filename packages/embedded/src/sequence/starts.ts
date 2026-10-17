@@ -140,6 +140,14 @@ export class Starts {
     return out;
   }
 
+  /** The last key at or before `key`. */
+  below(key: number): number | undefined {
+    const bucket = this.#buckets[this.#bucket(key)];
+    if (bucket === undefined) return undefined;
+    const slot = above(bucket.keys, key);
+    return slot === 0 ? undefined : bucket.keys[slot - 1];
+  }
+
   /** The leaf of the last span starting at or before `key`. */
   floor(key: number): number | undefined {
     const bucket = this.#buckets[this.#bucket(key)];

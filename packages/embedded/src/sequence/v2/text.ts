@@ -559,11 +559,10 @@ export class Text {
 
   /** Purge every dropped run no record standing at or past `pin` can read (§8.3): whether it purged any. */
   purge(pin: number): boolean {
-    const overridden = Lane.overridden(this.overrides);
     let at = 0;
     let purged = false;
     for (;;) {
-      const found = this.order.purgeable(at, pin, overridden);
+      const found = this.order.purgeable(at, pin, this.overrides);
       if (found === undefined) return purged;
       const [next, ready] = found;
       if (ready === undefined) at = next;

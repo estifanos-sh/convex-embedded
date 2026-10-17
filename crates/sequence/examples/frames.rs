@@ -744,6 +744,7 @@ fn main() {
         out.u32(1);
         out.u64(0);
         out.u64(0);
+        out.u64(0);
         out.byte(0);
         out.byte(0);
         out.u64(4);

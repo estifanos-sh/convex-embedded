@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::v2::lane::Lane;
-use sequence::v2::{Hashes, Mint, OpForm, Placing, Roots, Tag, Text, Under, FOLD};
+use sequence::v2::{Hashes, Mint, OpForm, Placing, Roots, Tag, Text, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
 
@@ -782,46 +782,7 @@ impl Shared {
     /// its contraction would re-parent; every later one stands past both. The descent visits
     /// only subtrees holding dropped runs, which are few once each is purged.
     fn purge(text: &mut Text, pin: u64) -> Result<(), StorageError> {
-        let mut overridden = BTreeSet::new();
-        for held in &text.overrides {
-            overridden.insert(held.first);
-            if let Under::After(id) = held.under {
-                overridden.insert(id);
-            }
-        }
-        let order = &mut text.order;
-        let mut at = 0;
-        loop {
-            let total = order.total();
-            let Some(found) = order
-                .find(
-                    at,
-                    total,
-                    &|summary| summary.dropped > 0,
-                    &|run| run.dropped.is_some(),
-                    false,
-                )
-                .map_err(engine)?
-            else {
-                return Ok(());
-            };
-            let spot = order
-                .seek(found)
-                .map_err(engine)?
-                .ok_or_else(|| broken("a dropped run past the order"))?;
-            let len = spot.run.len - spot.offset;
-            let first = spot.id();
-            let named = (0..len).any(|offset| overridden.contains(&first.add(offset)));
-            let ready = spot.run.dropped.is_some_and(|dropped| dropped <= pin)
-                && spot.run.named <= pin
-                && !named;
-            if ready {
-                order.purge(&first, len).map_err(engine)?;
-                at = found;
-            } else {
-                at = found + u64::from(len);
-            }
-        }
+        text.purge(pin).map(|_| ()).map_err(engine)
     }
 
     /// One canonical entry on the canonical version.

@@ -123,6 +123,10 @@ impl Track for Mark {
         self.seq
     }
 
+    fn names(&self) -> [Option<Id>; 2] {
+        [None, None]
+    }
+
     fn with(self, writer: Writer) -> Self {
         Self { writer, ..self }
     }

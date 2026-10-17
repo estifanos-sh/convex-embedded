@@ -10,7 +10,8 @@
  * and each step of the fixpoint is one search, whatever the writer holds above the floor.
  * `crates/sequence/src/v2/held.rs` is the same.
  */
-import type { Writer } from "../id";
+import type { Id, Writer } from "../id";
+import { Starts } from "../starts";
 import type { Override } from "./frame";
 import type { Mark } from "./text";
 
@@ -20,6 +21,8 @@ export interface Track<T> {
   seq(held: T): number;
   /** The floor of the record that placed it. */
   pin(held: T): number;
+  /** The ids it carries or names, which no purge takes while it stands (FIX 3). */
+  names(held: T): readonly (Id | undefined)[];
   /** The same entry, its writer `writer`. */
   with(held: T, writer: Writer): T;
 }
@@ -27,19 +30,53 @@ export interface Track<T> {
 /** A list of entries a caller reads whole: an array, or a container's index. */
 export type Listed<T> = Iterable<T> & { readonly length: number };
 
-export const OVERRIDE: Track<Override> = {
-  writer: (held) => held.writer,
-  seq: (held) => held.placed.seq,
-  pin: (held) => held.pin,
-  with: (held, writer) => ({ ...held, writer }),
-};
+class Overrides implements Track<Override> {
+  writer(held: Override): Writer {
+    return held.writer;
+  }
 
-export const MARK: Track<Mark> = {
-  writer: (held) => held.writer,
-  seq: (held) => held.seq,
-  pin: (held) => held.seq,
-  with: (held, writer) => ({ ...held, writer }),
-};
+  seq(held: Override): number {
+    return held.placed.seq;
+  }
+
+  pin(held: Override): number {
+    return held.pin;
+  }
+
+  names(held: Override): readonly (Id | undefined)[] {
+    return [held.first, held.under.kind === "after" ? held.under.id : undefined];
+  }
+
+  with(held: Override, writer: Writer): Override {
+    return { ...held, writer };
+  }
+}
+
+class Marked implements Track<Mark> {
+  writer(held: Mark): Writer {
+    return held.writer;
+  }
+
+  seq(held: Mark): number {
+    return held.seq;
+  }
+
+  pin(held: Mark): number {
+    return held.seq;
+  }
+
+  names(): readonly (Id | undefined)[] {
+    return [];
+  }
+
+  with(held: Mark, writer: Writer): Mark {
+    return { ...held, writer };
+  }
+}
+
+export const OVERRIDE: Track<Override> = new Overrides();
+
+export const MARK: Track<Mark> = new Marked();
 
 interface List<T> {
   readonly writer: Writer;
@@ -55,6 +92,8 @@ export class Held<T> implements Iterable<T> {
   #lists = new Map<string, List<T>>();
   #owner: object = {};
   #length = 0;
+  /** The ids the entries carry or name, by writer: each clock with how many do. */
+  #named = new Map<string, Starts>();
 
   constructor(
     private readonly track: Track<T>,
@@ -66,6 +105,7 @@ export class Held<T> implements Iterable<T> {
       list.entries.splice(this.#above(list.entries, this.track.seq(held)), 0, held);
       touched.add(list);
       this.#length += 1;
+      this.#name(held, 1);
     }
     for (const list of touched) this.#minimize(list);
   }
@@ -78,6 +118,7 @@ export class Held<T> implements Iterable<T> {
     const out = new Held(this.track);
     out.#lists = new Map(this.#lists);
     out.#length = this.#length;
+    out.#named = new Map(Array.from(this.#named, ([writer, starts]) => [writer, starts.clone()]));
     this.#owner = {};
     return out;
   }
@@ -108,6 +149,7 @@ export class Held<T> implements Iterable<T> {
     const at = this.#above(list.entries, seq);
     list.entries.splice(at, 0, held);
     this.#length += 1;
+    this.#name(held, 1);
     if (at < list.entries.length - 1) {
       this.#minimize(list);
       return;
@@ -143,6 +185,7 @@ export class Held<T> implements Iterable<T> {
     list.entries = list.entries.slice(count);
     list.minima = list.minima.slice(this.#above(list.minima, seq));
     this.#length -= count;
+    for (const held of out) this.#name(held, -1);
     if (list.entries.length === 0) this.#lists.delete(writer.hex);
     return out;
   }
@@ -155,9 +198,38 @@ export class Held<T> implements Iterable<T> {
     for (const held of moved) {
       const renamed = this.track.with(held, to);
       list.entries.splice(this.#above(list.entries, this.track.seq(renamed)), 0, renamed);
+      this.#name(renamed, 1);
     }
     this.#length += moved.length;
     this.#minimize(list);
+  }
+
+  /** The least floor any entry was placed on; `Infinity` when none stands. */
+  least(): number {
+    let out = Number.POSITIVE_INFINITY;
+    for (const list of this.#lists.values()) {
+      const first = list.minima[0];
+      if (first !== undefined) out = Math.min(out, this.track.pin(first));
+    }
+    return out;
+  }
+
+  /** Whether an entry carries or names any of the ids `first..first + len`. */
+  names(first: Id, len: number): boolean {
+    const below = this.#named.get(first.writer.hex)?.below(first.clock + len - 1);
+    return len > 0 && below !== undefined && below >= first.clock;
+  }
+
+  /** Count `held`'s names `by` more (`1`) or fewer (`-1`). */
+  #name(held: T, by: number): void {
+    for (const id of this.track.names(held)) {
+      if (id === undefined) continue;
+      let starts = this.#named.get(id.writer.hex);
+      if (starts === undefined) this.#named.set(id.writer.hex, (starts = new Starts()));
+      const count = (starts.below(id.clock) === id.clock ? (starts.floor(id.clock) ?? 0) : 0) + by;
+      if (count > 0) starts.set(id.clock, count);
+      else starts.unfile(id.clock, id.clock);
+    }
   }
 
   /** `writer`'s list to change: copied first when a clone may still read it. */
