@@ -77,6 +77,7 @@ pub(crate) enum Table {
     FieldView = 82,
     FieldGone = 83,
     FieldSteps = 84,
+    Fronts = 85,
 }
 
 impl Table {
@@ -90,7 +91,7 @@ impl Table {
     ];
 
     /// Every table a generation holds.
-    pub(crate) const GENERATION: [Self; 46] = [
+    pub(crate) const GENERATION: [Self; 47] = [
         Self::Meta,
         Self::MutationsByOwner,
         Self::Mutations,
@@ -137,6 +138,7 @@ impl Table {
         Self::FieldPending,
         Self::FieldPins,
         Self::FieldSteps,
+        Self::Fronts,
     ];
 
     /// The device's field store (`crate::fields`): every table a collaborative field, its
@@ -361,6 +363,24 @@ impl Keys<'_> {
         admit: lsm::Admit,
         visit: &mut Visit<'_>,
     ) -> Result<(), StorageError> {
+        self.range_from(prefix, prefix.as_bytes(), after, order, limit, admit, visit)
+    }
+
+    /// [`Self::range_as`] over the entries under `prefix` at or past `floor`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "range_as and the floor it starts at"
+    )]
+    pub(crate) fn range_from(
+        &self,
+        prefix: &Key,
+        floor: &[u8],
+        after: Option<&[u8]>,
+        order: lsm::Order,
+        limit: usize,
+        admit: lsm::Admit,
+        visit: &mut Visit<'_>,
+    ) -> Result<(), StorageError> {
         let end = prefix.end();
         let skip = prefix.as_bytes().len();
         let mut resume = after.map(<[u8]>::to_vec);
@@ -368,18 +388,14 @@ impl Keys<'_> {
         let mut outcome: Result<bool, StorageError> = Ok(true);
         while left > 0 {
             let (lower, upper) = match (&resume, order) {
-                (Some(at), lsm::Order::Asc) => (
+                (Some(at), lsm::Order::Asc) if at.as_slice() >= floor => (
                     Bound::Excluded(at.as_slice()),
                     Bound::Excluded(end.as_slice()),
                 ),
-                (Some(at), lsm::Order::Desc) => (
-                    Bound::Included(prefix.as_bytes()),
-                    Bound::Excluded(at.as_slice()),
-                ),
-                (None, _) => (
-                    Bound::Included(prefix.as_bytes()),
-                    Bound::Excluded(end.as_slice()),
-                ),
+                (Some(at), lsm::Order::Desc) => {
+                    (Bound::Included(floor), Bound::Excluded(at.as_slice()))
+                }
+                (_, _) => (Bound::Included(floor), Bound::Excluded(end.as_slice())),
             };
             let batch = left.min(BATCH);
             let mut got = 0usize;

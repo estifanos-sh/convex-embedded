@@ -246,10 +246,14 @@ impl Txn<'_> {
         let budget = self.driver.step_bytes();
         let page = self
             .driver
-            .keys(&mut |keys| keys.holds_page(generation, None, budget))?;
+            .keys(&mut |keys| keys.holds_page(generation, None, None, budget))?;
         let count = page.len();
         for (identity, storage_id) in &page {
             self.file_release(generation, identity, storage_id)?;
+        }
+        if let Some((identity, storage_id)) = page.last() {
+            self.driver
+                .keys(&mut |keys| keys.holds_past(generation, identity, storage_id))?;
         }
         Ok((count, count > 0))
     }
@@ -259,16 +263,19 @@ impl Txn<'_> {
         let budget = self.driver.step_bytes();
         let generations = self.driver.keys(&mut |keys| keys.hold_generations())?;
         for generation in generations {
+            let mut after: Option<String> = None;
             loop {
-                let page = self
-                    .driver
-                    .keys(&mut |keys| keys.holds_page(generation, Some(identity), budget))?;
-                if page.is_empty() {
+                let page = self.driver.keys(&mut |keys| {
+                    let from = after.as_deref().map(|storage_id| (identity, storage_id));
+                    keys.holds_page(generation, Some(identity), from, budget)
+                })?;
+                let Some((_, last)) = page.last() else {
                     break;
-                }
+                };
                 for (_, storage_id) in &page {
                     self.file_release(generation, identity, storage_id)?;
                 }
+                after = Some(last.clone());
             }
         }
         Ok(())

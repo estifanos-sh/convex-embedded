@@ -4,6 +4,7 @@
 //! [subscription]` → empty, so a file finds the pages holding it.
 
 use super::counts::Count;
+use super::fronts::Queue;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -226,6 +227,11 @@ impl Keys<'_> {
 
     /// An upload's place in claim order. One holding a receipt comes first: its reservation is
     /// its replica's one open reservation, which the next reservation would retire.
+    /// `identity`'s uploads in claim order.
+    fn uploads_by_claim(&self, identity: &str) -> Result<Queue, StorageError> {
+        Ok(self.queue(self.scoped(Table::UploadsByCreated, identity)?))
+    }
+
     fn upload_order_key(
         &self,
         identity: &str,
@@ -253,7 +259,8 @@ impl Keys<'_> {
             upload.created_time,
             &upload.local_storage_id,
         )?;
-        self.write(entry, Vec::new());
+        let queue = self.uploads_by_claim(identity)?;
+        self.queue_write(&queue, entry, Vec::new())?;
         let key = self.upload_key(identity, &upload.local_storage_id)?;
         self.write(key, upload_encode(upload));
         self.count_add(identity, Count::Uploads, 1)
@@ -270,8 +277,9 @@ impl Keys<'_> {
                 held.receipt.is_none(),
                 held.created_time,
                 storage_id,
-            );
-            self.delete(entry?);
+            )?;
+            let queue = self.uploads_by_claim(identity)?;
+            self.queue_delete(&queue, entry)?;
             let key = self.upload_key(identity, storage_id);
             self.delete(key?);
             self.count_add(identity, Count::Uploads, -1)?;
@@ -286,13 +294,13 @@ impl Keys<'_> {
         identity: &str,
         visit: &mut dyn FnMut(PendingUpload) -> bool,
     ) -> Result<(), StorageError> {
-        let prefix = self.scoped(Table::UploadsByCreated, identity)?;
+        let queue = self.uploads_by_claim(identity)?;
         let mut after: Option<Vec<u8>> = None;
         loop {
             let mut ids = Vec::new();
             let mut last = None;
-            self.range(
-                &prefix,
+            self.queue_range(
+                &queue,
                 after.as_deref(),
                 lsm::Order::Asc,
                 64,
@@ -375,8 +383,7 @@ impl Keys<'_> {
     }
 
     pub(crate) fn upload_has(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let prefix = self.scoped(Table::Uploads, identity)?;
-        self.held(&prefix)
+        Ok(self.count_read(identity, Count::Uploads)? > 0)
     }
 
     /// Deletes the upload `owner` holds claimed; answers whether it did.
@@ -393,6 +400,10 @@ impl Keys<'_> {
             self.upload_delete(identity, storage_id)?;
         }
         Ok(claimed)
+    }
+
+    fn downloads(&self, identity: &str) -> Result<Queue, StorageError> {
+        Ok(self.queue(self.scoped(Table::Downloads, identity)?))
     }
 
     fn download_key(&self, identity: &str, storage_id: &str) -> Result<Vec<u8>, StorageError> {
@@ -417,14 +428,14 @@ impl Keys<'_> {
         download: &PendingDownload,
     ) -> Result<(), StorageError> {
         let key = self.download_key(identity, &download.local_storage_id)?;
-        self.write(key, download_encode(download));
-        Ok(())
+        let queue = self.downloads(identity)?;
+        self.queue_write(&queue, key, download_encode(download))
     }
 
     /// Whether any hosted file of `identity` waits for its bytes.
     pub(crate) fn download_has(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let prefix = self.scoped(Table::Downloads, identity)?;
-        self.held(&prefix)
+        let queue = self.downloads(identity)?;
+        self.queue_held(&queue)
     }
 
     pub(crate) fn download_delete(
@@ -432,9 +443,9 @@ impl Keys<'_> {
         identity: &str,
         storage_id: &str,
     ) -> Result<(), StorageError> {
-        let key = self.download_key(identity, storage_id);
-        self.delete(key?);
-        Ok(())
+        let key = self.download_key(identity, storage_id)?;
+        let queue = self.downloads(identity)?;
+        self.queue_delete(&queue, key)
     }
 
     /// Up to `limit` downloads of `identity` past the download `after`, by local storage id.
@@ -444,13 +455,13 @@ impl Keys<'_> {
         after: Option<&str>,
         limit: usize,
     ) -> Result<Vec<PendingDownload>, StorageError> {
-        let prefix = self.scoped(Table::Downloads, identity)?;
+        let queue = self.downloads(identity)?;
         let after = after
             .map(|storage_id| self.download_key(identity, storage_id))
             .transpose()?;
         let mut downloads = Vec::new();
-        self.range(
-            &prefix,
+        self.queue_range(
+            &queue,
             after.as_deref(),
             lsm::Order::Asc,
             limit,

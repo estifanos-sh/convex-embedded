@@ -188,10 +188,10 @@ impl Keys<'_> {
         let mut held = 0usize;
         match kind {
             None => {
-                let prefix = self.origin_generation(generation);
+                let queue = Self::queue_at(self.origin_generation(generation), generation);
                 let keys = &*self;
-                self.range(
-                    &prefix,
+                self.queue_range(
+                    &queue,
                     None,
                     lsm::Order::Asc,
                     usize::MAX,
@@ -232,6 +232,11 @@ impl Keys<'_> {
         }
         for (identity, held, record_key) in &doomed {
             self.origin_delete(generation, identity, *held, record_key)?;
+        }
+        if let (None, Some((identity, held, record_key))) = (kind, doomed.last()) {
+            let last = self.origin_key(generation, identity, *held, record_key)?;
+            let queue = Self::queue_at(self.origin_generation(generation), generation);
+            self.queue_past(&queue, last.as_bytes());
         }
         Ok(doomed.len())
     }

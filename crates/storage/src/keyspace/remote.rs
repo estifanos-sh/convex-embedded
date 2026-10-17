@@ -13,6 +13,7 @@
 //!   every held page has answered at or after `at` without it.
 
 use super::counts::Count;
+use super::fronts::Queue;
 use super::key::Key;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -108,7 +109,8 @@ impl Keys<'_> {
         self.remote_delete(identity, watermark)?;
         if row.envelope.is_some() {
             let entry = self.envelope_key(identity, row.commit_seq, watermark)?;
-            self.write(entry, Vec::new());
+            let queue = self.envelopes(identity)?;
+            self.queue_write(&queue, entry, Vec::new())?;
             self.count_add(identity, Count::Envelopes, 1)?;
         }
         let key = self.watermark_key(identity, watermark)?.into_bytes();
@@ -123,14 +125,19 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         if let Some(held) = self.remote_read(identity, watermark)? {
             if held.envelope.is_some() {
-                let entry = self.envelope_key(identity, held.commit_seq, watermark);
-                self.delete(entry?);
+                let entry = self.envelope_key(identity, held.commit_seq, watermark)?;
+                let queue = self.envelopes(identity)?;
+                self.queue_delete(&queue, entry)?;
                 self.count_add(identity, Count::Envelopes, -1)?;
             }
         }
         let key = self.watermark_key(identity, watermark)?.into_bytes();
         self.delete(key);
         Ok(())
+    }
+
+    fn envelopes(&self, identity: &str) -> Result<Queue, StorageError> {
+        Ok(self.queue(self.scoped(Table::RemoteEnvelopes, identity)?))
     }
 
     fn envelope_key(
@@ -152,10 +159,10 @@ impl Keys<'_> {
         identity: &str,
         limit: usize,
     ) -> Result<Vec<Vec<u8>>, StorageError> {
-        let prefix = self.scoped(Table::RemoteEnvelopes, identity)?;
+        let queue = self.envelopes(identity)?;
         let mut entries = Vec::new();
-        self.range(
-            &prefix,
+        self.queue_range(
+            &queue,
             None,
             lsm::Order::Asc,
             limit,
@@ -183,9 +190,9 @@ impl Keys<'_> {
 
     /// The highest commit sequence a queued push envelope holds, or 0.
     pub(crate) fn remote_seq_high(&mut self, identity: &str) -> Result<i64, StorageError> {
-        let prefix = self.scoped(Table::RemoteEnvelopes, identity)?;
+        let queue = self.envelopes(identity)?;
         let mut high = 0;
-        self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
+        self.queue_range(&queue, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             high = fields.ordinal()?.cast_signed();
             Ok(false)
         })?;
@@ -379,6 +386,10 @@ impl Keys<'_> {
         })
     }
 
+    fn settled(&self, identity: &str) -> Result<Queue, StorageError> {
+        Ok(self.queue(self.scoped(Table::RemoteSettled, identity)?))
+    }
+
     fn settled_key(
         &self,
         identity: &str,
@@ -398,8 +409,8 @@ impl Keys<'_> {
         hosted: &str,
     ) -> Result<(), StorageError> {
         let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
-        self.write(key, Vec::new());
-        Ok(())
+        let queue = self.settled(identity)?;
+        self.queue_write(&queue, key, Vec::new())
     }
 
     pub(crate) fn settled_delete(
@@ -410,8 +421,8 @@ impl Keys<'_> {
         hosted: &str,
     ) -> Result<(), StorageError> {
         let key = self.settled_key(identity, at, table, hosted)?.into_bytes();
-        self.delete(key);
-        Ok(())
+        let queue = self.settled(identity)?;
+        self.queue_delete(&queue, key)
     }
 
     /// The settled rows written strictly before `through`, oldest first, at most `limit` of them.
@@ -421,11 +432,11 @@ impl Keys<'_> {
         through: i64,
         limit: usize,
     ) -> Result<Vec<(i64, String, String)>, StorageError> {
-        let prefix = self.scoped(Table::RemoteSettled, identity)?;
+        let queue = self.settled(identity)?;
         let keys = &*self;
         let mut out = Vec::new();
-        self.range(
-            &prefix,
+        self.queue_range(
+            &queue,
             None,
             lsm::Order::Asc,
             limit,
@@ -443,7 +454,7 @@ impl Keys<'_> {
 
     /// Whether any settled row waits under `identity`.
     pub(crate) fn settled_any(&mut self, identity: &str) -> Result<bool, StorageError> {
-        let prefix = self.scoped(Table::RemoteSettled, identity)?;
-        self.held(&prefix)
+        let queue = self.settled(identity)?;
+        self.queue_held(&queue)
     }
 }

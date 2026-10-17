@@ -8,6 +8,7 @@ pub(crate) mod content;
 pub(crate) mod counts;
 pub(crate) mod documents;
 pub(crate) mod fields;
+pub(crate) mod fronts;
 pub(crate) mod key;
 pub(crate) mod ledger;
 pub(crate) mod mappings;

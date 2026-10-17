@@ -3,7 +3,7 @@
 //! job of a device-only function is also indexed under `[local by state]`, so a device that
 //! replicates finds the jobs it runs without passing the deployment's.
 
-use super::key::Key;
+use super::fronts::Queue;
 use super::record::{Record, Values};
 use super::table::Table;
 use super::Keys;
@@ -67,31 +67,19 @@ impl Keys<'_> {
     }
 
     /// The prefix of the jobs in `state`: every job's, or with `local` only the device's own.
-    fn schedule_state_prefix(
+    /// The jobs in `state`, by due time and then id, of the device's own with `local`.
+    fn schedule_state(
         &self,
         identity: &str,
         state: &str,
         local: bool,
-    ) -> Result<Key, StorageError> {
+    ) -> Result<Queue, StorageError> {
         let table = if local {
             Table::SchedulesLocalByState
         } else {
             Table::SchedulesByState
         };
-        self.keyed(table, identity, &[state])
-    }
-
-    fn schedule_index_key(
-        &self,
-        identity: &str,
-        job: &ScheduledJob,
-        local: bool,
-    ) -> Result<Vec<u8>, StorageError> {
-        Ok(self
-            .schedule_state_prefix(identity, job.state.as_str(), local)?
-            .int(job.due_time)
-            .text(&job.job_id)
-            .into_bytes())
+        Ok(self.queue(self.keyed(table, identity, &[state])?))
     }
 
     fn schedule_index(
@@ -114,11 +102,17 @@ impl Keys<'_> {
             if local && !job.local() {
                 continue;
             }
-            let key = self.schedule_index_key(identity, job, local)?;
+            let queue = self.schedule_state(identity, job.state.as_str(), local)?;
+            let key = queue
+                .prefix
+                .clone()
+                .int(job.due_time)
+                .text(&job.job_id)
+                .into_bytes();
             if write {
-                self.write(key, Vec::new());
+                self.queue_write(&queue, key, Vec::new())?;
             } else {
-                self.delete(key);
+                self.queue_delete(&queue, key)?;
             }
         }
         Ok(())
@@ -181,9 +175,9 @@ impl Keys<'_> {
         identity: &str,
         local: bool,
     ) -> Result<Option<i64>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING, local)?;
+        let queue = self.schedule_state(identity, ScheduledState::PENDING, local)?;
         let mut next = None;
-        self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             next = Some(fields.int()?);
             Ok(false)
         })?;
@@ -213,10 +207,10 @@ impl Keys<'_> {
         owner: [u8; 16],
         local: bool,
     ) -> Result<Vec<ScheduledJob>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::RUNNING, local)?;
+        let queue = self.schedule_state(identity, ScheduledState::RUNNING, local)?;
         let mut ids = Vec::new();
-        self.range(
-            &prefix,
+        self.queue_range(
+            &queue,
             None,
             lsm::Order::Asc,
             usize::MAX,
@@ -247,9 +241,9 @@ impl Keys<'_> {
         owner: [u8; 16],
         local: bool,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        let prefix = self.schedule_state_prefix(identity, ScheduledState::PENDING, local);
+        let queue = self.schedule_state(identity, ScheduledState::PENDING, local)?;
         let mut due = None;
-        self.range(&prefix?, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
+        self.queue_range(&queue, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
             if fields.int()? <= now_ms {
                 due = Some(fields.text()?);
             }

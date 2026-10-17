@@ -13,6 +13,7 @@
 //! A content entry's holder count is exactly the holds naming it, a body exists exactly while
 //! its content entry does, and an arena's live bytes are exactly what its bodies span.
 
+use super::fronts::Queue;
 use super::names::Kind;
 use super::record::{Record, Values};
 use super::table::Table;
@@ -307,27 +308,45 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// The first holds under `generation`, and `identity` when it names one, up to `bytes` worth
-    /// of them and at least one when any remains, each as its identity and storage id.
+    /// The holds of a generation being dropped, which nothing holds a file under again: its
+    /// release drains them in key order.
+    fn holds_dropped(&self, generation: i64) -> Queue {
+        Self::queue_at(self.table(Table::FileHolds).int(generation), generation)
+    }
+
+    /// The first holds under `generation` past the hold `after` (an identity and storage id), and
+    /// under `identity` when it names one, up to `bytes` worth of them and at least one when any
+    /// remains, each as its identity and storage id. Under no identity, the generation is being
+    /// dropped and they start past the last its release took ([`Self::holds_past`]).
     pub(crate) fn holds_page(
         &mut self,
         generation: i64,
         identity: Option<&str>,
+        after: Option<(&str, &str)>,
         bytes: usize,
     ) -> Result<Vec<(String, String)>, StorageError> {
         let mut prefix = self.table(Table::FileHolds).int(generation);
         if let Some(identity) = identity {
             prefix = prefix.ordinal(self.ordinal(Kind::Identity, identity)?);
         }
+        let after = after
+            .map(|(identity, storage_id)| self.hold_key(generation, identity, storage_id))
+            .transpose()?;
+        let floor = match identity {
+            Some(_) => prefix.as_bytes().to_vec(),
+            None => self.queue_front(&self.holds_dropped(generation))?,
+        };
         let named = identity.map(str::to_owned);
         let keys = &*self;
         let mut out = Vec::new();
         let mut held = 0usize;
-        self.range(
+        self.range_from(
             &prefix,
-            None,
+            &floor,
+            after.as_deref(),
             lsm::Order::Asc,
             usize::MAX,
+            lsm::Admit::Cache,
             &mut |mut fields, value| {
                 let identity = match &named {
                     Some(identity) => identity.clone(),
@@ -340,6 +359,20 @@ impl Keys<'_> {
             },
         )?;
         Ok(out)
+    }
+
+    /// Moves the release of dropped `generation`'s holds past the hold of `identity` and
+    /// `storage_id`, which it released with every hold before it.
+    pub(crate) fn holds_past(
+        &mut self,
+        generation: i64,
+        identity: &str,
+        storage_id: &str,
+    ) -> Result<(), StorageError> {
+        let key = self.hold_key(generation, identity, storage_id)?;
+        let queue = self.holds_dropped(generation);
+        self.queue_past(&queue, &key);
+        Ok(())
     }
 
     /// Every generation some hold is under.

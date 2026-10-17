@@ -883,6 +883,10 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
             }
         }
         Table::FileHolders => keys.file_holder_write(IDENTITY, "subscription", "hosted")?,
+        Table::Fronts => {
+            keys.settled_write(IDENTITY, 1, TABLE, "front")?;
+            keys.settled_delete(IDENTITY, 1, TABLE, "front")?;
+        }
         Table::FieldMeta
         | Table::FieldOrder
         | Table::FieldView
