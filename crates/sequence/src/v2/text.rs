@@ -274,9 +274,10 @@ impl<'a> Piece<'a> {
                 let (cut, taken) = rest
                     .char_indices()
                     .nth(usize::try_from(room).unwrap_or(usize::MAX))
-                    .map_or((rest.len(), rest.chars().count() as u64), |(byte, _)| {
-                        (byte, room)
-                    });
+                    .map_or_else(
+                        || (rest.len(), rest.chars().count() as u64),
+                        |(byte, _)| (byte, room),
+                    );
                 text.push_str(&rest[..cut]);
                 if let Some((_, len)) = open.as_mut() {
                     *len += taken;

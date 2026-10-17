@@ -347,7 +347,8 @@ impl Subject for Yrs {
             Ok(update) => update,
             Err(error) => panic!("yrs refused its save: {error}"),
         };
-        if let Err(error) = yrs::Transact::transact_mut(&yrs.document).apply_update(update) {
+        let applied = yrs::Transact::transact_mut(&yrs.document).apply_update(update);
+        if let Err(error) = applied {
             panic!("yrs refused its save: {error}");
         }
         yrs

@@ -64,7 +64,8 @@ impl Txn<'_> {
     }
 
     pub(super) fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        if let Some(replica_id) = *self.store().replica_id.lock() {
+        let held = *self.store().replica_id.lock();
+        if let Some(replica_id) = held {
             return Ok(replica_id);
         }
         let replica = self.ensure_replica_for_identity(&self.identity_key.read())?;

@@ -64,6 +64,22 @@ format_push_string = "deny"
 # Borrow rather than clone (AGENTS.md "Shape"): a shared pointer's clone names its type, so it
 # never reads as a deep copy and a deep copy never hides behind one.
 clone_on_ref_ptr = "deny"
+# Waste the nursery catches with few false positives: work done eagerly that a branch drops, a lock
+# guard a scrutinee keeps alive through its arms, an allocation or a second lookup that buys nothing.
+or_fun_call = "deny"
+significant_drop_in_scrutinee = "deny"
+set_contains_or_insert = "deny"
+unnecessary_struct_initialization = "deny"
+iter_on_single_items = "deny"
+string_lit_as_bytes = "deny"
+read_zero_byte_vec = "deny"
+clear_with_drain = "deny"
+mutex_integer = "deny"
+trait_duplication_in_bounds = "deny"
+type_repetition_in_bounds = "deny"
+debug_assert_with_mut_call = "deny"
+unused_peekable = "deny"
+path_buf_push_overwrite = "deny"
 # Pedantic noise we don't care about.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"

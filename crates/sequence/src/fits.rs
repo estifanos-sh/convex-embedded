@@ -134,7 +134,9 @@ impl Fits {
             Value::Null | Value::Boolean(true) => 4,
             Value::Boolean(false) => 5,
             Value::Int64(_) => Self::tagged("$integer", 8),
-            Value::Float64(number) => Self::number(*number).unwrap_or(Self::tagged("$float", 8)),
+            Value::Float64(number) => {
+                Self::number(*number).unwrap_or_else(|| Self::tagged("$float", 8))
+            }
             Value::String(text) => Self::quoted(text),
             Value::Bytes(bytes) => Self::tagged("$bytes", bytes.len()),
             Value::Array(items) => 2 + items.len().saturating_sub(1),

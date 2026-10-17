@@ -357,7 +357,7 @@ pub(crate) struct Batch<'a> {
 
 impl<'a> Batch<'a> {
     fn request(self) -> Json<'a> {
-        let acked = self.acked.map_or(Value::Float64(-1.0), count);
+        let acked = self.acked.map_or_else(|| Value::Float64(-1.0), count);
         Json::Object(vec![(
             "request",
             Json::Object(vec![

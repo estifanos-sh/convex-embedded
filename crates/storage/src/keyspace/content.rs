@@ -266,7 +266,7 @@ impl Keys<'_> {
 
     pub(crate) fn tally_read(&mut self) -> Result<Tally, StorageError> {
         self.bootstrap_read(ARENAS_KEY)?
-            .map_or(Ok(Tally::default()), |bytes| Tally::decode(&bytes))
+            .map_or_else(|| Ok(Tally::default()), |bytes| Tally::decode(&bytes))
     }
 
     pub(crate) fn tally_write(&mut self, tally: Tally) {

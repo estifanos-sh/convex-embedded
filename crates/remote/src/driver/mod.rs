@@ -796,7 +796,8 @@ impl RemoteDriver {
                 }
                 // What the upload lane holds claimed ends with the actor, a POST in flight's
                 // upload among them: the next actor on this stay claims it again.
-                let result = result.and(self.uploads.abandon(&self.session));
+                let abandoned = self.uploads.abandon(&self.session);
+                let result = result.and(abandoned);
                 self.exit
                     .write(result.as_ref().copied().map_err(RemoteExit::from));
                 drop(commands);

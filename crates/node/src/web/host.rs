@@ -122,7 +122,8 @@ impl binding::HostPort for Port {
 /// The next message for the owner, or null when the queue is empty.
 #[unsafe(no_mangle)]
 pub extern "C" fn host_next() -> *mut u8 {
-    match Queue::global().lock().messages.pop_front() {
+    let next = Queue::global().lock().messages.pop_front();
+    match next {
         Some((head, message)) => memory::hand(&head, message),
         None => std::ptr::null_mut(),
     }
@@ -137,7 +138,8 @@ pub extern "C" fn host_next() -> *mut u8 {
 pub unsafe extern "C" fn host_reply(token: u32, reply: *mut u8, len: usize) {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let reply = unsafe { memory::request(reply, len) };
-    if let Some(sender) = Queue::global().lock().replies.remove(&token) {
+    let sender = Queue::global().lock().replies.remove(&token);
+    if let Some(sender) = sender {
         sender.send(reply.into_vec()).ok();
     }
 }
