@@ -1040,6 +1040,43 @@ export class Simulation {
   }
 
   /**
+   * A batch against `standing` overrides and marks: `standing` devices each delete the same
+   * character from one base and hold their pins there, so each keeps an own-authored-delete mark
+   * the floor never passes; then one record of another writer is placed, and its batch counted.
+   * A batch costs what it places, whatever stands.
+   */
+  static async tracks(standing: number): Promise<Record<string, unknown>> {
+    const simulation = new Simulation(standing + 1, standing + 1);
+    await simulation.start();
+    await simulation.author(0, [[0, 0, "abcdefgh"]]);
+    await simulation.sequence(0);
+    for (const w of simulation.devices.keys()) simulation.learn(w);
+    await simulation.pins();
+    for (let w = 1; w <= standing; w++) await simulation.author(w, [[0, 1, ""]]);
+    await simulation.sequence(0);
+    const { result: held } = await simulation.deployment.run("held", async (ctx: MutationCtx) => {
+      const doc = await ctx.db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", FIELD))
+        .unique();
+      return doc?.tracks?.byteLength ?? 0;
+    });
+    const before = { ...simulation.batch };
+    await simulation.author(0, [[4, 0, "x"]]);
+    await simulation.sequence(0);
+    const after = simulation.batch;
+    return {
+      standing,
+      tracks: held,
+      read: after.documentsRead - before.documentsRead,
+      bytesRead: after.bytesRead - before.bytesRead,
+      written: after.documentsWritten - before.documentsWritten,
+      bytesWritten: after.bytesWritten - before.bytesWritten,
+      queries: after.databaseQueries - before.databaseQueries,
+    };
+  }
+
+  /**
    * G18 on the deployment (rich, `EMBEDDED_RICH`): one record types `size` characters, then each of
    * `marks` records marks a span of eight somewhere along it; answers the pages each mark's batch
    * reads, whatever the text's size.

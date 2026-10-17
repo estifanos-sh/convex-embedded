@@ -15,6 +15,7 @@ import { Secret } from "./secret";
 import { Store } from "./store";
 import { Texts } from "./texts";
 import { Tops } from "./tops";
+import { Tracks } from "./tracks";
 
 /** What a batch, a seed or a collection writes of a field's pages and log. */
 export class Writes extends Fields {
@@ -70,15 +71,11 @@ export class Writes extends Fields {
         roots: Bytes.buffer(encodeRoots(empty)),
         pages: 0,
       });
-      await Tops.write(
-        this.db,
-        field,
-        0,
-        empty,
-        { overrides: [], marks: [] },
-        0,
-        Texts.of(kind) === "rich",
-      );
+      const version = {
+        roots: Bytes.buffer(encodeRoots(empty)),
+        tracks: Tracks.encode({ overrides: [], marks: [] }),
+      };
+      await Tops.write(this.db, field, 0, version, 0, Texts.of(kind) === "rich");
     } else {
       const empty = new Field(kind);
       const store = new Store(this.db, field, "", 0);

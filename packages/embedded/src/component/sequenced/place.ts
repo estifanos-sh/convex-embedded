@@ -249,10 +249,13 @@ export class Place {
     const roots = await head.run((text) => text.persist(store, new Hashes()));
     await store.flush();
     const text = head.text;
-    const held = { overrides: text.overrides, marks: text.marks };
+    const version = {
+      roots: Bytes.buffer(encodeRoots(roots)),
+      tracks: Tracks.encode({ overrides: text.overrides, marks: text.marks }),
+    };
     const pages = (doc.pages ?? 0) + store.pages;
     const rich = text.rich !== undefined;
-    await Tops.write(db, doc.field, seq, roots, held, pages, rich);
+    await Tops.write(db, doc.field, seq, version, pages, rich);
     await db.insert("logPages", {
       field: doc.field,
       first: doc.seq + 1,
@@ -262,8 +265,7 @@ export class Place {
     if (doc.seq === 0) await Rendered.started(db, doc);
     await db.patch(doc._id, {
       seq,
-      roots: Bytes.buffer(encodeRoots(roots)),
-      tracks: Tracks.encode(held),
+      ...version,
       pages,
       ...(swept === undefined ? {} : { swept }),
     });

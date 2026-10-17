@@ -19,6 +19,8 @@
  *   reads (`walker/lazyb.ts`);
  * - `v2 richcost <marks> <size>...` places `marks` single-mark records on a rich text of each size
  *   and counts the pages each batch reads (G18 on the deployment, with `EMBEDDED_RICH=1`);
+ * - `v2 tracks <standing>...` counts one batch of a record placed beside `standing` writers'
+ *   standing marks, which must cost the same at every count;
  * - `v2 select <size> <excluded>...` places one offline select-all delete over a text others
  *   typed `excluded` separate characters into meanwhile, and counts its batch (G8);
  * - `v2 reclaim <writers> <k> <patches|all> <every> <trace.json>...` is `v2 component` with the
@@ -85,6 +87,9 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
     process.stdout.write(
       `${JSON.stringify(await Simulation.richcost(Number(size), Number(marks)))}\n`,
     );
+} else if (command === "v2" && rest[0] === "tracks" && rest.length > 1) {
+  for (const standing of rest.slice(1))
+    process.stdout.write(`${JSON.stringify(await Simulation.tracks(Number(standing)))}\n`);
 } else if (command === "v2" && rest[0] === "select" && rest.length > 2) {
   const [, size, ...counts] = rest;
   for (const excluded of counts)

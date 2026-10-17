@@ -1,6 +1,6 @@
 import { type Infer, v } from "convex/values";
 
-import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
+import { decodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Roots as Tops2 } from "../../sequence/v2/text";
 import type { Doc } from "../_generated/dataModel";
@@ -113,24 +113,16 @@ export class Tops {
     };
   }
 
-  /** Write the version at `seq`. */
+  /** Write the version at `seq`: its tops and tracks as the head row takes them too. */
   static async write(
     this: void,
     db: MutationCtx["db"],
     field: string,
     seq: number,
-    roots: Tops2,
-    held: Held,
+    { roots, tracks }: { readonly roots: ArrayBuffer; readonly tracks: ArrayBuffer },
     pages: number,
     rich: boolean,
   ): Promise<void> {
-    await db.insert("versions", {
-      field,
-      seq,
-      roots: Bytes.buffer(encodeRoots(roots)),
-      tracks: Tracks.encode(held),
-      pages,
-      ...(rich ? { rich } : {}),
-    });
+    await db.insert("versions", { field, seq, roots, tracks, pages, ...(rich ? { rich } : {}) });
   }
 }
