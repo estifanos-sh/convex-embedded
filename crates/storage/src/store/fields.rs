@@ -123,7 +123,10 @@ const SAFE: u64 = (1 << 53) - 1;
 #[cold]
 #[inline(never)]
 fn exhausted() -> StorageError {
-    StorageError::Inadmissible(crate::types::Refusal::LimitExceeded)
+    StorageError::Inadmissible(
+        crate::types::Refusal::LimitExceeded,
+        format!("a record's counter or clock would pass {SAFE}"),
+    )
 }
 
 /// `at` advanced by `by`, within `SAFE`.

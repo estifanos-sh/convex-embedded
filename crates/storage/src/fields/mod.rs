@@ -42,8 +42,8 @@ pub(crate) fn engine(error: sequence::Error) -> crate::error::StorageError {
     use crate::error::StorageError;
     match error {
         sequence::Error::Invalid(what) => StorageError::InvalidArgument(what),
-        sequence::Error::Limit(_) => {
-            StorageError::Inadmissible(crate::types::Refusal::LimitExceeded)
+        sequence::Error::Limit(bound) => {
+            StorageError::Inadmissible(crate::types::Refusal::LimitExceeded, bound)
         }
         sequence::Error::Decode(refusal) => StorageError::Invariant(refusal.to_string()),
         sequence::Error::Mismatch(what) | sequence::Error::Store(what) => {

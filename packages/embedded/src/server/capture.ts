@@ -1,5 +1,5 @@
 import { hostedError } from "../lib/error";
-import type { GenericId, Value } from "convex/values";
+import type { GenericId, Value as ConvexValue } from "convex/values";
 import type {
   GenericDataModel,
   GenericDatabaseReader,
@@ -27,6 +27,7 @@ import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
 import { LIMITS } from "../lib/limits";
+import { Value } from "../runtime/value";
 
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
@@ -54,8 +55,11 @@ export class Capture implements HostedWriter {
   private readonly initialMerge = new Map<string, Map<string, unknown>>();
   private readonly overlays = new Map<string, GenericDocument>();
   /** Each field this mutation wrote, by row: the value it wrote last. */
-  readonly #previews = new Map<string, Map<string, Value>>();
-  readonly #merged = new Map<string, { table: string; id: string; field: string; value: Value }>();
+  readonly #previews = new Map<string, Map<string, ConvexValue>>();
+  readonly #merged = new Map<
+    string,
+    { table: string; id: string; field: string; value: ConvexValue }
+  >();
   /** Each row's lineage and collaborative fields as its source answered them, by row. */
   readonly #syncs = new Map<string, Row>();
   /** The rows this query's own handler read, as the deployment materialized them. */
@@ -241,10 +245,10 @@ export class Capture implements HostedWriter {
   async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     const key = memberKey(table, id);
     const cached = this.rows.get(key);
-    if (cached !== undefined) return cached === null ? null : structuredClone(cached);
+    if (cached !== undefined) return cached === null ? null : Value.clone(cached);
     const current = await this.real.get(table, id);
     this.rows.set(key, current);
-    return current === null ? null : structuredClone(current);
+    return current === null ? null : Value.clone(current);
   }
 
   async project(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
@@ -275,7 +279,7 @@ export class Capture implements HostedWriter {
       const key = memberKey(table, rowId);
       const synced = read.get(rowId);
       if (synced !== undefined) this.#syncs.set(key, synced);
-      const held: Record<string, Value> = {};
+      const held: Record<string, ConvexValue> = {};
       for (const { field, value } of synced?.fields ?? [])
         held[field] = await this.lineages.hosted(table, field, value);
       this.overlays.set(key, held);
@@ -346,7 +350,7 @@ export class Capture implements HostedWriter {
       ]);
       const narrower = row.mergeFields.some((field) => !disclosed.has(field));
       // A dotted field is removed from inside an object the handler may have returned.
-      const fields = narrower ? structuredClone(record(row.fields) ?? {}) : record(row.fields);
+      const fields = narrower ? Value.clone(record(row.fields) ?? {}) : record(row.fields);
       for (const field of row.mergeFields) {
         if (fields !== undefined && !disclosed.has(field))
           assignFieldPath(fields, field, DELETE_FIELD);
@@ -494,7 +498,7 @@ export class Capture implements HostedWriter {
           "EMBEDDED_INVALID_ARGUMENT",
           `replace names every collaborative field; ${table}.${field} is missing`,
         );
-      const written: Value = value[field] ?? null;
+      const written: ConvexValue = value[field] ?? null;
       if (this.inserted(table, id)) {
         const initial = this.initialMerge.get(key) ?? new Map<string, unknown>();
         initial.set(field, written);
@@ -502,14 +506,14 @@ export class Capture implements HostedWriter {
         continue;
       }
       this.#merged.set(`${key}\u0000${field}`, { table, id, field, value: written });
-      const previews = this.#previews.get(key) ?? new Map<string, Value>();
+      const previews = this.#previews.get(key) ?? new Map<string, ConvexValue>();
       previews.set(field, written);
       this.#previews.set(key, previews);
     }
   }
 
   /** Each collaborative field this mutation wrote, with the last value it wrote there. */
-  merged(): readonly { table: string; id: string; field: string; value: Value }[] {
+  merged(): readonly { table: string; id: string; field: string; value: ConvexValue }[] {
     return [...this.#merged.values()];
   }
 

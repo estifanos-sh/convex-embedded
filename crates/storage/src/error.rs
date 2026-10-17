@@ -52,9 +52,10 @@ pub enum StorageError {
     #[error("{0}")]
     Convex(String),
 
-    /// An append no admitting path takes, named by the one refusal vocabulary.
-    #[error("admission refused {}", .0.code())]
-    Inadmissible(crate::types::Refusal),
+    /// An append no admitting path takes, named by the one refusal vocabulary, and the bound it
+    /// crossed in the words the deployment refuses it with.
+    #[error("admission refused {}: {}", .0.code(), .1)]
+    Inadmissible(crate::types::Refusal, String),
 
     /// A committed pull page left a row the deployment disclosed unresolvable on this replica.
     ///
@@ -92,7 +93,7 @@ impl StorageError {
             Self::CommitIndeterminate(_) => "EMBEDDED_COMMIT_INDETERMINATE",
             Self::Ended => "EMBEDDED_STORE_ENDED",
             Self::Invariant(_) => "EMBEDDED_INVARIANT",
-            Self::Inadmissible(_) => "EMBEDDED_INADMISSIBLE",
+            Self::Inadmissible(..) => "EMBEDDED_INADMISSIBLE",
             Self::InvalidArgument(_) | Self::Convex(_) => "EMBEDDED_INVALID_ARGUMENT",
             Self::FieldPending(_) => "EMBEDDED_FIELD_PENDING",
             Self::Layout(_) => "EMBEDDED_STORE_INCOMPATIBLE",
@@ -116,7 +117,7 @@ impl StorageError {
             | Self::Invariant(_)
             | Self::Engine(_)
             | Self::Desync { .. }
-            | Self::Inadmissible(_)
+            | Self::Inadmissible(..)
             | Self::InvalidArgument(_)
             | Self::Convex(_)
             | Self::IncompatibleStore(_)

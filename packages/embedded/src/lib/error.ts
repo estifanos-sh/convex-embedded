@@ -142,10 +142,15 @@ export function storageError(error: unknown): Error {
     return new EmbeddedInvalidArgumentError(message.slice(marked.index + marked[0].length));
   // The store refused a write by the one vocabulary both sides share: it surfaces with the refusal
   // the deployment's `ConvexError` carries, so a caller branches on one code wherever it ran.
-  const named = /refused (\w+)$/.exec(message)?.[1];
+  // An admission refusal names its bound after its code, in the words the deployment uses.
+  const refused = /refused (\w+)(?:: ([\s\S]+))?$/.exec(message);
+  const named = refused?.[1];
   const refusal = ADMISSION_CODES.find((known) => known === named);
   if (marker === "EMBEDDED_INADMISSIBLE" && refusal !== undefined)
-    return new EmbeddedInadmissibleError(refusal, { cause: error });
+    return new EmbeddedInadmissibleError(refusal, {
+      cause: error,
+      ...(refused?.[2] === undefined ? {} : { message: refused[2] }),
+    });
   const capability = CAPABILITY_CODES.find((known) => known === named);
   if (marker === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
     return new EmbeddedError("EMBEDDED_INVALID_ARGUMENT", message, {

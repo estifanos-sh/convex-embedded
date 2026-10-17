@@ -184,9 +184,14 @@ export class Value {
    * every value's bounds it holds a document's: its fields with `_id` and `_creationTime` at most
    * 1,024, no other field starting with `_`, and 16 levels of nesting.
    */
-  static data(fields: Record<string, unknown>): RowData {
+  /**
+   * A row's fields checked as Convex checks a document. A collaborative field's value (`merged`)
+   * is held to the field bounds its write law measures (`fits`), which refuse it `limitExceeded`,
+   * not to a document's count of array items and object fields.
+   */
+  static data(fields: Record<string, unknown>, merged?: ReadonlySet<string>): RowData {
     const size = new DocumentSize();
-    const walk: Walk = new Walk(size);
+    const walk: Walk = new Walk(size, "copy", merged);
     const value = Value.plain(walk.visit(fields, "value", 0, true));
     if (value === undefined) throw new EmbeddedInvalidArgumentError("expected a Convex object");
     let count = SYSTEM_FIELDS;
@@ -378,9 +383,13 @@ class Walk {
    * Measures every node the walk visits with `size`, when given; a stored document is then walked
    * too. `copying` says what a copying visit answers; see {@link Copying}.
    */
+  /** How many collaborative values the walk stands inside, whose counts `fits` bounds instead. */
+  #fitted = 0;
+
   constructor(
     private readonly size?: DocumentSize,
     private readonly copying: Copying = "copy",
+    private readonly merged?: ReadonlySet<string>,
   ) {}
 
   /** The path of the value the walk visits, as Convex's refusals print it. */
@@ -510,7 +519,7 @@ class Walk {
     if (!frozen) this.aliasable = false;
     const shared = (frozen || this.copying === "share") && !view;
     if (Array.isArray(value)) {
-      if (value.length > LIMITS.arrayItems) {
+      if (this.#fitted === 0 && value.length > LIMITS.arrayItems) {
         throw new EmbeddedInvalidArgumentError(
           `${this.#path()}: Array length is too long (${value.length} > maximum length ${LIMITS.arrayItems})`,
         );
@@ -535,7 +544,7 @@ class Walk {
     const fields = Value.plain(value);
     if (!fields) Walk.unsupported(value, this.#path());
     const keys = Object.keys(fields);
-    if (keys.length > LIMITS.objectFields) {
+    if (this.#fitted === 0 && keys.length > LIMITS.objectFields) {
       const count = keys.filter((key) => fields[key] !== undefined).length;
       if (count > LIMITS.objectFields) Walk.crowded(count);
     }
@@ -552,9 +561,12 @@ class Walk {
       if (refusal !== undefined)
         throw new EmbeddedInvalidArgumentError(`${this.#path()}: ${refusal}`);
       this.size?.key(key);
+      const fitted = this.#trail.length === 0 && this.merged?.has(key) === true;
+      if (fitted) this.#fitted += 1;
       this.#trail.push(key);
       const next = this.#visit(entry, depth + 1, copy);
       this.#trail.pop();
+      if (fitted) this.#fitted -= 1;
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
     }

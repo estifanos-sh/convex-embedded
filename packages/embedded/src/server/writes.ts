@@ -1,9 +1,10 @@
-import type { ValidatorJSON, Value } from "convex/values";
+import { ConvexError, type ValidatorJSON, type Value } from "convex/values";
 
 import type { Based } from "../component/sequenced/answers";
 import { Lineage } from "../component/sequenced/lineage";
-import { hostedError } from "../lib/error";
+import { EmbeddedInadmissibleError, hostedError } from "../lib/error";
 import { validateJson } from "../runtime/validate";
+import { Fits } from "../sequence/fits";
 import type { Kind } from "../sequence/schema";
 import type { Bases } from "./bases";
 import type { Capture } from "./capture";
@@ -50,10 +51,11 @@ export class Writes {
         field,
         ref: Lineage.ref(table, lineage, field),
         kind,
-        written: await this.#value(table, field, value),
+        written: Writes.#fits(kind, await this.#value(table, field, value)),
       });
     }
     for (const { table, id, field, value } of this.capture.merged()) {
+      const kind = this.installation.kinds.get(table)?.get(field);
       const based = await this.source.based(table, id, field);
       if (based === undefined)
         throw hostedError("EMBEDDED_INVALID_ARGUMENT", `field: document not found: ${id}`);
@@ -62,9 +64,9 @@ export class Writes {
         rowId: id,
         field,
         ref: based.ref,
-        kind: this.installation.kinds.get(table)?.get(field),
+        kind,
         base: based.base,
-        written: await this.#value(table, field, value),
+        written: Writes.#fits(kind, await this.#value(table, field, value)),
       });
     }
     return out;
@@ -85,6 +87,26 @@ export class Writes {
     } else if (definition?.kind === "count" && typeof value !== "number")
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", `${path} must be a number`);
     return await this.capture.lineages.lineage(table, field, value as Value);
+  }
+
+  /**
+   * `written` held to its field's bounds (`fits`) before it crosses to the component, whose
+   * arguments Convex bounds as it bounds any value: past one, the write is refused `limitExceeded`
+   * naming the bound, as the device and the component's compile refuse it.
+   */
+  static #fits(kind: Kind | undefined, written: Value): Value {
+    if (kind === undefined) return written;
+    try {
+      Fits.check(kind, written);
+    } catch (error) {
+      if (!(error instanceof EmbeddedInadmissibleError)) throw error;
+      throw new ConvexError({
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+        message: error.message,
+      });
+    }
+    return written;
   }
 
   static #check(value: unknown, validator: ValidatorJSON, path: string): void {

@@ -4,6 +4,7 @@ import { Pointer } from "../lib/pointer";
 import { owner } from "../runtime/doc";
 import type { IdReference } from "../schema/id";
 import type { Installation } from "./installation";
+import { Value } from "../runtime/value";
 
 type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
 
@@ -58,7 +59,7 @@ export class Lineages {
       walk === undefined || value === undefined ? [] : this.#typed(walk.references(value));
     const named = await this.#named([...references, { table, id }]);
     if (value === undefined || references.length === 0) return { id: named({ table, id }), value };
-    const copy = structuredClone(value);
+    const copy = Value.clone(value);
     for (const reference of references) {
       const next = named(reference);
       if (next !== reference.id) Pointer.write(copy, reference.path, next);
@@ -164,7 +165,7 @@ export class Lineages {
   ): T {
     // Each reference's path starts at the field, so the copy is wrapped the way it was read; a
     // cell holding a bare id is the field itself, which the wrapper's slot answers.
-    const copy = structuredClone(value);
+    const copy = Value.clone(value);
     const root: Record<string, T> = { [field]: copy };
     for (const reference of references) {
       const next = mapped(reference);

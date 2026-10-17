@@ -595,7 +595,7 @@ function revisionRestore(fields: Record<string, unknown>): RevisionRestore {
 /** The revision's content address, its row and each id in its values named by lineage id. */
 async function revisionAddressed(core: Core, row: RevisionRestore): Promise<string> {
   const walk = core.scope.schema.get(row.table)?.walk;
-  let value: unknown = row.value === undefined ? undefined : structuredClone(row.value);
+  let value: unknown = row.value === undefined ? undefined : Value.clone(row.value);
   if (value !== undefined && walk !== undefined)
     for (const { path, tables, id } of walk.references(value)) {
       const table = owner(id);

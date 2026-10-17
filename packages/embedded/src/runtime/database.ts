@@ -284,6 +284,7 @@ export class Writer<DM extends GenericDataModel>
   readonly vars = { commitTs: commitTsPlaceholder };
   /** Each table's collaborative fields by path, compiled the first time the writer writes it. */
   private readonly paths = new Map<string, Paths>();
+  private readonly merged = new Map<string, ReadonlySet<string>>();
   constructor(
     store: StoreBinding,
     schema: Schema,
@@ -366,7 +367,7 @@ export class Writer<DM extends GenericDataModel>
         updatedTime: Math.trunc(creationTime),
       });
     }
-    const visible = Value.data(fields);
+    const visible = Value.data(fields, this.fitted(def));
     this.meter?.write(def, visible.bytes);
     this.stage(def, id, visible, creationTime);
     return id;
@@ -395,7 +396,7 @@ export class Writer<DM extends GenericDataModel>
     }
     const written = this.collaborative(def, partial);
     const mergeOnly = written.length > 0 && written.length === Object.keys(partial).length;
-    const mergedData = data({ ...current, ...partial });
+    const mergedData = data({ ...current, ...partial }, this.fitted(def));
     this.written(def, current._id, written, mergedData.value);
     this.meter?.write(def, mergedData.bytes);
     // A data-only write keeps the index columns the store holds for the row, so it is one only
@@ -445,7 +446,7 @@ export class Writer<DM extends GenericDataModel>
     }
     const replaced = this.replaced(def, value);
     const written = this.collaborative(def, replaced);
-    const visible = data(replaced);
+    const visible = data(replaced, this.fitted(def));
     this.written(def, current._id, written, visible.value);
     this.meter?.write(def, visible.bytes);
     this.stage(def, id, visible, current._creationTime);
@@ -573,13 +574,24 @@ export class Writer<DM extends GenericDataModel>
     }
     // Only a value naming a pulled row is rewritten, so only it is copied.
     if (hosted.length === 0) return value;
-    const copy: Record<string, T> = { [field]: structuredClone(value) };
+    const copy: Record<string, T> = { [field]: Value.clone(value) };
     for (const { path, id } of hosted) Pointer.write(copy, path, id);
     return copy[field] ?? value;
   }
 
   /** The collaborative fields a patch writes, each refused here when it holds a set member the
    * schema refuses. */
+  /** The table's collaborative fields, whose values `fits` bounds. */
+  private fitted(def: TableDef): ReadonlySet<string> {
+    let merged = this.merged.get(def.name);
+    if (merged === undefined)
+      this.merged.set(
+        def.name,
+        (merged = new Set((def.mergeFields ?? []).map(({ field }) => field))),
+      );
+    return merged;
+  }
+
   private collaborative(def: TableDef, value: Record<string, unknown>): string[] {
     const written: string[] = [];
     let paths = this.paths.get(def.name);

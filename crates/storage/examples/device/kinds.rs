@@ -658,7 +658,7 @@ impl Device {
     /// What the field renders, or `REFUSED` where its render crosses Convex's nesting bound.
     fn value(&self) -> Result<Value, StorageError> {
         match self.store.fields().read(&self.field()) {
-            Err(StorageError::Inadmissible(_)) => Ok(refused()),
+            Err(StorageError::Inadmissible(..)) => Ok(refused()),
             read => read,
         }
     }

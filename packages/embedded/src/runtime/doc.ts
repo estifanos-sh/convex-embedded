@@ -153,9 +153,9 @@ export function assertNoSystemFieldConflict(
   }
 }
 
-export function data(value: Record<string, unknown>): RowData {
+export function data(value: Record<string, unknown>, merged?: ReadonlySet<string>): RowData {
   const { _id, _creationTime, ...fields } = value;
-  return Value.data(fields);
+  return Value.data(fields, merged);
 }
 
 /** A value as a column holds it; `what` names the value in the refusal. */
