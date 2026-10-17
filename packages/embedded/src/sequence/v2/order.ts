@@ -24,6 +24,8 @@ import type { Override } from "./frame";
 import type { Held } from "./held";
 import { Pack } from "./pack";
 import { Run } from "./run";
+import { Shelves } from "./shelves";
+import { Slots } from "./slots";
 import { BUDGET, Key, type Locator, Need, type Nodes, Position } from "./store";
 import { DEEPEST, Lazy, Summary } from "./summary";
 import type { Tag } from "./tag";
@@ -283,12 +285,10 @@ function anchorOf(position: Position): Id {
 /** One container's order tree. */
 export class Order {
   #tree: Runs;
-  #leaves: (Stored | undefined)[] = [];
-  #nodes: (Stored | undefined)[] = [];
+  #leaves = new Slots<Stored | undefined>();
+  #nodes = new Slots<Stored | undefined>();
   /** The slots each stored position names: a node, or a group's leaves in order. */
-  #where = new Map<string, Slot[]>();
-  /** Whether a clone shares the records of the pages last written, so a write copies them. */
-  #shared = false;
+  #where = new Shelves<Slot[]>();
   /** The top as last opened or persisted, which a version that loaded nothing keeps. */
   #top: Child | undefined;
   /** A changed leaf's encoded size, measured once a persist: its grouping and its page read it. */
@@ -306,13 +306,11 @@ export class Order {
   clone(): Order {
     const out = new Order(this.container, this.locator);
     out.#tree = this.#tree.clone();
-    out.#leaves = this.#leaves;
-    out.#nodes = this.#nodes;
-    out.#where = this.#where;
+    out.#leaves = this.#leaves.clone();
+    out.#nodes = this.#nodes.clone();
+    out.#where = this.#where.clone();
     out.#top = this.#top;
     out.aliases = this.aliases;
-    out.#shared = true;
-    this.#shared = true;
     return out;
   }
 
@@ -653,19 +651,13 @@ export class Order {
   }
 
   #stored(slot: Slot): Stored | undefined {
-    return (slot.leaf ? this.#leaves : this.#nodes)[slot.handle];
+    return (slot.leaf ? this.#leaves : this.#nodes).peek(slot.handle);
   }
 
   #keep(slot: Slot, stored: Stored | undefined): void {
-    if (this.#shared) {
-      this.#leaves = [...this.#leaves];
-      this.#nodes = [...this.#nodes];
-      this.#where = new Map(this.#where);
-      this.#shared = false;
-    }
     const table = slot.leaf ? this.#leaves : this.#nodes;
     while (table.length <= slot.handle) table.push(undefined);
-    const old = table[slot.handle]?.key.position.key;
+    const old = table.get(slot.handle)?.key.position.key;
     if (old !== undefined) {
       const rest = (this.#where.get(old) ?? []).filter(
         (held) => held.leaf !== slot.leaf || held.handle !== slot.handle,
@@ -673,7 +665,7 @@ export class Order {
       if (rest.length === 0) this.#where.delete(old);
       else this.#where.set(old, rest);
     }
-    table[slot.handle] = stored;
+    table.set(slot.handle, stored);
     if (stored !== undefined) {
       const position = stored.key.position.key;
       this.#where.set(position, [...(this.#where.get(position) ?? []), slot]);
@@ -764,12 +756,14 @@ export class Order {
    */
   forget(into: Nodes | undefined): void {
     const keys = new Map<string, Key>();
-    for (const stored of [...this.#leaves, ...this.#nodes])
-      if (stored !== undefined) keys.set(stored.key.key, stored.key);
-    this.#leaves = [];
-    this.#nodes = [];
-    this.#where = new Map();
-    this.#shared = false;
+    for (const table of [this.#leaves, this.#nodes])
+      for (let at = 0; at < table.length; at++) {
+        const stored = table.get(at);
+        if (stored !== undefined) keys.set(stored.key.key, stored.key);
+      }
+    this.#leaves = new Slots();
+    this.#nodes = new Slots();
+    this.#where = new Shelves();
     this.#top = undefined;
     if (into !== undefined) for (const key of keys.values()) into.retire(key);
   }

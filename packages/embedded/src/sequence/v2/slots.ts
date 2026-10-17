@@ -31,6 +31,11 @@ export class Slots<T> {
     return chunk.items[at % CHUNK] as T;
   }
 
+  /** Slot `at`, or none past the table. */
+  peek(at: number): T | undefined {
+    return at < this.#length ? this.#chunks[Math.floor(at / CHUNK)]?.items[at % CHUNK] : undefined;
+  }
+
   #array(): Chunk<T>[] {
     if (this.#shared) {
       this.#chunks = [...this.#chunks];

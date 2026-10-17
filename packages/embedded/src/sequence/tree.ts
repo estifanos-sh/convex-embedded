@@ -19,6 +19,7 @@
  * `crates/sequence/src/tree.rs` is the same tree.
  */
 import { EmbeddedUnloadedError } from "../lib/error";
+import { Slots } from "./v2/slots";
 
 const NODE_CHILDREN = 32;
 const NIL = -1;
@@ -160,12 +161,10 @@ export type Write<U, T> =
   | { readonly kind: "remove" };
 
 export class Tree<U, S, T, K> {
-  #leaves: Leaf<U>[];
-  #nodes: Node<S, T>[];
+  #leaves = new Slots<Leaf<U>>();
+  #nodes = new Slots<Node<S, T>>();
   /** What the slots this tree may change in place carry. */
   #owner: Owner = {};
-  /** Whether a clone shares the slot arrays, so a write copies them first. */
-  #shared = false;
   #root = 0;
   #height = 2;
   /** The tag pending over the whole tree. */
@@ -199,10 +198,10 @@ export class Tree<U, S, T, K> {
     this.#zero = kind.zero();
     this.#total = kind.zero();
     this.#none = kind.none();
-    this.#leaves = [new Leaf<U>([], 0, true, this.#owner, undefined)];
-    this.#nodes = [
+    this.#leaves.push(new Leaf<U>([], 0, true, this.#owner, undefined));
+    this.#nodes.push(
       new Node([0], [kind.zero()], [kind.none()], NIL, true, true, this.#owner, undefined),
-    ];
+    );
     this.#tag = kind.none();
     this.#index = kind.index();
   }
@@ -218,8 +217,9 @@ export class Tree<U, S, T, K> {
     height: number,
   ): Tree<U, S, T, K> {
     const tree = new Tree(kind);
-    tree.#leaves = [];
-    tree.#nodes = [new Node([], [], [], NIL, height === 2, false, tree.#owner, need)];
+    tree.#leaves = new Slots();
+    tree.#nodes = new Slots();
+    tree.#nodes.push(new Node([], [], [], NIL, height === 2, false, tree.#owner, need));
     tree.#tag = tag;
     tree.#height = height;
     return tree;
@@ -231,10 +231,8 @@ export class Tree<U, S, T, K> {
    */
   clone(): Tree<U, S, T, K> {
     const out = new Tree(this.kind);
-    out.#leaves = this.#leaves;
-    out.#nodes = this.#nodes;
-    out.#shared = true;
-    this.#shared = true;
+    out.#leaves = this.#leaves.clone();
+    out.#nodes = this.#nodes.clone();
     this.#owner = {};
     out.#root = this.#root;
     out.#height = this.#height;
@@ -247,22 +245,17 @@ export class Tree<U, S, T, K> {
     return out;
   }
 
-  /** The slot arrays, this tree's own. */
-  #arrays(): void {
-    if (!this.#shared) return;
-    this.#leaves = [...this.#leaves];
-    this.#nodes = [...this.#nodes];
-    this.#shared = false;
-  }
-
   /** Whether a slot holds its content. */
   loaded(slot: Slot): boolean {
-    return (slot.leaf ? this.#leaves[slot.handle] : this.#nodes[slot.handle])?.need === undefined;
+    return (
+      (slot.leaf ? this.#leaves.peek(slot.handle) : this.#nodes.peek(slot.handle))?.need ===
+      undefined
+    );
   }
 
   /** Fill unloaded leaf `leaf` with its runs, filing each. Nothing it answers changes. */
   fill(leaf: number, units: U[]): void {
-    const held = this.#leaves[leaf] as Leaf<U>;
+    const held = this.#leaves.get(leaf);
     if (held.need === undefined) return;
     held.units = units;
     held.need = undefined;
@@ -280,7 +273,7 @@ export class Tree<U, S, T, K> {
     leaves: boolean,
     needs: readonly object[],
   ): number[] {
-    const held = this.#nodes[node] as Node<S, T>;
+    const held = this.#nodes.get(node);
     if (held.need === undefined) return held.children;
     const children = needs.map((need) =>
       leaves
@@ -297,14 +290,14 @@ export class Tree<U, S, T, K> {
 
   /** Leaf `leaf`, loaded. */
   #leaf(leaf: number): Leaf<U> {
-    const held = this.#leaves[leaf] as Leaf<U>;
+    const held = this.#leaves.get(leaf);
     if (held.need !== undefined) throw new EmbeddedUnloadedError(held.need);
     return held;
   }
 
   /** Node `node`, loaded. */
   #node(node: number): Node<S, T> {
-    const held = this.#nodes[node] as Node<S, T>;
+    const held = this.#nodes.get(node);
     if (held.need !== undefined) throw new EmbeddedUnloadedError(held.need);
     return held;
   }
@@ -313,7 +306,6 @@ export class Tree<U, S, T, K> {
   #leafMut(leaf: number): Leaf<U> {
     const held = this.#leaf(leaf);
     if (held.owner === this.#owner) return held;
-    this.#arrays();
     const kind = this.kind;
     const own = new Leaf(
       held.units.map((unit) => kind.copy(unit)),
@@ -322,7 +314,7 @@ export class Tree<U, S, T, K> {
       this.#owner,
       undefined,
     );
-    this.#leaves[leaf] = own;
+    this.#leaves.set(leaf, own);
     return own;
   }
 
@@ -330,7 +322,6 @@ export class Tree<U, S, T, K> {
   #nodeMut(node: number): Node<S, T> {
     const held = this.#node(node);
     if (held.owner === this.#owner) return held;
-    this.#arrays();
     const kind = this.kind;
     const own = new Node(
       [...held.children],
@@ -342,7 +333,7 @@ export class Tree<U, S, T, K> {
       this.#owner,
       undefined,
     );
-    this.#nodes[node] = own;
+    this.#nodes.set(node, own);
     return own;
   }
 
@@ -644,7 +635,7 @@ export class Tree<U, S, T, K> {
   find(key: K): At | undefined {
     const leaf = this.#index.floor(key);
     if (leaf === undefined) return undefined;
-    const held = this.#leaves[leaf];
+    const held = this.#leaves.peek(leaf);
     if (held === undefined || held.need !== undefined) return undefined;
     const kind = this.kind;
     const units = held.units;
@@ -797,25 +788,21 @@ export class Tree<U, S, T, K> {
   }
 
   #allocLeaf(leaf: Leaf<U>): number {
-    this.#arrays();
     const handle = this.#freeLeaves.pop();
     if (handle !== undefined) {
-      this.#leaves[handle] = leaf;
+      this.#leaves.set(handle, leaf);
       return handle;
     }
-    this.#leaves.push(leaf);
-    return this.#leaves.length - 1;
+    return this.#leaves.push(leaf);
   }
 
   #allocNode(node: Node<S, T>): number {
-    this.#arrays();
     const handle = this.#freeNodes.pop();
     if (handle !== undefined) {
-      this.#nodes[handle] = node;
+      this.#nodes.set(handle, node);
       return handle;
     }
-    this.#nodes.push(node);
-    return this.#nodes.length - 1;
+    return this.#nodes.push(node);
   }
 
   #splitLeaf(leaf: number, landed: At): At {
@@ -1173,7 +1160,7 @@ export class Tree<U, S, T, K> {
 
   /** Whether a slot changed since its owner last wrote it out; an unloaded one never did. */
   dirty(slot: Slot): boolean {
-    const held = slot.leaf ? this.#leaves[slot.handle] : this.#nodes[slot.handle];
+    const held = slot.leaf ? this.#leaves.peek(slot.handle) : this.#nodes.peek(slot.handle);
     return held !== undefined && held.need === undefined && held.dirty;
   }
 
