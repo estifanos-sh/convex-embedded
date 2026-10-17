@@ -12,7 +12,7 @@ protocols, and tool configuration keep their native spelling.
   Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
   their names.
 - Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,
-  `store.fields.read`). Shared runtime state is built once (`Core`) and handed to receivers
+  `store.field.read`). Shared runtime state is built once (`Core`) and handed to receivers
   whole, never as a bag of callbacks.
 - Derivable state is a getter on the object that owns it (`change.empty`); there are no `is*`
   functions.

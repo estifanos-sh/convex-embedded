@@ -5,8 +5,9 @@ and a logarithmic factor, never the field's hidden or deleted history. On the de
 held on the v2 engine as the pages of its canonical version under a generation
 (`crates/storage/src/fields`, `paged.rs`), and a mutation's overlay folds the pending records on in
 memory. A decoded field is a cache over its pages, as a block is: the device holds both within one
-budget, the block cache's (8 MiB on a phone and in the browser, 32 MiB elsewhere), least recently
-used first, and a field that leaves is read again from its pages; one with a record pending or a
+budget, the block cache's (8 MiB on a phone and in the browser, 32 MiB elsewhere), evicted by
+CLOCK, one used since the hand last passed it kept a pass more (`crates/lsm/src/cache.rs`), and a
+field that leaves is read again from its pages; one with a record pending or a
 snapshot installing never leaves, and the one in use stays even alone past the budget. On the
 deployment a hosted read reads a text's view pages at the head and any other kind's rendered value
 from its rope ("App tables and the component"), and a mutation's run its `B` ("Fields"). A rich

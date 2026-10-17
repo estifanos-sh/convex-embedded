@@ -13,9 +13,9 @@ field's sequencer orders every record it places once, in the field's log (the ca
   carry: each is placed at the head as the count it reaches there.
 - Positions: a text's scalars and a list's or tree's placements are integrated into the field's
   order tree by FugueMax from the origins their records resolved, and two writes into one gap are
-  ordered by the rank law (protocol §2.8): canonical entries by `seq`, a replica's own unsequenced
-  records after every sequenced entry, in their author's order, and an own record once answered at
-  its `seq`. A replica may re-key a record as it learns its place and never reorders two. A
+  ordered by the seq they are placed at (`sequence/v2/integrate.ts`): canonical entries by `seq`, a
+  replica's own unsequenced records after every sequenced entry (at `FOLD` plus their counter), in
+  their author's order, and an own record once answered at its `seq`. A replica may re-key a record as it learns its place and never reorders two. A
   scalar or item deleted renders nothing and still anchors its neighbours, a tombstone in the order
   until collection drops it ("Retention and recovery").
 - Branches: a writer's branch is the shared order with its own overrides. Where FugueMax put one of
