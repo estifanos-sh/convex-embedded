@@ -216,8 +216,10 @@ export class Opfs {
 
   /**
    * Takes the file's exclusive handle, retrying a refusal another context's hold or a reclaim
-   * explains, each wait twice the last up to a cap, until it is granted: the holder letting go is
-   * what ends the wait, never how long it took.
+   * explains, each wait twice the last up to a cap, until it is granted. The storage lock that
+   * fenced the last holder is already granted here; what is left is a dying worker's handles,
+   * which the browser closes after releasing its locks and with no event, so this is a retry
+   * whose outcome never depends on how long it waited.
    */
   private async acquire(root: DirectoryHandle, path: string): Promise<SyncAccessHandle> {
     const startedAt = getTimerTime();
