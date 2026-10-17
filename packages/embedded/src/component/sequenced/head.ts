@@ -28,8 +28,6 @@ export const headFields = {
   roots: v.optional(v.bytes()),
   /** Any other kind's version tops at its seq (`Field.persist`), whose pages it reads whole. */
   tops: v.optional(v.bytes()),
-  /** A text's standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
-  tracks: v.optional(v.bytes()),
   /** A text's row and its name there: a hosted read of a row reads its texts' heads in one range. */
   table: v.optional(v.string()),
   rowId: v.optional(v.string()),

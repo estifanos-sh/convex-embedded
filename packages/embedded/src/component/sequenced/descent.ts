@@ -9,6 +9,7 @@ import type { Head } from "./fields";
 import { Ids, Lookup } from "./ids";
 import { Store } from "./store";
 import { Texts } from "./texts";
+import { Tops } from "./tops";
 import { Tracks } from "./tracks";
 
 /**
@@ -29,13 +30,19 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
     public text: Text,
   ) {}
 
-  /** The head of `doc`, its order unloaded. */
-  static open(this: void, db: MutationCtx["db"], doc: Head): Descent {
+  /**
+   * The head of `doc`, its order unloaded, with the overrides and marks its version row holds: no
+   * read of the head row carries them, since only a placement reads them.
+   */
+  static async open(this: void, db: MutationCtx["db"], doc: Head): Promise<Descent> {
     if (doc.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text with no roots");
     const store = new Store(db, doc.field, "", doc.seq);
     const ids = new Ids(db, doc.field, doc.seq);
-    const held = Tracks.decode(doc.tracks);
+    const version = await new Tops(db, doc.field).row(doc.seq);
+    if (version.seq !== doc.seq)
+      throw new EmbeddedInvariantError("sequencer: a head with no version at its seq");
+    const held = Tracks.decode(version.tracks);
     const text = Text.open(
       0,
       decodeRoots(Bytes.of(doc.roots)),

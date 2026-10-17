@@ -107,7 +107,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const marks = await descent.run((text) => Branch.marks(text));
     return {
       text: descent.text.render(),
-      frame: await Branch.frame(descent),
+      frame: await Branch.frame(descent, writer),
       marks,
     };
   }
@@ -308,11 +308,14 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /**
    * B's order as the token's frame carries it (`Frame`): its top, the order pages B changed or
-   * read from a fold's space, and its overrides and marks, over the version its descent reads.
+   * read from a fold's space, and `writer`'s overrides and marks, the only ones its compile reads
+   * (a branch is the shared tree with its own writer's applied), over the version its descent
+   * reads.
    */
   static async frame<D extends QueryCtx["db"]>(
     this: void,
     descent: Descent<D>,
+    writer: Writer,
   ): Promise<Uint8Array> {
     const version = descent.ids.version;
     const { top, pages } = await descent.run((text) => {
@@ -324,7 +327,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       descent.store.space,
       top,
       pages,
-      { overrides: descent.text.overrides, marks: descent.text.marks },
+      { overrides: descent.text.overrides.of(writer), marks: descent.text.marks.of(writer) },
       descent.text.order.aliases,
     ).encode();
   }

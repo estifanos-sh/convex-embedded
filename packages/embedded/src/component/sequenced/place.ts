@@ -51,7 +51,7 @@ export class Place {
     doc: Head,
     waiting: readonly { readonly record: Doc<"records">; readonly entry: Id<"queue"> }[],
   ): Promise<void> {
-    const head = Descent.open(this.ctx.db, doc);
+    const head = await Descent.open(this.ctx.db, doc);
     const meter = new Meter(this.ctx);
     await this.#reclaim(
       head,
@@ -141,7 +141,7 @@ export class Place {
 
   /** A hosted write's record, placed at the head in its mutation's own transaction. */
   async hosted(doc: Head, record: Placing): Promise<void> {
-    const head = Descent.open(this.ctx.db, doc);
+    const head = await Descent.open(this.ctx.db, doc);
     const seq = doc.seq + 1;
     const edits = decodeResolved(Bytes.of(record.changes));
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
@@ -164,7 +164,7 @@ export class Place {
   ): Promise<number | undefined> {
     const changes = Compile.changes(doc.field, read.text ?? "", read.marks, written);
     if (changes.length === 0) return undefined;
-    const head = Descent.open(this.ctx.db, doc);
+    const head = await Descent.open(this.ctx.db, doc);
     const seq = doc.seq + 1;
     const placed = await head.run((text) => {
       const resolving = { writer, base: doc.seq, pin: doc.seq, seq: FOLD, own: true, names: false };
@@ -265,7 +265,7 @@ export class Place {
     if (doc.seq === 0) await Rendered.started(db, doc);
     await db.patch(doc._id, {
       seq,
-      ...version,
+      roots: version.roots,
       pages,
       ...(swept === undefined ? {} : { swept }),
     });

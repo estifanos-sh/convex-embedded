@@ -392,7 +392,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;
-                tracks?: ArrayBuffer;
               };
               marks?: Array<{
                 from: number;
@@ -527,7 +526,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;
-                tracks?: ArrayBuffer;
               };
               marks?: Array<{
                 from: number;
@@ -652,7 +650,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;
-                tracks?: ArrayBuffer;
               };
               marks?: Array<{
                 from: number;
@@ -813,7 +810,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     swept?: number;
                     table?: string;
                     tops?: ArrayBuffer;
-                    tracks?: ArrayBuffer;
                   };
                   marks?: Array<{
                     from: number;
@@ -988,7 +984,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 swept?: number;
                 table?: string;
                 tops?: ArrayBuffer;
-                tracks?: ArrayBuffer;
               };
               marks?: Array<{
                 from: number;

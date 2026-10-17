@@ -24,6 +24,7 @@ import { type TextEdit, Text } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
 import type { Id, MutationCtx } from "../../src/component/server";
 import { Branch } from "../../src/component/sequenced/branch";
+import { Tops } from "../../src/component/sequenced/tops";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
@@ -558,7 +559,7 @@ export class Simulation {
       const { text } = await Branch.open(
         store,
         roots,
-        Tracks.decode(doc.tracks),
+        Tracks.decode((await new Tops(ctx.db, FIELD).row(doc.seq)).tracks),
         Texts.of(doc.kind) === "rich",
         new Ids(ctx.db, FIELD, doc.seq),
       );
@@ -1101,15 +1102,23 @@ export class Simulation {
         .query("heads")
         .withIndex("by_field", (q) => q.eq("field", FIELD))
         .unique();
-      return doc?.tracks?.byteLength ?? 0;
+      if (doc === null) throw new Error("no head");
+      const version = await new Tops(ctx.db, FIELD).row(doc.seq);
+      return { head: JSON.stringify(convexToJson(doc)).length, tracks: version.tracks.byteLength };
     });
     const before = { ...simulation.batch };
+    const frame = simulation.frame;
+    const push = { ...simulation.push };
     await simulation.author(0, [[4, 0, "x"]]);
+    const pushed = simulation.push;
     await simulation.sequence(0);
     const after = simulation.batch;
     return {
       standing,
-      tracks: held,
+      tracks: held.tracks,
+      head: held.head,
+      frame: simulation.frame - frame,
+      pushRead: pushed.bytesRead - push.bytesRead,
       read: after.documentsRead - before.documentsRead,
       bytesRead: after.bytesRead - before.bytesRead,
       written: after.documentsWritten - before.documentsWritten,
