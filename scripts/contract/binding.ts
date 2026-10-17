@@ -1,0 +1,244 @@
+// `BINDING_DECLARATION`'s model: type expressions, declared shapes, operations and the binding.
+// Declaration order is the encoding: a union's variant and an operation are numbered by their
+// place, so reordering either is a contract change like any other edit.
+type Json = Record<string, unknown>;
+
+const SCALARS = new Set([
+  "bool",
+  "flag",
+  "u32",
+  "i64",
+  "f64",
+  "bigint",
+  "str",
+  "bytes",
+  "records",
+  "value",
+  "document",
+]);
+const SUFFIXES: Array<[string, "list" | "map" | "option"]> = [
+  ["[]", "list"],
+  ["{}", "map"],
+  ["?", "option"],
+];
+
+/**
+ * A scalar or a declared name, wrapped: `Scalar[]?` is an option of a list of `Scalar`. A
+ * `document` is a value the artifact keeps as the bytes it arrived in, and `records` is bytes an
+ * answer writes from the buffers a page's rows were built in.
+ */
+export class Expression {
+  readonly kind: "scalar" | "named" | "list" | "map" | "option";
+  readonly name: string;
+  readonly inner: Expression | undefined;
+
+  constructor(kind: Expression["kind"], name = "", inner?: Expression) {
+    this.kind = kind;
+    this.name = name;
+    this.inner = inner;
+  }
+
+  static decode(text: string): Expression | undefined {
+    for (const [suffix, kind] of SUFFIXES) {
+      if (text.endsWith(suffix)) {
+        const inner = Expression.decode(text.slice(0, -suffix.length));
+        if (inner === undefined || (kind === "option" && inner.kind === "option")) return undefined;
+        return new Expression(kind, "", inner);
+      }
+    }
+    if (!/^[A-Za-z][A-Za-z0-9]*$/.test(text)) return undefined;
+    return new Expression(SCALARS.has(text) ? "scalar" : "named", text);
+  }
+
+  get wrapped(): Expression {
+    if (this.inner === undefined) throw new Error(`${this.name} wraps nothing`);
+    return this.inner;
+  }
+
+  get names(): Set<string> {
+    if (this.inner !== undefined) return this.inner.names;
+    return new Set(this.kind === "named" ? [this.name] : []);
+  }
+
+  /** Every scalar the expression holds, through its wrappers. */
+  get scalars(): Set<string> {
+    if (this.inner !== undefined) return this.inner.scalars;
+    return new Set(this.kind === "scalar" ? [this.name] : []);
+  }
+}
+
+export type Fields = Array<[string, Expression]>;
+
+const members = (data: unknown): Fields | undefined => {
+  const fields: Fields = [];
+  for (const [field, text] of Object.entries((data ?? {}) as Json)) {
+    const expression = Expression.decode(String(text));
+    if (expression === undefined) return undefined;
+    fields.push([field, expression]);
+  }
+  return fields;
+};
+
+/** A struct's `fields`, a union's `variants` under its `tag`, or an enum's `values`. */
+export class Shape {
+  readonly name: string;
+  readonly fields: Fields;
+  readonly tag: string;
+  readonly variants: Array<[string, Fields]>;
+  readonly values: string[];
+
+  constructor(
+    name: string,
+    parts: { fields?: Fields; tag?: string; variants?: Array<[string, Fields]>; values?: string[] },
+  ) {
+    this.name = name;
+    this.fields = parts.fields ?? [];
+    this.tag = parts.tag ?? "";
+    this.variants = parts.variants ?? [];
+    this.values = parts.values ?? [];
+  }
+
+  static decode(name: string, data: Json): Shape | undefined {
+    if ("values" in data) {
+      const values = (data.values as unknown[]).map(String);
+      if (values.length === 0 || new Set(values).size !== values.length) return undefined;
+      return new Shape(name, { values });
+    }
+    if ("variants" in data) {
+      const variants: Array<[string, Fields]> = [];
+      for (const [variant, declared] of Object.entries(data.variants as Json)) {
+        const fields = members(declared);
+        if (fields === undefined) return undefined;
+        variants.push([variant, fields]);
+      }
+      return variants.length > 0 ? new Shape(name, { tag: String(data.tag), variants }) : undefined;
+    }
+    const fields = members(data.fields);
+    return fields !== undefined && fields.length > 0 ? new Shape(name, { fields }) : undefined;
+  }
+
+  get kind(): "enum" | "union" | "struct" {
+    if (this.values.length > 0) return "enum";
+    return this.variants.length > 0 ? "union" : "struct";
+  }
+
+  /** Every expression the shape holds: its fields', then each variant's. */
+  get expressions(): Expression[] {
+    return [...this.fields, ...this.variants.flatMap(([, fields]) => fields)].map(([, e]) => e);
+  }
+
+  get names(): Set<string> {
+    return new Set(this.expressions.flatMap((expression) => [...expression.names]));
+  }
+}
+
+const MODES = new Set(["lane", "sync", "behind", "remote", "host"]);
+
+/** One operation of the call table: its receiver path, mode, arguments and return type. */
+export class Operation {
+  readonly path: string;
+  readonly mode: string;
+  readonly args: Fields;
+  readonly returns: Expression | undefined;
+
+  constructor(path: string, mode: string, args: Fields, returns: Expression | undefined) {
+    this.path = path;
+    this.mode = mode;
+    this.args = args;
+    this.returns = returns;
+  }
+
+  static decode(path: string, data: Json, host = false): Operation | undefined {
+    const mode = typeof data.mode === "string" ? data.mode : host ? "host" : "lane";
+    const args = members(data.args ?? {});
+    const returns = data.returns ?? undefined;
+    const result = typeof returns === "string" ? Expression.decode(returns) : undefined;
+    if (!MODES.has(mode) || args === undefined) return undefined;
+    if (returns !== undefined && result === undefined) return undefined;
+    return new Operation(path, mode, args, result);
+  }
+
+  get names(): Set<string> {
+    const expressions = this.args.map(([, e]) => e);
+    if (this.returns !== undefined) expressions.push(this.returns);
+    return new Set(expressions.flatMap((expression) => [...expression.names]));
+  }
+}
+
+/** `BINDING_DECLARATION`: the types, the call table, and the host's operations. */
+export class Binding {
+  readonly shapes: Shape[];
+  readonly operations: Operation[];
+  readonly host: Operation[];
+
+  constructor(shapes: Shape[], operations: Operation[], host: Operation[]) {
+    this.shapes = shapes;
+    this.operations = operations;
+    this.host = host;
+  }
+
+  static decode(data: Json): Binding | undefined {
+    const types = Object.entries(data.types as Json);
+    const operations = Object.entries(data.operations as Json);
+    const host = Object.entries(data.host as Json);
+    const binding = new Binding(
+      types.flatMap(([name, declared]) => Shape.decode(name, declared as Json) ?? []),
+      operations.flatMap(([path, declared]) => Operation.decode(path, declared as Json) ?? []),
+      host.flatMap(([path, declared]) => Operation.decode(path, declared as Json, true) ?? []),
+    );
+    const counts = [binding.shapes.length, binding.operations.length, binding.host.length];
+    if (counts.join() !== [types.length, operations.length, host.length].join()) return undefined;
+    return binding.valid ? binding : undefined;
+  }
+
+  get valid(): boolean {
+    const declared = new Set(this.shapes.map((shape) => shape.name));
+    const items = [...this.shapes, ...this.operations, ...this.host];
+    const used = items.flatMap((item) => [...item.names]);
+    const paths = [...this.operations, ...this.host].map((operation) => operation.path);
+    return (
+      used.every((name) => declared.has(name)) &&
+      declared.size === this.shapes.length &&
+      new Set(paths).size === paths.length &&
+      paths.every((path) => /^[a-z][A-Za-z]*(\.[a-z][A-Za-z]*)?$/.test(path)) &&
+      this.operations.every((operation) =>
+        ["lane", "sync", "behind", "remote"].includes(operation.mode),
+      ) &&
+      this.host.every((operation) => operation.mode === "host") &&
+      this.members.every((fields) => fields.every(([, e]) => !(e.inner && e.scalars.has("flag"))))
+    );
+  }
+
+  /** Every field list: each struct's, variant's and operation's. */
+  get members(): Fields[] {
+    return [
+      ...this.shapes.filter((shape) => shape.kind === "struct").map((shape) => shape.fields),
+      ...this.shapes.flatMap((shape) => shape.variants.map(([, fields]) => fields)),
+      ...[...this.operations, ...this.host].map((operation) => operation.args),
+    ];
+  }
+
+  /** The declared types that name themselves, directly or through others. */
+  get recursive(): Set<string> {
+    return new Set(
+      this.shapes
+        .filter((shape) => this.reached(shape.expressions).has(shape.name))
+        .map((shape) => shape.name),
+    );
+  }
+
+  /** The declared types `roots` name, and every type those name in turn. */
+  reached(roots: Expression[]): Set<string> {
+    const shapes = new Map(this.shapes.map((shape) => [shape.name, shape]));
+    const pending = [...roots];
+    const found = new Set<string>();
+    for (let expression = pending.pop(); expression; expression = pending.pop()) {
+      if (expression.inner !== undefined) pending.push(expression.inner);
+      else if (expression.kind === "named" && !found.has(expression.name)) {
+        found.add(expression.name);
+        pending.push(...(shapes.get(expression.name)?.expressions ?? []));
+      }
+    }
+    return found;
+  }
+}

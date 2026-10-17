@@ -1,5 +1,5 @@
-//! Prints every registered domain's digest over the fixed parts `tool contract` derives the
-//! fixtures from (`tools/src/tool/contract/digests.py`), a line each: its name and its hex.
+//! Prints every registered domain's digest over the fixed parts `node scripts/generate.ts` derives
+//! the fixtures from (`scripts/contract/digests.ts`), a line each: its name and its hex.
 use value::{Domain, Hasher, Hex, Keyed};
 
 const TEXT: &[u8] = b"convex-embedded";

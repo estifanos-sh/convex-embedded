@@ -207,7 +207,7 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "prepack": "uv run tool build all"
+    "prepack": "node ../../scripts/build.ts all"
   },
   "dependencies": {
     "oxc-parser": "catalog:",

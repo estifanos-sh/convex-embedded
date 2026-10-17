@@ -1,0 +1,1084 @@
+// Builds a shipped Rust artifact and proves it was built as its profile says: the browser module
+// (`wasm`), the Node addon (`native`), the engine module the browser bench loads (`lsm`), the
+// mobile libraries (`mobile`), or everything `npm pack` ships (`all`). Cargo can silently drop a
+// profile setting (it dropped `lto` while the root crate also had an `rlib` crate type), so each
+// setting is read back from the root rustc invocation in cargo's verbose log, never inferred from
+// the artifact's size. It imports nothing outside Node: an EAS builder runs it before install.
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+type Env = Record<string, string | undefined>;
+type Settings = Record<string, unknown>;
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const PACKAGE = join(ROOT, "packages/embedded");
+if (existsSync(join(ROOT, ".env.local"))) process.loadEnvFile(join(ROOT, ".env.local"));
+const TARGET = process.env.CARGO_TARGET_DIR
+  ? join(ROOT, process.env.CARGO_TARGET_DIR)
+  : join(ROOT, "target");
+const VP = process.env.CONVEX_EMBEDDED_VP || join(ROOT, "node_modules/.bin/vp");
+// `cargo rustc` builds the library as this one crate type: beside an `rlib`, cargo would drop the
+// profile's LTO.
+const LIBRARY = ["--lib", "--verbose", "--crate-type"];
+// OPFS files the engine's store keeps: its manifest, both logs, a fold's segment, and four
+// segments and merge outputs per level, so the engine's file bound covers a store of ten levels
+// (3^9 folds of 8 MiB) before the pool caps it.
+const POOL = 48;
+// Every engine with OPFS sync access handles runs SIMD (Chrome 91, Firefox 89, Safari 16.4), and
+// LLVM lowers memcpy and memset to v128 loads and stores: 2% smaller in brotli at no cost in speed.
+const WASM_FEATURES = ["+simd128"];
+const BUILD_STD = {
+  // Rebuilds std size-optimized; panic_abort must be listed or the build fails with a duplicate
+  // lang item.
+  CARGO_UNSTABLE_BUILD_STD: "std,panic_abort",
+  CARGO_UNSTABLE_BUILD_STD_FEATURES: "optimize_for_size",
+};
+
+class Failure extends Error {}
+
+const fail = (message: string): never => {
+  throw new Failure(message);
+};
+
+const run = (command: string, args: string[], options: { cwd?: string; env?: Env } = {}): void => {
+  const result = spawnSync(command, args, {
+    cwd: options.cwd ?? ROOT,
+    env: { ...process.env, ...options.env },
+    stdio: "inherit",
+  });
+  if (result.status !== 0) fail(`${command} ${args.join(" ")} exited ${result.status}`);
+};
+
+const read = (command: string, args: string[], options: { cwd?: string; env?: Env } = {}): string =>
+  execFileSync(command, args, {
+    cwd: options.cwd ?? ROOT,
+    env: { ...process.env, ...options.env },
+    encoding: "utf8",
+    maxBuffer: 1 << 30,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+
+/** Run cargo with its output in a fresh log, which the profile check reads back. */
+const cargo = (name: string, args: string[], env: Env = {}): string => {
+  const log = join(TARGET, "build", `${name}.log`);
+  mkdirSync(dirname(log), { recursive: true });
+  console.log(`cargo output: ${log}`);
+  const result = spawnSync("cargo", args, {
+    cwd: ROOT,
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+    maxBuffer: 1 << 30,
+  });
+  writeFileSync(log, `${result.stdout ?? ""}${result.stderr ?? ""}`);
+  if (result.status !== 0) {
+    const tail = readFileSync(log, "utf8").trimEnd().split("\n").slice(-40).join("\n");
+    fail(`cargo ${args.join(" ")} exited ${result.status}\n${tail}`);
+  }
+  return log;
+};
+
+/** The `[profile.*]` tables of a Cargo manifest: `key = value` with strings, integers and bools. */
+const profiles = (manifest: string): Record<string, Settings> => {
+  const found: Record<string, Settings> = {};
+  let table: Settings | undefined;
+  for (const raw of readFileSync(manifest, "utf8").split("\n")) {
+    const line = raw.replace(/\s+#.*$/, "").trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const header = /^\[([^\]]+)\]$/.exec(line);
+    if (header) {
+      const path = header[1].split(".").map((part) => part.trim().replace(/^"(.*)"$/, "$1"));
+      if (path[0] !== "profile" || path.length < 2) {
+        table = undefined;
+        continue;
+      }
+      table = found[path[1]] ??= {};
+      for (const key of path.slice(2)) table = (table[key] ??= {}) as Settings;
+      continue;
+    }
+    const assignment = /^([A-Za-z0-9_-]+)\s*=\s*(.+)$/.exec(line);
+    if (table === undefined || assignment === null) continue;
+    const text = assignment[2];
+    table[assignment[1]] = /^["']/.test(text)
+      ? text.slice(1, -1)
+      : text === "true" || text === "false"
+        ? text === "true"
+        : Number(text.replaceAll("_", ""));
+  }
+  return found;
+};
+
+const DEFAULTS: Record<string, Settings> = {
+  release: { "opt-level": 3, "codegen-units": 16, lto: false },
+  dev: { "opt-level": 0, "codegen-units": 256, lto: false },
+};
+
+/** A profile's effective settings: its inheritance chain, then cargo's environment overrides. */
+const profile = (name: string, env: Env = process.env): Settings => {
+  const all = profiles(join(ROOT, "Cargo.toml"));
+  const chain: string[] = [];
+  for (let at: string | undefined = name; at !== undefined;) {
+    chain.push(at);
+    const inherits: unknown = all[at]?.inherits;
+    at = typeof inherits === "string" ? inherits : undefined;
+  }
+  const settings: Settings = {};
+  for (const link of chain.reverse()) {
+    Object.assign(settings, DEFAULTS[link] ?? {}, all[link] ?? {});
+    const prefix = `CARGO_PROFILE_${link.toUpperCase().replaceAll("-", "_")}_`;
+    for (const [variable, value] of Object.entries(env)) {
+      if (!variable.startsWith(prefix) || value === undefined) continue;
+      const key = variable.slice(prefix.length).toLowerCase().replaceAll("_", "-");
+      settings[key] = value === "true" ? true : value === "false" ? false : value;
+    }
+  }
+  return settings;
+};
+
+const CODEGEN = ["opt-level", "codegen-units", "strip", "panic"];
+// A setting rustc takes by default, so cargo passes no flag for it.
+const IMPLIED: Record<string, string> = { strip: "none", panic: "unwind" };
+const OPTION = /(?:^|\s)-C\s*([a-z-]+)(?:=(\S+?))?(?=\s|`|$)/g;
+
+const options = (invocation: string): Array<[string, string]> =>
+  [...invocation.matchAll(OPTION)].map((match) => [match[1], match[2] ?? ""]);
+
+const mismatched = (invocation: string, settings: Settings): string[] => {
+  const applied = new Map(options(invocation));
+  return CODEGEN.filter(
+    (key) => key in settings && (applied.get(key) ?? IMPLIED[key]) !== String(settings[key]),
+  ).map((key) => `${key}=${String(settings[key])}`);
+};
+
+/**
+ * Check a build's root invocation against `settings`, each overridden package against its own,
+ * and the root and `std` (built with the `std` feature) against every target feature.
+ */
+const verify = (
+  log: string,
+  pkg: string,
+  crate: string,
+  settings: Settings,
+  std?: string,
+  features: string[] = [],
+): void => {
+  const lines = readFileSync(log, "utf8").split("\n");
+  const invocations = new Map<string, string>();
+  for (const line of lines) {
+    const name = line.includes("Running `") ? /--crate-name (\S+)/.exec(line) : null;
+    if (name) invocations.set(name[1], line);
+  }
+  const fresh = (name: string): boolean => lines.some((line) => line.includes(`Fresh ${name} `));
+  const root = invocations.get(crate);
+  if (root === undefined) {
+    if (fresh(pkg)) return;
+    return fail(`the ${crate} build: no rustc in ${log}`);
+  }
+  const overrides = (settings.package ?? {}) as Record<string, Settings>;
+  const missing = mismatched(root, { ...settings, ...overrides[pkg] });
+  const lto = (settings.lto ?? false) as string | boolean;
+  if (![false, "off", "false"].includes(lto) && !options(root).some(([key]) => key === "lto")) {
+    missing.push(`lto=${String(lto)}`);
+  }
+  for (const [name, override] of Object.entries(overrides)) {
+    const invocation = invocations.get(name.replaceAll("-", "_"));
+    if (invocation !== undefined && name !== pkg) {
+      missing.push(...mismatched(invocation, override).map((flag) => `${name} ${flag}`));
+    }
+  }
+  const core = invocations.get("core");
+  if (
+    std !== undefined &&
+    ((core === undefined && !fresh("core")) ||
+      (core !== undefined && !core.includes(`feature="${std}"`)))
+  ) {
+    missing.push(`build-std feature ${std}`);
+  }
+  for (const [name, invocation] of [
+    [crate, root],
+    ["core", core],
+  ] as const) {
+    if (invocation === undefined) continue;
+    const applied = options(invocation);
+    for (const feature of features) {
+      if (!applied.some(([key, value]) => key === "target-feature" && value === feature)) {
+        missing.push(`${name} target-feature=${feature}`);
+      }
+    }
+  }
+  if (missing.length > 0) {
+    fail(`the ${crate} build: cargo did not apply ${missing.join(", ")} (log: ${log})`);
+  }
+};
+
+const contract = (source: string, name: string): string => {
+  const text = readFileSync(join(PACKAGE, source), "utf8");
+  return new RegExp(`${name}\\s*=\\s*"([^"]+)"`).exec(text)?.[1] ?? fail(`no ${name} in ${source}`);
+};
+
+/** Copy to a fresh inode: macOS caches a code signature per file, so a rewrite in place is killed. */
+const place = (source: string, destination: string): void => {
+  if (!existsSync(source)) fail(`no artifact at ${source}`);
+  mkdirSync(dirname(destination), { recursive: true });
+  rmSync(destination, { force: true });
+  copyFileSync(source, destination);
+};
+
+const addonTarget = (): string => {
+  const { platform, arch } = process;
+  if (platform !== "linux") return `${platform}-${arch}`;
+  const header = process.report.getReport() as { header?: { glibcVersionRuntime?: string } };
+  return `linux-${arch}-${header.header?.glibcVersionRuntime ? "gnu" : "musl"}`;
+};
+
+const native = (heap: boolean): string => {
+  const name = heap ? "release-native-heap" : "release-native";
+  const target = heap ? join(TARGET, name) : TARGET;
+  const log = cargo(
+    heap ? `native-${name}` : "native",
+    [
+      "rustc",
+      "-p",
+      "node",
+      ...LIBRARY,
+      "cdylib",
+      "--profile",
+      name,
+      ...(heap ? ["--features", "heap"] : []),
+      "--locked",
+    ],
+    { CARGO_TARGET_DIR: target },
+  );
+  verify(log, "node", "node", profile(name));
+  const library = { darwin: "libnode.dylib", win32: "node.dll" }[process.platform as string];
+  const destination = heap
+    ? join(TARGET, "heap/native/convex-embedded.node")
+    : join(PACKAGE, "dist/native", addonTarget(), "convex-embedded.node");
+  place(join(target, name, library ?? "libnode.so"), destination);
+  // A copy is loaded, so the addon itself stays unlocked (Windows locks a loaded one).
+  const probe = join(TARGET, `convex-embedded-native-probe-${process.pid}-${randomUUID()}.node`);
+  copyFileSync(destination, probe);
+  try {
+    const addon = createRequire(import.meta.url)(probe) as {
+      bindingContractId?: () => string;
+      contractId?: () => string;
+    };
+    if (
+      addon.bindingContractId?.() !==
+      contract("src/storage/contract.ts", "CURRENT_STORAGE_BINDING_CONTRACT_ID")
+    ) {
+      fail(`native artifact binding contract mismatch: ${destination}`);
+    }
+    if (
+      addon.contractId?.() !== contract("src/contract/generated.ts", "CURRENT_WIRE_CONTRACT_ID")
+    ) {
+      fail(`native artifact wire contract mismatch: ${destination}`);
+    }
+  } finally {
+    rmSync(probe, { force: true });
+  }
+  return destination;
+};
+
+const wasmOpt = (artifact: string, names = false): void => {
+  if (process.env.CONVEX_EMBEDDED_SKIP_WASM_OPT === "1") {
+    console.log("Skipping wasm-opt -Oz: CONVEX_EMBEDDED_SKIP_WASM_OPT=1.");
+    return;
+  }
+  const binary = [PACKAGE, ROOT]
+    .map((base) => join(base, "node_modules/.bin/wasm-opt"))
+    .find((path) => existsSync(path));
+  if (binary === undefined) {
+    fail("no wasm-opt: run `vp install` for binaryen, or set CONVEX_EMBEDDED_SKIP_WASM_OPT=1");
+    return;
+  }
+  const digest = (): string => createHash("sha256").update(readFileSync(artifact)).digest("hex");
+  const linked = digest();
+  run(binary, [
+    "-Oz",
+    // LLVM has already inlined; binaryen inlining each one-caller function again unrolls distinct
+    // call sites into bodies brotli cannot share (-7% brotli, +3% raw).
+    "--one-caller-inline-max-function-size",
+    "0",
+    ...(names ? ["-g", "--strip-dwarf"] : ["--strip-debug", "--strip-dwarf"]),
+    "--strip-producers",
+    "--enable-threads",
+    "--enable-bulk-memory",
+    "--enable-bulk-memory-opt",
+    "--enable-nontrapping-float-to-int",
+    "--enable-simd",
+    artifact,
+    "-o",
+    artifact,
+  ]);
+  if (digest() === linked) fail(`wasm-opt left ${artifact} byte-identical`);
+};
+
+/** The minimum page count of the memory a WASM module imports. */
+const memory = (data: Uint8Array): number => {
+  let offset = 8;
+  const unsigned = (): number => {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      if (offset >= data.length || shift > 28) fail("a WASM unsigned LEB past 5 bytes");
+      const byte = data[offset++];
+      value += (byte & 0x7f) * 2 ** shift;
+      if ((byte & 0x80) === 0) return value;
+    }
+  };
+  const limits = (): number => {
+    const flags = unsigned();
+    const minimum = unsigned();
+    if (flags & 1) unsigned();
+    return minimum;
+  };
+  while (offset < data.length) {
+    const section = data[offset++];
+    const end = unsigned() + offset;
+    if (section !== 2) {
+      offset = end;
+      continue;
+    }
+    for (let count = unsigned(); count > 0; count--) {
+      for (const _ of [0, 1]) {
+        const length = unsigned();
+        offset += length;
+      }
+      const kind = data[offset++];
+      if (kind === 0) unsigned();
+      else if (kind === 1) {
+        offset += 1;
+        limits();
+      } else if (kind === 2) return limits();
+      else if (kind === 3) offset += 2;
+      else fail(`a WASM import of kind ${kind}`);
+    }
+    break;
+  }
+  return fail("no memory import in the WASM artifact");
+};
+
+const rustc = (): string => read("rustup", ["which", "rustc"]).trim();
+
+const wasm = (names: boolean, heap: boolean): string => {
+  const [output, name] = heap
+    ? [join(TARGET, "heap/wasm"), "release-wasm-heap"]
+    : names
+      ? [join(TARGET, "names/wasm"), "release-wasm-names"]
+      : [join(PACKAGE, "dist/wasm"), "release-wasm"];
+  // A target directory per profile, so the shipped, names and heap builds can run at once.
+  const target = join(TARGET, name);
+  const log = cargo(
+    `wasm-${name}`,
+    [
+      "rustc",
+      "-p",
+      "node",
+      ...LIBRARY,
+      "cdylib",
+      "--profile",
+      name,
+      "--target",
+      "wasm32-wasip1-threads",
+      // Joined after `.cargo/config.toml`'s rustflags, and applied to std as build-std rebuilds it.
+      "--config",
+      `target.wasm32-wasip1-threads.rustflags=[${WASM_FEATURES.map((feature) => `"-Ctarget-feature=${feature}"`).join(", ")}]`,
+      ...(heap ? ["--features", "heap"] : []),
+      "--locked",
+    ],
+    { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD },
+  );
+  verify(log, "node", "node", profile(name), "optimize_for_size", WASM_FEATURES);
+  const artifact = join(output, "index.wasm");
+  place(join(target, `wasm32-wasip1-threads/${name}/node.wasm`), artifact);
+  wasmOpt(artifact, names);
+  // The files the store keeps beside its storage path, which the worker opens before it
+  // instantiates the module: the engine's pool of manifest, logs and segments.
+  const files = ["", ...Array.from({ length: POOL - 1 }, (_, at) => `-${at + 1}`)];
+  writeFileSync(
+    join(output, "memory.json"),
+    `${JSON.stringify({ initialMemoryPages: memory(readFileSync(artifact)), files })}\n`,
+  );
+  return artifact;
+};
+
+/** The log-structured engine's module, through the shipped browser module's pipeline. */
+const lsm = (): string => {
+  const name = "release-wasm";
+  const target = join(TARGET, name);
+  const log = cargo(
+    "wasm-lsm",
+    [
+      "rustc",
+      "-p",
+      "lsm",
+      ...LIBRARY,
+      "cdylib",
+      "--profile",
+      name,
+      "--target",
+      "wasm32-unknown-unknown",
+      "--locked",
+      // The engine's own opt-level override leaves its root unit with cargo's default strip, so
+      // the profile's is passed to the root rustc again.
+      "--",
+      "-C",
+      "strip=symbols",
+    ],
+    { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD },
+  );
+  const settings = profile(name);
+  const overrides = (settings.package ?? {}) as Record<string, Settings>;
+  delete settings.package;
+  delete settings.strip;
+  // The root is one of the profile's overridden packages, which cargo builds by its override and
+  // strips of debuginfo alone; no other one is in its graph.
+  verify(log, "lsm", "lsm", { ...settings, ...overrides.lsm }, "optimize_for_size");
+  const artifact = join(PACKAGE, "dist/lsm/lsm.wasm");
+  place(join(target, `wasm32-unknown-unknown/${name}/lsm.wasm`), artifact);
+  wasmOpt(artifact);
+  return artifact;
+};
+
+const ANDROID_NDK_VERSION = "28.1.13356709";
+const CARGO_NDK_VERSION = "4.1.2";
+const IOS_DEPLOYMENT_TARGET = "15.1";
+const IOS_TRIPLES = ["aarch64-apple-ios", "aarch64-apple-ios-sim"];
+const ANDROID_TARGETS: Record<string, string> = {
+  "arm64-v8a": "aarch64-linux-android",
+  "armeabi-v7a": "armv7-linux-androideabi",
+  x86: "i686-linux-android",
+  x86_64: "x86_64-linux-android",
+};
+const ANDROID_MACHINES: Record<string, string> = {
+  "arm64-v8a": "AArch64",
+  "armeabi-v7a": "ARM",
+  x86: "Intel 80386",
+  x86_64: "Advanced Micro Devices X86-64",
+};
+const MOBILE = "libconvex_embedded_mobile";
+const MOBILE_PROFILE = "release-native";
+// `cargo rustc` builds the library as the one crate type a platform links: beside the `rlib` the
+// crate's own tests link, cargo would drop the profile's LTO.
+const MOBILE_CRATE = [
+  "--package",
+  "mobile",
+  "--lib",
+  "--profile",
+  MOBILE_PROFILE,
+  "--locked",
+  "--verbose",
+  "--crate-type",
+];
+const C_SYMBOLS = [
+  "cem_bridge_contract_id",
+  "cem_storage_binding_contract_id",
+  "cem_wire_contract_id",
+  "cem_open_path",
+  "cem_delete_path",
+  "cem_request",
+  "cem_frame",
+  "cem_clock_read_value",
+  "cem_export_file",
+  "cem_file_chunk",
+  "cem_file_append",
+  "cem_close",
+  "cem_rows_walk",
+  "cem_buffer_free",
+];
+const JNI_SYMBOLS = [
+  "bridgeContractId",
+  "storageBindingContractId",
+  "wireContractId",
+  "open",
+  "delete",
+  "call",
+  "frame",
+  "clockRead",
+  "exportFile",
+  "fileChunk",
+  "fileAppend",
+  "close",
+].map((name) => `Java_dev_convex_embedded_mobile_Native_${name}`);
+// The C the Android module's row builder (`android/CMakeLists.txt`) links against.
+const ROW_SYMBOLS = ["cem_rows_walk", "cem_buffer_free"];
+// Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
+const PAGE_ALIGNMENT = 0x4000;
+const NATIVE = join(PACKAGE, "native");
+const HEADER = join(ROOT, "crates/mobile/include/convex_embedded_mobile.h");
+
+/** The slices `CONVEX_EMBEDDED_MOBILE_SLICES` selects from `every`, else all. */
+const slices = (every: string[]): string[] => {
+  const requested = process.env.CONVEX_EMBEDDED_MOBILE_SLICES;
+  if (!requested) return every;
+  const selected = requested.split(",").map((part) => part.trim());
+  const chosen = every.filter((value) => selected.includes(value));
+  if (chosen.length !== selected.length) {
+    fail(
+      `CONVEX_EMBEDDED_MOBILE_SLICES ${requested}: expected distinct slices from ${every.join(", ")}`,
+    );
+  }
+  return chosen;
+};
+
+const sdks = (env: Env): string[] => [
+  ...[env.ANDROID_HOME || env.ANDROID_SDK_ROOT].filter((path): path is string => !!path),
+  join(homedir(), "Library/Android/sdk"),
+  join(homedir(), "Android/Sdk"),
+  "/opt/homebrew/share/android-commandlinetools",
+  "/usr/local/share/android-commandlinetools",
+];
+
+const pinned = (ndk: string | undefined): boolean =>
+  ndk !== undefined &&
+  existsSync(join(ndk, "source.properties")) &&
+  readFileSync(join(ndk, "source.properties"), "utf8").includes(
+    `Pkg.Revision = ${ANDROID_NDK_VERSION}`,
+  );
+
+/** The SDK holding the pinned NDK, else one with command-line tools, else any. */
+const androidSdk = (env: Env): string | undefined => {
+  const candidates = sdks(env);
+  return (
+    candidates.find((sdk) => pinned(join(sdk, "ndk", ANDROID_NDK_VERSION))) ??
+    candidates.find((sdk) => existsSync(join(sdk, "cmdline-tools"))) ??
+    candidates.find((sdk) => existsSync(sdk))
+  );
+};
+
+const androidNdk = (env: Env): string => {
+  const configured = env.ANDROID_NDK_HOME || env.ANDROID_NDK_ROOT;
+  if (configured) return configured;
+  return (
+    sdks(env)
+      .map((sdk) => join(sdk, "ndk", ANDROID_NDK_VERSION))
+      .find((ndk) => existsSync(join(ndk, "source.properties"))) ??
+    fail(
+      `no Android NDK ${ANDROID_NDK_VERSION}: set ANDROID_NDK_HOME, or install it under ANDROID_HOME`,
+    )
+  );
+};
+
+const present = (path: string): void => {
+  if (!existsSync(path) || statSync(path).size === 0)
+    fail(`missing or empty mobile artifact ${path}`);
+};
+
+const requireSymbols = (output: string, symbols: string[], name: string): void => {
+  const exported = new Set(
+    output
+      .split("\n")
+      .map((line) => line.trim().replace(/^_/, ""))
+      .filter((line) => line !== ""),
+  );
+  for (const symbol of symbols)
+    if (!exported.has(symbol)) fail(`no native symbol ${symbol} in ${name}`);
+};
+
+const contractIds = (path: string, name: string): void => {
+  const data = readFileSync(path);
+  for (const [label, source, constant] of [
+    ["mobile bridge", "src/expo/contract.ts", "CURRENT_MOBILE_BRIDGE_CONTRACT_ID"],
+    ["storage binding", "src/storage/contract.ts", "CURRENT_STORAGE_BINDING_CONTRACT_ID"],
+    ["wire", "src/expo/contract.ts", "CURRENT_WIRE_CONTRACT_ID"],
+  ]) {
+    const value = contract(source, constant);
+    if (!data.includes(value)) fail(`no current ${label} contract ID ${value} in ${name}`);
+  }
+};
+
+const verifyHeader = (path = HEADER, name = "the mobile C header"): void => {
+  const text = readFileSync(path, "utf8");
+  for (const symbol of C_SYMBOLS) if (!text.includes(symbol)) fail(`no ${symbol} in ${name}`);
+};
+
+const appleIdentifier = (triple: string): string =>
+  triple === "aarch64-apple-ios" ? "ios-arm64" : "ios-arm64-simulator";
+
+const version = (value: string): number[] => {
+  const parts = value.split(".").map(Number);
+  return [...parts, 0, 0, 0, 0].slice(0, 4);
+};
+
+const newer = (left: number[], right: number[]): boolean => {
+  for (let at = 0; at < 4; at++) if (left[at] !== right[at]) return left[at] > right[at];
+  return false;
+};
+
+/** Refuse an object in an `otool -l` listing that targets an iOS newer than the package minimum. */
+const deployment = (listing: string): void => {
+  let current = "unknown object";
+  let relevant = false;
+  for (const line of listing.split("\n")) {
+    if (line.endsWith(":")) {
+      [current, relevant] = [line.slice(0, -1), false];
+      continue;
+    }
+    const command = /^\s*cmd (LC_[A-Z0-9_]+)/.exec(line);
+    if (command) {
+      relevant = command[1] === "LC_BUILD_VERSION" || command[1] === "LC_VERSION_MIN_IPHONEOS";
+      continue;
+    }
+    const found = /^\s*(?:minos|version) ([0-9]+(?:\.[0-9]+)*)$/.exec(line);
+    if (relevant && found && newer(version(found[1]), version(IOS_DEPLOYMENT_TARGET))) {
+      fail(
+        `${current}'s iOS target ${found[1]} is past the package minimum ${IOS_DEPLOYMENT_TARGET}`,
+      );
+    }
+  }
+};
+
+const appleSymbols = (library: string): void => {
+  const architecture = read("xcrun", ["lipo", "-archs", library]).trim();
+  if (architecture !== "arm64") fail(`${library}'s architecture is ${architecture}, not arm64`);
+  const work = mkdtempSync(join(tmpdir(), "convex-embedded-mobile-"));
+  try {
+    const members = read("xcrun", ["ar", "-t", library])
+      .split("\n")
+      .filter((member) => member.startsWith("convex_embedded_mobile") && member.endsWith(".o"));
+    if (members.length === 0) fail(`no ${architecture} object files in ${library}`);
+    read("xcrun", ["ar", "-x", library], { cwd: work });
+    const symbols = members
+      .map((member) => read("xcrun", ["nm", "-gUj", member], { cwd: work }))
+      .join("");
+    requireSymbols(symbols, C_SYMBOLS, `${library} (${architecture})`);
+    const objects = readdirSync(work)
+      .filter((name) => name.endsWith(".o"))
+      .sort();
+    // `otool -l` takes the objects in batches, so a large archive never overruns ARG_MAX.
+    for (let start = 0; start < objects.length; start += 64) {
+      deployment(
+        read("xcrun", ["otool", "-l", ...objects.slice(start, start + 64)], { cwd: work }),
+      );
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+};
+
+const appleFiles = (root: string, identifier: string, library: string, headers: string): string => {
+  const path = join(root, identifier, library);
+  present(path);
+  contractIds(path, identifier);
+  const header = join(root, identifier, headers, "convex_embedded_mobile.h");
+  const map = join(root, identifier, headers, "module.modulemap");
+  present(header);
+  present(map);
+  if (!readFileSync(map, "utf8").includes('header "convex_embedded_mobile.h"')) {
+    fail(`the ${identifier} module map names no header`);
+  }
+  verifyHeader(header, `the ${identifier} packaged header`);
+  return path;
+};
+
+const verifyApple = (): void => {
+  verifyHeader();
+  const framework = join(NATIVE, "apple/ConvexEmbedded.xcframework");
+  if (!existsSync(framework)) fail(`no mobile Apple artifact ${framework}`);
+  const info = join(framework, "Info.plist");
+  present(info);
+  const expected = slices(IOS_TRIPLES);
+  if (process.platform !== "darwin") {
+    const text = readFileSync(info, "utf8");
+    for (const triple of expected) {
+      const identifier = appleIdentifier(triple);
+      if (!text.includes(identifier)) fail(`no ${identifier} in the Apple XCFramework`);
+      appleFiles(framework, identifier, `${MOBILE}.a`, "Headers");
+    }
+    return;
+  }
+  const plist = JSON.parse(read("plutil", ["-convert", "json", "-o", "-", info])) as {
+    AvailableLibraries?: Array<Record<string, unknown>>;
+  };
+  const libraries = plist.AvailableLibraries ?? [];
+  if (libraries.length !== expected.length) {
+    fail(
+      `the Apple XCFramework's slices are not exactly ${expected.map(appleIdentifier).join(", ")}`,
+    );
+  }
+  for (const triple of expected) {
+    const identifier = appleIdentifier(triple);
+    const entry = libraries.find((item) => item.LibraryIdentifier === identifier);
+    const variant = triple === "aarch64-apple-ios" ? undefined : "simulator";
+    if (
+      entry === undefined ||
+      entry.SupportedPlatform !== "ios" ||
+      entry.SupportedPlatformVariant !== variant ||
+      String(entry.SupportedArchitectures) !== "arm64" ||
+      entry.BinaryPath !== `${MOBILE}.a`
+    ) {
+      fail(
+        `the Apple XCFramework's ${identifier} declaration is not an ios arm64 ${MOBILE}.a slice`,
+      );
+      return;
+    }
+    appleSymbols(
+      appleFiles(framework, identifier, String(entry.LibraryPath), String(entry.HeadersPath)),
+    );
+  }
+};
+
+const androidTool = (name: string): string => {
+  let ndk: string;
+  try {
+    ndk = androidNdk(process.env);
+  } catch {
+    return name === "llvm-readelf" ? "readelf" : "nm";
+  }
+  const prebuilt = join(ndk, "toolchains/llvm/prebuilt");
+  const hosts = readdirSync(prebuilt).filter((entry) => !entry.startsWith("."));
+  if (hosts.length !== 1) fail(`found ${hosts.length} hosts under ${prebuilt}, not one ${name}`);
+  const tool = join(prebuilt, hosts[0], "bin", name);
+  present(tool);
+  return tool;
+};
+
+const verifyAndroid = (): void => {
+  verifyHeader();
+  present(join(NATIVE, "android/include/convex_embedded_mobile.h"));
+  const [readelf, nm] = [androidTool("llvm-readelf"), androidTool("llvm-nm")];
+  for (const abi of slices(Object.keys(ANDROID_TARGETS))) {
+    const library = join(NATIVE, "android", abi, `${MOBILE}.so`);
+    present(library);
+    contractIds(library, abi);
+    if (!read(readelf, ["-hW", library]).includes(ANDROID_MACHINES[abi])) {
+      fail(`the ${abi} Android artifact is not built for its ABI`);
+    }
+    const alignments = read(readelf, ["-lW", library])
+      .split("\n")
+      .filter((line) => /^\s*LOAD\s/.test(line))
+      .map((line) => Number.parseInt(line.trim().split(/\s+/).at(-1) ?? "0", 16));
+    if (alignments.length === 0 || alignments.some((alignment) => alignment < PAGE_ALIGNMENT)) {
+      fail(`the ${abi} Android artifact is not 16 KiB page aligned`);
+    }
+    const symbols = read(nm, ["-D", "--defined-only", "--just-symbol-name", library]);
+    requireSymbols(symbols, JNI_SYMBOLS, abi);
+    requireSymbols(symbols, ROW_SYMBOLS, abi);
+  }
+};
+
+const mobileFlags = (log: string, env: Env): void =>
+  verify(log, "mobile", MOBILE.replace(/^lib/, ""), profile(MOBILE_PROFILE, env));
+
+const ios = (env: Env = process.env): void => {
+  if (process.platform !== "darwin") fail("iOS XCFrameworks need Xcode on macOS");
+  const chosen = slices(IOS_TRIPLES);
+  for (const triple of chosen) {
+    const log = cargo(
+      `mobile-${triple}`,
+      ["rustc", ...MOBILE_CRATE, "staticlib", "--target", triple],
+      {
+        ...env,
+        CARGO_TARGET_DIR: TARGET,
+        IPHONEOS_DEPLOYMENT_TARGET: IOS_DEPLOYMENT_TARGET,
+      },
+    );
+    mobileFlags(log, env);
+  }
+  const work = join(TARGET, "mobile-xcframework");
+  const headers = join(work, "headers");
+  const destination = join(NATIVE, "apple/ConvexEmbedded.xcframework");
+  rmSync(work, { recursive: true, force: true });
+  rmSync(destination, { recursive: true, force: true });
+  mkdirSync(headers, { recursive: true });
+  copyFileSync(HEADER, join(headers, "convex_embedded_mobile.h"));
+  writeFileSync(
+    join(headers, "module.modulemap"),
+    'module ConvexEmbeddedMobile { header "convex_embedded_mobile.h" export * }\n',
+  );
+  const libraries = chosen.flatMap((triple) => {
+    const library = join(TARGET, triple, MOBILE_PROFILE, `${MOBILE}.a`);
+    present(library);
+    return ["-library", library, "-headers", headers];
+  });
+  mkdirSync(dirname(destination), { recursive: true });
+  run("xcodebuild", ["-create-xcframework", ...libraries, "-output", destination], { env });
+  verifyApple();
+};
+
+const cargoNdk = (env: Env): string => {
+  try {
+    return read("cargo", ["ndk", "--version"], { env });
+  } catch {
+    return "";
+  }
+};
+
+const android = (env: Env = process.env): void => {
+  const ndk = androidNdk(env);
+  const found = cargoNdk(env);
+  if (!found.includes(CARGO_NDK_VERSION))
+    fail(`cargo-ndk ${CARGO_NDK_VERSION} needed, found "${found.trim()}"`);
+  const revision = existsSync(join(ndk, "source.properties"))
+    ? /Pkg\.Revision\s*=\s*(\S+)/.exec(readFileSync(join(ndk, "source.properties"), "utf8"))?.[1]
+    : undefined;
+  if (revision !== ANDROID_NDK_VERSION)
+    fail(`the NDK at ${ndk} is ${revision ?? "not an NDK"}, not ${ANDROID_NDK_VERSION}`);
+  const abis = slices(Object.keys(ANDROID_TARGETS));
+  const output = join(TARGET, "mobile-android");
+  rmSync(output, { recursive: true, force: true });
+  for (const abi of abis) {
+    const log = cargo(
+      `mobile-${abi}`,
+      [
+        "ndk",
+        "--platform",
+        "24",
+        "--target",
+        abi,
+        "--output-dir",
+        output,
+        "rustc",
+        ...MOBILE_CRATE,
+        "cdylib",
+      ],
+      { ...env, CARGO_TARGET_DIR: TARGET, ANDROID_NDK_HOME: ndk, ANDROID_NDK_ROOT: ndk },
+    );
+    mobileFlags(log, env);
+  }
+  for (const abi of abis) {
+    const source = join(output, abi, `${MOBILE}.so`);
+    present(source);
+    const destination = join(NATIVE, "android", abi, `${MOBILE}.so`);
+    mkdirSync(dirname(destination), { recursive: true });
+    renameSync(source, destination);
+  }
+  // The module's row builder (`android/CMakeLists.txt`) compiles against the library's header.
+  mkdirSync(join(NATIVE, "android/include"), { recursive: true });
+  copyFileSync(HEADER, join(NATIVE, "android/include/convex_embedded_mobile.h"));
+  verifyAndroid();
+};
+
+const RUSTUP_VERSION = "1.28.2";
+const RUSTUP_INSTALLERS: Record<string, string> = {
+  "darwin-arm64":
+    "aarch64-apple-darwin:20ef5516c31b1ac2290084199ba77dbbcaa1406c45c1d978ca68558ef5964ef5",
+  "linux-x64":
+    "x86_64-unknown-linux-gnu:20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c",
+};
+// Gradle refuses a JDK newer than it knows, so the Android build takes this major, never `java`.
+const JDK_MAJOR = 17;
+
+const jdk = (env: Env): string | undefined => {
+  const candidates = [env.JAVA_HOME].filter((home): home is string => !!home);
+  if (process.platform === "darwin") {
+    // java_home answers its newest JDK when none matches, so its answer is checked too.
+    try {
+      candidates.push(read("/usr/libexec/java_home", ["-v", String(JDK_MAJOR)], { env }).trim());
+    } catch {}
+  }
+  candidates.push(
+    "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+    "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+  );
+  return candidates.find((home) => {
+    try {
+      const release = readFileSync(join(home, "release"), "utf8");
+      return Number(/^JAVA_VERSION="(?:1\.)?(\d+)/m.exec(release)?.[1]) === JDK_MAJOR;
+    } catch {
+      return false;
+    }
+  });
+};
+
+/**
+ * Install the pinned toolchain a mobile build needs on a bare machine (an EAS builder): rustup,
+ * the pinned channel and targets, and for Android cargo-ndk, the JDK and the NDK. Returns the
+ * environment the build runs in.
+ */
+const prepare = async (target: string, dry: boolean): Promise<Env> => {
+  const env: Env = { ...process.env };
+  const step = (command: string, args: string[]): void => {
+    console.log(`+ ${[command, ...args].join(" ")}`);
+    if (!dry) run(command, args, { env });
+  };
+  const probe = (command: string, args: string[]): string => {
+    if (dry) return "";
+    try {
+      return read(command, args, { env });
+    } catch {
+      return "";
+    }
+  };
+  const path = (...directories: string[]): void => {
+    env.PATH = [...directories, env.PATH ?? ""].join(delimiter);
+  };
+  env.CARGO_HOME ??= join(homedir(), ".cargo");
+  env.RUSTUP_HOME ??= join(homedir(), ".rustup");
+  path(join(env.CARGO_HOME, "bin"));
+  if (probe("rustup", ["--version"]).trim() === "") {
+    const installer = RUSTUP_INSTALLERS[`${process.platform}-${process.arch}`];
+    if (installer === undefined)
+      fail(`rustup ${RUSTUP_VERSION} bootstraps only on macOS arm64 and Linux x64`);
+    const [host, sha256] = installer.split(":");
+    const url = `https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${host}/rustup-init`;
+    console.log(`+ curl ${url}`);
+    if (!dry) {
+      const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+      const digest = createHash("sha256").update(bytes).digest("hex");
+      if (digest !== sha256) fail(`the rustup installer's SHA-256 is ${digest}, not ${sha256}`);
+      const work = mkdtempSync(join(tmpdir(), "convex-embedded-rustup-"));
+      const file = join(work, "rustup-init");
+      writeFileSync(file, bytes);
+      chmodSync(file, 0o755);
+      step(file, ["-y", "--profile", "minimal", "--default-toolchain", "none", "--no-modify-path"]);
+      rmSync(work, { recursive: true, force: true });
+    }
+  }
+  const toolchain = readFileSync(join(ROOT, "rust-toolchain.toml"), "utf8");
+  const channel = /channel\s*=\s*"([^"]+)"/.exec(toolchain)?.[1];
+  const components = /components\s*=\s*\[([^\]]+)\]/.exec(toolchain)?.[1];
+  if (channel === undefined || components === undefined) {
+    fail("no channel or components in rust-toolchain.toml");
+    return env;
+  }
+  step("rustup", [
+    "toolchain",
+    "install",
+    channel,
+    "--profile",
+    "minimal",
+    ...[...components.matchAll(/"([^"]+)"/g)].flatMap((match) => ["--component", match[1]]),
+  ]);
+  const targets =
+    target === "ios"
+      ? slices(IOS_TRIPLES)
+      : slices(Object.keys(ANDROID_TARGETS)).map((abi) => ANDROID_TARGETS[abi]);
+  step("rustup", ["target", "add", "--toolchain", channel, ...targets]);
+  if (target !== "android") return env;
+  const home = jdk(env);
+  if (home !== undefined) {
+    env.JAVA_HOME = home;
+    path(join(home, "bin"));
+  }
+  if (!probe("cargo", ["ndk", "--version"]).includes(CARGO_NDK_VERSION)) {
+    step("cargo", [
+      `+${channel}`,
+      "install",
+      "cargo-ndk",
+      "--version",
+      CARGO_NDK_VERSION,
+      "--locked",
+      "--force",
+    ]);
+  }
+  const sdk = androidSdk(env);
+  if (sdk !== undefined) env.ANDROID_HOME = env.ANDROID_SDK_ROOT = sdk;
+  const configured = env.ANDROID_NDK_HOME || env.ANDROID_NDK_ROOT;
+  const wanted = sdk === undefined ? undefined : join(sdk, "ndk", ANDROID_NDK_VERSION);
+  const found = [configured, wanted].find((ndk) => pinned(ndk));
+  if (found !== undefined) {
+    env.ANDROID_NDK_HOME = env.ANDROID_NDK_ROOT = found;
+    return env;
+  }
+  if (sdk === undefined || wanted === undefined) {
+    if (dry) {
+      console.log(`+ sdkmanager 'ndk;${ANDROID_NDK_VERSION}'`);
+      return env;
+    }
+    fail("no Android SDK: point ANDROID_HOME or ANDROID_SDK_ROOT at it");
+    return env;
+  }
+  const tools = join(sdk, "cmdline-tools");
+  if (existsSync(tools)) {
+    path(
+      ...readdirSync(tools)
+        .map((entry) => join(tools, entry, "bin"))
+        .filter((bin) => existsSync(bin)),
+    );
+  }
+  step("sdkmanager", ["--install", `ndk;${ANDROID_NDK_VERSION}`]);
+  if (!dry && !pinned(wanted))
+    fail(`installing Android NDK ${ANDROID_NDK_VERSION} left none at ${wanted}`);
+  env.ANDROID_NDK_HOME = env.ANDROID_NDK_ROOT = wanted;
+  return env;
+};
+
+const mobile = async (action: string, prepared: boolean, dry: boolean): Promise<void> => {
+  let target = action;
+  if (target === "eas") {
+    target = process.env.EAS_BUILD_PLATFORM ?? "";
+    if (target !== "ios" && target !== "android")
+      fail('EAS_BUILD_PLATFORM must be "android" or "ios"');
+    prepared = true;
+  }
+  let env: Env = process.env;
+  if (prepared) {
+    if (target !== "ios" && target !== "android")
+      fail(`--prepare takes ios, android or eas, not ${target}`);
+    env = await prepare(target, dry);
+    if (dry) {
+      console.log(`+ node scripts/build.ts mobile ${target}`);
+      return;
+    }
+  }
+  if (target === "ios") ios(env);
+  else if (target === "android") android(env);
+  else if (target === "verify") {
+    verifyApple();
+    verifyAndroid();
+  } else if (target === "verify:ios") verifyApple();
+  else if (target === "verify:android") verifyAndroid();
+  else fail(`mobile takes ios, android, eas, verify, verify:ios or verify:android, not ${target}`);
+};
+
+const built = (artifact: string): void => {
+  const where = relative(ROOT, artifact);
+  const shown = where.startsWith("..") || isAbsolute(where) ? artifact : where;
+  console.log(`${shown}  ${(statSync(artifact).size / 1_000_000).toFixed(1)} MB`);
+  console.log(artifact);
+};
+
+const USAGE = `usage: node scripts/build.ts <artifact>
+  wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
+  native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
+  lsm                    the engine's module the browser bench loads, into dist/lsm
+  mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
+  all                    everything npm pack ships`;
+
+const [artifact, ...rest] = process.argv.slice(2);
+const flag = (name: string): boolean => rest.includes(name);
+try {
+  if (artifact === "wasm") {
+    if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
+    built(wasm(flag("--names"), flag("--heap")));
+  } else if (artifact === "native") built(native(flag("--heap")));
+  else if (artifact === "lsm") built(lsm());
+  else if (artifact === "mobile") {
+    await mobile(
+      rest.find((arg) => !arg.startsWith("--")) ?? "verify",
+      flag("--prepare"),
+      flag("--dry-run"),
+    );
+  } else if (artifact === "all") {
+    run("node", [join(ROOT, "scripts/generate.ts"), "--check"]);
+    run(VP, ["pack"], { cwd: PACKAGE });
+    built(wasm(false, false));
+    built(native(false));
+    ios();
+    android();
+  } else {
+    console.error(USAGE);
+    process.exitCode = 2;
+  }
+} catch (error) {
+  if (!(error instanceof Failure)) throw error;
+  console.error(`build failed: ${error.message}`);
+  process.exitCode = 1;
+}

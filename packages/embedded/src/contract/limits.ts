@@ -1,8 +1,8 @@
 /**
- * Every bound the device and the deployment both enforce: the one declaration of them. `tool
- * contract` evaluates this module, folds it into the wire and storage contract IDs, and generates
- * `LIMITS` (`src/lib/limits.ts`) and `value::Limits` (`crates/value/src/limits.rs`) from it, so
- * neither language holds a copy of its own.
+ * Every bound the device and the deployment both enforce: the one declaration of them.
+ * `scripts/generate.ts` evaluates this module, folds it into the wire and storage contract IDs,
+ * and generates `LIMITS` (`src/lib/limits.ts`) and `value::Limits` (`crates/value/src/limits.rs`)
+ * from it, so neither language holds a copy of its own.
  */
 export const LIMITS_DECLARATION = {
   /**

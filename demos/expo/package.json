@@ -4,8 +4,8 @@
   "private": true,
   "main": "expo-router/entry",
   "scripts": {
-    "eas-build-pre-install": "(command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/0.12.18/install.sh | sh) && PATH=\"$HOME/.local/bin:$PATH\" uv run tool build mobile eas",
-    "eas-build-post-install": "PATH=\"$HOME/.local/bin:$PATH\" uv run tool build ts"
+    "eas-build-pre-install": "node ../../scripts/build.ts mobile eas",
+    "eas-build-post-install": "cd ../../packages/embedded && ../../node_modules/.bin/vp run build:ts"
   },
   "dependencies": {
     "@estifanos-sh/convex-embedded": "workspace:*",

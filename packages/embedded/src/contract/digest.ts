@@ -1,7 +1,7 @@
 /**
- * Every hash domain: the one declaration of them. `tool contract` evaluates this module, folds it
- * into the wire and storage contract IDs, and generates `Domain` and `Keyed` in both languages
- * (`src/lib/domain.ts`, `crates/value/src/domain.rs`), with each domain's fixture
+ * Every hash domain: the one declaration of them. `scripts/generate.ts` evaluates this module,
+ * folds it into the wire and storage contract IDs, and generates `Domain` and `Keyed` in both
+ * languages (`src/lib/domain.ts`, `crates/value/src/domain.rs`), with each domain's fixture
  * (`crates/value/src/digests.txt`) that both languages must reproduce.
  *
  * A domain is spelled `convex-embedded/<path>\0` and written first into every hash under it, so no

@@ -1,0 +1,157 @@
+// The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `LIMITS_` and `DIGEST_DECLARATION`) as
+// one JSON value. The surface's `validators` are not declared: each is the digest of what an
+// endpoint defined from the package's source exports as its argument or return validator.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { Binding } from "./binding.ts";
+import { canonical, mask } from "./canonical.ts";
+import { Digests } from "./digests.ts";
+
+type Json = Record<string, any>;
+
+export const PATH = "packages/embedded/src/contract/declaration.ts";
+const ENDPOINTS: Record<string, string> = { pull: "embedded:pull", push: "embedded:push" };
+const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+/** Each declared record codec: where its Rust and its TypeScript are generated. */
+export const RECORDS: Record<string, [string, string]> = {
+  push: ["crates/storage/src/types/push.rs", "packages/embedded/src/storage/push.ts"],
+};
+/** The records the artifact writes as well as reads. */
+export const WRITTEN = new Set(["push"]);
+
+const bound = (value: unknown): boolean =>
+  Number.isInteger(value) && Number(value) > 0 && Number(value) <= MAX_SAFE;
+
+const codec = (record: Json): Binding | undefined => {
+  const binding = Binding.decode({ types: record.types, operations: {}, host: {} });
+  if (binding === undefined || !binding.shapes.some((shape) => shape.name === record.root)) {
+    return undefined;
+  }
+  return binding;
+};
+
+const surface = (surface: Json): boolean => {
+  if (Object.entries(ENDPOINTS).some(([name, value]) => surface.endpoints[name] !== value)) {
+    return false;
+  }
+  for (const group of ["pull", "push"]) {
+    for (const variant of Object.values(surface[group]) as Json[]) {
+      const fields: unknown[] = variant.fields;
+      if (!fields.every((field) => typeof field === "string")) return false;
+      if (new Set(fields).size !== fields.length) return false;
+    }
+  }
+  if (surface.errors.length === 0) return false;
+  return Object.keys(surface.endpoints).every((name) =>
+    ["Args", "Returns"].every((part) =>
+      /^sha256:[0-9a-f]{64}$/.test(String(surface.validators[`${name}${part}`])),
+    ),
+  );
+};
+
+export class Declaration {
+  readonly data: Json;
+
+  constructor(data: Json) {
+    this.data = data;
+  }
+
+  /** Evaluate the declaration modules (Node strips their types) and digest the served validators. */
+  static async open(root: string): Promise<Declaration> {
+    const base = pathToFileURL(join(root, PATH));
+    const load = async (name: string, file: string): Promise<unknown> =>
+      (await import(new URL(file, base).href))[name];
+    const data: Json = JSON.parse(
+      JSON.stringify({
+        ...((await load("WIRE_DECLARATION", "./declaration.ts")) as Json),
+        binding: await load("BINDING_DECLARATION", "./binding.ts"),
+        push: await load("PUSH_DECLARATION", "./push.ts"),
+        limits: await load("LIMITS_DECLARATION", "./limits.ts"),
+        digest: await load("DIGEST_DECLARATION", "./digest.ts"),
+      }),
+    );
+    if (typeof data.surface === "object" && data.surface !== null) {
+      data.surface = Declaration.served(root, data.surface);
+    }
+    const declaration = Declaration.decode(data);
+    if (declaration === undefined) throw new Error(`${PATH}: not a valid declaration`);
+    return declaration;
+  }
+
+  static decode(data: Json): Declaration | undefined {
+    try {
+      const requests = data.requests;
+      const valid =
+        surface(data.surface) &&
+        [requests.pageRows, requests.pageBatch, requests.inboxPages, requests.reasonChars].every(
+          bound,
+        ) &&
+        requests.owner === "server" &&
+        Object.keys(data.limits).length > 0 &&
+        Object.entries(data.limits).every(
+          ([name, value]) => /^[a-z][A-Za-z]*$/.test(name) && bound(value),
+        ) &&
+        Digests.decode(data.digest) !== undefined &&
+        Binding.decode(data.binding) !== undefined &&
+        Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined);
+      return valid ? new Declaration(data) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * `surface` with each endpoint's exported validators digested in after `errors`. The wire
+   * identity is a literal inside the validators and is derived from these digests, so every
+   * identity in them is masked.
+   */
+  static served(root: string, surface: Json): Json {
+    const names = Object.keys(surface.endpoints ?? {});
+    const exported: Record<string, string> = JSON.parse(
+      execFileSync(
+        "node",
+        [
+          join(import.meta.dirname, "validators.ts"),
+          join(root, "packages/embedded"),
+          JSON.stringify(names),
+        ],
+        { cwd: root, encoding: "utf8", maxBuffer: 1 << 28 },
+      ),
+    );
+    const validators: Record<string, string> = {};
+    for (const name of Object.keys(exported).toSorted()) {
+      const text = mask(canonical(JSON.parse(exported[name])));
+      validators[name] = `sha256:${createHash("sha256").update(text).digest("hex")}`;
+    }
+    const served: Json = {};
+    for (const [key, value] of Object.entries(surface)) {
+      if (key !== "validators") served[key] = value;
+      if (key === "errors") served.validators = validators;
+    }
+    return served;
+  }
+
+  /** Each declared record's types and its root, by name. */
+  get records(): Array<[string, Binding, string]> {
+    return Object.keys(RECORDS).map((name) => {
+      const binding = codec(this.data[name]);
+      if (binding === undefined) throw new Error(`${PATH}: not a valid ${name} declaration`);
+      return [name, binding, String(this.data[name].root)];
+    });
+  }
+
+  get digests(): Digests {
+    const digests = Digests.decode(this.data.digest);
+    if (digests === undefined) throw new Error(`${PATH}: not a valid digest declaration`);
+    return digests;
+  }
+
+  get binding(): Binding {
+    const binding = Binding.decode(this.data.binding);
+    if (binding === undefined) throw new Error(`${PATH}: not a valid binding declaration`);
+    return binding;
+  }
+}

@@ -1,5 +1,6 @@
 //! The bytes every record codec writes for the store's samples (`storage::Samples`), which
-//! `tool generate` writes to `src/keyspace/records.txt` for the layout identity to digest.
+//! `node scripts/generate.ts` writes to `src/keyspace/records.txt` for the layout identity to
+//! digest.
 
 use std::io::Write as _;
 use std::process::ExitCode;

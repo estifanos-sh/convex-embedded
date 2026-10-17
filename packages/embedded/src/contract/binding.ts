@@ -1,8 +1,9 @@
 /**
  * The storage binding's call table: every type that crosses between the package's JavaScript and
- * a store artifact, and every operation of the receiver table, in one declaration. `tool contract`
- * evaluates it and generates both sides' types and binary codecs from it (`crates/binding` and
- * `src/storage/call.ts`), and folds it into the `storage` and `mobile` contract identities.
+ * a store artifact, and every operation of the receiver table, in one declaration.
+ * `scripts/generate.ts` evaluates it and generates both sides' types and binary codecs from it
+ * (`crates/binding` and `src/storage/call.ts`), and folds it into the `storage` and `mobile`
+ * contract identities.
  *
  * A type expression is a scalar (`bool`, `flag`, `u32`, `i64`, `f64`, `bigint`, `str`, `bytes`, `json`,
  * `value`), a declared name, or either followed by `[]` (a list), `{}` (a map keyed by text) or
