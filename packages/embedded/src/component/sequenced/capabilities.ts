@@ -31,6 +31,8 @@ const SEAL = 16;
  * anything another identity, field or replica could spend.
  */
 export class Capabilities {
+  #caps: Hasher | undefined;
+
   constructor(private readonly secret: Uint8Array) {}
 
   static async open(this: void, db: QueryCtx["db"]): Promise<Capabilities> {
@@ -39,7 +41,8 @@ export class Capabilities {
 
   cap(identity: string | undefined, field: string, seq: number): string {
     return Hex.encode(
-      Hasher.keyed(Keyed.CAPABILITY, this.secret)
+      (this.#caps ??= Hasher.keyed(Keyed.CAPABILITY, this.secret))
+        .copy()
         .text(identity ?? "")
         .text(field)
         .fixed(Bytes.u64(seq))

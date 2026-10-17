@@ -20,8 +20,8 @@ export class Hasher {
   #view: DataView | undefined;
   #held = 0;
   #length = 0;
-  /** The key's outer pad, for a keyed hash. */
-  #outer: Uint8Array | undefined;
+  /** A keyed hash's outer hash, its key's outer pad absorbed. */
+  #outer: Hasher | undefined;
 
   constructor(domain: Domain) {
     this.fixed(domain.bytes);
@@ -32,8 +32,22 @@ export class Hasher {
     const key = new Uint8Array(BLOCK);
     key.set(secret.length > BLOCK ? Hasher.#raw().fixed(secret).finish() : secret);
     const hasher = Hasher.#raw().fixed(key.map((byte) => byte ^ 0x36));
-    hasher.#outer = key.map((byte) => byte ^ 0x5c);
+    hasher.#outer = Hasher.#raw().fixed(key.map((byte) => byte ^ 0x5c));
     return hasher.fixed(domain.bytes);
+  }
+
+  /**
+   * A hash standing where this one stands, absorbing on its own: a keyed hash's pads and domain,
+   * absorbed once, serve every message under its key.
+   */
+  copy(): Hasher {
+    const out = Hasher.#raw();
+    out.#words.set(this.#words);
+    out.#pending.set(this.#pending);
+    out.#held = this.#held;
+    out.#length = this.#length;
+    out.#outer = this.#outer;
+    return out;
   }
 
   /** A hash under `domain` that absorbed `length` bytes of whole blocks and stood at `state`. */
@@ -121,7 +135,7 @@ export class Hasher {
     this.#held = 0;
     const inner = this.#digest();
     if (this.#outer === undefined) return inner;
-    return Hasher.#raw().fixed(this.#outer).fixed(inner).finish();
+    return this.#outer.copy().fixed(inner).finish();
   }
 
   #pendingView(): DataView {
