@@ -21,13 +21,7 @@ import { type Change, child, type Edit, minted, type Path } from "./op";
 import { type Kind, Schema } from "./schema";
 import { advance, scalars, type Text } from "./text/delta";
 import { type Fields, Values } from "./values";
-
-/** A text's scalar as a base holds it: its id, its character and the marks it renders. */
-export interface Char {
-  readonly id: Id;
-  readonly ch: string;
-  readonly marks: Map<string, Value>;
-}
+import type { Text as Sequence } from "./v2/text";
 
 /** A set's member: its Convex index key, which orders and identifies it, and its value. */
 export interface Member {
@@ -42,8 +36,11 @@ export interface Member {
  */
 export interface Base {
   readonly kind: Kind;
-  /** A text's scalars, each with its id and the marks it renders. */
-  chars(path: Path): readonly Char[];
+  /**
+   * A text: its content, its marks as they render and the ids of its visible scalars, read where
+   * the write touches them; none when the base holds no text there.
+   */
+  text(path: Path): Sequence | undefined;
   count(path: Path): number;
   /** A cell's value, once one is assigned. */
   cell(path: Path): Value | undefined;
@@ -342,50 +339,177 @@ function plain(item: Kind | undefined, value: Value): Value {
 const HIGH = 0xd800;
 const LOW = 0xdc00;
 
-/** Scalars as runs of consecutive ids: each run's first id and its length. */
-function runs(ids: readonly Id[]): [Id, number][] {
-  const out: [Id, number][] = [];
-  for (const id of ids) {
-    const last = out.at(-1);
-    if (last !== undefined && last[0].add(last[1] - 1).precedes(id)) last[1]++;
-    else out.push([id, 1]);
+/** Scalars as runs of consecutive ids, each joined onto the run before it when it continues it. */
+class Covers {
+  readonly runs: [Id, number][] = [];
+
+  push(first: Id, len: number): void {
+    if (len === 0) return;
+    const last = this.runs.at(-1);
+    if (last !== undefined && last[0].add(last[1] - 1).precedes(first)) last[1] += len;
+    else this.runs.push([first, len]);
+  }
+}
+
+/** The code point ending at UTF-16 offset `end` of `text`, and its width in units. */
+function before(text: string, end: number): readonly [number, number] {
+  const low = text.charCodeAt(end - 1);
+  if (low >= LOW && low <= 0xdfff && end >= 2) {
+    const high = text.charCodeAt(end - 2);
+    if (high >= HIGH && high < LOW) return [text.codePointAt(end - 2) ?? low, 2];
+  }
+  return [low, 1];
+}
+
+/** The scalars `text` holds. */
+function count(text: string): number {
+  let out = 0;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code >= HIGH && code < LOW && at + 1 < text.length) {
+      const next = text.charCodeAt(at + 1);
+      if (next >= LOW && next <= 0xdfff) at++;
+    }
+    out++;
   }
   return out;
 }
 
-/** The common prefix and suffix of a text and its written value. */
-function trim<T>(
-  chars: readonly T[],
-  fresh: readonly string[],
-  ch: (held: T) => string,
-): [number, number] {
-  let prefix = 0;
-  while (prefix < chars.length && prefix < fresh.length) {
-    const held = chars[prefix];
-    if (held === undefined || ch(held) !== fresh[prefix]) break;
-    prefix++;
+/**
+ * A text's base against its written value: their lengths in scalars, the scalars they share at
+ * either end, and the written window between, as UTF-16 offsets into the written text. Read off
+ * the two strings as they stand, so the write law copies neither. `diff.rs` `Trim` is the same.
+ */
+class Trim {
+  private constructor(
+    readonly old: number,
+    readonly fresh: number,
+    readonly prefix: number,
+    readonly suffix: number,
+    readonly from: number,
+    readonly to: number,
+  ) {}
+
+  static of(this: void, base: string, written: string): Trim {
+    const old = count(base);
+    const fresh = count(written);
+    let prefix = 0;
+    let from = 0;
+    for (let at = 0; at < base.length && from < written.length;) {
+      const held = base.codePointAt(at) ?? 0;
+      if (held !== written.codePointAt(from)) break;
+      const width = held > 0xffff ? 2 : 1;
+      at += width;
+      from += width;
+      prefix++;
+    }
+    const room = Math.min(old, fresh) - prefix;
+    let suffix = 0;
+    let to = written.length;
+    for (let end = base.length; suffix < room;) {
+      const [held, width] = before(base, end);
+      const [wrote, size] = before(written, to);
+      if (held !== wrote) break;
+      end -= width;
+      to -= size;
+      suffix++;
+    }
+    return new Trim(old, fresh, prefix, suffix, from, to);
   }
-  let suffix = 0;
-  while (suffix < chars.length - prefix && suffix < fresh.length - prefix) {
-    const held = chars[chars.length - 1 - suffix];
-    if (held === undefined || ch(held) !== fresh[fresh.length - 1 - suffix]) break;
-    suffix++;
+
+  /** The window between the shared ends: one delete, then one insert, at the prefix's rank. */
+  changes(written: string): Change[] {
+    const changes: Change[] = [];
+    const removed = this.old - this.prefix - this.suffix;
+    if (removed > 0) changes.push({ kind: "delete", rank: this.prefix, len: removed });
+    if (this.to > this.from)
+      changes.push({ kind: "insert", rank: this.prefix, text: written.slice(this.from, this.to) });
+    return changes;
   }
-  return [prefix, suffix];
 }
 
-/** The window between a prefix and a suffix: one delete, then one insert, at its rank. */
-function window(old: number, fresh: readonly string[], prefix: number, suffix: number): Change[] {
-  const changes: Change[] = [];
-  const removed = old - prefix - suffix;
-  if (removed > 0) changes.push({ kind: "delete", rank: prefix, len: removed });
-  if (fresh.length - suffix > prefix)
-    changes.push({
-      kind: "insert",
-      rank: prefix,
-      text: fresh.slice(prefix, fresh.length - suffix).join(""),
-    });
-  return changes;
+/** A stretch of one mark key's value: `[from, to)` and its value. */
+type Stretch = readonly [number, number, Value];
+
+/** A rendered mark: `[from, to, key, value]`. */
+type Rendered = readonly [number, number, string, Value];
+
+/** The value `stretches` (disjoint, by `from`) hold at each of a run of rising positions. */
+class Painted {
+  #at = 0;
+
+  constructor(private readonly stretches: readonly Stretch[]) {}
+
+  at(position: number): Value | undefined {
+    const stretches = this.stretches;
+    while ((stretches[this.#at]?.[1] ?? Number.POSITIVE_INFINITY) <= position) this.#at++;
+    const stretch = stretches[this.#at];
+    return stretch !== undefined && stretch[0] <= position ? stretch[2] : undefined;
+  }
+}
+
+/**
+ * One key's written marks, a later one over an earlier where they overlap, as disjoint stretches by
+ * `from`: a sweep over their ends, the latest mark open at each holding it.
+ */
+function painted(marks: readonly (readonly [number, number, Value, number])[]): Stretch[] {
+  const ends: (readonly [number, number])[] = [];
+  for (const [from, to, , order] of marks)
+    if (from < to) {
+      ends.push([from, order]);
+      ends.push([to, -1 - order]);
+    }
+  ends.sort((a, b) => a[0] - b[0]);
+  const open = new Set<number>();
+  const heap: number[] = [];
+  const push = (order: number): void => {
+    heap.push(order);
+    for (let at = heap.length - 1; at > 0;) {
+      const up = (at - 1) >> 1;
+      if ((heap[up] ?? 0) >= (heap[at] ?? 0)) break;
+      [heap[up], heap[at]] = [heap[at] ?? 0, heap[up] ?? 0];
+      at = up;
+    }
+  };
+  const pop = (): void => {
+    const last = heap.pop();
+    if (last === undefined || heap.length === 0) return;
+    heap[0] = last;
+    for (let at = 0; ;) {
+      const left = 2 * at + 1;
+      const right = left + 1;
+      let top = at;
+      if (left < heap.length && (heap[left] ?? 0) > (heap[top] ?? 0)) top = left;
+      if (right < heap.length && (heap[right] ?? 0) > (heap[top] ?? 0)) top = right;
+      if (top === at) break;
+      [heap[top], heap[at]] = [heap[at] ?? 0, heap[top] ?? 0];
+      at = top;
+    }
+  };
+  const byOrder = new Map<number, readonly [number, number, Value, number]>();
+  for (const mark of marks) byOrder.set(mark[3], mark);
+  const out: Stretch[] = [];
+  for (let at = 0; at < ends.length;) {
+    const position = ends[at]?.[0] ?? 0;
+    for (; at < ends.length && ends[at]?.[0] === position; at++) {
+      const order = ends[at]?.[1] ?? 0;
+      if (order >= 0) {
+        open.add(order);
+        push(order);
+      } else open.delete(-1 - order);
+    }
+    while (heap.length > 0 && !open.has(heap[0] ?? 0)) pop();
+    const next = ends[at]?.[0];
+    const top = heap[0];
+    if (next !== undefined && next > position && top !== undefined) {
+      const value = byOrder.get(top)?.[2] ?? null;
+      const last = out.at(-1);
+      if (last !== undefined && last[1] === position && last[2] === value)
+        out[out.length - 1] = [last[0], next, value];
+      else out.push([position, next, value]);
+    }
+  }
+  return out;
 }
 
 /** A mark's character offset: a nonnegative integral number. */
@@ -479,61 +603,89 @@ export class Diff {
     const text = Values.text(Values.get(written, "text"));
     const hunk = Diff.textChanges(base.text, text);
     const changes: Change[] = [...hunk];
-    const old = Array.from(base.text).length;
-    const fresh = Array.from(text).length;
+    const old = count(base.text);
+    const fresh = count(text);
     const prefix = hunk[0]?.rank ?? old;
     const removed = hunk.reduce(
       (sum, change) => sum + (change.kind === "delete" ? change.len : 0),
       0,
     );
     const suffix = old - prefix - removed;
-    const marked = (
-      marks: readonly { from: number; to: number; key: string; value: Value }[],
-      len: number,
-    ): Map<string, Value>[] => {
-      const out: Map<string, Value>[] = Array.from({ length: len }, () => new Map());
-      for (const { from, to, key, value } of marks)
-        for (let at = from; at < Math.min(to, len); at++) out[at]?.set(key, value);
-      return out;
-    };
-    const held = marked(base.marks, old);
-    const none: ReadonlyMap<string, Value> = new Map();
-    const shown: ReadonlyMap<string, Value>[] = [
-      ...held.slice(0, prefix),
-      ...Array.from({ length: fresh - prefix - suffix }, () => none),
-      ...held.slice(old - suffix),
-    ];
-    const wanted = marked(
-      Values.items(Values.get(written, "marks")).map((mark) => ({
-        from: index(Values.get(mark, "from")),
-        to: index(Values.get(mark, "to")),
-        key: Values.text(Values.get(mark, "key")),
-        value: Values.get(mark, "value") ?? null,
-      })),
-      fresh,
-    );
-    const keys = new Set<string>();
-    for (const marks of shown) for (const key of marks.keys()) keys.add(key);
-    for (const marks of wanted) for (const key of marks.keys()) keys.add(key);
-    for (const key of [...keys].sort(Values.compare)) {
-      let at = 0;
-      while (at < fresh) {
-        const want = wanted[at]?.get(key);
-        if (Values.equal(want, shown[at]?.get(key))) {
-          at++;
+    const held = base.marks.map(({ from, to, key, value }): Rendered => [from, to, key, value]);
+    for (const [from, to, key, value] of Diff.#marked([old, fresh, prefix, suffix], held, written))
+      changes.push({ kind: "mark", from, to, key, value, covers: [] });
+    return changes;
+  }
+
+  /**
+   * Per key in key order, each maximal run of the written text whose written mark differs from
+   * what renders there after the window `old, fresh, prefix, suffix` (the base's mark on a kept
+   * scalar, none on an inserted one): `[from, to, key, value]`, computed over the marks'
+   * stretches so it costs the marks a logarithm each, never the text. `diff.rs` `marked` is the
+   * same.
+   */
+  static #marked(
+    [old, fresh, prefix, suffix]: readonly [number, number, number, number],
+    held: readonly Rendered[],
+    written: Value,
+  ): [number, number, string, Value | undefined][] {
+    const shown = new Map<string, Stretch[]>();
+    const kept = old - suffix;
+    const shift = fresh - old;
+    for (const [from, to, key, value] of held) {
+      let stretches = shown.get(key);
+      if (stretches === undefined) shown.set(key, (stretches = []));
+      if (from < prefix && from < Math.min(to, prefix))
+        stretches.push([from, Math.min(to, prefix), value]);
+      if (to > kept && Math.max(from, kept) < to)
+        stretches.push([Math.max(from, kept) + shift, to + shift, value]);
+    }
+    const marks = new Map<string, (readonly [number, number, Value, number])[]>();
+    Values.items(Values.get(written, "marks")).forEach((mark, order) => {
+      const key = Values.text(Values.get(mark, "key"));
+      let list = marks.get(key);
+      if (list === undefined) marks.set(key, (list = []));
+      list.push([
+        index(Values.get(mark, "from")),
+        Math.min(index(Values.get(mark, "to")), fresh),
+        Values.get(mark, "value") ?? null,
+        order,
+      ]);
+    });
+    const out: [number, number, string, Value | undefined][] = [];
+    const keys = [...new Set([...shown.keys(), ...marks.keys()])].sort(Values.compare);
+    for (const key of keys) {
+      const has = shown.get(key) ?? [];
+      const want = painted(marks.get(key) ?? []);
+      const cuts = new Set<number>([0, fresh]);
+      for (const [from, to] of [...has, ...want]) {
+        cuts.add(Math.min(from, fresh));
+        cuts.add(Math.min(to, fresh));
+      }
+      const sorted = [...cuts].sort((a, b) => a - b);
+      const [hasAt, wantAt] = [new Painted(has), new Painted(want)];
+      let run: [number, number, Value | undefined] | undefined;
+      const flush = (): void => {
+        if (run !== undefined) out.push([run[0], run[1], key, run[2]]);
+        run = undefined;
+      };
+      for (let at = 0; at + 1 < sorted.length; at++) {
+        const from = sorted[at] ?? 0;
+        const to = sorted[at + 1] ?? 0;
+        const wants = wantAt.at(from);
+        if (Values.equal(wants, hasAt.at(from))) {
+          flush();
           continue;
         }
-        const from = at;
-        while (
-          at < fresh &&
-          Values.equal(wanted[at]?.get(key), want) &&
-          !Values.equal(shown[at]?.get(key), want)
-        )
-          at++;
-        changes.push({ kind: "mark", from, to: at, key, value: want, covers: [] });
+        if (run !== undefined && Values.equal(run[2], wants)) run[1] = to;
+        else {
+          flush();
+          run = [from, to, wants];
+        }
       }
+      flush();
     }
-    return changes;
+    return out;
   }
 
   /** The text `changes`' deletes take from `base`, in order, each against the state before it. */
@@ -567,10 +719,14 @@ export class Diff {
       case "text":
         if (typeof written !== "string")
           throw new EmbeddedInvalidArgumentError("a text field's value is a string");
-        this.#text(path, fresh ? [] : base.chars(path), written);
+        for (const change of Trim.of(
+          fresh ? "" : (base.text(path)?.render() ?? ""),
+          written,
+        ).changes(written))
+          this.#push(path, change);
         return;
       case "rich":
-        this.#rich(path, fresh ? [] : base.chars(path), written);
+        this.#rich(path, fresh ? undefined : base.text(path), written);
         return;
       case "count":
         this.#count(path, fresh ? 0 : base.count(path), written);
@@ -651,71 +807,35 @@ export class Diff {
     }
   }
 
-  #text(path: Path, chars: readonly Char[], written: string): void {
-    const fresh = Array.from(written);
-    const [prefix, suffix] = trim(chars, fresh, (char) => char.ch);
-    for (const change of window(chars.length, fresh, prefix, suffix)) this.#push(path, change);
-  }
-
-  #rich(path: Path, chars: readonly Char[], written: Value): void {
+  #rich(path: Path, base: Sequence | undefined, written: Value): void {
     if (Values.object(written) === undefined)
       throw new EmbeddedInvalidArgumentError("a rich text's value is { text, marks }");
     const text = Values.text(Values.get(written, "text"));
-    const fresh = Array.from(text);
-    const [prefix, suffix] = trim(chars, fresh, (char) => char.ch);
+    const trim = Trim.of(base?.render() ?? "", text);
     const first = this.clock;
-    this.#text(path, chars, text);
-    const inserted = fresh.length - prefix - suffix;
-    const none: ReadonlyMap<string, Value> = new Map();
-    const ids: Id[] = [];
-    const shown: ReadonlyMap<string, Value>[] = [];
-    for (const char of chars.slice(0, prefix)) {
-      ids.push(char.id);
-      shown.push(char.marks);
-    }
-    for (let offset = 0; offset < inserted; offset++) {
-      ids.push(new Id(this.writer, first + offset));
-      shown.push(none);
-    }
-    for (const char of chars.slice(chars.length - suffix)) {
-      ids.push(char.id);
-      shown.push(char.marks);
-    }
-    const wanted: Map<string, Value>[] = fresh.map(() => new Map());
-    for (const mark of Values.items(Values.get(written, "marks"))) {
-      const from = index(Values.get(mark, "from"));
-      const to = Math.min(index(Values.get(mark, "to")), fresh.length);
-      const key = Values.text(Values.get(mark, "key"));
-      const value = Values.get(mark, "value") ?? null;
-      for (let at = from; at < to; at++) wanted[at]?.set(key, value);
-    }
-    const keys = new Set<string>();
-    for (const marks of shown) for (const key of marks.keys()) keys.add(key);
-    for (const marks of wanted) for (const key of marks.keys()) keys.add(key);
-    for (const key of [...keys].sort(Values.compare)) {
-      let at = 0;
-      while (at < fresh.length) {
-        const want = wanted[at]?.get(key);
-        if (Values.equal(want, shown[at]?.get(key))) {
-          at++;
-          continue;
-        }
-        const from = at;
-        while (
-          at < fresh.length &&
-          Values.equal(wanted[at]?.get(key), want) &&
-          !Values.equal(shown[at]?.get(key), want)
-        )
-          at++;
-        this.#push(path, {
-          kind: "mark",
-          from,
-          to: at,
-          key,
-          value: want,
-          covers: runs(ids.slice(from, at)),
-        });
-      }
+    for (const change of trim.changes(text)) this.#push(path, change);
+    const held: Rendered[] = base?.rich?.render(base.order) ?? [];
+    const { old, fresh, prefix, suffix } = trim;
+    const inserted = fresh - prefix - suffix;
+    const kept = fresh - suffix;
+    for (const [from, to, key, value] of Diff.#marked(
+      [old, fresh, prefix, suffix],
+      held,
+      written,
+    )) {
+      const covers = new Covers();
+      if (base !== undefined && from < prefix)
+        for (const [id, len] of base.order.pieces(from, Math.min(to, prefix))) covers.push(id, len);
+      const low = Math.max(from, prefix);
+      const high = Math.min(to, prefix + inserted);
+      if (low < high) covers.push(new Id(this.writer, first + low - prefix), high - low);
+      if (base !== undefined && to > kept)
+        for (const [id, len] of base.order.pieces(
+          Math.max(from, kept) + old - fresh,
+          to + old - fresh,
+        ))
+          covers.push(id, len);
+      this.#push(path, { kind: "mark", from, to, key, value, covers: covers.runs });
     }
   }
 

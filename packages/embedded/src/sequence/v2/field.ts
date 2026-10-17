@@ -22,7 +22,7 @@ import { Key } from "../key";
 import { type Change, child, type Edit as Positional, type Path, readPath, writePath } from "../op";
 import type { Base } from "../diff";
 import { type Kind, Schema } from "../schema";
-import type { Char, Member } from "../diff";
+import type { Member } from "../diff";
 import { Values } from "../values";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
@@ -1129,9 +1129,9 @@ export class Field implements Base {
     return handle === undefined ? undefined : this.#held(handle).body;
   }
 
-  chars(path: Path): readonly Char[] {
+  text(path: Path): Text | undefined {
     const body = this.#read(path);
-    return body?.kind === "text" ? body.text.chars() : [];
+    return body?.kind === "text" ? body.text : undefined;
   }
 
   count(path: Path): number {

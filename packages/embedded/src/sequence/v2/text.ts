@@ -27,7 +27,6 @@ import type { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar, RICH, TEXT } from "../digest";
 import { ID, Id, type Writer } from "../id";
 import type { Change } from "../op";
-import type { Char } from "../diff";
 import { Values } from "../values";
 import type { Aliases } from "./aliases";
 import { Codec } from "./codec";
@@ -367,29 +366,6 @@ export class Text {
   render(): string {
     let out = "";
     for (const leaf of this.view.all()) out += Chars.of(leaf).text;
-    return out;
-  }
-
-  /**
-   * Its visible scalars in order, each with its id and the marks it renders: what the write law
-   * reads of a text's base.
-   */
-  chars(): Char[] {
-    const ids: Id[] = [];
-    for (const [first, len] of this.order.pieces(0, this.order.visible))
-      for (let offset = 0; offset < len; offset++) ids.push(first.add(offset));
-    const out: Char[] = [];
-    let at = 0;
-    for (const ch of this.render()) {
-      const id = ids[at];
-      if (id === undefined) break;
-      out.push({ id, ch, marks: new Map() });
-      at += 1;
-    }
-    const rich = this.rich;
-    if (rich !== undefined)
-      for (const [from, to, key, value] of rich.render(this.order))
-        for (const char of out.slice(from, to)) char.marks.set(key, value);
     return out;
   }
 

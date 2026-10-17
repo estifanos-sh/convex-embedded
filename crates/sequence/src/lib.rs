@@ -23,7 +23,7 @@ pub mod v2;
 mod values;
 
 pub use claim::Claim;
-pub use diff::{Base, Char, Diff};
+pub use diff::{Base, Diff};
 pub use digest::{Digest, Grammar};
 pub use error::Error;
 pub use fits::Fits;
