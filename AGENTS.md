@@ -53,7 +53,9 @@ The bench, the demos and their diagnostics are under "Bench and demos" below.
 
 - Every dependency version is a range in the pnpm catalog (`pnpm-workspace.yaml`) or
   `[workspace.dependencies]` (root `Cargo.toml`); a `package.json` names `catalog:` and a crate
-  `workspace = true` plus its features, never a version.
+  `workspace = true` plus its features, never a version. A named catalog (`catalog:<name>`) is
+  allowed only where a platform pins a version apart from the default catalog's: the Expo SDK
+  fixes React for React Native, so the browser demo takes the current React from `catalog:web`.
 - There is one npm package, `@estifanos-sh/convex-embedded`, carrying one Node addon per target at
   `dist/native/<target>/convex-embedded.node` (`darwin-arm64`, `linux-<arch>-gnu`, `win32-x64`),
   which `Artifact.open` (`src/storage/artifact.ts`) and the Bun entry (`src/bun/addon.ts`) load

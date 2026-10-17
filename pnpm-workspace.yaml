@@ -65,6 +65,21 @@ catalog:
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
   webpack: ^5.111.1
   "@rspack/core": ^2.2.8
+  # The browser demo's editor and icons.
+  "@blocknote/ariakit": ^0.55.0
+  "@blocknote/core": ^0.55.0
+  "@blocknote/react": ^0.55.0
+  lucide-react: ^1.49.0
+  "@vitejs/plugin-react": ^6.1.1
+
+# A named catalog holds only what a platform pins apart from the default one: the Expo SDK fixes
+# React for React Native, and the browser demo runs the current React.
+catalogs:
+  web:
+    react: ^19.3.0
+    react-dom: ^19.3.0
+    "@types/react": ^19.3.0
+    "@types/react-dom": ^19.3.0
 overrides:
   vite: "catalog:"
   vitest: "catalog:"
