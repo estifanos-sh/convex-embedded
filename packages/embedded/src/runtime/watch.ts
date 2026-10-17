@@ -23,6 +23,7 @@ import { type Flight, Reads } from "./reads";
 import { Scope } from "./scope";
 import { functionName } from "./service";
 import { hostedPullArgs } from "./subscription";
+import { Patch, type WatchEdit } from "./patch";
 
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
 /**
@@ -36,6 +37,8 @@ export interface Committed {
 export interface WatchUpdateInfo {
   /** Where the answer was read: it reflects every commit up to it. */
   at?: Committed;
+  /** The edits from the answer this one follows, `from`, which a subscriber holding it applies. */
+  change?: { from: unknown; edits: WatchEdit[] };
 }
 export type OnUpdateErrorCallback = (error: unknown) => void;
 export type StopOnUpdate = Stop;
@@ -451,7 +454,12 @@ export class Watch {
             if (served.cache) core.trace.change("cache", [...reads.tables]);
             // A commit made this run stale while it read: the run again answers in its place.
             if (watcher.dirty) continue;
-            if (watcher.last?.kind !== "value" || !Value.equal(watcher.last.value, served.shown)) {
+            const last = watcher.last;
+            const change =
+              last?.kind === "value"
+                ? { from: last.value, edits: Patch.edits(last.value, served.shown) }
+                : undefined;
+            if (change === undefined || change.edits.length > 0) {
               watcher.last = { kind: "value", value: served.shown };
               for (const subscriber of watcher.subscribers) {
                 callSafely(() =>
@@ -459,6 +467,7 @@ export class Watch {
                     // No commit since the run began changed what it read, or it would not
                     // answer, so the answer stands at every commit so far.
                     at: { run: this.run, seq: this.sequence },
+                    ...(change === undefined ? {} : { change }),
                   }),
                 );
               }

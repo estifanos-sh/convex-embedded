@@ -23,7 +23,7 @@ import { Trace } from "../runtime/trace";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
 import { runtimeScope, type BundleIdentity } from "./identity";
 import { Opfs } from "./opfs";
-import { Patch } from "./patch";
+import { Patch, type WatchPatch } from "../runtime/patch";
 import { Program } from "./program";
 import {
   deserializeError,
@@ -31,7 +31,6 @@ import {
   type EmbeddedWorker,
   type RuntimeIdentity,
   type SerializedError,
-  type WatchPatch,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";

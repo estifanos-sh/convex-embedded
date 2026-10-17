@@ -1,31 +1,51 @@
 import { EmbeddedInvariantError } from "../lib/error";
-import { Value } from "../runtime/value";
-import type { WatchEdit, WatchPatch } from "./protocol";
+import { Value } from "./value";
 
 type Path = Array<string | number>;
 
 /**
+ * One edit of a watch answer at `path` (object keys and array indexes from the root): a value set
+ * or a key removed there, or the window `[at, at + cut)` of the array or string there replaced by
+ * `insert`.
+ */
+export type WatchEdit =
+  | { path: Array<string | number>; value: unknown }
+  | { path: Array<string | number>; remove: true }
+  | { at: number; cut: number; insert: string | unknown[]; path: Array<string | number> };
+
+/** The edits that turn the answer a subscriber last received into the new one. */
+export interface WatchPatch {
+  edits: WatchEdit[];
+}
+
+/**
  * A watch answer as the edits that turn the value a subscriber last received into it, so what
- * crosses to a tab is what changed, not the whole answer. One rule decides every edit: objects
- * are compared key by key, arrays of one length index by index, an array whose length moved and
- * a string by their common prefix and suffix, and any other value is replaced when it differs.
- * Applying a patch copies only the containers on an edited path, so every unchanged row keeps
- * its identity.
+ * crosses to a tab is what changed, not the whole answer, and no edit at all says it did not
+ * change. One rule decides every edit: objects are compared key by key; arrays and strings by
+ * their common prefix and suffix, an array whose window is one item on each side recursing into
+ * it; and any other value is replaced when it differs. Applying a patch copies only the
+ * containers on an edited path, so every unchanged row keeps its identity.
  */
 export class Patch {
-  /**
-   * The patch from `previous` to `next`, or `undefined` when `next` replaces it whole: always
-   * for a first answer, which has nothing to patch, since its subscriber may hold an answer an
-   * earlier leader gave.
-   */
-  static between(previous: unknown, next: unknown): WatchPatch | undefined {
-    if (previous === undefined) return undefined;
+  /** The edits from `previous` to `next`: none when they are equal, one at the root to replace it. */
+  static edits(previous: unknown, next: unknown): WatchEdit[] {
     const edits: WatchEdit[] = [];
     Patch.diff(previous, next, [], edits);
-    const [first] = edits;
+    return edits;
+  }
+
+  /**
+   * The patch `edits` (from `previous` to `next`) make, or `undefined` when `next` replaces it
+   * whole: always for a first answer, which has nothing to patch, since its subscriber may hold
+   * an answer an earlier leader gave.
+   */
+  static between(previous: unknown, next: unknown, edits?: WatchEdit[]): WatchPatch | undefined {
+    if (previous === undefined) return undefined;
+    const all = edits ?? Patch.edits(previous, next);
+    const [first] = all;
     return first !== undefined && first.path.length === 0 && "value" in first
       ? undefined
-      : { edits };
+      : { edits: all };
   }
 
   /** `value` with `patch` applied, sharing every container no edit reaches. */
@@ -38,24 +58,20 @@ export class Patch {
 
   /** Appends the edits from `previous` to `next`. */
   private static diff(previous: unknown, next: unknown, path: Path, edits: WatchEdit[]): void {
+    if (previous === next && typeof previous === "object") return;
     if (Array.isArray(previous) && Array.isArray(next)) {
-      if (previous.length === next.length) {
-        for (let index = 0; index < next.length; index += 1) {
-          path.push(index);
-          Patch.diff(previous[index], next[index], path, edits);
-          path.pop();
-        }
-        return;
-      }
       const [at, cut] = Patch.window(previous.length, next.length, (left, right) =>
         Value.equal(previous[left], next[right]),
       );
-      edits.push({
-        at,
-        cut,
-        insert: next.slice(at, next.length - previous.length + at + cut),
-        path: [...path],
-      });
+      const put = next.length - previous.length + cut;
+      if (cut === 0 && put === 0) return;
+      if (cut === 1 && put === 1) {
+        path.push(at);
+        Patch.diff(previous[at], next[at], path, edits);
+        path.pop();
+        return;
+      }
+      edits.push({ at, cut, insert: next.slice(at, at + put), path: [...path] });
       return;
     }
     if (typeof previous === "string" && typeof next === "string") {
@@ -76,14 +92,16 @@ export class Patch {
     const before = Value.plain(previous);
     const after = Value.plain(next);
     if (before !== undefined && after !== undefined) {
-      for (const key of Object.keys(after)) {
+      for (const key in after) {
+        if (!Object.hasOwn(after, key)) continue;
         path.push(key);
         if (Object.hasOwn(before, key)) Patch.diff(before[key], after[key], path, edits);
         else edits.push({ path: [...path], value: after[key] });
         path.pop();
       }
-      for (const key of Object.keys(before)) {
-        if (!Object.hasOwn(after, key)) edits.push({ path: [...path, key], remove: true });
+      for (const key in before) {
+        if (Object.hasOwn(before, key) && !Object.hasOwn(after, key))
+          edits.push({ path: [...path, key], remove: true });
       }
       return;
     }

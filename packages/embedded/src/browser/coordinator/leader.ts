@@ -5,7 +5,7 @@ import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../../lib/er
 import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
 import type { Span } from "../../runtime/trace";
-import { Patch } from "../patch";
+import { Patch, type WatchPatch } from "../../runtime/patch";
 import { Recovery } from "../recovery";
 import { assertSameRuntimeIdentity } from "../identity";
 import {
@@ -13,7 +13,6 @@ import {
   type RemoteInit,
   type RuntimeIdentity,
   type SerializedError,
-  type WatchPatch,
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
@@ -650,8 +649,12 @@ function fanoutWatchValue(
   value: unknown,
   info?: WatchUpdateInfo,
 ): void {
-  // Subscribers that last received the same value take the same patch, computed once.
+  // Subscribers that last received the same value take the same patch, computed once; those that
+  // hold the answer this one follows take the runtime's own.
   const patches = new Map<unknown, WatchPatch | undefined>();
+  const change = info?.change;
+  if (change !== undefined)
+    patches.set(change.from, Patch.between(change.from, value, change.edits));
   for (const subscriber of subscribers.values()) {
     let patch: WatchPatch | undefined;
     if (patches.has(subscriber.deliveredValue)) {

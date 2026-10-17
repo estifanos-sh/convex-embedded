@@ -329,8 +329,45 @@ export class Value {
     return out;
   }
 
+  /**
+   * Whether `compare` finds `a` and `b` equal, walking both only as far as their first difference
+   * and copying neither.
+   */
   static equal(a: unknown, b: unknown): boolean {
-    return Value.compare(a, b) === 0;
+    if (a === b) return a !== 0 || Object.is(a, b);
+    if (typeof a !== "object" || typeof b !== "object" || a === null || b === null)
+      return typeof a === "number" && Number.isNaN(a) && Value.compare(a, b) === 0;
+    if (
+      a === commitTsPlaceholder ||
+      b === commitTsPlaceholder ||
+      pendingColumn(a) !== undefined ||
+      pendingColumn(b) !== undefined
+    )
+      return Value.compare(a, b) === 0;
+    if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
+      if (!(a instanceof ArrayBuffer && b instanceof ArrayBuffer)) return false;
+      if (a.byteLength !== b.byteLength) return false;
+      const left = new Uint8Array(a);
+      const right = new Uint8Array(b);
+      for (let at = 0; at < left.length; at += 1) if (left[at] !== right[at]) return false;
+      return true;
+    }
+    if (Array.isArray(a) || Array.isArray(b)) {
+      if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+      for (let at = 0; at < a.length; at += 1) if (!Value.equal(a[at], b[at])) return false;
+      return true;
+    }
+    const left = record(a);
+    const right = record(b);
+    if (left === undefined || right === undefined) return false;
+    let keys = 0;
+    for (const key in left) {
+      if (!Object.hasOwn(left, key)) continue;
+      keys += 1;
+      if (!Object.hasOwn(right, key) || !Value.equal(left[key], right[key])) return false;
+    }
+    for (const key in right) if (Object.hasOwn(right, key)) keys -= 1;
+    return keys === 0;
   }
 
   /** Convex's ordering, with a pending commit timestamp placed at the top of the int64 range. */

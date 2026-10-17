@@ -27,6 +27,7 @@ export interface WorkerFrame extends ConnectionFrame {
 }
 import type { RunnerPath } from "../runtime/runner";
 import type { Committed } from "../runtime/watch";
+import type { WatchPatch } from "../runtime/patch";
 import type { Span } from "../runtime/trace";
 
 /** The page's port to its worker; the frames cross typed by this build, which the worker admits. */
@@ -145,21 +146,6 @@ export interface SerializedError {
   name?: string;
   stack?: string;
   convex?: string;
-}
-
-/**
- * One edit of a watch answer at `path` (object keys and array indexes from the root): a value set
- * or a key removed there, or the window `[at, at + cut)` of the array or string there replaced by
- * `insert`.
- */
-export type WatchEdit =
-  | { path: Array<string | number>; value: unknown }
-  | { path: Array<string | number>; remove: true }
-  | { at: number; cut: number; insert: string | unknown[]; path: Array<string | number> };
-
-/** The edits that turn the answer a subscriber last received into the new one. */
-export interface WatchPatch {
-  edits: WatchEdit[];
 }
 
 export function deserializeError(error: SerializedError): Error {
