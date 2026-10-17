@@ -53,6 +53,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    */
   #rows: Folded[] = [];
   #covered: readonly [number, number] | undefined;
+  /** A range of the writer's record rows `#ends` read whole. */
+  #known: { readonly from: number; readonly to: number; readonly rows: Folded[] } | undefined;
   /** The cursor read, once a read asked for it. */
   #held: Doc<"folds"> | null | undefined;
 
@@ -232,7 +234,10 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return placed?.seq;
   }
 
-  /** The floors of the first and the last of the records `from..to` that wrote the field. */
+  /**
+   * The floors of the first and the last of the records `from..to` that wrote the field. Ends that
+   * are the whole range, two records or fewer, are its rows, which its fold then reads no more.
+   */
   async #ends(
     writer: Writer,
     from: number,
@@ -245,8 +250,11 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         .withIndex("by_field_and_hex_and_counter", (q) =>
           q.eq("field", this.field).eq("hex", writer.hex).gte("counter", from).lt("counter", to),
         );
-    const [first, last] = await Promise.all([range().first(), range().order("desc").first()]);
-    const out = [first, last].flatMap((row) => (row === null ? [] : [row.pin ?? row.base]));
+    const head = await range().take(2);
+    const last = head.length < 2 ? head.at(-1) : await range().order("desc").first();
+    if (last === undefined || last?._id === head.at(-1)?._id)
+      this.#known = { from, to, rows: head.map(Branch.folded) };
+    const out = [head[0], last].flatMap((row) => (row ? [row.pin ?? row.base] : []));
     for (const mate of Folds.#within(mates, from, to)) out.push(mate.pin);
     return out;
   }
@@ -278,17 +286,24 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /** Read the writer's record rows of `from..to` that no earlier read covered. */
   async #cover(writer: Writer, from: number, to: number): Promise<void> {
-    const branch = new Branch(this.db, this.field, undefined, this.tops, this.ancestry);
     const covered = this.#covered;
     if (covered === undefined) {
-      this.#rows = await branch.folds(writer, from, to);
+      this.#rows = await this.#read(writer, from, to);
       this.#covered = [from, to];
       return;
     }
     const [low, high] = covered;
-    if (from < low) this.#rows = [...(await branch.folds(writer, from, low)), ...this.#rows];
-    if (to > high) this.#rows.push(...(await branch.folds(writer, high, to)));
+    if (from < low) this.#rows = [...(await this.#read(writer, from, low)), ...this.#rows];
+    if (to > high) this.#rows.push(...(await this.#read(writer, high, to)));
     this.#covered = [Math.min(from, low), Math.max(to, high)];
+  }
+
+  /** The writer's record rows of `from..to`: those `#ends` read when they are the whole range. */
+  async #read(writer: Writer, from: number, to: number): Promise<Folded[]> {
+    const known = this.#known;
+    if (known !== undefined && known.from <= from && to <= known.to)
+      return [...Folds.#within(known.rows, from, to)];
+    return await new Branch(this.db, this.field).folds(writer, from, to);
   }
 
   /** The records of `held`, in counter order, whose counters fall in `from..to`. */

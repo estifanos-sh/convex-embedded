@@ -182,15 +182,20 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
       .withIndex("by_field_and_hex_and_counter", (q) =>
         q.eq("field", this.field).eq("hex", writer.hex).gte("counter", from).lt("counter", to),
       ))
-      out.push({
-        counter: row.counter,
-        base: row.base,
-        pin: row.pin ?? row.base,
-        edits: decodeResolved(Buffers.of(row.changes)),
-        clock: row.merged ? row.clock : 0,
-        merged: row.merged,
-      });
+      out.push(Branch.folded(row));
     return out;
+  }
+
+  /** A record as its row holds it. */
+  static folded(this: void, row: Doc<"records">): Folded {
+    return {
+      counter: row.counter,
+      base: row.base,
+      pin: row.pin ?? row.base,
+      edits: decodeResolved(Buffers.of(row.changes)),
+      clock: row.merged ? row.clock : 0,
+      merged: row.merged,
+    };
   }
 
   /**
