@@ -8,16 +8,17 @@ import { NativeSubject } from "./linear/native";
 import { linearSizes } from "./linear/sizes";
 
 /**
- * The Linear race in a Node process, on the addon an application loads; `tool bench --host node`
- * builds it with the bench's application and runs it. It reads the options the browser race
- * reads, from the same environment.
+ * The Linear race in a Node or Bun process, on the addon an application loads; `tool bench --host
+ * node` (or `bun`) builds it with the bench's application and runs it under that runtime. It reads
+ * the options the browser race reads, from the same environment.
  *
  * With `EMBEDDED_LINEAR_PHASE` it runs one phase of one scale and keeps the store: `load`, then
  * each workload in a process of its own over the store `EMBEDDED_LINEAR_RUN` names, so each
- * process's `maxRSS` is that phase's alone. It writes `PREFIX.node.SCALE.PHASE.json`, which
- * `tool bench` gathers into `PREFIX.node.json`; without a phase it races every scale whole.
+ * process's `maxRSS` is that phase's alone. It writes `PREFIX.HOST.SCALE.PHASE.json`, which
+ * `tool bench` gathers into `PREFIX.HOST.json`; without a phase it races every scale whole.
  */
 const SEED = 20260924;
+const host = process.versions.bun === undefined ? "node" : "bun";
 const env = process.env;
 const numbers = (value: string | undefined, fallback: readonly number[]): readonly number[] =>
   value === undefined || value === "" ? fallback : value.split(",").map(Number);
@@ -32,7 +33,7 @@ const counter =
   env.EMBEDDED_LINEAR_HEAP === "1" && addon !== undefined ? HeapCounter.open(addon) : undefined;
 const race = new Race(
   {
-    name: "node",
+    name: host,
     trace: null,
     workloads: env.EMBEDDED_LINEAR_WORKLOADS?.split(",") ?? null,
     traceStart: () => Promise.resolve(false),
@@ -68,13 +69,15 @@ for (const scale of scales) {
 }
 if (out !== undefined) {
   const path =
-    phase === undefined ? `${out}.node.json` : `${out}.node.${scales.join("-")}.${phase}.json`;
+    phase === undefined
+      ? `${out}.${host}.json`
+      : `${out}.${host}.${scales.join("-")}.${phase}.json`;
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     path,
     JSON.stringify(
       {
-        browser: "node",
+        browser: host,
         seed: SEED,
         certificates: race.certificates,
         rows: race.rows,
@@ -85,4 +88,4 @@ if (out !== undefined) {
     ),
   );
 }
-console.info(`linear bench node\n${race.table()}`);
+console.info(`linear bench ${host}\n${race.table()}`);

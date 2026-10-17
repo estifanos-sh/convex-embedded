@@ -470,7 +470,7 @@ class Linear:
         """Return what a memory cell holds, as its table's title names it."""
         if self.browser in {"ios", "android"}:
             return "MiB: the app's footprint (iOS) or resident set (Android), then its peak"
-        if self.browser == "node":
+        if self.browser in {"node", "bun"}:
             return (
                 "MiB: physical footprint / its peak (Linux: PSS / USS), V8 heapUsed / heapTotal, "
                 "the addon's heap peak, rss / maxRSS"

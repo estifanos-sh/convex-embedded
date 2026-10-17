@@ -60,10 +60,11 @@ class Subject(StrEnum):
 
 
 class Host(StrEnum):
-    """Where the race runs: browsers, or a Node process on the addon."""
+    """Where the race runs: browsers, or a Node or Bun process on the addon."""
 
     BROWSER = "browser"
     NODE = "node"
+    BUN = "bun"
 
 
 class Venue(StrEnum):
@@ -104,6 +105,7 @@ class Bench(Command):
         ("tool bench --scales 1000 --browsers chromium", "a quick race, every subject"),
         ("tool bench --subjects embedded indexeddb", "two subjects, both browsers"),
         ("tool bench --host node --scales 1000", "the embedded store on the Node addon"),
+        ("tool bench --host bun --scales 1000", "the same race under Bun, on the same addon"),
         (
             "tool bench --host node --workloads load hydrate",
             "one Node process per workload, so each maxRSS is its own",
@@ -253,9 +255,10 @@ class Bench(Command):
             Host,
             typer.Option(
                 help=(
-                    "Where to race: browsers, or Node processes running the embedded store on the "
-                    "addon, one a workload so each maxRSS is that workload's (browsers and trace "
-                    "apply to browsers only; embedded-heap names the addon counting its heap)."
+                    "Where to race: browsers, or Node or Bun processes running the embedded store "
+                    "on the addon, one a workload so each maxRSS is that workload's (browsers and "
+                    "trace apply to browsers only; embedded-heap names the addon counting its "
+                    "heap)."
                 ),
             ),
         ] = Host.BROWSER,
@@ -311,17 +314,18 @@ class Bench(Command):
             self.merge(
                 (out or self.workspace.scratch / "bench/merge").resolve(),
                 tuple(traces or Traces.SOURCES),
-                browsers=[] if host is Host.NODE else browsers or [Browser.CHROMIUM],
+                browsers=[] if host is not Host.BROWSER else browsers or [Browser.CHROMIUM],
             )
             return
         prefix = (out or self.workspace.scratch / "bench/linear").resolve()
         venue.check(host)
-        if host is Host.NODE:
+        if host is not Host.BROWSER:
             if trace is not None:
-                raise FailureError(what="tool bench --host node", detail="traces are Chromium's")
+                raise FailureError(what=f"tool bench --host {host}", detail="traces are Chromium's")
             self.native(
                 venue,
                 prefix,
+                runtime=host.value,
                 operations=operations,
                 batch=batch,
                 scales=scales,
@@ -459,13 +463,14 @@ class Bench(Command):
         venue: Venue,
         prefix: Path,
         *,
+        runtime: str,
         operations: int | None,
         batch: int | None,
         scales: list[int] | None,
         workloads: list[str] | None,
         heap: bool,
     ) -> None:
-        """Race on the Node addon: the store alone, or replicating with a private backend."""
+        """Race on the addon: the store alone, or replicating with a private backend (Node)."""
         if venue is not Venue.DEVICE:
             self.backend(
                 self.flags(EMBEDDED_LINEAR_OPERATIONS=operations, EMBEDDED_LINEAR_OUT=str(prefix)),
@@ -483,26 +488,29 @@ class Bench(Command):
                 EMBEDDED_LINEAR_OUT=str(prefix),
             ),
             prefix,
+            runtime=runtime,
             scales=scales or [10_000, 100_000],
             workloads=workloads,
             heap=heap,
         )
 
-    def node(
+    def node(  # noqa: PLR0913 -- the options a Node or Bun race reads
         self,
         flags: dict[str, str],
         prefix: Path,
         *,
+        runtime: str,
         scales: list[int],
         workloads: list[str] | None,
         heap: bool,
     ) -> None:
-        """Race the embedded store in Node processes on the addon, then show the report.
+        """Race the embedded store in Node or Bun processes on the addon, then show the report.
 
         Each scale loads in a process of its own, then each workload runs in its own over the
         store the load left, so every row's `maxRss` is its phase's alone. The race is built as an
-        application's server build is, through the embedded plugin (`bench/node.config.ts`), and
-        loads the addon `tool build native` wrote, or with `heap` the one counting its heap.
+        application's server build is, through the embedded plugin (`bench/node.config.ts`), runs
+        under `runtime` (`node` or `bun`), and loads the addon `tool build native` wrote, or with
+        `heap` the one counting its heap.
         """
         workspace = self.workspace
         self.shell.run(workspace.vp, "pack", cwd=workspace.package)
@@ -535,7 +543,7 @@ class Bench(Command):
             wanted = [name for name in self.WORKLOADS if workloads is None or name in workloads]
             for phase in ("load", *wanted):
                 self.shell.run(
-                    "node",
+                    runtime,
                     str(runner),
                     cwd=workspace.package,
                     env={
@@ -544,13 +552,13 @@ class Bench(Command):
                         "EMBEDDED_LINEAR_PHASE": phase,
                     },
                 )
-                written.append(prefix.with_name(f"{prefix.name}.node.{scale}.{phase}.json"))
+                written.append(prefix.with_name(f"{prefix.name}.{runtime}.{scale}.{phase}.json"))
         shutil.rmtree(stores, ignore_errors=True)
         reports = [report for path in written if (report := Linear.open(path)) is not None]
-        prefix.with_name(f"{prefix.name}.node.json").write_text(
+        prefix.with_name(f"{prefix.name}.{runtime}.json").write_text(
             json.dumps(
                 {
-                    "browser": "node",
+                    "browser": runtime,
                     "certificates": {
                         name: value
                         for report in reports
@@ -562,10 +570,10 @@ class Bench(Command):
                 indent=2,
             ),
         )
-        failed = self.show(prefix, "node")
+        failed = self.show(prefix, runtime)
         self.quiet(before)
         if failed:
-            raise FailureError(what="the Node race", detail="\n".join(failed))
+            raise FailureError(what=f"the {runtime} race", detail="\n".join(failed))
 
     # Histories the parity harness generates: (seed, events, writers), writers editing apart and
     # catching up with the head or each other at random, inserting into shared gaps.
