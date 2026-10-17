@@ -23,7 +23,7 @@ import { Limit, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { record as recordOf } from "../lib/record";
 import { Writer } from "../sequence/id";
-import { decodeRecord } from "../sequence/op";
+import { decodeRecord, type Record as Authored } from "../sequence/op";
 import {
   type Batch,
   type BatchAnswer,
@@ -176,8 +176,9 @@ export class Push {
     const runtime = currentRuntime(request.runtime);
     const { deployment, replicaId, replicaRoot, acked } = request;
     const writer = Writer.replica(replicaId).bytes.slice().buffer;
-    const envelopes = request.records.map((pushed) =>
-      Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
+    const records = request.records.map((pushed) => decodeRecord(new Uint8Array(pushed.record)));
+    const envelopes = request.records.map((pushed, at) =>
+      Envelopes.of(deployment, replicaId, runtime.contractId, pushed, records[at]?.counter ?? 0),
     );
     const meter = new Meter(ctx);
     const identity = await Identities.of(ctx);
@@ -200,7 +201,7 @@ export class Push {
       const due =
         at >= prepared.from + prepared.answers.length ||
         (predicted && prepared.reads.length > 0 && at === prepared.from + prepared.reads.length);
-      const fields = decodeRecord(new Uint8Array(pushed.record)).fields.length;
+      const fields = records[at]?.fields.length ?? 0;
       const need = Meter.plus(Meter.SETTLE, Meter.record(fields));
       if (due) {
         const short = await meter.shortfall(Meter.plus(need, Meter.plus(Meter.CALL, Meter.CALL)));
@@ -208,8 +209,7 @@ export class Push {
           if (at === 0) answers.push(await this.#refuse(ctx, request, writer, pushed, push, short));
           break;
         }
-        if (at > folded)
-          folded = await this.#fold(ctx, writer, request, envelopes, meter, folded, at);
+        if (at > folded) folded = await this.#fold(ctx, writer, records, meter, folded, at);
         prepared = await this.#prepare(
           ctx,
           request,
@@ -325,12 +325,14 @@ export class Push {
       }
     }
     if (answers.length < request.records.length && answers.length > folded)
-      await this.#fold(ctx, writer, request, envelopes, meter, folded, answers.length);
+      await this.#fold(ctx, writer, records, meter, folded, answers.length);
     // A record that ran read the replica's admission row in this transaction (`enqueue`,
     // `refuse`); when none did, `begin` reads it, which the answers read on the snapshot stand on.
     const guard = answers.length > 0 && answers.length === unrun;
     const pinned =
-      request.pins.length > 0 || guard ? await this.#begin(ctx, writer, request, meter, caller) : [];
+      request.pins.length > 0 || guard
+        ? await this.#begin(ctx, writer, request, meter, caller)
+        : [];
     if (pinned === undefined && guard) return { answers: [], pinned: [] };
     if (reclaimed !== undefined) await ctx.runMutation(component.sequencer.unpin, { replicaId });
     return { answers, pinned: pinned ?? [] };
@@ -344,13 +346,12 @@ export class Push {
   async #fold(
     ctx: Ctx,
     writer: ArrayBuffer,
-    request: Batch,
-    envelopes: ReturnType<typeof Envelopes.of>[],
+    records: readonly Authored[],
     meter: Meter,
     from: number,
     to: number,
   ): Promise<number> {
-    const last = request.records[to - 1];
+    const last = records[to - 1];
     // It runs under half of what is left, which must still hold a call's load.
     if (
       last === undefined ||
@@ -358,8 +359,8 @@ export class Push {
         undefined
     )
       return from;
-    const counters = envelopes.slice(from, to).map((envelope) => envelope.mutationId);
-    const { since } = decodeRecord(new Uint8Array(last.record));
+    const counters = records.slice(from, to).map((record) => record.counter);
+    const { since } = last;
     try {
       await ctx.runMutation(
         this.installation.component.sequencer.fold,

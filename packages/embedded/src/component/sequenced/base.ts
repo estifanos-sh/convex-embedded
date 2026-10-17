@@ -65,7 +65,8 @@ export class Base {
   }
 
   #folds(field: string): Folds {
-    const held = this.#cursors.get(field) ?? new Folds(this.db, field, this.tops(field), this.#ancestry);
+    const held =
+      this.#cursors.get(field) ?? new Folds(this.db, field, this.tops(field), this.#ancestry);
     this.#cursors.set(field, held);
     return held;
   }

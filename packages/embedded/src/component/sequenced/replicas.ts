@@ -15,10 +15,10 @@ export interface Pushed {
   readonly push: Envelope;
 }
 
-/** A pushed record, decoded, with its claim. */
+/** A pushed record, decoded, with what its claim names. */
 export interface Claimed {
   readonly record: Record;
-  readonly claim: string;
+  readonly push: Envelope;
 }
 
 /**
@@ -67,7 +67,7 @@ export class Replicas {
     return follow.length === 0 ? answered : { ...answered, follow };
   }
 
-  /** A pushed record, decoded, with its claim, once its envelope is its writer's replica's. */
+  /** A pushed record, decoded, once its envelope is its writer's replica's. */
   static claim(this: void, writer: ArrayBuffer, pushed: Pushed): Claimed {
     const record = decodeRecord(Bytes.of(pushed.record));
     if (pushed.push.mutationId !== record.counter)
@@ -82,7 +82,7 @@ export class Replicas {
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: "a push's writer is not the one its replica id derives",
       });
-    return { record, claim: Claim.of(pushed.push, Bytes.of(pushed.record)) };
+    return { record, push: pushed.push };
   }
 
   static async row(this: void, db: QueryCtx["db"], hex: string): Promise<Doc<"admissions"> | null> {
@@ -122,8 +122,9 @@ export class Replicas {
     const readyThrough = row?.readyThrough ?? -1;
     let through = readyThrough;
     let clock = row?.clock ?? 0;
-    return records.map(({ record, claim }) => {
-      const answered = Replicas.#answer(row, handle, record, claim, readyThrough, through, clock);
+    return records.map((claimed) => {
+      const { record } = claimed;
+      const answered = Replicas.#answer(row, handle, claimed, readyThrough, through, clock);
       if (answered === undefined) {
         through = record.counter;
         clock = record.clock + recordMinted(record);
@@ -133,16 +134,15 @@ export class Replicas {
   }
 
   /**
-   * The answer `record` gets without running when its replica has settled through `readyThrough`
+   * The answer `claimed` gets without running when its replica has settled through `readyThrough`
    * and the batch admitted through `through`, its clock at `clock`: its receipt, a refusal of an
    * acknowledged or out-of-order counter, or of a clock below the replica's; nothing when it is
-   * admitted.
+   * admitted. Only a resend's claim is compared, so only a resend's is computed here.
    */
   static #answer(
     row: Doc<"admissions"> | null,
     handle: (counter: number) => string,
-    record: Record,
-    claim: string,
+    { record, push }: Claimed,
     readyThrough: number,
     through: number,
     clock: number,
@@ -151,7 +151,8 @@ export class Replicas {
       const receipt = row?.receipts.find((held) => held.counter === record.counter);
       // A counter its device acknowledged is never sent again by a device that keeps its word.
       if (receipt === undefined) return { outcome: "acked", seq: 0, readyThrough };
-      if (receipt.claim !== claim) return { outcome: "reclaimed", seq: 0, readyThrough };
+      if (receipt.claim !== Claim.of(push, record))
+        return { outcome: "reclaimed", seq: 0, readyThrough };
       return Replicas.#receipted(receipt, readyThrough, handle(record.counter));
     }
     if (record.counter !== through + 1) return { outcome: "out-of-order", seq: 0, readyThrough };
@@ -174,12 +175,10 @@ export class Replicas {
   /** The answer the record gets without running; nothing when it is admitted. */
   answer(): Answered | undefined {
     const through = this.row?.readyThrough ?? -1;
-    const { record, claim } = this.claimed;
     return Replicas.#answer(
       this.row,
       this.handle,
-      record,
-      claim,
+      this.claimed,
       through,
       through,
       this.row?.clock ?? 0,
@@ -202,10 +201,10 @@ export class Replicas {
    * writer's first settles its admission row and files it under its root (`Ancestry`).
    */
   async settle(outcome: Settled, effects?: Effects, error?: Refused): Promise<Answered> {
-    const { record, claim } = this.claimed;
+    const { record, push } = this.claimed;
     const receipt: Receipt = {
       counter: record.counter,
-      claim,
+      claim: Claim.of(push, record),
       outcome,
       seq: -1,
       ...(effects === undefined ? {} : { effects }),

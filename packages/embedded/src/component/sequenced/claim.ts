@@ -3,7 +3,7 @@ import { type Infer, v } from "convex/values";
 import { Hex } from "../../lib/digest";
 import { Writer } from "../../lib/writer";
 import { recordClaim } from "../../sequence/claim";
-import { decodeRecord } from "../../sequence/op";
+import type { Record } from "../../sequence/op";
 import { Bytes } from "./bytes";
 
 /** What a push carries of the mutation a record ran (protocol §3.1), which its claim names. */
@@ -32,7 +32,7 @@ export type Envelope = Infer<typeof envelopeValidator>;
  * so a resend of one counter with other content is told apart from a resend of the same.
  */
 export class Claim {
-  static of(this: void, push: Envelope, record: Uint8Array): string {
+  static of(this: void, push: Envelope, record: Record): string {
     const text = (part: string) => new TextEncoder().encode(part);
     const value = (part: unknown) => Writer.encode((out) => out.value(part));
     return Hex.encode(
@@ -53,7 +53,7 @@ export class Claim {
           revisions: value(push.revisionCheckpoints),
           inserts: value(push.inserts),
         },
-        decodeRecord(record),
+        record,
       ),
     );
   }

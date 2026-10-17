@@ -5,7 +5,6 @@ import type { Envelope } from "../component/sequenced/claim";
 import { pinAnswerValidator, pinValidator } from "../component/sequenced/pins";
 import { basesValidator, readValidator } from "../component/sequenced/reads";
 import { revisionValidator } from "../contract/revision";
-import { decodeRecord } from "../sequence/op";
 import { changeValidator } from "../component/model";
 
 /**
@@ -141,8 +140,8 @@ export const replayValidator = v.object({
 export type Replay = Infer<typeof replayValidator>;
 
 /**
- * What a record's claim names (§P6): the mutation, as the record and its envelope carry it. A
- * resend of one counter with any of it changed is another claim.
+ * What a record's claim names (§P6): the mutation, as the record (its `counter`) and its envelope
+ * carry it. A resend of one counter with any of it changed is another claim.
  */
 export class Envelopes {
   static of(
@@ -151,11 +150,12 @@ export class Envelopes {
     replicaId: string,
     contractId: string,
     pushed: Pushed,
+    counter: number,
   ): Envelope {
     return {
       deployment,
       replicaId,
-      mutationId: decodeRecord(new Uint8Array(pushed.record)).counter,
+      mutationId: counter,
       logicalFingerprint: pushed.logicalFingerprint,
       runtime: contractId,
       functionName: pushed.functionName,

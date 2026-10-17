@@ -10,11 +10,11 @@ import type { Row } from "./fields";
  * read back whole wherever the record form is replayed.
  */
 export class Rows {
-  /** `changes` with every text insert's text left to the entry. */
-  static strip(this: void, changes: ArrayBuffer): ArrayBuffer {
+  /** `edits` encoded with every text insert's text left to the entry. */
+  static strip(this: void, edits: readonly Edit[]): ArrayBuffer {
     return Bytes.buffer(
       resolvedBytes(
-        decodeResolved(Bytes.of(changes)).map((edit) => {
+        edits.map((edit) => {
           const form = edit.form;
           if (form.kind !== "text" || form.edit.kind !== "insert") return edit;
           return new Edit(edit.path, { kind: "text", edit: { ...form.edit, text: "" } });

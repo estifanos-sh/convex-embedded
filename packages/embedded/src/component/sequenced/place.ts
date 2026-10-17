@@ -65,7 +65,8 @@ export class Place {
     const fits = (row: Row): boolean => bytes + Log.row(row) <= LIMITS.documentBytes;
     for (const [at, { record, entry }] of waiting.entries()) {
       const placed = seq + 1;
-      let row = await head.fit((text) => Place.#place(text, record, placed), meter, fits);
+      const edits = decodeResolved(Bytes.of(record.changes));
+      let row = await head.fit((text) => Place.#place(text, record, edits, placed), meter, fits);
       // A record whose placement alone crosses a Convex limit is refused (D12): a Head that
       // writes nothing, which its device archives, never placed in part. A later one waits.
       if (row === undefined && at > 0) break;
@@ -100,14 +101,14 @@ export class Place {
     // As many of the runs due as the page has room for: the rest drop in a later batch.
     const room = LIMITS.documentBytes - bytes;
     let count = free.length;
-    while (count > 0 && Log.row(Place.#dropRow(seq + 1, free.slice(0, count))) > room)
-      count = Math.floor((count * room) / Log.row(Place.#dropRow(seq + 1, free.slice(0, count))));
+    const weigh = (count: number): number => Log.row(Place.#drop(seq + 1, free.slice(0, count)));
+    while (count > 0 && weigh(count) > room) count = Math.floor((count * room) / weigh(count));
     const dropped = free.slice(0, count);
     if (dropped.length > 0) await head.run((text) => Drops.drop(text, dropped, seq + 1));
     if (dropped.length > 0) {
       seq += 1;
       const at = seq;
-      rows.push(await head.run((text) => Place.#drop(text, at, dropped)));
+      rows.push(Place.#drop(at, dropped));
     }
     await head.run((text) => Drops.purge(text, floor));
     await this.#publish(doc, head, { seq, rows });
@@ -135,24 +136,14 @@ export class Place {
   }
 
   /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
-  static #drop(this: void, text: Text, seq: number, runs: [Ident, number][]): Row {
-    return Place.#dropRow(seq, runs);
-  }
-
-  /** A drop's row, its root `root`: a root's 32 bytes when only its size is asked. */
-  static #dropRow(
-    this: void,
-    seq: number,
-    runs: readonly [Ident, number][],
-    root?: Uint8Array,
-  ): Row {
+  static #drop(this: void, seq: number, runs: readonly [Ident, number][]): Row {
     const writer = Writer.deployment();
     const entry = encodeEntry({
       seq,
       writer,
       counter: 0,
       headOf: undefined,
-      root,
+      root: undefined,
       ops: [],
       resolved: [new Op([], { kind: "drop", runs: [...runs] })],
     });
@@ -169,7 +160,8 @@ export class Place {
   async hosted(doc: Head, record: Placing): Promise<void> {
     const head = Descent.open(this.ctx.db, doc);
     const seq = doc.seq + 1;
-    const row = await head.run((text) => Place.#place(text, record, seq));
+    const edits = decodeResolved(Bytes.of(record.changes));
+    const row = await head.run((text) => Place.#place(text, record, edits, seq));
     await this.#publish(doc, head, { seq, rows: [row] });
     await Retention.wake(this.ctx, doc.field);
   }
@@ -236,9 +228,9 @@ export class Place {
         base: doc.seq,
         clock,
         merged: true,
-        changes: Bytes.buffer(resolvedBytes(edits)),
+        changes: new ArrayBuffer(0),
       };
-      const row = Place.#place(text, record, seq);
+      const row = Place.#place(text, record, edits, seq);
       return { row, mints: edits.reduce((sum, edit) => sum + edit.minted, 0) };
     });
     if (placed === undefined) return undefined;
@@ -249,13 +241,19 @@ export class Place {
     return placed.mints;
   }
 
-  /** Place `record` at `seq`: its entry as the log keeps it. */
-  static #place(this: void, text: Text, record: Placing, seq: number): Row {
+  /** Place `record`, whose edits are `edits`, at `seq`: its entry as the log keeps it. */
+  static #place(
+    this: void,
+    text: Text,
+    record: Placing,
+    edits: readonly Op2Edit[],
+    seq: number,
+  ): Row {
     const writer = new Writer(Bytes.of(record.writer));
     const pin = record.pin ?? record.base;
     const op = { next: 0 };
     const ops: Op[] = [];
-    for (const edit of decodeResolved(Bytes.of(record.changes)))
+    for (const edit of edits)
       if (edit.form.kind === "text" || edit.form.kind === "mark")
         for (const placed of text.place(
           edit.form,
@@ -283,7 +281,7 @@ export class Place {
       ...(head === undefined
         ? {}
         : { head: { writer: Bytes.buffer(writer.bytes), counter: record.counter } }),
-      changes: Rows.strip(record.changes),
+      changes: Rows.strip(edits),
       pin,
       entry: Bytes.buffer(entry),
     };

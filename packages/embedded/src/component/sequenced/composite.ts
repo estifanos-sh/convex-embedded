@@ -348,7 +348,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       // As many of the drops due as the page has room for: the rest drop in a later batch.
       const room = LIMITS.documentBytes - bytes;
       const weigh = (count: number): number =>
-        Log.row(Composite.#drop(head, seq + 1, due.slice(0, count), hashes));
+        Log.row(Composite.#drop(seq + 1, due.slice(0, count)));
       let count = due.length;
       while (count > 0 && weigh(count) > room) count = Math.floor((count * room) / weigh(count));
       const ops = due.slice(0, count);
@@ -356,7 +356,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         seq += 1;
         const at = seq;
         ops.forEach((op, index) => head.apply(op, new Tag(at, index), undefined));
-        rows.push(Composite.#drop(head, at, ops, hashes));
+        rows.push(Composite.#drop(at, ops));
       }
       head.purge(floor);
     }
@@ -462,7 +462,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /** The drops `ops`, applied at `seq`, as the deployment's entry. */
-  static #drop(this: void, head: Field, seq: number, ops: readonly Op[], hashes: Hashes): Row {
+  static #drop(this: void, seq: number, ops: readonly Op[]): Row {
     const writer = Writer.deployment();
     const entry = encodeEntry({
       seq,

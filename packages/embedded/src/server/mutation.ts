@@ -156,7 +156,6 @@ export class Mutation {
     const runtime = currentRuntime({ contractId: replay.contractId });
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
     const record = decodeRecord(new Uint8Array(pushed.record));
-    const counter = String(record.counter);
     const source = new Bases(
       this.installation,
       (rows) =>
@@ -165,7 +164,7 @@ export class Mutation {
           rows,
           bases: pushed.bases,
           since: record.since,
-          counter: Number(counter),
+          counter: record.counter,
           writes: record.fields.map(({ field }) => new TextDecoder().decode(field)),
         }),
       replay.ahead,
@@ -184,7 +183,7 @@ export class Mutation {
     const revisions = new RevisionCapture(capture, ctx, this.installation, {
       revisionCheckpoints: pushed.revisionCheckpoints,
       mutationTime: pushed.mutationTime,
-      mutationId: counter,
+      mutationId: String(record.counter),
     });
     await withEntropy(pushed.mutationTime, pushed.randomSeed, () =>
       this.handler(
@@ -223,11 +222,13 @@ export class Mutation {
       ...(identity === undefined ? {} : { identity }),
       record: pushed.record,
       root: replay.replicaRoot,
-      push: Envelopes.of(replay.deployment, replay.replicaId, runtime.contractId, {
-        ...pushed,
-        args: authored,
-        functionName,
-      }),
+      push: Envelopes.of(
+        replay.deployment,
+        replay.replicaId,
+        runtime.contractId,
+        { ...pushed, args: authored, functionName },
+        record.counter,
+      ),
       acked: replay.acked,
       // A record's `B` may fold every record of its writer from its `since` on, a resolved one
       // included, so no row from there is released while it may be resent.
