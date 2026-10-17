@@ -82,8 +82,6 @@ export const prepare = query({
   args: {
     writer: v.bytes(),
     identity: v.optional(v.string()),
-    /** The replica's merged records pending before the batch. */
-    pending: v.array(v.number()),
     records: v.array(
       v.object({
         record: v.bytes(),
@@ -99,7 +97,7 @@ export const prepare = query({
     /** Each record's `B` reads by their stored pages, a read each: its run's own cost to reserve. */
     pages: v.array(v.number()),
   }),
-  handler: async (ctx, { writer, identity, pending: before, records }) => {
+  handler: async (ctx, { writer, identity, records }) => {
     const claimed = records.map((pushed) => Replicas.claim(writer, pushed));
     const replicaId = records[0]?.push.replicaId ?? "";
     // Before any field or receipt exists there is no secret, and nothing to seal or hand out.
@@ -124,9 +122,6 @@ export const prepare = query({
     const meter = new Meter(ctx);
     const batch = new Map<string, Folded[]>();
     const reads: Read[] = [];
-    // One list for the batch, grown by each record once read: a record's pending are the batch's
-    // and the records before it, and a field's `B` folds on only the batch-mates since its last.
-    const pending = [...before];
     const lineages = new Map<string, string>();
     let costliest: Partial<Usage> = {};
     // Each read travels in this answer and again as its record's run's argument: the reads ahead
@@ -143,7 +138,6 @@ export const prepare = query({
         base,
         author,
         bound,
-        pending,
         batch,
         lineages,
         undefined,
@@ -157,7 +151,6 @@ export const prepare = query({
       if (at > 0 && carried > LIMITS.functionArgumentBytes / 2) break;
       reads.push(read);
       reader.merged(record, read);
-      pending.push(record.counter);
     }
     // The versions are immutable rows a batch only adds past these seqs: no batch meets this.
     const pages: number[] = [];
@@ -178,25 +171,21 @@ export const ahead = query({
     writer: v.bytes(),
     rows: rowsValidator,
     bases: basesValidator,
-    /** The batch's pending records, its first record's counter, and this record's `since` and own. */
-    pending: v.array(v.number()),
-    first: v.number(),
+    /** The record's `since` and own counter. */
     since: v.number(),
     counter: v.number(),
     /** The fields the record writes, by `fieldRef`. */
     writes: v.array(v.string()),
   },
   returns: readValidator,
-  handler: async (ctx, { writer, rows, bases, pending, first, since, counter, writes }) => {
+  handler: async (ctx, { writer, rows, bases, since, counter, writes }) => {
     const bound = new Map(bases.map(({ ref, base }) => [ref, base]));
     const author = new Writer(Bytes.of(writer));
-    const mates = Array.from({ length: Math.max(0, counter - first) }, (_, at) => first + at);
     return await new Reads(
       ctx.db,
       await Base.open(ctx.db),
       author,
       bound,
-      [...pending, ...mates],
       new Map(),
       new Map(),
       new Map(),

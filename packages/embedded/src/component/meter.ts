@@ -115,6 +115,15 @@ export class Meter {
     return left;
   }
 
+  /**
+   * {@link residual} of `reserve` while the transaction holds `need` back, else Convex's text for
+   * the limit spending `need` would cross: one read of the metrics for both.
+   */
+  async within(need: Partial<Usage>, reserve: Partial<Usage>): Promise<Usage | string> {
+    const metrics = await this.ctx.meta.getTransactionMetrics();
+    return Meter.#short(metrics, need) ?? this.#hand(metrics, reserve);
+  }
+
   /** What the transaction has spent of each metric. */
   async used(): Promise<Usage> {
     const metrics = await this.ctx.meta.getTransactionMetrics();
@@ -180,7 +189,10 @@ export class Meter {
    * nothing while it holds `reserve` back.
    */
   async shortfall(reserve: Partial<Usage>): Promise<string | undefined> {
-    const metrics = await this.ctx.meta.getTransactionMetrics();
+    return Meter.#short(await this.ctx.meta.getTransactionMetrics(), reserve);
+  }
+
+  static #short(this: void, metrics: TransactionMetrics, reserve: Partial<Usage>) {
     const left = Meter.#left(metrics, reserve);
     const short = Limit.METRICS.find((metric) => left[metric] < 0);
     if (short === undefined) return undefined;

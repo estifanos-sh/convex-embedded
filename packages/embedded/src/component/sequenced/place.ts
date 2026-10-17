@@ -64,7 +64,6 @@ export class Place {
     let bytes = Log.page(doc.field);
     const fits = (row: Row): boolean => bytes + Log.row(row) <= LIMITS.documentBytes;
     for (const [at, { record, entry }] of waiting.entries()) {
-      if (at > 0 && !(await meter.reserve(Meter.STEP))) break;
       const placed = seq + 1;
       let row = await head.fit((text) => Place.#place(text, record, placed), meter, fits);
       // A record whose placement alone crosses a Convex limit is refused (D12): a Head that
@@ -84,7 +83,8 @@ export class Place {
       await named.unfile(record._id);
     }
     if (rows.length === 0) return;
-    const kept = await new Floors(this.ctx.db).of(doc.field);
+    const floors = await new Floors(this.ctx.db).row(doc.field);
+    const kept = floors?.floor ?? 0;
     const floor = await Retention.settle(
       this.ctx.db,
       doc.field,
@@ -112,7 +112,7 @@ export class Place {
     await head.run((text) => Drops.purge(text, floor));
     await this.#publish(doc, head, { seq, rows });
     if (floor > kept) {
-      await Floors.move(this.ctx.db, doc.field, floor);
+      await Floors.move(this.ctx.db, doc.field, floor, floors);
       await Sweeps.wake(this.ctx, doc.field, floor);
     }
   }

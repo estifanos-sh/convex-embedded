@@ -164,8 +164,6 @@ export class Mutation {
           writer,
           rows,
           bases: pushed.bases,
-          pending: replay.pending,
-          first: replay.first,
           since: record.since,
           counter: Number(counter),
           writes: record.fields.map(({ field }) => new TextDecoder().decode(field)),

@@ -180,13 +180,14 @@ export class Push {
       Envelopes.of(deployment, replicaId, runtime.contractId, pushed),
     );
     const meter = new Meter(ctx);
-    const pinned = await this.#begin(ctx, writer, request, meter);
+    const identity = await Identities.of(ctx);
+    const caller = identity === undefined ? {} : { identity };
+    const pinned = await this.#begin(ctx, writer, request, meter, caller);
     if (request.records.length === 0) return { answers: [], pinned };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [] };
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
     let predicted = true;
-    const first = envelopes[0]?.mutationId ?? 0;
     /** Whether a record of this call queued a write, whose wake starts the sequencer after it. */
     let woken = false;
     /** The counter the replica is settled through, once a record of this call was reclaimed. */
@@ -200,19 +201,25 @@ export class Push {
         at >= prepared.from + prepared.answers.length ||
         (predicted && prepared.reads.length > 0 && at === prepared.from + prepared.reads.length);
       const fields = decodeRecord(new Uint8Array(pushed.record)).fields.length;
-      const worst = Meter.plus(
-        Meter.plus(Meter.SETTLE, Meter.record(fields)),
-        due ? Meter.plus(Meter.CALL, Meter.CALL) : {},
-      );
-      const short = await meter.shortfall(worst);
-      if (short !== undefined) {
-        if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, short));
-        break;
-      }
+      const need = Meter.plus(Meter.SETTLE, Meter.record(fields));
       if (due) {
+        const short = await meter.shortfall(Meter.plus(need, Meter.plus(Meter.CALL, Meter.CALL)));
+        if (short !== undefined) {
+          if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, short));
+          break;
+        }
         if (at > folded)
           folded = await this.#fold(ctx, writer, request, envelopes, meter, folded, at);
-        prepared = await this.#prepare(ctx, request, writer, envelopes, meter, at, predicted);
+        prepared = await this.#prepare(
+          ctx,
+          request,
+          writer,
+          envelopes,
+          meter,
+          caller,
+          at,
+          predicted,
+        );
       }
       if (prepared.crossed !== undefined) {
         if (at === 0)
@@ -232,19 +239,18 @@ export class Push {
         continue;
       }
       // A record whose `B` the read-ahead did not read reads it in its run, a read a stored page:
-      // it starts only while the call holds those reads back too.
+      // it starts only while the call holds those reads back too. A segment's first record was
+      // checked before its read-ahead.
       const read = predicted && at - prepared.from < prepared.reads.length;
       const pages = read ? 0 : (prepared.pages[at - prepared.from] ?? 0);
-      if (pages > 0) {
-        const exact = await meter.shortfall(
-          Meter.plus(Meter.plus(Meter.SETTLE, Meter.record(fields)), { databaseQueries: pages }),
-        );
-        if (exact !== undefined) {
-          if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, exact));
-          break;
-        }
+      const limits = await meter.within(
+        pages > 0 ? Meter.plus(need, { databaseQueries: pages }) : due ? {} : need,
+        Meter.SETTLE,
+      );
+      if (typeof limits === "string") {
+        if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, limits));
+        break;
       }
-      const limits = await meter.residual(Meter.SETTLE);
       if (pushed.oversize !== undefined) {
         predicted = false;
         const refused = await ctx.runMutation(component.sequencer.refuse, {
@@ -288,7 +294,6 @@ export class Push {
                 acked,
                 pushed: rest,
                 pending: request.pending,
-                first,
                 wake: !woken,
                 ...(ahead === undefined ? {} : { ahead }),
               },
@@ -390,11 +395,16 @@ export class Push {
    * holds, so its records keep the rest, and the replica's admission row, which the first
    * read-ahead reads on the push's snapshot, read in the push's transaction.
    */
-  async #begin(ctx: Ctx, writer: ArrayBuffer, request: Batch, meter: Meter): Promise<PinAnswer[]> {
-    const identity = await Identities.of(ctx);
+  async #begin(
+    ctx: Ctx,
+    writer: ArrayBuffer,
+    request: Batch,
+    meter: Meter,
+    caller: { identity?: string },
+  ): Promise<PinAnswer[]> {
     return await ctx.runMutation(
       this.installation.component.sequencer.begin,
-      { writer, pins: request.pins, ...(identity === undefined ? {} : { identity }) },
+      { writer, pins: request.pins, ...caller },
       { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
     );
   }
@@ -429,6 +439,7 @@ export class Push {
     writer: ArrayBuffer,
     envelopes: ReturnType<typeof Envelopes.of>[],
     meter: Meter,
+    caller: { identity?: string },
     from: number,
     predicted: boolean,
   ): Promise<Prepared> {
@@ -441,20 +452,14 @@ export class Push {
         : [],
       bases: pushed.bases,
     }));
-    const pending = [
-      ...request.pending,
-      ...envelopes.slice(0, from).map((envelope) => envelope.mutationId),
-    ];
     const half = Push.#half(await meter.residual(Meter.SETTLE));
-    const identity = await Identities.of(ctx);
-    const caller = identity === undefined ? {} : { identity };
     const snapshot = from === 0 ? { useStaleSnapshot: true } : {};
     try {
       return {
         from,
         ...(await ctx.runQuery(
           component.sequencer.prepare,
-          { writer, pending, records, ...caller },
+          { writer, records, ...caller },
           { transactionLimits: half, ...snapshot },
         )),
       };
@@ -468,7 +473,6 @@ export class Push {
             {
               writer,
               ...caller,
-              pending,
               records: records.map((record) => ({ ...record, rows: [] })),
             },
             { transactionLimits: limits, ...snapshot },

@@ -1,4 +1,4 @@
-import type { MutationCtx, QueryCtx } from "../server";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
 
 /**
  * Each field's floor (`floors`), apart from its head: only a batch's floor step and the floor pass
@@ -9,22 +9,23 @@ export class Floors {
   constructor(private readonly db: QueryCtx["db"]) {}
 
   async of(field: string): Promise<number> {
-    return (await this.#row(field))?.floor ?? 0;
+    return (await this.row(field))?.floor ?? 0;
   }
 
-  /** Raise `field`'s floor to `floor`; a floor never moves down. */
+  /** Raise `field`'s floor, `row` as its caller read it, to `floor`; a floor never moves down. */
   static async move(
     this: void,
     db: MutationCtx["db"],
     field: string,
     floor: number,
+    row?: Doc<"floors"> | null,
   ): Promise<void> {
-    const row = await new Floors(db).#row(field);
-    if (row === null) await db.insert("floors", { field, floor });
-    else if (floor > row.floor) await db.patch(row._id, { floor });
+    const held = row === undefined ? await new Floors(db).row(field) : row;
+    if (held === null) await db.insert("floors", { field, floor });
+    else if (floor > held.floor) await db.patch(held._id, { floor });
   }
 
-  async #row(field: string) {
+  async row(field: string): Promise<Doc<"floors"> | null> {
     return await this.db
       .query("floors")
       .withIndex("by_field", (q) => q.eq("field", field))

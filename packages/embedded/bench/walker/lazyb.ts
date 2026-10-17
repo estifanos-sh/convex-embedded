@@ -195,7 +195,7 @@ export class LazyB {
       const base = versions[Math.max(0, versions.length - 1 - (edit % 40))] as number;
       const read = await deployment.run("B", async (ctx: MutationCtx) => {
         const opened = await Base.open(ctx.db);
-        return await opened.read(FIELD, undefined, author.bytes, base, [], new Map());
+        return await opened.read(FIELD, undefined, author.bytes, base, new Map());
       });
       reads.add(read.spent);
       const text = read.result.text ?? "";

@@ -131,12 +131,8 @@ export const replayValidator = v.object({
   acked: v.number(),
   /** The record as its device pushed it, but its arguments, which the call itself carries. */
   pushed: pushedValidator.omit("args"),
-  /**
-   * The batch's pending records and its first record's counter: the record's own pending are
-   * those and every counter of the batch before its own.
-   */
+  /** The replica's merged records pending before the batch, which bound its release point. */
   pending: v.array(v.number()),
-  first: v.number(),
   /** Whether the record wakes the sequencer: no record before it in the call queued a write. */
   wake: v.boolean(),
   /** Each read row's `B`, as the batch's prepare read it ahead, while it holds. */

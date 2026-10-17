@@ -49,7 +49,6 @@ export class Reads {
     private readonly base: Base,
     private readonly writer: Writer,
     private readonly bases: ReadonlyMap<string, number>,
-    private readonly pending: readonly number[],
     /** The records of the batch read before, as they merge when their pushes run. */
     private readonly batch: Map<string, Folded[]> = new Map(),
     /** Each row's lineage id the batch read before, by table and row id. */
@@ -126,9 +125,7 @@ export class Reads {
       kind,
       this.writer.bytes,
       base,
-      this.pending,
       this.batch,
-      true,
       this.span,
       this.writes.has(ref),
     );

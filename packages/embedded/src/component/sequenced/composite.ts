@@ -324,7 +324,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       await db.delete(entry);
     }
     if (rows.length === 0) return;
-    const kept = await new Floors(db).of(doc.field);
+    const floors = await new Floors(db).row(doc.field);
+    const kept = floors?.floor ?? 0;
     const floor = hosted
       ? kept
       : await Retention.settle(
@@ -370,7 +371,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     await rope.write(seq);
     if (hosted) await Retention.wake(ctx, doc.field);
     else if (floor > kept) {
-      await Floors.move(db, doc.field, floor);
+      await Floors.move(db, doc.field, floor, floors);
       await Sweeps.wake(ctx, doc.field, floor);
     }
   }

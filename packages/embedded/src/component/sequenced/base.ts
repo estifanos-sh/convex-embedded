@@ -89,20 +89,15 @@ export class Base {
 
   /**
    * `B` of `field` (of `kind`, a text when absent) at `base`; a pending record of the same batch
-   * is taken from `batch` as it will merge, not read. A batch's prepare hands every record one
-   * pending list that grows by each batch-mate, so a read of a field the batch read before folds
-   * on only the batch-mates since, each as its device authored it on the `B` before it. `rooted`,
-   * a device record's read, also answers `B`'s root, which its record's view must equal to merge
-   * (§4.4): absent where the log no longer keeps canonical(base)'s, which no view can then name.
+   * is taken from `batch` as it will merge, not read, so a read of a field the batch read before
+   * folds on only the batch-mates since, each as its device authored it on the `B` before it.
    */
   async read(
     field: string,
     kind: Kind | undefined,
     writer: Uint8Array,
     base: number,
-    pending: readonly number[],
     batch: Batched,
-    rooted = false,
     span?: Span,
     whole = false,
   ): Promise<Based> {

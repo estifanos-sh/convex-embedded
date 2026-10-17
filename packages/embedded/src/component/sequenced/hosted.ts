@@ -87,9 +87,7 @@ export class Hosted {
       this.kind,
       this.writer.bytes,
       doc.seq,
-      [],
       new Map(),
-      false,
       undefined,
       true,
     );

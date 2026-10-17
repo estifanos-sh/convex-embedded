@@ -203,9 +203,7 @@ export class Kinds3 {
       this.kind,
       device.writer.bytes,
       rec.base,
-      [],
       new Map(),
-      true,
       { since: rec.since, counter: rec.counter },
       true,
     );

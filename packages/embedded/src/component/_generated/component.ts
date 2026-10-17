@@ -348,8 +348,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           bases: Array<{ base: number; ref: string }>;
           counter: number;
-          first: number;
-          pending: Array<number>;
           rows: Array<{
             fields: Array<{ field: string; kind?: any }>;
             rowId: string;
@@ -646,7 +644,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           identity?: string;
-          pending: Array<number>;
           records: Array<{
             bases: Array<{ base: number; ref: string }>;
             push: {

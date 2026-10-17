@@ -388,7 +388,7 @@ export class Simulation {
   /** One record's push: `B` read, compiled and queued. */
   async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
     await Ancestry.file(ctx.db, device.root, device.writer);
-    const read = await base.read(FIELD, KIND, device.writer.bytes, rec.base, [], new Map(), false, {
+    const read = await base.read(FIELD, KIND, device.writer.bytes, rec.base, new Map(), {
       since: rec.since,
       counter: rec.counter,
     });
