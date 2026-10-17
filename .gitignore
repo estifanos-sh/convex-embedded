@@ -65,9 +65,5 @@ crates/storage/tests/fixtures/**/store.sqlite3.owner
 # insta pending snapshots; review with `cargo insta review`
 *.snap.new
 
-# uv environment for tools/
-.venv
-__pycache__/
-.ruff_cache/
 .fallow/
 packages/embedded/.hegel/

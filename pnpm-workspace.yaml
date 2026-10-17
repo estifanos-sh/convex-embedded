@@ -28,7 +28,7 @@ catalog:
   # Node's and Bun's socket: it can pause reading, so TCP carries backpressure to the server.
   ws: ^8.22.0
   "@types/ws": ^8.18.2
-  # wasm-opt, which `tool build wasm` runs over the browser module.
+  # wasm-opt, which `scripts/build.ts wasm` runs over the browser module.
   binaryen: ^132.0.0
   expo: ~57.0.26
   expo-crypto: ^57.0.3

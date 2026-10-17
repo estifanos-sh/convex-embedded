@@ -1,3 +1,0 @@
-# The uv workspace root, so `uv run tool` works from anywhere in the checkout. The project is tools/.
-[tool.uv.workspace]
-members = ["tools"]

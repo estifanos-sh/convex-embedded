@@ -39,18 +39,16 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      // The Shape rules `vp check` cannot express: `sgconfig.yml` lists them.
+      // The Shape rules `vp check` cannot express (`sgconfig.yml`), and the docs' links and samples.
       shape: {
-        command: "ast-grep test --skip-snapshot-tests && ast-grep scan",
-        cache: {
-          input: [
-            "sgconfig.yml",
-            ".ast-grep/**",
-            "packages/*/src/**/*.ts",
-            "tools/src/**/*.py",
-            "crates/*/src/**/*.rs",
-          ],
-        },
+        command:
+          "ast-grep test --skip-snapshot-tests && ast-grep scan && node scripts/citations.ts",
+      },
+      // Unused files, exports and types, layer boundaries, and the production graph.
+      dead: {
+        command:
+          "fallow dead-code --unused-files --unused-exports --unused-types --boundary-violations --fail-on-issues && fallow dead-code --unused-files --unused-exports --production --fail-on-issues && fallow dead-code --unused-exports --include-entry-exports --production --type-aware --file demos/app/convex/embedded.generated.ts --fail-on-issues",
+        cache: false,
       },
     },
   },

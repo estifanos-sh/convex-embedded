@@ -7,182 +7,99 @@ reference to the relevant specification. Match the surrounding comment density.
 --- project-doc ---
 
 - don't run a long-lived dev server; `vp exec convex dev --once` (codegen + push, then exit) is fine
-- we use vp and pnpm for TypeScript, cargo for Rust, and uv (`uv run tool`) for everything that drives them
+- we use vp and pnpm for TypeScript, cargo for Rust and jj for version control; every task is a
+  plain command (the table below)
 - temporary artifacts — hand-off docs, notes, design write-ups, patches, logs — never go in the repo
   tree. Write them to a `.rifts/` directory or `/tmp`. Only tracked project documentation belongs in
   the repository.
-- after changing package source, run `uv run tool generate`: it regenerates contracts and the
-  component API, rebuilds, and touches the component config so a running `convex dev` rebundles. `convex dev` resolves the component through `dist/`
-  and does not rebundle when `dist` changes.
-- lanes run artifact builds and the bench through `uv run tool`, which applies and verifies the
-  shipped profiles; a direct `cargo build` does not
+- after changing package source, run `node scripts/generate.ts`: it regenerates contracts and the
+  component API, rebuilds `dist`, and touches the component config so a running `convex dev`
+  rebundles (`convex dev` resolves the component through `dist/` and does not rebundle when `dist`
+  changes). Never hand-edit a generated file.
+- shipped artifacts build through `node scripts/build.ts`, which verifies the shipped profiles from
+  cargo's log; a direct `cargo build` does not
 
 ## Tooling
 
-Mechanical work goes through a tool, never by hand or by an agent: a tool is faster, cheaper, and
-repeatable. Reach for the section below before writing a script or editing generated output.
-
-### Orchestration (everything that drives the other toolchains)
-
-Tool: uv + Python (`tools/`, the `tool` command; ruff, ty)
-
-`uv run tool --help` lists every command; each section below names its own. A SIGTERM to a running command unwinds it as an interrupt (`Commands.interruptible`), so a private backend it started, a lock it holds and a landing's rollback are released as on Ctrl-C. Rust owns the crates, TypeScript owns `packages/embedded/src`, the bench, the demos and the Convex functions, and `tool` owns what manages them: a script that drives cargo, copies artifacts, or runs checks is a `tool` command, never a new TypeScript or shell script. Every `package.json` script runs `uv run tool <command>`, and a script exists only as a hook another program calls (`prepare`, `prepack`, the EAS build hooks), never to restate a `tool` command. Python style is ruff with every rule selected (`select = ["ALL"]` in `tools/pyproject.toml`); an ignore names the project policy it serves, and every other finding is fixed. Ruff also owns every convention it can express: banned escape hatches, each allowed only in its owner (`subprocess` in `core/shell.py`, `print` in `core/screen.py` through T201 (`Output` shows everything through it with rich: a header, a line per command that spins then turns ✓/✗ with its time, ⧗ for a wait on a lock and who holds it, framed failure blocks and error panels, a closing line; plain text when stderr is not a TTY or `NO_COLOR` is set), `sys.exit` in `cli.py`, `os.path` nowhere, `tempfile` in `Workspace`, which keeps every log, report and lock in the checkout's own `target/tool` and every temporary directory under `$TMPDIR/convex-embedded/<checkout key>`), absolute imports, strict type-only imports, and pylint and mccabe limits pinned at the current worst function. ast-grep owns what ruff cannot express, such as no module-level function and file naming. `uv run tool check py` runs ruff format and check, and ty
-
-### Version control, isolated work, integration
-
-Tool: jj, primary (colocated; the repo is a jj workspace)
-
-`jj status`, `jj diff`, `jj log`; see "jj workflow" below. `uv run tool stack <lane-or-rev>... [--onto <rev>]` stacks the lanes linearly onto the local `main` by default (`trunk()` names the never-pushed remote), moving each named revision and only its ancestors the destination lacks; a lane name means its `rift/<lane>` bookmark, else its working copy when that is not empty, and is refused otherwise: a commit no other work builds on is rebased and keeps its change id, and one another commit or workspace builds on is copied (`jj duplicate`) with a warning naming the workspace, so nothing outside the stack is rewritten; a later stack of that lane finds the copies already in the destination (a version of the same change, a commit `jj evolog` shows was rewritten from it, or the same description with every line its patch changes outside the generated files, so an integration fixup or regenerated contracts keep the match), moves only the rest and abandons the originals still visible; a commit with the same title that is not a copy is warned about as a near match and stacked again; it then resolves it bottom-up, regenerating every generated-file conflict with the stacked tree's own `uv run tool generate` (a child process, so a lane that teaches the generator a new declared constant is regenerated by its own generator), and stops at the first hand-written conflict, naming the lane whose rebase onto the destination fixes it
-
-### Landing
-
-Tool: `tool land` over `tool stack` and `tool validate --landing`
-
-`uv run tool land <lane>...` from the integration (`default`) workspace lands lanes in order. It updates a stale working copy, refuses one holding changes (naming their files) and starts from an empty change on `main`. It stacks the longest prefix of the lanes that rebases onto `main` with no hand-written conflict (generated files are regenerated; lanes may share files, AGENTS.md included) as one batch (a generated file is one `tool generate` writes, `Generate.writes`: every contract output `Contract.paths()` names, the component API, each application's `embedded.generated.ts`, and the lockfiles); a lane that conflicts with one before it starts the next batch, and one that conflicts with `main` itself is refused, naming the lane and files, for the lane's own rebase to fix, and the lanes after it still land. For each batch it runs `pnpm install --offline`, then the stacked tree's own `uv run tool generate` and `uv run tool validate land-<lanes> --landing main` as child processes, so a lane that changes `tools/` is judged by its own code. A stack whose diff onto `main` touches a path no lane commit changed (generated files aside) is refused before it validates.
-
-A landing certifies only that main builds and type-checks: the static gates the batch's diff selects (`Validate.GATES`: contract, shape, ts, py, dead, rust). It runs no tests, deploys nothing and holds no dev lease.
-
-On success it moves `main` (onto the regenerated change, `land: regenerate for ...`, when generation changed anything) only while `main` is still the commit it stacked onto, deletes each lane's `rift/` and `base/` bookmarks, forgets its workspace and removes its directory when nothing in it is missing from `main`, abandons copies the stack no longer needs, and deletes the `rift/` and `base/` bookmarks of every other lane main already holds, copies included. On any failure (a conflict, a failed generate or validate, an exception or an interrupt) it rolls the repository back to where the batch started by reverting its own operations, newest first (`jj op revert` of those it ran under its `JJ_OP_USERNAME`), never restoring an earlier operation, since a lane's operation may land at any moment, between reading the log and undoing it too; so `main`, every bookmark and every workspace stay as they were, and a lane's work beside it stays, and carries on with the lanes after it: a lane that conflicts with `main` by hand is refused for a rebase, and a batch whose generate or validate fails is reported failed. It ends with one line per lane (landed, exactly when it moved `main`, with any failure after the move beside it; refused with the files to rebase; or did not land, with why) and fails when any lane did not land. It snapshots every other workspace first and carries each one's edits and deletions across any update it forces, an edit being a file that differs from what the workspace itself last checked out (`.jj/working_copy/checkout`), never what its own operations wrote, and never an ignored file, so it never deletes or reverts a path a lane did not touch. A lane main already holds (no `rift/` bookmark, its working copy empty on main's history) is reported already landed and skipped, and the lanes after it land. The checkout's landing lock (`target/tool/land.lock`) serializes landings. `uv run tool land <lane>... --into <bookmark>` lands onto an integration line's bookmark (`rift/rebuild`) exactly as onto `main`: it stacks onto the bookmark, validates `--landing <bookmark>`, moves the bookmark alone and rolls back the same way; it runs from any workspace but a lane it lands, deletes no bookmark but the landed lanes' (a line holds the lanes it integrated, and lines of its own, on purpose), and refuses a name that is no bookmark.
-
-### Lane workspace
-
-Tool: `tool lane` over jj
-
-`uv run tool lane <name> [--base <rev>]` adds a jj workspace starting from `--base`, the local `main` by default (never the integration checkout's `@`, which a landing moves), at `~/dev/.rifts/convex-embedded/w-<name>` (or `$CONVEX_EMBEDDED_LANES`), copies every `.env.local`, runs `pnpm install --offline`, builds `dist` through the cached `build:ts` task (about 2 s cold; `vp check` resolves the package through it, and the lane's tracked generated files already match), and names its change `rift: <name>`, so a fresh lane passes its checks without `tool generate`; it records the commit it started on as the bookmark `base/<name>`, which jj carries through every rewrite of that commit and `tool stack` deletes once the lane lands
-
-### Definition of done for a lane
-
-Tool: `tool validate --changed`, then cross-model review
-
-There are no test suites (the owner's decision, 2026-10-09). A lane is done when `uv run tool
-validate --changed` passes: the static gates its change selects (contract, shape, ts, py, dead,
-rust). Before it sets its bookmark it runs `cargo fmt` and `vp fmt` from the
-root and `uv run tool generate`. Quality comes from cross-model code review, and a lane lands
-through `tool land`, which runs the same static gates (`tool validate --landing`). `uv run tool check`
-runs every gate at once, and `tool lane` prints it as a lane's next step.
-
-### Setup
-
-Tool: `tool setup`
-
-`uv run tool setup` writes `.env.local`, installs the Playwright browsers the bench drives and records the deployment URL; `--link` provisions a Convex dev deployment; `--mobile` reports the iOS and Android toolchain
-
-### Format
-
-Tool: oxfmt via vp; rustfmt; ruff
-
-`vp fmt`; `cargo fmt`; `uv run ruff format tools`
-
-### Lint and type check
-
-Tool: vp (oxlint + tsgolint); TypeScript 7 (`tsc` is the Go compiler; there is no TypeScript 6); clippy; fallow
-
-`vp check`; `cargo clippy -p <crate>`; `uv run tool check` runs every static gate, grouped by language: `contract`, `shape`, `ts` (`vp check`), `py` (ruff, ty), `dead` (fallow), `rust` (rustfmt, clippy); or name some: `uv run tool check dead rust`
-
-### Shape rules
-
-Tool: ast-grep (`sgconfig.yml`, `.ast-grep/rules/`)
-
-`vp run shape` fails on an exported object literal with methods (`no-namespace-object`), a module-level function under `tools/src/tool` other than `cli.py`'s `main` (`no-module-function`), an `Error` constructed outside `lib/error.ts` (`no-untyped-error`), a bench subject imported by shipped code (`no-bench-subject-import`), and a merge engine the merge race runs named by a shipped crate (`no-bench-engine-crate`); `uv run tool check shape` runs it and checks that every docs link names a tracked file and every `<!-- sample: path -->` block is verbatim in its file; `ast-grep run --rewrite` for mechanical rewrites
-
-### Full validation
-
-Tool: `tool validate`
-
-`uv run tool validate [name]` runs the static gates (`tool check`'s: contract, shape, ts, py, dead, rust) side by side; `--changed` runs the gates the working-copy change's paths select and `--landing <rev>` those the diff from `<rev>` selects (`Validate.GATES`), which is what `tool land` runs; `--changed` reads the change from the lane's `base/<name>` bookmark. A gate whose inputs (the tracked files it depends on, fingerprinted with generated contract IDs masked) are unchanged since it last passed is a hit and does not run; `--no-cache` runs everything and still records verdicts. It writes `summary.txt` to `target/tool/validate/<name>`; `--only <gate>...`, `--skip <gate>...`, `--plan`
-
-### Concurrent builds
-
-There is no machine budget: each cargo uses its own default job count, and cargo's own lock on a target directory serializes builds that share one (clippy has a target directory of its own, so a gate never waits behind an artifact build). Two lanes building at once share the cores; the bench says when other heavy work ran beside it
-
-### Generated code (contracts, component API, bindings)
-
-Tool: `tool generate`
-
-one step regenerates the contracts, runs Convex component codegen (against a private local backend of its own on free ports, `core/backend.py`, never a fixed port or the shared cloud deployment), rebuilds `dist` through the cached `build:ts` task, and writes every application's checked-in `embedded.generated.ts` (the browser demo's, the quickstart's and the bench's) through the built bundler, as each one's build would (`node/generated.mts`). Run it after any change to package source; never hand-edit `_generated/`, `src/contract/generated.ts`, or other generated files. `uv run tool contract` alone regenerates the contracts (see Contracts) and `uv run tool check contract` verifies
-
-### Release packaging
-
-Tool: `tool build` and `pnpm pack`
-
-There is one npm package, `@estifanos-sh/convex-embedded`, and no per-platform packages: it carries its Node addons inside itself, one per target at `dist/native/<target>/convex-embedded.node` (`darwin-arm64`, `linux-<arch>-gnu`, `win32-x64`), which `Artifact.open` (`src/storage/artifact.ts`) and the Bun entry (`src/bun/addon.ts`) load from beside the bundle. macOS is arm64 only: no Intel macOS addon, universal binary or x86_64 iOS simulator slice is built. `pnpm pack` in `packages/embedded` packs it locally (pnpm resolves the `catalog:` ranges npm would leave); its `prepack` runs `uv run tool build all`, which builds the wasm module, the mobile libraries and the addon of the host it runs on. Publishing to npm is to be redesigned and has no tool or workflow
-
-### Native / wasm / mobile artifact
-
-Tool: `tool build` over cargo, cargo-ndk and wasm-opt
-
-`CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 uv run tool build native` for the host's Node addon into `dist/native/<target>` (profile `release-native`); `uv run tool build wasm` for the browser build (`release-wasm`; `--names` keeps function names for a profiler, `release-wasm-names`, and `--heap` links the counting allocator (`crates/heap`, the `node` crate's `heap` feature) and exports `heap_read` and `heap_peak_reset`, `release-wasm-heap`, both never packed); `uv run tool build mobile <ios|android|verify>`; `uv run tool build all` is what `npm pack` ships. Cargo's incremental build is the cache; never delete `dist/` to force one. Never change `[profile.release]`: the shipped profiles inherit it; how a shipped artifact builds, and what `tool build` verifies, is under "Size"
-
-### Hosted deploy
-
-Tool: Convex CLI, run outside the sandbox
-
-`vp exec convex dev --once` from the repo root
-
-### Shared deployment lease
-
-Tool: `tool dev` (`core/deployments.py`)
-
-a deploy rotates the wire contract under everything running against the shared dev deployment, so `tool dev deploy <rev>` and `tool dev wipe` hold one lease: an `flock` on `~/.cache/convex-embedded/dev.lock`, which the kernel drops when its holder dies. A waiter is told who holds it and for how long; a nested step inherits its parent's lease. `uv run tool dev status` names the holder and the deployment; `uv run tool dev deploy <rev>` deploys a revision from the scratch workspace `w-deploy`, a fresh change on it, installed and built; `uv run tool dev wipe` empties the dev deployment's app and `embedded` component tables (an empty snapshot imported with `--replace-all`; static hosting is kept), and `tool dev deploy` does not wipe
-
-### Demos
-
-Tool: `tool demo`
-
-`uv run tool demo <dev|build|preview|upload|deploy>` for the browser demo, `uv run tool demo <dev|ios|android|export> expo` for Expo (`ios` on the checkout's own simulator, held while it builds and launches), `uv run tool demo build expo [ios|android]` to compile the native app and run nothing, `uv run tool demo diagnose expo ios` to run the bench's field and file workloads (`text`, `items`, `files`) in a Release build of the native app on the checkout's own iOS simulator (`convex-embedded <workspace> <key>`, created the first time it is wanted, since every lane's app is the same bundle and one lane's install would replace another's app mid-run; held under an `flock`, `~/.cache/convex-embedded/simulator-<key>.lock`, so two runs of one checkout take turns and a waiter is told who holds it; booted and shut down by the run when it was not booted; an app that logs nothing for 15 minutes, one whose JavaScript never starts included, fails the run naming what it waited for; the build bundles `demos/expo/diagnostics` over the bench's application, `CONVEX_EMBEDDED_DIAGNOSTICS=1`), each row with the app's memory from the Expo module's `memory()` diagnostics function (iOS `phys_footprint` and its peak, Android `VmRSS` and `VmHWM`), which is outside the package's API, written to `linear.ios.json`, `uv run tool demo convex` for `convex dev` after a package build; both demos share one backend under `demos/app` (`convex/` functions, `local/` device-only functions), which the root `convex.json` names for the Convex CLI
-
-### Benchmarks
-
-Tool: `tool bench`
-
-`uv run tool bench` is the Linear store race, specified in `packages/embedded/bench/SPEC.md` (its version, result order, durability tiers, cache states and acceptance rules): each subject (`embedded`, `indexeddb`, Turso's published browser build `turso`, the engine alone provisioned as the store provisions it `lsm-engine` (labelled engine-level), the never-ranked `hand-oracle` (the hand-coded workload oracle), and the diagnostics `embedded-dev` and `embedded-heap` (the `--heap` module), each raced only when named) is one entry of one production build (`bench/linear/entries`) and loads and queries the same Linear-shaped data at each scale (`--scales`, default 10,000 and 100,000) in each browser (`--browsers`). Every subject at every scale runs in a browser process and fresh profile of its own, timed from before its module's import through its open and first list (`startup cold`), then loads in the same transactions as every other subject with its durable close in the timer, runs the reads (`storage-cold`, then `warm`, a median µs an operation) and the write tiers (`strict`: each write acknowledged only after a persistence fence, `rejected` (`n/c`) for a subject that has none, the embedded browser client among them; `grouped`: the same transactions and one fence in the timer), and a second process reopens its store (`startup storage-cold`). Every answer is checked against the oracle by digest outside the timer, after a reopen too; a failed check fails `tool bench`. `--trials` (default 3) repeats every subject in an order drawn from `--seed`; a cell is the median of the quiet trials with their range, and `*` marks a leader only past every other range and by over 5%. A monitor samples the machine through each run and marks a run with heavy work beside it (a cargo, rustc, wasm-opt, vitest or Playwright, judged by the executable or script it runs, outside the race's own processes: its tree and, on macOS, the XPC services launchd started for them, such as WebKit's; or other work above one core) invalid. Each read workload and the grouped writes run again under a main-thread probe (busy time, the longest wait, long tasks). The browser's report (`target/tool/bench/linear.<browser>.json`, or `--out`) holds every run's rows and checks, the subjects' certificates and the provenance (revision and dirty state, browser and dependency versions, options, machine); each run's own report is under `target/tool/bench/runs`. Tables: correctness, startup, load with stored and logical bytes, strict and grouped writes, reads, main-thread cost, memory, diagnostics, and the embedded-only feature diagnostics. Memory is reported, never gated: a worker's WASM memory, the page's (Turso's engine), the counted heap of `embedded-heap`, and the page's JS above the harness's own (Chromium). `--host node` races `embedded` (or `embedded-heap`, the addon `tool build native --heap` builds with the counting allocator) on the addon in Node processes, the load and then each workload a process of its own over the store the load left, so each row's `maxRss` is that workload's alone (`bench/node.ts`, built as an application's server build through the embedded plugin by `bench/node.config.ts`; the workload loop and its checks are shared with the browsers in `bench/linear/measure.ts`), gathered into `linear.node.json`, whose memory is the process's (`process`: rss, external, arrayBuffers, maxRss) and the addon's counted heap. Beside the Linear reads and writes, the embedded subjects run the field and file workloads: `text` (keystrokes typed into a rich text), `items` (items appended to a document's list), `page` (a page of 50 cards, every other holding an optional collaborative text, read whole and checked, so the store says which rows hold the field in one read) and `files` (`file-store` of one large file, then `file-get` and `file-url` reads of it), sized by `EMBEDDED_LINEAR_KEYSTROKES`, `_ITEMS`, `_PAGES`, `_FILE_BYTES` and `_FILE_READS` (10,000, 8,192 (the bound on an inline field's array), 200, 50 MiB, 20); `--workloads` names the ones to run. Turso is a devDependency of the bench alone: `no-bench-subject-import` refuses it in shipped code and the demos. `--scales 1000 --operations 20 --trials 1` is a quick race. `uv run tool bench --race merge` is the merge trace race: Joseph Gentle's sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified by sha256 and kept decompressed in `target/tool/bench/traces` (`--traces` names some), are replayed one transaction per patch through our engine, the v2 engine (`v2`: `crates/sequence`'s v2 text driven by `crates/race`, each patch a record resolved at the head and placed there as the sequencer places a record whose base is the head, its update the record's resolved edits) and through Diamond Types, Loro, Yjs and Automerge, natively (`crates/race/examples/race.rs`, yrs for Yjs, memory counted by the allocator) and then in each of `--browsers` (Chromium by default; ours as a `release-wasm` module of `crates/race`, which takes its jumprope's entropy from the page, theirs as their npm builds, each engine in a worker of its own, memory as Chromium's `measureUserAgentSpecificMemory`), unless `--host node`. Each host writes `merge.<host>.json`, shown as a table of µs per op, µs per op with each update encoded, wire bytes per op, resident MiB, and save and load. In the browsers its TypeScript port (`src/sequence/v2`, the deployment's) races beside it as `v2-ts`. Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from `josephg/egwalker-paper`, fetched and verified the same way) are not raced, since their transactions stand on branches no record the deployment sequences stands on; the engine parity types them as records. Between the hosts the v2 engine's ports (Rust natively and under Node's WASI, and TypeScript, `crates/sequence/examples/parity.rs` and `bench/walker.ts`) are held to one output (`tool/bench/engine.py`): each types every trace and 40 generated histories (`parity generate`) as records of several devices with some in flight, and any digest they part on fails the bench. The engines it races are its dependencies alone: npm devDependencies of the bench and dev-dependencies of `crates/race`, which `no-bench-subject-import` and `no-bench-engine-crate` refuse anywhere else. `--host node --venue backend` races the replication workloads (`remote-edits`, `catch-up`, `push`) against a private local backend, and writes beside its report what the backend ran over each timed part: every function's executions, time and documents read and written, from `convex logs --jsonl` (`PREFIX.backend.functions.json`, shown as a table), and the revisions each workload wrote by table, from the backend's SQLite log. Beside them, in the same file, is the health Convex's insights report for a cloud deployment and no local one: each pair of functions whose write and read conflicted (the log's `occInfo`: the writer, the table, the attempt a retry reached, and the mutations that failed after their retries), and each transaction limit a function came near (the backend's warning past a share of one, naming the nested call it was in) or crossed, each shown as a table. Beside them it runs the product checks (`bench/checks.ts`), the workloads the rebuild is held to, each device a Node process of its own on the addon typing replicated mutations of the bench's application (`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at random places in one note), `head` (every fourth of one device's keystrokes through a handler the deployment runs another way, a flag only the deployment holds deciding it), `refuse` (every fifth through one that throws there), `split` (keystrokes that read 4,000 rows on the deployment, so a few spend a push's read budget), `install` (a device reopening its store every 25 keystrokes), `fields` (one device across two notes), `drain` (one device offline for `--operations` writes while another types, timed from its return), `drain-text` (`drain` on a plain text, the returning device's pins released, so the field's floor passes its base while it is away, `sequencer:stats` witnessing it; its records stand on the oldest version kept, merging where their id-form writes mean the same there and Heading otherwise), `late` (a device whose store first opens with no deployment URL inserts its note and types into it, then starts replicating), `hosted` (two devices type while the deployment types through the same mutation, run by no device), `kinds` (`crates/sequence/examples/kinds/apps.rs`'s edit mix on a row of every kind), `files` (one device stores files offline and names each in a row, comes back, then stores a large file and names it at once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches, which it must keep showing while the POST is in flight, its longest gap reported; every device and the deployment agree on every row and every file's bytes, `bench/files.ts`), `pins` (a first pin refused for its capability holds nothing, one taken holds the field's floor until released, and a device that clears its store releases its retired replica's pins, `bench/pins.ts`), `collect` (a hosted mutation deletes notes a device holds whole: once the device releases its pins every document of their fields is collected, the kept note's stay, and a retained revision still restores, `bench/collect.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives `visible` (keystroke → shown on another device) and what became of every keystroke in the deployment's final text (merged, Head, gone), and a check passes when every device's value, read from its store offline, equals the deployment's, every rejected revision it archived is an after-image it showed, the Heads and rejections are exactly the intended ones, nothing else was lost and every device went idle; the field's root is not one the product exposes. Every wait on the product is bounded by `EMBEDDED_CHECKS_SETTLE_MS` (60 s) and the run by `EMBEDDED_BENCH_GUARD_MS`, so a red check is a counted result: the rest still run, a table shows each verdict with the calls and documents per keystroke from the backend's completions, its write conflicts and the nearest it came to a limit, and `tool bench` fails naming the red ones. The bench lives in `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the workspace for it alone
-
-### Compile cache
-
-Tool: sccache via `~/.cargo/sccache-rift`
-
-automatic: the wrapper strips the checkout path from cache keys, so a crate built in one rift is a hit in every other. Keep `CARGO_TARGET_DIR` unset or inside the checkout
-
-### Dependency versions
-
-Tool: the pnpm catalog (`pnpm-workspace.yaml`) and `[workspace.dependencies]` (root `Cargo.toml`)
-
-every version is a range in one of those two tables; a `package.json` names `catalog:` and a crate `workspace = true` plus its features, never a version. Nothing is held: `uv run tool update [rust|package|demos|tools]...` (every scope when none is named) moves each to its latest release, and what that breaks surfaces in the following `uv run tool check`. `rust` owns the cargo dependencies, `Cargo.lock` and the dated nightly (its rustdoc JSON is what the contract IDs digest), and recreates rust-lld's libLLVM link for a new nightly; `package` owns every catalog entry a non-demo workspace declares, shared ones included, those manifests' ranges and patches, sets each `@vitest/*` to exactly what vite-plus pins so the lock never holds two, and installs the Playwright browsers when Playwright moved; `demos` owns the ranges only the demos declare and the Expo SDK set, which `expo install --fix` aligns and the update folds back into the catalog; `tools` owns the uv lock. `rust` and `package` then run `tool generate`. Every run ends by writing the release notes of each direct dependency it moved, old to new, to `target/tool/update/changelog.md` (and `changelog.json`), grouped by scope with each package's breaking changes, features and fixes, trimmed and linked (npm: GitHub releases through its `repository`, else its tarball's changelog; a crate: its registry source's changelog, else GitHub releases; PyPI: the GitHub releases its project URLs name; the nightly: rust-lang's release notes and merged rustdoc-JSON, wasm and relnotes pull requests; read concurrently and cached under `target/tool/update/notes/`), then adoption candidates: new features whose notes name an identifier our source uses, our TODO and workaround comments naming a moved package, and every override, patch and exact pin we hold. The TUI opens the report when an update passes (`u` reopens it); `uv run tool update --changelog` rewrites it, moving nothing, for what moved since before the latest commit titled `deps: move …`, which opens an update's stack. An upgrade lane reads the report and adopts each feature or fix that simplifies our code (deleting the workaround, override or pin it replaces), one commit each, beside the version moves
-
-### Unused dependencies
-
-Tool: cargo-machete
-
-`cargo machete`; remove what it reports once the build and checks pass
-
-### Task caching
-
-Tool: Vite Task (`vp run`), not just/turbo/nx
-
-only the TypeScript build is a task (`build:ts` in `packages/embedded/vite.config.ts`); cargo's incremental build caches the Rust artifacts. `vp run --last-details` explains a miss; `vp cache clean` resets
+A task is a plain command. Only what is more than one command is a program, each one TypeScript
+file run by `node`: `scripts/generate.ts`, `scripts/build.ts`, `packages/embedded/bench/run.ts`
+and `demos/expo/diagnostics/diagnose.ts`. Never add a wrapper around a command this table names.
+
+| Task                                                       | Command                                                                                                                                                                                                                                                      |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Start a lane                                               | `jj workspace add ~/dev/.rifts/convex-embedded/w-<name> -r main --name <name>`, copy `.env.local` and `packages/embedded/.env.local` into it, then there `pnpm install --offline`, `vp run build:ts` in `packages/embedded`, `jj describe -m "rift: <name>"` |
+| Finish a lane                                              | the checks below pass, `cargo fmt`, `vp fmt`, `node scripts/generate.ts`, then `jj describe -m "<title>"` and `jj bookmark set rift/<name> -r @`                                                                                                             |
+| Checks (definition of done; landing runs the same)         | `vp check`; `vp run shape`; `vp run dead`; `node scripts/generate.ts --check`; `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`, again with `--all-features`                                                            |
+| Land lanes (integration workspace)                         | `jj rebase -b rift/<name> -d main`; on a generated-file conflict, `jj new rift/<name>`, `node scripts/generate.ts`, `jj squash`; run the checks there; `jj bookmark set main -r rift/<name>`; `jj bookmark delete rift/<name>`; `jj workspace forget <name>` |
+| Regenerate contracts, component API, applications' modules | `node scripts/generate.ts` (`--check` fails on drift instead)                                                                                                                                                                                                |
+| Format                                                     | `cargo fmt`; `vp fmt`                                                                                                                                                                                                                                        |
+| Lint and type check                                        | `vp check` (oxfmt, oxlint, tsgolint, TypeScript 7); `cargo clippy -p <crate>`                                                                                                                                                                                |
+| Shape rules and docs citations                             | `vp run shape` (ast-grep rules in `.ast-grep/rules`, then `scripts/citations.ts`: every docs link names a file and every `<!-- sample: path -->` block is verbatim in it)                                                                                    |
+| Dead code                                                  | `vp run dead` (fallow)                                                                                                                                                                                                                                       |
+| TypeScript build                                           | `vp run build:ts` in `packages/embedded` (cached Vite Task; `vp run --last-details` explains a miss)                                                                                                                                                         |
+| Browser module                                             | `node scripts/build.ts wasm` (`--names` keeps function names, `--heap` links the counting allocator; neither ships)                                                                                                                                          |
+| Node addon                                                 | `node scripts/build.ts native` (`--heap` as above); `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` for a faster local build                                                                                                                                        |
+| Mobile libraries                                           | `node scripts/build.ts mobile <ios\|android\|verify> [--prepare]`                                                                                                                                                                                            |
+| Everything `npm pack` ships                                | `pnpm pack` in `packages/embedded` (its `prepack` runs `node ../../scripts/build.ts all`)                                                                                                                                                                    |
+| Deploy the demo backend (integration workspace only)       | `vp exec convex dev --once` from the root                                                                                                                                                                                                                    |
+| Dependency updates                                         | `pnpm update -r --latest` (catalog in `pnpm-workspace.yaml`), `cargo update`, the nightly date in `rust-toolchain.toml`; then the checks                                                                                                                     |
+| Unused crates                                              | `cargo machete`                                                                                                                                                                                                                                              |
+| Inspect history                                            | `jj log`, `jj diff -r <change>`, `jj evolog`; undo a step with `jj op undo`                                                                                                                                                                                  |
+
+The bench, the demos and their diagnostics are under "Bench and demos" below.
+
+- Every dependency version is a range in the pnpm catalog (`pnpm-workspace.yaml`) or
+  `[workspace.dependencies]` (root `Cargo.toml`); a `package.json` names `catalog:` and a crate
+  `workspace = true` plus its features, never a version.
+- There is one npm package, `@estifanos-sh/convex-embedded`, carrying one Node addon per target at
+  `dist/native/<target>/convex-embedded.node` (`darwin-arm64`, `linux-<arch>-gnu`, `win32-x64`),
+  which `Artifact.open` (`src/storage/artifact.ts`) and the Bun entry (`src/bun/addon.ts`) load
+  from beside the bundle. macOS is arm64 only. Publishing to npm has no workflow yet.
+- Never change `[profile.release]`: the shipped profiles inherit it ("Size").
+- sccache (`~/.cargo/sccache-rift`) strips the checkout path from cache keys, so a crate built in
+  one lane is a hit in every other; keep `CARGO_TARGET_DIR` unset or inside the checkout.
+- There are no test suites (the owner's decision, 2026-10-09): a lane is done when the checks pass,
+  and quality comes from cross-model code review.
 
 ### jj workflow
 
-jj is the primary interface to this repository: status, diffs, history, isolation, integration,
-and undo all go through `jj`. Reach for raw `git` only where jj has no equivalent. The working copy
-is a jj commit that jj snapshots on every command, and changes are first-class, so parallel rifts
-are parallel changes that jj rebases and merges against their real common ancestor. Never
-integrate with hand-written merge scripts or file copies.
+jj is the interface to this repository: status, diffs, history, isolation, integration and undo
+all go through `jj`; raw `git` only where jj has no equivalent. Parallel lanes are parallel changes
+that jj rebases against their real common ancestor; never integrate with merge scripts or file
+copies.
 
-- Start a lane with `uv run tool lane <name>` (see "Lane workspace"): a jj workspace of the one
-  repo on its own `rift: <name>` change.
-- Finish in the lane: its checks pass ("Definition of done for a lane"), then
-  `jj describe -m "<what changed>"` and `jj bookmark set rift/<name> -r @`.
-- Integrate with `uv run tool land <name>...` from the integration workspace ("Landing"), which
-  stacks the lanes onto `main` (`tool stack`) and regenerates generated-file conflicts; resolve a
-  hand-written conflict in the lane with a rebase onto `main`.
-- Inspect with `jj log`, `jj diff -r <change>`, `jj evolog`; undo any step with `jj op undo`.
+- A lane is a jj workspace on its own `rift: <name>` change, started from `main` (never the
+  integration checkout's `@`, which a landing moves), finished with its bookmark `rift/<name>`.
+- Resolve a hand-written conflict in the lane by rebasing it onto `main`; a generated file's
+  conflict is resolved by running `node scripts/generate.ts` on the rebased change.
 - A workspace whose change others build on keeps a fresh empty change on top (`jj new`) before
-  running anything that rewrites tracked files (`uv run tool generate`, `convex dev --once`), so
-  the rewrite never amends a shared ancestor and strands the other workspaces as stale or divergent.
-- Only the integration workspace deploys to the shared dev deployment. A lane that deploys rotates
-  the contract under everything else running against it.
+  running anything that rewrites tracked files (`node scripts/generate.ts`, `convex dev --once`),
+  so the rewrite never amends a shared ancestor.
+- Only the integration workspace deploys to the shared dev deployment: a deploy rotates the wire
+  contract under everything running against it.
 - Nothing is pushed unless asked.
+
+### Bench and demos
+
+The bench is one program, `node packages/embedded/bench/run.ts` (`--help` lists its options;
+lists are comma-separated). `packages/embedded/bench/SPEC.md` specifies the races and the product
+checks; reports land under `target/bench/`.
+
+| Task                                                                              | Command                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Linear store race (browsers)                                                      | `node packages/embedded/bench/run.ts` (quick: `--scales 1000 --operations 20 --trials 1 --browsers chromium`)                                                                                                                          |
+| Linear store race (Node or Bun on the addon)                                      | `node packages/embedded/bench/run.ts --host node` (or `--host bun`)                                                                                                                                                                    |
+| Product checks and replication workloads (private local backend)                  | `node packages/embedded/bench/run.ts --host node --venue backend --workloads converge,kinds,drain-text`                                                                                                                                |
+| Merge trace race, engine and kinds parity                                         | `node packages/embedded/bench/run.ts --race merge` (`--host node`: native and parity only)                                                                                                                                             |
+| Expo memory diagnostics, headless on the checkout's own simulator or the emulator | `node demos/expo/diagnostics/diagnose.ts <ios\|android>` (`--reconnect` runs the reconnect check against a private backend)                                                                                                            |
+| Setup                                                                             | `cp .env.example .env.local` and set `VITE_CONVEX_URL`; `vp exec convex dev --once --configure` provisions a dev deployment; `vp exec playwright install chromium webkit` in `packages/embedded`                                       |
+| `convex dev` for the demos' backend                                               | `vp run build:ts` in `packages/embedded`, then `vp exec convex dev` from the root                                                                                                                                                      |
+| Browser demo                                                                      | `vp run build:ts` in `packages/embedded`, then `vp dev`, `vp build` or `vp preview` in `demos/browser/vite`                                                                                                                            |
+| Browser demo deploy                                                               | `node scripts/build.ts wasm`, `vp exec convex deploy --cmd "cd demos/browser/vite && vp build" --cmd-url-env-var-name VITE_CONVEX_URL`, then `vp exec static-hosting deploy --skip-build --skip-convex --dist demos/browser/vite/dist` |
+| Expo dev                                                                          | `vp exec expo start --dev-client` in `demos/expo` (`EXPO_PUBLIC_CONVEX_URL` in `demos/expo/.env.local`)                                                                                                                                |
+| Expo on a device or simulator                                                     | `node scripts/build.ts mobile ios --prepare`, then `vp exec expo run:ios --no-bundler` in `demos/expo` (Release: `--configuration Release`); Android: `run:android` (`--variant release`) with `JAVA_HOME` at JDK 17                   |
+| Expo export                                                                       | `vp exec expo export --platform <ios\|android> --output-dir dist/<os>` in `demos/expo`                                                                                                                                                 |
+| Wipe the dev deployment                                                           | `vp exec convex import --replace-all --yes <empty.zip>`, again with `--component embedded`                                                                                                                                             |
 
 --- project-doc ---
 
@@ -308,7 +225,7 @@ This diff law has two implementations, held to one output byte for byte: the dev
 it holds when a mutation authors its record, and the deployment's, in TypeScript
 (`packages/embedded/src/sequence/diff.ts`), which reads its `B` the same way (`Base`, which a text's
 folded view and any other kind's v2 `Field` implement) and compiles the run of a device's record
-against the same base (model A, below, `component/sequenced/compile.ts`). A change to either is a change to both, and `tool bench --race merge`
+against the same base (model A, below, `component/sequenced/compile.ts`). A change to either is a change to both, and `bench/run.ts --race merge`
 holds the two ports to one output, line for line, over every kind's generated histories.
 
 A list of plain values (`e.list(v.id("blocks"))`, a row order) is its own identity: a dropped
@@ -869,7 +786,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   (`v.optional(v.string())` in the hosted schema), written by the placement that moves the text
   through the application's generated mutation, so Convex's own index covers the sequenced
   text ("App tables and the component"). A device search and a hosted search over the same
-  titles agree once the device holds what the deployment does (`tool bench --venue backend
+  titles agree once the device holds what the deployment does (`bench/run.ts --host node --venue backend
 --workloads search`). A plain text's edit is indexed by what it changed: the overlay's text
   before the operation and after it, two versions of one rope sharing every subtree the
   operation left, are told apart by walking both from either end a shared subtree at a time,
@@ -992,7 +909,7 @@ settlement (`error.data`), as Convex sends a client `errorData`; the device keep
 mutation's receipt beside its code, and the `EmbeddedError` a replay of the id fails with exposes
 it as `data`, the value a Convex client reads as `ConvexError.data`. It stays a Convex value
 inside the system and is JSON only on the Convex wire. No other code carries data. A function cannot learn whether its
-deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `tool check shape` refuses one
+deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `vp run shape` refuses one
 anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
 storage, replication and settlement codes, three name who is at fault:
 
@@ -1653,20 +1570,20 @@ them.
 
 ### Contracts
 
-A contract identity guards one boundary between things built or deployed apart. `tool contract`
+A contract identity guards one boundary between things built or deployed apart. `scripts/generate.ts`
 derives every identity from what a compiler, the encoder, or the declaration (`packages/embedded/src/contract/declaration.ts`, evaluated by Node) says, never from source text:
 comments, formatting and body-only refactors never rotate one, and an edit to a signature or a
 declaration cannot fail to. There is no hand-kept version number to forget.
 
-| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| --------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `tools/src/tool/node/validators.mts`), `LIMITS_DECLARATION` and `DIGEST_DECLARATION`; the sha256 of the records and entries the Rust codec writes for its fixed histories (`crates/sequence/examples/frames.rs`, run at derivation time); rustdoc JSON of the `sequence` crate's record, entry and answer items and the `remote` crate's push, pull, page and upload shapes; the declarations `tsc` emits for the TypeScript codec (`src/sequence/op.ts`) |
-| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `binding`, `node`, `storage` and `value` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary (`src/storage/call.ts`, `native.ts`, `artifact.ts`, `src/browser/store.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`                                                                                                                                                                                                                            |
-| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations (`src/expo/runtime.ts`, `store.ts`), and the declarations `storage` digests                                                                                                                                                                                                                                                                                                                                                                   |
-| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's boundary (`src/browser/coordinator/protocol.ts`, `src/browser/protocol.ts`, `identity.ts`): its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                    |
+| Contract  | Guards                                                                  | Digest of                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| --------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wire`    | a device's artifact against a deployment (`EMBEDDED_PROTOCOL_MISMATCH`) | `WIRE_DECLARATION`'s transport surface (with the digest of each endpoint's exported validators, `scripts/contract/validators.ts`), `LIMITS_DECLARATION` and `DIGEST_DECLARATION`; the sha256 of the records and entries the Rust codec writes for its fixed histories (`crates/sequence/examples/frames.rs`, run at derivation time); rustdoc JSON of the `sequence` crate's record, entry and answer items and the `remote` crate's push, pull, page and upload shapes; the declarations `tsc` emits for the TypeScript codec (`src/sequence/op.ts`) |
+| `storage` | the package's JavaScript against its native or WASM artifact            | rustdoc JSON of `binding`, `node`, `storage` and `value` (public item paths and signatures), the declarations `tsc` emits for the binding's boundary (`src/storage/call.ts`, `native.ts`, `artifact.ts`, `src/browser/store.ts`), and `BINDING_DECLARATION`, `PUSH_DECLARATION`, `LIMITS_DECLARATION` and `DIGEST_DECLARATION`                                                                                                                                                                                                                        |
+| `mobile`  | the Expo JavaScript against the mobile library                          | rustdoc JSON of `mobile` (private items too: the crate is the bridge), the Expo side's emitted declarations (`src/expo/runtime.ts`, `store.ts`), and the declarations `storage` digests                                                                                                                                                                                                                                                                                                                                                               |
+| `browser` | tabs and workers of different bundles coordinating one store            | the emitted declarations of the coordinator protocol's boundary (`src/browser/coordinator/protocol.ts`, `src/browser/protocol.ts`, `identity.ts`): its frames and its `Channel` layout                                                                                                                                                                                                                                                                                                                                                                |
 
 The rustdoc projection drops docs, spans, source order and rustdoc's numeric ids and names every
-type by its canonical path. Declarations are emitted with comments removed, and a side's boundary is only what its roots export and those declarations name, transitively (`tools/src/tool/node/reach.mts`): tsc emits every module a root imports, a body's imports too, and a module the boundary never names moves no identity. A generated identity that appears
+type by its canonical path. Declarations are emitted with comments removed, and a side's boundary is only what its roots export and those declarations name, transitively (`scripts/contract/reach.ts`): tsc emits every module a root imports, a body's imports too, and a module the boundary never names moves no identity. A generated identity that appears
 in its own surface (a public constant, a literal type) is masked, so the derivation is a fixed
 point. Every bound both languages enforce (Convex's document and transaction limits, the sequenced
 protocol's) is declared once, in `LIMITS_DECLARATION` (`src/contract/limits.ts`), which the `wire`
@@ -1678,7 +1595,7 @@ is `H(domain, framed parts)` under a domain declared once, in `DIGEST_DECLARATIO
 name an unregistered one. Each language has one `Hasher` (`src/lib/digest.ts`,
 `crates/value/src/digest.rs`): SHA-256 with `u32` big-endian length framing, HMAC-SHA256 for a
 keyed domain, and one `Hex`.
-`tool contract` derives each domain's digest over fixed parts (`crates/value/src/digests.txt`)
+`scripts/generate.ts` derives each domain's digest over fixed parts (`crates/value/src/digests.txt`)
 and fails unless both languages' `Hasher` reproduce it. The generated call table (`crates/binding/src/call.rs`, `src/storage/call.ts`) holds both sides of
 every transport, the mobile bridge's included, to `BINDING_DECLARATION`'s operations. A store's physical layout is not a contract: the store derives its layout identity at
 runtime from the DDL it creates and the bytes its record codecs write (`StoreContract`): a
@@ -1686,9 +1603,9 @@ record of every kind, and of every enum variant, optional branch and bootstrap s
 writes differently, is written from fixed values by the product's own writers
 (`storage::Samples`, `crates/storage/src/store/records.rs`; each enum's samples a chain through a
 match over its variants, each bootstrap state key's values an enum, so a new one does not compile
-unsampled). `tool generate` writes their bytes to `crates/storage/src/keyspace/records.txt`, which
+unsampled). `scripts/generate.ts` writes their bytes to `crates/storage/src/keyspace/records.txt`, which
 `PINNED` digests at compile time, so a codec change moves the identity at the next generate and
-`tool check contract` refuses a stale file. It refuses a store written under
+`node scripts/generate.ts --check` refuses a stale file. It refuses a store written under
 another as `incompatible`: `EMBEDDED_STORE_INCOMPATIBLE`, with the store preserved until the application resets
 it. Writes the old store never sent cannot be offered across a layout change.
 
@@ -1701,14 +1618,6 @@ One design system holds in TypeScript and Rust. Data is a record; behaviour is a
 that only carries values is an `interface` (Rust: a `struct` with derives) and stays a frozen plain
 object; anything with methods or state is a `class` (Rust: `impl` blocks). No method bags returned
 from functions.
-
-Python (`tools/`) follows the same rules: behaviour is a class, one receiver per file, with
-noun.verb methods (`Deployments.hold`, `Lock.open`); data is a frozen dataclass; the only
-factory is a `@classmethod open(...)` for construction that does I/O; a decoder is a
-`@classmethod decode` returning the value or `None`; a module exposes its class, with no
-module-level state or scattered free functions; and a command is a class whose `run` (or each
-of its `verbs`), marked `Command.line`, is the typed signature Typer builds its command line and
-Rich help from; a command's module loads only when it runs or help lists it.
 
 Construction is `new`; the only factory is `static open(...)`, for construction that does I/O
 (Rust: `Type::new`, `Type::open`). There are no `createX`, `buildX`, `bindX`, or `makeX` functions.
@@ -1758,7 +1667,7 @@ live with.
 Each behaviour has one implementation. Placing records is the sequencer's (`Place` for a text,
 `Composite` for any other kind, in the batch that places them); the device applies canonical entries and snapshots and compiles
 nothing for any other writer. The engine has two ports and no third, `crates/sequence` on the
-device and `src/sequence` on the deployment, held to one output line for line by `tool bench
+device and `src/sequence` on the deployment, held to one output line for line by `bench/run.ts
 --race merge` (the v2 engine over every trace and generated history, and model A and the v2 field
 over every kind's).
 A second implementation standing beside the product one as a "reference" or "oracle" is dead
@@ -1795,7 +1704,7 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   build does (Chromium at 100,000 rows, warm medians: load −22%, hydrate −22%, list −21%, write
   −21%, text −18%, filter −15%) for about half its size cost (+19% brotli, against +34%), while `std`,
   `sequence`, `remote` and the root stay small. `[profile.release-native]` is `release` (every crate at
-  `opt-level = 3`) with fat LTO for the Node addon and the mobile libraries. `tool build wasm` also
+  `opt-level = 3`) with fat LTO for the Node addon and the mobile libraries. `scripts/build.ts wasm` also
   rebuilds `std` size-optimized (`build-std`, `optimize_for_size`), compiles every crate, `std`
   included, with the `simd128` target feature (LLVM lowers `memcpy` and `memset` to `v128`
   loads and stores, which made the module 2% smaller in brotli at no cost in speed; Safari 16.4
@@ -1804,7 +1713,7 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   one-caller inlining to LLVM.
   A shipped artifact builds through `cargo rustc --lib --crate-type cdylib` (`staticlib` for iOS),
   never `cargo build`: beside the `rlib` crate type, cargo silently
-  drops the profile's LTO. `tool build` reads every rustc invocation back from cargo's `-v` log
+  drops the profile's LTO. `scripts/build.ts` reads every rustc invocation back from cargo's `-v` log
   and fails unless the root got the profile's opt-level, LTO, codegen-units, panic and strip, each
   package override its own opt-level (and for wasm, `build-std` with `optimize_for_size`, and
   `simd128` on the root and `core`), and fails if `wasm-opt` left the module unchanged. Those
