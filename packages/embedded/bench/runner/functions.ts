@@ -1,0 +1,411 @@
+import { existsSync, readFileSync } from "node:fs";
+
+import { type Json, load, record, records, text } from "./json.ts";
+import { Table } from "./table.ts";
+
+/** A workload's timed part, in epoch seconds. */
+export interface Window {
+  name: string;
+  first: number;
+  last: number;
+}
+
+interface Stats {
+  count: number;
+  occ: number;
+  occExhausted: number;
+  totalMs: number;
+  p50Ms: number;
+  p90Ms: number;
+  userP50Ms: number;
+  databaseReadDocuments: number;
+  databaseReadBytes: number;
+  databaseWriteDocuments: number;
+  databaseWriteBytes: number;
+}
+
+interface Conflict {
+  writer: string;
+  reader: string;
+  table: string;
+  count: number;
+  failed: number;
+  attempts: number;
+}
+
+interface Limit {
+  function: string;
+  limit: string;
+  runs: number;
+  crossed: number;
+  peak: number;
+  of: number;
+  at: string;
+}
+
+const USAGE = [
+  "databaseReadDocuments",
+  "databaseReadBytes",
+  "databaseWriteDocuments",
+  "databaseWriteBytes",
+] as const;
+// The backend's warning once a transaction passes a share of a limit, and its refusal past one,
+// each naming what it counts, as `convex logs` shows them.
+const NEAR = /Many (.+?) in a single function execution \(actual: (\d+), limit: (\d+)\)/;
+const CROSSED = /Too many (.+?) in a single function execution \(limit: (\d+)\)/;
+const round = (value: number): number => Math.round(value * 10) / 10;
+
+/** A function's name: its component's path, when it runs in one, and identifier. */
+const named = (event: Json): string => {
+  const component = event.componentPath;
+  const identifier = text(event.identifier);
+  return typeof component === "string" && component !== ""
+    ? `${component}/${identifier}`
+    : identifier;
+};
+
+/**
+ * What the backend ran during each workload's timed part, by function, from `convex logs --jsonl
+ * --success`: one completion per execution, with its execution time and what it read and wrote.
+ * Beside them, the document revisions each workload wrote, by table, and the backend's health as
+ * Convex's insights report it for a cloud deployment: write conflicts and the transaction limits
+ * functions came near. Reported, never gated.
+ */
+export class Functions {
+  /** How long the log stream is given to deliver the last executions once a race ends. */
+  static readonly SETTLE_MS = 2000;
+  readonly events: readonly Json[];
+  readonly windows: readonly Window[];
+  readonly revisions: Map<string, Record<string, number>>;
+
+  constructor(
+    path: string,
+    windows: readonly Window[],
+    revisions: Map<string, Record<string, number>>,
+  ) {
+    const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n") : [];
+    this.events = lines.flatMap((line) => {
+      try {
+        const event: unknown = JSON.parse(line);
+        return record(event) && event.kind === "Completion" ? [event] : [];
+      } catch {
+        return [];
+      }
+    });
+    this.windows = windows;
+    this.revisions = revisions;
+  }
+
+  report(): Json {
+    return Object.fromEntries(
+      this.windows.map((window) => [
+        window.name,
+        {
+          functions: Object.fromEntries(this.functions(window)),
+          revisions: this.revisions.get(window.name) ?? null,
+          conflicts: this.conflicts(window),
+          limits: this.limits(window),
+        },
+      ]),
+    );
+  }
+
+  within(window: Window): Json[] {
+    return this.events.filter(
+      (event) =>
+        typeof event.timestamp === "number" &&
+        window.first <= event.timestamp &&
+        event.timestamp <= window.last,
+    );
+  }
+
+  /** Each function that completed within `window`: count, time and usage, the costliest first. */
+  functions(window: Window): Map<string, Stats> {
+    const grouped = new Map<string, Json[]>();
+    for (const event of this.within(window)) {
+      grouped.set(named(event), [...(grouped.get(named(event)) ?? []), event]);
+    }
+    const stats = [...grouped].map(([name, events]) => [name, Functions.stats(events)] as const);
+    return new Map(stats.sort(([, a], [, b]) => b.totalMs - a.totalMs));
+  }
+
+  static stats(events: readonly Json[]): Stats {
+    const milliseconds = (key: string): number[] =>
+      events
+        .map((event) => event[key])
+        .filter((value) => typeof value === "number")
+        .map((value) => value * 1000)
+        .sort((a, b) => a - b);
+    const middle = (values: readonly number[]): number => values[values.length >> 1] ?? 0;
+    const times = milliseconds("executionTime");
+    const usage = events.map((event) => (record(event.usageStats) ? event.usageStats : {}));
+    const mean = (key: string): number =>
+      round(usage.reduce((sum, each) => sum + Number(each[key] ?? 0), 0) / events.length);
+    return {
+      count: events.length,
+      occ: events.filter((event) => event.occInfo).length,
+      occExhausted: events.filter((event) => event.occInfo && !event.willRetry).length,
+      totalMs: round(times.reduce((sum, time) => sum + time, 0)),
+      p50Ms: round(middle(times)),
+      p90Ms: round(times[Math.floor(times.length * 0.9)] ?? 0),
+      userP50Ms: round(middle(milliseconds("userExecutionTime"))),
+      databaseReadDocuments: mean(USAGE[0]),
+      databaseReadBytes: mean(USAGE[1]),
+      databaseWriteDocuments: mean(USAGE[2]),
+      databaseWriteBytes: mean(USAGE[3]),
+    };
+  }
+
+  /**
+   * Each pair of functions that conflicted within `window`, most first. An attempt that lost an
+   * optimistic concurrency race carries `occInfo` (the log stream's `occ_info`): `writeSource`,
+   * the table it wrote, and `retryCount`; one Convex will not retry (`willRetry` false) failed.
+   */
+  conflicts(window: Window): Conflict[] {
+    const pairs = new Map<string, Conflict>();
+    for (const event of this.within(window)) {
+      const occ = event.occInfo;
+      if (!record(occ)) continue;
+      const table =
+        [occ.componentPath, occ.tableName]
+          .filter((part) => part)
+          .map(text)
+          .join("/") || "-";
+      const writer = text(occ.writeSource);
+      const reader = named(event);
+      const at = `${writer}\0${reader}\0${table}`;
+      const pair = pairs.get(at) ?? { writer, reader, table, count: 0, failed: 0, attempts: 0 };
+      pairs.set(at, pair);
+      pair.count += 1;
+      pair.failed += event.willRetry ? 0 : 1;
+      pair.attempts = Math.max(pair.attempts, Number(occ.retryCount ?? 0) + 1);
+    }
+    return [...pairs.values()].sort((a, b) => b.count - a.count);
+  }
+
+  /** Each limit a function came near or crossed within `window`, the nearest first. */
+  limits(window: Window): Limit[] {
+    const found = new Map<string, Limit>();
+    for (const event of this.within(window)) {
+      for (const [kind, [actual, limit, at]] of Functions.peaks(event)) {
+        const name = named(event);
+        const row = found.get(`${name}\0${kind}`) ?? {
+          function: name,
+          limit: kind,
+          runs: 0,
+          crossed: 0,
+          peak: 0,
+          of: 1,
+          at: "",
+        };
+        found.set(`${name}\0${kind}`, row);
+        row.runs += 1;
+        row.crossed += actual >= limit ? 1 : 0;
+        if (actual / limit > row.peak / row.of) Object.assign(row, { peak: actual, of: limit, at });
+      }
+    }
+    return [...found.values()].sort((a, b) => b.peak / b.of - a.peak / a.of);
+  }
+
+  /** The nearest one execution came to each limit: actual, limit, and the call it was in. */
+  static peaks(event: Json): Map<string, [number, number, string]> {
+    const peaks = new Map<string, [number, number, string]>();
+    for (const line of records(event.logLines)) {
+      for (const message of Array.isArray(line.messages) ? line.messages : []) {
+        const near = NEAR.exec(text(message));
+        if (near?.[1] !== undefined && Number(near[2]) > (peaks.get(near[1])?.[0] ?? -1)) {
+          peaks.set(near[1], [Number(near[2]), Number(near[3]), text(line.udfPath ?? "")]);
+        }
+      }
+    }
+    const crossed = CROSSED.exec(text(event.error ?? ""));
+    if (crossed?.[1] !== undefined)
+      peaks.set(crossed[1], [Number(crossed[2]), Number(crossed[2]), ""]);
+    return peaks;
+  }
+
+  table(): Table {
+    const rows = this.windows.flatMap((window) =>
+      [...this.functions(window)].map(([name, stat]) => [
+        window.name,
+        name,
+        String(stat.count),
+        Table.number(stat.totalMs),
+        stat.p50Ms.toFixed(1),
+        stat.userP50Ms.toFixed(1),
+        stat.databaseReadDocuments.toFixed(0),
+        stat.databaseWriteDocuments.toFixed(0),
+      ]),
+    );
+    return new Table(
+      ["workload", "function", "runs", "total ms", "p50 ms", "own p50", "reads", "writes"],
+      rows,
+      "Backend executions over each timed part (reads and writes: documents per run)",
+      [2, 3, 4, 5, 6, 7],
+    );
+  }
+
+  health(): Table[] {
+    const conflicts = this.windows.flatMap((window) =>
+      this.conflicts(window).map((pair) => [
+        window.name,
+        pair.reader,
+        pair.writer,
+        pair.table,
+        String(pair.count),
+        String(pair.attempts),
+        String(pair.failed),
+      ]),
+    );
+    const limits = this.windows.flatMap((window) =>
+      this.limits(window).map((row) => [
+        window.name,
+        row.function,
+        row.limit,
+        String(row.runs),
+        String(row.crossed),
+        `${Table.number(row.peak)}/${Table.number(row.of)} (${((100 * row.peak) / row.of).toFixed(0)}%)`,
+        row.at,
+      ]),
+    );
+    return [
+      new Table(
+        ["workload", "function", "conflicted with", "table", "count", "attempt", "failed"],
+        conflicts,
+        "Write conflicts over each timed part (attempt: the most a retry reached; failed: " +
+          "mutations that failed after their retries)",
+        [4, 5, 6],
+      ),
+      new Table(
+        ["workload", "function", "limit", "runs near", "crossed", "peak", "at"],
+        limits,
+        "Transaction limits approached over each timed part (runs near: warned)",
+        [3, 4, 5],
+      ),
+    ];
+  }
+}
+
+/**
+ * The product checks' verdicts (`bench/checks.ts`), with what each cost the deployment: the calls
+ * the devices made and the documents those calls read and wrote over its timed part, per
+ * keystroke. A component call is counted inside the call that made it.
+ */
+export class Verdicts {
+  readonly rows: readonly [string, Json][];
+  readonly functions: Functions;
+  /** The checks whose process failed, by window: each is red whatever its report says. */
+  readonly red: ReadonlySet<string>;
+  /** The red checks that wrote no report. */
+  readonly silent: readonly string[];
+
+  constructor(written: readonly string[], functions: Functions, red: readonly string[]) {
+    const rows: [string, Json][] = [];
+    for (const path of written) {
+      const report = load(path);
+      const [row] = records(report?.rows);
+      if (report !== undefined && record(report.check) && row !== undefined) {
+        rows.push([`${text(row.scale)} ${text(row.workload)}`, report]);
+      }
+    }
+    const named = new Set(rows.map(([name]) => name));
+    this.rows = rows;
+    this.functions = functions;
+    this.red = new Set(red);
+    this.silent = red.filter((name) => !named.has(name));
+  }
+
+  passed(name: string, report: Json): boolean {
+    return record(report.check) && report.check.pass === true && !this.red.has(name);
+  }
+
+  get failures(): string[] {
+    return [
+      ...this.rows
+        .filter(([name, report]) => !this.passed(name, report))
+        .map(([name, report]) => {
+          const check = record(report.check) ? report.check : {};
+          const failures = Array.isArray(check.failures)
+            ? check.failures.slice(0, 3).map(text)
+            : [];
+          return `${name}: ${failures.join(", ") || "its process failed"}`;
+        }),
+      ...this.silent.map((name) => `${name}: it wrote no report`),
+    ];
+  }
+
+  window(name: string): Window | undefined {
+    return this.functions.windows.find((window) => window.name === name);
+  }
+
+  table(): Table {
+    const ms = (value: unknown): string => (typeof value === "number" ? Table.number(value) : "-");
+    const rows = this.rows.map(([name, report]) => {
+      const check = record(report.check) ? report.check : {};
+      const happened = record(check.happened) ? check.happened : {};
+      const intended = record(check.intended) ? check.intended : {};
+      const cascade = record(check.cascade) ? check.cascade : {};
+      const visible = record(report.visible) ? report.visible : {};
+      const devices = records(check.devices);
+      const window = this.window(name);
+      const keystrokes = Number(records(report.rows)[0]?.ops ?? 0);
+      let calls = 0;
+      let documents = 0;
+      let conflicts = "-";
+      let nearest = "-";
+      if (window !== undefined) {
+        for (const [fn, stat] of this.functions.functions(window)) {
+          if (fn.includes("/")) continue;
+          calls += stat.count;
+          documents += stat.count * (stat.databaseReadDocuments + stat.databaseWriteDocuments);
+        }
+        const pairs = this.functions.conflicts(window);
+        conflicts = `${pairs.reduce((sum, pair) => sum + pair.count, 0)}/${pairs.reduce((sum, pair) => sum + pair.failed, 0)}`;
+        const limits = this.functions.limits(window);
+        if (limits.length > 0) {
+          nearest = `${(100 * Math.max(...limits.map((row) => row.peak / row.of))).toFixed(0)}%`;
+        }
+      }
+      return [
+        name,
+        this.passed(name, report) ? "pass" : "red",
+        ms(visible.p50),
+        ms(visible.p99),
+        (keystrokes ? calls / keystrokes : 0).toFixed(1),
+        (keystrokes ? documents / keystrokes : 0).toFixed(1),
+        conflicts,
+        nearest,
+        `${text(happened.heads)}/${text(intended.heads)}`,
+        `${text(happened.rejected)}/${text(intended.rejected)}`,
+        `${text(cascade.count)} (${(100 * Number(cascade.fraction ?? 0)).toFixed(1)}%)`,
+        text(check.lost),
+        String(devices.filter((device) => !device.valuesMatch).length),
+        String(devices.filter((device) => !device.idle).length),
+      ];
+    });
+    for (const name of this.silent) rows.push([name, "red", ...Array<string>(12).fill("-")]);
+    return new Table(
+      [
+        "check",
+        "verdict",
+        "visible p50",
+        "p99",
+        "calls/key",
+        "docs/key",
+        "occ",
+        "limit",
+        "heads",
+        "rejected",
+        "cascade",
+        "lost",
+        "parted",
+        "busy",
+      ],
+      rows,
+      "Product checks (occ: write conflicts/mutations failed after their retries; limit: the " +
+        "nearest a transaction came to one; heads and rejected: happened/intended; cascade: " +
+        "unintended Heads and rejections, and their share of records; parted and busy: devices)",
+      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+    );
+  }
+}

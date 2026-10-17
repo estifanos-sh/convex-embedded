@@ -8,7 +8,7 @@ import schema from "./linear/convex/schema.js";
 /**
  * The Node race as an application's server build makes it: the bench's application through the
  * embedded plugin, so its module graph is generated and its device-only modules stamped, bundled
- * for Node into the modules `tool bench --host node` runs.
+ * for Node into the modules `run.ts --host node` runs.
  */
 export default defineConfig({
   root: fileURLToPath(new URL("../", import.meta.url)),
@@ -29,7 +29,7 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The Linear race, and the replication workloads and checks `tool bench --venue backend` runs.
+      // The Linear race, and the replication workloads and checks `run.ts --venue backend` runs.
       input: {
         node: fileURLToPath(new URL("./node.ts", import.meta.url)),
         replication: fileURLToPath(new URL("./replication.ts", import.meta.url)),

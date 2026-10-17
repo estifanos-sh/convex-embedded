@@ -28,7 +28,7 @@ import { Verdict } from "./verdict";
 
 /**
  * The product checks: the product's own replication under the workloads the rebuild is held to,
- * against the private backend `tool bench --venue backend` deployed the bench's application to.
+ * against the private backend `run.ts --venue backend` deployed the bench's application to.
  * Each device is a process of its own on the addon, as real devices are, typing replicated
  * mutations of the bench's application (`linear/convex/notes.ts`, `kinds.ts`) into notes already
  * holding as many characters as the scale names.

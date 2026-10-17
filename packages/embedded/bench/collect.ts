@@ -35,7 +35,7 @@ interface Shape {
 
 /**
  * The `collect` product check: AGENTS.md's Row deletion and "Retention and recovery" laws for a
- * deleted row's fields, against the private backend `tool bench --venue backend` deployed the
+ * deleted row's fields, against the private backend `run.ts --venue backend` deployed the
  * bench's application to. One device (on the addon, in this process) holds `NOTES` hosted notes
  * whole, so it pins every field of each, and writes into each one's rich text, plain text and
  * list; it saves a revision of the first two.

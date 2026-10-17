@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the engines' parity harness, run on Node by `tool bench --race merge`
+ * The TypeScript half of the engines' parity harness, run on Node by `run.ts --race merge`
  * (`bench/walker.config.ts` bundles it):
  *
  * - `v2 <writers> <k> <trace.json>...` replays each trace through the v2 engine's text, as

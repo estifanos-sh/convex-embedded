@@ -41,7 +41,7 @@ interface Wire {
 
 /**
  * The `reclaim` product check: AGENTS.md "Retention and recovery" on the notes' plain text, against
- * the private backend `tool bench --venue backend` deployed the bench's application to. One device
+ * the private backend `run.ts --venue backend` deployed the bench's application to. One device
  * (on the addon, in this process):
  *
  * 1. types `BEFORE` keystrokes and inserts a note online, which binds the prefix of the ids it

@@ -31,7 +31,7 @@ type Parts = { doc: { items?: { n: number[] }[] } };
 
 /**
  * The `parts` product check: a list field whose value crosses a Convex document's 1 MiB while its
- * JSON stays inside the field bounds (`fits`), against the private backend `tool bench --venue
+ * JSON stays inside the field bounds (`fits`), against the private backend `run.ts --venue
  * backend` deployed the bench's application to. The deployment appends `WRITES` runs of items
  * through a replicated mutation run by no device; each places in its own transaction, which
  * rewrites the field's rendered nodes, so a value no document could hold fails a write untyped

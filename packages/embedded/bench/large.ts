@@ -27,7 +27,7 @@ const OVER = 1_048_300;
 
 /**
  * The `large` product check: AGENTS.md "Bounds", a record's write as the log keeps it, on the
- * notes' plain text against the private backend `tool bench --venue backend` deployed the bench's
+ * notes' plain text against the private backend `run.ts --venue backend` deployed the bench's
  * application to, with one device on the addon in this process.
  *
  * 1. `alone`: the device pastes `ALONE` characters, one record whose row is about its size: it

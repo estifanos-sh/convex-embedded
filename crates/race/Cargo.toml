@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The merge trace race: editing traces replayed through the sequenced protocol's merge beside the published text CRDTs, for `tool bench --race merge` alone"
+description = "The merge trace race: editing traces replayed through the sequenced protocol's merge beside the published text CRDTs, for `packages/embedded/bench/run.ts --race merge` alone"
 
 [lints]
 workspace = true

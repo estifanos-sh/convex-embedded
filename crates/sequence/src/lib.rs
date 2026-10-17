@@ -5,7 +5,7 @@
 //! Pages are read and written through a port (`v2::Nodes`), which the device's store and the
 //! deployment's component adapt.
 //! `packages/embedded/src/sequence` is the same engine in TypeScript, for the deployment;
-//! `tool bench --race merge` holds the two together line for line.
+//! `packages/embedded/bench/run.ts --race merge` holds the two together line for line.
 
 mod claim;
 mod diff;

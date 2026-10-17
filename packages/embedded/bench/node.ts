@@ -8,14 +8,14 @@ import { NativeSubject } from "./linear/native";
 import { linearSizes } from "./linear/sizes";
 
 /**
- * The Linear race in a Node or Bun process, on the addon an application loads; `tool bench --host
- * node` (or `bun`) builds it with the bench's application and runs it under that runtime. It reads
- * the options the browser race reads, from the same environment.
+ * The Linear race in a Node or Bun process, on the addon an application loads; `run.ts --host node`
+ * (or `bun`) builds it with the bench's application and runs it under that runtime. It reads the
+ * options the browser race reads, from the same environment.
  *
  * With `EMBEDDED_LINEAR_PHASE` it runs one phase of one scale and keeps the store: `load`, then
  * each workload in a process of its own over the store `EMBEDDED_LINEAR_RUN` names, so each
  * process's `maxRSS` is that phase's alone. It writes `PREFIX.HOST.SCALE.PHASE.json`, which
- * `tool bench` gathers into `PREFIX.HOST.json`; without a phase it races every scale whole.
+ * `run.ts` gathers into `PREFIX.HOST.json`; without a phase it races every scale whole.
  */
 const SEED = 20260924;
 const host = process.versions.bun === undefined ? "node" : "bun";

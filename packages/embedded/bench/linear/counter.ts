@@ -1,14 +1,14 @@
 import type { HeapCount } from "./probe";
 
-/** The exports an addon built with `tool build native --heap` adds. */
+/** The exports an addon built with `scripts/build.ts native --heap` adds. */
 interface HeapExports {
   heapRead(): number[];
   heapPeakReset(): void;
 }
 
 /**
- * The counting allocator of an addon built with `tool build native --heap`, read as the browser
- * probe reads the module's: a workload's allocations and blocks from zero, its peak from the bytes
+ * The counting allocator of an addon built with `scripts/build.ts native --heap`, read as the
+ * browser probe reads the module's: a workload's allocations and blocks from zero, its peak from the bytes
  * live as it starts.
  */
 export class HeapCounter {

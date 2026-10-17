@@ -1,4 +1,4 @@
-//! The Rust half of the v2 engine's parity harness (`tool bench --race merge`):
+//! The Rust half of the v2 engine's parity harness (`packages/embedded/bench/run.ts --race merge`):
 //!
 //! - `parity v2 [reclaims <every>] [rich] <writers> <k> <trace.json>...` types each trace as
 //!   records of `writers` devices with `k` in flight (`parity/v2.rs`);

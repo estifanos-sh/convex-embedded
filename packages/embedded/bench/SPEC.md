@@ -5,8 +5,8 @@ bumps the version, and a report states the version it was measured under.
 
 The benchmark compares browser stores on the same Linear-shaped data, doing the same work under the
 same guarantees. It favours no subject: where a subject cannot meet a requirement, the runner says so
-in the report instead of measuring it under a weaker one. `tool bench` runs it (`AGENTS.md`,
-"Benchmarks"); the code is `race.ts`, `linear/*` and `tools/src/tool/bench/*`.
+in the report instead of measuring it under a weaker one. `node packages/embedded/bench/run.ts`
+runs it (`AGENTS.md`, "Benchmarks"); the code is `race.ts`, `linear/*`, `run.ts` and `runner/*`.
 
 ## Subjects
 
@@ -66,7 +66,7 @@ the timer, the race compares the SHA-256 of the subject's canonical answers with
 IDs, order, every field and multiplicity count (`Oracle`, which applies every write the race made).
 It also checks, after a reopen: the whole dataset after the load, every written row and every
 written assignee's index after each write tier, and the first list after a restart. A mismatch
-fails the subject: it is listed in the correctness table and `tool bench` exits non-zero.
+fails the subject: it is listed in the correctness table and `run.ts` exits non-zero.
 
 ## Transaction boundaries
 
@@ -164,3 +164,92 @@ A report is publishable when every subject passed every check, every run finishe
 it quotes carry no `!`. The runner rejects a subject that cannot certify a tier or a durable store
 (the embedded browser store aborts unless it opens `ready` with `durable: true`, recorded as its
 `storage` check).
+
+## Beyond the Linear race
+
+Every race below is `node packages/embedded/bench/run.ts` with the options named (lists
+comma-separated).
+
+`--host node` races `embedded` (or `embedded-heap`, the addon `node scripts/build.ts native --heap`
+builds with the counting allocator) on the addon in Node processes, the load and then each workload
+a process of its own over the store the load left, so each row's `maxRss` is that workload's alone
+(`bench/node.ts`, built as an application's server build through the embedded plugin by
+`bench/node.config.ts`; the workload loop and its checks are shared with the browsers in
+`bench/linear/measure.ts`), gathered into `linear.node.json`, whose memory is the process's
+(`process`: rss, external, arrayBuffers, maxRss) and the addon's counted heap. Beside the Linear
+reads and writes, the embedded subjects run the field and file workloads: `text` (keystrokes typed
+into a rich text), `items` (items appended to a document's list), `page` (a page of 50 cards, every
+other holding an optional collaborative text, read whole and checked, so the store says which rows
+hold the field in one read) and `files` (`file-store` of one large file, then `file-get` and
+`file-url` reads of it), sized by `EMBEDDED_LINEAR_KEYSTROKES`, `_ITEMS`, `_PAGES`, `_FILE_BYTES`
+and `_FILE_READS` (10,000, 8,192 (the bound on an inline field's array), 200, 50 MiB, 20);
+`--workloads` names the ones to run. Turso is a devDependency of the bench alone:
+`no-bench-subject-import` refuses it in shipped code and the demos. `--scales 1000 --operations 20
+--trials 1` is a quick race. `run.ts --race merge` is the merge trace race: Joseph Gentle's
+sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-blog1`, `rustcode` and
+`sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
+by sha256 and kept decompressed in `target/bench/traces` (`--traces` names some), are replayed
+one transaction per patch through our engine, the v2 engine (`v2`: `crates/sequence`'s v2 text
+driven by `crates/race`, each patch a record resolved at the head and placed there as the sequencer
+places a record whose base is the head, its update the record's resolved edits) and through Diamond
+Types, Loro, Yjs and Automerge, natively (`crates/race/examples/race.rs`, yrs for Yjs, memory
+counted by the allocator) and then in each of `--browsers` (Chromium by default; ours as a
+`release-wasm` module of `crates/race`, which takes its jumprope's entropy from the page, theirs as
+their npm builds, each engine in a worker of its own, memory as Chromium's
+`measureUserAgentSpecificMemory`), unless `--host node`. Each host writes `merge.<host>.json`, shown
+as a table of µs per op, µs per op with each update encoded, wire bytes per op, resident MiB, and
+save and load. In the browsers its TypeScript port (`src/sequence/v2`, the deployment's) races
+beside it as `v2-ts`. Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
+`josephg/egwalker-paper`, fetched and verified the same way) are not raced, since their transactions
+stand on branches no record the deployment sequences stands on; the engine parity types them as
+records. Between the hosts the v2 engine's ports (Rust natively and under Node's WASI, and
+TypeScript, `crates/sequence/examples/parity.rs` and `bench/walker.ts`) are held to one output
+(`bench/runner/merge.ts`): each types every trace and 40 generated histories (`parity generate`) as
+records of several devices with some in flight, and any digest they part on fails the bench. The
+engines it races are its dependencies alone: npm devDependencies of the bench and dev-dependencies
+of `crates/race`, which `no-bench-subject-import` and `no-bench-engine-crate` refuse anywhere else.
+`--host node --venue backend` races the replication workloads (`remote-edits`, `catch-up`, `push`)
+against a private local backend, and writes beside its report what the backend ran over each timed
+part: every function's executions, time and documents read and written, from `convex logs --jsonl`
+(`PREFIX.backend.functions.json`, shown as a table), and the revisions each workload wrote by table,
+from the backend's SQLite log. Beside them, in the same file, is the health Convex's insights report
+for a cloud deployment and no local one: each pair of functions whose write and read conflicted (the
+log's `occInfo`: the writer, the table, the attempt a retry reached, and the mutations that failed
+after their retries), and each transaction limit a function came near (the backend's warning past a
+share of one, naming the nested call it was in) or crossed, each shown as a table. Beside them it
+runs the product checks (`bench/checks.ts`), the workloads the rebuild is held to, each device a
+Node process of its own on the addon typing replicated mutations of the bench's application
+(`bench/linear/convex`) into notes holding `--scales` characters: `converge` (three devices at
+random places in one note), `head` (every fourth of one device's keystrokes through a handler the
+deployment runs another way, a flag only the deployment holds deciding it), `refuse` (every fifth
+through one that throws there), `split` (keystrokes that read 4,000 rows on the deployment, so a few
+spend a push's read budget), `install` (a device reopening its store every 25 keystrokes), `fields`
+(one device across two notes), `drain` (one device offline for `--operations` writes while another
+types, timed from its return), `drain-text` (`drain` on a plain text, the returning device's pins
+released, so the field's floor passes its base while it is away, `sequencer:stats` witnessing it;
+its records stand on the oldest version kept, merging where their id-form writes mean the same there
+and Heading otherwise), `late` (a device whose store first opens with no deployment URL inserts its
+note and types into it, then starts replicating), `hosted` (two devices type while the deployment
+types through the same mutation, run by no device), `kinds`
+(`crates/sequence/examples/kinds/apps.rs`'s edit mix on a row of every kind), `files` (one device
+stores files offline and names each in a row, comes back, then stores a large file and names it at
+once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches,
+which it must keep showing while the POST is in flight, its longest gap reported; every device and
+the deployment agree on every row and every file's bytes, `bench/files.ts`), `pins` (a first pin
+refused for its capability holds nothing, one taken holds the field's floor until released, and a
+device that clears its store releases its retired replica's pins, `bench/pins.ts`), `collect` (a
+hosted mutation deletes notes a device holds whole: once the device releases its pins every document
+of their fields is collected, the kept note's stay, and a retained revision still restores,
+`bench/collect.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
+`visible` (keystroke → shown on another device) and what became of every keystroke in the
+deployment's final text (merged, Head, gone), and a check passes when every device's value, read
+from its store offline, equals the deployment's, every rejected revision it archived is an
+after-image it showed, the Heads and rejections are exactly the intended ones, nothing else was lost
+and every device went idle; the field's root is not one the product exposes. Every wait on the
+product is bounded by `EMBEDDED_CHECKS_SETTLE_MS` (60 s) and the run by `EMBEDDED_BENCH_GUARD_MS`,
+so a red check is a counted result: the rest still run, a table shows each verdict with the calls
+and documents per keystroke from the backend's completions, its write conflicts and the nearest it
+came to a limit, and `run.ts` fails naming the red ones. The bench lives in
+`packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the
+workspace for it alone.

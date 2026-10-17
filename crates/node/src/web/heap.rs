@@ -1,5 +1,6 @@
 //! The counting allocator's readings, for the bench's `embedded-heap` subject: a module built
-//! with the `heap` feature (`tool build wasm --heap`) counts every allocation, and is never packed.
+//! with the `heap` feature (`scripts/build.ts wasm --heap`) counts every allocation, and is never
+//! packed.
 
 use heap::Heap;
 

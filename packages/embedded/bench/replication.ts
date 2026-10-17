@@ -14,7 +14,7 @@ import { Wire } from "./linear/wire";
 
 /**
  * The replication workloads in a Node process: a device on the addon an application loads,
- * replicating with the private backend `tool bench --venue backend` started and deployed the
+ * replicating with the private backend `run.ts --venue backend` started and deployed the
  * bench's application to, and a second client writing through that backend's HTTP API. Each runs
  * in a process of its own, so its `maxRSS` is its own, over notes of a run of its own:
  *

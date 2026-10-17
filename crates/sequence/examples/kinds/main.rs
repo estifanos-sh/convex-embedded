@@ -1,4 +1,4 @@
-//! The Rust half of the kinds harness (`tool bench --race merge`):
+//! The Rust half of the kinds harness (`packages/embedded/bench/run.ts --race merge`):
 //!
 //! - `kinds script <kind> <seed> <steps> <writers> <out.json>` writes a concurrent history for
 //!   one schema: writers authoring on their views, pushing and catching up at random, some pushes

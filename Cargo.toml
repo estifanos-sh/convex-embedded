@@ -51,7 +51,7 @@ missing_panics_doc = "allow"
 # The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
-# The engines `tool bench --race merge` races, linked only by its native example.
+# The engines `bench/run.ts --race merge` races, linked only by its native example.
 automerge = "0.12"
 base64 = "0.23"
 binding = { path = "crates/binding" }

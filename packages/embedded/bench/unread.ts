@@ -26,7 +26,7 @@ const REWRITES = 3;
 
 /**
  * The `unread` product check: AGENTS.md's Disclosure law for a field at seq 0 that a hosted write
- * then starts, against the private backend `tool bench --venue backend` deployed the bench's
+ * then starts, against the private backend `run.ts --venue backend` deployed the bench's
  * application to. One device (on the addon, in this process) holds hosted notes through a query
  * that reads only their rich text, so their plain text, which no write has started, is disclosed
  * at seq 0 and held empty.

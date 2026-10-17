@@ -34,7 +34,7 @@ type Answer = null | { code: string; refusal: string };
 
 /**
  * The `pins` product check: protocol §6 "Pins" on the notes' plain text, against the private
- * backend `tool bench --venue backend` deployed the bench's application to.
+ * backend `run.ts --venue backend` deployed the bench's application to.
  *
  * 1. `refused`: a replica's first pin carrying a capability the deployment never minted is
  *    answered with its refusal (`capabilityForeign`) and pins nothing; the same pin under the

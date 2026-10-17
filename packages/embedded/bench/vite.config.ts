@@ -42,8 +42,8 @@ const ENTRIES = ["embedded", "turso", "indexeddb", "lsm-engine", "hand-oracle"];
  * embedded store's worker bundled with the IO probe in front of the package's worker entry,
  * Turso's module with its WASM and worker), served as built files under the bench page's origin
  * rather than through the dev server's transforms. When `EMBEDDED_LINEAR_HEAP` names the
- * heap-counting module's directory (`tool build wasm --heap`), a second build of the embedded entry
- * on that module is served under its own path for `embedded-heap`. With
+ * heap-counting module's directory (`scripts/build.ts wasm --heap`), a second build of the embedded
+ * entry on that module is served under its own path for `embedded-heap`. With
  * `EMBEDDED_LINEAR_PREBUILT`, the builds an earlier run of the same race made are served as they
  * are, so every subject's run in a race serves the same bytes.
  */
@@ -156,7 +156,7 @@ async function shippedBuild({ path, dir, entries, wasm }: Shipped): Promise<void
 const numbers = (value: string | undefined, fallback: readonly number[]): readonly number[] =>
   value === undefined || value === "" ? fallback : value.split(",").map(Number);
 
-/** The Linear-shaped storage bench in each browser Playwright drives; `tool bench` runs it. */
+/** The Linear-shaped storage bench in each browser Playwright drives; `run.ts` runs it. */
 const projects = (["chromium", "webkit", "firefox"] as const).map(
   (browser) =>
     ({
@@ -194,7 +194,7 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
           headless: true,
           instances: [{ browser }],
           // A persistent profile, as a user's browser has: an incognito context keeps OPFS and
-          // IndexedDB in memory, which is not the storage being compared. `tool bench` gives each
+          // IndexedDB in memory, which is not the storage being compared. `run.ts` gives each
           // subject's run a fresh one, which its restart reopens.
           provider: playwright({
             persistentContext:
@@ -227,7 +227,7 @@ const projects = (["chromium", "webkit", "firefox"] as const).map(
 );
 
 /**
- * The merge trace race (`tool bench --race merge`) in each browser: editing traces through our
+ * The merge trace race (`run.ts --race merge`) in each browser: editing traces through our
  * engine's module and the published text CRDTs, each in a worker of its own.
  */
 const merges = (["chromium", "webkit", "firefox"] as const).map(
