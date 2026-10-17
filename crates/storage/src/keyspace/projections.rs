@@ -34,19 +34,11 @@ fn read_part(fields: &mut super::key::Fields<'_>) -> Result<String, StorageError
 fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
         .text(&head.current_rev_id)
-        .bytes(&head.projection_hash)
+        .flag(head.held)
         .opt_packed(head.server_base.as_deref())
         .int(head.updated_time)
         .real(head.logical_clock)
         .into_bytes()
-}
-
-fn digest(bytes: &[u8]) -> Result<crate::types::Digest, StorageError> {
-    bytes.try_into().map_err(|_| StorageError::Decode {
-        expected: "projection digest",
-        index: 0,
-        got: "another width".to_owned(),
-    })
 }
 
 fn head_decode(
@@ -61,7 +53,7 @@ fn head_decode(
         local_document_id: local_document_id.to_owned(),
         current_rev_id: values.text()?,
         server_document_id,
-        projection_hash: digest(values.bytes()?)?,
+        held: values.flag()?,
         server_base: values.opt_packed()?,
         updated_time: values.int()?,
         logical_clock: values.real()?,
@@ -72,7 +64,7 @@ fn head_decode(
 fn head_clock(bytes: &[u8]) -> Result<f64, StorageError> {
     let mut values = Values::new(bytes);
     values.text_ref()?;
-    values.bytes()?;
+    values.flag()?;
     values.opt_packed()?;
     values.int()?;
     values.real()

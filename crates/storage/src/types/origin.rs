@@ -50,16 +50,6 @@ pub(crate) enum Origin {
     },
 }
 
-#[cold]
-#[inline(never)]
-fn invalid(what: &'static str) -> StorageError {
-    StorageError::Decode {
-        expected: what,
-        index: 0,
-        got: "an unknown state".to_owned(),
-    }
-}
-
 impl Origin {
     pub(crate) const fn kind(&self) -> OriginKind {
         match self {
@@ -91,7 +81,7 @@ impl Origin {
             .text(&head.local_document_id)
             .text(&head.current_rev_id)
             .packed(&head.server_document_id)
-            .bytes(&head.projection_hash)
+            .flag(head.held)
             .opt_packed(head.server_base.as_deref())
             .opt_value(row)
             .real(head.logical_clock)
@@ -122,10 +112,7 @@ impl Origin {
         let local_document_id = values.text()?;
         let current_rev_id = values.text()?;
         let server_document_id = values.packed()?;
-        let projection_hash = values
-            .bytes()?
-            .try_into()
-            .map_err(|_| invalid("projection digest"))?;
+        let held = values.flag()?;
         let server_base = values.opt_packed()?;
         let row = values.opt_value()?;
         Ok(Self::RemoteProjection {
@@ -134,7 +121,7 @@ impl Origin {
                 local_document_id,
                 current_rev_id,
                 server_document_id,
-                projection_hash,
+                held,
                 server_base,
                 logical_clock: values.real()?,
                 updated_time: values.int()?,

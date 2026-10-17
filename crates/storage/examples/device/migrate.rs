@@ -163,7 +163,6 @@ pub(crate) fn synced(store: &EmbeddedStore, rows: usize) -> Result<(), StorageEr
                     local_document_id: None,
                     server_document_id: id.clone(),
                     plain_hash: format!("{at:064x}"),
-                    projection_hash: [u8::try_from(at % 251).unwrap_or(0); 32],
                     row: Some(note(id, at)),
                     logical_clock: Some(1.0),
                     received_time: 2_000,

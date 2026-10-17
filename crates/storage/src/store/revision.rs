@@ -240,7 +240,6 @@ impl Txn<'_> {
                 local_document_id: Some(row.document_id.clone()),
                 server_document_id: head.server_document_id.clone(),
                 plain_hash: head.server_base.clone().unwrap_or_default(),
-                projection_hash: head.projection_hash,
                 row: row_value,
                 logical_clock: Some(head.logical_clock),
                 received_time: now_ms,

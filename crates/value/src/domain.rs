@@ -35,8 +35,6 @@ impl Domain {
     pub const SKELETON: Self = Self::new(b"convex-embedded/remote/skeleton\0");
     /// The pages of a result joined, by their skeletons' digests.
     pub const SKELETON_JOIN: Self = Self::new(b"convex-embedded/remote/skeleton-join\0");
-    /// A hosted row as the device projects it.
-    pub const PROJECTION: Self = Self::new(b"convex-embedded/remote/projection\0");
     /// A device-minted page id.
     pub const PAGE_ID: Self = Self::new(b"convex-embedded/remote/page-id\0");
     /// A queued mutation's logical fingerprint.
@@ -100,7 +98,6 @@ impl Domain {
         ("FUNCTION_RESULT", Self::FUNCTION_RESULT),
         ("SKELETON", Self::SKELETON),
         ("SKELETON_JOIN", Self::SKELETON_JOIN),
-        ("PROJECTION", Self::PROJECTION),
         ("PAGE_ID", Self::PAGE_ID),
         ("FINGERPRINT", Self::FINGERPRINT),
         ("VALUE", Self::VALUE),

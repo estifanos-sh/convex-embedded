@@ -44,8 +44,6 @@ export class Domain {
   static readonly SKELETON = new Domain("convex-embedded/remote/skeleton");
   /** The pages of a result joined, by their skeletons' digests. */
   static readonly SKELETON_JOIN = new Domain("convex-embedded/remote/skeleton-join");
-  /** A hosted row as the device projects it. */
-  static readonly PROJECTION = new Domain("convex-embedded/remote/projection");
   /** A device-minted page id. */
   static readonly PAGE_ID = new Domain("convex-embedded/remote/page-id");
   /** A queued mutation's logical fingerprint. */
@@ -109,7 +107,6 @@ export class Domain {
     ["FUNCTION_RESULT", Domain.FUNCTION_RESULT],
     ["SKELETON", Domain.SKELETON],
     ["SKELETON_JOIN", Domain.SKELETON_JOIN],
-    ["PROJECTION", Domain.PROJECTION],
     ["PAGE_ID", Domain.PAGE_ID],
     ["FINGERPRINT", Domain.FINGERPRINT],
     ["VALUE", Domain.VALUE],

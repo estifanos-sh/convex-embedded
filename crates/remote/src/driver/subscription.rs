@@ -164,11 +164,6 @@ impl PullLane {
             .changes
             .into_iter()
             .map(|change| AuthoritativeRow {
-                projection_hash: codec::projection_hash(
-                    &change.row.table,
-                    &change.row.id,
-                    change.row.row.as_ref(),
-                ),
                 table: change.row.table,
                 server_document_id: change.row.id,
                 plain_hash: change.plain_hash,

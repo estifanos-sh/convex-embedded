@@ -2,7 +2,8 @@
 //! hosted id, state and times, every hosted id held packed (`hosted`). A hosted id a live mapping holds is indexed under
 //! `[IdMappingsByConvex][identity][table][hosted id][local id]`, where at most one live mapping
 //! names a hosted id: writing another replaces it. A deleted mapping's hosted id is indexed under
-//! `[IdMappingsDeletedByConvex]` the same way.
+//! `[IdMappingsDeletedByConvex][identity][table][hosted id][creation time][local id]`, where
+//! several may name one, the one created last ending its range.
 
 use super::documents::{id_field, read_id};
 use super::hosted::Hosted;
@@ -60,10 +61,12 @@ impl Keys<'_> {
         let Some((space, convex_id)) = index(mapping) else {
             return Ok(None);
         };
-        let key = self
+        let mut key = self
             .tabled(space, identity, &mapping.table)?
-            .packed(convex_id)
-            .int(mapping.created_time);
+            .packed(convex_id);
+        if space == Table::IdMappingsDeletedByConvex {
+            key = key.int(mapping.created_time);
+        }
         Ok(Some(
             id_field(key, &mapping.table, &mapping.local_id).into_bytes(),
         ))
@@ -104,13 +107,9 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         self.id_mapping_delete(identity, &mapping.table, &mapping.local_id)?;
         if let IdMappingContent::Mapped { convex_id } = &mapping.mapping {
-            for held in self.id_mappings_by_convex(
-                identity,
-                Table::IdMappingsByConvex,
-                &mapping.table,
-                convex_id,
-                usize::MAX,
-            )? {
+            for held in
+                self.id_mappings_by_convex(identity, &mapping.table, convex_id, usize::MAX)?
+            {
                 self.id_mapping_delete(identity, &held.table, &held.local_id)?;
             }
         }
@@ -180,23 +179,24 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    /// Up to `limit` of `table`'s mappings an index under `prefix` names, in its order: each
-    /// entry's last two fields are a creation time and a local id.
-    fn id_mappings_indexed(
+    /// Up to `limit` of the live mappings of `table` that name hosted id `convex_id`.
+    fn id_mappings_by_convex(
         &mut self,
         identity: &str,
         table: &str,
-        prefix: &Key,
+        convex_id: &str,
         limit: usize,
     ) -> Result<Vec<IdMapping>, StorageError> {
+        let prefix = self
+            .tabled(Table::IdMappingsByConvex, identity, table)?
+            .packed(convex_id);
         let mut local_ids = Vec::new();
         self.range(
-            prefix,
+            &prefix,
             None,
             lsm::Order::Asc,
             limit,
             &mut |mut fields, _| {
-                fields.int()?;
                 local_ids.push(read_id(&mut fields, table)?);
                 Ok(true)
             },
@@ -210,18 +210,6 @@ impl Keys<'_> {
         Ok(out)
     }
 
-    fn id_mappings_by_convex(
-        &mut self,
-        identity: &str,
-        space: Table,
-        table: &str,
-        convex_id: &str,
-        limit: usize,
-    ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.tabled(space, identity, table)?.packed(convex_id);
-        self.id_mappings_indexed(identity, table, &prefix, limit)
-    }
-
     /// The live mapping that names hosted id `convex_id`.
     pub(crate) fn id_mapping_by_convex(
         &mut self,
@@ -230,7 +218,7 @@ impl Keys<'_> {
         convex_id: &str,
     ) -> Result<Option<IdMapping>, StorageError> {
         Ok(self
-            .id_mappings_by_convex(identity, Table::IdMappingsByConvex, table, convex_id, 1)?
+            .id_mappings_by_convex(identity, table, convex_id, 1)?
             .into_iter()
             .next())
     }

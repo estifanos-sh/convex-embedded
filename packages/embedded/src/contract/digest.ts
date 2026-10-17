@@ -71,11 +71,6 @@ export const DIGEST_DECLARATION = {
     hash: "sha256",
     about: "The pages of a result joined, by their skeletons' digests.",
   },
-  projection: {
-    path: "remote/projection",
-    hash: "sha256",
-    about: "A hosted row as the device projects it.",
-  },
   pageId: { path: "remote/page-id", hash: "sha256", about: "A device-minted page id." },
   fingerprint: {
     path: "remote/fingerprint",

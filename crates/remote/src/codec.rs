@@ -60,16 +60,3 @@ impl Object {
         ::value::Object::from([("request".to_owned(), self.finish())])
     }
 }
-
-/// A hosted row's projection as the device adopts it, by a pull or a settlement alike: its table,
-/// its hosted id, and the row, absent once deleted.
-#[must_use]
-pub(crate) fn projection_hash(table: &str, id: &str, row: Option<&Value>) -> storage::Digest {
-    let mut hasher = value::Hasher::new(value::Domain::PROJECTION);
-    hasher.bytes(table.as_bytes()).bytes(id.as_bytes());
-    match row {
-        Some(row) => hasher.fixed(&[1]).fixed(&row.encode()),
-        None => hasher.fixed(&[0]),
-    };
-    hasher.finish()
-}

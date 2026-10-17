@@ -7,7 +7,6 @@ use storage::{AuthoritativeRow, EmbeddedStore};
 
 use super::{dispatch::hosted_id_of, session::Session};
 use crate::{
-    codec,
     push::{AuthoritativeChange, Outcome, PushEnvelope, RecordAnswer, RejectionCode},
     RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemoteResult, RemoteTick,
@@ -211,7 +210,6 @@ fn authoritative_projections(
             local_document_id: Some(local_id),
             plain_hash: plain_hash.clone(),
             server_document_id: server_id.clone(),
-            projection_hash: codec::projection_hash(table, server_id, fields),
             row: fields.cloned(),
             logical_clock: committed_at,
             received_time: now_ms,

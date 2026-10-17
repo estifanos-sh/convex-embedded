@@ -19,8 +19,9 @@ pub struct RowHead {
     /// The rev id currently projecting to the visible row.
     pub current_rev_id: String,
     pub server_document_id: String,
-    /// A digest of the row as the server last delivered it.
-    pub projection_hash: Digest,
+    /// The documents hold the row `server_base` names: a pending write that stood over the row
+    /// when its base moved leaves it unset, so a later delivery of that base is adopted.
+    pub held: bool,
     /// The last server-adopted projection hash. `None` means this row was never confirmed by the
     /// server (locally-created and not yet round-tripped) — the DIRTY/CLEAN deletion guard key.
     /// While a pending local write stands on the row, the row the server last accepted is kept
@@ -48,7 +49,6 @@ pub struct AuthoritativeRow {
     pub server_document_id: String,
     /// Stable hash of the app-visible plain fields, excluding ids, creation time, and merge fields.
     pub plain_hash: String,
-    pub projection_hash: Digest,
     /// The row as the deployment holds it, its id and creation time among its fields.
     pub row: Option<value::Value>,
     pub logical_clock: Option<f64>,
@@ -617,7 +617,6 @@ impl AuthoritativeRow {
             local_document_id: self.local_document_id.clone(),
             server_document_id: self.server_document_id.clone(),
             plain_hash: self.plain_hash.clone(),
-            projection_hash: self.projection_hash,
             row,
             logical_clock: self.logical_clock,
             received_time: self.received_time,
@@ -639,7 +638,7 @@ impl AuthoritativeRow {
             return RecordOrder::Adopt;
         };
         let known = || {
-            if self.projection_hash == existing.projection_hash {
+            if existing.held && existing.server_base.as_deref() == Some(self.plain_hash.as_str()) {
                 RecordOrder::Known
             } else {
                 RecordOrder::Adopt

@@ -264,7 +264,7 @@ fn head(full: bool) -> RowHead {
         local_document_id: format!("{ROW}:{full}"),
         current_rev_id: "rev".to_owned(),
         server_document_id: format!("hosted:{full}"),
-        projection_hash: [5; 32],
+        held: full,
         server_base: text(full, "base"),
         logical_clock: 1.5,
         updated_time: 2,

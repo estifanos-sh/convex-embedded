@@ -255,7 +255,7 @@ impl Txn<'_> {
             current_rev_id,
             server_base: Some(record.plain_hash.clone()),
             local_document_id: local_id.to_owned(),
-            projection_hash: record.projection_hash,
+            held: true,
             server_document_id: record.server_document_id.clone(),
             table: record.table.clone(),
             updated_time: record.received_time,
@@ -1531,9 +1531,9 @@ impl Txn<'_> {
                 .as_ref()
                 .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone()),
             server_document_id: record.server_document_id.clone(),
-            projection_hash: existing
-                .as_ref()
-                .map_or(record.projection_hash, |state| state.projection_hash),
+            held: existing.as_ref().is_none_or(|state| {
+                state.held && state.server_base.as_deref() == Some(record.plain_hash.as_str())
+            }),
             server_base: Some(record.plain_hash.clone()),
             logical_clock,
             updated_time: record.received_time,
