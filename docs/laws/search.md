@@ -14,7 +14,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   (`RemoveLongFilter` keeps `len < 32`); each character is lowercased alone, so `Σ` folds to `σ`
   wherever it stands. Every row of the table is in the index, a row whose field holds no string
   with no tokens.
-- Query: its first 16 tokens, repeats kept. Each token matches the term it spells, and the last
+- Query: its first 16 tokens, repeats counted, each distinct one scored once. Each token matches the term it spells, and the last
   also every longer term it prefixes. The index terms scored are chosen as Convex's
   `TokenMatchAggregator` chooses them: every spelled term some row holds and every filter term,
   then the terms the last token prefixes in byte order, until 64 distinct terms. A spelled term
@@ -45,9 +45,11 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   the rows already taken stand as they were; otherwise a query that has handed none to its handler
   starts over on the new ranking, and one that has runs again (`Disclosure.stale`), answering
   nothing. A mutation cannot run twice, so it holds the store's gate for its run (`store.gate`,
-  `crates/storage/src/store/views/gate.rs`), taken behind every job already posted (on the
-  calling thread when none is queued or running, under the serving lock every store job runs
-  under, `storage::Jobs::behind`; else as a store job) and before its handler's first read, since its reads answer on the calling thread from the last
+  `crates/storage/src/store/views/gate.rs`), taken behind every job already posted (on a native
+  host on the calling thread when none is queued or running, under the serving lock every store
+  job runs under, `storage::Jobs::behind`, else as a store job; in the browser at once on the
+  worker's one thread, which runs every store call and every job, a job queued before it running
+  through the gate after the run) and before its handler's first read, since its reads answer on the calling thread from the last
   commit and a job still running would land between them and its commit: the gate counts its
   holders, and every job the replication client posts (a pulled page, a settlement, a file it installs) waits behind it, in
   order, and runs once the last holder has committed or failed, however runs overlap. Every
@@ -60,7 +62,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   one body, in a query and a mutation alike. A watch of a search re-runs on every write to its
   table.
 - Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
-  row of the 65th term), the head of each row they name, the index's totals and the rows it
+  row of the term past the first `64 − filters` only the last token reaches), the head of each row they name, the index's totals and the rows it
   returns, never the table; a row's write costs its own terms. It ranks document at a time:
   each scored term's document frequency is counted first, then the terms' postings are merged in
   row order, a chunk of each at a time, each row's score summed over its terms in byte order, and

@@ -7,7 +7,7 @@ from functions.
 
 Construction is `new`; the only factory is `static open(...)`, for construction that does I/O
 (Rust: `Type::new`, `Type::open`). There are no `createX`, `buildX`, `bindX`, or `makeX` functions.
-`create` is reserved for persisted entities (`rows.create`, `revisions.create`).
+`create` is reserved for persisted entities (`revisions.create`, `store.fields().create`).
 
 Nouns are fields; `noun.noun.verb` is composition: `client.connection.subscribe`,
 `store.remote.pending.read`. Rust composes through borrowing views — `store.remote().pending()
@@ -16,9 +16,11 @@ Nouns are fields; `noun.noun.verb` is composition: `client.connection.subscribe`
 lock cannot be called without it; there are no `_unlocked` suffixes.
 
 Ports are interfaces; adapters are classes that `implements` them (Rust: `trait` and `impl for`).
-`StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the flat
-receiver table every artifact exports and the mobile bridge reaches as `invoke(path, args)` on
-that same typed table, never as a hand-maintained command table per transport. What the table
+`StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the
+receiver table every artifact answers, which one generated `CallBinding` (`src/storage/call.ts`)
+reaches on every host by encoding each call into the request its host's `Transport` carries (the
+Node addon's and the browser module's `call`, `AddonTransport`; the mobile bridge's
+`call(handle, request)`, `ExpoTransport`), never as a hand-maintained command table per transport. What the table
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
@@ -37,12 +39,13 @@ field on it. Each component function module exports `experimental_reuseContext`,
 its evaluated context for the next call it serves and a warm call evaluates no module; that is
 sound only because no module keeps state. One composition root, `new ConvexEmbeddedClient(options)`, builds the tree;
 collaborators arrive through constructors. A file holds one receiver (Rust: one `impl` block per
-receiver per file). A package entrypoint (`src/*.ts`) is an exit, never a module another source
-file imports.
+receiver per file). A package entrypoint (a `src/*.ts` the build names as an entry; `src/public.ts` is the surface
+they re-export) is an exit, never a module another source file imports.
 
 Types are the boundary: no `any`, non-null `!`, or value `as` in TypeScript. In Rust, borrow
 rather than `.clone()`, return errors rather than `unwrap`/`expect`, and never waive a clippy lint
-without a `reason`. Read time only through `lib/time.ts` (TypeScript) or the storage clock (Rust).
+without a `reason`. Read time only through `lib/time.ts` (TypeScript; a component function through `component/time.ts`)
+or the storage clock (Rust).
 
 No path is quadratic. Every read, write, sync, fold, admission and recovery path costs work
 bounded by what it touches or returns times a logarithmic factor, never by the product of two
@@ -71,4 +74,5 @@ its index value order and its refusals, word for word. It has two hosts and no t
 - On the deployment, TypeScript (`src/server/expression.ts`), for the rows it rebuilds a page
   from.
 
-A generative parity harness holds the two equal. Neither side evaluates a filter anywhere else.
+No harness compares the two: each is held to `Expression::eval` by reading it. Neither side
+evaluates a filter anywhere else.

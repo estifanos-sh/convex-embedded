@@ -3,7 +3,7 @@
 An app built with embedded loads with no network once it has loaded once; there is no flag and
 no API. Every bundler the unplugin adapter serves (Vite, Rollup, Rolldown, webpack, Rspack,
 esbuild) emits `convex-embedded-sw.js` at the build's base, precaching every file the build
-wrote but source maps (the HTML entry, the hashed JS and CSS, the workers and the WASM), and the
+wrote but source maps and paths with a segment starting `.` (Vite's `.vite/manifest.json`) (the HTML entry, the hashed JS and CSS, the workers and the WASM), and the
 browser `ConvexEmbeddedClient` registers it with `updateViaCache: "none"`. Embedded owns the
 origin's service worker. A dev server or watch build emits none, and its client unregisters one
 an earlier build left, so nothing answers its modules but the dev server. Metro builds native
