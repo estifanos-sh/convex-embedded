@@ -148,6 +148,13 @@ export class Starts {
     return slot === 0 ? undefined : bucket.keys[slot - 1];
   }
 
+  /** Every key, in order. */
+  keys(): number[] {
+    const out: number[] = [];
+    for (const bucket of this.#buckets) out.push(...bucket.keys);
+    return out;
+  }
+
   /** The leaf of the last span starting at or before `key`. */
   floor(key: number): number | undefined {
     const bucket = this.#buckets[this.#bucket(key)];

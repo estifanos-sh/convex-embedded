@@ -35,6 +35,7 @@ import type { Run } from "./run";
 import { Edit, type EditForm, Op } from "./ops";
 import { Ids, type Order } from "./order";
 import { decodeRoots, encodeRoots, readRoots } from "./roots";
+import { Starts } from "../starts";
 import { Slots } from "./slots";
 import { BUDGET, type Key as PageKey, type Nodes, Pages } from "./store";
 import { Tag } from "./tag";
@@ -184,6 +185,19 @@ export class Field implements Base {
   /** Every container and sibling list by path, with the tops its pages are read from. */
   #directory = View.of(0, "directory");
   #owner: object = {};
+  /**
+   * The sequence containers that may hold a tombstone, a dropped run, an override or a FIX 4 mark:
+   * joined by a change, left once collection or expiry finds one holding none, so they visit what
+   * history holds, never every container.
+   */
+  #history = new Starts();
+  /**
+   * Each writer's sequence containers that may hold its overrides or FIX 4 marks: joined by its own
+   * placement, left once its expiry finds one holding none.
+   */
+  #holding = new Map<string, { readonly writer: Writer; readonly handles: Starts }>();
+  /** The containers changed since they were last written. */
+  #changed = new Starts();
 
   constructor(
     readonly kind: Kind,
@@ -199,6 +213,14 @@ export class Field implements Base {
     out.#items = this.#items.clone();
     out.#next = this.#next;
     out.#directory = this.#directory.clone();
+    out.#history = this.#history.clone();
+    out.#changed = this.#changed.clone();
+    out.#holding = new Map(
+      Array.from(this.#holding, ([hex, { writer, handles }]) => [
+        hex,
+        { writer, handles: handles.clone() },
+      ]),
+    );
     this.#owner = {};
     return out;
   }
@@ -246,6 +268,7 @@ export class Field implements Base {
       else this.#items.set(link.item, handle);
     }
     this.#nodes.push(new Node(path, kind, body, parent, new Map(), this.#owner));
+    this.#changed.set(handle, 1);
     if (kind.kind === "map")
       for (const [key, nested] of kind.fields)
         this.#create(child(path, { key }), nested, [handle, { key }]);
@@ -306,6 +329,8 @@ export class Field implements Base {
 
   /** Mark `handle` changed, and the slot it fills in each container above it. */
   #touch(handle: number): void {
+    const kind = this.#held(handle).body.kind;
+    if (kind === "text" || kind === "list") this.#history.set(handle, 1);
     for (let at: number | undefined = handle; at !== undefined;) {
       const node = this.#node(at);
       if (Field.#lists(node.kind)) break;
@@ -318,6 +343,7 @@ export class Field implements Base {
       const first = !node.dirty || !node.unsaved;
       node.dirty = true;
       node.unsaved = true;
+      this.#changed.set(at, 1);
       const parent = node.parent;
       if (parent === undefined) break;
       const [above, link] = parent;
@@ -328,6 +354,33 @@ export class Field implements Base {
       if (!first && held.dirty && held.unsaved) break;
       at = above;
     }
+  }
+
+  /** `handle` changed since it was last written. */
+  #save(handle: number): void {
+    this.#node(handle).unsaved = true;
+    this.#changed.set(handle, 1);
+  }
+
+  /** `writer` may hold overrides or FIX 4 marks in `handle`. */
+  #hold(handle: number, writer: Writer): void {
+    let held = this.#holding.get(writer.hex);
+    if (held === undefined)
+      this.#holding.set(writer.hex, (held = { writer, handles: new Starts() }));
+    held.handles.set(handle, 1);
+  }
+
+  /** Whether sequence container `handle` holds no tombstone, dropped run, override or mark. */
+  #settled(handle: number): boolean {
+    const body = this.#held(handle).body;
+    const held =
+      body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.siblings() : [];
+    return held.every(
+      (each) =>
+        each.order.total === each.order.visible &&
+        each.overrides.length === 0 &&
+        each.marks.length === 0,
+    );
   }
 
   /** Make the containers of fresh items list `handle` placed, their plain fields from their values. */
@@ -417,6 +470,7 @@ export class Field implements Base {
       placed = [{ op: { kind: "keyed", op: reached }, rank: 0, len: 0, scanned: 0 }];
     } else return invariant("an edit its container does not take");
     this.#touch(handle);
+    if (placing.own) this.#hold(handle, placing.writer);
     return placed;
   }
 
@@ -430,7 +484,10 @@ export class Field implements Base {
       const node = this.#node(handle);
       if (node.body.kind !== "list") continue;
       const placed = node.body.list.settle(settles.get(handle) as Settle, placing, op);
-      if (placed.length > 0) this.#touch(handle);
+      if (placed.length > 0) {
+        this.#touch(handle);
+        if (placing.own) this.#hold(handle, placing.writer);
+      }
       for (const held of placed) out.push([node.path, held]);
     }
   }
@@ -464,6 +521,7 @@ export class Field implements Base {
         form = { kind: "keyed", edit };
       }
       this.#touch(handle);
+      if (placing.own) this.#hold(handle, placing.writer);
       if (form !== undefined) out.push(new Edit(change.path, form));
     });
     this.#settle(settles, placing, op, []);
@@ -574,14 +632,13 @@ export class Field implements Base {
 
   /** Purge every dropped run no record standing at or past `pin` can read (§8.3), in every sequence container. */
   purge(pin: number): void {
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
-      if (!this.#orders(handle).some((order) => order.dropped())) continue;
-      const node = this.#node(handle);
-      const body = node.body;
+    for (const handle of this.#history.keys()) {
+      const body = this.#node(handle).body;
       let purged = false;
       if (body.kind === "text") purged = body.text.purge(pin);
       else if (body.kind === "list") purged = body.list.collect(pin);
-      if (purged) node.unsaved = true;
+      if (purged) this.#save(handle);
+      if (this.#settled(handle)) this.#history.unfile(handle, handle);
     }
   }
 
@@ -592,7 +649,7 @@ export class Field implements Base {
    */
   drops(floor: number, low: number): Op[] {
     const out: Op[] = [];
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
+    for (const handle of this.#history.keys()) {
       const runs: (readonly [Id, number])[] = [];
       for (const order of this.#orders(handle))
         for (let at = 0; ;) {
@@ -647,7 +704,7 @@ export class Field implements Base {
   frames(): readonly [(readonly [Writer, number])[], Writer[]] {
     const overrides: (readonly [Writer, number])[] = [];
     const marks: Writer[] = [];
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
+    for (const handle of this.#history.keys()) {
       const body = this.#held(handle).body;
       const held =
         body.kind === "text" ? [body.text] : body.kind === "list" ? body.list.siblings() : [];
@@ -662,7 +719,7 @@ export class Field implements Base {
   /** The placements and scalars every sequence container holds that no longer render. */
   tombstones(): number {
     let out = 0;
-    for (let handle = 0; handle < this.#nodes.length; handle++)
+    for (const handle of this.#history.keys())
       for (const order of this.#orders(handle)) out += order.total - order.visible;
     return out;
   }
@@ -673,7 +730,8 @@ export class Field implements Base {
    */
   expire(writer: Writer, pin: number): number {
     let gone = 0;
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
+    const holding = this.#holding.get(writer.hex)?.handles;
+    for (const handle of holding?.keys() ?? []) {
       const body = this.#held(handle).body;
       let held = false;
       if (body.kind === "text")
@@ -681,13 +739,20 @@ export class Field implements Base {
           (body.text.overrides.of(writer)[0]?.placed.seq ?? Number.POSITIVE_INFINITY) <= pin ||
           (body.text.marks.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin;
       else held = body.kind === "list";
-      if (!held) continue;
-      const node = this.#node(handle);
-      const own = node.body;
       let here = 0;
-      if (own.kind === "text") here = own.text.expire(writer, pin);
-      else if (own.kind === "list") here = own.list.expire(writer, pin);
-      if (here > 0) node.unsaved = true;
+      let keeps = false;
+      if (held) {
+        const own = this.#node(handle).body;
+        if (own.kind === "text") here = own.text.expire(writer, pin);
+        else if (own.kind === "list") here = own.list.expire(writer, pin);
+      }
+      const after = this.#held(handle).body;
+      if (after.kind === "text")
+        keeps =
+          after.text.overrides.of(writer).length > 0 || after.text.marks.of(writer).length > 0;
+      else if (after.kind === "list") keeps = after.list.keeps(writer);
+      if (here > 0) this.#save(handle);
+      if (!keeps) holding?.unfile(handle, handle);
       gone += here;
     }
     return gone;
@@ -702,8 +767,15 @@ export class Field implements Base {
       const own = node.body;
       if (own.kind === "text") own.text.reclaim(from, to);
       else if (own.kind === "list") own.list.reclaim(from, to);
-      node.unsaved = true;
+      this.#save(handle);
     }
+    const moved = this.#holding.get(from.hex);
+    if (moved === undefined) return;
+    this.#holding.delete(from.hex);
+    let held = this.#holding.get(to.hex);
+    if (held === undefined)
+      this.#holding.set(to.hex, (held = { writer: to, handles: new Starts() }));
+    for (const handle of moved.handles.keys()) held.handles.set(handle, 1);
   }
 
   /** A sibling list's directory key: its list's path, then `0x02 ‖ opt(parent)`. */
@@ -739,7 +811,9 @@ export class Field implements Base {
     const next = { next: this.#next };
     const view = (item: Item | undefined): Uint8Array =>
       encodeRoots({ order: undefined, view: item, marks: undefined, aliases: Aliases.empty });
-    for (let handle = 0; handle < this.#nodes.length; handle++) {
+    const changed = this.#changed.keys();
+    this.#changed = new Starts();
+    for (const handle of changed) {
       if (!this.#held(handle).unsaved) continue;
       const node = this.#node(handle);
       node.unsaved = false;
@@ -899,7 +973,21 @@ export class Field implements Base {
     }
     field.#next = cursor.next;
     field.#fill();
+    field.#index();
     return field;
+  }
+
+  /** File every sequence container an open finds holding history, and each writer whose overrides or FIX 4 marks it holds. */
+  #index(): void {
+    for (let handle = 0; handle < this.#nodes.length; handle++) {
+      const body = this.#held(handle).body;
+      if (body.kind !== "text" && body.kind !== "list") continue;
+      if (!this.#settled(handle)) this.#history.set(handle, 1);
+      const held = body.kind === "text" ? [body.text] : body.list.siblings();
+      for (const each of held)
+        for (const writer of [...each.overrides.writers(), ...each.marks.writers()])
+          this.#hold(handle, writer);
+    }
   }
 
   /**

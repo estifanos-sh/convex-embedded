@@ -5,7 +5,7 @@
 //! slots above it up to the field's root; a root read rehashes only those, deepest first.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use value::{Object, Value};
@@ -85,6 +85,15 @@ pub struct Field {
     next: u32,
     /// Every container and sibling list by path, with the tops its pages are read from.
     directory: View,
+    /// The sequence containers that may hold a tombstone, a dropped run, an override or a FIX 4
+    /// mark: joined by a change, left once collection or expiry finds one holding none, so they
+    /// visit what history holds, never every container.
+    history: Sorted<u32, ()>,
+    /// Each writer's sequence containers that may hold its overrides or FIX 4 marks: joined by
+    /// its own placement, left once its expiry finds one holding none.
+    holding: Sorted<(Writer, u32), ()>,
+    /// The containers changed since they were last written.
+    changed: Sorted<u32, ()>,
 }
 
 /// A directory entry's first byte: a container's tops, or a sibling list's.
@@ -114,6 +123,9 @@ impl Field {
             items: Sorted::default(),
             next: 0,
             directory: View::of(0, Tree::Directory),
+            history: Sorted::default(),
+            holding: Sorted::default(),
+            changed: Sorted::default(),
         };
         field.create(if matches!(kind, Kind::Value) { NONE } else { 0 }, None)?;
         Ok(field)
@@ -142,6 +154,7 @@ impl Field {
             shown: OnceLock::new(),
             inline: false,
         });
+        self.changed.insert(handle, ());
         for index in &*held.declared {
             let child = held.children.get(*index as usize).copied().unwrap_or(NONE);
             self.create(child, Some((handle, Link::Key(*index))))?;
@@ -242,6 +255,12 @@ impl Field {
 
     /// Mark `handle` changed, and the slot it fills in each container above it.
     fn touch(&mut self, handle: u32) {
+        if matches!(
+            self.held(handle).body,
+            Container::Text(_) | Container::List(_)
+        ) {
+            self.history.insert(handle, ());
+        }
         let mut at = Some(handle);
         while let Some(handle) = at {
             if self.shapes.get(self.held(handle).shape).lists {
@@ -258,6 +277,7 @@ impl Field {
             node.dirty = true;
             node.unsaved = true;
             let parent = node.parent.clone();
+            self.changed.insert(handle, ());
             let Some((above, link)) = parent else { break };
             match (&mut self.node(above).body, &link) {
                 (Container::Map(map), Link::Key(index)) => map.touch(*index),
@@ -268,6 +288,38 @@ impl Field {
                 break;
             }
             at = Some(above);
+        }
+    }
+
+    /// `handle` changed since it was last written.
+    fn save(&mut self, handle: u32) {
+        self.node(handle).unsaved = true;
+        self.changed.insert(handle, ());
+    }
+
+    /// `placing`'s writer may hold overrides or FIX 4 marks in `handle` once it placed there.
+    fn hold(&mut self, handle: u32, placing: &Placing) {
+        if placing.own {
+            self.holding.insert((placing.writer, handle), ());
+        }
+    }
+
+    /// The handles in `set`, in order.
+    fn handles(set: &Sorted<u32, ()>) -> Vec<u32> {
+        set.all().map(|entry| entry.0).collect()
+    }
+
+    /// Whether sequence container `handle` holds no tombstone, dropped run, override or mark.
+    fn settled(&self, handle: u32) -> bool {
+        let clear = |order: &super::order::Order, overrides: &Held<_>, marks: &Held<_>| {
+            order.total() == order.visible() && overrides.is_empty() && marks.is_empty()
+        };
+        match &self.held(handle).body {
+            Container::Text(text) => clear(&text.order, &text.overrides, &text.marks),
+            Container::List(list) => list
+                .siblings()
+                .all(|sibling| clear(&sibling.order, &sibling.overrides, &sibling.marks)),
+            _ => true,
         }
     }
 
@@ -382,6 +434,7 @@ impl Field {
             _ => return Err(Error::mismatch("an edit its container does not take")),
         };
         self.touch(handle);
+        self.hold(handle, placing);
         Ok(placed)
     }
 
@@ -400,6 +453,7 @@ impl Field {
             let placed = list.settle(&settle, placing, op)?;
             if !placed.is_empty() {
                 self.touch(handle);
+                self.hold(handle, placing);
             }
             out.extend(placed.into_iter().map(|placed| (path.clone(), placed)));
         }
@@ -439,6 +493,7 @@ impl Field {
                 }
             };
             self.touch(handle);
+            self.hold(handle, placing);
             if let Some(form) = form {
                 out.push(Edit { path, form });
             }
@@ -586,28 +641,17 @@ impl Field {
     /// Purge every dropped run no record standing at or past `pin` can read (§8.3), in every
     /// sequence container.
     pub fn purge(&mut self, pin: u64) -> Result<(), Error> {
-        for handle in 0..self.nodes.len() {
-            let dropped = match &self.nodes[handle].body {
-                Container::Text(text) => text.order.dropped()?,
-                Container::List(list) => {
-                    let mut any = false;
-                    for sibling in list.siblings() {
-                        any |= sibling.order.dropped()?;
-                    }
-                    any
-                }
-                _ => false,
-            };
-            if !dropped {
-                continue;
-            }
-            let purged = match &mut self.nodes[handle].body {
+        for handle in Self::handles(&self.history) {
+            let purged = match &mut self.node(handle).body {
                 Container::Text(text) => text.purge(pin)?,
                 Container::List(list) => list.collect(pin)?,
                 _ => false,
             };
             if purged {
-                self.nodes[handle].unsaved = true;
+                self.save(handle);
+            }
+            if self.settled(handle) {
+                self.history.remove(&handle, &handle);
             }
         }
         Ok(())
@@ -618,8 +662,8 @@ impl Field {
     /// oldest base a queued record stands on), in a run no placement past the floor names.
     pub fn drops(&self, floor: u64, low: u64) -> Result<Vec<Op>, Error> {
         let mut out = Vec::new();
-        for handle in 0..self.nodes.len() {
-            let node = &self.nodes[handle];
+        for handle in Self::handles(&self.history) {
+            let node = self.held(handle);
             let orders: Vec<&super::order::Order> = match &node.body {
                 Container::Text(text) => vec![&text.order],
                 Container::List(list) => list.siblings().map(|sibling| &sibling.order).collect(),
@@ -653,7 +697,7 @@ impl Field {
             }
             if !runs.is_empty() {
                 out.push(Op {
-                    path: self.path(u32::try_from(handle).unwrap_or(u32::MAX)),
+                    path: self.path(handle),
                     form: OpForm::Drop(runs),
                 });
             }
@@ -682,8 +726,8 @@ impl Field {
     #[must_use]
     pub fn frames(&self) -> (Vec<(Writer, u64)>, Vec<Writer>) {
         let (mut overrides, mut marks) = (Vec::new(), Vec::new());
-        for handle in 0..self.nodes.len() {
-            match &self.nodes[handle].body {
+        for handle in Self::handles(&self.history) {
+            match &self.held(handle).body {
                 Container::Text(text) => {
                     overrides.extend(text.overrides.iter().map(|held| (held.writer, held.pin)));
                     marks.extend(text.marks.iter().map(|mark| mark.writer));
@@ -705,8 +749,8 @@ impl Field {
     #[must_use]
     pub fn tombstones(&self) -> u64 {
         let mut out = 0;
-        for handle in 0..self.nodes.len() {
-            match &self.nodes[handle].body {
+        for handle in Self::handles(&self.history) {
+            match &self.held(handle).body {
                 Container::Text(text) => out += text.order.total() - text.order.visible(),
                 Container::List(list) => {
                     for sibling in list.siblings() {
@@ -723,10 +767,16 @@ impl Field {
     /// sequence container.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
         let mut gone = 0;
-        for handle in 0..self.nodes.len() {
-            let held = match &self.nodes[handle].body {
+        let held: Vec<u32> = self
+            .holding
+            .range((writer, 0), (writer, u32::MAX))
+            .map(|entry| entry.0 .1)
+            .collect();
+        for handle in held {
+            let (here, holds) = match &mut self.node(handle).body {
                 Container::Text(text) => {
-                    text.overrides
+                    let reached = text
+                        .overrides
                         .of(writer)
                         .next()
                         .is_some_and(|held| held.placed.seq <= pin)
@@ -734,21 +784,29 @@ impl Field {
                             .marks
                             .of(writer)
                             .next()
-                            .is_some_and(|mark| mark.seq <= pin)
+                            .is_some_and(|mark| mark.seq <= pin);
+                    let here = if reached {
+                        text.expire(writer, pin)?
+                    } else {
+                        0
+                    };
+                    (
+                        here,
+                        text.overrides.of(writer).next().is_some()
+                            || text.marks.of(writer).next().is_some(),
+                    )
                 }
-                Container::List(_) => true,
-                _ => false,
-            };
-            if !held {
-                continue;
-            }
-            let here = match &mut self.nodes[handle].body {
-                Container::Text(text) => text.expire(writer, pin)?,
-                Container::List(list) => list.expire(writer, pin)?,
-                _ => 0,
+                Container::List(list) => {
+                    let here = list.expire(writer, pin)?;
+                    (here, list.keeps(writer))
+                }
+                _ => (0, false),
             };
             if here > 0 {
-                self.nodes[handle].unsaved = true;
+                self.save(handle);
+            }
+            if !holds {
+                self.holding.remove(&(writer, handle), &(writer, handle));
             }
             gone += here;
         }
@@ -757,14 +815,22 @@ impl Field {
 
     /// A reclaim (§3.5): the fresh writer `to` takes `from`'s frame in every sequence container.
     pub fn reclaim(&mut self, from: Writer, to: Writer) {
-        for handle in 0..self.nodes.len() {
-            let node = &mut self.nodes[handle];
-            match &mut node.body {
+        for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
+            match &mut self.node(handle).body {
                 Container::Text(text) => text.reclaim(from, to),
                 Container::List(list) => list.reclaim(from, to),
                 _ => continue,
             }
-            node.unsaved = true;
+            self.save(handle);
+        }
+        let moved: Vec<u32> = self
+            .holding
+            .range((from, 0), (from, u32::MAX))
+            .map(|entry| entry.0 .1)
+            .collect();
+        self.holding.remove(&(from, 0), &(from, u32::MAX));
+        for handle in moved {
+            self.holding.insert((to, handle), ());
         }
     }
 
@@ -824,14 +890,16 @@ impl Field {
     ) -> Result<Vec<u8>, Error> {
         self.root(hashes)?;
         let mut entries = Vec::new();
-        for handle in 0..self.nodes.len() {
-            if !self.nodes[handle].unsaved {
+        let changed = Self::handles(&self.changed);
+        self.changed = Sorted::default();
+        for handle in changed {
+            if !self.held(handle).unsaved {
                 continue;
             }
-            let path = self.path(u32::try_from(handle).unwrap_or(u32::MAX));
-            let tag = self.tag(u32::try_from(handle).unwrap_or(u32::MAX));
+            let path = self.path(handle);
+            let tag = self.tag(handle);
             let next = &mut self.next;
-            let node = &mut self.nodes[handle];
+            let node = &mut self.nodes[handle as usize];
             node.unsaved = false;
             let mut data = value::Writer::new();
             data.byte(CONTAINER);
@@ -912,6 +980,9 @@ impl Field {
             items: Sorted::default(),
             next,
             directory,
+            history: Sorted::default(),
+            holding: Sorted::default(),
+            changed: Sorted::default(),
         };
         let entries = field.directory.all();
         let mut siblings = Vec::new();
@@ -952,7 +1023,35 @@ impl Field {
         }
         field.fill()?;
         field.directory.lean_out();
+        field.index();
         Ok(field)
+    }
+
+    /// File every sequence container an open finds holding history, and each writer whose
+    /// overrides or FIX 4 marks it holds.
+    fn index(&mut self) {
+        for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
+            let mut writers = BTreeSet::new();
+            match &self.held(handle).body {
+                Container::Text(text) => {
+                    writers.extend(text.overrides.iter().map(|held| held.writer));
+                    writers.extend(text.marks.iter().map(|mark| mark.writer));
+                }
+                Container::List(list) => {
+                    for sibling in list.siblings() {
+                        writers.extend(sibling.overrides.iter().map(|held| held.writer));
+                        writers.extend(sibling.marks.iter().map(|mark| mark.writer));
+                    }
+                }
+                _ => continue,
+            }
+            if !self.settled(handle) {
+                self.history.insert(handle, ());
+            }
+            for writer in writers {
+                self.holding.insert((writer, handle), ());
+            }
+        }
     }
 
     /// Give every map key's and list item's leaf the slot its pages left out, read off its

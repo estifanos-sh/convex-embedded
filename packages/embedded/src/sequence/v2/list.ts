@@ -1076,6 +1076,13 @@ export class List {
     return true;
   }
 
+  /** Whether any sibling list holds `writer`'s overrides or FIX 4 marks. */
+  keeps(writer: Writer): boolean {
+    return this.siblings().some(
+      (sibling) => sibling.overrides.of(writer).length > 0 || sibling.marks.of(writer).length > 0,
+    );
+  }
+
   /**
    * Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every sibling
    * list holding any.

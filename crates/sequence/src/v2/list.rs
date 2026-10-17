@@ -1473,6 +1473,15 @@ impl List {
         Ok(purged)
     }
 
+    /// Whether any sibling list holds `writer`'s overrides or FIX 4 marks.
+    #[must_use]
+    pub fn keeps(&self, writer: Writer) -> bool {
+        self.siblings().any(|sibling| {
+            sibling.overrides.of(writer).next().is_some()
+                || sibling.marks.of(writer).next().is_some()
+        })
+    }
+
     /// Clear `writer`'s overrides and FIX 4 marks its pin `pin` has reached (§3.5), in every
     /// sibling list holding any.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
