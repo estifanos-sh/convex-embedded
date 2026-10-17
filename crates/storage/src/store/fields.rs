@@ -274,7 +274,7 @@ impl Txn<'_> {
     }
 
     /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
-    /// text, for the search indexes over it (AGENTS.md "Search").
+    /// text, for the search indexes over it (docs/laws/search.md).
     fn index(
         &self,
         keys: &mut Keys<'_>,

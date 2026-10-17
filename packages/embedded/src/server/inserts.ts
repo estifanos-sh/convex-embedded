@@ -7,7 +7,7 @@ export interface Matched {
 }
 
 /**
- * The run wins on inserts (AGENTS.md "Settlement and durability"): within each table the device's
+ * The run wins on inserts (docs/laws/settlement.md): within each table the device's
  * inserts take the run's rows in order; a device insert left over names a row the deployment never
  * made, which its device drops, and a run row left over is the deployment's own, which reaches
  * every device by sync.

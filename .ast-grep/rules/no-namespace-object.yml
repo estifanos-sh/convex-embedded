@@ -5,7 +5,7 @@ message: An exported object literal with methods stands in for a class or for mo
 note: |
   Data is a record; behaviour is a class that owns state or is the type of real values. A decoder
   or derived view belongs to the class it derives from; a helper with no owning type is a plain
-  module function (AGENTS.md, Shape).
+  module function (docs/laws/shape.md).
 files:
   - packages/*/src/**/*.ts
 ignores:

@@ -4,7 +4,7 @@ import type { Sizes } from "./measure";
  * How much the field and file workloads write, from the environment `run.ts` sets: the
  * second audit's runs (10,000 keystrokes, a 50 MiB file read 20 times) unless it names others,
  * and 200 reads of a page of cards.
- * The list holds 8,192 items, the most an inline field's array may (AGENTS.md "Bounds"): one more
+ * The list holds 8,192 items, the most an inline field's array may (docs/laws/identity.md, Bounds): one more
  * is refused `limitExceeded`, as the law says.
  */
 export function linearSizes(env: Record<string, string | undefined>): Sizes {

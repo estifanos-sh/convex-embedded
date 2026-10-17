@@ -40,7 +40,7 @@ interface Wire {
 }
 
 /**
- * The `reclaim` product check: AGENTS.md "Retention and recovery" on the notes' plain text, against
+ * The `reclaim` product check: docs/laws/retention.md on the notes' plain text, against
  * the private backend `run.ts --venue backend` deployed the bench's application to. One device
  * (on the addon, in this process):
  *

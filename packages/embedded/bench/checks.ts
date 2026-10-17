@@ -69,7 +69,7 @@ import { Verdict } from "./verdict";
  * - `reclaim`: a device's store restored from an older copy of itself pushes under counters its
  *   copy already spent: the deployment answers it reclaimed, the device takes a fresh replica and
  *   pushes the rest, and nothing is lost or lands twice (`reclaim.ts`).
- * - `held`: AGENTS.md "Pages" (Held): a note never leaves the store while one watch hands it to
+ * - `held`: docs/laws/pages.md (Held): a note never leaves the store while one watch hands it to
  *   the next, nor while the device's own write to it is pending after its page drops it, and it
  *   leaves once that write settled and no held query lists it; the settlement of a write of a
  *   collaborative field alone carries its row, and a row the device inserted that the deployment's

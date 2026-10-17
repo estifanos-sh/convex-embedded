@@ -320,7 +320,7 @@ export class Writer<DM extends GenericDataModel>
   /**
    * Every collaborative field of the row: a mutation cannot run twice, so it builds each field of
    * a row it reads, and one no held page discloses is refused `EMBEDDED_FIELD_PENDING`
-   * (AGENTS.md "Disclosure").
+   * (docs/laws/disclosure.md).
    */
   protected override built(def: TableDef): readonly string[] {
     return mergeFields(def);
@@ -693,7 +693,7 @@ export class Writer<DM extends GenericDataModel>
 
   /**
    * The collaborative fields a write's read of its row builds: none, since a mutation builds no
-   * field of a row it only writes (AGENTS.md "Disclosure"), but each one nested in a plain value,
+   * field of a row it only writes (docs/laws/disclosure.md), but each one nested in a plain value,
    * which the row's plain value holds.
    */
   private blind(table: string): readonly string[] {

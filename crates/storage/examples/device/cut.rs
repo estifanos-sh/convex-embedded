@@ -1,4 +1,4 @@
-//! A store's files in memory, as a power cut leaves them (AGENTS.md "Settlement and durability"):
+//! A store's files in memory, as a power cut leaves them (docs/laws/settlement.md):
 //! each file's synced bytes plus any subset of its later writes. A `sync` makes every write before
 //! it durable, as `F_FULLFSYNC` does; an `order` closes an epoch, so a cut keeps every write of the
 //! epochs before the one it falls in, any subset of that epoch's and none after it. A `delete` is

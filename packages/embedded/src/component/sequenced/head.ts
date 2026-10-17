@@ -33,7 +33,7 @@ export const headFields = {
   rowId: v.optional(v.string()),
   name: v.optional(v.string()),
   /**
-   * A searched text's plain copy in its app row (AGENTS.md "Search"): the handle of the app's
+   * A searched text's plain copy in its app row (docs/laws/search.md): the handle of the app's
    * generated internal mutation that writes it, and the row and field it writes, which each
    * batch that moves the text calls in its own transaction.
    */

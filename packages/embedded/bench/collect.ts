@@ -34,7 +34,7 @@ interface Shape {
 }
 
 /**
- * The `collect` product check: AGENTS.md's Row deletion and "Retention and recovery" laws for a
+ * The `collect` product check: the Row deletion (docs/laws/identity.md) and retention (docs/laws/retention.md) laws for a
  * deleted row's fields, against the private backend `run.ts --venue backend` deployed the
  * bench's application to. One device (on the addon, in this process) holds `NOTES` hosted notes
  * whole, so it pins every field of each, and writes into each one's rich text, plain text and

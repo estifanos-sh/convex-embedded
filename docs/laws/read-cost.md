@@ -1,0 +1,14 @@
+# Read cost laws
+
+A collaborative field is read whole, as Convex reads a column: a read costs the value it returns
+and a logarithmic factor, never the field's hidden or deleted history. On the device every field is
+held on the v2 engine as the pages of its canonical version under a generation
+(`crates/storage/src/fields`, `paged.rs`), and a mutation's overlay folds the pending records on in
+memory. A decoded field is a cache over its pages, as a block is: the device holds both within one
+budget, the block cache's (8 MiB on a phone and in the browser, 32 MiB elsewhere), least recently
+used first, and a field that leaves is read again from its pages; one with a record pending or a
+snapshot installing never leaves, and the one in use stays even alone past the budget. On the
+deployment a hosted read reads a text's view pages at the head and any other kind's rendered value
+from its rope ("App tables and the component"), and a mutation's run its `B` ("Fields"). A rich
+text's marks are a view tree of runs beside its text's, so a read of one renders the runs it
+returns and no mark history.

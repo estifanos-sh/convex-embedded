@@ -1,5 +1,5 @@
 /**
- * The write law (AGENTS.md, "Fields"): the edits a written value authors against its base, per
+ * The write law (docs/laws/fields.md): the edits a written value authors against its base, per
  * kind, for the device's record and the deployment's compile alike, so model A compares bytes.
  * A list of plain values is its own identity: the k-th written occurrence of a value is the k-th
  * the base holds (by Convex's index key), then the list law runs over them. A written value that

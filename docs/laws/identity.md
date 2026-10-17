@@ -1,0 +1,189 @@
+# Identity and lifecycle laws
+
+Ids are opaque and scoped to one field. A writer is a namespace byte and a 16-byte author: `0x01` a
+replica's, `0x02` the deployment's. A scalar, list item or tree node is its writer and that
+writer's clock (`Id`), minted in order from the record's `clock`; a path names a nested container
+for its life: a map key, or a list item or tree node. Every op carries the ids it expects (an
+insert's left neighbour, a delete's, mark's or unplace's first and last), and applies only where
+they hold, so no op lands by position alone.
+
+- Containers: a document's nested containers are its schema's, made with the field; a list item's
+  or tree node's is made by the op that places the item, under its id, and kept for the field's
+  life, its item retracted or not.
+- Mismatch: an op whose expected ids do not hold where it applies, or an edit naming a container
+  or item the state does not hold, is `EMBEDDED_INVARIANT` (`Error::Mismatch`). On the device a
+  feed page that does not hold writes nothing and installs a snapshot instead; on the deployment
+  a batch that throws places nothing and its field runs again half as large, down to the one
+  record, which stays queued with every record of its field behind it (`Driver`).
+- Lineage: a field is named for its life by its `fieldRef`,
+  `H(field-lineage-key, 0x00 ‖ lp(lp(table) ‖ lp(lineage) ‖ lp(field)))`, where the row's lineage is the id the replica that inserted it
+  offline minted for it, else its hosted id. A replica that inserts a row names its fields itself,
+  in the commit that inserts it; any other field it holds only once a page discloses it, under the
+  name the page gives. A `fieldRef` has no aliases; the writer aliases a reclaim adds live inside a
+  field's state ("Retention and recovery").
+- Row lineage: an id inside a collaborative value (a `v.id` its validator declares, in a cell, a
+  list, a set, a nested object, or a tree node's `children`) is written into the record's bytes as
+  the row's lineage id: the id the replica that inserted the row offline minted for it, else its
+  hosted id. Bytes never change after authoring. The replay carries each insert's minted id, the
+  deployment records it beside the hosted row it inserts, and every pull discloses it, so a
+  pulling replica adopts it as the row's local id. Each side renders a collaborative value through
+  its own ids: the deployment maps lineage ids to hosted ids before a handler reads them, and
+  compiles the hosted ids a handler writes back to lineage ids before it compiles or authors a
+  record, so a replay's compile and the device's bytes agree; a device renders a hosted lineage id
+  as the id a pull gives that row, and authors it back as the hosted id. A lineage id no replay has
+  inserted yet stays as it is in what the deployment renders, and is never refused: a device's
+  replays run in order, so the replay that inserts a row it names always runs first.
+- Owner: a replica writes every field as one writer, `0x01 ‖ H(author, lp(replicaId))` cut to 16
+  bytes (`Writer::replica`), which names no deployment, so a store authors before it learns one: its
+  one counter numbers its records and its one clock names the scalars and items they mint, across
+  its fields. The deployment's writers (`0x02`) name Head outcomes and hosted writes, and no replica
+  writes as one. A replica's owner is its root, the replica id its partition was first minted
+  with, which a reclaim's fresh replica id keeps (`ReplicaRecord`, `Replica::root`); a push
+  carries both ids (`replicaId`, `replicaRoot`). The first insert under an id prefix binds the
+  prefix to the owner of the replica that inserted it (`minters`), and a replay claiming an id
+  under another owner's prefix, a lineage another row holds, or a counter another row holds, is
+  `EMBEDDED_INVALID_ARGUMENT`. So a reclaim leaves every prefix authoring: a record it moves to
+  the fresh writer inserts under the prefixes its replica already holds. Two signed-out replicas
+  never share a writer or an owner.
+- Field scope: a record names each field it writes (its `fieldRef`), and one record writes
+  several fields under one counter. A feed or a snapshot answers one field: the device applies an
+  entry only to the field whose feed delivered it, checks every op's expected ids and the field's
+  root after each answer page, and installs a snapshot of a field whose page does not hold. Only a
+  batch's last entry carries the field's root (one log page a batch, one root a page): a feed
+  answers whole log pages, so every answer page ends at an entry that carries one, and a page
+  whose last entry the device applied carries none is a page that does not hold.
+- Identity partition: a device keeps one partition per authenticated user and one signed out,
+  each a replica of its own (its `replicaId`, rows, id mappings and copy of every field). Signing
+  in, switching user or signing out moves the device to that user's partition and leaves the
+  others as they were. Each partition holds its own copy of every field it reads and authors its
+  records under its own replica's writer, so a record any partition pushes reaches every partition
+  that reads its field through the field's feed, and every partition converges with the
+  deployment. Resetting a partition drops its fields and records with its rows.
+- Partition switch: a mid-session `client.auth.set` or `clear` that moves the store to another
+  partition leaves the client as an open on that partition would. Every watch and page re-reads
+  that partition's rows, and nothing of the partition it left (rows, results, fields) is
+  served. Replication restarts there: a replication session authenticates with the one token
+  provider it started under, so an auth change starts a new session, and a session that moved the
+  partition is replaced by one started on it (its replica, pulls and pushes). A write the left
+  partition holds unpushed stays with it and lands once, under the identity it was made under.
+  An application holding state across the move (an open document) drops it when the move is
+  accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as
+  is withdrawn the moment either is called, so every local query, mutation, action and upload
+  waits, and every watch reads loading, until the next identity is admitted, and none runs as
+  the identity it replaced or in that identity's partition. `clear` admits signed out at once, its
+  partition known offline. `set` admits the identity the deployment negotiates for the new
+  provider, in a session started under it, which moves the store to that identity's partition;
+  before that answer, the identity the store already holds is admitted only when the provider's
+  token names its issuer and subject (Convex's `tokenIdentifier`), read from the token unverified
+  and never used to enter a partition, so a start or token refresh under the same user runs
+  offline while any other provider waits for the deployment, however long that is. Until the
+  application first calls `set` or `clear`, the client runs as the identity the store last
+  accepted, and a store holding a signed-in identity starts no replication session, on every host,
+  since a session with no provider would sign it out; a signed-out store replicates at once. With no deployment configured, a provider naming any other identity refuses every
+  call `EMBEDDED_OFFLINE`. `onChange` reports as Convex's `setAuth` does, once per provider:
+  `true` when an identity is admitted, `false` when the provider names no one (a null token,
+  then a null forced refresh, which signs the device out) or the deployment refuses its token
+  (after Convex's two fresh-token confirmation attempts the session runs unauthenticated, and the
+  identity it negotiates is signed out); a provider waiting for the deployment reports nothing.
+  A replication session is bound to the partition it found on its first store job, or the one its
+  own identity negotiation moved the store to, and none of its store jobs runs once anything else
+  moved the store (`Fenced`, `crates/remote/src/store.rs`), so it never pushes, uploads or pulls
+  one partition's data under another identity's token. The runtime answers a call or watch only
+  while its store stands in the partition of the identity it was made as: a call waits, and a
+  watch neither runs nor answers, until it does. Every entry point is fenced the same way, each check and the
+  store work it guards in one store-queue operation: an upload (its URL keeps the partition it
+  was minted in, and a move spends every URL of the partition left and revokes its files' object
+  URLs), devtools' rows, a local action's `runMutation`, `runQuery`, `ctx.storage` and
+  `ctx.scheduler` (fenced to the partition the action began in), and a scheduled job, whose run,
+  completion and failure are fenced to the partition it was leased in; a query or watch run that
+  spans a move is read again. The tabs of one origin share one store and so
+  one partition: the session takes its tokens from the page that last installed or cleared a
+  provider (its `claim`), or, once that page is gone, another replicating page; a session no page
+  has claimed starts only while the store stands signed out, so a leader never authenticates the
+  shared store as its own page's identity. A claim ranks within a leader's term (`Standing`):
+  `fresh` (a `set` or `clear`, or the page whose claim held the session before a failover or
+  before its worker was replaced) always takes the session, `held` (a page re-asserting, once the
+  page that held it went with the old leader, the identity the store holds) takes it from a
+  standby, and `standby` (a page whose identity the store left, offering itself then, or the page
+  a departing holder hands the session to) only from another standby. A holder that leaves or
+  stops replicating takes its standing with it in the step that hands the session to its
+  successor, so no claim of a page that is gone outranks one that is not, and a holder
+  re-claiming keeps the higher of its standings; so after a failover the
+  latest claimant, or a page of the identity it left the store in, holds the session again, and
+  a page that attaches learns the partition and the session's page as an attached one did. Every
+  move of the partition reaches every page, and a page that has installed or cleared a provider runs only
+  while the store holds its own identity (its token's, or signed out), waiting with its watches
+  loading otherwise, so no tab is served another identity's data. In the browser
+  the worker's session takes its tokens from the page: each `set` and `clear` installs a new
+  token provider, a session is bound to the provider of its first token, and the page refuses it
+  any later provider's, so it never authenticates past an identity change and restarts under the
+  new provider instead.
+- Row deletion: deleting a row detaches its fields, leaving them to nothing that reads them: no
+  query reaches them through the row, and a replay that writes one fails as Convex's `patch` of a
+  missing document does, settling its record `rejected`. A revision that can restore the row
+  holds its values, never its fields' documents. The mutation that deletes the row hands its
+  fields to the component (`sequencer.detach`), which collects each one whole ("Retention and
+  recovery"). Values in other rows that name it are application data and never cascade.
+- References: a device has one id system. Every id a device's query or mutation sees or stores
+  is the device's id for that row or file. A hosted row lands with each id its table's validator
+  types `v.id` (nested in objects, arrays, records and unions, `_storage` ids alike) rewritten to
+  the local id of the row or file it names, so an index, search filter or page over a reference
+  matches by local id. An id whose row or file the device does not hold yet lands as a stable
+  alias, recorded as that hosted id's mapping, and the row adopts it when it arrives. A push names
+  hosted ids: a replay's arguments, after-images and read rows are bound at dispatch,
+  each local id mapped to its hosted id.
+  Localizing a row costs the references it holds, never the size of a table. A row the device wrote stays held by its write until it settles, and then until every held page has answered after the deployment committed it (an answer at the same time is no proof it was read after), and from then only while a held query lists it, so a row another device deletes before any of this device's pages lists it still leaves. A device's delete
+  never erases the hosted id its row maps to: a settlement that maps the row while the deleting
+  mutation runs is kept, so a later replay naming the row still binds to it.
+- Bounds: a collaborative value a write leaves holds at most 1024 fields per object, 8192 items
+  per array, and 1 MiB of JSON as it will render (`fits`, list items and tree nodes with the `_id`
+  and `children` they render with, measured alike in both languages as the text the wire carries,
+  `JSON.stringify(convexToJson(value))`: an int64 `{"$integer":…}`, bytes `{"$bytes":…}`, a
+  float JSON has no number for `{"$float":…}`; `crates/sequence/src/fits.rs`,
+  `src/sequence/fits.ts`); the write law measures it before it authors (`Fits`), so a write that
+  would cross one is `limitExceeded` and lands nothing, in a device's mutation and in the
+  deployment's compile of its run alike. Only a write is measured: a value concurrent writes merge
+  past a bound, each within it, renders as merged. A record whose counter or clock would pass
+  2^53 − 1, which the deployment holds exactly, is `limitExceeded` too. A record's write of a field is logged as one row of its batch's log page, one Convex document: its entry (the ops placed, none larger than the edits they place) and its edits, a text's inserted text held once, in the entry, and read back from it wherever the record form is replayed. A write whose row, measured Convex's way with every key and envelope a row takes, could pass `documentBytes` on a page of its own is `limitExceeded` with nothing written, checked by one function in each language (`Logged`, `crates/sequence/src/logged.rs`, `src/sequence/logged.ts`) when the device authors the record and when the deployment compiles a run or a hosted write, so it binds before `fits` at the edge (a plain text of ASCII passes up to 1,048,075 characters). A batch places records while its log page stays within `documentBytes` and the next record waits for the next batch; the runs its drops take are cut to the room left; and a first record whose placed row still passes it, which only an interval a placement splits can cause, is refused as a Head that writes nothing (D12). A feed answers whole log pages, the first always, and a next one while twice its page's bytes keep the answer within a function's 16 MiB result (`functionResultBytes`). A row is one Convex document, held to Convex's own document
+  limits measured Convex's way (`fits` is the projection's bound alone): its size by convex-js
+  `getDocumentSize` and convex-backend `size.rs` (a scalar's marker, 9 bytes a number or int64,
+  text and bytes their length plus 2, each field its UTF-8 name plus 1), with `_creationTime` and
+  the `_id` the deployment gives the row, at most 1 MiB (`src/lib/size.ts`, and the binding's
+  `sized` in Rust, which agree). Every hosted id of one table has its table number's length (31
+  to 37 characters, `lib/table.ts`). A device reads it off the rows the deployment answers: a
+  page or settlement carrying a row of the table at snapshot `at` shows the length of the
+  incarnation live then, and the device keeps the length the latest snapshot showed and measures
+  that table's rows with it, offline included (`Hosted::length`), so it learns numbers for exactly
+  the tables it touches and no handshake reads one per table. A row of an earlier snapshot (an
+  older page staged late) never replaces it, and a reference, which may outlive the incarnation
+  it names, never counts, so a table the deployment deletes and recreates under another number
+  is measured exactly from the first answer that carries one of its new rows. Before any, and for
+  a device table, a row is measured with the shortest id, which never refuses what the deployment
+  accepts.
+  A hosted insert reads its table's first row when the bound depends on it; at most 1,024
+  top-level
+  fields with `_id` and `_creationTime` among them; no other top-level field starting with `_`;
+  and 16 levels of nesting, where any other value (a function's arguments, inside their one array,
+  and its return) holds 64. Every object key follows convex-js `validateObjectField` (at most 1,024
+  characters, no leading `$`, non-control ASCII). A device write or a hosted replicated mutation
+  whose row crosses one is `EMBEDDED_INVALID_ARGUMENT` with Convex's text and writes nothing,
+  instead of failing untyped at the deployment's commit.
+  A transaction is bounded by Convex's own limits and nothing else: a replay, a hosted replicated
+  mutation or a replicated query that would cross one (documents scanned, data read, index ranges
+  read, documents written, data written; https://docs.convex.dev/production/state/limits) is
+  refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text for the limit, before
+  Convex fails it untyped, whether the handler crosses it or the compile and placement after it
+  do (a hosted mutation's limit is its whole transaction's). A replay runs under what its push has
+  left less what settling a refusal spends (`Meter.SETTLE`, `component/meter.ts`, which reads
+  Convex's `getTransactionMetrics`), so a first record that crosses one settles refused there, its
+  device archives it as a `rejected` revision, and it is never retried; a later one ends the call
+  at a record boundary ("Settlement and durability"). A device's own run of any query
+  or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
+  to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
+  counts them (`runtime/meter.ts`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
+  Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
+  Convex's refusal text (`lib/limit.ts`).
+- Widths: a writer is a namespace byte and a 16-byte author (17 bytes); a record is its writer
+  and the replica's counter, and a scalar, list item or tree node its writer and the replica's
+  clock (25 bytes each), with no ordinal or offset. A list item's or tree node's `_id` is its 25
+  bytes, base64url without padding: opaque, and written back only as it was read.

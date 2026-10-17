@@ -9,7 +9,7 @@ const SCHEMA_SPECIFIER_EXTENSION = /\.([mc]?)(?:tsx?|jsx?)$/;
 /**
  * The checked-in modules the bundler generates for one bundle, beside the application entrypoint:
  * the Embedded contract, rendered from its manifest, and the internal mutation that writes a
- * searched collaborative text's copy into its row (AGENTS.md "Search"), a Convex module of its own
+ * searched collaborative text's copy into its row (docs/laws/search.md), a Convex module of its own
  * so the deployment registers it.
  */
 export class Generated {

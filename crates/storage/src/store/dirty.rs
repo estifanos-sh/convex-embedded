@@ -198,8 +198,8 @@ impl Txn<'_> {
     }
 
     /// Rewrites each `v.id` the table declares inside a collaborative value from the row's
-    /// lineage id, as the group holds it, to this replica's id for the row (AGENTS.md, "Row
-    /// lineage"). An id this replica minted, or one it adopted from a pull, is its own; a hosted
+    /// lineage id, as the group holds it, to this replica's id for the row (docs/laws/identity.md,
+    /// Row lineage). An id this replica minted, or one it adopted from a pull, is its own; a hosted
     /// id names the row this replica holds under it, or the id it would give the row on pull.
     pub(super) fn localize_ids(
         &self,

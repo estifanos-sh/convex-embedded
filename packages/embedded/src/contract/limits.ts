@@ -10,7 +10,7 @@ export const LIMITS_DECLARATION = {
    * and `MAX_DOCUMENT_NESTING`, `value/src/lib.rs` `MAX_NESTING`, `MAX_OBJECT_FIELDS`,
    * `MAX_ARRAY_LEN`, convex-js `validateObjectField`, `identifier.rs` `MAX_IDENTIFIER_LEN`), and
    * the lengths a hosted id takes (`lib/table.ts`). A merge field's projection fits the same
-   * document bounds alone (AGENTS.md, "Bounds").
+   * document bounds alone (docs/laws/identity.md, Bounds).
    */
   documentBytes: 1_048_576,
   documentNesting: 16,

@@ -1,0 +1,173 @@
+# Retention and recovery
+
+A collaborative field is sequenced (protocol §4.2): a push decides each record and queues it
+(`queue`, beside the immutable `records` row), and one driver action, started by a push's wake (one
+a call: its first record to queue a write schedules it for every record the call commits) and
+running under a term (`Driver`, `component/sequenced/driver.ts`), places every field's queue in
+batches: a query lists every queue at once (a snapshot read that meets no push), each field with
+records and no batch running starts one, and each batch is one transaction that places its records
+at the head, each merged on its writer's branch, writes one immutable log page, the field's own
+state and its head row once for the batch, and deletes the replica records below a release point
+its records carried ("App tables and the component"). The driver stops only by clearing its row under its
+term, then lists once more, and resumes for a record queued before its stop; a record queued after
+it wakes a fresh driver. A push's first read-ahead reads on its snapshot, so a batch meets a push
+only by moving a floor past the oldest version a record's `B` stands on, or under a later read-ahead
+segment or `ahead`, which read in the push's transaction what the call's own records wrote.
+The bounds the driver and its answers keep are declared protocol bounds (`LIMITS`:
+`sequencerBatch`, `sequencerListing`, `sequencerRelay`, `snapshotPages`, `snapshotBytes`,
+`copyRebase`, `copySpan`); everything else is metered against Convex's own limits (`Meter`).
+
+Each batch writes its field's version, once for the batch: the pages its placements changed, as
+new rows of their positions at its seq, one `versions` row, one log page, the head row, and one
+retirement entry naming the page rows (and a text's `ids` rows) the version replaced; nothing
+written is changed again, so a later push reads its `B` from documents a batch only adds to past
+its head. A text's batch places on its order and view (`component/sequenced/place.ts`), any other
+kind's on its v2 `Field` opened whole (`composite.ts`, `Kinds.write`), a hosted write the same in its
+own transaction. A field keeps the newest version at or below its floor and everything past it, so
+canonical state at every seq from the floor up is built: the floor is the lowest of its pins, its open snapshots' seqs and its queued records'
+`needs` (the oldest seq a placement reads), and never moves down. A field's floor is a row of its
+own (`floors`), which only a batch and the floor pass write: the pass (`sequencer.floor`) runs on an
+event that may let the floor move with no batch to move it (a pin released, a hold closed, a hosted
+write) and writes nothing while a record of the field is queued, so no hosted write or push meets
+the floor. A batch reads the queue only below where the pins and holds let its floor go, since a
+pinned replica's records need nothing below its pin, so a push of one meets no batch's floor read.
+A field's collection below a floor runs in metered slices of its own (`sequencer.collect`,
+`component/sequenced/sweeps.ts`), one sweep a field at a time: a floor move starts one unless one
+owns the field (its `sweeps` row, standing from its scheduling through its last slice), and the
+last slice reads the floor again and carries on below one moved since. A slice reads no head, pin
+or queue: the rows
+the retirement entries at or below the floor's version name, then those entries, the versions and
+log pages below it, and the fold cursors standing below the floor. A row a version replaced is read
+by no version from that one on, so collection never takes a row a retained version reads.
+
+Inside a text, a list or a tree, collection is a causal event (`component/sequenced/drops.ts`,
+`sequence/v2/collect.ts`). When a batch moves the floor, every writer's overrides and marks at or
+below it expire, and a tombstone whose delete and `named` watermark the floor has passed, and that
+no queued record names (`named`: an insert's origins and a range's ends, filed when the record is
+queued and unfiled when it is placed), is dropped by an entry of the deployment's writer at its own
+seq, which takes it out of every view from that seq on, on every replica. A record standing below
+the drop reads through it: its right origin is the first placement after it that no drop took out.
+A dropped run's bytes are purged once the floor has passed its drop and its `named` watermark (the
+newest seq a placement made it readable at as an origin, or as a tombstone in the gap an insertion
+point opens), unless an override carries or names it: the items it parents take its place under its
+parent, and no origin naming it is rewritten. A device applies drops from its feed and purges on
+its own events, once no pending record of its own stands below; when either side purges changes
+no result.
+
+A deleted row's fields are collected whole (`detached`, `component/sequenced/detached.ts`): each
+field its row's deletion detached is deleted by a pass of its own, its head first, so every path
+that finds a field by its head reads it as gone from the first slice, then its floor, log,
+versions, standing tracks, fold cursors, id index, pages and retirement entries, the ids its queued records named,
+rendered rope, and its hosted writer's admission row. Each
+slice is one mutation, bounded by its meter, that schedules the next with `ctx.scheduler`; nothing
+collects them from a caller. The pass never runs while a pin or a snapshot hold of the field
+stands or a record of it waits in the queue: it waits, with nothing scheduled, for the event that
+ends the last of them (a pin released, a hold closed, a batch placed), never for time. A revision
+holds its row's values, never a field's documents, and a restore writes them over a row that
+stands, which a deleted row does not, so no revision holds a deleted row's fields back, and every
+revision of the row is kept ("Settlement and durability", Retention). The row's lineage
+(`insertions`, `mints`) is kept, so no later row claims it.
+
+A replica pins each field its device holds (`pins`, `component/sequenced/pins.ts`): every push
+carries, for each field whose pin the deployment holds otherwise, the lowest floor among the
+device's unresolved records of the field (a record's floor is its base, and a text record's the
+lowest base among its writer's records pending when it was authored, which its `B` folds) and the
+lowest floor a queued mutation's read of it folds (its envelope's `bases`: the lowest pin of the
+field's pending records when it ran, held until the mutation is answered, whether or not those
+records resolved on the device since), or the seq it holds the field at when it has none, so no
+record the device may still push, offline or behind a slow push, stands below it. The pins are a table of their own that only the replica's
+pushes write, and a batch reads them only below where its floor would move, so no push meets a
+batch. A pin moves only up, and only by an event, never by
+time: its device raises it once the feed's `kept` (the oldest seq the field keeps but for pins)
+passes it, a field leaving the device releases it, and every pin of a replica that will never push
+again goes with it: one a push of whose writer is answered `reclaimed` or `acked`, and one its device retired
+(a cleared store), whose removal (`rows.remove`) the device sends from the store's record of the
+replicas it left, kept until the deployment takes it, so a retired replica's pins never hold a
+floor. A first pin shows the capability a page or feed handed the device, so a replica pins only
+what was disclosed to it; a push takes up as many pins as half of what it has left holds and
+answers each, in order: taken, or a first pin refused for its capability (`EMBEDDED_INVALID_ARGUMENT`
+with its `CAPABILITY_CODES` refusal), which pins nothing; the device carries the rest again. The
+device keeps only the pins the deployment took, in its store (`FieldPins`), so a reopened replica
+raises or releases a pin of a field it no longer holds, and no pin stays behind its replica; a
+replica the store takes on (a clear, a partition move) holds none of another's and pins every field
+it holds. A refused first pin is held nowhere: as a refused feed read does, its device reads the
+pages that disclose the field again and pins it once one discloses it under another capability. A
+pin covers the branch a later `B` loads: each of the device's pending records holds it at its
+floor, the lowest of its own base and the floors of the records pending when it was authored, which
+its `B` places at those floors (the device's `floor`, the deployment's `Folds.resume`), so no
+record a pending record's `B` folds falls below the pin. An offline replica so holds the floor where
+it left it: the field keeps every version, page and log entry written past its pin until it
+returns. A `B` reads its writer's own records from their rows, kept while a record its device may
+still send names them, never the other writers' entries between them, and a batch places a
+writer's consecutive records on one branch, replaying the log past the branch's floor once. A
+branch never loads below the floor: a writer's entry standing on an older base, or a record whose
+pin was released or never landed, stands on the floor's state, so a device naming its pending
+records wrongly changes only its own outcome, never what the sequencer can place. A snapshot hold
+(`snapshots`) pins its version's rows, and is ended by an event, never a timer: its device's
+`close`, its next `open`, or a reset.
+
+The device holds one lineage per field (`crates/storage/src/fields`): its canonical version, the
+shared tree its feed builds with its replica's own unexpired overrides and marks, verified per answer
+page (each op's expected ids, then the root); and its own pending records, each its resolved edits
+on its base and the records before it, folded on in memory into the overlay a handler reads. A
+field of every kind is stored as one checkpoint of its canonical version (its pages and tops, under
+the field's generation, `paged.rs`) and the steps past it (`[FieldSteps]`, `fields/steps.rs`): each
+answer page's entries as they changed the canonical version (another writer's ops by id, an own
+record or Head with the placing and mint it was placed with) and the pin its expiry and purge ran
+at, which an open replays on the checkpoint. A new checkpoint is written once the steps since the
+last weigh as much as it wrote, so an answer page stores what its entries changed, never the pages
+they dirty, and an open replays at most one checkpoint's weight. It installs a snapshot page by
+page under the field's next generation and swaps it in once the root checks, carrying its pending
+records over (the ones the open holds leave, the rest are authored again on the snapshot); a
+snapshot's switch or a reclaim writes a checkpoint. A pending record's after-image is rendered only
+when an archive asks for it, from the checkpoint its version stood on and the steps through that
+version, one replay serving every record authored on it; that checkpoint's pages and steps stay
+until no such record names it.
+
+A revision restore is a write, never a reinstated history: a revision holds values, a restore
+patches them over the row as the restoring mutation's record, and the field's log keeps every
+entry that ever landed. Nothing a revision carries is placed as a record of its own.
+
+A replica restored from an older copy of its store can push below its reclaimed sequence; that push
+is refused as `EMBEDDED_REPLAY_RECLAIMED`, and the replica settles those records as rejected, takes
+a fresh `replicaId`, and pushes the rest. Precisely (`driver/dispatch.rs` `reclaim`,
+`store/fields.rs` `fields_rotate`), each record the copy holds unresolved under the old writer ends
+one way, and none is lost or pushed twice:
+
+- At or below the counter the deployment settled the replica through (`readyThrough`), a record
+  is sent under the old writer until it is answered: a receipt when the copy pushed it as this store
+  holds it (its true outcome, settled as any answer), and otherwise `reclaimed`, or `acked` once
+  its receipt retired, both `EMBEDDED_REPLAY_RECLAIMED`: settled rejected, its write archived as a
+  `rejected` revision, never sent again. The counter is marked on the replica in the store
+  (`reclaimed`), so a restart before the rotation still takes it.
+- Past it, a record the batch carried is answered `out-of-order` and is not settled; one the batch
+  did not carry is held. Once none at or below the counter is unanswered and no record a push
+  answered awaits its entries (only the writer that pushed it takes them as its own), the store
+  takes a fresh replica in one transaction (`Replica::rotate`): a fresh id under the root it keeps
+  (`ReplicaRecord`), the writer that id derives, and every unresolved record moved to it, its clocks
+  kept, each id it minted renamed to the fresh writer's in the record and in its fields' pending
+  state, and held for the next batch. The device keeps counting its records where it was; the wire
+  counts the fresh writer's from 0 (`Replica.base`, the counter of its first record, which a push,
+  a snapshot's `pending` and `held`, and a feed's entries of the writer are translated by). A
+  moved record whose renamed ids resolve otherwise on its `B` on the deployment settles Head: the
+  deployment's run of its handler stands and its after-image is archived.
+- The fresh writer takes the old one's frame, and no run moves. A field's reclaims are a map from
+  each retired writer to the writer holding its frame now (`Aliases`, `sequence/v2/aliases.ts`,
+  `crates/sequence/src/v2/aliases.rs`), resolved as each pair is added, so a chain of reclaims is
+  one lookup; every own-run test reads a run's author through it, and a version's tops carry it, so
+  the head, every version and snapshot, and the device's canonical version hold the same. The
+  retired writer's overrides and marks become the fresh writer's. The device adds its pair in the
+  rotation's transaction; the deployment adds it to the head at the first batch placing a record
+  of the fresh writer, and to every `B` of it, from the writers its root pushed as before
+  (`ancestry`, filed by each writer's first admitted push). A reclaim costs its overrides, marks and
+  pairs, never the order.
+- The replica it left is retired: the rows lane opens every page again under the fresh one and asks
+  the deployment to remove the old one's pages, holders and pins (`rows.remove`, which the
+  deployment also starts at the answer). The store holds no pin of the fresh replica (`FieldPins`
+  cleared), so the push lane pins every field it holds again.
+
+Until the answer, the device cannot tell its own record from the copy's under the same writer and
+counter, so a feed page holding an entry of the replica's writer for a record its push has not
+answered waits unread (`Fed::Wait`), and a snapshot whose `pending` would name one is not opened,
+until the push answers it; the push lane sends meanwhile, whatever records await their entries.
+Two live copies of one store each rotate on their first reclaimed answer.

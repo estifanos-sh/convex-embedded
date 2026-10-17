@@ -75,7 +75,7 @@ type Report =
   | { done: "failed"; error: string };
 
 /**
- * The `files` product check (AGENTS.md "Files"), on three devices, each a process of its own on
+ * The `files` product check (docs/laws/files.md), on three devices, each a process of its own on
  * the addon, against the private backend `run.ts --venue backend` deployed the bench's
  * application to (`linear/convex/attachments.ts`).
  *

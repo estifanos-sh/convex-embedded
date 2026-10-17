@@ -4,7 +4,7 @@ import type { Installation } from "./installation";
 import type { Written } from "./writes";
 
 /**
- * Where a searched collaborative text's plain copy goes (AGENTS.md "Search"): the application's
+ * Where a searched collaborative text's plain copy goes (docs/laws/search.md): the application's
  * generated internal mutation (`bundler/generated.ts`), the module the bundler writes beside its
  * schema, and the row and field it writes. The component's sequencer writes the copy through its
  * handle in each batch that moves the text, so a field takes it when it starts.

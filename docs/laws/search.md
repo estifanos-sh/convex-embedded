@@ -1,0 +1,107 @@
+# Search
+
+A `searchIndex` on a replicated or local table is kept by the device store as well as by the
+deployment, and the device answers `withSearchIndex` with Convex's own algorithm, over the rows it
+holds. The algorithm is read from convex-backend at `306d92ae7c6dd52069ada3cf191f3688895a34a9`
+(`crates/search/src/{constants,lib,query,aggregation,convex_query}.rs`,
+`searcher/searcher.rs`, `memory_index/{mod,term_table,term_list}.rs`,
+`crates/database/src/query/search_query.rs`) and get-convex/tantivy at
+`2bb95afa29cc2ac94e303ea68ca4e16222d8e777` (`tokenizer/{simple_tokenizer,remove_long,
+lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
+
+- Terms (`convex_en`): a field's text splits at every character that is not alphanumeric
+  (`char::is_alphanumeric`); a token of 32 UTF-8 bytes or more is dropped before lowercasing
+  (`RemoveLongFilter` keeps `len < 32`); each character is lowercased alone, so `Σ` folds to `σ`
+  wherever it stands. Every row of the table is in the index, a row whose field holds no string
+  with no tokens.
+- Query: its first 16 tokens, repeats kept. Each token matches the term it spells, and the last
+  also every longer term it prefixes. The index terms scored are chosen as Convex's
+  `TokenMatchAggregator` chooses them: every spelled term some row holds and every filter term,
+  then the terms the last token prefixes in byte order, until 64 distinct terms. A spelled term
+  weighs 1 and a term only the prefix reaches weighs 0.5. There is no typo tolerance. An empty
+  query matches nothing.
+- Match: a row matches when it holds a scored term and every `eq` filter holds (`undefined`
+  names a missing field); at most 8 filters.
+- Rank: Tantivy's `Bm25Weight` in `f32`: per scored term `idf × 2.2 × weight × tf / (tf + 1.2 ×
+(0.25 + 0.75 × norm / avg))`, `idf = ln(1 + (N − df + 0.5) / (df + 0.5))`, where `N` counts
+  every row, `avg` their tokens over `N`, `df` every row holding the term whatever the filters,
+  and `norm` the row's token count rounded down to what a one-byte field norm encodes (exact to
+  40). A row's score sums its terms in byte order. Rows order by score, then the newer row, then
+  the greater internal id (a deployment id's sixteen bytes; an id minted offline orders below
+  every deployment id).
+- Results: a search ranks its first 1024 rows (`MAX_CANDIDATE_REVISIONS`). A read from the start
+  that asks past the 1024th fails `EMBEDDED_INVALID_ARGUMENT` with Convex's
+  `SearchQueryScannedTooManyDocumentsError` text, whether or not more rows match; a page past a
+  cursor ends at the last of them. `order` on a search is refused. A page's cursor is the last
+  row's (score, creation time, id); pages chained by `continueCursor` tile the answer while the
+  table is unchanged, and a write between pages moves the statistics every score reads.
+- Consistency: postings are written in the commit that writes the row, merged by the engine's own
+  compaction, and never rebuilt on open. A mutation's search reads its own staged writes as a query
+  run after it commits would, as Convex's `TransactionTextSnapshot` does. Every answer is one
+  store state's: the ranking reads the bodies of the rows it was asked for in the same read, and
+  each later chunk of twice as many reads its bodies only while the store stands at the version the
+  ranking read (the engine's commit count, `Engine::version`; the engine keeps no older state to
+  read). A chunk the store moved under ranks again with every body up to it and carries on only when
+  the rows already taken stand as they were; otherwise a query that has handed none to its handler
+  starts over on the new ranking, and one that has runs again (`Disclosure.stale`), answering
+  nothing. A mutation cannot run twice, so it holds the store's gate for its run (`store.gate`,
+  `crates/storage/src/store/views/gate.rs`), taken behind every job already posted (on the
+  calling thread when none is queued or running, under the serving lock every store job runs
+  under, `storage::Jobs::behind`; else as a store job) and before its handler's first read, since its reads answer on the calling thread from the last
+  commit and a job still running would land between them and its commit: the gate counts its
+  holders, and every job the replication client posts (a pulled page, a settlement, a file it installs) waits behind it, in
+  order, and runs once the last holder has committed or failed, however runs overlap. Every
+  other write to a table runs in the runner's queue behind the mutation. Nothing but the mutation's own staged writes, which its search reads from
+  the start, changes a table under it; a commit that writes no table (a receipt, a cached result,
+  a leader fence) moves the version, and the chunk ranks again and finds its rows standing. So a
+  mutation's search streams its chunks as a query's does, and a taken row that does not stand
+  there is `EMBEDDED_INVARIANT`. So a `take`, a page or a `collect` is one read, a short one
+  re-ranks a logarithmic number of times, and an iteration that stops at its first match reads
+  one body, in a query and a mutation alike. A watch of a search re-runs on every write to its
+  table.
+- Cost: a search reads the postings of the terms it scores (the prefix scan stops at the first
+  row of the 65th term), the head of each row they name, the index's totals and the rows it
+  returns, never the table; a row's write costs its own terms. It ranks document at a time:
+  each scored term's document frequency is counted first, then the terms' postings are merged in
+  row order, a chunk of each at a time, each row's score summed over its terms in byte order, and
+  only the best 1024 rows (`MAX_CANDIDATE_REVISIONS`) are held, so its memory is the terms and
+  those rows, never every row it matches.
+  The index keeps postings `[term][row] → frequency`, each row's terms `[row][term] → frequency`
+  and its head (creation time, length, filter values), so a rewrite moves only the terms whose
+  frequency changed.
+
+- Collaborative text: a `searchIndex` may name a collaborative text (`e.text()`) as its search
+  field; its filter fields stay plain. The device indexes the field's rendered text, the overlay
+  a read renders, in the transaction that moves it (`store/fields.rs` `index`): a mutation's
+  record on the overlay, an answer page applied, a refused record leaving it, a snapshot
+  installed; it keeps the row's creation time and filter values, and a write of the row's plain
+  fields moves those and keeps the text's terms. The deployment keeps a searched text's rendered
+  text, and nothing else of a collaborative field, as a plain string in the app row
+  (`v.optional(v.string())` in the hosted schema), written by the placement that moves the text
+  through the application's generated mutation, so Convex's own index covers the sequenced
+  text ("App tables and the component"). A device search and a hosted search over the same
+  titles agree once the device holds what the deployment does (`bench/run.ts --host node --venue backend
+--workloads search`). A plain text's edit is indexed by what it changed: the overlay's text
+  before the operation and after it, two versions of one rope sharing every subtree the
+  operation left, are told apart by walking both from either end a shared subtree at a time,
+  and the window between widened on either side to the nearest character that is not
+  alphanumeric (`Rope::window`, `crates/sequence/src/v2/rope.rs`); only the terms whose count
+  that window moved, the row's length and the totals are read and written. So indexing an edit
+  reads and writes keys, and reads text, bounded by the words it changed and the paths to them,
+  never by the text's length or its terms; a text built whole (a snapshot, a repair that replaced
+  a prediction) shares nothing with the text before it and is compared whole, and only the terms
+  whose frequency changed move.
+
+The same rows and queries give the same rows in the same order on the device and on the
+deployment. Where they can part, precisely:
+
+- Statistics are over the rows each side holds. A device that holds a subset of a table (its
+  sync scope) ranks by that subset's `N`, `avg` and `df`; the match set is the same.
+- Convex's in-memory index (the writes since its last segment flush) counts a term held only by
+  a row deleted or rewritten since that flush as a term the index holds, so with more than
+  `64 − spelled − filters` terms under the last token, a dead term can take one of the 64 places
+  on the deployment; the device counts live terms only.
+- A score that sums three or more terms is added in an order Tantivy's union scorer (and the
+  memory index's term ids) decide from segment layout, so two rows whose sums are equal but for
+  `f32` rounding may order either way; the device sums in byte order. Sums of one or two terms
+  are exact.

@@ -6,7 +6,7 @@ bumps the version, and a report states the version it was measured under.
 The benchmark compares browser stores on the same Linear-shaped data, doing the same work under the
 same guarantees. It favours no subject: where a subject cannot meet a requirement, the runner says so
 in the report instead of measuring it under a weaker one. `node packages/embedded/bench/run.ts`
-runs it (`AGENTS.md`, "Benchmarks"); the code is `race.ts`, `linear/*`, `run.ts` and `runner/*`.
+runs it (`AGENTS.md`, "Commands"); the code is `race.ts`, `linear/*`, `run.ts` and `runner/*`.
 
 ## Subjects
 

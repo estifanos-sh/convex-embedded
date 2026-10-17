@@ -31,8 +31,8 @@ type Held =
   | "admissions";
 
 /**
- * The fields of deleted rows (AGENTS.md "Identity and lifecycle laws", Row deletion; "Retention
- * and recovery"): the mutation that deletes a row detaches each of its collaborative fields, and
+ * The fields of deleted rows (docs/laws/identity.md, Row deletion; docs/laws/retention.md): the
+ * mutation that deletes a row detaches each of its collaborative fields, and
  * a pass deletes what the field holds (its head, floor and sweep, log, versions, standing tracks,
  * fold cursors, id index and pages, placements and rendered rope, and its hosted writer's
  * admission) in bounded slices, each scheduling the next. The pass waits

@@ -1,0 +1,145 @@
+---
+name: embedded-laws
+description: Which of Convex Embedded's normative laws (docs/laws/*.md) govern which code, so the right law is read before behaviour changes -- collaborative fields and the write law, conflicts and merge, ids and lifecycle, admission, the component's tables, search, disclosure, errors, settlement and durability, tabs, pages, files, retention and reclaim, contracts, shape and size -- mapped to packages/embedded/src (component/sequenced, server, runtime, browser, storage, sequence, schema, bundler, contract) and crates/ (sequence, storage, remote, lsm, value, binding, node, mobile). Use before changing, reviewing or explaining behaviour in packages/embedded/src or crates/, when a comment cites a law ("Fields", "Retention and recovery", "Bounds"), when choosing an error code or refusal, or when deciding whether a change needs a law updated.
+---
+
+# Embedded laws
+
+The laws in `docs/laws/` are the specification the device (Rust, `crates/`) and the deployment
+(TypeScript, `packages/embedded/src`) both hold; `docs/laws/README.md` indexes them. They are long:
+read the file the code you touch answers to, not all of them. A law that cites another section by
+its quoted title (`("Fields")`) names the file of that title in the index; a comment in the code
+that cites `docs/laws/<file>.md` (or a bullet in it, such as `identity.md, Bounds`) names the law
+that code implements.
+
+Rules:
+
+- Read the governing law before changing behaviour. If your change moves what a law states, change
+  the law in the same change, verbatim where it still holds and tightened where it does not. A
+  behaviour no law states, on a path a law covers, is a finding.
+- The engine has two ports held to one output: a law about fields, conflicts or ids binds
+  `crates/sequence` and `packages/embedded/src/sequence` alike, and a change to one is a change to
+  both (`node packages/embedded/bench/run.ts --race merge` holds them).
+- When the code and a law disagree, neither is presumed right: find which one the Principles in
+  `AGENTS.md` and Convex's own behaviour support, and fix the other.
+
+## By code area
+
+### Deployment: `packages/embedded/src/component/sequenced/` (the sequencer)
+
+| Files                                                                                                          | Law                                                                 |
+| -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `compile.ts`, `base.ts`, `branch.ts`, `owns.ts`, `frame.ts`, `overlay.ts`, `composite.ts`, `kinds.ts`, `texts.ts`, `hosted.ts`, `writes.ts`, `reads.ts` | `fields.md` (write law, the base `B`, Merge, Head, Hosted)          |
+| `place.ts`, `batch.ts`, `driver.ts`, `log.ts`                                                                   | `fields.md` (Merge, Refusal), `retention.md` (the driver, batches)   |
+| `standing.ts`, `tracks.ts`                                                                                      | `conflicts.md` (Branches: overrides and marks), `retention.md` (expiry) |
+| `drops.ts`, `sweeps.ts`, `detached.ts`, `floors.ts`, `pins.ts`, `release.ts`, `snapshots.ts`, `held.ts`, `folds.ts`, `retention.ts`, `named.ts`, `ancestry.ts` | `retention.md`; `identity.md` (Row deletion) for `detached.ts`; `pages.md` (snapshots) for `snapshots.ts`, `held.ts` |
+| `head.ts`, `fields.ts`, `tops.ts`, `segments.ts`, `ids.ts`, `descent.ts`, `rendered.ts`, `rope.ts`, `splices.ts`, `search.ts`, `lineage.ts`, `store.ts`, `bytes.ts` | `component.md`; `search.md` for `search.ts`; `identity.md` (Row lineage) for `lineage.ts` |
+| `replicas.ts`, `claim.ts`, `answers.ts`, `owns.ts`                                                              | `admission.md`                                                      |
+| `capabilities.ts`, `secret.ts`                                                                                  | `disclosure.md`, `pages.md` (feeds and snapshots)                   |
+
+### Deployment: `packages/embedded/src/component/` and `packages/embedded/src/server/`
+
+- `component/pages.ts`, `fan.ts`, `flags.ts`, `holders.ts`, `grants.ts`, `collection.ts`,
+  `model.ts`: `pages.md` (watched pages, the fan, holders, manifests).
+- `server/page.ts`, `pull.ts`, `query.ts`, `seek.ts`, `range.ts`, `position.ts`, `start.ts`:
+  `pages.md`, `disclosure.md`.
+- `server/push.ts`, `batch.ts`, `mutation.ts`, `bases.ts`, `capture.ts`, `inserts.ts`:
+  `settlement.md` (pushes, settlement, inserts), `admission.md`, `fields.md`.
+- `server/writes.ts`, `reads.ts`, `kinds.ts`, `heads.ts`: `fields.md`, `disclosure.md`.
+- `server/revision.ts`, `revisions.ts`, `restored.ts`, `component/rev.ts`, `revision.ts`:
+  `settlement.md` (the revision laws: Archive, One id, Restore, Retention).
+- `server/lineage.ts`, `identities.ts`, `allocation.ts`, `numbers.ts`, `component/replicas.ts`:
+  `identity.md` (lineage, owners, Bounds for table numbers).
+- `server/search.ts`: `search.md`, `component.md` (the searched copy).
+- `server/expression.ts`: `shape.md` (`.filter`, two hosts and no third).
+- `component/uploads.ts`: `files.md` (Upload); `component/meter.ts`, `bounds.ts`: `identity.md`
+  (Bounds), `errors.md`.
+- `server/device/`, `server/replicated.ts`: `size.md` (what a device bundles), `lexicon.md`.
+
+### Device runtime: `packages/embedded/src/runtime/`, `schema/`, `lib/`
+
+- `database.ts`, `reads.ts`, `points.ts`, `scan.ts`, `schema/disclosure.ts`: `disclosure.md`,
+  `read-cost.md`, `search.md` (a search's chunks).
+- `meter.ts`, `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `identity.md` (Bounds),
+  `function-metadata.md` (`transactionLimits`, stale snapshots).
+- `metadata.ts`, `request.ts`: `function-metadata.md`. `snapshot.ts`: `commit-timestamps.md`.
+- `client.ts`, `connection.ts`, `token.ts`, `runner.ts`: `identity.md` (Identity partition,
+  Partition switch, claims), `settlement.md` (`flush`, `close`, connection status).
+- `watch.ts`, `subscription.ts`, `scope.ts`, `journal.ts`, `cache.ts`, `readers.ts`,
+  `lib/answer.ts`, `lib/cursor.ts`: `pages.md`.
+- `mutation.ts`, `replicate.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
+- `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `scheduler.ts`: `identity.md` (fenced
+  jobs).
+- `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
+- `schema/define.ts`, `schema/field.ts`: `fields.md` (kinds), `lexicon.md`.
+
+### Hosts: `packages/embedded/src/browser/`, `storage/`, `expo/`, `bundler/`
+
+- `browser/coordinator/`, `browser/runtime.ts`, `proxy.ts`, `identity.ts`: `tabs.md`;
+  `identity.md` (tabs share one partition).
+- `browser/recovery.ts`, `opfs.ts`, `store.ts`, `instance.ts`, `threads.ts`: `settlement.md`
+  (maintenance pacing, store ends by events, OPFS durability, inbound frames).
+- `browser/shell.ts`, `bundler/shell.ts`: `offline-shell.md`.
+- `storage/blobs.ts`, `storage/file.ts`, `expo/blobs.ts`, `expo/urls.ts`: `files.md`.
+- `storage/call.ts`, `native.ts`, `artifact.ts`, `binding.ts`: `contracts.md` (storage contract),
+  `shape.md` (the binding port).
+- `bundler/generated.ts`: `component.md` (the generated `embeddedSearch.ts`); `bundler/plugin.ts`,
+  `unplugin.ts`, `metro.ts`: `size.md`, `offline-shell.md`.
+
+### Engine ports: `crates/sequence/` and `packages/embedded/src/sequence/`
+
+- `diff.rs` / `diff.ts`, `fits.rs` / `fits.ts`, `logged.rs` / `logged.ts`: `fields.md`;
+  `identity.md` (Bounds).
+- `v2/` (`integrate`, `order`, `view`, `marks`, `run`, `frame`, `field`, `keyed`, `list`, `text`):
+  `conflicts.md`, `fields.md`.
+- `v2/collect`, `v2/aliases`: `retention.md` (drops, purges, reclaim aliases).
+- `id.rs` / `id.ts`, `v2/mint`, `key.rs` / `key.ts`: `identity.md` (Ids, Widths, Owner),
+  `fields.md` (set member order).
+
+### Device store and replication: `crates/storage/`, `crates/remote/`, `crates/lsm/`
+
+- `crates/storage/src/fields/` (`paged.rs`, `steps.rs`, `composite.rs`, `writes.rs`, `held.rs`):
+  `fields.md` (the device's base and overlay), `read-cost.md`, `retention.md` (checkpoints,
+  steps, pins, reclaim).
+- `crates/storage/src/store/search.rs`, `views/gate.rs`: `search.md`. `documents.rs`:
+  `commit-timestamps.md`. `replica.rs`: `retention.md` (reclaim), `identity.md`. `revision.rs`:
+  `settlement.md`. `remote.rs`, `result.rs`: `pages.md`, `settlement.md`. `dirty.rs`, `id.rs`:
+  `identity.md` (References, Row lineage). `file.rs`, `upload.rs`, `blob.rs`, `content.rs`,
+  `crates/storage/src/arena.rs`, `chunks.rs`: `files.md`. `records.rs`, `keyspace/`:
+  `contracts.md` (layout identity). `core.rs` (`job`): `settlement.md` (panics end a store).
+- `crates/storage/src/query/`: `shape.md` (`.filter`), `search.md`.
+- `crates/remote/src/driver/dispatch.rs`, `settle.rs`, `backlog.rs`, `push.rs`: `settlement.md`,
+  `admission.md`, `retention.md` (reclaim). `rows.rs`, `scope.rs`, `subscription.rs`, `page.rs`:
+  `pages.md`. `feeds.rs`, `feed.rs`, `snapshot.rs`: `pages.md` (feeds, snapshots),
+  `disclosure.md` (capabilities). `uploads.rs`, `downloads.rs`, `upload.rs`, `download.rs`:
+  `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, `Fenced`),
+  `settlement.md` (inbound frames).
+- `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
+
+### Shared foundations and builds
+
+- `crates/value/` (codec, `Value`, `digest.rs`, `limits.rs`, `domain.rs`), `crates/binding/`,
+  `packages/embedded/src/contract/`, `scripts/contract/`, `scripts/generate.ts`: `contracts.md`;
+  `identity.md` (Bounds for `limits`).
+- `crates/node/`, `crates/mobile/`: `settlement.md` (store jobs and panics), `files.md` (Android
+  heap), `contracts.md` (`mobile`).
+- `Cargo.toml` profiles, `scripts/build.ts`: `size.md`.
+- `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
+  checks' doc comments cite it.
+
+## By question
+
+| Question                                                          | Read                                     |
+| ----------------------------------------------------------------- | ---------------------------------------- |
+| What does a write to a collaborative field author?                | `fields.md`                              |
+| Why did a record merge, Head, or settle `none`?                   | `fields.md`, `admission.md`              |
+| What does a concurrent edit render as?                            | `conflicts.md`                           |
+| Which error code or refusal do I return?                          | `errors.md`, `identity.md` (Bounds)      |
+| Why is a watch `undefined`, or a field `EMBEDDED_FIELD_PENDING`?  | `pages.md`, `disclosure.md`              |
+| When does a row, field or file leave the device?                  | `pages.md` (Held), `files.md`, `retention.md` |
+| What happens to a refused write?                                  | `settlement.md` (the revision laws)      |
+| What survives a crash, a closed tab, a power cut?                 | `settlement.md`, `tabs.md`               |
+| What may the deployment collect, and when?                        | `retention.md`                           |
+| Does this change rotate a contract?                               | `contracts.md`                           |
+| What may a device bundle, and how are artifacts built?            | `size.md`                                |
+| How should this be named?                                         | `lexicon.md`, `identities.md`            |

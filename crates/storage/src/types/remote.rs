@@ -103,7 +103,7 @@ pub struct ResultRow {
     pub row_id: String,
 }
 
-/// One collaborative value a retained result names by reference (AGENTS.md "Pages"): at `path`
+/// One collaborative value a retained result names by reference (docs/laws/pages.md): at `path`
 /// in its skeleton goes the value at `at` in the field `field` of the hosted row, rendered at
 /// exactly `seq`, which the device reads from its own field store.
 #[derive(Debug, Clone, PartialEq, Eq)]

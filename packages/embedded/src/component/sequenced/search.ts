@@ -18,7 +18,7 @@ export const searchValidator = v.object({
 export type Searched = Infer<typeof searchValidator>;
 
 /**
- * The copy of a collaborative text a search index names (AGENTS.md "Search"). A component writes
+ * The copy of a collaborative text a search index names (docs/laws/search.md). A component writes
  * no app table, so the batch that moves the text hands the text it sequenced to the app's
  * mutation through the handle its head holds; `runMutation` runs it in the batch's transaction,
  * so Convex's own index reads the sequenced text the moment the batch commits, and never a text

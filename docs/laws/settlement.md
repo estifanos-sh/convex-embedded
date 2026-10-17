@@ -1,0 +1,236 @@
+# Settlement and durability
+
+A settlement keeps its decisions apart: applied, as `merge`, `head` or `none` ("Fields");
+`EMBEDDED_INADMISSIBLE` with its `refusal` (a bound the record or its run crossed, in the one
+refusal vocabulary both languages share); `EMBEDDED_REJECTED` (the application's own decision, its
+handler threw); and `EMBEDDED_REPLAY_RECLAIMED` (another copy of the store pushed the counter,
+"Admission laws"). A refused record is a `settled` event with its `outcome` on the `remote.tick`
+span; its replica's writer is unchanged. A write's
+`Disposition` is its durable lifecycle: `absent`, `failed`, `queued`, `committed`, or `rejected`
+with its `Rejection` code and, for `EMBEDDED_REJECTED`, the `ConvexError` data its handler threw
+("Errors"), which a same-id retry answers as `EmbeddedError.data`. A rejection whose data
+would carry the deployment's receipt, or the device's, past Convex's
+document bounds, 16 levels of nesting or 1 MiB (measured Convex's way, `Value.measure` and
+`storage::DocumentSize`, the
+ledger's `_id` read off its first row only when the bound depends on it, as a hosted insert reads
+it, and the receipt's the shortest) settles `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text and
+no data instead, so no commit fails untyped, and its device keeps the write as a `rejected`
+revision as it does for any refusal.
+`docs/content/features/guarantees/+page.md` is the normative matrix.
+
+A device authors each replicated mutation's record in the transaction that commits it
+(`fields().author`): each collaborative value the mutation wrote diffed against its field's overlay,
+at the seq S the overlay stands on, under the replica's next counter and clocks, held unsent; a
+mutation that writes no field, or changes none, has a record of no field. A record is judged at the
+base it was authored on: it is authored again only over a snapshot it installs, and its ids are
+minted again only for a `clock` answer or a reclaim ("Retention and recovery"). A device pushes
+its records in batches (protocol §4.4, D43): while a merged record of its replica awaits its
+entries through the feed it sends nothing new, and then sends every queued mutation with its
+record as authored, as one call of `embedded:push`. The call
+first admits every record ("Admission laws") and reads ahead the `B` of every field of each row each
+reads, as it stands once the records before it merged as authored (`sequencer.prepare`, one query a
+sequencer batch of records, `LIMITS.sequencerBatch`, under half of what the call holds, read again as
+the call reaches the end of the last, so no query folds more records than one batch; the first on
+the push's own snapshot, outside its conflicts, and the rest, which read what the call's records
+wrote, in its transaction); then each
+admitted record runs its replicated mutation once,
+under the reserved argument `embeddedReplay`, in a nested `ctx.runMutation` of its own, under what
+the call has left less what settling a refusal spends (`Meter.SETTLE`). A record applies or is
+refused alone, and the batch commits as if its records ran back to back, in the order the device
+committed them. A handler that throws settles its record `rejected` (`sequencer.refuse`), which
+spends its counter so the records behind it are admitted; a record after the first that the call's
+budget cannot hold, or that crosses a Convex limit, ends the call, which answers the records it ran,
+and the device sends the rest in its next; the first record of a call that crosses a limit is
+refused `limitExceeded`, since no fresher call would hold it. A record whose push would cross
+Convex's limit on a function's arguments travels as a stub (its counter and clock, the mutation and
+the size) and is refused `limitExceeded` with Convex's text, which spends its counter so the records
+behind it run. A batch names its replica's pending records once: a record's are those and the
+batch's records before it, and each field's `B` folds on only the batch-mates since the record
+before it read the field. Each answer carries the record's
+settlement and every row the deployment's run of its handler wrote, as the deployment holds it:
+only that run authorizes disclosing a row, so a receipt or a refusal answers none.
+
+A replica pushes over its one session, one batch call at a time (`crates/remote`, `driver/dispatch.rs`):
+it sends the next only once the last is answered and no merged record of it awaits its entries
+through the feed, but for the records past what a call answered (a split at a record boundary, an
+`out-of-order` answer, which it sends again from `readyThrough + 1`, or a `clock` answer, after
+which it and every record behind it mint again from past the clock named, each id they minted
+renamed wherever they and their fields name it), which go at once, as every queued record
+does while a feed page or a snapshot waits for one of the replica's records to be answered. A
+replica answered `reclaimed` or `acked` takes a fresh one before it sends past what the deployment
+settled ("Retention and recovery"). A call carries the
+queued mutations, oldest first, each with the record its mutation authored, in the replica's counter
+order, as many as one Convex array holds and its arguments hold within Convex's bound on a
+function's arguments (`functionArgumentBytes`, measured as Convex measures them), and names the
+newest counter whose answer the device holds (`acked`); the records a bound held back go at once
+once it is answered. Only the records a call carries are marked sent; one held back, for a bound,
+an upload or a row an earlier record inserts, goes later as it was authored. A
+record that alone crosses the bound goes as its stub (its counter and first clock, no edits or
+arguments, and `oversize`), which the deployment refuses `limitExceeded` in Convex's words,
+spending its counter, and the device archives it as any refusal. Each answer settles
+its mutation and its record in one store transaction, in that order, so a record leaves the device
+only once answered and, merged, once the feed brings its entries; one the deployment admitted whose
+answer the device lost goes again byte for byte, its claim unchanged, and is answered from its
+receipt, or as reclaimed once retired. A snapshot is opened only on the session the pushes go on,
+after them, so `held` names exactly the pending records the deployment placed; no batch is sent
+while one installs, and after a refusal, a Head, a `none` or an install the next batch waits until
+the feeds reach the deployment's state at that answer.
+
+Plain fields are plain Convex. A device runs a mutation optimistically on what it holds, and its
+replay re-runs the same handler on what the deployment holds; that run is the truth, so for plain
+fields the later sync wins unless the handler reads and decides. No plain read is witnessed: a
+replay that reads a range the device never fully held runs over the deployment's whole range. A
+replay the application's handler throws on is `EMBEDDED_REJECTED`. A settlement answers every
+row the deployment's run wrote, one whose collaborative fields alone it wrote included, as the
+deployment left it (its plain fields, beside the record's `follow`: the ref and seq of each field it moved), and the device writes each over its
+optimistic write in the settlement's transaction, unless a later local write still stands on the
+row; a row its own run wrote that the answer leaves out the deployment's run left as it was, and
+the device settles it onto the row's base, the version its pages hold, and a row with no base
+(one it inserted that no run made) leaves the device; a page that
+reaches the device while a write of a row is queued updates the row's base and leaves the
+optimistic row in place, as a Convex optimistic update stays until its mutation settles. The run wins on inserts too: within each table
+the device's inserts take the run's in order, except that when the run made more rows of a table
+than the device inserted, a device insert takes the first unused run row holding every value it
+seeded, else the next in order (with equal counts, strict order); the settlement names each it took by the device's
+ordinal, and the device binds those to their hosted ids and drops every row of its own the run did
+not make in the settling transaction; a row the run made beyond them is the deployment's, seeded
+by it as a hosted insert is, and reaches every device by sync. Collaborative fields merge and
+never conflict: a record whose run compiles what it carries merges with every other writer's entry
+since its base, and one whose run writes otherwise is Head ("Fields"); nothing is sent again.
+Mutations resolve locally;
+nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
+answered at or after it, and no answer read before it follows, on every runner: in process, and
+across a browser worker's leader and its followers. A write committed at any point before or during a remote's start, on
+any leader the store passes to, is pushed exactly once after that start completes.
+
+A refused write is never lost, and it is recovered through revisions alone:
+
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Archive   | A replay settled `EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE` or `EMBEDDED_REPLAY_RECLAIMED`, or applied as a Head or `none` (its record not merged, so the deployment holds the run's write and not the device's), keeps, on its device, one revision per row it wrote (a Head or `none`, per row whose collaborative fields it wrote): the row's whole after-image, every field the row holds: its plain values and each collaborative value the write changed as the device rendered them after the write, and every other collaborative value as the device holds it when the write is archived. The push names the collaborative fields its write changed and carries none of their values: the device's field store renders each at the write's record while it is pending (protocol §2.7), so queuing a write costs what it changed, never the field. A refused record is archived at its answer; a Head'ed one stays shown until the deployment's write for it lands, and is archived then.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Origin    | The revision's origin is `rejected`, and its `mutationId` the refused write's; a savepoint or displaced revision a device's mutation retained names that mutation on every replica.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Denial    | A refused write is never stored on the deployment, which would hold what it denied: its revision stays on its device alone, listed under the device's archive id, named by the refused write and the row (`refused_rev_id`, `archive:` and 32 hex digits), never by content, so the settlement's listing, the device's archive and the replay of its restore name it alike; it shares no id space with a content address.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| One id    | A revision is named by its content: `revId` is the hash of its table, its row and its values (`revisionAddress`), the row and every id its table types in the values named by lineage id, so one state of a row is one revision with one `revId` on every replica, and a `create` or `retain` of a state already held is that revision. A replica holds one row per `revId`, whichever copy reached it first. Each side derives the address from what it holds, and the deployment never takes one from a replay: a savepoint the device created and the deployment's copy of it its replay made are one revision whenever the run found the row as the device did, and the settlement names the revision the run made for each `create` and `retain` the replay carried, so a device copy the run did not make leaves the device in the settling transaction, as a row the device inserted and the run did not make does, and the deployment's copy reaches it through its pages. A revision is held per row (`by_table_and_rowid_and_revid`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Replicas  | A revision the deployment holds replicates like any row: a page of the application's replicated query that reads a row's revisions (calling `list` or `get` of `revisions(table)`) discloses each one it returns, and every revision the row gains, changes or loses re-runs that page. So every replica whose query reads the row's history pulls it, holds it offline and lists it under the one `revId`, and nothing is disclosed that the query would not return.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Restore   | `restore` of any revision is a write of the replicated mutation that calls it: it marks the revision `active`, and the one active before it `retained` (a refused write's revision, which its device alone holds, changes no revision's status, so every replica keeps the deployment's `active` one), keeps the row as it stands as a `displaced` revision when the value differs, a restore of a refused write included (a version a retained revision already holds is that revision), so every restore is itself undoable; a replay names that decision before the refused revision it carries, and the deployment decides it again from the row its run holds, and writes its value over the row (or deletes it) with `ctx.db.patch`: every plain field the value leaves out is cleared, a collaborative field it does not hold is left as it stands, and each collaborative value it holds is the record's write, which model A diffs against `B` ("Fields"), so it lands as one record and merges with what landed since wherever the value does not touch it. A savepoint holds the row's values, collaborative ones as a read renders them, and restores the same way: a concurrent edit merges with it. A list item or tree node the revision holds that the field has dropped since is written back as a new item at its saved place, under a fresh `_id` the next read carries; one the field still holds is kept and moved. A restore whose record would hold more than 256 commands is refused `EMBEDDED_INADMISSIBLE` `limitExceeded`, as any such write is, writes nothing and keeps its revision retained. A refused write's replay carries the revision, so the deployment replays a restore of a write it never held; an id the table types in the value names the restoring replica's row on the device and the hosted row on replay. The refused bytes are never offered again. |
+| Empty     | A savepoint holds every field its row held, an empty or never-written collaborative field as its empty value, and its restore writes that back: such a field restores as empty on both sides.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Helpers   | `revisions(table)` registers no function: it returns a receiver whose `create`, `get`, `list`, `restore` and `remove` take the calling query's or mutation's `ctx` first, so a revision is read or written only inside the application's own replicated function, after its own access check (Principle 6), on the device and the deployment alike.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Retention | A revision is kept until the application `remove`s it; nothing collects one, and the active one is never removed. A deleted row's revisions are kept too: collecting its fields ("Retention and recovery") never touches one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+
+`flush` fences local durability only: `client.flush()` resolves once every write the client
+committed before it is synced, in the browser by the store's leader for every tab, and at once on a
+store in memory (`durable: false`), with nothing to sync. `close` is idempotent and terminal; a store's close
+captures its target, the log's end when close is called, and refuses every later commit
+`EMBEDDED_STORE_ENDED`. It fences every commit up to the target and runs its shutdown checkpoint
+to the target, never past it, in bounded steps, and rejects rather than drops a failure. A failed
+durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
+later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path. A panic inside a
+store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the
+panic, and nothing waits on the dead job. The native artifacts unwind, so the Node addon's and the
+mobile library's store thread catch it at the job boundary (`EmbeddedStore::job`) and serve on;
+the browser module aborts, so the call traps and the worker's `WasmInstance` answers in its place,
+never entering the module again, and settles every call still waiting on it. A store instance ends only by an event: a
+failed durable sync, a panic or trap, a thread of the browser module raising `error` or
+`messageerror`, or its owner's close. Elapsed time never ends one: a store slow by any amount is
+waited for, and one that stops with no event hangs, as a page's own infinite loop would; a socket
+that stays silent is closed once and reconnected, a retry that changes no outcome.
+
+Inbound frames are bounded by the actor reading them. A host queues each frame its socket
+received on the actor's ingress and is answered once the actor has taken it (`HostIngress::frame`,
+or `frame_blocking` on a socket thread of its own); a host that can hold its socket back reads the
+next frame only then, so the ingress holds one frame and the rest wait in the socket, whose TCP
+window slows the deployment. The deployment computes a new transition only while fewer than two
+wait in its send buffer (convex-backend `SYNC_MAX_SEND_TRANSITION_COUNT`), and the next covers
+everything since, so a device that reads slowly receives fewer, coarser transitions and loses
+nothing; it closes a socket that has answered nothing for 120 s (`CLIENT_TIMEOUT`), which the actor
+reconnects. A deadline does not pass while a frame the socket received waits for the actor. The
+browser has no inbound backpressure: only Chromium ships `WebSocketStream`, and one path rules out
+a second beside the WHATWG `WebSocket` every engine has, so a browser device queues each frame as it
+arrives, one copy of it, behind the deployment's two-transition bound, until every engine ships it.
+
+Maintenance (folding the log, merging segments) is the engine's one state machine
+(`lsm::Maintenance`), which keeps its debt (work commits paid for and not yet done) and extent (work
+under way or called for) as counters, hands out at most one step at a time, and is counted, never
+timed. A commit
+does no fold or merge work: it accrues debt in proportion to the bytes it appends, at a pace of
+twice the store's levels (eight at least; twice that while a fold is under way and the log is past
+its backlog or the fold waits on the file bound), and steps pay it. Steps run one at a time under
+the engine's work lock, never the store's: a step slices its fold or merge holding that lock alone,
+and takes the state lock commits take only to read what it slices and to publish (a freeze of a log
+past its backlog, or a finished segment named by a synced manifest, and the version readers pin),
+LevelDB's and RocksDB's compaction discipline, so a commit or a wake waits on a publish at most and
+a read on nothing. A commit pays its share at once only as backpressure, while its log is past its
+backlog and that log's fold is under way or the step that freezes it has not run, so the logs an
+open replays stay within three backlogs. No commit or step folds a whole log or runs a merge to its
+end: every job occupies a bounded step of work units (bytes read and written, and each sync at its
+weight) that grows only with the store's depth, and an author waits behind at most one step. A host learns of work through
+`store.maintenance`: a commit's result carries the budget of one step to queue at the tail of its
+store jobs (`maintenance.due` for a host whose commit returns only a sequence), a host whose queue
+drained asks `maintenance.wake("idle")`, and a native host's store thread (the Node addon's and the
+mobile library's) runs those idle steps itself between jobs, checking its queue after each. No host
+paces maintenance by a timer: the browser's `Recovery` issues each step the machine asks for as one
+store job behind those already queued, and one idle wake when a run of steps ends. Only a log past
+its backlog, or a close, calls for a fold: an idle wake runs work already under way or called for
+and never creates any. The log is synced only by a fence (`flush`, close, a FULL commit), and a
+fence with nothing appended since the last sync syncs nothing, so one sync answers every fence of a
+drained queue. Maintenance only orders its writes (the log before the manifest naming the next, a
+segment before the manifest naming it, a manifest before the files it retires). A fold at the
+file bound waits on the merges under way. A close finishes the merges under way, so no merge begun is
+written again from its start once the store reopens. A fold is a merge whose newest source is the frozen
+memtable: it takes in the newest segments the tier rule would merge it with, while its work stays
+within what the commits filling the next log pay at their pace, so no segment is written only to
+be merged at once. The engine sizes the file bound to the store's depth, four
+segments and merge outputs per level, within what its files hold: every host's store is a pool of 48 files
+(in the browser, OPFS sync access handles), reused rather than created and unlinked by each fold
+and merge, two of them the file arenas (`Options::reserved`), which leaves the engine enough for a
+store of ten levels, and WebKit refuses one past about 250. So at any depth the files stay within the
+bound and the logs an open replays within three backlogs. A file's bytes lie outside the engine,
+in the arenas ("Files", Store): the active one takes every append, and once its dead bytes (records
+neither a descriptor nor an open stage holds) weigh as much as what those hold, it is sealed and
+the other made active. Cleaning then copies each content the sealed arena still holds into the
+active one, in the steps the same wakes hand out (a step's budget less the engine's work), names
+the copy only where the descriptor still names the records it copied, then moves the records of
+every stage still appending there, so no stage, however long it stays open, holds the arena back,
+and once none is left truncates the
+sealed arena behind one fence (the active arena synced, then the log), since a release or a copy
+must be durable before the records it let go of are. So cleaning never copies more than it frees,
+the arenas hold at most about twice their live bytes, and nothing is timed: a release, a discard
+or a deduped publish is what calls for a look. A read pins the engine's version (the
+live memtable up to its last commit, the frozen one and the segments), swapped whole by each
+commit, fold and merge, and takes no engine lock: the memtable has one writer and readers on any
+thread (LevelDB's contract), and holds its values, about twice the backlog at most, so no read
+touches the log; a segment a merge replaces is deleted once no pinned version reads it. Each appended byte is written about once
+per level of the store; a merge orders its sources by a heap, a logarithm of them in comparisons per
+entry, and reads each byte of them once, however many steps it spans; and it caches each block it writes over blocks reads were hitting, so a merge keeps the hot
+set cached.
+
+A power cut keeps each file's synced bytes plus any subset of its later writes. These hold for
+every such cut after every file operation, reopened:
+
+| Law       | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fence     | A write is durable once `flush` or `close` returns, or once a migration's FULL cutover commit returns: a fence syncs the log (`F_FULLFSYNC` on Apple, which flushes the device cache, so everything written before it is durable). Maintenance syncs only to order its writes (`F_BARRIERFSYNC` on Apple): a power cut may lose its latest fold or merge, which the log or the segments before it still hold, never a commit a fence returned. A leader fence is not a durability point. |
+| Atomicity | Every image holds a prefix of committed transactions, each whole, and accepts, fences, and checkpoints later work.                                                                                                                                                                                                                                                                                                                                                                       |
+| Order     | A checkpoint syncs the WAL before its first database write, and the database before it restarts, truncates, or publishes the log as backfilled.                                                                                                                                                                                                                                                                                                                                          |
+| Ownership | The statement that starts a checkpoint owns it: its reset, drop, interrupt, or failure drains the IO, then releases the guards; nothing else can.                                                                                                                                                                                                                                                                                                                                        |
+
+A browser leader's fence is visible to the origin's peers once written and need not survive a
+power cut: only in-browser peers read it and a power cut ends every one of them, so its write
+syncs nothing.
+
+A page that freezes or hides terminates its store worker without a close, and loses no
+acknowledged write: a commit returns only once its log frame is written through the OPFS sync
+access handle, which sets the file's bytes (File System Standard, `write()`; Chromium's
+`base::File::Write`, WebKit's `FileHandle::write` and Firefox's file stream write them to the
+file, outside the worker), and `flush()` only makes written bytes survive a power cut. So a
+terminated worker's acknowledged commits are in the file, as a crashed tab's are, and a mutation
+posted to it and not answered settles indeterminate. A store running in memory (`durable: false`) holds
+its bytes in the worker, so its worker is kept through a suspension.
+
+Field status (lifecycle, draft work, current error) is separate from connection status, one cell
+read by `connection.get` and observed by `connection.subscribe`. A `ready` local state carries
+`durable`: `false` only where the browser gives no durable storage and the store runs in memory,
+which opens anyway, with no error; the `runtime.open` span names the check that failed and its
+error. Node, mobile and an OPFS store report `true`. Diagnostics are spans published to
+`trace.subscribe` when they open and close; connection state is never derived from one. A listener
+observes a committed transition and cannot change it by throwing.

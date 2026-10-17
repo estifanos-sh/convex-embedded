@@ -1,0 +1,56 @@
+# Errors
+
+Every error a caller can see is typed: an `EmbeddedError` with its `EmbeddedErrorCode` on the
+device, and a `ConvexError` whose data carries the code on the deployment, which Convex forwards
+where it redacts any other error. A caller branches on the code, never on a message. A write past a
+bound, on the device or the deployment, is `EMBEDDED_INADMISSIBLE` with its `refusal` from the one
+vocabulary both sides share (`ADMISSION_CODES`, `lib/refusal.ts`: `limitExceeded`): the device's
+`EmbeddedError.refusal` and the deployment's `data.refusal` name the same bound for the same
+write, a value past the inline bounds and a record past 256 commands among them; a value no
+record could spell (one its kind refuses, a set member outside its validator, an `_id` its base
+does not hold) is the caller's malformed input, `EMBEDDED_INVALID_ARGUMENT`. A feed read or a
+snapshot whose capability the deployment did not mint for the caller, field and seq, a feed read
+under one minted at a seq the field's log no longer keeps (a snapshot serves the head, not the log,
+so a capability of the caller and field at any seq discloses it), and a first pin whose capability
+it did not mint for the caller and field (answered beside the push, never thrown) are that too, and
+carry their `refusal` from `CAPABILITY_CODES` (`capabilityMissing`, `capabilityForeign`,
+`capabilityStale`, the last a feed read's alone). A write the
+deployment settled without applying rejects a same-id retry with its settlement code
+(`EMBEDDED_REJECTED`, `EMBEDDED_INADMISSIBLE`,
+`EMBEDDED_REPLAY_RECLAIMED`). An application error the deployment catches to settle a record or
+refuse a page (`redacted`) reaches the device only as Convex's production redaction gives it
+(convex-backend `application/src/redaction.rs`, `into_error_payload`): every error's message
+reads `[Request ID: <id>] Server Error` (a query, which cannot read its request's id, `Server
+Error`), a `ConvexError` alone keeping its data beside it and any other error none, while the
+deployment's log keeps it whole. A replay settled
+`EMBEDDED_REJECTED` because its handler threw a `ConvexError` carries that error's data in its
+settlement (`error.data`), as Convex sends a client `errorData`; the device keeps it on the
+mutation's receipt beside its code, and the `EmbeddedError` a replay of the id fails with exposes
+it as `data`, the value a Convex client reads as `ConvexError.data`. It stays a Convex value
+inside the system and is JSON only on the Convex wire. No other code carries data. A function cannot learn whether its
+deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `vp run shape` refuses one
+anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
+storage, replication and settlement codes, three name who is at fault:
+
+- `EMBEDDED_INVALID_ARGUMENT`: input a developer passed that the API does not accept — a missing
+  document, an ID of another table, a system field written, a value its validator or its
+  collaborative kind refuses. Where Convex answers the same input with a documented
+  error, the message keeps Convex's text.
+- `EMBEDDED_INVARIANT`: an engine or binding assumption broke; no caller can reach it, and its
+  message names what broke. It is a bug to report, never a condition to handle.
+- `EMBEDDED_DEFINITION`: a schema or function definition the runtime cannot use, or an
+  application the bundler cannot build.
+
+`EMBEDDED_FIELD_PENDING` names a collaborative field whose row the device holds while it holds
+only the field's manifest, because no page the device holds discloses it ("Disclosure"): a query
+reading it is refused only offline, and a mutation reading or writing it always, with nothing
+committed. A query that reads the field (online) loads it, after which both succeed.
+
+Two codes name an outcome the caller cannot learn from the call itself:
+
+- `EMBEDDED_STORE_INCOMPATIBLE`: the path holds a store another physical layout wrote, or bytes
+  no engine store holds. Open refuses it and leaves every byte as it was, and it opens only after
+  the application resets it.
+- `EMBEDDED_HOSTED_INDETERMINATE`: a hosted mutation or action returned no definitive result
+  before the hosted timeout; the deployment may have committed it, so it is not retried blindly.
+  A hosted query in the same case is `EMBEDDED_OFFLINE`, since a read changes nothing.

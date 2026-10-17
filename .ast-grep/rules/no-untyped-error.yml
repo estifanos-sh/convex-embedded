@@ -3,7 +3,7 @@ language: typescript
 severity: error
 message: Shipped code throws an untyped Error; answer with a typed error and its code.
 note: |
-  A caller branches on a code, never on a message (AGENTS.md, Errors). A
+  A caller branches on a code, never on a message (docs/laws/errors.md). A
   reachable failure is an EmbeddedError with its EmbeddedErrorCode, or the ConvexError a refusal
   answers (`inadmissible(refusal)`); deployment code throws ConvexError (`hostedError`).
   `lib/error.ts` holds the typed errors and is the one place that constructs Error. A site that

@@ -56,8 +56,8 @@ export class Batch {
   }
 
   /**
-   * Place a hosted write's `record` at the head in its mutation's own transaction (AGENTS.md
-   * "Fields", Hosted), with no queue entry or record row. It collects below the floor only when it
+   * Place a hosted write's `record` at the head in its mutation's own transaction (docs/laws/fields.md,
+   * Hosted), with no queue entry or record row. It collects below the floor only when it
    * writes a new base of the copy, so every other hosted write reads and writes only what moves
    * the field's value (its head row, tree and rendered value) and its own admission row: nothing a
    * push, a pin or a batch's collection writes.

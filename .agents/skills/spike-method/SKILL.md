@@ -1,0 +1,86 @@
+---
+name: spike-method
+description: How Convex Embedded measures and decides -- spikes and probes over debate, in-process interleaved A/B runs, counted work (allocations, documents read, store work units, bytes) over wall time on a loaded machine, no predictions and no warnings imported from other projects, a proven pattern that measures slow needs a named mechanism or the verdict is inconclusive, Codex reviews the result, and spike code on the measured path must be production-shaped -- plus the design decisions already closed (no wasm engine inside Convex, no test or simulation suites, no SQLite, no compatibility shims, no per-host or threshold-switched second path, no design input from other local-first databases). Use before benchmarking, profiling, comparing two implementations, claiming a speed, size or memory win, answering "should we use X", or reopening an architecture question.
+---
+
+# Spike method
+
+A design question is settled by a spike, a probe or a throwaway measurement, not by a review
+thread: at most two rounds of review before building the thing that answers it. The question is
+always "what does this cost, counted", never "what do we expect".
+
+## Measure
+
+1. **In-process, interleaved A/B.** Put both variants in one process, on the same data, and
+   alternate them (A, B, A, B, ...) for many rounds, so drift, thermal state and other work on the
+   machine fall on both alike. Report the median of each and the ratio, with the round count and
+   the spread. Two separate runs, minutes apart, are two different machines.
+2. **Count work; do not time it on a loaded machine.** Other lanes build beside you. Where a
+   counter exists, it is the evidence and wall time the footnote:
+   - allocations, live and peak bytes: the counting allocator (`crates/heap`, a `--heap` build;
+     `node scripts/build.ts wasm --heap` or `native --heap`);
+   - documents read and written, calls, conflicts, limits approached: the bench's backend venue
+     (`node packages/embedded/bench/run.ts --host node --venue backend`), which reads the
+     backend's own function logs;
+   - store work: maintenance work units and bytes written per level (`crates/lsm`), engine ops and
+     pages touched;
+   - size: brotli bytes of the shipped artifact (`node scripts/build.ts wasm`, `--names` to
+     attribute them).
+   A scaling claim is counted at N and 10N (`--race scale` does this for the known gates): linear
+   work grows 10x, a quadratic 100x.
+3. **Wall time only where it is the product's number**, through the bench, which runs each subject
+   in a fresh process, repeats trials in a seeded order, and marks a run invalid when heavy work
+   ran beside it (`packages/embedded/bench/SPEC.md`). A run it marks invalid is not evidence.
+4. **Memory is a first-class cost.** Report resident and peak beside time for every change on a
+   hot path; mobile kills on footprint, and WASM memory is never returned.
+
+## Decide
+
+- **No predictions.** "This should be faster", "this will allocate less", "LLVM will inline it"
+  are hypotheses until measured. State the measurement, or say it was not measured.
+- **No imported warnings.** A caution from another project, a blog or a library's README ("X is
+  slow in the browser", "Y leaks") is not evidence here until it is reproduced on our code and our
+  hosts.
+- **A proven pattern that measures slow needs a mechanism.** If a pattern this codebase already
+  proved (the run tree, the rope, the LSM's step budget) measures slow in your spike, the verdict is
+  *inconclusive* until you name the mechanism (the counter that moved, the copy, the allocation,
+  the extra pass). A number without a mechanism does not reverse a proven design.
+- **Spike code on the measured path is production-shaped.** It follows the `code-patterns` or
+  `rust-patterns` skill and the shipped profiles (built through `scripts/build.ts`), or its
+  numbers say nothing about the product. Scaffolding around it (drivers, data generators) may be
+  rough; the measured code may not.
+- **Codex reviews the result.** Hand the spike's code, raw numbers and conclusion to Codex (the
+  `codex:rescue` agent or `codex exec`), and have it check the method against this page and the
+  claims against the numbers before the verdict is acted on. One pass; it never blocks other work.
+- **Bars.** The simplest design that performs; no more work per operation than what it replaces;
+  speed never bought with size without a measurement; a quadratic is a bug, never a trade-off.
+
+## Report
+
+Write the spike's notes and scripts outside the tree (`~/dev/.rifts/` or `/tmp`). The report
+states: the question; both variants and where they live; the machine and what else ran; rounds,
+medians, ratio and spread; the counters and their values at N and 10N; the verdict (adopt,
+reject, inconclusive) and its mechanism; what was not measured. Then delete the spike or turn it
+into the product change; never land a spike beside the product path.
+
+## Closed decisions
+
+Do not reopen these without new evidence of the kind above and the owner's word.
+
+- **No wasm engine inside Convex.** A Convex function loads its module on every call, so a WASM
+  engine there pays its instantiation per call. The deployment runs the TypeScript port
+  (`packages/embedded/src/sequence`); the device runs Rust. Two ports, held to one output by
+  `--race merge`.
+- **No test or simulation suites** (owner's decision, 2026-10-09). Quality comes from reading the
+  paths (audits, sweeps), cross-model review, the static gates, and the bench's product checks and
+  parity races. Do not add a test runner, a simulation harness, fixtures or snapshot files.
+- **No SQLite.** The store is our LSM engine (`crates/lsm`) under typed keyspaces on every host;
+  the SQLite and Turso store paths were deleted. Turso stays only as a bench subject.
+- **No compatibility shims.** Nothing ships for compatibility before release: a protocol or layout
+  change rotates its contract and deletes the old path; an incompatible store is refused and reset.
+- **No per-host or threshold-switched second path.** One implementation per behaviour on every
+  host; no algorithm chosen by a size threshold, no fallback, no "fast path" beside the real one.
+  A bound exists only where Convex or an approved protocol law imposes it.
+- **No design input from other local-first databases or sync engines.** Convex is the
+  specification. Other engines are bench subjects we measure against (Turso, Yjs, Loro, Automerge,
+  Diamond Types), never designs we borrow, and their behaviour is never an argument for ours.

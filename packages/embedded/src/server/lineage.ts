@@ -10,7 +10,7 @@ type Ctx = Pick<GenericQueryCtx<GenericDataModel>, "db" | "runQuery">;
 
 /**
  * The ids inside a collaborative value, between the deployment's hosted ids and the lineage ids
- * its groups hold (AGENTS.md, "Identity and lifecycle laws"). A row a replica inserted is named by
+ * its groups hold (docs/laws/identity.md). A row a replica inserted is named by
  * the id that replica minted, before and after the deployment inserts it; any other row by its
  * hosted id. A handler reads and writes hosted ids; the groups it authors or verifies hold lineage
  * ids, so a replica's bytes and the deployment's compile of the same write are the same bytes.

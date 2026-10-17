@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$(jj root 2>/dev/null || git rev-parse --show-toplevel)/scripts/hooks/conventions.ts\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

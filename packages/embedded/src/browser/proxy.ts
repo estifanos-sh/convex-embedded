@@ -437,7 +437,7 @@ export class WorkerRunner implements EmbeddedRunner {
     }
     // A frozen page's tasks may never run again, so no flush or close could be awaited here, and
     // none is needed: every acknowledged commit's frame is already written to its OPFS file, which
-    // outlives the worker ("Settlement and durability"). Only an in-memory store's bytes die with it.
+    // outlives the worker (docs/laws/settlement.md). Only an in-memory store's bytes die with it.
     if (this.memory) return;
     this.terminate(
       new EmbeddedError("EMBEDDED_RUNTIME", "ConvexEmbeddedClient worker was suspended."),

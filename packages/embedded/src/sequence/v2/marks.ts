@@ -8,7 +8,7 @@
  * order. Each change finds the keys whose stretches it meets by position (`Shown`: what renders at
  * each scalar, every key at once), then each such key's stretches by one search of the view, works
  * out the stretches it leaves there (split, trimmed, joined) and replaces those leaves, so its cost
- * is the keys it meets, never every key. A rich text is held whole (AGENTS.md "Fields"), so the
+ * is the keys it meets, never every key. A rich text is held whole (docs/laws/fields.md), so the
  * positions are read off its stretches once, the first time an insert or a removal asks.
  * `crates/sequence/src/v2/marks.rs` writes the same leaves in the same order.
  */

@@ -14,7 +14,7 @@ import { Device } from "./device";
 import { Verdict } from "./verdict";
 
 /**
- * The `revisions` product check: AGENTS.md's recovery laws ("Settlement and durability") on three
+ * The `revisions` product check: the recovery laws (docs/laws/settlement.md) on three
  * devices, each a process of its own on the addon, against the private backend `run.ts
  * --venue backend` deployed the bench's application to. One note holds a text as long as the
  * scale names and a list of five items (`linear/convex/history.ts`).

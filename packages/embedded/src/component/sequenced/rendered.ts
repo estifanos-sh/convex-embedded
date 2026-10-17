@@ -34,8 +34,8 @@ type Writer = MutationCtx["db"];
 const missing = () => new EmbeddedInvariantError("sequencer: a field's rendered value");
 
 /**
- * Each replicated row's collaborative fields as a hosted read renders them (AGENTS.md "App tables
- * and the component"): a field's head seq and value, written beside the head by the transaction
+ * Each replicated row's collaborative fields as a hosted read renders them
+ * (docs/laws/component.md): a field's head seq and value, written beside the head by the transaction
  * that starts the field and by every sequencer batch that moves it, and, for a row a replica
  * inserted, the lineage id it minted. A field's value is a string in the nodes of a tree
  * (`Rope`), a text's own and any other value's Convex JSON, so a batch rewrites the nodes its

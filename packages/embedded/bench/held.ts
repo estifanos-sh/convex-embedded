@@ -45,7 +45,7 @@ type Listed = { page: { _id: GenericId<"notes"> }[] };
 type Attached = { n: number }[];
 
 /**
- * The `held` product check: AGENTS.md "Pages" (Held) on one device (on the addon, in this
+ * The `held` product check: docs/laws/pages.md (Held) on one device (on the addon, in this
  * process), against the private backend `run.ts --venue backend` deployed the bench's
  * application to. The device's store is read directly and continually (`Replica.holds`), as
  * devtools reads it, so a row that leaves and comes back between two writes is seen.

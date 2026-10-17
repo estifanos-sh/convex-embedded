@@ -1,0 +1,74 @@
+# Shape
+
+One design system holds in TypeScript and Rust. Data is a record; behaviour is a class. A shape
+that only carries values is an `interface` (Rust: a `struct` with derives) and stays a frozen plain
+object; anything with methods or state is a `class` (Rust: `impl` blocks). No method bags returned
+from functions.
+
+Construction is `new`; the only factory is `static open(...)`, for construction that does I/O
+(Rust: `Type::new`, `Type::open`). There are no `createX`, `buildX`, `bindX`, or `makeX` functions.
+`create` is reserved for persisted entities (`rows.create`, `revisions.create`).
+
+Nouns are fields; `noun.noun.verb` is composition: `client.connection.subscribe`,
+`store.remote.pending.read`. Rust composes through borrowing views — `store.remote().pending()
+.read()` — and the transaction is a receiver: a view reaches the store only through its lock, a
+`Txn`, whose keyspace is handed to a closure (`driver.keys(&mut |keys| ..)`), so what needs the
+lock cannot be called without it; there are no `_unlocked` suffixes.
+
+Ports are interfaces; adapters are classes that `implements` them (Rust: `trait` and `impl for`).
+`StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the flat
+receiver table every artifact exports and the mobile bridge reaches as `invoke(path, args)` on
+that same typed table, never as a hand-maintained command table per transport. What the table
+answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
+
+Builders are the one higher-order function: a method on a receiver that takes a definition and
+returns a registered thing to export — `replicated.query(def)`, `replicated.mutation(def)`. A
+builder keeps no state and is never a free `buildX`.
+
+A long-lived process is an explicit state machine: a class with a `state` union and transition
+methods (Rust: an `enum` and `impl`), never a closure holding locals. A check on untrusted input
+is a decoder, `ReplicaId.decode(input)` (Rust: `Id::decode`), returning the value or
+`undefined`; there is no `is*`, `normalize*`, `to*`, or `from*`. One observable primitive,
+`Signal<T>` with `get`, `subscribe`, `write`, serves every observed value.
+
+Lifecycle is `open` and `close`; a class holding a resource implements `Symbol.asyncDispose`
+(Rust: `Drop`). There is no module-level state and no side table: what belongs to a value is a
+field on it. Each component function module exports `experimental_reuseContext`, so Convex keeps
+its evaluated context for the next call it serves and a warm call evaluates no module; that is
+sound only because no module keeps state. One composition root, `new ConvexEmbeddedClient(options)`, builds the tree;
+collaborators arrive through constructors. A file holds one receiver (Rust: one `impl` block per
+receiver per file). A package entrypoint (`src/*.ts`) is an exit, never a module another source
+file imports.
+
+Types are the boundary: no `any`, non-null `!`, or value `as` in TypeScript. In Rust, borrow
+rather than `.clone()`, return errors rather than `unwrap`/`expect`, and never waive a clippy lint
+without a `reason`. Read time only through `lib/time.ts` (TypeScript) or the storage clock (Rust).
+
+No path is quadratic. Every read, write, sync, fold, admission and recovery path costs work
+bounded by what it touches or returns times a logarithmic factor, never by the product of two
+sizes (history × marks, table × lookups, keys × pages), including the distinct writers per field
+as well as the history. A quadratic path found in existing code is a bug, never a slow path to
+live with.
+
+Each behaviour has one implementation. Placing records is the sequencer's (`Place` for a text,
+`Composite` for any other kind, in the batch that places them); the device applies canonical entries and snapshots and compiles
+nothing for any other writer. The engine has two ports and no third, `crates/sequence` on the
+device and `src/sequence` on the deployment, held to one output line for line by `bench/run.ts
+--race merge` (the v2 engine over every trace and generated history, and model A and the v2 field
+over every kind's).
+A second implementation standing beside the product one as a "reference" or "oracle" is dead
+code, and dead code is deleted.
+
+Where the specification is Convex's own algorithm, the device runs that algorithm as Convex does,
+as Search runs Convex's ranking. `.filter` is the expression convex-js serializes
+(`server/impl/filter_builder_impl.ts`) evaluated as convex-backend's `Expression::eval` evaluates
+it (`crates/common/src/query.rs` at `35d505238218a365d24b381a12c4410cc0716943`): its operations,
+its index value order and its refusals, word for word. It has two hosts and no third:
+
+- On the device, the store, in Rust (`crates/storage/src/query/expression.rs`): its query
+  executor's index reads, and the rows of a search and of a virtual system table, which the
+  runtime hands it.
+- On the deployment, TypeScript (`src/server/expression.ts`), for the rows it rebuilds a page
+  from.
+
+A generative parity harness holds the two equal. Neither side evaluates a filter anywhere else.

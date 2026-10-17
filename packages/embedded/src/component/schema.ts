@@ -19,8 +19,8 @@ export default defineSchema({
     .index("by_field", ["field"])
     .index("by_table_and_rowid_and_name", ["table", "rowId", "name"]),
   /**
-   * Each replicated row's collaborative fields as a hosted read renders them (AGENTS.md "App tables
-   * and the component", `sequenced/rendered.ts`): a field's value as a string (a text's own, any
+   * Each replicated row's collaborative fields as a hosted read renders them
+   * (docs/laws/component.md, `sequenced/rendered.ts`): a field's value as a string (a text's own, any
    * other value's Convex JSON) in the nodes of a tree (`sequenced/rope.ts`), each a leaf of its
    * scalars or an interior node naming its children's parts and scalar counts, its root (part 0)
    * holding the head's seq and the next free part; for a row a replica inserted, the lineage id it
@@ -501,7 +501,7 @@ export default defineSchema({
     .index("by_storageid", ["storageId"]),
 
   /**
-   * A row a replica inserted offline (AGENTS.md "Identity and lifecycle laws", Row lineage): the id
+   * A row a replica inserted offline (docs/laws/identity.md, Row lineage): the id
    * the replica minted for it, its lineage id, which names it inside collaborative values and names
    * its fields, the root of the replica whose record's run inserted it, and that record's counter.
    */

@@ -96,7 +96,7 @@ lto = "fat"
 
 # The browser module is built for size, but the crates every read and write runs through are built
 # for speed: fat LTO keeps each function's own optimization level, so they stay fast while std,
-# sequence, remote and the root stay small. AGENTS.md "Size" has the measurement.
+# sequence, remote and the root stay small. docs/laws/size.md has the measurement.
 [profile.release-wasm]
 inherits = "release"
 lto = "fat"

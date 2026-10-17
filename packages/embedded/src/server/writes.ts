@@ -24,7 +24,7 @@ export interface Written {
 }
 
 /**
- * The collaborative fields a mutation wrote (AGENTS.md "Fields"): each field's last value, against
+ * The collaborative fields a mutation wrote (docs/laws/fields.md): each field's last value, against
  * the `B` its first read (or, for a blind write, its write) stood on, and each field a row the
  * mutation inserted names, which starts empty at seq 0 under the row's lineage. A value its field
  * cannot hold is the caller's malformed input, refused as Convex refuses one.

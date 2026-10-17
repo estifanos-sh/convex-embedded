@@ -1,0 +1,29 @@
+# Function metadata
+
+A device's `ctx.meta` holds every member Convex's holds for the function's kind, each answering
+as convex-backend does (`isolate/src/environment/udf/async_syscall.rs`):
+
+- `getFunctionMetadata()`: the function's name as Convex prints it (no `.js`, a default export
+  by its module alone), its component path (`""` for the application), its kind and visibility
+  (`runtime/metadata.ts`).
+- `getTransactionMetrics()` (queries and mutations): each of Convex's eleven metrics, its use by
+  the device's meter and what is left of the limit in force (`Meter.metrics`); the four file
+  metrics, which only an action spends, read zero use.
+- `getDeploymentMetadata()`: what the deployment answered when the store last connected to it,
+  carried on `embedded:pull`'s identity answer and kept in the store (`deployment` in the
+  bootstrap table); a store that has never connected refuses it `EMBEDDED_OFFLINE`.
+- `getRequestMetadata()` (mutations and actions): a device's run is no HTTP request, so `ip` and
+  `userAgent` are null; the request id is minted per top-level run as Convex mints one, before any
+  handler runs, and every function the run calls shares it; a scheduled job's run names its job;
+  and `authToken` is the token the client's provider last handed the replication session, held in
+  memory alone (`RunRequest`, `Host.token`), null when the run has no identity or the session has
+  none.
+
+A nested `runQuery` or `runMutation` takes Convex's `transactionLimits`: each metric it names may
+grow that much past what the transaction has spent, never past the limit in force, until the call
+ends (`Meter.within`, convex-backend `TransactionLimits::from_budget`). A mutation's
+`runQuery(..., { useStaleSnapshot: true })` reads the store as the mutation found it, without the
+writes it staged, on a meter of its own whose reads are never charged to the mutation
+(`Meter.stale`); a device holds one store state, so its stale snapshot is the current one, and a
+query refuses the option as Convex's does. On the deployment, a replicated function's nested calls
+forward both to Convex's own.

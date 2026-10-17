@@ -27,7 +27,7 @@ function minted(lineage: string) {
 const claimRefused = (message: string) => hostedError("EMBEDDED_INVALID_ARGUMENT", message);
 
 /**
- * Rows' lineage (AGENTS.md "Identity and lifecycle laws", Row lineage) and the fields they name: a
+ * Rows' lineage (docs/laws/identity.md, Row lineage) and the fields they name: a
  * row a replica inserted offline is named by the id that replica minted for it, every other row
  * by its hosted id, and a collaborative field by its `fieldRef`, the lineage key of its table,
  * its row's lineage id and its name, which never changes for the field's life. Each insert of a

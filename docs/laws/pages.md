@@ -1,0 +1,98 @@
+# Pages
+
+A paginated query reads as Convex's does, online and offline. A page watch's first complete answer
+pins the page's end, as Convex's query journal does: a page not done at its `continueCursor`, a
+done page at the end of the range, which then grows with every row written past its start. While
+the device is connected, every watch with a hosted subscription, paginated or not, answers only
+once the deployment's copy of what it reads has landed, and is loading (`undefined`, as Convex's
+`useQuery`) until then; while it is offline, it answers from the store, which is then the device's
+whole truth. A query with no hosted subscription (local-only) answers from the store as ever. So no
+application renders, or saves against, an answer the store holds only part of online, however its
+queries subscribe, drop and subscribe again. So a list read as `usePaginatedQuery` reads one, its pages in order up to the
+first still loading (`LoadingMore`), is a gapless prefix of the deployment's order while
+connected and of the store's while offline, and a connectivity flip moves it between the two,
+never to a mixture. An answer the store gave before the deployment's copy of the page reached the device is
+not complete: a done one pins nothing, so a device that answers before its rows land never pins
+its first page to the whole table. Every cursor an application
+sees is a device cursor; the deployment's own cursors never leave row sync. A done page's
+`continueCursor` is its provisional end, wherever the page first pins, never a key the device may
+later contradict: a page chained from it starts at the end of the range until then and re-anchors
+in place at the pin, so pages tile whatever order their loads and the first complete answer come
+in. The device sends its
+pin with the page's subscription, the deployment's page ends there too, and a pin that moves
+keeps the pages that already end there (a deployment page holds the end its open tiled, which is
+where a first complete answer pins it) and otherwise reopens them in place, the pages it leaves
+released only behind the new pages' writes (and never a page the deployment answers again under
+its old id), so no row or field an answered new page holds leaves the store or its feed. A page member the device holds no id mapping for is a row to adopt, never
+a desync: the device lands the row the page carries under a mapping again; no refusal is a resting state: a page the deployment refuses, or the store refuses even after one whole re-read, has its refusal reported once and is asked again, each wait twice the last up to 30 s, until it lands, never on every turn. A page the deployment refuses keeps the rows, files and fields it held until it answers again: only its record and its part of the result change, a part with no page, so its query loads. A device keeps a row only while a query it holds lists it or its own write to it is pending: a row an applied settlement wrote that no held page lists leaves the device once every held page has answered at or after the settlement's deployment time. A row leaves only by such a release, never because a page dropped it: a page that stops listing a row the device's own pending write stands on leaves the row in place, held by that write. Its settlement queues it for release: applied, at the deployment time the run committed at, whether the answer carries the row or the write touched only collaborative fields (which no answer carries; the row then takes the deployment's last answer if one landed while the write was pending); refused, with nothing committed, as soon as the next release runs, the row back at the deployment's last answer and the write's version archived as a `rejected` revision. A release runs only once every held page has landed and nothing is opening, closing or untaken, and lets go of each queued row no held query lists then. A page whose watch's latest answer the device has taken up answers at every later transition, since Convex sends a query's result only when it changes. A page the app releases stops on the deployment at once, but its rows leave the store only once every scope entry holds a page again, its release staged after the writes of the pages the same scope write opened: a query swapped for another in one scope write (a list for its detail) never takes a row out from under the page that discloses it next, as Convex answers the queries one query set change adds in the transition that drops the ones it removes. No run of a page's query asks for more
+rows than the device asked for. A row in the store is replaced only by a version read at
+a later snapshot: a page's rows carry the snapshot they were read at (the transition or mutation
+response that answered them), never one the turn reached afterwards, so an older page staged after
+a settlement never overwrites the settled row.
+
+A paginated query's retained result is held on the device a part per page: each page's own
+result and the rows it holds, written with the page (the parts of every page of a query one turn
+answers land in one write, so no read joins one page's new part beside another's old one), and
+joined in page order on read (`ResultEntry::join`). A page the deployment has not answered yet
+(a tiling's pending piece, or one refused and asked again) holds a part with no page, and parts that
+do not join are no result: the query's watch loads, and pins nothing, until every page of it has
+answered. A page that leaves keeps its part, and the rows
+it discloses, until the next write of its query's result replaces or drops it in that write's
+transaction, so a reopened entry's result never shrinks before it grows. The page's record keeps
+only whether it answered and where a later page continues it, never a second copy of its part. A
+page that arrives costs that page, never the whole list; a read costs the result it returns.
+
+A result holds a collaborative value by reference: any value of it equal to a collaborative value
+the run read at seq S, or to a member of one, is answered as where it stands in the result and the
+field and seq it names (`resultFields`), never its bytes, which the field's feed already carries;
+the device reads it from its own field store at exactly S (`field.read`, the canonical version
+without its pending records), and its watch loads until the field reaches S, so the answer is still
+the deployment's copy at its snapshot. A device's own write reads back at once, online and offline,
+as a Convex optimistic update does: a watch whose run read a field holding a record of this replica
+the deployment has not placed back answers from its local evaluation, as it does for a plain field
+its pending write changed (`field.ahead`, read for every field the run read in one call).
+
+A page answers from its rows and each collaborative field's head ("App tables and the component"),
+read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica
+inserted offline, and each field's `fieldRef`, the seq its head stands at and, for a field the run
+read, the capability that discloses it (`{seq, cap}`, protocol §3.6). Those reads are the page run's,
+so its watch runs again when the sequencer moves a field its run read, or another field of its rows
+starts. A page's answer discloses
+exactly that: each row's lineage, and each field's kind and `fieldRef` with its `{seq, cap}`, or as a
+lazy manifest (no seq, no capability) for a field no run read. Opening a page reads its rows and
+their page membership whatever their fields hold. A device follows each field a held page discloses
+through the field's feed (`embedded:pull` `feed`): the canonical entries past the seq it holds, one
+answer page at a time, under the newest capability a page or a feed answer handed it, each answer
+handing the capability of the seq it reaches. A feed read or a snapshot under no capability or
+another caller's or field's, and a feed read under one minted at a seq below the log's floor, is
+`EMBEDDED_INVALID_ARGUMENT` (`capabilityMissing`, `capabilityForeign`, `capabilityStale`), and a
+fresh page answer discloses the field again; a device refused so reports it, keeps the field's
+snapshot owed and opens it again once a page discloses the field under another capability, and no
+refusal ends its replication. A field the device never held, or one whose log is collected past the seq it holds,
+installs a snapshot instead, as does one it holds at seq 0 and one whose feed answers nothing past
+the seq it holds under a capability past it, since the log keeps every entry from the floor up:
+`embedded:push` `open` pins the head's version under a hold (its seq, root and tops, and which of
+the device's pending records it already holds), `embedded:pull` `snapshot` pages it, one answer
+from where the last left off (its place on the path down the version's trees, so an answer reads
+the pages it returns and the path above the first, never the tree again), each page
+`key ‖ page` in the engine's page codec, an order page carrying only the opener's own writers'
+overrides and marks (a text's order, view and mark view pages; any other kind's directory pages and
+the pages of each container that has rows of its own, the rest travelling in its directory's
+entries, `Kinds.snapshot`), and `close` releases it once installed; the device then follows the
+feed from the hold's seq.
+
+A device keeps each page it holds current by watching it: `embedded:pull`'s `watch` of the page is
+a Convex query subscription, which Convex runs again at a snapshot whenever what it read changes,
+and the device diffs each answer against the page's held members. `embedded:page` opens a page and
+tiles one that no longer fits (`split`); it registers a watched page without holders, so no write
+fans to it. The fan and the inbox keep only the pages a device holds without watching them.
+
+| Law      | Guarantee                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Converge | Once writes stop, every watched page a device holds lists exactly its span's rows, each as the deployment holds it, whatever the writers and devices and however they interleave.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Race     | A watch is a query: it reads at a snapshot and never loses an OCC race to a writer of what it reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Fan      | A write costs the deployment nothing per device watching a page it reaches beyond Convex's own re-runs of those watches; the fan visits only unwatched pages' holders, and of those only the ones whose range holds the write's key: a topic's ranges, of every replica, are filed in layers of disjoint ranges (`Holders`), so a write reads one range a layer, as many as the most distinct ranges that cross, and the holders it dirties.                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Cost     | A watch's re-run costs what the page returns: its rows and their fields within a log factor, never the table beneath them.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Catch-up | A page a device holds but does not watch (offline, reopened) is caught up by its watch once the device watches again, or by the inbox while it keeps holders; a field a page disclosed is caught up by its feed from the seq the store holds it at, or, when the feed cannot continue that seq, by a snapshot.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Held     | A query's pages leave the device only when the app drops it: a scope written this session names it and a later one does not. A page the store held at open stays held, its rows kept and caught up by the inbox, whatever partial scopes the app writes while it subscribes again, online or offline, so nothing it served leaves under a mutation that reads it. The cost: a query the app never subscribes to again keeps its rows until the partition is reset. A field is held, and its feed followed, exactly while a held page's last landed answer discloses it, or while a record of the device is pending in it; once neither holds, its feed ends and the field leaves the store (the after-images of its refused writes stay), a manifest again. A store opened, or moved to a partition, follows every field it holds again, each held until every page the store held then has landed again. |
+| Taken    | A page's disclosure of a field is held only once the page's rows land, and a field's feed answer is taken up only once the store has applied its entries in one transaction; an answer that does not continue the seq the store holds installs a snapshot instead, and the field's feed follows on from the seq it installed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |

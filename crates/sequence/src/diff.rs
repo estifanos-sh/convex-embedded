@@ -1,4 +1,4 @@
-//! The write law (AGENTS.md, "Fields"): the edits a written value authors against its base, per
+//! The write law (docs/laws/fields.md): the edits a written value authors against its base, per
 //! kind, for the device's record and the deployment's compile alike, so model A compares bytes.
 //!
 //! - text: the common prefix and suffix trimmed, the window between one delete and one insert;

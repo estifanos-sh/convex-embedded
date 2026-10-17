@@ -26,7 +26,7 @@ const HALF = 600_000;
 const OVER = 1_048_300;
 
 /**
- * The `large` product check: AGENTS.md "Bounds", a record's write as the log keeps it, on the
+ * The `large` product check: docs/laws/identity.md (Bounds), a record's write as the log keeps it, on the
  * notes' plain text against the private backend `run.ts --venue backend` deployed the bench's
  * application to, with one device on the addon in this process.
  *
