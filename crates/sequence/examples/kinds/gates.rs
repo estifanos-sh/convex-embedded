@@ -134,15 +134,15 @@ pub(crate) fn chains() -> Result<Vec<String>, String> {
     for len in [100u64, 1_000, 10_000] {
         let (read, raise, h) = chain(len)?;
         let slack = 2 * h.saturating_sub(h0);
-        // G9: flat in the chain's length, at most two nodes a level of height. The length-0 walk
-        // plus 2·Δh is printed beside it: a chain that straddles a leaf boundary at the same
-        // height reads the leaf after it too.
+        // G9: flat in the chain's length, at most two nodes a level of height. Beside it, the
+        // length-0 walk plus 2·Δh and the one leaf more a walk past a chain reads when the chain
+        // ends in the leaf after the anchor's, as any chain longer than a leaf's room does.
         out.push(format!(
-            "g9 chain={len} read-through={read} named-raise={raise} order-height={h} bound(2 a level)={} pass={} length-0+2dh={} within-length-0+2dh={}",
+            "g9 chain={len} read-through={read} named-raise={raise} order-height={h} bound(2 a level)={} pass={} length-0+2dh+1={} within={}",
             2 * h,
             read <= 2 * h && raise <= 2 * h,
-            read0 + slack,
-            read <= read0 + slack && raise <= raise0 + slack
+            read0 + slack + 1,
+            read <= read0 + slack + 1 && raise <= raise0 + slack + 1
         ));
     }
     Ok(out)

@@ -19,7 +19,7 @@ import { Writer as Bytes } from "../../lib/writer";
 import { Digest, Grammar } from "../digest";
 import { Id, type Writer } from "../id";
 import { Key } from "../key";
-import { type Change, child, type Edit as Positional, type Path, readPath, writePath } from "../op";
+import { type Change, child, type Edit as Positional, type Path } from "../op";
 import type { Base } from "../diff";
 import { type Kind, Schema } from "../schema";
 import type { Member } from "../diff";
@@ -778,18 +778,44 @@ export class Field implements Base {
     for (const handle of moved.handles.keys()) held.handles.set(handle, 1);
   }
 
-  /** A sibling list's directory key: its list's path, then `0x02 ‖ opt(parent)`. */
+  /**
+   * A container's directory key: its path's steps, `0x00 lp(key) | 0x01 item`, with no count
+   * before them, so a container's entry sorts right before its descendants' and its sibling
+   * lists', and a list's new item files beside the entries it changes.
+   */
+  static #entry(this: void, out: Bytes, path: Path): void {
+    for (const step of path) {
+      if ("key" in step) {
+        out.byte(0);
+        out.str(step.key);
+      } else {
+        out.byte(1);
+        out.raw(step.item.bytes);
+      }
+    }
+  }
+
+  /** The path a directory key names, up to the end or a sibling list's `0x02`. */
+  static #unkeyed(this: void, key: Reader): Path {
+    const path: Path[number][] = [];
+    while (!key.done && key.rest[0] !== SIBLING)
+      path.push(key.tag(2) === 0 ? { key: key.str() } : { item: Codec.readId(key) });
+    return path;
+  }
+
+  /** A sibling list's directory key: its list's key, then `0x02 ‖ opt(parent)`. */
   static #sibling(this: void, path: Path, parent: Id | undefined): Uint8Array {
     return Bytes.encode((out) => {
-      writePath(out, path);
+      Field.#entry(out, path);
       out.byte(SIBLING);
       Codec.optId(out, parent);
     });
   }
 
-  /** Set the directory's entry `key` to `data`. */
-  #file(key: Uint8Array, data: Uint8Array): void {
+  /** Set the directory's entry `key` to `data`, one filed `once` only when it holds none. */
+  #file(key: Uint8Array, data: Uint8Array, once: boolean): void {
     const [at, held] = find(this.#directory, key, whole);
+    if (once && held) return;
     this.#directory.replace(at, at + (held ? 1 : 0), [new Row(key, 1, key, data)]);
   }
 
@@ -807,7 +833,7 @@ export class Field implements Base {
    */
   persist(nodes: Nodes, hashes: Hashes): Uint8Array {
     this.root(hashes);
-    const entries: (readonly [Uint8Array, Uint8Array])[] = [];
+    const entries: (readonly [Uint8Array, Uint8Array, boolean])[] = [];
     const next = { next: this.#next };
     const view = (item: Item | undefined): Uint8Array =>
       encodeRoots({ order: undefined, view: item, marks: undefined, aliases: Aliases.empty });
@@ -858,6 +884,7 @@ export class Field implements Base {
                   tops.raw(encodeRoots(roots));
                   Inline.write(tops, inline);
                 }),
+                false,
               ]);
             break;
           case "map":
@@ -874,10 +901,15 @@ export class Field implements Base {
             break;
         }
       });
-      entries.push([Bytes.encode((out) => writePath(out, node.path)), data]);
+      // A list's entry is its kind alone, which never changes once filed.
+      entries.push([
+        Bytes.encode((out) => Field.#entry(out, node.path)),
+        data,
+        body.kind === "list",
+      ]);
     }
     this.#next = next.next;
-    for (const [key, data] of entries) this.#file(key, data);
+    for (const [key, data, once] of entries) this.#file(key, data, once);
     const top = this.#directory.persist(nodes, hashes);
     return Bytes.encode((out) => {
       Codec.option(out, top, (held) => held.write(out));
@@ -952,7 +984,7 @@ export class Field implements Base {
       const data = entry.data;
       if (data === undefined) return invariant("a directory entry with no tops");
       const key = new Reader(entry.key);
-      const path = readPath(key);
+      const path = Field.#unkeyed(key);
       const rest = data.subarray(1);
       if (data[0] === CONTAINER) {
         key.finish();

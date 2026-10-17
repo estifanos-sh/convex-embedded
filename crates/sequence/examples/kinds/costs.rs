@@ -3,11 +3,17 @@
 //! - `marks` (G18): marks over rich texts of 1k and 100k characters already holding a stretch
 //!   every hundred; the mark view pages written and digested a mark, at most those at 1k plus
 //!   2·Δh at 100k, and the order's descents a mark, which no whole-text scan would keep flat.
-//! - `lists` (G19): appends to lists of plain values and of maps; the pages and bytes written an
-//!   append at item 8,192, at most those at item 100 plus 2·Δh.
+//! - `lists` (G19): appends to lists of plain values and of maps (each item a container, with a
+//!   nested count); an append near item 100 and near item 8,192 writes at most one path through
+//!   each tree it touches (the list's order and view, and the field's directory) and the sibling a
+//!   leaf split adds, and bytes at most that many of its largest page. Near item 100 the list's
+//!   trees live in its directory entry, so the base differs from the bound at 8,192 by the trees
+//!   that took rows of their own, not by 2·Δh.
 //! - `trees` (G20): the pages hashed by a move of a node with a 1-node and with a 1,000-node
-//!   subtree, equal and at most depth + 6; the pages written by retracting either, equal; and a
-//!   view holding a cycle, which every walk ends on, each node rendered once.
+//!   subtree, equal and at most depth + 6; the pages written by retracting either beyond one path
+//!   through the field's directory, equal (the 1,000-node subtree's containers make the directory
+//!   a level taller, which the retraction's one directory path crosses); and a view holding a
+//!   cycle, which every walk ends on, each node rendered once.
 //! - `churn` (G21): texts typed to 10k and 100k characters at random places, deleted back to 1k
 //!   and collected; the order's height, the pages a persist of it writes and the descents a
 //!   keystroke takes after it, the same whatever the history, since the tree's leaves and nodes
@@ -216,14 +222,15 @@ fn edit(path: Vec<sequence::Step>, form: ListEdit) -> Vec<Edit> {
     }]
 }
 
-/// Pages and bytes written an append near one length, and the order and view heights there.
-type Append = (f64, f64, u8);
+/// An append near one length: its pages and bytes written, the mean of ten, the most pages one
+/// wrote, and its bound: one path through each tree it touches, and a split's sibling.
+type Append = (f64, f64, u64, u64);
 
 /// G19 at one list: appends near item 100 and near item 8,192, and the largest page written.
 fn appends(kind: &Kind, value: &Value) -> Result<([Append; 2], u64), String> {
     let mut field = Field::new(kind).map_err(|error| error.to_string())?;
     let mut store = Counted::default();
-    let mut out = [(0.0, 0.0, 0); 2];
+    let mut out = [(0.0, 0.0, 0, 0); 2];
     let mut last: Option<Id> = None;
     for at in 0..8_200u64 {
         let seq = at + 1;
@@ -257,9 +264,12 @@ fn appends(kind: &Kind, value: &Value) -> Result<([Append; 2], u64), String> {
         };
         let held = field.list(&[]).map_err(|error| error.to_string())?;
         let sibling = held.list(None).ok_or("no root list")?;
-        out[slot].0 += (store.pages - pages) as f64 / 10.0;
+        let paths = sibling.order.height() + sibling.view.height() + field.height();
+        let written = store.pages - pages;
+        out[slot].0 += written as f64 / 10.0;
         out[slot].1 += (store.bytes - bytes) as f64 / 10.0;
-        out[slot].2 = sibling.order.height() + sibling.view.height();
+        out[slot].2 = out[slot].2.max(written);
+        out[slot].3 = out[slot].3.max(u64::from(paths) + 1);
     }
     Ok((out, store.most))
 }
@@ -280,21 +290,18 @@ pub(crate) fn lists() -> Result<Vec<String>, String> {
         ),
     ] {
         let ([small, large], most) = appends(&kind, &value)?;
-        let dh = f64::from(large.2.saturating_sub(small.2));
-        // A page fills as the list grows, so bytes are held to the pages' bound at the largest
-        // page any write made, which the page cap bounds whatever the list's length.
-        let bound = (small.0 + 2.0 * dh) * most as f64;
         out.push(format!(
-            "g19 {name}: an append at item 100 writes {:.1} pages / {:.0} bytes, at item 8192 {:.1} pages / {:.0} bytes; order+view height {} -> {} (dh {dh}); pages <= {:.1}: {}; bytes <= (pages at 100 + 2dh) x largest page {most} = {bound:.0}: {}",
+            "g19 {name}: an append at item 100 writes {:.1} pages / {:.0} bytes (most {}, bound {}), at item 8192 {:.1} pages / {:.0} bytes (most {}, bound {}); one path a tree: {}; bytes <= bound x largest page {most}: {}",
             small.0,
             small.1,
+            small.2,
+            small.3,
             large.0,
             large.1,
-            small.2,
             large.2,
-            small.0 + 2.0 * dh,
-            large.0 <= small.0 + 2.0 * dh,
-            large.1 <= bound,
+            large.3,
+            small.2 <= small.3 && large.2 <= large.3,
+            small.1 <= (small.3 * most) as f64 && large.1 <= (large.3 * most) as f64,
         ));
     }
     Ok(out)
@@ -456,14 +463,15 @@ pub(crate) fn trees() -> Result<Vec<String>, String> {
         hashed.push(moved);
         let mut forest = Forest::new(depth, subtree)?;
         let retracted = forest.retracting(forest.b)?;
-        written.push(retracted);
+        let directory = u64::from(forest.field.height());
+        written.push(retracted.saturating_sub(directory));
         out.push(format!(
-            "g20 subtree={subtree} depth={depth}: a move hashes {moved} pages, a retraction writes {retracted} pages"
+            "g20 subtree={subtree} depth={depth}: a move hashes {moved} pages, a retraction writes {retracted} pages, the directory {directory} levels tall"
         ));
     }
     let bound = depth + 6;
     out.push(format!(
-        "g20 hashes a move equal ({:?}) and <= depth + 6 ({bound}): {}; writes a retraction equal ({:?}): {}",
+        "g20 hashes a move equal ({:?}) and <= depth + 6 ({bound}): {}; writes a retraction beyond its directory path equal ({:?}): {}",
         hashed,
         hashed.windows(2).all(|pair| pair[0] == pair[1]) && hashed.iter().all(|held| *held <= bound),
         written,

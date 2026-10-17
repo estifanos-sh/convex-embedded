@@ -834,23 +834,57 @@ impl Field {
         }
     }
 
-    /// A sibling list's directory key: its list's path, then `0x02 ‖ opt(parent)`.
+    /// A container's directory key: its path's steps, `0x00 lp(key) | 0x01 item`, with no count
+    /// before them, so a container's entry sorts right before its descendants' and its sibling
+    /// lists', and a list's new item files beside the entries it changes.
+    fn entry(path: &[Step], out: &mut value::Writer) {
+        for step in path {
+            match step {
+                Step::Key(key) => {
+                    out.byte(0);
+                    out.str(key);
+                }
+                Step::Item(id) => {
+                    out.byte(1);
+                    out.raw(&id.bytes());
+                }
+            }
+        }
+    }
+
+    /// The path a directory key names, up to the end or a sibling list's `0x02`.
+    fn unkeyed(key: &mut value::Reader<'_>) -> Result<Vec<Step>, Error> {
+        let mut path = Vec::new();
+        while key.rest().first().is_some_and(|byte| *byte != SIBLING) {
+            path.push(match key.tag(2)? {
+                0 => Step::Key(key.str()?),
+                _ => Step::Item(super::codec::read_id(key)?),
+            });
+        }
+        Ok(path)
+    }
+
+    /// A sibling list's directory key: its list's key, then `0x02 ‖ opt(parent)`.
     fn sibling(path: &[Step], parent: Option<Id>) -> Vec<u8> {
         let mut out = value::Writer::new();
-        Step::write(path, &mut out);
+        Self::entry(path, &mut out);
         out.byte(SIBLING);
         out.option(parent.as_ref(), &mut |out, id| out.raw(&id.bytes()));
         out.finish()
     }
 
-    /// Set each directory entry `key` to its `data`: the entries that stand together in the
-    /// directory, held or new, replaced as one run, so a run of fresh containers rebuilds the
-    /// pages it lands in once rather than once an entry.
-    fn file(&mut self, mut entries: Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), Error> {
+    /// Set each directory entry `key` to its `data`, one filed `once` only when the directory
+    /// does not hold it: the entries that stand together in the directory, held or new, replaced
+    /// as one run, so a run of fresh containers rebuilds the pages it lands in once rather than
+    /// once an entry.
+    fn file(&mut self, mut entries: Vec<(Vec<u8>, Vec<u8>, bool)>) -> Result<(), Error> {
         entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut runs: Vec<(u64, u64, Vec<super::view::Leaf>)> = Vec::new();
-        for (key, data) in entries {
+        for (key, data, once) in entries {
             let (at, held) = super::keyed::find(&self.directory, &key, super::keyed::whole)?;
+            if once && held {
+                continue;
+            }
             let key: Arc<[u8]> = Arc::from(key);
             let entry = super::view::Leaf {
                 bytes: Arc::clone(&key),
@@ -945,7 +979,7 @@ impl Field {
                         tops.byte(SIBLING_ENTRY);
                         tops.raw(&roots.encode());
                         Inline::write(&mut tops, inline.as_ref());
-                        entries.push((Self::sibling(&path, parent), tops.finish()));
+                        entries.push((Self::sibling(&path, parent), tops.finish(), false));
                     }
                 }
                 Container::Map(map) => node.inline = paged(&mut map.view, &mut data)?,
@@ -955,7 +989,11 @@ impl Field {
                     value.write(out);
                 }),
             }
-            entries.push((Step::bytes(&path), data.finish()));
+            // A list's entry is its kind alone, which never changes once filed.
+            let once = matches!(node.body, Container::List(_));
+            let mut key = value::Writer::new();
+            Self::entry(&path, &mut key);
+            entries.push((key.finish(), data.finish(), once));
         }
         self.file(entries)?;
         let top = self.directory.persist(nodes, hashes)?;
@@ -992,7 +1030,7 @@ impl Field {
                 .as_deref()
                 .ok_or_else(|| Error::mismatch("a directory entry with no tops"))?;
             let mut key = value::Reader::new(&entry.key);
-            let path = Step::read(&mut key)?;
+            let path = Self::unkeyed(&mut key)?;
             match data.split_first() {
                 Some((&CONTAINER, rest)) => {
                     key.finish()?;
@@ -1532,6 +1570,12 @@ impl crate::diff::Base for Field {
 }
 
 impl Field {
+    /// Its directory's height, its leaves one.
+    #[must_use]
+    pub fn height(&self) -> u8 {
+        self.directory.height()
+    }
+
     /// Its containers: one per path it holds.
     #[must_use]
     pub fn containers(&self) -> usize {

@@ -2,4 +2,4 @@
 export const CURRENT_MOBILE_BRIDGE_CONTRACT_ID =
   "sha256:15df6add85a60cb263034a7d82c53efc53ca0c533da0de3ef209b8e2abd1d682" as const;
 export const CURRENT_WIRE_CONTRACT_ID =
-  "sha256:2bfbf48fcc37e57d2bcafd4bf7b5bc90b401df40e1e4ffacb4558aace43f5073" as const;
+  "sha256:dc4c40f589d90b07ddf96c3e191e1822b3d2413703ae5ff881bb1939c2e90660" as const;
