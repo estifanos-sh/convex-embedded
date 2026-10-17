@@ -3,9 +3,10 @@
 // CONVEX_EMBEDDED_DIAGNOSTICS=1) so it runs without Metro, on this checkout's own iOS simulator or
 // an Android emulator, and writes each row with the app's memory to `target/bench/linear.<os>.json`.
 // `--reconnect` instead runs the reconnect check (`reconnect.ts`) against a private local backend
-// the bench's application is deployed to, and writes its steps to `target/bench/reconnect.<os>.json`.
+// the bench's application is deployed to, and writes its steps to `target/bench/reconnect.<os>.json`;
+// `--ab` runs the A/B harness (`../ab`, `EMBEDDED_AB_ROUNDS` rounds) and writes `target/bench/ab.<os>.json`.
 //
-//   node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect]
+//   node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab]
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -14,6 +15,8 @@ import { basename, join, relative, resolve, sep } from "node:path";
 
 import { Backend } from "../../../../scripts/backend.ts";
 import { Emulator } from "./emulator.ts";
+import { Table } from "../ab/table.ts";
+import type { Paired } from "../ab/pairs.ts";
 import { Lock } from "./lock.ts";
 import type { Logged } from "./log.ts";
 import { Simulator } from "./simulator.ts";
@@ -32,13 +35,15 @@ const SIZES = [
 const [platform, ...flags] = process.argv.slice(2);
 if (
   (platform !== "ios" && platform !== "android") ||
-  flags.some((flag) => flag !== "--reconnect")
+  flags.some((flag) => flag !== "--reconnect" && flag !== "--ab") ||
+  flags.length > 1
 ) {
   throw new Error(
-    "usage: node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect]",
+    "usage: node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect|--ab]",
   );
 }
 const reconnect = flags.includes("--reconnect");
+const ab = flags.includes("--ab");
 const root = resolve(import.meta.dirname, "../../../..");
 const expo = join(root, "demos/notes/native");
 const entry = join(import.meta.dirname, "index.tsx");
@@ -289,6 +294,13 @@ const mib = (bytes: unknown): string =>
   typeof bytes === "number" ? `${(bytes / 2 ** 20).toFixed(1)} MiB` : "?";
 
 const measure = async (): Promise<Logged> => {
+  if (ab)
+    return device({
+      EXPO_PUBLIC_EMBEDDED_AB: "1",
+      ...(process.env.EMBEDDED_AB_ROUNDS
+        ? { EXPO_PUBLIC_EMBEDDED_AB_ROUNDS: process.env.EMBEDDED_AB_ROUNDS }
+        : {}),
+    });
   if (!reconnect) return device({});
   const backend = await Backend.open(
     `expo-reconnect-${process.pid}`,
@@ -312,7 +324,15 @@ const measure = async (): Promise<Logged> => {
 };
 
 const { rows, errors, steps } = await measure();
-if (reconnect) {
+if (ab) {
+  const report = join(root, `target/bench/ab.${platform}.json`);
+  mkdirSync(join(root, "target/bench"), { recursive: true });
+  const paired = rows.filter((row) => row.ab === true) as unknown as Paired[];
+  writeFileSync(report, JSON.stringify({ host: platform, rows: paired }, null, 2));
+  for (const row of paired) console.log(Table.line(row));
+  console.log(report);
+  if (errors.length > 0) throw new Error(`the A/B run failed:\n${errors.join("\n")}`);
+} else if (reconnect) {
   const report = join(root, `target/bench/reconnect.${platform}.json`);
   mkdirSync(join(root, "target/bench"), { recursive: true });
   writeFileSync(report, JSON.stringify({ platform, steps, errors }, null, 2));

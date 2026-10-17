@@ -30,12 +30,16 @@ import { Monitor, type Verdict } from "./runner/monitor.ts";
 import { profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
 import { Scale } from "./runner/scale.ts";
 import { Workspace } from "./runner/workspace.ts";
+import { Table } from "./ab/table.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale stores on Linear data (default), merge engines on editing traces, or
+  --race linear|merge|scale|ab
+                            stores on Linear data (default), merge engines on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
-                            laws), one table, failing on any red
+                            laws), one table, failing on any red, or the A/B harness: each
+                            case's two sides interleaved operation by operation in one process
+                            (bench/ab; iOS and Android: native/diagnose.ts --ab)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend    with --host node: the store alone (default), or replicating with a
                             private local backend (scales are notes, default 200)
@@ -52,6 +56,10 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
                             product checks (converge, kinds, drain-text, ..., typists-N[-fields-F])
   --traces T,...            the merge race's traces (default the four sequential ones)
   --trace DIR               one Chromium trace per workload, with its hottest functions shown
+  --cases C,...             the A/B cases to run, by name prefix (default every case)
+  --rounds N                A/B rounds, each timing both sides (default 300)
+  --against REV             with --race ab --host node|bun: each case's own operation on REV's
+                            build (a) and this checkout's (b), both in one process
   --out PREFIX              report prefix (default target/bench/linear or target/bench/merge)`;
 
 // The workloads after load, in the order `Race.WORKLOADS` (bench/linear/measure.ts) runs them.
@@ -145,6 +153,9 @@ const { values } = parseArgs({
     traces: { type: "string" },
     trace: { type: "string" },
     out: { type: "string" },
+    cases: { type: "string" },
+    rounds: { type: "string" },
+    against: { type: "string" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -283,6 +294,80 @@ const nodeRace = async (
   const failed = show(prefix, runtime);
   quiet(before);
   fail(`the ${runtime} race`, failed);
+};
+
+/**
+ * The A/B harness: every case's pair in one Node or Bun process on the addon, or in each browser's
+ * store worker on the WASM module; each host's rows are written to `PREFIX.HOST.json`.
+ */
+const abRace = async (prefix: string): Promise<void> => {
+  const given = flags({ EMBEDDED_AB_CASES: values.cases, EMBEDDED_AB_ROUNDS: values.rounds });
+  if (values.host === "browser") {
+    await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
+    await workspace.build("wasm");
+    for (const browser of list(values.browsers) ?? ["chromium", "webkit"]) {
+      const report = at(prefix, `${browser}.json`);
+      const code = await vitest(
+        `ab-${browser}`,
+        workspace.environment({ ...given, EMBEDDED_AB_OUT: report }),
+      );
+      if (code !== 0) throw new Error(`the A/B harness failed in ${browser}`);
+      for (const row of records(load(report)?.rows)) console.log(Table.line(row as never));
+    }
+    return;
+  }
+  const runtime = values.host;
+  if (runtime !== "node" && runtime !== "bun")
+    throw new Error(`--race ab runs with --host browser, node or bun, not ${runtime}`);
+  const against = values.against === undefined ? undefined : await abBuilt(values.against);
+  const addon = await nodeBuild(false);
+  const stores = mkdtempSync(join(tmpdir(), "bench-ab-"));
+  try {
+    await workspace.must(runtime, [join(nodeRunners(), "ab.mjs")], {
+      cwd: workspace.package,
+      env: workspace.environment({
+        ...given,
+        ...(against === undefined ? {} : { EMBEDDED_AB_AGAINST: against }),
+        CONVEX_EMBEDDED_NATIVE: addon,
+        EMBEDDED_AB_STORES: stores,
+        EMBEDDED_AB_OUT: at(prefix, `${runtime}.json`),
+      }),
+    });
+  } finally {
+    rmSync(stores, { recursive: true, force: true });
+  }
+};
+
+/**
+ * The A/B harness module and addon of revision `rev`, built in a checkout of their own under the
+ * machine's temporary directory, kept by commit so a later race against it builds nothing:
+ * `MODULE|ADDON`, which `ab.mjs` loads beside its own build.
+ */
+const abBuilt = async (rev: string): Promise<string> => {
+  const commit = workspace
+    .read("jj", ["log", "-r", rev, "--no-graph", "-T", "commit_id"], { cwd: workspace.root })
+    .trim();
+  const root = join(tmpdir(), "convex-embedded-ab", commit);
+  const built = join(root, "packages/embedded");
+  const module = join(built, "node_modules/.cache/linear-node-build/ab.mjs");
+  const addon = join(built, "dist/native", addonTarget(), "convex-embedded.node");
+  if (!existsSync(module) || !existsSync(addon)) {
+    const name = `ab-${commit.slice(0, 12)}`;
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(dirname(root), { recursive: true });
+    await workspace.must("jj", ["workspace", "add", root, "-r", commit, "--name", name]);
+    try {
+      await workspace.must("pnpm", ["install", "--offline"], { cwd: root });
+      await workspace.must(workspace.vp, ["pack"], { cwd: built });
+      await workspace.must("node", [join(root, "scripts/build.ts"), "native"], { cwd: root });
+      await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
+        cwd: built,
+      });
+    } finally {
+      await workspace.must("jj", ["workspace", "forget", name]);
+    }
+  }
+  return `${module}|${addon}`;
 };
 
 /** One browser's runs, gathered into its report; a noisy run's rows are kept and marked invalid. */
@@ -818,8 +903,12 @@ const main = async (): Promise<void> => {
     await scaleRace(out("scale"));
     return;
   }
+  if (values.race === "ab") {
+    await abRace(out("ab"));
+    return;
+  }
   if (values.race !== "linear")
-    throw new Error(`--race is linear, merge or scale, not ${values.race}`);
+    throw new Error(`--race is linear, merge, scale or ab, not ${values.race}`);
   const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)

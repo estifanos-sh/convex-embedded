@@ -29,12 +29,14 @@ export default defineConfig({
     minify: false,
     target: "node24",
     rollupOptions: {
-      // The Linear race, and the replication workloads and checks `run.ts --venue backend` runs.
+      // The Linear race, the replication workloads and checks `run.ts --venue backend` runs, and the
+      // A/B harness.
       input: {
         node: fileURLToPath(new URL("./node.ts", import.meta.url)),
         replication: fileURLToPath(new URL("./replication.ts", import.meta.url)),
         checks: fileURLToPath(new URL("./checks.ts", import.meta.url)),
         revisions: fileURLToPath(new URL("./revisions.ts", import.meta.url)),
+        ab: fileURLToPath(new URL("./ab/node.ts", import.meta.url)),
       },
       output: { entryFileNames: "[name].mjs" },
     },

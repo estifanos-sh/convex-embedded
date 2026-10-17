@@ -28,6 +28,16 @@ config.watchFolders = [
   ...new Set([...(config.watchFolders ?? []), appDir, convexDir, localDir, libDir]),
 ];
 
+// The diagnostics build bundles the package's own sources for its A/B harness, whose `declare`
+// fields React Native's Babel preset refuses.
+if (diagnostics)
+  Object.assign(config.transformer, {
+    babelTransformerPath: path.resolve(
+      workspaceRoot,
+      "packages/embedded/bench/native/transformer.ts",
+    ),
+  });
+
 export default withConvexEmbedded(config, {
   convexDir,
   generatedPath: "embedded.generated.ts",

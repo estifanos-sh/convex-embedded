@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 import { Linear } from "../linear/data";
 import { Race } from "../linear/measure";
 import { linearSizes } from "../linear/sizes";
+import { DeviceAb } from "./ab";
 import { Reconnect } from "./reconnect";
 import { DeviceSubject } from "./subject";
 
@@ -16,7 +17,8 @@ const WORKLOADS = ["text", "items", "page", "files"] as const;
 /**
  * The bench's field and file workloads on this device, each row logged as one JSON line under
  * `MARK` as it lands, an `error` line for a workload that failed, then a `done` line. A build given
- * a deployment (`EXPO_PUBLIC_EMBEDDED_BENCH_URL`) runs the reconnect check against it instead.
+ * a deployment (`EXPO_PUBLIC_EMBEDDED_BENCH_URL`) runs the reconnect check against it instead, and
+ * one built with `EXPO_PUBLIC_EMBEDDED_AB` the A/B harness (`../ab`).
  */
 export async function run(): Promise<void> {
   const url = process.env.EXPO_PUBLIC_EMBEDDED_BENCH_URL;
@@ -27,6 +29,22 @@ export async function run(): Promise<void> {
       const detail =
         error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
       console.log(`${MARK} error ${JSON.stringify({ workload: "reconnect", detail })}`);
+    }
+    console.log(`${MARK} done`);
+    return;
+  }
+  if (process.env.EXPO_PUBLIC_EMBEDDED_AB === "1") {
+    try {
+      await new DeviceAb(
+        Platform.OS,
+        MARK,
+        Number(process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_ITEMS ?? 4096),
+        Number(process.env.EXPO_PUBLIC_EMBEDDED_AB_ROUNDS ?? 300),
+      ).run(`ab-${Date.now()}.sqlite3`);
+    } catch (error) {
+      const detail =
+        error instanceof Error ? `${error.message}\n${error.stack ?? ""}` : String(error);
+      console.log(`${MARK} error ${JSON.stringify({ workload: "ab", detail })}`);
     }
     console.log(`${MARK} done`);
     return;
