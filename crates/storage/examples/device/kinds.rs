@@ -478,11 +478,14 @@ impl Deployment {
         let mine = self.writers(writer);
         // The head is written first, so the pages a snapshot shares with it name the page
         // containers the head holds: a clone's page records which version wrote it, and a page
-        // container is fixed only once written.
+        // container is fixed only once written. The snapshot is the head opened again from
+        // them, never a clone of it: a clone shares its pages, and where each was written, so
+        // its own write would leave the head naming rows its other writers' frames left.
         self.memory.stamp(2 * self.seq);
-        self.head
+        let tops = self
+            .head
             .persist(&mut self.memory, &mut Hashes::default())?;
-        let mut field = self.head.clone();
+        let mut field = Engine::open(&self.kind, &self.memory, &tops)?;
         let (overrides, marks) = field.frames();
         let others: BTreeSet<[u8; 17]> = overrides
             .into_iter()
@@ -614,7 +617,13 @@ struct Device {
 
 impl Device {
     fn open(path: &str, name: &str) -> Result<Self, StorageError> {
-        let device = Self::reopened(path, name)?;
+        let mut device = Self::reopened(path, name)?;
+        // `SALT` names each device's writer by its place in the run, so a run with no reclaim
+        // repeats exactly, its writers ordered the same way every time.
+        if let Ok(salt) = std::env::var("SALT") {
+            let place = path.rsplit('/').nth(1).unwrap_or(path);
+            device.writer = Writer::replica(&format!("{salt}-{place}"));
+        }
         device.store.fields().bind(device.writer)?;
         let field = device.field();
         device.store.fields().hold(&field, 0, Some([1; 16]))?;
@@ -624,7 +633,10 @@ impl Device {
     fn reopened(path: &str, name: &str) -> Result<Self, StorageError> {
         let store = EmbeddedStore::open(path, "selector", "identity")?;
         store.setup(&schema())?;
-        let writer = writer(&store)?;
+        let writer = match store.fields().replica()?.writer {
+            Some(writer) => writer,
+            None => writer(&store)?,
+        };
         Ok(Self {
             path: path.to_owned(),
             store,
@@ -1213,6 +1225,9 @@ pub(crate) fn kinds(dir: &Path) -> Result<(), StorageError> {
         }
         for &k in &ks {
             for seed in [3u64, 11] {
+                if every("SEED") > 0 && every("SEED") != seed {
+                    continue;
+                }
                 red += u32::from(!frame(dir, name, k, ops, seed, false)?);
                 red += u32::from(!frame(dir, name, k, ops, seed, true)?);
             }
