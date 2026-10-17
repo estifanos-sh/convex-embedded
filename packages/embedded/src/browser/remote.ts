@@ -114,8 +114,8 @@ export class WorkerRemote {
   private localStop?: () => void;
   private partitionStop?: () => void;
   private pullDisarm?: () => void;
-  /** Whether the loop's last turn failed and it now waits out the backoff before the next. */
-  private backoff = false;
+  /** Whether the loop's last turn failed and it now waits for the event that starts the next. */
+  private failed = false;
   private wakeTimer?: ReturnType<typeof setTimeout>;
   /**
    * Aborts the uploads and downloads in flight when the socket goes: a transfer ends by its answer
@@ -857,11 +857,11 @@ export class WorkerRemote {
 
   /**
    * Holds the pull lane for exactly as long as the actor's own pending owes scope work and a turn
-   * can deliver it. A loop waiting out a failed turn's backoff has nothing in flight to supervise:
-   * the failure is on the connection, and its next turn holds the lane with a fresh deadline.
+   * can deliver it. A loop whose turn failed has nothing in flight to supervise: the failure is on
+   * the connection, and the turn its reconnect starts holds the lane with a fresh deadline.
    */
   private arm(): void {
-    if (this.networkOnline !== false && !this.backoff && remotePendingOwesPull(this.pending)) {
+    if (this.networkOnline !== false && !this.failed && remotePendingOwesPull(this.pending)) {
       this.pullDisarm ??= this.host.recovery?.arm("pull");
       return;
     }
@@ -884,7 +884,7 @@ export class WorkerRemote {
         "Browser remote replication requires a WASM artifact with remote support.",
       );
     }
-    this.backoff = false;
+    this.failed = false;
     const control = new Replication(
       remote,
       host.runner,
@@ -905,11 +905,11 @@ export class WorkerRemote {
         fresh: () => eventGeneration === this.eventGeneration,
         lifecycle: {
           active: () => {
-            this.backoff = false;
+            this.failed = false;
             this.arm();
           },
           settled: (failed) => {
-            this.backoff = failed;
+            this.failed = failed;
             this.arm();
           },
         },

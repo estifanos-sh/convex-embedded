@@ -17,17 +17,21 @@ interface ReplicationOptions {
   terminal?: (error: unknown) => boolean;
   /** Called once the loop has stopped on a terminal error, after that error was reported. */
   ended?: (error: unknown) => void;
-  /** A turn starts, and ends: `failed` when it threw and the loop now waits out a backoff. */
+  /** A turn starts, and ends: `failed` when it threw and the loop now waits for its event. */
   lifecycle?: { active: () => void; settled: (failed: boolean) => void };
 }
 
 /**
- * The pull loop against one remote surface. A local commit or a remote wake schedules a pull; a
- * pull that fails backs off exponentially until one succeeds, and a pull diagnostic backs off
- * only on the tick that reports it. A refused query is reported on its own watch, never here.
+ * The pull loop against one remote surface. A local commit, a remote wake, a scope write or a
+ * tick the session delivered schedules a pull. A pull that fails, or reports a diagnostic, waits
+ * for the next of those: the session it runs on reconnects and says so, as Convex's client
+ * resends once its socket opens. Only an attach that failed, which leaves no session to say
+ * anything, is asked again after a backoff, doubling until one succeeds, and a wake that proved
+ * the deployment reachable cuts it short. A refused query is reported on its own watch, never
+ * here.
  */
 export class Replication {
-  /** `idle` waits for a wake or a timer; `pull` has one in flight; `stopped` is terminal. */
+  /** `idle` waits for a wake or an attach's backoff; `pull` has one in flight; `stopped` is terminal. */
   state: "idle" | "pull" | "stopped" = "idle";
   private woken = false;
   private wakes = 0;
@@ -192,12 +196,16 @@ export class Replication {
     let failed = false;
     const requestedWakes = this.wakes;
     this.wakes = 0;
+    let attached = false;
     const live = this.runner.trace.open("remote.tick", {
       attempt: this.attempt,
       wake_count: requestedWakes,
     });
     this.turn = this.identity()
-      .then(() => this.remote.pull(progress))
+      .then(() => {
+        attached = true;
+        return this.remote.pull(progress);
+      })
       .then((tick) => {
         if (this.stale()) return;
         this.immediate = false;
@@ -207,17 +215,6 @@ export class Replication {
         }
         if (this.state !== "stopped") this.settle(tick);
         const delay = this.woken ? 0 : undefined;
-        // A diagnostic is reported on the tick it happens and then held by the driver, which pulls
-        // everything else as before. Only the reporting tick backs off; a loop that kept backing
-        // off for a held diagnostic would starve every other subscription of its results.
-        if (tick.pullDiagnostics > 0 && this.diagnostic) {
-          if (progress) this.progress = true;
-          const retryDelay = this.retry.fail();
-          this.notBefore = getTimerTime() + retryDelay;
-          live.set({ next_run_at: this.notBefore });
-          nextDelay = retryDelay;
-          return;
-        }
         this.notBefore = 0;
         this.retry.reset();
         if (tick.connected === false && progress) this.progress = true;
@@ -254,6 +251,11 @@ export class Replication {
         }
         const retryImmediately = this.immediate;
         this.immediate = false;
+        if (attached) {
+          this.frame(this.failed(error));
+          this.runner.trace.close(live, error);
+          return;
+        }
         const wait = this.retry.fail();
         const delay = retryImmediately ? 0 : wait;
         this.notBefore = getTimerTime() + delay;
