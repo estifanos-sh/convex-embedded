@@ -83,7 +83,8 @@ impl Io for FsIo {
 
 /// Orders `file`'s writes before every later one. On Apple, where a sync is `F_FULLFSYNC`, a whole
 /// device cache flush, it is `F_BARRIERFSYNC`: the file's writes go to the device ordered before
-/// every later one, and the next full sync of any file makes them durable. Elsewhere a sync.
+/// every later one, and the next full sync of any file makes them durable. Elsewhere the sync a
+/// fence makes (`sync_data`, which keeps the file's length with its data).
 #[cfg(target_vendor = "apple")]
 fn barrier(file: &fs::File) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
@@ -97,7 +98,7 @@ fn barrier(file: &fs::File) -> std::io::Result<()> {
 
 #[cfg(not(target_vendor = "apple"))]
 fn barrier(file: &fs::File) -> std::io::Result<()> {
-    file.sync_all()
+    file.sync_data()
 }
 
 impl File for FsFile {

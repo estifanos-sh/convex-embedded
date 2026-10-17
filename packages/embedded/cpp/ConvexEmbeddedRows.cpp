@@ -91,7 +91,10 @@ class Builder {
             },
         .array = [](void *self, uintptr_t items) { at(self).array(items); },
         .object = [](void *self, uintptr_t) { at(self).object(); },
-        .close = [](void *self) { at(self).close(); },
+        .close =
+            [](void *self, uint32_t depth, double bytes, bool binary, double size) {
+              at(self).close(depth, bytes, binary, size);
+            },
         .end =
             [](void *self, uint32_t depth, double bytes, bool binary, double size) {
               Builder &builder = at(self);
@@ -106,7 +109,8 @@ class Builder {
     };
   }
 
-  /// `[docs, marks]`: the documents, and each one's mark as four numbers (`Rows.built`).
+  /// `[docs, marks, nested, nestedMarks]`: the documents and each one's mark as four numbers,
+  /// then every array and object inside them, children first, and each one's (`Rows.built`).
   jsi::Value finish() {
     jsi::Array docs(runtime_, docs_.size());
     for (size_t index = 0; index < docs_.size(); index++) {
@@ -116,9 +120,19 @@ class Builder {
     for (size_t index = 0; index < marks_.size(); index++) {
       marks.setValueAtIndex(runtime_, index, jsi::Value(marks_[index]));
     }
-    jsi::Array out(runtime_, 2);
+    jsi::Array nested(runtime_, nested_.size());
+    for (size_t index = 0; index < nested_.size(); index++) {
+      nested.setValueAtIndex(runtime_, index, std::move(nested_[index]));
+    }
+    jsi::Array nestedMarks(runtime_, nestedMarks_.size());
+    for (size_t index = 0; index < nestedMarks_.size(); index++) {
+      nestedMarks.setValueAtIndex(runtime_, index, jsi::Value(nestedMarks_[index]));
+    }
+    jsi::Array out(runtime_, 4);
     out.setValueAtIndex(runtime_, 0, std::move(docs));
     out.setValueAtIndex(runtime_, 1, std::move(marks));
+    out.setValueAtIndex(runtime_, 2, std::move(nested));
+    out.setValueAtIndex(runtime_, 3, std::move(nestedMarks));
     return jsi::Value(runtime_, std::move(out));
   }
 
@@ -154,14 +168,17 @@ class Builder {
     frames_.push_back(std::move(frame));
   }
 
-  void close() {
+  void close(uint32_t depth, double bytes, bool binary, double size) {
     Frame frame = std::move(frames_.back());
     frames_.pop_back();
-    if (frame.array) {
-      place(jsi::Value(runtime_, std::move(*frame.array)));
-    } else {
-      place(jsi::Value(runtime_, std::move(*frame.object)));
-    }
+    jsi::Value value = frame.array ? jsi::Value(runtime_, std::move(*frame.array))
+                                   : jsi::Value(runtime_, std::move(*frame.object));
+    nested_.push_back(jsi::Value(runtime_, value));
+    nestedMarks_.push_back(depth);
+    nestedMarks_.push_back(bytes);
+    nestedMarks_.push_back(binary ? 1 : 0);
+    nestedMarks_.push_back(size);
+    place(std::move(value));
   }
 
   void place(jsi::Value value) {
@@ -197,6 +214,8 @@ class Builder {
   std::vector<Frame> frames_;
   std::vector<jsi::Value> docs_;
   std::vector<double> marks_;
+  std::vector<jsi::Value> nested_;
+  std::vector<double> nestedMarks_;
 };
 
 /// The walk's refusal, as the text JavaScript raises its typed error with.

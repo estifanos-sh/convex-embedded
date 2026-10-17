@@ -5,12 +5,15 @@ import { Rows, type RowShape } from "../storage/rows";
 
 /** The JSI host function both modules install (`cpp/ConvexEmbeddedRows.cpp`). */
 export interface NativeRows {
-  /** `[docs, marks]` (`Rows.built`), or the walk's refusal. */
+  /**
+   * `[docs, marks, nested, nestedMarks]` (`Rows.built`): the documents, then every array and
+   * object inside them; or the walk's refusal.
+   */
   docs(
     names: string,
     rows: Uint8Array,
     commitTs: unknown,
-  ): [Record<string, unknown>[], number[]] | string;
+  ): [Record<string, unknown>[], number[], object[], number[]] | string;
 }
 
 /**
@@ -26,6 +29,6 @@ export class JsiDecoder implements RowDecoder {
   decode(shape: RowShape, bytes: Uint8Array): Rows {
     const built = this.native.docs(shape.joined, bytes, commitTsPlaceholder);
     if (typeof built === "string") throw new EmbeddedInvariantError(built);
-    return Rows.built(built[0], built[1]);
+    return Rows.built(built[0], built[1], built[2], built[3]);
   }
 }

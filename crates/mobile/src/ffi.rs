@@ -441,7 +441,7 @@ pub struct CemRowSink {
     pub commit_ts: extern "C" fn(*mut c_void),
     pub array: extern "C" fn(*mut c_void, usize),
     pub object: extern "C" fn(*mut c_void, usize),
-    pub close: extern "C" fn(*mut c_void),
+    pub close: extern "C" fn(*mut c_void, u32, f64, bool, f64),
     pub end: extern "C" fn(*mut c_void, u32, f64, bool, f64),
 }
 
@@ -482,8 +482,8 @@ impl Sink for &CemRowSink {
     fn object(&mut self, fields: usize) {
         (self.object)(self.context, fields);
     }
-    fn close(&mut self) {
-        (self.close)(self.context);
+    fn close(&mut self, mark: Mark) {
+        (self.close)(self.context, mark.depth, mark.bytes, mark.binary, mark.size);
     }
     fn end(&mut self, mark: Mark) {
         (self.end)(self.context, mark.depth, mark.bytes, mark.binary, mark.size);

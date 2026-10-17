@@ -1,11 +1,17 @@
-import { CommitTsPlaceholder } from "convex/values";
-
+import { commitTsPlaceholder } from "./commit";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
 
 const encoder = new TextEncoder();
+/**
+ * The longest text {@link Writer.str} copies itself: a call into the encoder costs V8 (Node's
+ * encoder is a C++ binding) what a copy of about seventy code units does, and Hermes, which
+ * interprets the copy, what one of about five does; measured on both (2026-10-17), eight keeps
+ * field names off the encoder on V8 and costs Hermes little.
+ */
+const COPIED = 8;
 const TWO_POW_32 = 2 ** 32;
 const MIN_INT64 = -(2n ** 63n);
 const MAX_INT64 = 2n ** 63n - 1n;
@@ -226,27 +232,25 @@ export class Writer {
   /**
    * UTF-8 text behind its byte length. The length prefix is sized for the longest encoding the
    * text can take; when the text encodes shorter and its length needs fewer groups, it moves back
-   * so the prefix stays canonical.
+   * so the prefix stays canonical. Text of up to {@link COPIED} code units, as most field names
+   * are, is copied unit by unit when it is ASCII; anything longer goes to the encoder.
    */
   str(value: string): void {
-    if (value.length < 0x80 && this.ascii(value)) return;
+    if (value.length <= COPIED && this.ascii(value)) return;
     const most = value.length * 3;
     const width = Writer.width(most);
     // The prefix is written after the text; reserving what its varint reserves keeps that write
     // from growing the buffer past the text it has not counted yet.
     this.reserve(Math.max(width + most, 8));
     const start = this.at + width;
-    const { written } = encoder.encodeInto(value, this.buffer.subarray(start));
+    const { written } = encoder.encodeInto(value, this.buffer.subarray(start, start + most));
     const needed = Writer.width(written);
     if (needed < width) this.buffer.copyWithin(this.at + needed, start, start + written);
     this.varint(written);
     this.at += written;
   }
 
-  /**
-   * Short ASCII text written byte for byte behind its one-byte length, as most names and ids are:
-   * a call into the encoder costs more than the copy. Anything else is left for `str`.
-   */
+  /** Short ASCII text written byte for byte behind its one-byte length; else `false`. */
   private ascii(value: string): boolean {
     const length = value.length;
     this.reserve(length + 1);
@@ -328,7 +332,7 @@ export class Writer {
           this.bytes(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
           return;
         }
-        if (value instanceof CommitTsPlaceholder) {
+        if (value === commitTsPlaceholder) {
           this.byte(Tag.COMMIT_TS);
           return;
         }
@@ -354,10 +358,15 @@ export class Writer {
 
   private object(value: object, depth: number): void {
     const keys: string[] = [];
+    let ordered = true;
     for (const key of Object.keys(value)) {
-      if (Reflect.get(value, key) !== undefined) keys.push(key);
+      if (Reflect.get(value, key) === undefined) continue;
+      // A stored object holds its fields in ascending order already, so most need no sort.
+      if (ordered && keys.length > 0 && compareText(keys[keys.length - 1], key) > 0)
+        ordered = false;
+      keys.push(key);
     }
-    keys.sort(compareText);
+    if (!ordered) keys.sort(compareText);
     this.byte(Tag.OBJECT);
     this.count(keys.length);
     for (const key of keys) {

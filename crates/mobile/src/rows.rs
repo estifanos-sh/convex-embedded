@@ -15,9 +15,10 @@ const ID: &str = "_id";
 /// string's marker, and `_creationTime` and its float.
 const SYSTEM_SIZE: usize = 2 + (ID.len() + 1 + 2) + (CREATION_TIME.len() + 1 + 9);
 
-/// What holding a row costs, as `Value.freeze` estimates it (`runtime/value.ts`), and how deep
-/// its objects nest; a row holding bytes cannot be shared and carries none. `size` is the row's
-/// size as Convex measures it (`DocumentSize.value` in `lib/size.ts`), its own `_id` included.
+/// What holding a row, or an array or object inside one, costs, as `Value.freeze` estimates it
+/// (`runtime/value.ts`), and how deep its objects nest below it; one holding bytes cannot be shared
+/// and carries none. `size` is its size as Convex measures it (`DocumentSize.value` in
+/// `lib/size.ts`), a row's with its own `_id`.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     pub(crate) depth: u32,
@@ -42,8 +43,8 @@ pub(crate) trait Sink {
     fn commit_ts(&mut self);
     fn array(&mut self, items: usize);
     fn object(&mut self, fields: usize);
-    /// Closes the innermost open array or object.
-    fn close(&mut self);
+    /// Closes the innermost open array or object, with its own mark, its depth counted below it.
+    fn close(&mut self, mark: Mark);
     fn end(&mut self, mark: Mark);
 }
 
@@ -271,6 +272,35 @@ impl Held {
         2.0 * Self::count(units)
     }
 
+    /// Opens an array or object: its two bytes of size, and a binary flag of its own, answering
+    /// what it closes against.
+    fn open(&mut self) -> (usize, bool) {
+        let open = (self.size, std::mem::replace(&mut self.binary, false));
+        self.size += 2;
+        open
+    }
+
+    /// Closes what `open` opened, its children nesting to `inner`: its own mark, the row's binary
+    /// flag and the field's deepest level carried on.
+    fn shut(
+        &mut self,
+        (size, binary): (usize, bool),
+        level: u32,
+        inner: u32,
+        bytes: f64,
+        deepest: &mut u32,
+    ) -> Mark {
+        *deepest = (*deepest).max(inner);
+        let mark = Mark {
+            depth: inner - (level + 1),
+            bytes,
+            binary: self.binary,
+            size: Self::count(self.size - size),
+        };
+        self.binary |= binary;
+        mark
+    }
+
     /// A count as the cost counts it; a stored row is at most a Convex document's 1 MiB, so every
     /// count in it fits.
     fn count(count: usize) -> f64 {
@@ -350,22 +380,22 @@ impl Held {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
             Tag::ARRAY => {
-                *deepest = (*deepest).max(level + 1);
                 let count = input.count()?;
                 sink.array(count);
-                row.size += 2;
+                let open = row.open();
+                let mut inner = level + 1;
                 let mut bytes = 32.0 + 8.0 * Self::count(count);
                 for _ in 0..count {
-                    bytes += Self::value(sink, input, text, level + 1, deepest, row)?;
+                    bytes += Self::value(sink, input, text, level + 1, &mut inner, row)?;
                 }
-                sink.close();
+                sink.close(row.shut(open, level, inner, bytes, deepest));
                 bytes
             }
             Tag::OBJECT => {
-                *deepest = (*deepest).max(level + 1);
                 let count = input.count()?;
                 sink.object(count);
-                row.size += 2;
+                let open = row.open();
+                let mut inner = level + 1;
                 let mut bytes = 48.0;
                 let mut last: Option<&str> = None;
                 for _ in 0..count {
@@ -379,9 +409,9 @@ impl Held {
                     row.size += name.len() + 1;
                     bytes += 24.0
                         + Self::text(name)
-                        + Self::value(sink, input, text, level + 1, deepest, row)?;
+                        + Self::value(sink, input, text, level + 1, &mut inner, row)?;
                 }
-                sink.close();
+                sink.close(row.shut(open, level, inner, bytes, deepest));
                 bytes
             }
             Tag::COMMIT_TS => {

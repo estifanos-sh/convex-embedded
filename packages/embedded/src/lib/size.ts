@@ -1,4 +1,4 @@
-import { CommitTsPlaceholder } from "convex/values";
+import { commitTsPlaceholder } from "./commit";
 import { LIMITS } from "./limits";
 
 /** What `_creationTime` adds to a document: `"_creationTime"`, its terminator and a float. */
@@ -6,12 +6,16 @@ const CREATION_BYTES = 14 + 9;
 
 const UNITS = ["B", "KiB", "MiB", "GiB"] as const;
 
+const encoder = new TextEncoder();
+
 /**
  * A document's size as Convex measures it (convex-backend `crates/value/src/size.rs`, convex-js
  * `getConvexSize`), added one node at a time as a walk visits them.
  */
 export class DocumentSize {
   bytes = 0;
+  /** Where {@link utf8} encodes text to count it, grown to the longest text it has counted. */
+  #scratch = new Uint8Array(0);
 
   /** Adds what `value` holds itself: an object's keys are added by {@link key}, its entries apart. */
   node(value: unknown): void {
@@ -24,17 +28,17 @@ export class DocumentSize {
         this.bytes += 9;
         return;
       case "string":
-        this.bytes += 2 + DocumentSize.utf8(value);
+        this.bytes += 2 + this.utf8(value);
         return;
     }
     if (value === null) this.bytes += 1;
     else if (value instanceof ArrayBuffer) this.bytes += 2 + value.byteLength;
-    else if (value instanceof CommitTsPlaceholder) this.bytes += 9;
+    else if (value === commitTsPlaceholder) this.bytes += 9;
     else this.bytes += 2;
   }
 
   key(key: string): void {
-    this.bytes += DocumentSize.utf8(key) + 1;
+    this.bytes += this.utf8(key) + 1;
   }
 
   /**
@@ -76,7 +80,7 @@ export class DocumentSize {
         typeof next === "object" &&
         next !== null &&
         !(next instanceof ArrayBuffer) &&
-        !(next instanceof CommitTsPlaceholder)
+        next !== commitTsPlaceholder
       ) {
         for (const [key, entry] of Object.entries(next)) {
           if (entry === undefined) continue;
@@ -105,18 +109,12 @@ export class DocumentSize {
     return `${size.toFixed(Number.isInteger(size) ? 0 : 2)} ${UNITS[unit]}`;
   }
 
-  /** The UTF-8 length of well-formed text, counted from its code units. */
-  static utf8(text: string): number {
-    let bytes = 0;
-    for (let at = 0; at < text.length; at += 1) {
-      const unit = text.charCodeAt(at);
-      if (unit < 0x80) bytes += 1;
-      else if (unit < 0x800) bytes += 2;
-      else if (unit >= 0xd800 && unit <= 0xdbff) {
-        bytes += 4;
-        at += 1;
-      } else bytes += 3;
-    }
-    return bytes;
+  /**
+   * The UTF-8 length of well-formed text, as the encoder writes it: a loop over its code units
+   * runs interpreted on Hermes, at about a hundred times the encoder's cost on long text.
+   */
+  utf8(text: string): number {
+    if (this.#scratch.length < 3 * text.length) this.#scratch = new Uint8Array(3 * text.length);
+    return encoder.encodeInto(text, this.#scratch).written;
   }
 }

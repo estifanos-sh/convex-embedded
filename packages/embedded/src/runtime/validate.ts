@@ -95,11 +95,14 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
     case "object": {
       const fields = Value.plain(value);
       if (fields === undefined) return `${path.at} must be an object${received(value)}`;
-      for (const key of Object.keys(fields)) {
+      // `for...in` reads a plain object's own keys without the array `Object.keys` makes, which
+      // Hermes allocates for every object a write checks.
+      for (const key in fields) {
         if (!Object.hasOwn(validator.value, key))
           return `${path.at}.${key} is not a declared field`;
       }
-      for (const [key, field] of Object.entries(validator.value)) {
+      for (const key in validator.value) {
+        const field = validator.value[key];
         if (fields[key] === undefined && field.optional) continue;
         const error = path.under(key, fields[key], field.fieldType);
         if (error !== undefined) return error;

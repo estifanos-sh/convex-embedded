@@ -1,4 +1,3 @@
-import { commitTsPlaceholder } from "../lib/commit";
 import { Value } from "../runtime/value";
 import { Stored, StoredMark } from "../lib/stored";
 import { Reader } from "../lib/reader";
@@ -42,7 +41,8 @@ export class RowShape {
     }
     while (next < system.length) plan.push(system[next++][1]);
     this.plan = plan;
-    this.sizes = names.map((name) => DocumentSize.utf8(name) + 1);
+    const size = new DocumentSize();
+    this.sizes = names.map((name) => size.utf8(name) + 1);
     this.joined = names.join("\0");
   }
 }
@@ -134,9 +134,29 @@ export class Rows {
   /**
    * The documents a native walk of the rows built (`crates/mobile/src/rows.rs`), with each row's
    * mark as four numbers: how deep its objects nest, what holding it costs, its flags, and its
-   * Convex size. The walk counts them as `decode` does, so only freezing and marking are left.
+   * Convex size; then every array and object inside them with its own mark, as `decode` marks
+   * each one it builds. The walk counts them as `decode` does, so only freezing and marking are
+   * left.
    */
-  static built(docs: Record<string, unknown>[], marks: readonly number[]): Rows {
+  static built(
+    docs: Record<string, unknown>[],
+    marks: readonly number[],
+    nested: readonly object[],
+    nestedMarks: readonly number[],
+  ): Rows {
+    for (let index = 0; index < nested.length; index++) {
+      const value = nested[index];
+      if ((nestedMarks[4 * index + 2] & BINARY) === 0)
+        Stored.write(
+          value,
+          new StoredMark(
+            nestedMarks[4 * index],
+            nestedMarks[4 * index + 1],
+            nestedMarks[4 * index + 3],
+          ),
+        );
+      Object.freeze(value);
+    }
     let cost = 0;
     let binary = false;
     for (let index = 0; index < docs.length; index++) {
@@ -145,7 +165,6 @@ export class Rows {
       const size = marks[4 * index + 1];
       const flags = marks[4 * index + 2];
       const measured = marks[4 * index + 3];
-      if (depth > 0) for (const name in doc) Rows.frozen(doc[name]);
       if ((flags & BINARY) === 0) {
         Stored.write(doc, new StoredMark(depth, size, measured));
       } else binary = true;
@@ -160,13 +179,6 @@ export class Rows {
   private static stored(doc: Record<string, unknown>): StoredDoc;
   private static stored(doc: Record<string, unknown>): unknown {
     return doc;
-  }
-
-  private static frozen(value: unknown): void {
-    if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return;
-    if (value === commitTsPlaceholder) return;
-    for (const entry of Object.values(value)) Rows.frozen(entry);
-    Object.freeze(value);
   }
 
   /** The document with its fields in ascending name order, as a row with extra fields needs. */
