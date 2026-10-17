@@ -17,6 +17,7 @@ pub(crate) mod origin;
 pub(crate) mod remote;
 pub(crate) mod replica;
 pub(crate) mod result;
+pub(crate) mod run;
 pub(crate) mod schedule;
 pub(crate) mod stage;
 pub(crate) mod upload;
@@ -74,6 +75,7 @@ receivers! {
     fence: fence::Fence,
     fields: fields::Fields,
     gate: gate::Gate,
+    run: run::Run,
     wal: wal::Wal,
     maintenance: maintenance::Maintenance,
     replica: replica::Replica,

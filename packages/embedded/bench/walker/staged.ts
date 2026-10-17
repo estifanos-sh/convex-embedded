@@ -6,9 +6,10 @@
  */
 import type { GenericDataModel } from "convex/server";
 
+import { Journal } from "../../src/runtime/journal";
 import { Overlay } from "../../src/runtime/overlay";
 import { Query, type QueryStore } from "../../src/runtime/query";
-import type { PlanRead, PlanSpec, TableDef } from "../../src/storage/types";
+import type { PlanRead, PlanSpec, StoredDoc, TableDef } from "../../src/storage/types";
 
 /** What the mutation staged: rows it inserted, or stored rows it patched. */
 type Shape = "inserts" | "patches";
@@ -27,12 +28,22 @@ export class StagedCost {
    * (`withIndex("by_key", eq).first()`).
    */
   static async run(shape: Shape, count: number): Promise<number> {
-    const overlay = new Overlay();
+    const staged = new Map<string, StoredDoc>();
+    const stored = new Map<string, StoredDoc>();
+    const overlay = new Overlay(
+      TABLE.name,
+      {
+        row: (_table, id) => staged.get(id),
+        bases: (_table, ids) => ids.map((id) => stored.get(id)),
+      },
+      new Journal(),
+    );
     for (let at = 0; at < count; at++) {
       const row = { _id: `items|${at}`, _creationTime: at, key: at };
-      if (shape === "patches") overlay.base(row._id, row);
-      else overlay.insert(row._id, true);
-      overlay.write(row._id, { ...row, value: 1 });
+      if (shape === "patches") stored.set(row._id, row);
+      else overlay.insert(row._id);
+      staged.set(row._id, { ...row, value: 1 });
+      overlay.write(row._id);
     }
     let handed = 0;
     const plan = {

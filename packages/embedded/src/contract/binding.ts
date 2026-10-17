@@ -132,18 +132,6 @@ export const BINDING_DECLARATION = {
         overlay: "document",
       },
     },
-    RowRef: { fields: { table: "str", id: "str" } },
-    DocWrite: {
-      fields: {
-        table: "str",
-        id: "str",
-        data: "document",
-        creationTime: "f64",
-        pendingCommitTs: "flag",
-        insert: "flag",
-      },
-    },
-    FieldWrite: { fields: { table: "str", id: "str", field: "str", value: "bytes" } },
     IdState: { values: ["local", "mapped", "deleted"] },
     IdMapping: {
       fields: {
@@ -173,47 +161,75 @@ export const BINDING_DECLARATION = {
     Walk: {
       fields: { created: "bool", order: "Order", time: "i64?", id: "str?", limit: "u32" },
     },
-    WriteBatch: {
+    JobCompletion: { fields: { jobId: "str", nowMs: "i64" } },
+    ChangeOp: { values: ["write", "delete"] },
+    // A mutation's run, the handler port (\`crates/storage/src/store/run.rs\`).
+    RunStart: {
+      fields: { device: "flag", args: "value?", call: "RunCall?", push: "RunPush?" },
+    },
+    RunCall: { fields: { mutationId: "str", name: "str", owner: "str" } },
+    RunPush: {
       fields: {
-        docWrites: "DocWrite[]",
-        deletes: "RowRef[]",
-        fieldWrites: "FieldWrite[]",
-        freshIds: "RowRef[]",
-        dataOnlyIds: "RowRef[]",
-        idMappings: "IdMapping[]",
+        mutationId: "str",
+        function: "str",
+        seed: "str",
+        idPaths: "str[]",
+        schemaHash: "str",
+        moduleGraphHash: "str",
+      },
+    },
+    RunStarted: { fields: { time: "f64", receipt: "MutationRecord?" } },
+    RunRow: { fields: { row: "Row", size: "u32" } },
+    RunWrite: {
+      tag: "kind",
+      variants: {
+        insert: { table: "str", id: "str", root: "flag" },
+        patch: { table: "str", id: "str", unset: "str[]", time: "f64?", root: "flag" },
+        replace: { table: "str", id: "str", time: "f64?", root: "flag" },
+        delete: { table: "str", id: "str", root: "flag" },
+        alias: { table: "str", id: "str", convexId: "str" },
+      },
+    },
+    // What the transaction may still read and write, in bytes: a write past either stages nothing.
+    RunRoom: { fields: { read: "u32", written: "u32" } },
+    RunWritten: { fields: { read: "u32", written: "u32" } },
+    RunCheckpoint: {
+      fields: {
+        operation: "str",
+        table: "str",
+        rowId: "str",
+        revId: "str?",
+        revision: "value?",
+        idPaths: "str[]",
+      },
+    },
+    RunEffects: {
+      fields: {
         schedules: "ScheduledJob[]",
-        completes: "JobCompletion?",
         cancels: "JobCompletion[]",
         fileDeletes: "str[]",
+        completes: "JobCompletion?",
+        uploads: "u32",
+        checkpoints: "RunCheckpoint[]",
       },
     },
-    JobCompletion: { fields: { jobId: "str", nowMs: "i64" } },
-    Source: { values: ["local", "remote", "device"] },
-    CommitOptions: {
-      fields: {
-        commitTs: "flag",
-        includeChanges: "flag",
-        source: "Source?",
-        mutationId: "str?",
-        mutationName: "str?",
-        mutationArgs: "value?",
-        mutationResult: "value?",
-        mutationResultCommitTs: "flag",
-        pushEnvelope: "bytes?",
-        pushEnvelopeNowMs: "i64?",
-        pushAfterImagesCommitTs: "flag",
-        gate: "flag",
+    RunFinish: {
+      tag: "kind",
+      variants: {
+        returned: { result: "value?", commitTs: "flag", effects: "RunEffects", changes: "flag" },
+        threw: { error: "str?" },
       },
     },
-    ChangeOp: { values: ["write", "delete"] },
-    RowChange: { fields: { op: "ChangeOp", table: "str", id: "str", row: "value?" } },
-    CommitResult: {
+    RunChange: {
+      fields: { op: "ChangeOp", table: "str", id: "str", row: "value?", fields: "str[]?" },
+    },
+    RunFinished: {
       fields: {
-        changedTables: "str[]",
-        changes: "RowChange[]",
         commitSeq: "i64",
-        maintenance: "u32",
         commitTs: "bigint?",
+        changes: "RunChange[]",
+        changedTables: "str[]",
+        maintenance: "u32",
       },
     },
     Page: {
@@ -321,7 +337,6 @@ export const BINDING_DECLARATION = {
       },
     },
     QueuePolicyState: { fields: { done: "bool", state: "str", cursor: "OriginCursor?" } },
-    MutationCall: { fields: { args: "value", mutationId: "str", name: "str" } },
     MutationStatus: { values: ["accepted", "committed", "failed", "rejected"] },
     MutationRecord: {
       fields: {
@@ -506,7 +521,6 @@ export const BINDING_DECLARATION = {
   },
   operations: {
     setup: { args: { schema: "Schema" } },
-    commit: { args: { batch: "WriteBatch", options: "CommitOptions" }, returns: "CommitResult" },
     clear: {},
     "clock.read": { mode: "sync", returns: "f64" },
     "clock.commitRead": { mode: "sync", returns: "bigint" },
@@ -531,11 +545,6 @@ export const BINDING_DECLARATION = {
       args: { generation: "i64", cursor: "OriginCursor?", pageSize: "u32" },
       returns: "OriginPage",
     },
-    "mutation.cacheRead": {
-      args: { call: "MutationCall", owner: "str" },
-      returns: "MutationRecord",
-    },
-    "mutation.fail": { args: { mutationId: "str", error: "str" } },
     "mutation.receiptDelete": { args: { owner: "str", mutationIds: "str[]" } },
     "mutation.receiptClear": { args: { owner: "str" } },
     "mutation.ownersRead": { returns: "str[]" },
@@ -576,8 +585,21 @@ export const BINDING_DECLARATION = {
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "wal.fenceWrite": {},
-    "gate.write": { mode: "behind" },
-    "gate.delete": {},
+    "run.start": { mode: "behind", args: { start: "RunStart" }, returns: "RunStarted" },
+    "run.read": {
+      mode: "sync",
+      args: { table: "str", id: "str", tracked: "flag" },
+      returns: "RunRow?",
+    },
+    // The written value's encoding (\`Writer.document\`), checked, staged and measured by the store.
+    "run.write": {
+      mode: "sync",
+      args: { write: "RunWrite", room: "RunRoom", value: "bytes" },
+      returns: "RunWritten",
+    },
+    "run.mark": { mode: "sync", returns: "u32" },
+    "run.rewind": { mode: "sync", args: { mark: "u32" } },
+    "run.finish": { mode: "sync", args: { finish: "RunFinish" }, returns: "RunFinished" },
     "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
     "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },

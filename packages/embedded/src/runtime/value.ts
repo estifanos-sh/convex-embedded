@@ -20,28 +20,8 @@ import { Writer } from "../lib/writer";
 const MIN_INT64 = -(1n << 63n);
 const MAX_INT64 = (1n << 63n) - 1n;
 const MAX_VALUE_FOR_ERROR_LENGTH = 16384;
-const SYSTEM_FIELDS = 2;
 /** A high surrogate no low one follows, or a low one no high one precedes, as code units. */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
-
-/**
- * A document's data as a write stages it: checked and copied, whether it holds a pending commit
- * timestamp, and its size as Convex measures the stored document, `_creationTime` included and
- * `_id` not: that is the hosted id its table decides (`id.hosted.length`).
- */
-export interface RowData {
-  readonly value: Record<string, unknown>;
-  readonly pending: boolean;
-  readonly bytes: number;
-  /** Each collaborative field the data holds, encoded; `value` holds it as it was handed in. */
-  readonly encoded: ReadonlyMap<string, Encoded>;
-}
-
-/** A collaborative value in the one encoding the store reads, and what it adds to its row's size. */
-export interface Encoded {
-  readonly bytes: Uint8Array;
-  readonly size: number;
-}
 
 /**
  * What a checking walk answers: a copy of every array and object (`copy`), a copy frozen as it is
@@ -146,41 +126,23 @@ export class Value {
   }
 
   /**
-   * A write's document data, checked, copied and measured in one walk; see {@link RowData}. Beside
-   * every value's bounds it holds a document's: its fields with `_id` and `_creationTime` at most
-   * 1,024, no other field starting with `_`, and 16 levels of nesting. A collaborative field's
-   * value (`merged`) is held to the field bounds its write law measures (`fits`), which refuse it
-   * `limitExceeded`, not to a document's count of array items and object fields, and is encoded
-   * rather than copied: its bytes are the write. A value the store's decoder built
-   * ({@link Stored}) is shared and measured by its mark, unwalked.
+   * A write's document, checked as Convex checks a value and encoded once, as the run that stages
+   * it reads it (\`Writer.document\`): nothing is copied, and a value a page answered is carried as
+   * the page's records (\`Stored\`). A collaborative field's value (\`merged\`) is held to the
+   * field bounds its write law measures (\`fits\`), not to a document's count of array items and
+   * object fields. The store holds the row to a document's bounds and its table's validator.
    */
-  static data(fields: Record<string, unknown>, merged?: ReadonlySet<string>): RowData {
-    const size = new DocumentSize();
-    const walk: Walk = new Walk(size, "copy", merged);
-    const value = Value.plain(walk.visit(fields, "value", 0, true));
-    if (value === undefined) throw new EmbeddedInvalidArgumentError("expected a Convex object");
-    let count = SYSTEM_FIELDS;
-    for (const key of Object.keys(value)) {
-      if (value[key] === undefined) continue;
-      count += 1;
-      if (key.startsWith("_")) {
+  static write(fields: Record<string, unknown>, merged: ReadonlySet<string>): Uint8Array {
+    const walk: Walk = new Walk(undefined, "share", merged);
+    walk.visit(fields, "value", 0, false);
+    for (const key of Object.keys(fields)) {
+      if (fields[key] !== undefined && key.startsWith("_")) {
         throw new EmbeddedInvalidArgumentError(
           `Field '${key}' starts with an underscore, which is only allowed for system fields like '_id'`,
         );
       }
     }
-    // The fields arrive whole, then `_id` and `_creationTime` join one at a time, so the first
-    // to cross the bound is refused as its 1,025th.
-    if (count > LIMITS.objectFields) Walk.crowded(LIMITS.objectFields + 1);
-    const nested = Value.nested(walk.nesting);
-    if (nested !== undefined) throw new EmbeddedInvalidArgumentError(nested);
-    const encoded = new Map<string, Encoded>();
-    for (const [key, measured] of walk.fitted)
-      encoded.set(key, {
-        bytes: Writer.encode((out) => out.stored(value[key])),
-        size: measured,
-      });
-    return { value, pending: walk.pending, bytes: size.document, encoded };
+    return Writer.encode((out) => out.document(fields, merged), 64);
   }
 
   /**
@@ -389,8 +351,6 @@ class Walk {
 
   /** How many collaborative values the walk stands inside, whose counts `fits` bounds instead. */
   #fitted = 0;
-  /** Each collaborative value at the walk's root, left uncopied, with its size and its key's. */
-  readonly fitted = new Map<string, number>();
 
   /**
    * Measures every node the walk visits with `size`, when given. `copying` says what a copying
@@ -587,17 +547,13 @@ class Walk {
       const refusal = fieldRefusal(key);
       if (refusal !== undefined)
         throw new EmbeddedInvalidArgumentError(`${this.#path()}: ${refusal}`);
-      const before = this.size?.bytes ?? 0;
       this.size?.key(key);
       const fitted = this.#trail.length === 0 && this.merged?.has(key) === true;
       if (fitted) this.#fitted += 1;
       this.#trail.push(key);
       const next = this.#visit(entry, depth + 1, copy && !fitted);
       this.#trail.pop();
-      if (fitted) {
-        this.#fitted -= 1;
-        this.fitted.set(key, (this.size?.bytes ?? 0) - before);
-      }
+      if (fitted) this.#fitted -= 1;
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
     }

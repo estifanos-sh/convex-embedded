@@ -53,6 +53,24 @@ impl Txn<'_> {
         Ok(())
     }
 
+    /// The length of the hosted ids `table`'s rows hold or will hold (`Hosted::length`).
+    pub(super) fn hosted_length(&self, table: &str) -> Result<usize, StorageError> {
+        if self.store().def(table)?.placement != super::TablePlacement::Replicated {
+            return Ok(value::Limits::SHORTEST_ID);
+        }
+        let Some(held) = self.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
+            return Ok(value::Limits::SHORTEST_ID);
+        };
+        let length = held
+            .get(..4)
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+            .filter(|_| held.len() == 12)
+            .ok_or_else(|| {
+                StorageError::Invariant(format!("hosted id length of {table} is not 12 bytes"))
+            })?;
+        Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(value::Limits::SHORTEST_ID))
+    }
+
     pub(super) fn id_read(
         &self,
         table: &str,

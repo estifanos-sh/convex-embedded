@@ -7,10 +7,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use remote::{RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs};
-use storage::StorageError;
+use storage::{Post, StorageError};
 
 type Job = storage::StoreJob;
-type Post = Box<dyn Fn(Job) -> Result<(), StorageError> + Send + Sync>;
 
 pub struct LaneStore {
     post: Post,
@@ -23,7 +22,7 @@ impl LaneStore {
     /// The lane whose jobs `post` hands to the store, failing once the store can take no more.
     pub fn new(post: impl Fn(Job) -> Result<(), StorageError> + Send + Sync + 'static) -> Self {
         Self {
-            post: Box::new(post),
+            post: std::sync::Arc::new(post),
             job_count: AtomicUsize::new(0),
             write_count: Arc::new(AtomicUsize::new(0)),
             wait_ms: AtomicU64::new(0),
@@ -45,13 +44,17 @@ impl LaneStore {
         done: impl FnOnce() + Send + 'static,
     ) -> Result<(), StorageError> {
         let write_count = Arc::clone(&self.write_count);
+        let post = Arc::clone(&self.post);
         (self.post)(Box::new(move |store| {
-            store.gate().run(Box::new(move |store| {
-                if (job.run)(store) && job.write {
-                    write_count.fetch_add(1, Ordering::Relaxed);
-                }
-                done();
-            }));
+            store.gate().run(
+                Box::new(move |store| {
+                    if (job.run)(store) && job.write {
+                        write_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    done();
+                }),
+                &post,
+            );
         }))?;
         self.job_count.fetch_add(1, Ordering::Relaxed);
         Ok(())

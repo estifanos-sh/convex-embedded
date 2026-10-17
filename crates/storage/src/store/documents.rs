@@ -18,6 +18,11 @@ pub(super) struct TableRuntime {
     pub(super) def: Arc<TableDef>,
     pub(super) layout: Layout,
     pub(super) walk: Option<Walk>,
+    /// The document validator a written row is checked against, its collaborative fields free to
+    /// be absent.
+    pub(super) validator: Option<value::Validator>,
+    /// Each collaborative field's member validator, beside `def.merge_fields`: a set's.
+    pub(super) members: Vec<Option<value::Validator>>,
 }
 
 impl TableRuntime {
@@ -30,11 +35,28 @@ impl TableRuntime {
             .map(|field| Arc::from(field.field.as_str()))
             .collect();
         merged.sort_unstable();
+        let absent: Vec<&str> = merged.iter().map(AsRef::as_ref).collect();
+        let validator = def
+            .document
+            .as_ref()
+            .map(|document| value::Validator::compile(document, &absent));
+        let members = def
+            .merge_fields
+            .iter()
+            .map(|field| {
+                field
+                    .member
+                    .as_ref()
+                    .map(|member| value::Validator::compile(member, &[]))
+            })
+            .collect();
         Self {
             merged,
             def: Arc::new(def),
             layout,
             walk,
+            validator,
+            members,
         }
     }
 }

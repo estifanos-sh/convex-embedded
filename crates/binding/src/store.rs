@@ -5,13 +5,14 @@ use storage::{EmbeddedStore, StorageError};
 
 use crate::Value;
 use crate::{
-    Bound, CommitOptions, CommitResult, CountSpec, DispositionWrite, DocReadAnswer, DocReadRequest,
-    Failure, FieldPlace, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler,
-    IdMapping, IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate, MigrationStep,
-    MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
+    Bound, CountSpec, DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldPlace,
+    FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping,
+    IdentityState, JobCompletion, MaintenanceStep, MaintenanceWake, MigrationCandidate,
+    MigrationStep, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
     PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, Reply, ResultEntry, ResultField,
-    ResultMember, ResultRow, ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked,
-    SearchSpec, Walk, WriteBatch,
+    ResultMember, ResultRow, ResultSince, Row, RunChange, RunFinish, RunFinished, RunRoom, RunRow,
+    RunStart, RunStarted, RunWrite, RunWritten, Scalar, ScheduledJob, Schema, SearchRanked,
+    SearchSpec, Walk,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -37,13 +38,6 @@ impl From<StorageError> for Failure {
 #[inline(never)]
 fn invalid(what: &str) -> Failure {
     StorageError::InvalidArgument(format!("invalid {what}")).into()
-}
-
-fn row(table: String, id: String) -> storage::RowKey {
-    storage::RowKey {
-        table,
-        document_id: id,
-    }
 }
 
 impl From<Scalar> for storage::ColValue {
@@ -364,178 +358,6 @@ impl TryFrom<storage::ScheduledJob> for ScheduledJob {
     }
 }
 
-impl<'a> TryFrom<WriteBatch<'a>> for storage::WriteBatch<'a> {
-    type Error = Failure;
-
-    fn try_from(batch: WriteBatch<'a>) -> Result<Self, Failure> {
-        let pending = |flags: &mut dyn Iterator<Item = bool>| {
-            flags
-                .enumerate()
-                .filter_map(|(index, pending)| pending.then_some(index))
-                .collect::<Vec<_>>()
-        };
-        let commit_ts_doc_writes =
-            pending(&mut batch.doc_writes.iter().map(|w| w.pending_commit_ts));
-        Ok(Self {
-            doc_writes: batch
-                .doc_writes
-                .into_iter()
-                .map(|write| storage::DocWrite {
-                    data: std::borrow::Cow::Borrowed(write.data),
-                    table: write.table,
-                    id: write.id,
-                    creation_time: write.creation_time,
-                    insert: write.insert,
-                })
-                .collect(),
-            deletes: batch
-                .deletes
-                .into_iter()
-                .map(|delete| storage::DeleteIn {
-                    table: delete.table,
-                    id: delete.id,
-                })
-                .collect(),
-            field_writes: batch
-                .field_writes
-                .into_iter()
-                .map(|write| {
-                    Ok(storage::FieldWrite {
-                        value: Value::decode(&write.value)?,
-                        row: row(write.table, write.id),
-                        field: write.field,
-                    })
-                })
-                .collect::<Result<_, Failure>>()?,
-            fresh_ids: batch
-                .fresh_ids
-                .into_iter()
-                .map(|fresh| row(fresh.table, fresh.id))
-                .collect(),
-            data_only_ids: batch
-                .data_only_ids
-                .into_iter()
-                .map(|data| row(data.table, data.id))
-                .collect(),
-            id_mappings: batch
-                .id_mappings
-                .into_iter()
-                .map(TryInto::try_into)
-                .collect::<Result<_, Failure>>()?,
-            schedules: batch
-                .schedules
-                .into_iter()
-                .map(TryInto::try_into)
-                .collect::<Result<_, Failure>>()?,
-            completes: batch.completes.map(|completion| storage::JobCompletion {
-                job_id: completion.job_id,
-                now_ms: completion.now_ms,
-            }),
-            cancels: batch
-                .cancels
-                .into_iter()
-                .map(|cancel| storage::JobCompletion {
-                    job_id: cancel.job_id,
-                    now_ms: cancel.now_ms,
-                })
-                .collect(),
-            file_deletes: batch.file_deletes,
-            commit_ts_doc_writes,
-        })
-    }
-}
-
-/// The flat commit metadata both commits carry, as the store's options.
-struct Commit {
-    source: Option<crate::Source>,
-    mutation_id: Option<String>,
-    mutation_name: Option<String>,
-    mutation_args: Option<Value>,
-    mutation_result: Option<Value>,
-    push: Option<(Vec<u8>, i64)>,
-    include_changes: bool,
-}
-
-impl TryFrom<Commit> for storage::CommitOptions {
-    type Error = Failure;
-
-    fn try_from(commit: Commit) -> Result<Self, Failure> {
-        let (push, push_now_ms) = commit.push.unzip();
-        Self::decode(
-            commit.source.map(crate::Source::text),
-            commit.mutation_id,
-            commit.mutation_name,
-            commit.mutation_args,
-            commit.mutation_result,
-            push,
-            push_now_ms,
-            commit.include_changes,
-        )
-        .ok_or_else(|| invalid("exact commit metadata"))
-    }
-}
-
-impl TryFrom<CommitOptions> for storage::CommitOptions {
-    type Error = Failure;
-
-    fn try_from(options: CommitOptions) -> Result<Self, Failure> {
-        let push = match (options.push_envelope, options.push_envelope_now_ms) {
-            (None, None) => None,
-            (Some(json), Some(now_ms)) => Some((json, now_ms)),
-            _ => return Err(invalid("exact commit metadata")),
-        };
-        let mut decoded: Self = Commit {
-            source: options.source,
-            mutation_id: options.mutation_id,
-            mutation_name: options.mutation_name,
-            mutation_args: options.mutation_args,
-            mutation_result: options.mutation_result,
-            push,
-            include_changes: options.include_changes,
-        }
-        .try_into()?;
-        decoded.commit_ts = options.commit_ts;
-        decoded.mutation_result_commit_ts = options.mutation_result_commit_ts;
-        if let Some(push) = &mut decoded.push {
-            push.after_images_commit_ts = options.push_after_images_commit_ts;
-        }
-        Ok(decoded)
-    }
-}
-
-impl CommitResult {
-    fn encode_result(
-        result: storage::CommitResult,
-        include_changes: bool,
-    ) -> Result<Self, Failure> {
-        Ok(Self {
-            changed_tables: result.changed_tables,
-            changes: if include_changes {
-                result
-                    .changes
-                    .into_iter()
-                    .map(|change| {
-                        Ok(crate::RowChange {
-                            op: match change.op {
-                                storage::RowChangeOp::Write => crate::ChangeOp::Write,
-                                storage::RowChangeOp::Delete => crate::ChangeOp::Delete,
-                            },
-                            table: change.table,
-                            id: change.id,
-                            row: change.row,
-                        })
-                    })
-                    .collect::<Result<_, Failure>>()?
-            } else {
-                Vec::new()
-            },
-            commit_seq: result.commit_seq,
-            maintenance: frames(result.maintenance),
-            commit_ts: result.commit_ts,
-        })
-    }
-}
-
 impl TryFrom<Schema> for storage::StoreSchema {
     type Error = Failure;
 
@@ -749,14 +571,6 @@ impl TryFrom<storage::MutationRecord> for MutationRecord {
     }
 }
 
-fn call(call: MutationCall) -> storage::MutationCall {
-    storage::MutationCall {
-        args: call.args,
-        mutation_id: call.mutation_id,
-        name: call.name,
-    }
-}
-
 impl From<OriginCursor> for storage::OriginCursor {
     fn from(cursor: OriginCursor) -> Self {
         Self {
@@ -777,6 +591,13 @@ impl From<storage::OriginCursor> for OriginCursor {
     }
 }
 
+fn completion(completion: JobCompletion) -> storage::JobCompletion {
+    storage::JobCompletion {
+        job_id: completion.job_id,
+        now_ms: completion.now_ms,
+    }
+}
+
 fn job(job: Option<storage::ScheduledJob>) -> Result<Option<ScheduledJob>, Failure> {
     job.map(TryInto::try_into).transpose()
 }
@@ -784,24 +605,6 @@ fn job(job: Option<storage::ScheduledJob>) -> Result<Option<ScheduledJob>, Failu
 impl Handler for EmbeddedStore {
     fn setup(&self, schema: Schema) -> Result<(), Failure> {
         Ok(EmbeddedStore::setup(self, &schema.try_into()?)?)
-    }
-
-    fn commit(
-        &self,
-        batch: WriteBatch<'_>,
-        options: CommitOptions,
-    ) -> Result<CommitResult, Failure> {
-        let include_changes = options.include_changes;
-        let gate = options.gate;
-        let batch = batch.try_into()?;
-        let options = options.try_into()?;
-        let result = self.doc().commit(batch, options)?;
-        // The committing mutation's hold ends in its commit's job, so its caller never waits a
-        // second store job, behind the maintenance step the commit paid for, to release it.
-        if gate {
-            self.gate().delete();
-        }
-        CommitResult::encode_result(result, include_changes)
     }
 
     fn clear(&self) -> Result<(), Failure> {
@@ -937,21 +740,6 @@ impl Handler for EmbeddedStore {
                 .collect(),
             cursor: page.cursor.map(Into::into),
         })
-    }
-
-    fn mutation_cache_read(
-        &self,
-        call_: MutationCall,
-        owner: String,
-    ) -> Result<MutationRecord, Failure> {
-        self.mutation()
-            .cache()
-            .read(&call(call_), &owner)?
-            .try_into()
-    }
-
-    fn mutation_fail(&self, mutation_id: String, error: String) -> Result<(), Failure> {
-        Ok(self.mutation().fail(&mutation_id, &error)?)
     }
 
     fn mutation_receipt_delete(
@@ -1144,14 +932,164 @@ impl Handler for EmbeddedStore {
         Ok(self.wal().fence_write()?)
     }
 
-    fn gate_write(&self) -> Result<(), Failure> {
-        self.gate().write();
-        Ok(())
+    fn run_start(&self, start: RunStart) -> Result<RunStarted, Failure> {
+        let started = self.run().start(storage::RunStart {
+            device: start.device,
+            args: start.args,
+            call: start.call.map(|call| storage::RunCall {
+                mutation_id: call.mutation_id,
+                name: call.name,
+                owner: call.owner,
+            }),
+            push: start.push.map(|push| storage::RunPush {
+                mutation_id: push.mutation_id,
+                function: push.function,
+                seed: push.seed,
+                id_paths: push.id_paths,
+                schema_hash: push.schema_hash,
+                module_graph_hash: push.module_graph_hash,
+            }),
+        })?;
+        Ok(RunStarted {
+            time: started.time,
+            receipt: started.receipt.map(TryInto::try_into).transpose()?,
+        })
     }
 
-    fn gate_delete(&self) -> Result<(), Failure> {
-        self.gate().delete();
-        Ok(())
+    fn run_read(
+        &self,
+        table: String,
+        id: String,
+        tracked: bool,
+    ) -> Result<Option<RunRow>, Failure> {
+        Ok(self.run().read(&table, &id, tracked)?.map(|row| RunRow {
+            row: row.row.into(),
+            size: bytes(row.size),
+        }))
+    }
+
+    fn run_write(
+        &self,
+        write: RunWrite,
+        room: RunRoom,
+        value: &[u8],
+    ) -> Result<RunWritten, Failure> {
+        let write = match write {
+            RunWrite::Insert { table, id, root } => storage::RunWrite::Insert { table, id, root },
+            RunWrite::Patch {
+                table,
+                id,
+                unset,
+                time,
+                root,
+            } => storage::RunWrite::Patch {
+                table,
+                id,
+                unset,
+                time,
+                root,
+            },
+            RunWrite::Replace {
+                table,
+                id,
+                time,
+                root,
+            } => storage::RunWrite::Replace {
+                table,
+                id,
+                time,
+                root,
+            },
+            RunWrite::Delete { table, id, root } => storage::RunWrite::Delete { table, id, root },
+            RunWrite::Alias {
+                table,
+                id,
+                convex_id,
+            } => {
+                self.run().alias(&table, &id, &convex_id)?;
+                return Ok(RunWritten {
+                    read: 0,
+                    written: 0,
+                });
+            }
+        };
+        let room = storage::RunRoom {
+            read: usize::try_from(room.read).unwrap_or(usize::MAX),
+            written: usize::try_from(room.written).unwrap_or(usize::MAX),
+        };
+        let written = self.run().write(&write, room, value)?;
+        Ok(RunWritten {
+            read: bytes(written.read),
+            written: bytes(written.written),
+        })
+    }
+
+    fn run_mark(&self) -> Result<u32, Failure> {
+        Ok(self.run().mark()?)
+    }
+
+    fn run_rewind(&self, mark: u32) -> Result<(), Failure> {
+        Ok(self.run().rewind(mark)?)
+    }
+
+    fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, Failure> {
+        let finish = match finish {
+            RunFinish::Threw { error } => storage::RunFinish::Threw { error },
+            RunFinish::Returned {
+                result,
+                commit_ts,
+                effects,
+                changes,
+            } => storage::RunFinish::Returned {
+                result,
+                commit_ts,
+                changes,
+                effects: storage::RunEffects {
+                    schedules: effects
+                        .schedules
+                        .into_iter()
+                        .map(TryInto::try_into)
+                        .collect::<Result<_, Failure>>()?,
+                    cancels: effects.cancels.into_iter().map(completion).collect(),
+                    file_deletes: effects.file_deletes,
+                    completes: effects.completes.map(completion),
+                    uploads: effects.uploads,
+                    checkpoints: effects
+                        .checkpoints
+                        .into_iter()
+                        .map(|checkpoint| storage::push::Checkpoint {
+                            operation: checkpoint.operation,
+                            table: checkpoint.table,
+                            row_id: checkpoint.row_id,
+                            rev_id: checkpoint.rev_id,
+                            revision: checkpoint.revision,
+                            id_paths: checkpoint.id_paths,
+                        })
+                        .collect(),
+                },
+            },
+        };
+        let finished = self.run().finish(finish)?;
+        Ok(RunFinished {
+            commit_seq: finished.commit_seq,
+            commit_ts: finished.commit_ts,
+            changes: finished
+                .changes
+                .into_iter()
+                .map(|change| RunChange {
+                    op: match change.op {
+                        storage::RowChangeOp::Write => crate::ChangeOp::Write,
+                        storage::RowChangeOp::Delete => crate::ChangeOp::Delete,
+                    },
+                    table: change.table,
+                    id: change.id,
+                    row: change.row,
+                    fields: change.fields,
+                })
+                .collect(),
+            changed_tables: finished.changed_tables,
+            maintenance: frames(finished.maintenance),
+        })
     }
 
     fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure> {

@@ -2,7 +2,6 @@
 import type { Value as ConvexValue } from "convex/values";
 
 import { Reader } from "../lib/reader";
-import { Writer } from "../lib/writer";
 
 export interface Runtime {
   schemaHash: string;
@@ -60,11 +59,6 @@ export interface Push {
   revisionCheckpoints: Checkpoint[];
 }
 
-function writeRuntime(out: Writer, value: Runtime): void {
-  out.str(value.schemaHash);
-  out.str(value.moduleGraphHash);
-  out.str(value.contractId);
-}
 function readRuntime(input: Reader): Runtime {
   const $schemaHash = input.str();
   const $moduleGraphHash = input.str();
@@ -76,19 +70,11 @@ function readRuntime(input: Reader): Runtime {
   };
   return result;
 }
-function writeInsert(out: Writer, value: Insert): void {
-  out.str(value.table);
-  out.str(value.localId);
-}
 function readInsert(input: Reader): Insert {
   const $table = input.str();
   const $localId = input.str();
   const result: Insert = { table: $table, localId: $localId };
   return result;
-}
-function writeRead(out: Writer, value: Read): void {
-  out.str(value.table);
-  out.str(value.rowId);
 }
 function readRead(input: Reader): Read {
   const $table = input.str();
@@ -96,37 +82,12 @@ function readRead(input: Reader): Read {
   const result: Read = { table: $table, rowId: $rowId };
   return result;
 }
-function writeBase(out: Writer, value: Base): void {
-  out.str(value.ref);
-  out.i64(value.seq);
-  out.i64(value.floor);
-}
 function readBase(input: Reader): Base {
   const $ref = input.str();
   const $seq = input.i64();
   const $floor = input.i64();
   const result: Base = { ref: $ref, seq: $seq, floor: $floor };
   return result;
-}
-function writeImage(out: Writer, value: Image): void {
-  switch (value.content) {
-    case "value":
-      out.u32(0);
-      out.str(value.table);
-      out.str(value.rowId);
-      out.value(value.value);
-      out.count(value.collaborative.length);
-      for (const v0 of value.collaborative) {
-        out.str(v0);
-      }
-      out.f64(value.creationTime);
-      return;
-    case "deleted":
-      out.u32(1);
-      out.str(value.table);
-      out.str(value.rowId);
-      return;
-  }
 }
 function readImage(input: Reader): Image {
   switch (input.tag(2)) {
@@ -158,25 +119,6 @@ function readImage(input: Reader): Image {
     }
   }
 }
-function writeCheckpoint(out: Writer, value: Checkpoint): void {
-  out.str(value.operation);
-  out.str(value.table);
-  out.str(value.rowId);
-  if (value.revId === undefined || value.revId === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.revId);
-  }
-  if (value.revision === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.revision);
-  }
-  out.count(value.idPaths.length);
-  for (const v0 of value.idPaths) {
-    out.str(v0);
-  }
-}
 function readCheckpoint(input: Reader): Checkpoint {
   const $operation = input.str();
   const $table = input.str();
@@ -193,46 +135,6 @@ function readCheckpoint(input: Reader): Checkpoint {
   if ($revId !== undefined) result.revId = $revId;
   if ($revision !== undefined) result.revision = $revision;
   return result;
-}
-function writePush(out: Writer, value: Push): void {
-  out.str(value.mutationId);
-  out.str(value.replayId);
-  out.str(value.logicalFingerprint);
-  out.i64(value.commitSeq);
-  writeRuntime(out, value.runtime);
-  out.str(value.functionName);
-  out.value(value.args);
-  out.count(value.idPaths.length);
-  for (const v0 of value.idPaths) {
-    out.str(v0);
-  }
-  out.f64(value.mutationTime);
-  out.str(value.randomSeed);
-  out.count(value.localSchedules.length);
-  for (const v0 of value.localSchedules) {
-    out.str(v0);
-  }
-  out.count(value.inserts.length);
-  for (const v0 of value.inserts) {
-    writeInsert(out, v0);
-  }
-  out.count(value.reads.length);
-  for (const v0 of value.reads) {
-    writeRead(out, v0);
-  }
-  out.count(value.bases.length);
-  for (const v0 of value.bases) {
-    writeBase(out, v0);
-  }
-  out.u32(value.uploads);
-  out.count(value.afterImages.length);
-  for (const v0 of value.afterImages) {
-    writeImage(out, v0);
-  }
-  out.count(value.revisionCheckpoints.length);
-  for (const v0 of value.revisionCheckpoints) {
-    writeCheckpoint(out, v0);
-  }
 }
 function readPush(input: Reader): Push {
   const $mutationId = input.str();
@@ -272,12 +174,6 @@ function readPush(input: Reader): Push {
     revisionCheckpoints: $revisionCheckpoints,
   };
   return result;
-}
-
-export function encodePush(value: Push): Uint8Array {
-  const out = new Writer();
-  writePush(out, value);
-  return out.finish();
 }
 
 export function decodePush(bytes: Uint8Array): Push {

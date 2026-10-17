@@ -1,6 +1,6 @@
 use super::{scoped, subviews};
 
-use crate::store::{IdMapping, Ident, StorageError, TablePlacement};
+use crate::store::{IdMapping, Ident, StorageError};
 
 /// The meta key a table's hosted id length is kept under, with the snapshot that showed it.
 pub(crate) const HOSTED_TABLE_META: &str = "hosted_table:";
@@ -87,20 +87,7 @@ impl Hosted<'_> {
     pub fn length(&self, table: &str) -> Result<usize, StorageError> {
         self.store.snapshot(|txn| {
             Ident::decode(table)?;
-            if txn.store().def(table)?.placement != TablePlacement::Replicated {
-                return Ok(value::Limits::SHORTEST_ID);
-            }
-            let Some(held) = txn.read_meta(&format!("{HOSTED_TABLE_META}{table}"))? else {
-                return Ok(value::Limits::SHORTEST_ID);
-            };
-            let length = held
-                .get(..4)
-                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-                .filter(|_| held.len() == 12)
-                .ok_or_else(|| {
-                    StorageError::Invariant(format!("hosted id length of {table} is not 12 bytes"))
-                })?;
-            Ok(usize::try_from(u32::from_le_bytes(length)).unwrap_or(value::Limits::SHORTEST_ID))
+            txn.hosted_length(table)
         })
     }
 

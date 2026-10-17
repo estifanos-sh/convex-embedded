@@ -6,6 +6,7 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 import { DocumentSize } from "../lib/size";
 import type { StoreBinding } from "../storage/binding";
+import type { RunRoom } from "../storage/call";
 import type { TableDef } from "../storage/types";
 import { FIRST, type Interval, Intervals, LAST, type End } from "./intervals";
 import { Journal } from "./journal";
@@ -300,14 +301,27 @@ export class Meter {
   }
 
   /**
-   * One insert, patch, replace or delete of `def`, leaving a row `size` bytes long but its `_id`
-   * (`RowData.bytes`; none for a delete).
+   * A row a get, patch, replace or delete of \`def\` found, \`bytes\` its size as Convex counts the
+   * document the deployment holds, as the run measured it.
    */
-  write(def: TableDef, size: number | undefined): void {
-    this.charge({
-      documentsWritten: 1,
-      bytesWritten: size === undefined ? 0 : size + DocumentSize.id(this.hosted(def)),
-    });
+  found(def: TableDef, bytes: number): void {
+    this.rows(def, 1, bytes);
+  }
+
+  /** One insert, patch, replace or delete, leaving a document \`bytes\` long (none for a delete). */
+  write(bytes: number): void {
+    this.charge({ documentsWritten: 1, bytesWritten: bytes });
+  }
+
+  /** What the transaction may still read and write, in bytes: a write past either stages nothing. */
+  room(): RunRoom {
+    const left = this.residual();
+    return { read: Meter.bytes(left.bytesRead), written: Meter.bytes(left.bytesWritten) };
+  }
+
+  /** \`bytes\` as the run's room carries it, a four-byte count. */
+  private static bytes(bytes: number): number {
+    return Math.min(Math.max(bytes, 0), 0xffff_ffff);
   }
 
   /** One scheduled function, refused before it counts, as Convex checks before it schedules. */

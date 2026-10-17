@@ -9,13 +9,10 @@ import type * as Call from "./call";
 import type {
   Bound,
   ColValue,
-  CommitOptions,
-  CommitResult,
   CountSpec,
   DocAnswer,
   DocPage,
   DocRead,
-  DocWrite,
   IdMapping,
   MergeFieldDef,
   PlanRead,
@@ -26,10 +23,8 @@ import type {
   RemoteSubscription,
   RemoteTick,
   SearchSpec,
-  StorageRowChange,
   StoreSchema,
   StoredDoc,
-  WriteBatch,
 } from "./types";
 import type { Shapes } from "./shapes";
 import { PENDING_COMMIT_TS, pendingColumn } from "./types";
@@ -37,8 +32,7 @@ import { PENDING_COMMIT_TS, pendingColumn } from "./types";
 /*
  * What crosses to an artifact as the call table declares it (`./call`), and what comes back. An
  * index value crosses tagged so a bigint and a double stay distinct; a document crosses as its
- * JSON, since its values carry markers only the runtime's codec revives; a batch crosses with its
- * pending commit timestamp flagged so the artifact allocates one.
+ * JSON, since its values carry markers only the runtime's codec revives.
  */
 
 const I64_MIN = -(1n << 63n);
@@ -170,13 +164,6 @@ export function decodeRows(
     at += 1;
     return doc;
   });
-}
-
-// The writer stages only data `data()` checked as a Convex object, marking a pending commit
-// timestamp in it, so a staged write's data is one and is not walked again to commit it.
-function staged(write: DocWrite): Call.DocWrite;
-function staged(write: DocWrite): unknown {
-  return write;
 }
 
 /** Document data checked as a Convex object; the artifact bounds its size. */
@@ -395,88 +382,6 @@ export function encodeSearchSpec(spec: SearchSpec): Call.SearchSpec {
     index: spec.index,
     query: spec.query,
     overlay: encodeDocData(overlay),
-  };
-}
-
-/** The batch as the artifact commits it, and whether any of it awaits the commit timestamp. */
-export function encodeBatch(batch: WriteBatch): {
-  shape: Call.WriteBatch;
-  pendingCommitTs: boolean;
-} {
-  let pending = batch.pendingCommitTs === true;
-  const shape: Call.WriteBatch = {
-    docWrites: batch.docWrites.map((write) => {
-      pending ||= write.pendingCommitTs === true;
-      return staged(write);
-    }),
-    deletes: batch.deletes,
-    fieldWrites: batch.fieldWrites ?? [],
-    freshIds: batch.freshIds ?? [],
-    dataOnlyIds: batch.dataOnlyIds ?? [],
-    idMappings: (batch.idMappings ?? []).map((entry) => encodeMapping(entry)),
-    schedules: batch.schedules ?? [],
-    cancels: batch.cancels ?? [],
-    fileDeletes: batch.fileDeletes ?? [],
-    ...(batch.completes === undefined ? {} : { completes: batch.completes }),
-  };
-  return { shape, pendingCommitTs: pending };
-}
-
-/** The mutation metadata a local or device commit carries, as the table declares it. */
-function mutationOptions(options?: CommitOptions): {
-  mutationArgs?: ConvexValue;
-  mutationId?: string;
-  mutationName?: string;
-  mutationResult?: ConvexValue;
-} {
-  if (!options || options.source === "remote") return {};
-  if (options.mutation === "push") return { mutationId: options.mutationId };
-  if (options.mutation !== "terminal") return {};
-  return {
-    mutationArgs: options.mutationArgs,
-    mutationId: options.mutationId,
-    mutationName: options.mutationName,
-    mutationResult: options.mutationResult,
-  };
-}
-
-export function encodeOptions(
-  options?: CommitOptions,
-  batchHasCommitTs = false,
-): Call.CommitOptions {
-  if (!options) return { includeChanges: true, ...(batchHasCommitTs ? { commitTs: true } : {}) };
-  const push =
-    options.source === "local" && (options.mutation === "terminal" || options.mutation === "push")
-      ? options.push
-      : undefined;
-  const encoded: Call.CommitOptions = {
-    ...mutationOptions(options),
-    includeChanges: options.changes === "include",
-    source: options.source,
-  };
-  if (options.commitTs === true || batchHasCommitTs) encoded.commitTs = true;
-  if (options.mutationResultCommitTs === true) encoded.mutationResultCommitTs = true;
-  if (options.gate === true) encoded.gate = true;
-  if (push !== undefined) {
-    encoded.pushEnvelope = push.record;
-    encoded.pushEnvelopeNowMs = push.nowMs;
-    if (push.afterImagesCommitTs === true) encoded.pushAfterImagesCommitTs = true;
-  }
-  return encoded;
-}
-
-export function decodeCommit(result: Call.CommitResult): CommitResult {
-  return {
-    changedTables: result.changedTables,
-    changes: result.changes.map((change): StorageRowChange => {
-      const { id, table } = change;
-      if (change.op === "delete") return { id, op: "delete", table };
-      if (change.row === undefined)
-        throw new EmbeddedInvariantError(`storage row change for ${table}:${id} is missing row`);
-      return { id, op: "write", row: fieldsOf(change.row, "row"), table };
-    }),
-    commitSeq: result.commitSeq,
-    ...(result.commitTs === undefined ? {} : { commitTs: result.commitTs }),
   };
 }
 

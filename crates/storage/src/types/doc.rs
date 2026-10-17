@@ -280,9 +280,10 @@ pub struct TableDef {
     pub placement: TablePlacement,
     pub columns: Vec<ColumnDef>,
     pub merge_fields: Vec<MergeFieldDef>,
-    /// The table's document validator, as the `ValidatorJSON` the application declared. The store
-    /// never reads it, but it is part of the schema the candidate reports back, and a table the
-    /// target no longer declares has no other copy of its validator to fall back on.
+    /// The table's document validator, as the `ValidatorJSON` the application declared: a write's
+    /// row is checked against it (`Doc::check`), it is part of the schema the candidate reports
+    /// back, and a table the target no longer declares has no other copy of its validator to fall
+    /// back on.
     pub document: Option<value::Value>,
     pub indexes: Vec<IndexDef>,
     /// Full-text indexes, each an [`IndexDef`] whose first field is the string field it tokenizes

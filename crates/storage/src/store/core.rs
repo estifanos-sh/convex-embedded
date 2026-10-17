@@ -103,6 +103,7 @@ impl EmbeddedStore {
             absent_mutations: Guarded::new(FxHashMap::default()),
             fields: Guarded::new(super::fields::Residents::default()),
             gate: Guarded::new(super::views::gate::Held::default()),
+            run: Guarded::new(None),
             posted: super::jobs::Posted::default(),
             closed: super::AtomicBool::new(false),
             stages: Guarded::new(super::content::Stages::default()),

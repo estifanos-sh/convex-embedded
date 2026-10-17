@@ -12,6 +12,30 @@ export interface Pair {
   readonly crossed?: { readonly a: number; readonly b: number };
   /** Releases what `open` made. */
   readonly close?: () => Promise<void>;
+  /** Each side's running totals beside time, read before and after each counted operation. */
+  readonly counts?: { readonly a: () => Counts; readonly b: () => Counts };
+}
+
+/** What a side's operations have cost beside time, as running totals. */
+export interface Counts {
+  /** Calls into the store: each an encoded request and its reply. */
+  readonly calls: number;
+  /** The calls answered later, by ticket: a store job on the store's thread, two thread wakes. */
+  readonly waits: number;
+  /** The bytes the calls carried: requests, their tails and replies. */
+  readonly bytes: number;
+  /** The bytes the store's artifact allocated, where its build counts them (`--heap`). */
+  readonly native?: number;
+}
+
+/** What one operation of a side costs beside time: the medians of its counted operations. */
+export interface Count {
+  readonly calls: number;
+  readonly waits: number;
+  readonly bytes: number;
+  /** The bytes the operation left on the JavaScript heap, read between collections. */
+  readonly js?: number;
+  readonly native?: number;
 }
 
 /** A candidate move: the workload it serves and how it builds its pair on a host. */
@@ -19,6 +43,11 @@ export interface Case<H> {
   readonly name: string;
   /** The operation the pass belongs to: a keystroke, a list append or a page read. */
   readonly workload: "text" | "items" | "page";
+  /**
+   * Whether the pair races two paths inside one build over its own store's values, which another
+   * build's store holds under other ids: such a case is never raced across builds.
+   */
+  readonly local?: true;
   open(host: H): Promise<Pair>;
 }
 
@@ -30,6 +59,7 @@ export interface Side {
   /** What one operation allocates on the host's heap, in bytes, where the host counts it. */
   readonly allocated?: number;
   readonly crossed?: number;
+  readonly count?: Count;
 }
 
 /** A pair measured on one host: each side, and the paired differences `b − a` per round. */
@@ -55,7 +85,13 @@ export interface Paired {
 export interface Meter {
   readonly now: () => number;
   readonly allocated?: () => number;
+  /** The bytes the JavaScript heap holds, read after `collect`, where the host offers both. */
+  readonly held?: () => number;
+  readonly collect?: () => void;
 }
+
+/** The operations of each side counted after its timing. */
+const COUNTED = 32;
 
 /**
  * Runs a pair as interleaved single operations in one process, so both sides meet the same core,
@@ -90,6 +126,13 @@ export class Pairs {
         bs.push((1000 * tb) / reps);
         if (aa !== undefined && ab !== undefined) allocations.push([aa / reps, ab / reps]);
       }
+      const counted =
+        pair.counts === undefined
+          ? undefined
+          : {
+              a: await this.count(pair.a, pair.counts.a),
+              b: await this.count(pair.b, pair.counts.b),
+            };
       const diffs = bs.map((tb, at) => tb - (as[at] ?? 0));
       const diff = Pairs.interval(diffs);
       const ma = Pairs.quantile(as, 0.5);
@@ -103,11 +146,13 @@ export class Pairs {
           as,
           allocations.map(([x]) => x),
           pair.crossed?.a,
+          counted?.a,
         ),
         b: this.side(
           bs,
           allocations.map(([, y]) => y),
           pair.crossed?.b,
+          counted?.b,
         ),
         diff,
         change: ma === 0 ? 0 : diff.median / ma,
@@ -153,13 +198,59 @@ export class Pairs {
     return (ordered[low] ?? 0) + ((ordered[high] ?? 0) - (ordered[low] ?? 0)) * (at - low);
   }
 
-  private side(times: readonly number[], allocated: readonly number[], crossed?: number): Side {
+  private side(
+    times: readonly number[],
+    allocated: readonly number[],
+    crossed?: number,
+    count?: Count,
+  ): Side {
     return {
       median: Pairs.quantile(times, 0.5),
       p25: Pairs.quantile(times, 0.25),
       p75: Pairs.quantile(times, 0.75),
       ...(allocated.length === 0 ? {} : { allocated: Pairs.quantile(allocated, 0.5) }),
       ...(crossed === undefined ? {} : { crossed }),
+      ...(count === undefined ? {} : { count }),
+    };
+  }
+
+  /**
+   * What one operation of `side` costs beside time, counted after its timing: the medians of
+   * `COUNTED` operations, each read between its totals (`read`) and, where the host offers it,
+   * between two readings of the JavaScript heap with a collection before the first, so a
+   * collection never runs inside it (the Node harness runs with a young space of 128 MB).
+   */
+  private async count(side: () => unknown, read: () => Counts): Promise<Count> {
+    const { held, collect } = this.meter;
+    const samples: {
+      calls: number[];
+      waits: number[];
+      bytes: number[];
+      js: number[];
+      native: number[];
+    } = { calls: [], waits: [], bytes: [], js: [], native: [] };
+    for (let at = 0; at < COUNTED; at += 1) {
+      collect?.();
+      const heap = held?.();
+      const before = read();
+      const answer = side();
+      if (answer instanceof Promise) await answer;
+      const after = read();
+      const left = held?.();
+      samples.calls.push(after.calls - before.calls);
+      samples.waits.push(after.waits - before.waits);
+      samples.bytes.push(after.bytes - before.bytes);
+      if (heap !== undefined && left !== undefined) samples.js.push(left - heap);
+      if (before.native !== undefined && after.native !== undefined)
+        samples.native.push(after.native - before.native);
+    }
+    const median = (values: readonly number[]) => Pairs.quantile(values, 0.5);
+    return {
+      calls: median(samples.calls),
+      waits: median(samples.waits),
+      bytes: median(samples.bytes),
+      ...(samples.js.length === 0 ? {} : { js: median(samples.js) }),
+      ...(samples.native.length === 0 ? {} : { native: median(samples.native) }),
     };
   }
 

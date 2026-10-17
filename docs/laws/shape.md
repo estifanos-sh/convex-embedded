@@ -22,6 +22,12 @@ reaches on every host by encoding each call into the request its host's `Transpo
 Node addon's and the browser module's `call`, `AddonTransport`; the mobile bridge's
 `call(handle, request)`, `ExpoTransport`), never as a hand-maintained command table per transport. What the table
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
+A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
+`finish`, and `mark` and `rewind` for a nested call; `crates/storage/src/store/run.rs`): the
+handler's side (`src/device/shim.ts`) encodes each written value once (`Value.write`), and the run
+reads the row it stands on, checks the row it leaves against the table's validator and Convex's
+document bounds, measures and stages it, and authors the commit, its push and its receipt. Nothing
+on the handler's side copies, validates or encodes a written row again.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
 returns a registered thing to export — `replicated.query(def)`, `replicated.mutation(def)`. A

@@ -8,11 +8,9 @@ import {
   storageError,
 } from "../lib/error";
 import type { GenericDataModel, UserIdentity } from "convex/server";
-import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import { encodePush } from "../storage/push";
 import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
-import type { CommitOptions, ScheduledFunctionKind } from "../storage/types";
+import type { ScheduledFunctionKind } from "../storage/types";
 import { mapped, type Writer } from "./database";
 import { lineage, owner } from "./doc";
 import { revisionAddress } from "../lib/hash";
@@ -20,9 +18,8 @@ import { Pointer } from "../lib/pointer";
 import type { Core } from "./core";
 import type { NestedOptions, Queries } from "./execute";
 import { Change } from "./change";
-import { FileWriter, STORAGE_TABLES } from "./file";
+import { FileWriter } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
-import { afterImages, ReadSet } from "./push-envelope";
 import { embeddedComponentReference, Registry, type RuntimeScope } from "./registry";
 import { Scheduler } from "./scheduler";
 import { Metadata } from "./metadata";
@@ -98,11 +95,6 @@ interface MutationDeps {
   wake: { scheduler(this: void, delayMs: number): void; remote(this: void): void };
 }
 
-/** A run's hold on the store's gate, which its commit releases when it commits. */
-interface Held {
-  released: boolean;
-}
-
 /** Runs mutations: each one in its own transaction, nested ones inside the parent's. */
 export class Mutations {
   constructor(
@@ -116,25 +108,9 @@ export class Mutations {
       : this.core.trace.span(
           "runner.mutation",
           { mutation: functionName(ref) },
-          (live) => this.held((gate) => this.execute(ref, args, options, live, gate)),
+          (live) => this.execute(ref, args, options, live),
           options.parent,
         );
-  }
-
-  /**
-   * Runs `work` behind the store's gate, so the replication client's store jobs land before or
-   * after it, never between its reads. A gate that cannot come down belongs to a store that has
-   * ended, which answers every later call itself.
-   */
-  private async held<T>(work: (gate: Held) => Promise<T>): Promise<T> {
-    const { gate } = this.core.store;
-    await gate.write();
-    const held: Held = { released: false };
-    try {
-      return await work(held);
-    } finally {
-      if (!held.released) await gate.delete().catch(() => undefined);
-    }
   }
 
   private async execute(
@@ -142,7 +118,6 @@ export class Mutations {
     args: Record<string, unknown>,
     options: MutationRun,
     live?: Live,
-    gate?: Held,
   ): Promise<unknown> {
     const { core, deps } = this;
     const { store } = core;
@@ -169,19 +144,70 @@ export class Mutations {
     // a receipt only for a worker that may replay it.
     const device = fn.placement === "local";
     const pushCall = device ? undefined : options.pushCall;
-    const reads = !tx && pushCall ? new ReadSet() : undefined;
+    let checked = await fn.resolve(store, args, {
+      checked: argsChecked,
+      pending: tx !== undefined,
+    });
     const root =
-      tx ??
-      new Transaction(core, {
-        placement: fn.placement === "local" ? "local" : "replicated",
-        tracker: reads,
-      });
+      tx ?? new Transaction(core, { placement: fn.placement === "local" ? "local" : "replicated" });
     const mark = tx?.mark();
+    // The outermost call opens the store's run behind every store job posted, the call's receipt
+    // read with it: a replay a worker already holds an answer for is answered without a run. A
+    // replay sends the call's own arguments, which its receipt and its push keep.
+    const recorded = !tx && options.mutationId !== undefined && options.receipt !== undefined;
+    const started = tx
+      ? undefined
+      : await store.run.start({
+          ...(device ? { device: true } : {}),
+          ...(recorded || pushCall !== undefined
+            ? { args: Value.check(checked, undefined, 1, "share") }
+            : {}),
+          ...(recorded && options.mutationId !== undefined && options.receipt !== undefined
+            ? {
+                call: {
+                  mutationId: options.mutationId,
+                  name: resolved.name,
+                  owner: options.receipt,
+                },
+              }
+            : {}),
+          ...(pushCall !== undefined && options.mutationId !== undefined
+            ? {
+                push: {
+                  mutationId: options.mutationId,
+                  function: pushCall.fn,
+                  seed: pushCall.rngSeed,
+                  idPaths: fn.idPaths(checked),
+                  schemaHash: core.schema.hash ?? "local",
+                  moduleGraphHash: core.moduleGraphHash,
+                },
+              }
+            : {}),
+        });
+    const receipt = started?.receipt;
+    if (receipt !== undefined && receipt.status !== "accepted") {
+      if (receipt.status === "committed") return receipt.result ?? null;
+      if (receipt.status === "failed")
+        throw Failure.decode(receipt.error ?? `mutation failed: ${options.mutationId}`);
+      throw new MutationRejectedError(receipt.mutationId, receipt.error, receipt.data);
+    }
+    phase("begin_ms");
+    const time = started?.time;
     const replay = options.revisionReplay;
     const replayMark = replay && {
       checkpointCount: replay.checkpoints.length,
       nextCheckpointOrdinal: replay.nextCheckpointOrdinal,
     };
+    const revisionReplay =
+      replay ??
+      (pushCall !== undefined && time !== undefined && options.mutationId
+        ? {
+            createdAt: time,
+            mutationId: options.mutationId,
+            nextCheckpointOrdinal: 0,
+            checkpoints: [],
+          }
+        : undefined);
     const db = root.writer(resolved.scope);
     const nested = { ...options, scope: core.scope, tx: root, allowInternal: true };
     // The component's revision functions run in-process over the local store; each that a replay
@@ -190,106 +216,71 @@ export class Mutations {
       resolved.scope.instancePath === "embedded" && resolved.name.startsWith("rev:")
         ? resolved.name.slice(4)
         : undefined;
-    let checked = await fn.resolve(store, args, {
-      checked: argsChecked,
-      pending: tx !== undefined,
-    });
-    if (revision === "create" || revision === "retain") {
-      const expected = revisionRestore(checked);
-      if (revision === "create") {
-        const current = await revisionCurrent(root.writer(core.scope), checked);
-        if (
-          current.deleted !== expected.deleted ||
-          (!expected.deleted && !Value.equal(current.value, expected.value))
-        ) {
-          throw new EmbeddedInvalidArgumentError(
-            "rev.create must match the document visible in the current transaction.",
-          );
-        }
-      }
-      const revId = await revisionAddressed(core, expected);
-      checked = { ...checked, revId };
-      if (replay) {
-        const ordinal = replay.nextCheckpointOrdinal;
-        replay.checkpoints.push({
-          ordinal,
-          operation: revision,
-          rowId: String(checked.rowId),
-          table: String(checked.table),
-          revId,
-        });
-        replay.nextCheckpointOrdinal += 1;
-        checked = {
-          ...checked,
-          replay: { createdAt: replay.createdAt, mutationId: replay.mutationId, ordinal },
-        };
-      }
-    } else if (revision === "restore") {
-      // Every restore keeps the row it overwrites when the two differ, a refused write's included,
-      // so a restore is undone by restoring that copy. A replay names that decision as a retain
-      // checkpoint, with the copy's address or none, before the refused revision it may carry.
-      const displaced = await revisionCurrent(root.writer(core.scope), checked);
-      const held = record(await query.run(embeddedComponentReference("rev/get"), checked, nested));
-      const target = revisionRestore(held ?? {});
-      if (
-        target.table !== "" &&
-        (target.deleted !== displaced.deleted || !Value.equal(target.value, displaced.value))
-      ) {
-        await this.run(
-          embeddedComponentReference("rev/retain"),
-          { ...displaced, origin: "displaced" },
-          { ...nested, argsChecked: false },
-        );
-      } else if (replay) {
-        replay.checkpoints.push({
-          ordinal: replay.nextCheckpointOrdinal,
-          operation: "retain",
-          rowId: displaced.rowId,
-          table: displaced.table,
-        });
-        replay.nextCheckpointOrdinal += 1;
-      }
-    }
-    phase("prepare_ms");
-    // A recorded mutation carries its encoded arguments from here to its terminal commit.
-    const recorded =
-      !tx && options.mutationId !== undefined && options.receipt !== undefined
-        ? { mutationId: options.mutationId, args: Value.check(checked), owner: options.receipt }
-        : undefined;
-    phase("args_encode_ms");
-    if (recorded !== undefined) {
-      const existing = await store.mutation.write(
-        { args: recorded.args, mutationId: recorded.mutationId, name: resolved.name },
-        recorded.owner,
-      );
-      phase("begin_ms");
-      if (existing.status === "committed") {
-        return existing.result ?? null;
-      }
-      if (existing.status === "failed") {
-        throw Failure.decode(existing.error ?? `mutation failed: ${options.mutationId}`);
-      }
-      if (existing.status === "rejected") {
-        throw new MutationRejectedError(recorded.mutationId, existing.error, existing.data);
-      }
-    }
-    phaseAt = getTimerTime();
     let validated: unknown;
     const { effects } = root;
     let schedulerService: Scheduler | undefined;
     let storageService: FileWriter | undefined;
-    const pushEnvelopeTimeHlc = pushCall ? store.clock.read() : undefined;
-    const revisionReplay =
-      replay ??
-      (pushEnvelopeTimeHlc !== undefined && options.mutationId
-        ? {
-            createdAt: pushEnvelopeTimeHlc,
-            mutationId: options.mutationId,
-            nextCheckpointOrdinal: 0,
-            checkpoints: [],
-          }
-        : undefined);
     try {
+      if (revision === "create" || revision === "retain") {
+        const expected = revisionRestore(checked);
+        if (revision === "create") {
+          const current = await revisionCurrent(root.writer(core.scope), checked);
+          if (
+            current.deleted !== expected.deleted ||
+            (!expected.deleted && !Value.equal(current.value, expected.value))
+          ) {
+            throw new EmbeddedInvalidArgumentError(
+              "rev.create must match the document visible in the current transaction.",
+            );
+          }
+        }
+        const revId = await revisionAddressed(core, expected);
+        checked = { ...checked, revId };
+        if (replay) {
+          const ordinal = replay.nextCheckpointOrdinal;
+          replay.checkpoints.push({
+            ordinal,
+            operation: revision,
+            rowId: String(checked.rowId),
+            table: String(checked.table),
+            revId,
+          });
+          replay.nextCheckpointOrdinal += 1;
+          checked = {
+            ...checked,
+            replay: { createdAt: replay.createdAt, mutationId: replay.mutationId, ordinal },
+          };
+        }
+      } else if (revision === "restore") {
+        // Every restore keeps the row it overwrites when the two differ, a refused write's
+        // included, so a restore is undone by restoring that copy. A replay names that decision
+        // as a retain checkpoint, with the copy's address or none, before the refused revision it
+        // may carry.
+        const displaced = await revisionCurrent(root.writer(core.scope), checked);
+        const held = record(
+          await query.run(embeddedComponentReference("rev/get"), checked, nested),
+        );
+        const target = revisionRestore(held ?? {});
+        if (
+          target.table !== "" &&
+          (target.deleted !== displaced.deleted || !Value.equal(target.value, displaced.value))
+        ) {
+          await this.run(
+            embeddedComponentReference("rev/retain"),
+            { ...displaced, origin: "displaced" },
+            { ...nested, argsChecked: false },
+          );
+        } else if (replay) {
+          replay.checkpoints.push({
+            ordinal: replay.nextCheckpointOrdinal,
+            operation: "retain",
+            rowId: displaced.rowId,
+            table: displaced.table,
+          });
+          replay.nextCheckpointOrdinal += 1;
+        }
+      }
+      phase("prepare_ms");
       const request =
         options.request ??
         new RunRequest(options.job ?? null, options.auth ? store.remote.token.read() : null);
@@ -383,11 +374,10 @@ export class Mutations {
           },
           checked,
         );
-      const result = await (!tx && pushCall && pushEnvelopeTimeHlc !== undefined
-        ? core.entropy(pushEnvelopeTimeHlc, pushCall.rngSeed, runHandler)
+      const result = await (pushCall !== undefined && time !== undefined && !tx
+        ? core.entropy(time, pushCall.rngSeed, runHandler)
         : runHandler());
       validated = fn.result(result, true);
-      if (!tx) await root.settle();
       if (revision === "restore" && refused(record(validated))) {
         // A refused write the deployment may never have held: its replay carries the revision,
         // its ids the ones this replica maps to, and the handler writes its values again.
@@ -408,156 +398,68 @@ export class Mutations {
       phase("handler_ms");
     } catch (error) {
       if (mark !== undefined) root.rewind(mark);
-      if (recorded !== undefined) {
-        await store.mutation
-          .fail(recorded.mutationId, Failure.encode(error))
-          .catch(() => undefined);
+      if (replayMark && replay) {
+        replay.nextCheckpointOrdinal = replayMark.nextCheckpointOrdinal;
+        replay.checkpoints.length = replayMark.checkpointCount;
       }
+      // The run ends whatever its handler threw; a store that cannot end it has ended, and the
+      // handler's own error is the one its caller is owed.
+      if (!tx)
+        try {
+          store.run.finish({
+            kind: "threw",
+            ...(recorded ? { error: Failure.encode(error) } : {}),
+          });
+        } catch {}
       throw error;
     }
     if (tx) return validated;
     try {
       const watching = watch.observed;
-      const batchInfo = root.batch(watching);
-      const resultHasCommitTs = Value.pending(validated);
-      const batchHasCommitTs = batchInfo.batch.pendingCommitTs === true;
-      const afterImagesHaveCommitTs =
-        batchHasCommitTs &&
-        batchInfo.rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
-      const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
-      phase("batch_ms");
-      const recordedResult =
-        recorded === undefined ? undefined : { ...recorded, result: Value.check(validated) };
-      phase("result_encode_ms");
-      let pushRecord: Uint8Array | undefined;
-      let pushEnvelopeNowMs: number | undefined;
-      if (pushCall !== undefined && reads !== undefined) {
-        const mutationId = options.mutationId;
-        if (mutationId === undefined) {
-          throw new EmbeddedInvariantError("A remote push requires the local mutation ID.");
-        }
-        // The origin log keys the envelope by whole milliseconds; the clock reads a fractional HLC.
-        pushEnvelopeNowMs = Math.floor(pushEnvelopeTimeHlc ?? store.clock.read());
-        pushRecord = encodePush({
-          mutationId,
-          replayId: "",
-          logicalFingerprint: "",
-          commitSeq: 0,
-          runtime: {
-            schemaHash: core.schema.hash ?? "local",
-            moduleGraphHash: core.moduleGraphHash,
-            contractId: CURRENT_WIRE_CONTRACT_ID,
-          },
-          functionName: pushCall.fn,
-          args: Value.check(checked),
-          idPaths: fn.idPaths(checked),
-          mutationTime: pushEnvelopeNowMs,
-          randomSeed: pushCall.rngSeed,
-          localSchedules: effects.schedules.map((job) => job.jobId),
-          inserts: (batchInfo.rootBatch.freshIds ?? []).map((fresh) => ({
-            table: fresh.table,
-            localId: fresh.id,
-          })),
-          reads: reads.rows(),
-          bases: [],
-          uploads: effects.uploads.length,
-          afterImages: afterImages(batchInfo.rootBatch),
-          revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
-            operation: checkpoint.operation,
-            table: checkpoint.table,
-            rowId: checkpoint.rowId,
-            ...(checkpoint.revId === undefined ? {} : { revId: checkpoint.revId }),
-            ...(checkpoint.revision === undefined
+      const commitTs = Value.pending(validated);
+      const finished = await core.trace.commit(() =>
+        store.run.finish({
+          kind: "returned",
+          ...(recorded ? { result: Value.check(validated) } : {}),
+          ...(commitTs ? { commitTs: true } : {}),
+          ...(watching ? { changes: true } : {}),
+          effects: {
+            schedules: effects.schedules,
+            cancels: effects.cancels,
+            fileDeletes: [...effects.deletes],
+            ...(options.job === undefined
               ? {}
-              : { revision: Value.check(checkpoint.revision) }),
-            idPaths: checkpoint.idPaths ?? [],
-          })),
-        });
-      }
-      const push =
-        pushRecord === undefined || pushEnvelopeNowMs === undefined
-          ? undefined
-          : {
-              record: pushRecord,
-              nowMs: pushEnvelopeNowMs,
-              ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
-            };
-      const commitTs = requiresCommitTs;
-      const terminal =
-        recordedResult === undefined
-          ? undefined
-          : {
-              mutation: "terminal" as const,
-              mutationArgs: recordedResult.args,
-              mutationId: recordedResult.mutationId,
-              mutationName: resolved.name,
-              mutationResult: recordedResult.result,
-              ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
-            };
-      const commitOptions: CommitOptions =
-        fn.placement === "local"
-          ? terminal === undefined
-            ? { changes: "omit", source: "device", commitTs }
-            : { changes: "omit", source: "device", commitTs, ...terminal }
-          : terminal !== undefined
-            ? {
-                changes: "omit",
-                source: "local",
-                commitTs,
-                ...terminal,
-                ...(push === undefined ? {} : { push }),
-              }
-            : options.mutationId !== undefined && push !== undefined
-              ? {
-                  changes: "omit",
-                  source: "local",
-                  commitTs,
-                  mutation: "push",
-                  mutationId: options.mutationId,
-                  push,
-                }
-              : { changes: "omit", source: "local", commitTs, mutation: "none" };
-      if (effects.schedules.length > 0) batchInfo.batch.schedules = effects.schedules;
-      if (effects.cancels.length > 0) batchInfo.batch.cancels = effects.cancels;
-      if (effects.deletes.size > 0) {
-        batchInfo.batch.fileDeletes = [...effects.deletes];
-        batchInfo.change?.add(Change.wholesale(STORAGE_TABLES));
-      }
-      if (options.job !== undefined)
-        batchInfo.batch.completes = { jobId: options.job, nowMs: core.now() };
-      batchInfo.change?.add(Change.effects(batchInfo.batch));
-      const commit = await core.trace.commit(
-        {
-          writes: batchInfo.batch.docWrites.length + (batchInfo.batch.idMappings?.length ?? 0),
-          deletes: batchInfo.batch.deletes.length,
-        },
-        () =>
-          store.commit(
-            batchInfo.batch,
-            gate === undefined ? commitOptions : { ...commitOptions, gate: true },
-          ),
+              : { completes: { jobId: options.job, nowMs: core.now() } }),
+            uploads: effects.uploads.length,
+            checkpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
+              operation: checkpoint.operation,
+              table: checkpoint.table,
+              rowId: checkpoint.rowId,
+              ...(checkpoint.revId === undefined ? {} : { revId: checkpoint.revId }),
+              ...(checkpoint.revision === undefined
+                ? {}
+                : { revision: Value.check(checkpoint.revision) }),
+              idPaths: checkpoint.idPaths ?? [],
+            })),
+          },
+        }),
       );
-      // The commit's own job released the gate this run held.
-      if (gate !== undefined) gate.released = true;
-      if (requiresCommitTs && commit.commitTs === undefined) {
+      if (commitTs && finished.commitTs === undefined) {
         throw new EmbeddedInvariantError(
           "storage committed db.vars.commitTs without returning its allocated timestamp",
         );
       }
       const resolvedResult =
-        commit.commitTs === undefined ? validated : Value.resolve(validated, commit.commitTs);
+        finished.commitTs === undefined ? validated : Value.resolve(validated, finished.commitTs);
       phase("commit_ms");
-      if (pushRecord !== undefined) wake.remote();
-      if (batchInfo.change) watch.invalidate(batchInfo.change);
+      if (pushCall !== undefined) wake.remote();
+      if (watching) {
+        watch.invalidate(Change.run(finished));
+      }
       phase("notify_ms");
       for (const notify of effects.committed) notify();
       return resolvedResult;
     } catch (error) {
-      if (mark !== undefined) root.rewind(mark);
-      if (replayMark && replay) {
-        replay.nextCheckpointOrdinal = replayMark.nextCheckpointOrdinal;
-        replay.checkpoints.length = replayMark.checkpointCount;
-      }
       throw storageError(error);
     }
   }

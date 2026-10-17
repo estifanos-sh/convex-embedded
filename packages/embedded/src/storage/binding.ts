@@ -11,9 +11,7 @@ import type {
 import type {
   BlobSurface,
   ClockSurface,
-  CommitOptions,
   DeploymentSurface,
-  CommitResult,
   DocSurface,
   FileSurface,
   IdSurface,
@@ -25,9 +23,8 @@ import type {
   StoreSchema,
   UploadSurface,
   WalSurface,
-  GateSurface,
+  RunSurface,
   MaintenanceSurface,
-  WriteBatch,
 } from "./types";
 
 /**
@@ -36,7 +33,6 @@ import type {
  */
 export interface StoreBinding {
   setup(schema: StoreSchema): Promise<void>;
-  commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult>;
   clear(): Promise<void>;
   close(): Promise<void>;
   readonly clock: ClockSurface;
@@ -47,7 +43,7 @@ export interface StoreBinding {
   readonly mutation: MutationSurface;
   readonly doc: DocSurface;
   readonly wal: WalSurface;
-  readonly gate: GateSurface;
+  readonly run: RunSurface;
   readonly maintenance: MaintenanceSurface;
   readonly blob: BlobSurface;
   readonly result: ResultSurface;

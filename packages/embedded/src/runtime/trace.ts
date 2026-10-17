@@ -2,7 +2,7 @@ import { errorMessage } from "../lib/error";
 import { getWallTime } from "../lib/time";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
-import type { CommitResult } from "../storage/types";
+import type { RunFinished } from "../storage/call";
 
 /** OpenTelemetry's attribute value set: primitives and homogeneous primitive arrays. */
 export type AttributeValue =
@@ -168,12 +168,9 @@ export class Trace {
   }
 
   /** Traces one store commit; the span names the tables it changed once the commit returns. */
-  commit<T extends Pick<CommitResult, "changedTables" | "commitSeq">>(
-    counts: { writes: number; deletes: number },
-    run: () => Promise<T>,
-  ): Promise<T> {
-    return this.span("store.commit", { source: "local", ...counts }, async (live) => {
-      const commit = await run();
+  commit<T extends Pick<RunFinished, "changedTables" | "commitSeq">>(run: () => T): Promise<T> {
+    return this.span("store.commit", { source: "local" }, async (live) => {
+      const commit = run();
       live.set({ commit_seq: commit.commitSeq, tables: commit.changedTables });
       return commit;
     });

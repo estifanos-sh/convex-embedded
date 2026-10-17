@@ -1,33 +1,57 @@
 import { fieldValue } from "../schema/field";
-import type { DocWrite, StoredDoc } from "../storage/types";
+import type { StoredDoc } from "../storage/types";
 import { Ordered } from "../lib/ordered";
+import type { Journal } from "./journal";
 import { Value } from "./value";
-import { materialize } from "./doc";
+
+/** Where an overlay's rows come from: the run's staged row, and the stored row it stands in for. */
+export interface OverlaySource {
+  /** The row as the run staged it, `undefined` once deleted. */
+  row(table: string, id: string): StoredDoc | undefined;
+  /** The stored rows `ids` name, as the store held them before the run, one for each id. */
+  bases(table: string, ids: readonly string[]): readonly (StoredDoc | undefined)[];
+}
+
+/** Which of an overlay's sets hold one row. */
+interface Held {
+  written: boolean;
+  deleted: boolean;
+  inserted: boolean;
+  based: boolean;
+}
 
 /**
- * One table's rows a mutation has staged over the store, as its queries read them: each row as
- * the handler sees it, the ids it deleted, and the rows kept in every order a query has asked
- * for. An order is built the first time a query reads it and kept in step with every later
- * write, so a query costs a seek and the rows it takes, never the table's staged rows.
+ * One table's rows a mutation has staged over the store, as its queries read them: which rows it
+ * wrote, deleted and inserted, each row read back from the run that stages it the first time a
+ * query reads it, and the rows kept in every order a query has asked for. An order is built the
+ * first time a query reads it and kept in step with every later write, so a query costs a seek
+ * and the rows it takes, never the table's staged rows.
  */
 export class Overlay {
   readonly deleted = new Set<string>();
   /** Staged rows and deletions that hide a row the store may hold: a query reads past them. */
   shadows = 0;
-  /** A staged write stands for its row until something reads it, which builds the row once. */
-  private readonly rows = new Map<string, StoredDoc | DocWrite>();
+  private readonly written = new Set<string>();
   private readonly inserted = new Set<string>();
+  /** The stored rows a staged write or delete stands in for, read once a query asks. */
+  private readonly based = new Set<string>();
+  private readonly rows = new Map<string, StoredDoc>();
   private readonly orders = new Map<string, Ordered<StoredDoc>>();
-  /** The stored row each staged write or delete stands in for, as the store holds it. */
   private readonly bases = new Map<string, StoredDoc>();
   private readonly baseOrders = new Map<string, Ordered<StoredDoc>>();
 
+  constructor(
+    private readonly table: string,
+    private readonly source: OverlaySource,
+    private readonly journal: Journal,
+  ) {}
+
   get empty(): boolean {
-    return this.rows.size === 0 && this.deleted.size === 0;
+    return this.written.size === 0 && this.deleted.size === 0;
   }
 
   has(id: string): boolean {
-    return this.rows.has(id);
+    return this.written.has(id);
   }
 
   /** Whether this mutation inserted the row `id`. */
@@ -35,37 +59,22 @@ export class Overlay {
     return this.inserted.has(id);
   }
 
-  row(id: string): StoredDoc | undefined {
-    const entry = this.rows.get(id);
-    if (entry === undefined || "_id" in entry) return entry;
-    const row = materialize(entry);
-    this.rows.set(id, row);
-    return row;
-  }
-
-  /** Records `row` as the stored row a write of `id` stands in for, or forgets it. */
-  base(id: string, row: StoredDoc | undefined): void {
-    const previous = this.bases.get(id);
-    if (row === undefined) this.bases.delete(id);
-    else this.bases.set(id, row);
-    for (const [key, order] of this.baseOrders) {
-      const next = previous === undefined ? order : order.delete(previous);
-      this.baseOrders.set(key, row === undefined ? next : next.insert(row));
-    }
-  }
-
-  /** Whether a stored row of `id` is recorded as one a write stands in for. */
-  based(id: string): boolean {
-    return this.bases.has(id);
-  }
-
   /** The stored rows the staged rows and deletes stand in for, ascending by `fields`. */
   shadowed(fields: readonly string[]): Ordered<StoredDoc> {
     const key = fields.join("\0");
     let order = this.baseOrders.get(key);
     if (order === undefined) {
+      const unread = [...this.based].filter((id) => !this.bases.has(id));
+      if (unread.length > 0)
+        this.source.bases(this.table, unread).forEach((row, at) => {
+          const id = unread[at];
+          if (row !== undefined && id !== undefined) this.bases.set(id, row);
+        });
       order = Overlay.order(fields);
-      for (const row of this.bases.values()) order = order.insert(row);
+      for (const id of this.based) {
+        const row = this.bases.get(id);
+        if (row !== undefined) order = order.insert(row);
+      }
       this.baseOrders.set(key, order);
     }
     return order;
@@ -77,7 +86,7 @@ export class Overlay {
     let order = this.orders.get(key);
     if (order === undefined) {
       order = Overlay.order(fields);
-      for (const id of this.rows.keys()) {
+      for (const id of this.written) {
         const row = this.row(id);
         if (row !== undefined) order = order.insert(row);
       }
@@ -86,35 +95,113 @@ export class Overlay {
     return order;
   }
 
-  write(id: string, written: StoredDoc | DocWrite | undefined): void {
+  /** Records a write of `id`: a stored row's first stands in for the row the store holds. */
+  write(id: string): void {
+    const inserted = this.inserted.has(id);
+    this.set(id, {
+      written: true,
+      deleted: false,
+      inserted,
+      based: !inserted || this.based.has(id),
+    });
+  }
+
+  /** Records a delete of `id`. */
+  delete(id: string): void {
+    const inserted = this.inserted.has(id);
+    this.set(id, {
+      written: false,
+      deleted: true,
+      inserted,
+      based: !inserted || this.based.has(id),
+    });
+  }
+
+  /** Records `id` as a row this mutation created, which no stored row stands behind. */
+  insert(id: string): void {
+    this.set(id, { ...this.held(id), inserted: true });
+  }
+
+  /**
+   * Forgets every row read back and every order built: a nested call's rollback changed rows the
+   * run staged, which the next query reads again.
+   */
+  reset(): void {
+    this.rows.clear();
+    this.orders.clear();
+  }
+
+  private held(id: string): Held {
+    return {
+      written: this.written.has(id),
+      deleted: this.deleted.has(id),
+      inserted: this.inserted.has(id),
+      based: this.based.has(id),
+    };
+  }
+
+  /** Puts `id` in the sets `next` names, its undo recorded, and its row in step in every order. */
+  private set(id: string, next: Held): void {
+    const previous = this.held(id);
+    this.apply(id, next);
+    this.journal.record(() => this.apply(id, previous));
+    this.refresh(id);
+  }
+
+  private apply(id: string, held: Held): void {
     const before = this.shadowing(id);
-    const previous = this.rows.get(id);
-    if (previous === written) return;
-    if (written === undefined) this.rows.delete(id);
-    else this.rows.set(id, written);
-    // An order holds built rows: every row it was built from, and each written while it stands.
-    for (const [key, order] of this.orders) {
-      let next = previous !== undefined && "_id" in previous ? order.delete(previous) : order;
-      const row = this.row(id);
-      if (row !== undefined) next = next.insert(row);
-      this.orders.set(key, next);
+    for (const [set, member] of [
+      [this.written, held.written],
+      [this.deleted, held.deleted],
+      [this.inserted, held.inserted],
+    ] as const)
+      if (member) set.add(id);
+      else set.delete(id);
+    if (held.based !== this.based.has(id)) {
+      if (held.based) this.based.add(id);
+      else this.based.delete(id);
+      this.rebase(id, held.based);
     }
     this.shadows += Number(this.shadowing(id)) - Number(before);
   }
 
-  delete(id: string, deleted: boolean): void {
-    const before = this.shadowing(id);
-    if (deleted) this.deleted.add(id);
-    else this.deleted.delete(id);
-    this.shadows += Number(this.shadowing(id)) - Number(before);
+  /** Keeps every built order of the stored rows in step with `id`'s joining or leaving them. */
+  private rebase(id: string, based: boolean): void {
+    if (this.baseOrders.size === 0) return;
+    let row = this.bases.get(id);
+    if (row === undefined && based) {
+      [row] = this.source.bases(this.table, [id]);
+      if (row !== undefined) this.bases.set(id, row);
+    }
+    if (row === undefined) return;
+    for (const [key, order] of this.baseOrders)
+      this.baseOrders.set(key, based ? order.insert(row) : order.delete(row));
   }
 
-  /** Marks `id` as inserted by this mutation, so no stored row stands behind it. */
-  insert(id: string, inserted: boolean): void {
-    const before = this.shadowing(id);
-    if (inserted) this.inserted.add(id);
-    else this.inserted.delete(id);
-    this.shadows += Number(this.shadowing(id)) - Number(before);
+  private shadowing(id: string): boolean {
+    return (this.written.has(id) || this.deleted.has(id)) && !this.inserted.has(id);
+  }
+
+  private row(id: string): StoredDoc | undefined {
+    let row = this.rows.get(id);
+    if (row === undefined && this.written.has(id)) {
+      row = this.source.row(this.table, id);
+      if (row !== undefined) this.rows.set(id, row);
+    }
+    return row;
+  }
+
+  /** Keeps every built order in step with `id` as the run now stages it. */
+  private refresh(id: string): void {
+    const previous = this.rows.get(id);
+    this.rows.delete(id);
+    if (this.orders.size === 0) return;
+    const row = this.row(id);
+    for (const [key, order] of this.orders) {
+      let next = previous === undefined ? order : order.delete(previous);
+      if (row !== undefined) next = next.insert(row);
+      this.orders.set(key, next);
+    }
   }
 
   private static order(fields: readonly string[]): Ordered<StoredDoc> {
@@ -125,9 +212,5 @@ export class Overlay {
       }
       return 0;
     });
-  }
-
-  private shadowing(id: string): boolean {
-    return (this.rows.has(id) || this.deleted.has(id)) && !this.inserted.has(id);
   }
 }

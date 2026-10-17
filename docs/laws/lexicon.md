@@ -11,7 +11,9 @@ protocols, and tool configuration keep their native spelling.
 - Storage verbs, as the binding's receivers use them: `read`, `write`, `delete`, `clear`, `list`,
   `pull`, `setup`, `commit`, `close`, `wake`, `step`; a migration's `prepare`, `copy`, `bind`,
   `materialize`, `unbind`, `finalize`, `cutover`; and the reads named by the subset they answer,
-  `ahead`, `held`, `pending`, `since` (`field.ahead`, `doc.held`, `id.pending`, `result.since`).
+  `ahead`, `held`, `pending`, `since` (`field.ahead`, `doc.held`, `id.pending`, `result.since`);
+  the handler port's `start`, `read`, `write`, `finish`, and a nested call's `mark` and `rewind`
+  (`run.start`, `run.rewind`).
   Native Convex primitives (`ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, `action`) keep
   their names.
 - Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,

@@ -3,13 +3,12 @@ import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Value } from "./value";
 import type { GenericDataModel } from "convex/server";
 import type { Value as ConvexValue } from "convex/values";
-import type { IdMapping, WriteBatch } from "../storage/types";
+import type { IdMapping } from "../storage/types";
 import { Change } from "./change";
-import { Creation } from "./creation";
 import { column } from "./doc";
 import type { Core } from "./core";
 import { Writer } from "./database";
-import { Staged } from "./transaction";
+import { Transaction } from "./transaction";
 import { STORAGE_TABLES } from "./file";
 import type { Watch } from "./watch";
 
@@ -123,27 +122,23 @@ export class Rows {
       guard();
       if (!schema.has(table))
         throw new EmbeddedInvalidArgumentError(`devtools may only write app table rows: ${table}`);
-      const staged = new Staged();
-      const writer = new Writer<GenericDataModel>(
-        core.store,
-        schema,
-        core.ids,
-        new Creation(core.store.clock),
-        staged,
-        undefined,
-        device ? "device" : "replicated",
-      );
-      await stage(writer);
-      const batch: WriteBatch = staged.batch();
-      const commit = await core.trace.commit(
-        { writes: batch.docWrites.length, deletes: batch.deletes.length },
-        () =>
-          core.store.commit(
-            batch,
-            device
-              ? { changes: "omit", source: "device" }
-              : { changes: "omit", mutation: "none", source: "local" },
-          ),
+      const tx = new Transaction(core, { placement: device ? "local" : "replicated" });
+      const { run } = core.store;
+      await run.start(device ? { device: true } : {});
+      try {
+        await stage(tx.writer(core.scope));
+      } catch (error) {
+        // A store that cannot end the run has ended; the edit's own error is the one owed.
+        try {
+          run.finish({ kind: "threw" });
+        } catch {}
+        throw error;
+      }
+      const commit = await core.trace.commit(() =>
+        run.finish({
+          kind: "returned",
+          effects: { schedules: [], cancels: [], fileDeletes: [], uploads: 0, checkpoints: [] },
+        }),
       );
       this.watch.invalidate(Change.wholesale(commit.changedTables));
     });

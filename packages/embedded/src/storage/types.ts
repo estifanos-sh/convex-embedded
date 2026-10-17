@@ -3,7 +3,17 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
-import type { ResultEntry, ResultSince } from "./call";
+import type {
+  ResultEntry,
+  ResultSince,
+  RunFinish,
+  RunFinished,
+  RunRoom,
+  RunStart,
+  RunStarted,
+  RunWrite,
+  RunWritten,
+} from "./call";
 
 export type { ResultEntry, ResultRow } from "./call";
 
@@ -22,8 +32,6 @@ export function pendingColumn(value: unknown): PendingCommitTs | undefined {
 }
 
 export type ColValue = string | number | bigint | boolean | null | undefined | PendingCommitTs;
-
-export type ColEntries = [name: string, value: ColValue][];
 
 export interface ColumnDef {
   name: string;
@@ -59,121 +67,9 @@ export type StoredDoc = Record<string, unknown> & {
   _creationTime: number;
 };
 
-export interface DocWrite {
-  table: string;
-  id: string;
-  data: Record<string, unknown>;
-  creationTime: number;
-  pendingCommitTs?: true;
-  /** The row's id was minted by this transaction's insert, so no stored row holds it. */
-  insert?: true;
-}
-
-export interface DeleteIn {
-  table: string;
-  id: string;
-}
-
-/**
- * The value a mutation left in one collaborative field, its ids named by lineage, in the one
- * encoding the store reads: the commit diffs it against the field's overlay and authors the
- * mutation's record.
- */
-export interface FieldWrite {
-  table: string;
-  id: string;
-  field: string;
-  value: Uint8Array;
-}
-
-export interface WriteBatch {
-  docWrites: DocWrite[];
-  deletes: DeleteIn[];
-  fieldWrites?: FieldWrite[];
-  /** Rows whose staged write changes only collaborative fields, which moves no index key. */
-  mergeOnlyIds?: DeleteIn[];
-  freshIds?: DeleteIn[];
-  dataOnlyIds?: DeleteIn[];
-  idMappings?: IdMapping[];
-  schedules?: ScheduledJob[];
-  /** The scheduled job this batch is the mutation of, completed in the batch's own commit. */
-  completes?: JobCompletion;
-  /** Jobs this batch cancels; a device commit cancels only device-only jobs. */
-  cancels?: JobCompletion[];
-  /** Files this batch deletes, by the device's own storage id. */
-  fileDeletes?: string[];
-  pendingCommitTs?: boolean;
-}
-
 export interface JobCompletion {
   jobId: string;
   nowMs: number;
-}
-
-type CommitChanges = { changes: "include" | "omit" };
-type CommitTimestampOption = {
-  commitTs?: boolean;
-  mutationResultCommitTs?: true;
-  /** Releases the gate the committing mutation holds, in the commit's own store job. */
-  gate?: true;
-};
-
-/** The answer a call commits with, kept as the receipt of the worker that may replay it. */
-type CommitTerminal = {
-  mutation: "terminal";
-  mutationId: string;
-  mutationName: string;
-  mutationArgs: ConvexValue;
-  mutationResult: ConvexValue;
-};
-
-type CommitPush = {
-  /** The queued push, encoded as `PUSH_DECLARATION` declares it. */
-  record: Uint8Array;
-  nowMs: number;
-  afterImagesCommitTs?: true;
-};
-
-export type CommitOptions = CommitChanges &
-  CommitTimestampOption &
-  (
-    | { source: "remote" }
-    | { source: "device"; mutation?: "none" }
-    | ({ source: "device" } & CommitTerminal)
-    | { source: "local"; mutation: "none" }
-    | {
-        source: "local";
-        mutation: "push";
-        mutationId: string;
-        push: CommitPush;
-      }
-    | ({ source: "local"; push?: CommitPush } & CommitTerminal)
-  );
-
-export interface MutationCall {
-  args: ConvexValue;
-  mutationId: string;
-  name: string;
-}
-
-export interface MutationRecord {
-  /** A rejected mutation's `ConvexError` data, as its settlement carried it. */
-  data?: ConvexValue;
-  error?: string;
-  mutationId: string;
-  result?: ConvexValue;
-  status: "accepted" | "committed" | "failed" | "rejected";
-}
-
-export type StorageRowChange =
-  | { id: string; op: "delete"; table: string }
-  | { id: string; op: "write"; row: StoredDoc | Record<string, unknown>; table: string };
-
-export interface CommitResult {
-  changedTables: string[];
-  changes: StorageRowChange[];
-  commitSeq: number;
-  commitTs?: bigint;
 }
 
 export type Bound =
@@ -499,8 +395,6 @@ export interface ResultSurface {
  * worker acknowledges the answer or ends.
  */
 export interface MutationSurface {
-  write(call: MutationCall, owner: string): Promise<MutationRecord>;
-  fail(mutationId: string, error: string): Promise<void>;
   receipt: {
     delete(owner: string, mutationIds: readonly string[]): Promise<void>;
     clear(owner: string): Promise<void>;
@@ -518,14 +412,26 @@ export interface WalSurface {
  * running once the last leaves, so nothing but a mutation's own commits moves the store under
  * its reads.
  */
-export interface GateSurface {
-  /**
-   * Adds a holder as a store job, behind every job posted before it: a run's reads answer on the
-   * calling thread from the store's last commit, so a job still running when the run began would
-   * otherwise land between its reads and its commit.
-   */
-  write(): Promise<void>;
-  delete(): Promise<void>;
+/** A row a mutation's run reads, as its handler sees it, and its size as Convex counts it. */
+export interface RunRow {
+  row: StoredDoc;
+  size: number;
+}
+
+/**
+ * A mutation's run, the handler port (\`crates/storage/src/store/run.rs\`): \`start\` opens it behind
+ * every store job already posted and holds the store's gate, so no replication job lands between
+ * its reads and its commit; the rest answer on the calling thread.
+ */
+export interface RunSurface {
+  start(start: RunStart): Promise<RunStarted>;
+  /** The row as the run's handler sees it; \`tracked\` names a read its push carries. */
+  read(table: string, id: string, tracked: boolean): RunRow | undefined;
+  /** Stages \`write\`, its value encoded as \`value\`, unless it costs more than \`room\` leaves. */
+  write(write: RunWrite, room: RunRoom, value: Uint8Array): RunWritten;
+  mark(): number;
+  rewind(mark: number): void;
+  finish(finish: RunFinish): RunFinished;
 }
 
 /** What one maintenance step did: frames of work done, frames still called for, and the next. */

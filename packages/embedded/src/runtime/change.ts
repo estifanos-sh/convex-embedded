@@ -1,4 +1,5 @@
-import type { WriteBatch } from "../storage/types";
+import type { RunFinished } from "../storage/call";
+import { decodeDoc } from "../storage/shape";
 import type { InvalidationKey } from "./core";
 import type { StoredDoc } from "../storage/types";
 
@@ -31,38 +32,23 @@ export class Change {
     return change;
   }
 
-  static batch(batch: WriteBatch): Change {
+  /**
+   * What a run's commit changed: each row it wrote, with its plain fields, or deleted, and each
+   * system table its effects wrote (its jobs, id mappings and files), wholesale.
+   */
+  static run(finished: Pick<RunFinished, "changes" | "changedTables">): Change {
     const change = new Change();
-    const merged = new Set((batch.mergeOnlyIds ?? []).map((row) => `${row.table}\0${row.id}`));
-    const edited = new Map<string, Set<string>>();
-    for (const write of batch.fieldWrites ?? []) {
-      const key = `${write.table}\0${write.id}`;
-      if (!merged.has(key)) continue;
-      let fields = edited.get(key);
-      if (fields === undefined) edited.set(key, (fields = new Set()));
-      fields.add(write.field);
-    }
-    for (const write of batch.docWrites) {
+    for (const row of finished.changes) {
+      const doc = row.op === "write" ? decodeDoc(row.row) : undefined;
       change.row(
-        write.table,
-        write.id,
-        { ...write.data, _id: write.id, _creationTime: write.creationTime },
-        edited.get(`${write.table}\0${write.id}`),
+        row.table,
+        row.id,
+        doc,
+        row.fields === undefined ? undefined : new Set(row.fields),
       );
     }
-    for (const row of batch.deletes) {
-      change.row(row.table, row.id, undefined);
-    }
-    change.add(Change.effects(batch));
-    return change;
-  }
-
-  /** The system tables a batch's effects beside its rows change, as the store reports them. */
-  static effects(batch: WriteBatch): Change {
-    const change = new Change();
-    if (batch.schedules?.length || batch.cancels?.length || batch.completes !== undefined)
-      change.tables.add("_scheduled_jobs");
-    if (batch.idMappings?.length) change.tables.add("_id_mappings");
+    for (const table of finished.changedTables)
+      if (table.startsWith("_")) change.add(Change.wholesale([table]));
     return change;
   }
 

@@ -44,16 +44,19 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   read). A chunk the store moved under ranks again with every body up to it and carries on only when
   the rows already taken stand as they were; otherwise a query that has handed none to its handler
   starts over on the new ranking, and one that has runs again (`Disclosure.stale`), answering
-  nothing. A mutation cannot run twice, so it holds the store's gate for its run (`store.gate`,
-  `crates/storage/src/store/views/gate.rs`), taken behind every job already posted (on a native
-  host on the calling thread when none is queued or running, under the serving lock every store
-  job runs under, `storage::Jobs::behind`, else as a store job, so the calling thread never waits
-  on a job the store thread is running; in the browser at once on the worker's one thread, which
-  runs every store call and every job, a job queued before it running through the gate after the
-  run) and before its handler's first read, since its reads answer on the calling thread from the last
-  commit and a job still running would land between them and its commit: the gate counts its
-  holders, and every job the replication client posts (a pulled page, a settlement, a file it installs) waits behind it, in
-  order, and runs once the last holder has committed or failed, however runs overlap. Every
+  nothing. A mutation cannot run twice, so it holds the store's gate from its run's start to its finish
+  (`store.run`, `crates/storage/src/store/run.rs`; the gate is
+  `crates/storage/src/store/views/gate.rs`). Its start is taken behind every job already posted (on
+  a native host on the calling thread when none is queued or running, under the serving lock every
+  store job runs under, `storage::Jobs::behind`, else as a store job, so the calling thread never
+  waits on a job the store thread is running; in the browser at once on the worker's one thread,
+  which runs every store call and every job) and before its handler's first read, since its reads
+  and writes answer on the calling thread from the last commit and what the run staged, and a job
+  still running would land between them and its commit. Every job the replication client posts (a
+  pulled page, a settlement, a file it installs) that finds the gate held waits behind the run, in
+  order, and the run's finish, whether it committed or failed, posts them back to the thread that
+  serves the store, never running one on the caller's: so no replication job runs between a run's
+  start and its finish. Every
   other write to a table runs in the runner's queue behind the mutation. Nothing but the mutation's own staged writes, which its search reads from
   the start, changes a table under it; a commit that writes no table (a receipt, a cached result,
   a leader fence) moves the version, and the chunk ranks again and finds its rows standing. So a

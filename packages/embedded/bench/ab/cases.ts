@@ -72,6 +72,7 @@ export const CASES: readonly Case<Host>[] = [
     // answered carried back as the page's records (`Writer.stored`), or encoded again.
     name: "list write: encode / page records",
     workload: "items",
+    local: true,
     async open(host) {
       const id = await note(host);
       for (let n = 0; n < host.items; n += 1) await host.calls.mutation("notes:append", { id, n });

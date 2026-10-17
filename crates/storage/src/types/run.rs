@@ -1,0 +1,140 @@
+use super::{JobCompletion, MutationRecord, Row, RowChangeOp, ScheduledJob};
+
+/// How a mutation's run starts: the function view it writes through (a device function writes only
+/// device tables and records no mappings), its arguments, the receipt a worker may replay it by,
+/// and the push it queues.
+#[derive(Debug, Clone)]
+pub struct RunStart {
+    pub device: bool,
+    pub args: Option<value::Value>,
+    pub call: Option<RunCall>,
+    pub push: Option<RunPush>,
+}
+
+/// The call a worker may replay under its id, whose answer is kept as that worker's receipt.
+#[derive(Debug, Clone)]
+pub struct RunCall {
+    pub mutation_id: String,
+    pub name: String,
+    pub owner: String,
+}
+
+/// What a replicated mutation's push names beside what the store derives from its run.
+#[derive(Debug, Clone)]
+pub struct RunPush {
+    pub mutation_id: String,
+    pub function: String,
+    pub seed: String,
+    pub id_paths: Vec<String>,
+    pub schema_hash: String,
+    pub module_graph_hash: String,
+}
+
+/// A run's start: the store's clock, which the run reads as its time, and, for a call a worker
+/// may replay, its receipt; a receipt other than `Accepted` answers the call, and no run opens.
+#[derive(Debug, Clone)]
+pub struct RunStarted {
+    pub time: f64,
+    pub receipt: Option<MutationRecord>,
+}
+
+/// A row a run reads, as its handler sees it, and its size as Convex counts the document.
+#[derive(Debug)]
+pub struct RunRow {
+    pub row: Row,
+    pub size: usize,
+}
+
+/// One write of a run's handler. `root` names a write through the application's own tables,
+/// which alone its push names.
+#[derive(Debug, Clone)]
+pub enum RunWrite {
+    Insert {
+        table: String,
+        id: String,
+        root: bool,
+    },
+    /// `unset` names each field the patch sets to `undefined`; `time`, the `_creationTime` the
+    /// partial names.
+    Patch {
+        table: String,
+        id: String,
+        unset: Vec<String>,
+        time: Option<f64>,
+        root: bool,
+    },
+    Replace {
+        table: String,
+        id: String,
+        time: Option<f64>,
+        root: bool,
+    },
+    Delete {
+        table: String,
+        id: String,
+        root: bool,
+    },
+}
+
+/// What the transaction may still read and write, in bytes, as Convex counts them: a write past
+/// either is refused by the meter before it lands, so it stages nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct RunRoom {
+    pub read: usize,
+    pub written: usize,
+}
+
+/// What a write costs as Convex counts it: the row it read, and the row it left.
+#[derive(Debug, Clone, Copy)]
+pub struct RunWritten {
+    pub read: usize,
+    pub written: usize,
+}
+
+/// What a run's handler deferred to its commit beside its rows.
+#[derive(Debug, Clone, Default)]
+pub struct RunEffects {
+    pub schedules: Vec<ScheduledJob>,
+    pub cancels: Vec<JobCompletion>,
+    pub file_deletes: Vec<String>,
+    /// The scheduled job the run is, which its commit completes.
+    pub completes: Option<JobCompletion>,
+    pub uploads: u32,
+    pub checkpoints: Vec<crate::push::Checkpoint>,
+}
+
+/// How a run's handler ended.
+#[derive(Debug, Clone)]
+pub enum RunFinish {
+    /// `result` is kept for a call a worker may replay; `commit_ts` says it holds a pending
+    /// commit timestamp; `changes`, that the commit answers each row it changed.
+    Returned {
+        result: Option<value::Value>,
+        commit_ts: bool,
+        effects: RunEffects,
+        changes: bool,
+    },
+    /// `error` is kept for a call a worker may replay.
+    Threw { error: Option<String> },
+}
+
+/// A row a run's commit changed: its plain fields as the write left them, and, for a write
+/// that changed only collaborative fields, those fields.
+#[derive(Debug, Clone)]
+pub struct RunChange {
+    pub op: RowChangeOp,
+    pub table: String,
+    pub id: String,
+    pub row: Option<value::Value>,
+    pub fields: Option<Vec<String>>,
+}
+
+/// A run's commit.
+#[derive(Debug, Clone, Default)]
+pub struct RunFinished {
+    pub commit_seq: i64,
+    pub commit_ts: Option<i64>,
+    pub changes: Vec<RunChange>,
+    pub changed_tables: Vec<String>,
+    pub maintenance: u64,
+}

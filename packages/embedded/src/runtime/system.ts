@@ -23,7 +23,7 @@ import type { Effects } from "./effects";
 import { hosted, known, localized, owner } from "./doc";
 import { Query, type QueryStore, type ReadTracker, typed } from "./query";
 import type { Meter } from "./meter";
-import type { Staged } from "./transaction";
+import type { Aliases } from "./database";
 import { Value } from "./value";
 
 type Table = TableNamesInDataModel<SystemDataModel>;
@@ -69,7 +69,7 @@ export class System implements SystemReader {
     private readonly tracker?: ReadTracker,
     private readonly effects?: Effects,
     private readonly meter?: Meter,
-    private readonly mappings?: Staged,
+    private readonly mappings?: Aliases,
   ) {}
 
   get<T extends Table>(
@@ -120,8 +120,7 @@ export class System implements SystemReader {
       return known(table, id);
     const local = localized(this.store, table, id);
     if (local === null) return null;
-    if (!local.mapped && table === "_storage")
-      this.mappings?.alias(table, local.id, id, this.store.clock.read());
+    if (!local.mapped && table === "_storage") this.mappings?.alias(table, local.id, id);
     return known(table, local.id);
   }
 

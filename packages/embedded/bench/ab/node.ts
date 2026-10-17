@@ -17,11 +17,28 @@ import type { StoreBinding } from "../../src/storage/binding";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { CASES } from "./cases";
+import { Crossings } from "./crossings";
 import type { Host } from "./host";
 import { type Case, type Pair, Pairs, type Paired } from "./pairs";
 import { Table } from "./table";
 
 const require = createRequire(import.meta.url);
+
+/**
+ * The JavaScript heap's held bytes and a full collection, where the process exposes collection
+ * (`--expose-gc`): what a side leaves on the heap is read between them.
+ */
+function heap(): { held?: () => number; collect?: () => void } {
+  const collect: unknown = Reflect.get(globalThis, "gc");
+  if (typeof collect !== "function") return {};
+  const v8 = process.getBuiltinModule("v8");
+  return {
+    held: () => v8.getHeapStatistics().used_heap_size,
+    collect: () => {
+      Reflect.apply(collect, globalThis, []);
+    },
+  };
+}
 
 /**
  * The A/B harness in a Node or Bun process: the bench application's client over a store this
@@ -77,7 +94,7 @@ export class NodeAb {
       },
       store,
       schema: tables(embeddedSchema.runtimeStoreSchema),
-      meter: { now: () => performance.now() },
+      meter: { now: () => performance.now(), ...heap() },
       items,
     };
     return new NodeAb(host, CASES, client, dir);
@@ -88,11 +105,11 @@ export class NodeAb {
    * builds' own operations: theirs as `a`, ours as `b`, so one process compares the revisions
    * operation by operation, each over a store of its own build.
    */
-  against(theirs: NodeAb): Case<Host>[] {
+  against(theirs: NodeAb, counts?: { a: Crossings; b: Crossings }): Case<Host>[] {
     const named = new Map(theirs.cases.map((test) => [test.name, test]));
     return this.cases.flatMap((test) => {
       const their = named.get(test.name);
-      if (their === undefined) return [];
+      if (their === undefined || test.local === true) return [];
       return [
         {
           name: `${test.name} [against]`,
@@ -105,6 +122,9 @@ export class NodeAb {
               b: after.a,
               // The two builds answer each operation alike, or the race says nothing of the move.
               same: (a, b) => Value.equal(a, b),
+              ...(counts === undefined
+                ? {}
+                : { counts: { a: () => counts.a.read(), b: () => counts.b.read() } }),
               close: async () => {
                 await before.close?.();
                 await after.close?.();
@@ -135,8 +155,13 @@ async function main(): Promise<void> {
   const items = Number(env.EMBEDDED_LINEAR_ITEMS ?? 4096);
   const addon = env.CONVEX_EMBEDDED_NATIVE;
   if (addon === undefined) throw new Error("CONVEX_EMBEDDED_NATIVE names no addon");
-  const ours = await NodeAb.open(runtime, addon, join(stores, "ours"), items);
   const [module, other] = env.EMBEDDED_AB_AGAINST?.split("|") ?? [];
+  // Both builds' addons are counted from here, before either loads its store.
+  const counts =
+    other === undefined
+      ? undefined
+      : { a: Crossings.wrap(require(other)), b: Crossings.wrap(require(addon)) };
+  const ours = await NodeAb.open(runtime, addon, join(stores, "ours"), items);
   const built: { NodeAb: typeof NodeAb } | undefined =
     module === undefined ? undefined : await import(module);
   const theirs =
@@ -146,7 +171,7 @@ async function main(): Promise<void> {
   const rows: Paired[] = [];
   try {
     const pairs = new Pairs(ours.host.meter, Number(env.EMBEDDED_AB_ROUNDS ?? 300));
-    for (const test of theirs === undefined ? ours.cases : ours.against(theirs)) {
+    for (const test of theirs === undefined ? ours.cases : ours.against(theirs, counts)) {
       if (only !== undefined && !only.some((name) => test.name.startsWith(name))) continue;
       const row = await pairs.run(runtime, test, ours.host);
       rows.push(row);

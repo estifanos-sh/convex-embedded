@@ -16,6 +16,7 @@ mod parts;
 mod reader;
 mod shape;
 mod tag;
+mod validate;
 mod value;
 mod writer;
 
@@ -32,6 +33,7 @@ pub use parts::Parts;
 pub use reader::Reader;
 pub use shape::{Fields, Shape};
 pub use tag::Tag;
+pub use validate::Validator;
 pub use value::Value;
 pub use writer::Writer;
 

@@ -47,6 +47,7 @@ mod remote;
 mod replica;
 mod result;
 mod revision;
+mod run;
 mod schedule;
 mod search;
 mod snapshot;
@@ -59,6 +60,7 @@ pub use jobs::Jobs;
 pub use records::Samples;
 pub(crate) use txn::Txn;
 pub use views::{
+    gate::Post,
     maintenance::{MaintenanceStep, MaintenanceWake, StoreJob},
     FieldAt,
 };
@@ -131,6 +133,8 @@ pub struct EmbeddedStore {
     /// The sequenced fields resident in this instance (`crate::fields`).
     fields: Guarded<fields::Residents>,
     gate: Guarded<views::gate::Held>,
+    /// The mutation run holding the gate, from its start to its finish.
+    run: Guarded<Option<run::Run>>,
     /// The jobs a native host posted to its store thread and has not seen finish.
     posted: jobs::Posted,
     closed: AtomicBool,

@@ -10,11 +10,6 @@ export function validateJson(value: unknown, validator: ValidatorJSON, path: str
   if (message !== undefined) throw new EmbeddedInvalidArgumentError(message);
 }
 
-/** Whether `value` matches the declared validator. */
-export function admitted(value: unknown, validator: ValidatorJSON): boolean {
-  return check(value, validator, new Trail("value")) === undefined;
-}
-
 /**
  * The path a check stands at: its root and the steps to it, a field's name or an item's index,
  * written out only into a refusal, so a value that passes names no path.

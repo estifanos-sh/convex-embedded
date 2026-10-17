@@ -1,16 +1,7 @@
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import type { GenericId } from "convex/values";
-import { fieldValue } from "../schema/field";
-import {
-  PENDING_COMMIT_TS,
-  type ColEntries,
-  type ColValue,
-  type DocWrite,
-  type StoredDoc,
-  type TableDef,
-} from "../storage/types";
+import { PENDING_COMMIT_TS, type ColValue } from "../storage/types";
 import { commitTsPlaceholder } from "../lib/commit";
-import { Value, type RowData } from "./value";
 import type { StoreBinding } from "../storage/binding";
 import { Hasher, Hex } from "../lib/digest";
 import { Domain } from "../lib/domain";
@@ -114,15 +105,6 @@ function randomHex64(): string {
   return [...words].map((word) => word.toString(16).padStart(8, "0")).join("");
 }
 
-/** The document a staged write reads back as. */
-export function materialize(write: DocWrite): StoredDoc {
-  return { ...write.data, _id: write.id, _creationTime: write.creationTime };
-}
-
-export function extractColEntries(def: TableDef, data: Record<string, unknown>): ColEntries {
-  return def.columns.map((col) => [col.name, column(fieldValue(data, col.field ?? col.name))]);
-}
-
 export function assertNoSystemFieldConflict(
   method: string,
   value: Record<string, unknown>,
@@ -151,11 +133,6 @@ export function assertNoSystemFieldConflict(
       );
     }
   }
-}
-
-export function data(value: Record<string, unknown>, merged?: ReadonlySet<string>): RowData {
-  const { _id, _creationTime, ...fields } = value;
-  return Value.data(fields, merged);
 }
 
 /** A value as a column holds it; `what` names the value in the refusal. */

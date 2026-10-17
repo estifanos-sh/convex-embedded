@@ -29,7 +29,7 @@ pub use store::views::fields::Fields;
 pub use store::views::file::CHUNK_ROOM;
 pub use store::walk;
 pub use store::{
-    EmbeddedStore, FieldAt, Jobs, MaintenanceStep, MaintenanceWake, Samples, StoreJob,
+    EmbeddedStore, FieldAt, Jobs, MaintenanceStep, MaintenanceWake, Post, Samples, StoreJob,
 };
 pub use types::push;
 pub use types::{
@@ -44,9 +44,10 @@ pub use types::{
     RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping,
     RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultField, ResultRow, ResultSince,
-    RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
-    ScheduledJob, ScheduledState, SearchKey, SearchRanked, SearchRow, SearchSpec, StagedRow,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite, UploadPlace,
-    UploadReceipt, Walk, WriteBatch,
+    RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
+    RunFinish, RunFinished, RunPush, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
+    ScheduledFunctionKind, ScheduledJob, ScheduledState, SearchKey, SearchRanked, SearchRow,
+    SearchSpec, StagedRow, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite,
+    UploadPlace, UploadReceipt, Walk, WriteBatch,
 };
 pub use value::Value;

@@ -62,6 +62,8 @@ const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-s
   --rounds N                A/B rounds, each timing both sides (default 300)
   --against REV             with --race ab --host node|bun: each case's own operation on REV's
                             build (a) and this checkout's (b), both in one process
+  --heap                    with --race ab --host node: both builds' addons count their
+                            allocations (crates/heap), each case's sides read per operation
   --out PREFIX              report prefix (default target/bench/linear or target/bench/merge)`;
 
 // The workloads after load, in the order `Race.WORKLOADS` (bench/linear/measure.ts) runs them.
@@ -161,6 +163,7 @@ const { values } = parseArgs({
     cases: { type: "string" },
     rounds: { type: "string" },
     against: { type: "string" },
+    heap: { type: "boolean" },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -341,11 +344,14 @@ const abRace = async (prefix: string): Promise<void> => {
   const runtime = values.host;
   if (runtime !== "node" && runtime !== "bun")
     throw new Error(`--race ab runs with --host browser, node or bun, not ${runtime}`);
-  const against = values.against === undefined ? undefined : await abBuilt(values.against);
-  const addon = await nodeBuild(false);
+  const heap = values.heap === true;
+  const against = values.against === undefined ? undefined : await abBuilt(values.against, heap);
+  const addon = await nodeBuild(heap);
   const stores = mkdtempSync(join(tmpdir(), "bench-ab-"));
   try {
-    await workspace.must(runtime, [join(nodeRunners(), "ab.mjs")], {
+    // A side's JavaScript allocations are read off the heap between collections (`ab/node.ts`).
+    const exposed = runtime === "node" ? ["--expose-gc", "--max-semi-space-size=128"] : [];
+    await workspace.must(runtime, [...exposed, join(nodeRunners(), "ab.mjs")], {
       cwd: workspace.package,
       env: workspace.environment({
         ...given,
@@ -365,14 +371,16 @@ const abRace = async (prefix: string): Promise<void> => {
  * machine's temporary directory, kept by commit so a later race against it builds nothing:
  * `MODULE|ADDON`, which `ab.mjs` loads beside its own build.
  */
-const abBuilt = async (rev: string): Promise<string> => {
+const abBuilt = async (rev: string, heap: boolean): Promise<string> => {
   const commit = workspace
     .read("jj", ["log", "-r", rev, "--no-graph", "-T", "commit_id"], { cwd: workspace.root })
     .trim();
   const root = join(tmpdir(), "convex-embedded-ab", commit);
   const built = join(root, "packages/embedded");
   const module = join(built, "node_modules/.cache/linear-node-build/ab.mjs");
-  const addon = join(built, "dist/native", addonTarget(), "convex-embedded.node");
+  const addon = heap
+    ? join(root, "target/heap/native/convex-embedded.node")
+    : join(built, "dist/native", addonTarget(), "convex-embedded.node");
   if (!existsSync(module) || !existsSync(addon)) {
     const name = `ab-${commit.slice(0, 12)}`;
     rmSync(root, { recursive: true, force: true });
@@ -381,7 +389,11 @@ const abBuilt = async (rev: string): Promise<string> => {
     try {
       await workspace.must("pnpm", ["install", "--offline"], { cwd: root });
       await workspace.must(workspace.vp, ["pack"], { cwd: built });
-      await workspace.must("node", [join(root, "scripts/build.ts"), "native"], { cwd: root });
+      await workspace.must(
+        "node",
+        [join(root, "scripts/build.ts"), "native", ...(heap ? ["--heap"] : [])],
+        { cwd: root },
+      );
       await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
         cwd: built,
       });

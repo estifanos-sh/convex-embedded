@@ -9,8 +9,8 @@ import { type Dialer, SocketTransport } from "./socket";
 import type { Transfer } from "./transfer";
 import {
   decodeCandidate,
-  decodeCommit,
   decodeDoc,
+  decodeRow,
   decodeDocAnswers,
   decodeRows,
   decodeDeployment,
@@ -19,11 +19,9 @@ import {
   decodePage,
   decodePlan,
   decodeTick,
-  encodeBatch,
   encodeCountSpec,
   encodeDocRead,
   encodeMapping,
-  encodeOptions,
   encodeSchema,
   encodeScope,
   encodeSearchSpec,
@@ -33,7 +31,7 @@ import {
   encodeSpec,
 } from "./shape";
 import { WebBlobs } from "./blobs";
-import type { BlobSurface, CommitOptions, CommitResult, StoreSchema, WriteBatch } from "./types";
+import type { BlobSurface, StoreSchema } from "./types";
 
 export type * from "./call";
 
@@ -123,7 +121,7 @@ export class NativeStore implements StoreBinding {
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
   readonly wal: StoreBinding["wal"];
-  readonly gate: StoreBinding["gate"];
+  readonly run: StoreBinding["run"];
   readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
@@ -204,8 +202,6 @@ export class NativeStore implements StoreBinding {
       },
     };
     this.mutation = {
-      write: async (call, owner) => mutation.cacheRead(call, owner),
-      fail: async (mutationId, error) => mutation.fail(mutationId, error),
       receipt: {
         delete: async (owner, mutationIds) => mutation.receiptDelete(owner, mutationIds),
         clear: async (owner) => mutation.receiptClear(owner),
@@ -253,7 +249,20 @@ export class NativeStore implements StoreBinding {
     this.wal = {
       fence: { write: async () => wal.fenceWrite() },
     };
-    this.gate = native.gate();
+    const run = native.run();
+    this.run = {
+      start: (start) => run.start(start),
+      read: (table, id, tracked) => {
+        const read = run.read(table, id, tracked);
+        if (read === null) return undefined;
+        const row = decodeRow(shapes, read.row);
+        return row === undefined ? undefined : { row, size: read.size };
+      },
+      write: (write, room, value) => run.write(write, room, value),
+      mark: () => run.mark(),
+      rewind: (mark) => run.rewind(mark),
+      finish: (finish) => run.finish(finish),
+    };
     this.maintenance = {
       wake: async (reason) => maintenance.wake(reason),
       step: async (frames) => maintenance.step(frames),
@@ -395,11 +404,6 @@ export class NativeStore implements StoreBinding {
 
   async setup(schema: StoreSchema): Promise<void> {
     await this.native.setup(encodeSchema(schema));
-  }
-
-  async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
-    const { shape, pendingCommitTs } = encodeBatch(batch);
-    return decodeCommit(await this.native.commit(shape, encodeOptions(options, pendingCommitTs)));
   }
 
   async clear(): Promise<void> {

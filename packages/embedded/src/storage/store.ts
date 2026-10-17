@@ -1,19 +1,10 @@
-import { Value } from "../runtime/value";
 import { Batch } from "./batch";
 import type { StoreBinding } from "./binding";
-import type {
-  CommitOptions,
-  CommitResult,
-  RemoteStartOptions,
-  RemoteTick,
-  StoreSchema,
-  WriteBatch,
-} from "./types";
+import type { RemoteStartOptions, RemoteTick, StoreSchema } from "./types";
 
 /**
  * The runtime's store: the port plus what only this process holds. A turn's concurrent reads
- * cross into the store together (`Batch`), and a commit resolves the batch's pending commit
- * timestamp in place. It keeps no decoded copy of what it read: the engine's block cache keeps
+ * cross into the store together (`Batch`). It keeps no decoded copy of what it read: the engine's block cache keeps
  * the bytes, and a watch's answer the rows it serves.
  */
 export class Store<B extends StoreBinding = StoreBinding> implements StoreBinding {
@@ -67,7 +58,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.origin = binding.origin;
     this.mutation = binding.mutation;
     this.wal = binding.wal;
-    this.gate = binding.gate;
+    this.run = binding.run;
     this.maintenance = binding.maintenance;
     this.blob = binding.blob;
     this.result = binding.result;
@@ -85,7 +76,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly wal: StoreBinding["wal"];
-  readonly gate: StoreBinding["gate"];
+  readonly run: StoreBinding["run"];
   readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
@@ -98,12 +89,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
 
   setup(schema: StoreSchema): Promise<void> {
     return this.binding.setup(schema);
-  }
-
-  async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
-    const commit = await this.binding.commit(batch, options);
-    if (commit.commitTs !== undefined) resolveBatchCommitTs(batch, commit.commitTs);
-    return commit;
   }
 
   clear(): Promise<void> {
@@ -129,13 +114,4 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     const { storeWrites: _storeWrites, ...observed } = tick;
     return observed;
   }
-}
-
-function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
-  for (const write of batch.docWrites) {
-    if (write.pendingCommitTs !== true) continue;
-    write.data = Value.resolve(write.data, timestamp);
-    delete write.pendingCommitTs;
-  }
-  delete batch.pendingCommitTs;
 }

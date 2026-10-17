@@ -277,6 +277,25 @@ export class Writer {
   }
 
   /**
+   * A written document: an object as {@link value} writes it, each top-level field `merged` names
+   * written as {@link stored} writes it, since only a collaborative field's write admits a run.
+   */
+  document(value: object, merged: ReadonlySet<string>): void {
+    const keys = this.keys(value);
+    this.byte(Tag.OBJECT);
+    this.count(keys.length);
+    for (const key of keys) {
+      this.field(key);
+      this.#runs = merged.has(key);
+      try {
+        this.nested(Reflect.get(value, key), 1);
+      } finally {
+        this.#runs = false;
+      }
+    }
+  }
+
+  /**
    * The records `source` holds of `first` through `last`, `count` consecutive values a page
    * answered, as one run.
    */
@@ -423,7 +442,8 @@ export class Writer {
       this.run(source, first, last, count);
   }
 
-  private object(value: object, depth: number): void {
+  /** The object's present fields in the order an object writes them. */
+  private keys(value: object): string[] {
     const keys: string[] = [];
     let ordered = true;
     for (const key of Object.keys(value)) {
@@ -434,6 +454,11 @@ export class Writer {
     }
     // Field names are ASCII (`field`), whose code unit order is UTF-8 byte order.
     if (!ordered) keys.sort();
+    return keys;
+  }
+
+  private object(value: object, depth: number): void {
+    const keys = this.keys(value);
     this.byte(Tag.OBJECT);
     this.count(keys.length);
     for (const key of keys) {
