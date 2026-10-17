@@ -317,6 +317,11 @@ fn main() {
         Value::Float64(0.0),
         Value::Float64(1e21),
         string("b\0c"),
+        string("issues|0123456789abcdef0123456789abcdef"),
+        string("é|0123456789abcdef0123456789abcdef"),
+        string("issues|0123456789ABCDEF0123456789abcdef"),
+        string("a|b|0123456789abcdef0123456789abcdef"),
+        string("|0123456789abcdef0123456789abcdef"),
         Value::Bytes(vec![0, 255]),
         Value::Array(vec![Value::Int64(1), string("x")]),
         object(vec![("", Value::Null), ("z", Value::Float64(2.0))]),
@@ -830,6 +835,7 @@ fn main() {
     println!("id {}", item.text());
     for (at, value) in values.iter().enumerate() {
         line(&format!("key.{at}"), &Key::of(value));
+        line(&format!("value.{at}"), &value.encode());
     }
     for (name, kind, written) in [
         ("text", Kind::Text, string("hello")),

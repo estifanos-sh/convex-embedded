@@ -58,6 +58,10 @@ fn value() -> value::Value {
         ("float".to_owned(), Value::Float64(1.5)),
         ("flag".to_owned(), Value::Boolean(true)),
         ("text".to_owned(), Value::String("é".to_owned())),
+        (
+            "id".to_owned(),
+            Value::String(format!("{TABLE}|{}", "0a".repeat(16))),
+        ),
         ("bytes".to_owned(), Value::Bytes(vec![0, 255])),
         (
             "list".to_owned(),

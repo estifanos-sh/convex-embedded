@@ -3,6 +3,7 @@ import { CommitTsPlaceholder } from "convex/values";
 import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
+import { Minted } from "./minted";
 
 const encoder = new TextEncoder();
 const TWO_POW_32 = 2 ** 32;
@@ -261,7 +262,8 @@ export class Writer {
 
   /**
    * A Convex value in the one encoding `crates/value` reads: an absent value or field is left
-   * out, every NaN is written as one, and an object's fields go in ascending UTF-8 order.
+   * out, every NaN is written as one, a string a device mints as an id is written as its table
+   * and sixteen bytes (`Minted`), and an object's fields go in ascending UTF-8 order.
    */
   value(value: unknown): void {
     this.nested(value, 0);
@@ -288,10 +290,20 @@ export class Writer {
       case "boolean":
         this.byte(value ? Tag.TRUE : Tag.FALSE);
         return;
-      case "string":
-        this.byte(Tag.STRING);
-        this.str(value);
+      case "string": {
+        const split = Minted.split(value);
+        if (split < 0) {
+          this.byte(Tag.STRING);
+          this.str(value);
+          return;
+        }
+        this.byte(Tag.ID);
+        this.str(value.slice(0, split));
+        this.reserve(16);
+        Minted.pack(value, split, this.buffer, this.at);
+        this.at += 16;
         return;
+      }
       case "object":
         if (value === null) {
           this.byte(Tag.NULL);

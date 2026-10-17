@@ -517,10 +517,20 @@ fn optional(value: &Value, params: [u32; 4]) -> Value {
 
 /// A list of plain values, as `e.list(v.id(...))` holds a row order: a value inserted (often one
 /// the list already holds), dropped, moved, or replaced by another.
+/// The values an `ids` edit writes: minted ids beside plain strings, so both encodings run.
+const IDS: [&str; 6] = [
+    "blocks|00000000000000000000000000000000",
+    "b1",
+    "blocks|00000000000000000000000000000002",
+    "b3",
+    "blocks|00000000000000000000000000000004",
+    "b5",
+];
+
 fn ids(value: &Value, params: [u32; 4]) -> Value {
     let mut items = Values::items(value).to_vec();
     let len = items.len();
-    let fresh = string(["b0", "b1", "b2", "b3", "b4", "b5"][params[1] as usize % 6]);
+    let fresh = string(IDS[params[1] as usize % 6]);
     match if len == 0 { 0 } else { params[0] % 4 } {
         1 => {
             items.remove(params[2] as usize % len);

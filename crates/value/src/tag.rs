@@ -13,5 +13,7 @@ impl Tag {
     pub const ARRAY: u8 = 7;
     pub const OBJECT: u8 = 8;
     pub const COMMIT_TS: u8 = 9;
+    /// A string of the shape [`crate::Minted`] reads, and every one: its table, then its bytes.
+    pub const ID: u8 = 10;
     pub const NAN: u64 = 0x7ff8_0000_0000_0000;
 }

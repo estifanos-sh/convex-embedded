@@ -142,7 +142,7 @@ impl Layout {
         }
         let text = text.and_then(Data::text).unwrap_or_default();
         Entry::new(
-            text,
+            &text,
             creation_time,
             filters
                 .into_iter()

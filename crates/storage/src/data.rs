@@ -2,10 +2,11 @@
 //! under its table's [`Shape`], without `_id` and `_creationTime`, which its key holds. Nothing on
 //! the device path parses JSON: a read decodes the row once into the document [`Value`].
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use value::{Entries, Parts, Reader, Refusal, Shape, Tag, Value, Writer};
+use value::{Entries, Minted, Parts, Reader, Refusal, Shape, Tag, Value, Writer};
 
 use crate::chunks::{Chunks, Mark};
 use crate::keyspace::documents::Doc;
@@ -288,6 +289,15 @@ impl Data {
                 ColValue::write_text_in(out, input.slice().map_err(refused)?, ids);
                 return Ok(());
             }
+            Tag::ID => {
+                let id = Minted::read(&mut input).map_err(refused)?;
+                if ids == Some(id.table) {
+                    ColValue::write_minted(out, &id.bits);
+                } else {
+                    ColValue::write_text_in(out, id.text().as_bytes(), ids);
+                }
+                return Ok(());
+            }
             _ => return Err(unindexable()),
         };
         column.write_key_in(out, ids);
@@ -319,9 +329,15 @@ impl Data {
     }
 
     /// The text of the string encoded as `value`, or `None` when it encodes another value.
-    pub(crate) fn text(value: &[u8]) -> Option<&str> {
+    pub(crate) fn text(value: &[u8]) -> Option<Cow<'_, str>> {
         let mut input = Reader::new(value);
-        (input.byte().ok()? == Tag::STRING).then(|| input.text().ok())?
+        match input.byte().ok()? {
+            Tag::STRING => input.text().ok().map(Cow::Borrowed),
+            Tag::ID => Minted::read(&mut input)
+                .ok()
+                .map(|id| Cow::Owned(id.text())),
+            _ => None,
+        }
     }
 
     /// The fields of the stored row `data`, each name and its value's encoding.
@@ -427,8 +443,9 @@ impl Data {
 const TEXT_LENGTH: usize = 4;
 
 /// A page's rows as [`crate::Page::rows`] carries them to a reader: first the UTF-8 text of every
-/// row's id and string values, its length first as four little-endian bytes, which a JavaScript
-/// reader decodes in one call where one call a string costs it several times as much; then each
+/// row's id and string values, a minted id ([`Minted`]) spelled out as the string it is, its
+/// length first as four little-endian bytes, which a JavaScript reader decodes in one call where
+/// one call a string costs it several times as much; then each
 /// row, its id as its length in bytes and in UTF-16 units, its creation time, and its fields as
 /// its table's [`Shape`] writes them, their length first as four little-endian bytes, but each
 /// string value as its tag and those two lengths, its text in the page's, in the order the row
@@ -581,6 +598,13 @@ impl Records {
                 out.extend_from_slice(&bytes[at..input.at()]);
                 let string = input.slice()?;
                 Self::text(out, text, string);
+                return Ok((2 + string.len(), None));
+            }
+            Tag::ID => {
+                out.extend_from_slice(&bytes[at..tag_at]);
+                out.push(Tag::STRING);
+                let string = Minted::read(input)?.text();
+                Self::text(out, text, string.as_bytes());
                 return Ok((2 + string.len(), None));
             }
             Tag::INT64 => {

@@ -69,6 +69,16 @@ function set(value: Value, key: string, to: Value): Value {
 }
 
 export class Apps {
+  /** The values an `ids` edit writes: minted ids beside plain strings, so both encodings run. */
+  static readonly IDS: readonly string[] = [
+    "blocks|00000000000000000000000000000000",
+    "b1",
+    "blocks|00000000000000000000000000000002",
+    "b3",
+    "blocks|00000000000000000000000000000004",
+    "b5",
+  ];
+
   /** Apply schema `kind`'s mutation `params` to `value`. */
   static mutate(kind: string, value: Value, params: Params): Value {
     switch (kind) {
@@ -264,7 +274,7 @@ export class Apps {
   static #ids(value: Value, params: Params): Value {
     const items = [...Values.items(value)];
     const len = items.length;
-    const fresh = ["b0", "b1", "b2", "b3", "b4", "b5"][params[1] % 6] ?? "b0";
+    const fresh = Apps.IDS[params[1] % 6] ?? "b1";
     const op = len === 0 ? 0 : params[0] % 4;
     if (op === 1) items.splice(params[2] % len, 1);
     else if (op === 2) {

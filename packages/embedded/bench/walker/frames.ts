@@ -279,6 +279,11 @@ export async function frames(): Promise<string[]> {
     0,
     1e21,
     "b\0c",
+    "issues|0123456789abcdef0123456789abcdef",
+    "é|0123456789abcdef0123456789abcdef",
+    "issues|0123456789ABCDEF0123456789abcdef",
+    "a|b|0123456789abcdef0123456789abcdef",
+    "|0123456789abcdef0123456789abcdef",
     Uint8Array.of(0, 255).buffer,
     [1n, "x"],
     { "": null, z: 2 },
@@ -605,7 +610,10 @@ export async function frames(): Promise<string[]> {
   line("writer", writer.bytes);
   line("writer.head", Writer.head(writer, 5).bytes);
   lines.push(`id ${item.text}`);
-  values.forEach((value, at) => line(`key.${at}`, Key.of(value)));
+  values.forEach((value, at) => {
+    line(`key.${at}`, Key.of(value));
+    line(`value.${at}`, Values.encode(value));
+  });
   const cases: [string, Kind, Value][] = [
     ["text", { kind: "text" }, "hello"],
     [

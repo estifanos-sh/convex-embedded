@@ -53,8 +53,8 @@ export const notes = replicated.query({
 
 /**
  * One edit of `kind` with the mix's four numbers; answers the row as it wrote it. `ids` is the
- * plain-value list of the run's note ids (`e.list(v.id("notes"))`): the mix's values `b0`..`b5`
- * name the run's notes in order.
+ * plain-value list of the run's note ids (`e.list(v.id("notes"))`): the mix's values
+ * (`Apps.IDS`) name the run's notes in order.
  */
 export const edit = replicated.mutation({
   args: {
@@ -77,9 +77,9 @@ export const edit = replicated.mutation({
           .withIndex("by_run", (q) => q.eq("run", run))
           .take(6)
       ).map((note) => note._id);
-      const named = (row.nested.ids ?? []).map((id) => `b${pool.indexOf(id)}`);
+      const named = (row.nested.ids ?? []).map((id) => Apps.IDS[pool.indexOf(id)] ?? null);
       const next = Apps.mutate(kind, named, numbers) as string[];
-      const ids = next.map((name) => pool[Number(name.slice(1))] as GenericId<"notes">);
+      const ids = next.map((name) => pool[Apps.IDS.indexOf(name)] as GenericId<"notes">);
       await ctx.db.patch(row._id, { nested: { ...row.nested, ids } });
       return await ctx.db.get(row._id);
     }

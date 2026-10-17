@@ -139,14 +139,38 @@ impl Hex {
     /// Canonical lowercase hex of exactly `N` bytes.
     #[must_use]
     pub fn array<const N: usize>(text: &str) -> Option<[u8; N]> {
-        Self::decode(text)?.try_into().ok()
+        let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+        if !rest.is_empty() || pairs.len() != N {
+            return None;
+        }
+        let mut out = [0u8; N];
+        let mut invalid = 0;
+        for (byte, pair) in out.iter_mut().zip(pairs) {
+            let (high, low) = (
+                Self::NIBBLES[usize::from(pair[0])],
+                Self::NIBBLES[usize::from(pair[1])],
+            );
+            invalid |= high | low;
+            *byte = high << 4 | low;
+        }
+        (invalid & 0xF0 == 0).then_some(out)
     }
 
+    /// Each byte's value as a lowercase hex digit, or `0xFF` for a byte that is none.
+    const NIBBLES: [u8; 256] = {
+        let mut table = [0xFF; 256];
+        let mut digit = 0u8;
+        while digit < 16 {
+            table[Self::DIGITS[digit as usize] as usize] = digit;
+            digit += 1;
+        }
+        table
+    };
+
     const fn nibble(digit: u8) -> Option<u8> {
-        match digit {
-            b'0'..=b'9' => Some(digit - b'0'),
-            b'a'..=b'f' => Some(digit - b'a' + 10),
-            _ => None,
+        match Self::NIBBLES[digit as usize] {
+            0xFF => None,
+            nibble => Some(nibble),
         }
     }
 }

@@ -4,6 +4,7 @@ import { EmbeddedInvariantError, storageError } from "./error";
 import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
+import { Minted } from "./minted";
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const TWO_POW_32 = 2 ** 32;
@@ -297,6 +298,29 @@ export class Reader {
     return text.substring(from, end);
   }
 
+  /** The text of a string tagged at `start`, which no minted id spells: `Tag.ID` writes those. */
+  private plain(start: number): string {
+    const text = this.str();
+    if (Minted.split(text) >= 0) {
+      this.at = start;
+      this.fault("nonCanonical", "a minted id behind its own tag");
+    }
+    return text;
+  }
+
+  /** The text of the id that follows `Tag.ID`: its table, then its sixteen bytes. */
+  private minted(): string {
+    const from = this.at;
+    const table = this.str();
+    if (!Minted.table(table)) {
+      this.at = from;
+      this.fault("nonCanonical", "a minted id's table");
+    }
+    const text = Minted.text(table, this.take(16));
+    this.#measured += Minted.SUFFIX;
+    return text;
+  }
+
   /** Short text: ASCII read without a call into the decoder. */
   private ascii(from: number, end: number, start: number): string {
     const message = this.message;
@@ -359,6 +383,9 @@ export class Reader {
     if (tag === Tag.STRING && this.#text !== undefined) {
       this.at = at + 1;
       return this.string();
+    } else if (tag === Tag.ID) {
+      this.at = at + 1;
+      return this.minted();
     } else if (tag === Tag.FLOAT64 && at + 9 <= message.length) {
       const value = this.view.getFloat64(at + 1, true);
       if (value === value) {
@@ -408,6 +435,7 @@ export class Reader {
   private static scalar(held: Held, value: ConvexValue, tag: number, measured: number): void {
     switch (tag) {
       case Tag.STRING:
+      case Tag.ID:
         held.bytes += 24 + (typeof value === "string" ? value.length * 2 : 0);
         held.size += 2 + measured;
         return;
@@ -507,7 +535,9 @@ export class Reader {
       case Tag.TRUE:
         return true;
       case Tag.STRING:
-        return this.#text === undefined ? this.str() : this.string();
+        return this.#text === undefined ? this.plain(start) : this.string();
+      case Tag.ID:
+        return this.minted();
       case Tag.BYTES:
         return this.bytes().slice().buffer;
       case Tag.ARRAY:

@@ -342,31 +342,11 @@ impl Layout {
     }
 }
 
-/// Each byte's value as a lowercase hex digit, or `0xFF` for a byte that is none.
-const NIBBLES: [u8; 256] = {
-    let mut table = [0xFF; 256];
-    let mut digit = 0u8;
-    while digit < 16 {
-        table[b"0123456789abcdef"[digit as usize] as usize] = digit;
-        digit += 1;
-    }
-    table
-};
-
 /// The sixteen bytes of an id the runtime minted for `table`, if `id` is one.
 fn minted(table: &str, id: &str) -> Option<[u8; 16]> {
-    let hex = id.strip_prefix(table)?.strip_prefix('|')?.as_bytes();
-    if hex.len() != 32 {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    let mut invalid = 0;
-    for (at, pair) in hex.as_chunks::<2>().0.iter().enumerate() {
-        let (high, low) = (NIBBLES[usize::from(pair[0])], NIBBLES[usize::from(pair[1])]);
-        invalid |= high | low;
-        out[at] = high << 4 | low;
-    }
-    (invalid & 0xF0 == 0).then_some(out)
+    value::Minted::decode(id)
+        .filter(|id| id.table == table)
+        .map(|id| id.bits)
 }
 
 pub(crate) fn id_field(key: Key, table: &str, id: &str) -> Key {

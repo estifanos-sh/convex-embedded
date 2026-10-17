@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
-use crate::{Limits, Object, Reader, Refusal, Tag, Writer};
+use crate::{Fault, Limits, Minted, Object, Reader, Refusal, Tag, Writer};
 
 /// A Convex value, and the one encoding the product carries it in: a tag byte, then the payload.
 ///
 /// An integer is a zigzag varint, a float its eight little-endian bytes (every NaN as one), text
-/// and bytes their length then themselves, an array its count then its items, and an object its
+/// and bytes their length then themselves, a string a device mints as an id ([`Minted`]) its table
+/// and sixteen bytes behind a tag of its own, an array its count then its items, and an object its
 /// count then its fields in ascending UTF-8 order of their names, each name once. `CommitTs` is
 /// the placeholder a pending commit timestamp stands in as until its commit resolves it. The
 /// decoder admits only these bytes, so a value has exactly one encoding.
@@ -60,8 +61,12 @@ impl Value {
             }
             Self::Boolean(value) => out.byte(if *value { Tag::TRUE } else { Tag::FALSE }),
             Self::String(value) => {
-                out.byte(Tag::STRING);
-                out.str(value);
+                if let Some(id) = Minted::decode(value) {
+                    id.write(out);
+                } else {
+                    out.byte(Tag::STRING);
+                    out.str(value);
+                }
             }
             Self::Bytes(value) => {
                 out.byte(Tag::BYTES);
@@ -174,8 +179,14 @@ impl Value {
                 }
                 9
             }
-            Tag::STRING if check => 2 + input.text()?.len(),
+            Tag::STRING if check => 2 + Self::text(input, at)?.len(),
             Tag::STRING | Tag::BYTES => 2 + input.slice()?.len(),
+            Tag::ID if check => Minted::size(Minted::read(input)?.table.len()),
+            Tag::ID => {
+                let table = input.slice()?.len();
+                input.take(16)?;
+                Minted::size(table)
+            }
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
@@ -222,7 +233,8 @@ impl Value {
             }
             Tag::FALSE => Self::Boolean(false),
             Tag::TRUE => Self::Boolean(true),
-            Tag::STRING => Self::String(input.str()?),
+            Tag::STRING => Self::String(Self::text(input, at)?.to_owned()),
+            Tag::ID => Self::String(Minted::read(input)?.text()),
             Tag::BYTES => Self::Bytes(input.bytes()?),
             // The decoder's stack bound, no second depth law: a row is verified at Convex's 16 levels
             // when the device writes it, and only an internal wrapper of a row nests past that.
@@ -234,6 +246,19 @@ impl Value {
             Tag::COMMIT_TS => Self::CommitTs,
             _ => return Err(input.refusal_at(at, "a value tag")),
         })
+    }
+
+    /// The text of a string tagged at `at`, which no minted id spells: [`Tag::ID`] writes those.
+    fn text<'a>(input: &mut Reader<'a>, at: usize) -> Result<&'a str, Refusal> {
+        let text = input.text()?;
+        if Minted::decode(text).is_some() {
+            return Err(Refusal {
+                at,
+                expected: "a minted id behind its own tag",
+                fault: Fault::NonCanonical,
+            });
+        }
+        Ok(text)
     }
 
     /// An object's fields: a count, then each name, strictly ascending, and its value.

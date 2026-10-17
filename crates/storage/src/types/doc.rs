@@ -79,6 +79,13 @@ impl ColValue {
         out.extend_from_slice(text);
     }
 
+    /// Appends the key of the id whose sixteen bytes are `bits` in a column whose values the
+    /// schema types as ids of its table: what [`Self::write_text_in`] keys its text as.
+    pub(crate) fn write_minted(out: &mut Vec<u8>, bits: &[u8; 16]) {
+        out.push(MINTED);
+        out.extend_from_slice(bits);
+    }
+
     /// Appends the key of text whose UTF-8 is `text` in a column whose values the schema types as
     /// ids of the table `ids` names, or as [`Self::write_text`] keys it when `ids` is `None`.
     ///
@@ -105,10 +112,7 @@ impl ColValue {
             return;
         };
         match Self::below_id(rest) {
-            Some(Placed::Id(bits)) => {
-                out.push(MINTED);
-                out.extend_from_slice(&bits.to_be_bytes());
-            }
+            Some(Placed::Id(bits)) => Self::write_minted(out, &bits.to_be_bytes()),
             Some(Placed::After(bits)) => {
                 out.push(MINTED);
                 out.extend_from_slice(&bits.to_be_bytes());
@@ -726,7 +730,7 @@ impl<'a> SearchSpec<'a> {
     #[must_use]
     #[inline(never)]
     pub fn overlaid(mut self, overlay: &'a [u8]) -> Option<Self> {
-        let text = |value: &[u8]| crate::data::Data::text(value).map(str::to_owned);
+        let text = |value: &[u8]| crate::data::Data::text(value).map(std::borrow::Cow::into_owned);
         let number = |value: &[u8]| {
             let mut input = value::Reader::new(value);
             (input.byte().ok()? == value::Tag::FLOAT64).then(|| input.f64().ok())?
@@ -977,14 +981,9 @@ impl std::ops::Deref for LocalDocumentId<'_> {
 
 impl<'a> LocalDocumentId<'a> {
     pub(crate) fn decode(table: &str, document_id: &'a str) -> Option<Self> {
-        let suffix = document_id
-            .strip_prefix(table)
-            .and_then(|rest| rest.strip_prefix('|'))?;
-        (suffix.len() == 32
-            && suffix
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
-        .then_some(Self(document_id))
+        value::Minted::decode(document_id)
+            .is_some_and(|id| id.table == table)
+            .then_some(Self(document_id))
     }
 }
 
