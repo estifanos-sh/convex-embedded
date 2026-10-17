@@ -269,21 +269,25 @@ export class Page {
       await ctx.runMutation(rows.remove, replica);
       return { pages: [] };
     }
-    const epoch = await ctx.runQuery(rows.epoch, {});
-    if (epoch !== request.epoch) return { kind: "epoch", epoch };
-    if (request.kind === "close") {
-      await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
-      return { pages: [{ pageId: request.pageId, closed: true }] };
+    if (request.kind !== "rerun") {
+      const epoch = await ctx.runQuery(rows.epoch, {});
+      if (epoch !== request.epoch) return { kind: "epoch", epoch };
+      if (request.kind === "close") {
+        await ctx.runMutation(rows.close, { ...scope, pageId: request.pageId });
+        return { pages: [{ pageId: request.pageId, closed: true }] };
+      }
+      if (request.kind === "hold")
+        return { held: await this.hold(ctx, scope, request.registration) };
+      return { pages: await this.open(ctx, scope, request) };
     }
-    if (request.kind === "hold") return { held: await this.hold(ctx, scope, request.registration) };
-    if (request.kind === "open") return { pages: await this.open(ctx, scope, request) };
     if (request.pageIds.length > PAGE_BATCH) {
       throw hostedError(
         "EMBEDDED_INVALID_ARGUMENT",
         `An embedded page re-run takes at most ${PAGE_BATCH} pages.`,
       );
     }
-    const pages = await ctx.runQuery(rows.read, { ...scope, pageIds: request.pageIds });
+    const { epoch, pages } = await ctx.runQuery(rows.read, { ...scope, pageIds: request.pageIds });
+    if (epoch !== request.epoch) return { kind: "epoch", epoch };
     const results: PageResult[] = [];
     for (const [index, page] of pages.entries()) {
       const pageId = request.pageIds[index] ?? "";
@@ -324,7 +328,9 @@ export class Page {
     let near: ArrayBuffer | undefined;
     let order: Order | undefined;
     if (cursor !== null && request.after !== undefined) {
-      const [before] = await ctx.runQuery(this.installation.component.rows.read, {
+      const {
+        pages: [before],
+      } = await ctx.runQuery(this.installation.component.rows.read, {
         ...scope,
         pageIds: [request.after],
       });
@@ -382,11 +388,11 @@ export class Page {
   async read(ctx: Reader, request: OpenRequest | RerunRequest): Promise<Snapshot> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
-    const epoch = await ctx.runQuery(rows.epoch, {});
-    if (epoch !== request.epoch) return { kind: "epoch", epoch };
     const groups: Registration["groups"] = [];
     const pages: PageResult[] = [];
     if (request.kind === "open") {
+      const epoch = await ctx.runQuery(rows.epoch, {});
+      if (epoch !== request.epoch) return { kind: "epoch", epoch };
       const pieces = await this.opened(ctx, scope, request);
       groups.push({ pages: pieces.map(({ input }) => Page.held(input, true)) });
       pages.push(...(await this.answers(ctx, request.runtime, pieces, [], new Map(), [])));
@@ -397,7 +403,11 @@ export class Page {
           `An embedded page re-run takes at most ${PAGE_BATCH} pages.`,
         );
       }
-      const held = await ctx.runQuery(rows.read, { ...scope, pageIds: request.pageIds });
+      const { epoch, pages: held } = await ctx.runQuery(rows.read, {
+        ...scope,
+        pageIds: request.pageIds,
+      });
+      if (epoch !== request.epoch) return { kind: "epoch", epoch };
       for (const [index, page] of held.entries()) {
         const pageId = request.pageIds[index] ?? "";
         if (page === null) {
@@ -457,7 +467,9 @@ export class Page {
         continue;
       }
       if (group.replaces !== undefined) {
-        const [replaced] = await ctx.runQuery(rows.read, { ...scope, pageIds: [group.replaces] });
+        const {
+          pages: [replaced],
+        } = await ctx.runQuery(rows.read, { ...scope, pageIds: [group.replaces] });
         if (replaced === null || replaced === undefined) {
           for (const _ of group.pages) held.push({ pageId: group.replaces, closed: true });
           continue;
@@ -686,9 +698,11 @@ export class Page {
   async watch(ctx: Reader, request: WatchRequest): Promise<Watched> {
     const scope = await Page.scope(ctx, request);
     const { rows } = this.installation.component;
-    const epoch = await ctx.runQuery(rows.epoch, {});
+    const {
+      epoch,
+      pages: [page],
+    } = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
     if (epoch !== request.epoch) return { kind: "epoch", epoch };
-    const [page] = await ctx.runQuery(rows.read, { ...scope, pageIds: [request.pageId] });
     const pageId = request.pageId;
     if (page === null || page === undefined) return { pageId, closed: true };
     if (page.dirty && page.members.length === 0) return { pageId, split: true };

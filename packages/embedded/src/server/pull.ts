@@ -146,14 +146,13 @@ export class Pull {
           message: "Replica ID must be a nonzero lowercase 32-hex value.",
         });
       }
-      const epoch = await ctx.runQuery(component.rows.epoch, {});
-      if (epoch !== args.epoch) return { kind: "epoch" as const, epoch };
       const identity = await Identities.of(ctx);
-      const pageIds = await ctx.runQuery(component.rows.inbox, {
+      const { epoch, pageIds } = await ctx.runQuery(component.rows.inbox, {
         ...(identity === undefined ? {} : { identity }),
         replicaId: args.replicaId,
         epoch: args.epoch,
       });
+      if (epoch !== args.epoch) return { kind: "epoch" as const, epoch };
       return { pageIds };
     }
     const identity = await Identities.of(ctx);

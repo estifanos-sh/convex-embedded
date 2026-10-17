@@ -27,20 +27,29 @@ const pageDocument = v.object({
   ...pageValidator.fields,
 });
 
+/**
+ * The pages named, each `null` when the scope does not hold it, and the deployment's epoch, which a
+ * caller whose scope names another answers instead (`rotate`).
+ */
 export const read = query({
   args: { ...scopeValidator, pageIds: v.array(v.id("pages")) },
-  returns: v.array(v.union(pageDocument, v.null())),
+  returns: v.object({ epoch: v.number(), pages: v.array(v.union(pageDocument, v.null())) }),
   handler: async (ctx, { pageIds, ...scope }) => {
     if (pageIds.length > MAX_PAGES)
       throw hostedError("EMBEDDED_INVALID_ARGUMENT", "An embedded page read names too many pages.");
-    return await new Pages(ctx).read(scope, pageIds);
+    const pages = new Pages(ctx);
+    return { epoch: await pages.epoch(), pages: await pages.read(scope, pageIds) };
   },
 });
 
+/** The replica's dirty pages (`Pages.inbox`), and the deployment's epoch, as `read` answers it. */
 export const inbox = query({
   args: scopeValidator,
-  returns: v.array(v.id("pages")),
-  handler: async (ctx, scope) => await new Pages(ctx).inbox(scope),
+  returns: v.object({ epoch: v.number(), pageIds: v.array(v.id("pages")) }),
+  handler: async (ctx, scope) => {
+    const pages = new Pages(ctx);
+    return { epoch: await pages.epoch(), pageIds: await pages.inbox(scope) };
+  },
 });
 
 export const write = mutation({

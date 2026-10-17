@@ -223,7 +223,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         { epoch: number; identity?: string; replicaId: string },
-        Array<string>,
+        { epoch: number; pageIds: Array<string> },
         Name
       >;
       read: FunctionReference<
@@ -235,31 +235,34 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           pageIds: Array<string>;
           replicaId: string;
         },
-        Array<{
-          _creationTime: number;
-          _id: string;
-          args: any;
-          boundary?: {
-            rowId: string;
-            values: Array<
-              { field: string; value: any } | { field: string; missing: true }
-            >;
-          };
-          built?: Array<string>;
-          cursor: string | null;
-          dirty: boolean;
-          edge?: ArrayBuffer | null;
-          endCursor: string | null;
+        {
           epoch: number;
-          hi?: ArrayBuffer;
-          identity?: string;
-          lo?: ArrayBuffer;
-          members: Array<{ hash: string; id: string; table: string }>;
-          order?: "asc" | "desc";
-          query: string;
-          replicaId: string;
-          rows?: number;
-        } | null>,
+          pages: Array<{
+            _creationTime: number;
+            _id: string;
+            args: any;
+            boundary?: {
+              rowId: string;
+              values: Array<
+                { field: string; value: any } | { field: string; missing: true }
+              >;
+            };
+            built?: Array<string>;
+            cursor: string | null;
+            dirty: boolean;
+            edge?: ArrayBuffer | null;
+            endCursor: string | null;
+            epoch: number;
+            hi?: ArrayBuffer;
+            identity?: string;
+            lo?: ArrayBuffer;
+            members: Array<{ hash: string; id: string; table: string }>;
+            order?: "asc" | "desc";
+            query: string;
+            replicaId: string;
+            rows?: number;
+          } | null>;
+        },
         Name
       >;
       redeem: FunctionReference<
