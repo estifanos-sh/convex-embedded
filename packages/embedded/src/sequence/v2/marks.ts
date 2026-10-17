@@ -5,12 +5,12 @@
  * The mark view tree holds the maximal stretches of one key and value that render (protocol §2.5):
  * leaves `0x0A ‖ scalar(first) ‖ scalar(last) ‖ lp(key) ‖ val(value)` keyed
  * `scalar(first) ‖ lp(key)`, ordered by (key, rank), so one key's stretches lie together in rank
- * order. Each change finds the stretches of each key it touches by one search of the view, works out
- * the stretches it leaves there (split, trimmed, joined) and replaces those leaves: it reads O(h)
- * pages of the view, and of the order for the ranks it compares, a key it touches, never every
- * stretch, so a version opened lazily is read only where a change lands.
- * `crates/sequence/src/v2/marks.rs` writes the same leaves in the same order; it keeps each key's
- * segments in run trees beside the view, since the device holds the field resident.
+ * order. Each change finds the keys whose stretches it meets by position (`Shown`: what renders at
+ * each scalar, every key at once), then each such key's stretches by one search of the view, works
+ * out the stretches it leaves there (split, trimmed, joined) and replaces those leaves, so its cost
+ * is the keys it meets, never every key. A rich text is held whole (AGENTS.md "Fields"), so the
+ * positions are read off its stretches once, the first time an insert or a removal asks.
+ * `crates/sequence/src/v2/marks.rs` writes the same leaves in the same order.
  */
 import type { Value } from "convex/values";
 
@@ -24,6 +24,7 @@ import { Values } from "../values";
 import { Codec } from "./codec";
 import type { Order } from "./order";
 import type { Interval, Range } from "./resolve";
+import { Shown } from "./shown";
 import type { Leaf } from "./view";
 import { View } from "./view";
 
@@ -130,14 +131,22 @@ class Marked implements Leaf {
 
 /** A text's marks: the mark view over their stretches, read where a change lands. */
 export class Marks {
-  constructor(public view: View) {}
+  /** What renders at each visible scalar, once a change has asked. */
+  #shown: Shown | undefined;
+
+  constructor(
+    public view: View,
+    shown?: Shown,
+  ) {
+    this.#shown = shown;
+  }
 
   static empty(this: void, container: number): Marks {
     return new Marks(View.of(container, "marks"));
   }
 
   clone(): Marks {
-    return new Marks(this.view.clone());
+    return new Marks(this.view.clone(), this.#shown?.clone());
   }
 
   /** The marks a version's mark view holds: nothing is read until a change or a render. */
@@ -226,16 +235,10 @@ export class Marks {
     });
   }
 
-  /** The keys the view holds, in byte order: one search a key. */
-  #keys(order: Order): string[] {
-    const keys: string[] = [];
-    let at = 0;
-    while (at < this.view.leaves) {
-      const key = this.#at(at).key;
-      keys.push(key);
-      at = this.#find(order, key, undefined);
-    }
-    return keys;
+  /** What renders at each visible scalar of `order`, read off the stretches the first time. */
+  #positions(order: Order): Shown {
+    this.#shown ??= Shown.of(order.visible, this.render(order));
+    return this.#shown;
   }
 
   /** `key`'s stretches meeting visible ranks `low..high`, and where in the view they start. */
@@ -284,7 +287,12 @@ export class Marks {
   inserting(order: Order, rank: number): Cut[] {
     const cut: Cut[] = [];
     if (rank === 0) return cut;
-    for (const key of this.#keys(order)) {
+    const shown = this.#positions(order);
+    const before = shown.at(rank - 1);
+    const after = shown.at(rank);
+    if (before === undefined || after === undefined) return cut;
+    for (const [key, value] of before) {
+      if (!after.has(key) || !Values.equal(value, after.get(key))) continue;
       const at = this.#find(order, key, rank);
       if (at === 0) continue;
       const held = this.#at(at - 1);
@@ -295,6 +303,7 @@ export class Marks {
 
   /** `len` scalars inserted at visible rank `rank`, unmarked: each `cut` stretch split around them. */
   inserted(order: Order, rank: number, len: number, cut: readonly Cut[]): void {
+    this.#shown?.insert(rank, len);
     for (const { held } of cut) {
       const from = Marks.#rank(order, held.first);
       const to = Marks.#rank(order, held.last) + 1;
@@ -312,7 +321,8 @@ export class Marks {
    */
   removing(order: Order, from: number, to: number): Touched[] {
     const lifted: Touched[] = [];
-    for (const key of this.#keys(order)) {
+    const shown = this.#positions(order);
+    for (const key of shown.keys(Math.max(from - 1, 0), Math.min(to + 1, shown.total))) {
       const touched = this.#touching(order, key, Math.max(from - 1, 0), to + 1);
       if (touched.stretches.length === 0) continue;
       this.view.replace(touched.start, touched.start + touched.stretches.length, []);
@@ -323,6 +333,7 @@ export class Marks {
 
   /** Visible ranks `from..to` taken out, the order already without them: what `lifted` leaves. */
   removed(order: Order, from: number, to: number, lifted: readonly Touched[]): void {
+    this.#shown?.remove(from, to);
     const gone = to - from;
     for (const { key, stretches } of lifted) {
       const pieces: Piece[] = [];
@@ -345,6 +356,7 @@ export class Marks {
   /** Visible ranks `from..to` of `order` take `value` under `key` (none retracts it). */
   assign(order: Order, from: number, to: number, key: string, value: Value | undefined): void {
     if (from >= to) return;
+    this.#shown?.assign(from, to, key, value);
     const touched = this.#touching(order, key, Math.max(from - 1, 0), to + 1);
     const pieces: Piece[] = [[from, to, value]];
     for (const stretch of touched.stretches) {

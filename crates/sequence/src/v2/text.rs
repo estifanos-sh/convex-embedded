@@ -613,7 +613,7 @@ impl Text {
                 };
                 self.order.insert_after(spot.as_ref(), run)?;
                 if let Some(rich) = &mut self.rich {
-                    rich.inserted(&self.order, rank, u64::from(len), &cut)?;
+                    rich.inserted(&self.order, rank, u64::from(len), cut)?;
                 }
                 self.content.insert(rank, text);
                 self.touch(rank, 0, u64::from(len));
@@ -647,12 +647,13 @@ impl Text {
     /// Take out the items from `low` through `high`, two reads of this version.
     fn delete(&mut self, low: &Spot, high: &Spot, tag: Tag) -> Result<(u64, u64), Error> {
         let (from, to) = Lane::ranks(low, high)?;
-        if let Some(rich) = &mut self.rich {
-            rich.removing(&self.order, from, to)?;
-        }
+        let left = match &mut self.rich {
+            Some(rich) => rich.removing(&self.order, from, to)?,
+            None => Vec::new(),
+        };
         self.lane().take(low, high, tag, false)?;
         if let Some(rich) = &mut self.rich {
-            rich.removed(&self.order, from, to)?;
+            rich.removed(&self.order, from, to, left)?;
         }
         self.content.remove(from, to);
         self.touch(from, to - from, 0);
@@ -751,7 +752,7 @@ impl Text {
         let origins = [left.map(|spot| spot.id()), right.map(|spot| spot.id())];
         self.lane().insert(&placement, run, origins, placing)?;
         if let Some(rich) = &mut self.rich {
-            rich.inserted(&self.order, placement.rank, u64::from(len), &cut)?;
+            rich.inserted(&self.order, placement.rank, u64::from(len), cut)?;
         }
         self.content.insert(placement.rank, text);
         self.touch(placement.rank, 0, u64::from(len));

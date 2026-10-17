@@ -99,17 +99,34 @@ impl Total for Scalars {
     }
 }
 
-/// Visible scalars in a row that render one key's one value, or none.
+/// The marks one scalar renders: each key's value, by key.
+type Set = BTreeMap<String, Arc<Value>>;
+
+/// Visible scalars in a row that render one set of marks, or none.
 #[derive(Clone, Debug)]
 pub struct Segment {
     len: u32,
-    value: Option<Arc<Value>>,
+    marks: Option<Arc<Set>>,
 }
 
 fn same(left: Option<&Value>, right: Option<&Value>) -> bool {
     match (left, right) {
         (None, None) => true,
         (Some(left), Some(right)) => Values::same(left, right),
+        _ => false,
+    }
+}
+
+fn alike(left: Option<&Set>, right: Option<&Set>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|((a, held), (b, other))| a == b && Values::same(held, other))
+        }
         _ => false,
     }
 }
@@ -142,14 +159,14 @@ impl Unit for Segment {
     fn split(&mut self, at: u32) -> Self {
         let tail = Self {
             len: self.len - at,
-            value: self.value.clone(),
+            marks: self.marks.clone(),
         };
         self.len = at;
         tail
     }
 
     fn continues(&self, next: &Self) -> bool {
-        same(self.value.as_deref(), next.value.as_deref())
+        alike(self.marks.as_deref(), next.marks.as_deref())
     }
 
     fn absorb(&mut self, next: &Self) {
@@ -162,26 +179,31 @@ impl Unit for Segment {
 }
 
 /// A stretch: visible ranks `from..to` rendering `value` under its key.
-struct Stretch {
+#[derive(Clone, Debug)]
+pub struct Stretch {
     from: u64,
     to: u64,
     value: Arc<Value>,
 }
 
-/// Segments in a row: their visible ranks `from..to` and their value.
-type Span = (u64, u64, Option<Arc<Value>>);
+/// A key's stretches a change rewrites, by visible rank: each `from..to` and a value or none.
+type Piece = (u64, u64, Option<Arc<Value>>);
 
-/// A text's marks: each key's segments, and the mark view over their stretches.
+/// A key's stretches an insert cuts, or a removal leaves, to land once the order holds the change.
+pub type Landing = Vec<(String, Vec<Stretch>)>;
+
+/// A text's marks: the mark view over their stretches, and beside it what renders at each visible
+/// scalar, every key at once, so a change finds the keys whose stretches it meets by position.
 #[derive(Clone)]
 pub struct Marks {
-    keys: BTreeMap<String, Runs<Segment>>,
+    runs: Runs<Segment>,
     pub view: View,
 }
 
 impl std::fmt::Debug for Marks {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         out.debug_struct("Marks")
-            .field("keys", &self.keys.keys().collect::<Vec<_>>())
+            .field("scalars", &self.runs.total().items())
             .field("stretches", &self.view.leaves())
             .finish_non_exhaustive()
     }
@@ -195,50 +217,50 @@ impl Marks {
     #[must_use]
     pub fn new(container: u32) -> Self {
         Self {
-            keys: BTreeMap::new(),
+            runs: Runs::new(),
             view: View::of(container, Tree::Marks),
         }
     }
 
-    /// The marks a version's mark view holds, its segments rebuilt from its stretches, which
-    /// `order` places.
+    /// The marks a version's mark view holds, what renders at each scalar rebuilt from its
+    /// stretches, which `order` places.
     pub fn open(view: View, order: &Order) -> Result<Self, Error> {
-        let mut by_key: BTreeMap<String, Vec<(u64, u64, Arc<Value>)>> = BTreeMap::new();
+        let mut ends: Vec<(u64, bool, String, Arc<Value>)> = Vec::new();
         for leaf in view.all() {
             let (first, last, key) = Self::decode(&leaf)?;
-            let value = Self::value(&leaf)?;
-            let from = Self::rank(order, &first)?;
-            let to = Self::rank(order, &last)? + 1;
-            by_key
-                .entry(key)
-                .or_default()
-                .push((from, to, Arc::new(value)));
+            let value = Arc::new(Self::value(&leaf)?);
+            ends.push((Self::rank(order, &first)?, true, key.clone(), value.clone()));
+            ends.push((Self::rank(order, &last)? + 1, false, key, value));
         }
-        let visible = order.visible();
-        let mut keys = BTreeMap::new();
-        for (key, mut stretches) in by_key {
-            stretches.sort_by_key(|(from, _, _)| *from);
-            let mut runs = Runs::new();
-            let mut at = 0;
-            for (from, to, value) in stretches {
-                Self::append(&mut runs, from.saturating_sub(at), None);
-                Self::append(&mut runs, to.saturating_sub(from), Some(value));
-                at = to;
+        // At one rank, the stretches ending there leave before those starting there arrive.
+        ends.sort_by_key(|end| (end.0, end.1));
+        let mut runs = Runs::new();
+        let mut open = Set::new();
+        let mut at = 0;
+        for (rank, start, key, value) in ends {
+            if rank > at {
+                let marks = (!open.is_empty()).then(|| Arc::new(open.clone()));
+                Self::append(&mut runs, rank - at, marks);
+                at = rank;
             }
-            Self::append(&mut runs, visible.saturating_sub(at), None);
-            keys.insert(key, runs);
+            if start {
+                open.insert(key, value);
+            } else {
+                open.remove(&key);
+            }
         }
-        Ok(Self { keys, view })
+        Self::append(&mut runs, order.visible().saturating_sub(at), None);
+        Ok(Self { runs, view })
     }
 
-    fn append(runs: &mut Runs<Segment>, len: u64, value: Option<Arc<Value>>) {
+    fn append(runs: &mut Runs<Segment>, len: u64, marks: Option<Arc<Set>>) {
         if len > 0 {
             let place = Self::place(runs, runs.total().items());
             runs.insert(
                 place,
                 Segment {
                     len: count(len),
-                    value,
+                    marks,
                 },
             );
         }
@@ -251,6 +273,25 @@ impl Marks {
         }
         runs.seek(&|sum| sum.0, rank - 1)
             .map_or_else(|| runs.start(), |found| runs.after(found.at))
+    }
+
+    /// The marks visible rank `rank` renders.
+    fn at(&self, rank: u64) -> Option<&Set> {
+        self.runs
+            .seek(&|sum| sum.0, rank)
+            .and_then(|found| self.runs.span(found.at).marks.as_deref())
+    }
+
+    /// The keys rendering anywhere in visible ranks `from..to`, in byte order.
+    fn keys(&self, from: u64, to: u64) -> Vec<String> {
+        let mut keys = std::collections::BTreeSet::new();
+        self.runs
+            .each(&|sum| sum.0, (from, to), &mut |unit, (), _, _| {
+                if let Some(marks) = &unit.marks {
+                    keys.extend(marks.keys().cloned());
+                }
+            });
+        keys.into_iter().collect()
     }
 
     /// The first scalar, last scalar and key a leaf names.
@@ -345,148 +386,191 @@ impl Marks {
         Ok(low)
     }
 
-    /// The segments of `runs` holding visible ranks `from..to`, those in a row of one value
-    /// joined, each whole.
-    fn spans(runs: &Runs<Segment>, from: u64, to: u64) -> Vec<Span> {
-        let mut held: Vec<Span> = Vec::new();
-        let mut at = from;
-        runs.each(&|sum| sum.0, (from, to), &mut |unit, (), skip, take| {
-            let start = at - u64::from(skip);
-            let end = start + u64::from(unit.len);
-            at = start + u64::from(skip) + u64::from(take);
-            match held.last_mut() {
-                Some((_, last, value))
-                    if *last == start && same(value.as_deref(), unit.value.as_deref()) =>
-                {
-                    *last = end;
-                }
-                _ => held.push((start, end, unit.value.clone())),
+    /// `key`'s stretches meeting visible ranks `low..high`, and where in the view they start.
+    fn touching(
+        &self,
+        order: &Order,
+        key: &str,
+        low: u64,
+        high: u64,
+    ) -> Result<(u64, Vec<Stretch>), Error> {
+        let mut start = self.index(order, low, key)?;
+        let mut out = Vec::new();
+        if start > 0 {
+            let stretch = self.stretch(order, key, start - 1)?;
+            if let Some(stretch) = stretch.filter(|stretch| stretch.to > low) {
+                start -= 1;
+                out.push(stretch);
             }
-        });
-        held
+        }
+        let mut at = start + out.len() as u64;
+        while at < self.view.leaves() {
+            match self.stretch(order, key, at)? {
+                Some(stretch) if stretch.from < high => out.push(stretch),
+                _ => break,
+            }
+            at += 1;
+        }
+        Ok((start, out))
     }
 
-    /// `key`'s stretches touching visible ranks `from..to` (and the ranks beside them), each
-    /// whole.
-    fn stretches(&self, key: &str, from: u64, to: u64) -> Vec<Stretch> {
-        let Some(runs) = self.keys.get(key) else {
-            return Vec::new();
-        };
-        let total = runs.total().items();
-        let mut held = Self::spans(runs, from.saturating_sub(1).min(total), (to + 1).min(total));
-        // A stretch the window's edge cuts runs on through segments of other leaves.
-        while let Some((start, _, value)) = held.first().cloned() {
-            if start == 0 || value.is_none() {
-                break;
+    /// Leaf `at`'s stretch, ranked on `order`, when it is `key`'s.
+    fn stretch(&self, order: &Order, key: &str, at: u64) -> Result<Option<Stretch>, Error> {
+        let (_, leaf) = self
+            .view
+            .leaf(at)?
+            .ok_or_else(|| Error::mismatch("a mark leaf past the view"))?;
+        let (first, last, held) = Self::decode(&leaf)?;
+        if held != key {
+            return Ok(None);
+        }
+        Ok(Some(Stretch {
+            from: Self::rank(order, &first)?,
+            to: Self::rank(order, &last)? + 1,
+            value: Arc::new(Self::value(&leaf)?),
+        }))
+    }
+
+    /// `pieces` in rank order with neighbours of one value joined, the unmarked ones left out.
+    fn stretches(mut pieces: Vec<Piece>) -> Vec<Stretch> {
+        pieces.sort_by_key(|piece| piece.0);
+        let mut joined: Vec<Piece> = Vec::new();
+        for piece in pieces {
+            if piece.1 <= piece.0 {
+                continue;
             }
-            match Self::spans(runs, start - 1, start).first() {
-                Some((at, _, prior)) if same(prior.as_deref(), value.as_deref()) => {
-                    held[0].0 = *at;
+            match joined.last_mut() {
+                Some(last) if last.1 == piece.0 && same(last.2.as_deref(), piece.2.as_deref()) => {
+                    last.1 = piece.1;
                 }
-                _ => break,
+                _ => joined.push(piece),
             }
         }
-        while let Some((_, end, value)) = held.last().cloned() {
-            if end >= total || value.is_none() {
-                break;
-            }
-            match Self::spans(runs, end, end + 1).first() {
-                Some((_, last, next)) if same(next.as_deref(), value.as_deref()) => {
-                    if let Some(held) = held.last_mut() {
-                        held.1 = *last;
-                    }
-                }
-                _ => break,
-            }
-        }
-        held.into_iter()
+        joined
+            .into_iter()
             .filter_map(|(from, to, value)| value.map(|value| Stretch { from, to, value }))
             .collect()
     }
 
-    /// Take `key`'s stretches touching `from..to` out of the view.
-    fn lift(&mut self, order: &Order, key: &str, from: u64, to: u64) -> Result<(), Error> {
-        for stretch in self.stretches(key, from, to) {
-            let at = self.index(order, stretch.from, key)?;
-            self.view.replace(at, at + 1, Vec::new())?;
-        }
-        Ok(())
-    }
-
-    /// Put `key`'s stretches touching `from..to` into the view, each at its (key, rank).
-    fn land(&mut self, order: &Order, key: &str, from: u64, to: u64) -> Result<(), Error> {
-        for stretch in self.stretches(key, from, to) {
-            let leaf = Self::leaf(order, key, &stretch)?;
+    /// Put `key`'s `stretches` into the view, each at its (key, rank).
+    fn land(&mut self, order: &Order, key: &str, stretches: &[Stretch]) -> Result<(), Error> {
+        for stretch in stretches {
+            let leaf = Self::leaf(order, key, stretch)?;
             let at = self.index(order, stretch.from, key)?;
             self.view.replace(at, at, vec![leaf])?;
         }
         Ok(())
     }
 
-    /// Before scalars are inserted at visible rank `rank` of `order`: the stretches the insert
-    /// cuts leave the view, for `inserted` to land their halves. Answers their keys.
-    pub fn inserting(&mut self, order: &Order, rank: u64) -> Result<Vec<String>, Error> {
+    /// Before scalars are inserted at visible rank `rank` of `order`: each stretch the insert
+    /// lands strictly inside leaves the view, for `inserted` to land its halves. Answers them.
+    pub fn inserting(&mut self, order: &Order, rank: u64) -> Result<Landing, Error> {
         let mut cut = Vec::new();
         if rank == 0 {
             return Ok(cut);
         }
-        let keys: Vec<String> = self.keys.keys().cloned().collect();
-        for key in keys {
-            let inside = self
-                .stretches(&key, rank, rank)
+        let keys: Vec<String> = match (self.at(rank - 1), self.at(rank)) {
+            (Some(before), Some(after)) => before
                 .iter()
-                .any(|stretch| stretch.from < rank && rank < stretch.to);
-            if inside {
-                self.lift(order, &key, rank, rank)?;
-                cut.push(key);
-            }
+                .filter(|(key, value)| {
+                    after
+                        .get(*key)
+                        .is_some_and(|held| Values::same(held, value))
+                })
+                .map(|(key, _)| key.clone())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for key in keys {
+            let (start, stretches) = self.touching(order, &key, rank - 1, rank)?;
+            self.view
+                .replace(start, start + stretches.len() as u64, Vec::new())?;
+            cut.push((key, stretches));
         }
         Ok(cut)
     }
 
-    /// `len` scalars inserted at visible rank `rank`, unmarked; `cut` the keys `inserting`
-    /// lifted, whose halves land again.
+    /// `len` scalars inserted at visible rank `rank`, unmarked; `cut` the stretches `inserting`
+    /// lifted, which land again split around them.
     pub fn inserted(
         &mut self,
         order: &Order,
         rank: u64,
         len: u64,
-        cut: &[String],
+        cut: Landing,
     ) -> Result<(), Error> {
-        for runs in self.keys.values_mut() {
-            let place = Self::place(runs, rank);
-            runs.insert(
-                place,
-                Segment {
-                    len: count(len),
-                    value: None,
-                },
-            );
-        }
-        for key in cut {
-            self.land(order, key, rank, rank + len)?;
+        let place = Self::place(&self.runs, rank);
+        self.runs.insert(
+            place,
+            Segment {
+                len: count(len),
+                marks: None,
+            },
+        );
+        for (key, stretches) in cut {
+            let mut halves = Vec::with_capacity(2 * stretches.len());
+            for stretch in stretches {
+                halves.push(Stretch {
+                    from: stretch.from,
+                    to: rank,
+                    value: stretch.value.clone(),
+                });
+                halves.push(Stretch {
+                    from: rank + len,
+                    to: stretch.to + len,
+                    value: stretch.value,
+                });
+            }
+            self.land(order, &key, &halves)?;
         }
         Ok(())
     }
 
     /// Before visible ranks `from..to` of `order` are taken out: the stretches they touch, or
-    /// that touch them, leave the view, for `removed` to land what is left of them.
-    pub fn removing(&mut self, order: &Order, from: u64, to: u64) -> Result<(), Error> {
-        let keys: Vec<String> = self.keys.keys().cloned().collect();
-        for key in keys {
-            self.lift(order, &key, from, to)?;
+    /// that touch them, leave the view. Answers what is left of them, for `removed` to land.
+    pub fn removing(&mut self, order: &Order, from: u64, to: u64) -> Result<Landing, Error> {
+        let total = self.runs.total().items();
+        let low = from.saturating_sub(1);
+        let gone = to - from;
+        let mut left = Vec::new();
+        for key in self.keys(low, (to + 1).min(total)) {
+            let (start, stretches) = self.touching(order, &key, low, to + 1)?;
+            if stretches.is_empty() {
+                continue;
+            }
+            self.view
+                .replace(start, start + stretches.len() as u64, Vec::new())?;
+            let mut pieces = Vec::with_capacity(2 * stretches.len());
+            for stretch in stretches {
+                pieces.push((
+                    stretch.from,
+                    stretch.to.min(from),
+                    Some(stretch.value.clone()),
+                ));
+                if stretch.to > to {
+                    pieces.push((
+                        stretch.from.max(to) - gone,
+                        stretch.to - gone,
+                        Some(stretch.value),
+                    ));
+                }
+            }
+            left.push((key, Self::stretches(pieces)));
         }
-        Ok(())
+        Ok(left)
     }
 
-    /// Visible ranks `from..to` taken out, the order already without them.
-    pub fn removed(&mut self, order: &Order, from: u64, to: u64) -> Result<(), Error> {
-        let keys: Vec<String> = self.keys.keys().cloned().collect();
-        for key in keys {
-            if let Some(runs) = self.keys.get_mut(&key) {
-                runs.write(from, to, &mut Write::Remove);
-            }
-            self.land(order, &key, from, from)?;
+    /// Visible ranks `from..to` taken out, the order already without them: `left` lands.
+    pub fn removed(
+        &mut self,
+        order: &Order,
+        from: u64,
+        to: u64,
+        left: Landing,
+    ) -> Result<(), Error> {
+        self.runs.write(from, to, &mut Write::Remove);
+        for (key, stretches) in left {
+            self.land(order, &key, &stretches)?;
         }
         Ok(())
     }
@@ -502,23 +586,45 @@ impl Marks {
         if from >= to {
             return Ok(());
         }
-        if !self.keys.contains_key(key) {
-            let mut runs = Runs::new();
-            Self::append(&mut runs, order.visible(), None);
-            self.keys.insert(key.to_owned(), runs);
-        }
-        self.lift(order, key, from, to)?;
         let value = value.map(|value| Arc::new(value.clone()));
-        if let Some(runs) = self.keys.get_mut(key) {
-            runs.write(
-                from,
-                to,
-                &mut Write::Change(&mut |segment: &mut Segment| {
-                    segment.value.clone_from(&value);
-                }),
-            );
+        let (start, touched) = self.touching(order, key, from.saturating_sub(1), to + 1)?;
+        let mut pieces = Vec::with_capacity(1 + 2 * touched.len());
+        pieces.push((from, to, value.clone()));
+        for stretch in &touched {
+            pieces.push((
+                stretch.from,
+                stretch.to.min(from),
+                Some(stretch.value.clone()),
+            ));
+            pieces.push((
+                stretch.from.max(to),
+                stretch.to,
+                Some(stretch.value.clone()),
+            ));
         }
-        self.land(order, key, from, to)
+        let leaves = Self::stretches(pieces)
+            .iter()
+            .map(|stretch| Self::leaf(order, key, stretch))
+            .collect::<Result<Vec<_>, Error>>()?;
+        self.view
+            .replace(start, start + touched.len() as u64, leaves)?;
+        self.runs.write(
+            from,
+            to,
+            &mut Write::Change(&mut |segment: &mut Segment| {
+                let mut marks = segment.marks.as_deref().cloned().unwrap_or_default();
+                match &value {
+                    Some(value) => {
+                        marks.insert(key.to_owned(), value.clone());
+                    }
+                    None => {
+                        marks.remove(key);
+                    }
+                }
+                segment.marks = (!marks.is_empty()).then(|| Arc::new(marks));
+            }),
+        );
+        Ok(())
     }
 
     /// The marks as they render: each stretch as `(from, to, key, value)`, ordered by `from`,
