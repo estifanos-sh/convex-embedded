@@ -453,8 +453,8 @@ async function runQuery(
   });
 }
 
-function ineligibleQuery(message: string): ConvexError<{ code: string; message: string }> {
-  return new ConvexError({ code: "EMBEDDED_INELIGIBLE_FUNCTION", message });
+function ineligibleQuery(message: string) {
+  return hostedError("EMBEDDED_DEFINITION", message);
 }
 
 /** A nested query's refusal rethrown as it was thrown: a `ConvexError` whole, else redacted. */

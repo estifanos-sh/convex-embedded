@@ -1,4 +1,4 @@
-import { ConvexError } from "convex/values";
+import { hostedError } from "../lib/error";
 
 /**
  * The ids one replay allocated through a hosted API the device could only reserve an ordinal
@@ -10,7 +10,6 @@ export class Allocations {
 
   constructor(
     private readonly expected: ReadonlyArray<{ ordinal: number }>,
-    private readonly code: string,
     private readonly message: string,
   ) {}
 
@@ -24,7 +23,7 @@ export class Allocations {
     const matched =
       this.expected.length === this.ids.length &&
       this.expected.every((reference, ordinal) => reference.ordinal === ordinal);
-    if (!matched) throw new ConvexError({ code: this.code, message: this.message });
+    if (!matched) throw hostedError("EMBEDDED_INVALID_ARGUMENT", this.message);
   }
 
   list(): string[] {

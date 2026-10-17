@@ -527,10 +527,10 @@ export class Push {
   static #answer(this: void, value: unknown): RecordAnswer {
     const answered = recordOf(value);
     if (typeof answered?.outcome !== "string" || !Array.isArray(answered.rows))
-      throw new ConvexError({
-        code: "EMBEDDED_INELIGIBLE_FUNCTION",
-        message: "Only mutations created by defineEmbedded can be replayed.",
-      });
+      throw hostedError(
+        "EMBEDDED_DEFINITION",
+        "Only mutations created by defineEmbedded can be replayed.",
+      );
     // The replicated mutation's own return, which its validator checked.
     return answered as RecordAnswer;
   }
@@ -625,10 +625,10 @@ export class Push {
     return null;
   }
 
-  static #replicaIdRefused(this: void): ConvexError<{ code: string; message: string }> {
-    return new ConvexError({
-      code: "EMBEDDED_INVALID_REPLICA_ID",
-      message: "Replica ID must be a nonzero lowercase 32-hex value.",
-    });
+  static #replicaIdRefused(this: void) {
+    return hostedError(
+      "EMBEDDED_INVALID_ARGUMENT",
+      "Replica ID must be a nonzero lowercase 32-hex value.",
+    );
   }
 }

@@ -172,12 +172,10 @@ export class Mutation {
     const capture = new Capture(ctx, this.installation, undefined, source, ctx.db);
     const schedules = new Allocations(
       pushed.schedules,
-      "EMBEDDED_SCHEDULE_EFFECT",
       "Mutation produced missing, reordered, or unexpected scheduled functions.",
     );
     const uploads = new Allocations(
       pushed.uploads,
-      "EMBEDDED_UPLOAD_EFFECT",
       "Mutation produced missing, reordered, or unexpected upload URLs.",
     );
     const revisions = new RevisionCapture(capture, ctx, this.installation, {

@@ -1,4 +1,5 @@
 import { ConvexError, v, type Infer } from "convex/values";
+import { hostedError } from "../lib/error";
 import {
   queryGeneric,
   type GenericDataModel,
@@ -141,10 +142,10 @@ export class Pull {
     currentRuntime(args.runtime);
     if (args.kind === "inbox") {
       if (ReplicaId.decode(args.replicaId) === undefined) {
-        throw new ConvexError({
-          code: "EMBEDDED_INVALID_REPLICA_ID",
-          message: "Replica ID must be a nonzero lowercase 32-hex value.",
-        });
+        throw hostedError(
+          "EMBEDDED_INVALID_ARGUMENT",
+          "Replica ID must be a nonzero lowercase 32-hex value.",
+        );
       }
       const identity = await Identities.of(ctx);
       const { epoch, pageIds } = await ctx.runQuery(component.rows.inbox, {

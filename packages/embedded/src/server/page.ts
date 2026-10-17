@@ -1,4 +1,4 @@
-import { ConvexError, v, type Infer } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { hostedError } from "../lib/error";
 import {
   mutationGeneric,
@@ -249,10 +249,10 @@ export class Page {
     request: { replicaId: string; epoch: number; runtime: PageRequest["runtime"] },
   ): Promise<Scope> {
     if (ReplicaId.decode(request.replicaId) === undefined) {
-      throw new ConvexError({
-        code: "EMBEDDED_INVALID_REPLICA_ID",
-        message: "Replica ID must be a nonzero lowercase 32-hex value.",
-      });
+      throw hostedError(
+        "EMBEDDED_INVALID_ARGUMENT",
+        "Replica ID must be a nonzero lowercase 32-hex value.",
+      );
     }
     currentRuntime(request.runtime);
     const identity = await Identities.of(ctx);
