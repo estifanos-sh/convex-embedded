@@ -15,7 +15,7 @@ import { Bytes } from "./bytes";
 import { decodeRoots } from "../../sequence/v2/roots";
 import { Compile } from "./compile";
 import { Branch } from "./branch";
-import { Fields } from "./fields";
+import { Fields, type Head } from "./fields";
 import { Ids } from "./ids";
 import { Store } from "./store";
 import { Texts } from "./texts";
@@ -58,13 +58,15 @@ export class Hosted {
   static readonly TOKEN = "hosted";
 
   /**
-   * `B`: the head, which holds every hosted write committed before; empty at seq 0 before a head.
+   * `B` on `doc`, the field's head as its row's read found it, which holds every hosted write
+   * committed before; empty at seq 0 before a head.
    * A text's is its value as the head renders it and nothing else: its write compiles on the head
    * where it is placed (`Batch.compiled`), so no order is read here.
    */
-  async read(db: QueryCtx["db"], base: Base): Promise<Based> {
-    const doc = await new Fields(db).row(this.field);
+  async read(db: QueryCtx["db"], base: Base, doc: Head | null): Promise<Based> {
     if (doc === null) return Base.empty(this.kind);
+    if (doc.field !== this.field)
+      throw new EmbeddedInvariantError("sequencer: a row's field filed under another's name");
     if (doc.roots !== undefined && Texts.of(this.kind) !== undefined) {
       const roots = decodeRoots(Bytes.of(doc.roots));
       const held = { base: doc.seq, needs: doc.seq, head: doc, token: Hosted.TOKEN };

@@ -463,6 +463,7 @@ export const hosted = query({
     return await Promise.all(
       rows.map(async ({ table, rowId, fields }, at) => {
         const lineage = lineages[at] ?? rowId;
+        const heads = await new Fields(ctx.db).named(table, rowId);
         return {
           table,
           rowId,
@@ -470,7 +471,8 @@ export const hosted = query({
           fields: await Promise.all(
             fields.map(async ({ field, kind }) => {
               const ref = Lineage.ref(table, lineage, field);
-              return { field, ref, base: await new Hosted(ref, kind).read(ctx.db, base) };
+              const head = heads.get(field) ?? null;
+              return { field, ref, base: await new Hosted(ref, kind).read(ctx.db, base, head) };
             }),
           ),
         };

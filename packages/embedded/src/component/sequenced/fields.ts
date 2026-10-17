@@ -18,4 +18,13 @@ export class Fields {
       .withIndex("by_field", (q) => q.eq("field", field))
       .unique();
   }
+
+  /** Every field of a row, by its name there: one index range, whatever the row's fields. */
+  async named(table: string, rowId: string): Promise<Map<string, Head>> {
+    const heads = await this.db
+      .query("heads")
+      .withIndex("by_table_and_rowid_and_name", (q) => q.eq("table", table).eq("rowId", rowId))
+      .collect();
+    return new Map(heads.flatMap((head) => (head.name === undefined ? [] : [[head.name, head]])));
+  }
 }
