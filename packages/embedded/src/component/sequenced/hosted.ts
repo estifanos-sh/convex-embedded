@@ -50,6 +50,13 @@ export class Hosted {
   }
 
   /**
+   * The token of a hosted `B`, which no client hands over: `sequencer.write` takes it only from
+   * `sequencer.hosted`, in the mutation's own transaction, so it is not sealed. Not empty, which
+   * names a field with no head yet (`Base.empty`).
+   */
+  static readonly TOKEN = "hosted";
+
+  /**
    * `B`: the head, which holds every hosted write committed before; empty at seq 0 before a head.
    * A text's is its value as the head renders it and nothing else: its write compiles on the head
    * where it is placed (`Batch.compiled`), so no order is read here.
@@ -59,30 +66,24 @@ export class Hosted {
     if (doc === null) return Base.empty(this.kind);
     if (doc.roots !== undefined && Texts.of(this.kind) !== undefined) {
       const roots = decodeRoots(Bytes.of(doc.roots));
-      let unsealed: Omit<Based, "token">;
-      if (Texts.of(this.kind) === "rich") {
-        // A rich text's marks render by the order's ranks: the order pages each mark's ends
-        // stand in are read.
-        const descent = await Branch.open(
-          new Store(db, this.field, "", doc.seq),
-          roots,
-          { overrides: [], marks: [] },
-          true,
-          new Ids(db, this.field, doc.seq),
-        );
-        unsealed = {
-          base: doc.seq,
-          text: descent.text.render(),
-          marks: (await descent.run((text) => Branch.marks(text))) ?? [],
-          needs: doc.seq,
-        };
-      } else {
+      const held = { base: doc.seq, needs: doc.seq, token: Hosted.TOKEN };
+      if (Texts.of(this.kind) !== "rich") {
         const value = await Texts.value(db, this.field, doc.seq, roots, false);
-        unsealed = { base: doc.seq, text: typeof value === "string" ? value : "", needs: doc.seq };
+        return { ...held, text: typeof value === "string" ? value : "" };
       }
-      return { ...unsealed, token: base.seal(this.writer.bytes, this.field, unsealed) };
+      // A rich text's marks render by the order's ranks: the order pages each mark's ends stand
+      // in are read.
+      const descent = await Branch.open(
+        new Store(db, this.field, "", doc.seq),
+        roots,
+        { overrides: [], marks: [] },
+        true,
+        new Ids(db, this.field, doc.seq),
+      );
+      const marks = (await descent.run((text) => Branch.marks(text))) ?? [];
+      return { ...held, text: descent.text.render(), marks };
     }
-    return await base.read(
+    const read = await base.read(
       this.field,
       this.kind,
       this.writer.bytes,
@@ -91,6 +92,7 @@ export class Hosted {
       undefined,
       true,
     );
+    return { ...read, token: Hosted.TOKEN };
   }
 
   /** Move the writer's admission past `counter` and the scalars it minted. */
@@ -109,21 +111,10 @@ export class Hosted {
    * Place the run's write `written`, compiled against `read`, at the head: nothing when it changes
    * nothing. A `fresh` field, one this transaction started, has no admission row to read.
    */
-  async write(
-    ctx: MutationCtx,
-    base: Base,
-    read: Based,
-    written: Value,
-    fresh: boolean,
-  ): Promise<void> {
-    base.verify(this.writer.bytes, this.field, read);
+  async write(ctx: MutationCtx, read: Based, written: Value, fresh: boolean): Promise<void> {
     const admission = fresh ? null : await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;
     const clock = admission?.clock ?? 0;
-    const write = { field: this.field, kind: this.kind, base: read, written };
-    let changes: Uint8Array;
-    let count: number;
-    let mints: number;
     if (read.text !== undefined) {
       // A text compiles where it is placed, on the head itself: the hosted read loads its value
       // alone, never its order.
@@ -135,29 +126,30 @@ export class Hosted {
         read,
         written,
       );
-      if (minted === undefined) return;
-      await this.#admit(ctx.db, admission, counter, clock + minted);
+      if (minted !== undefined) await this.#admit(ctx.db, admission, counter, clock + minted);
       return;
-    } else {
-      const mint = new Mint(this.writer, clock);
-      const edits = await Compile.field(ctx.db, write, this.writer, mint);
-      Compile.logged(false, edits);
-      changes = resolvedBytes(edits);
-      count = edits.length;
-      mints = mint.clock - clock;
     }
-    if (count === 0) return;
-    await this.#admit(ctx.db, admission, counter, clock + mints);
-    await new Batch(ctx).hosted(this.field, {
-      field: this.field,
-      writer: Bytes.buffer(this.writer.bytes),
-      hex: this.writer.hex,
-      counter,
-      base: read.base,
-      clock,
-      merged: true,
-      changes: Bytes.buffer(changes),
-      pin: read.base,
-    });
+    const write = { field: this.field, kind: this.kind, base: read, written };
+    const mint = new Mint(this.writer, clock);
+    // The placement takes the pages the compile opened, every one the head's version holds.
+    const { edits, pages } = await Compile.field(ctx.db, write, this.writer, mint);
+    Compile.logged(false, edits);
+    if (edits.length === 0) return;
+    await this.#admit(ctx.db, admission, counter, mint.clock);
+    await new Batch(ctx).hosted(
+      this.field,
+      {
+        field: this.field,
+        writer: Bytes.buffer(this.writer.bytes),
+        hex: this.writer.hex,
+        counter,
+        base: read.base,
+        clock,
+        merged: true,
+        changes: Bytes.buffer(resolvedBytes(edits)),
+        pin: read.base,
+      },
+      pages,
+    );
   }
 }

@@ -226,7 +226,7 @@ export class Kinds3 {
     // A divergent run's handler writes its other arguments' mutation of the value its `B` holds.
     let written = rec.written;
     if (this.diverge > 0 && rec.counter % this.diverge === this.diverge - 1) {
-      const held = await Composite.open(
+      const { field: held } = await Composite.open(
         ctx.db,
         FIELD,
         this.kind,

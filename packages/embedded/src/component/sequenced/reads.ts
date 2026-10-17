@@ -120,14 +120,18 @@ export class Reads {
       if (head === null) return Base.empty(kind);
       base = head;
     }
-    return await this.base.read(
-      ref,
-      kind,
+    return this.base.seal(
       this.writer.bytes,
-      base,
-      this.batch,
-      this.span,
-      this.writes.has(ref),
+      ref,
+      await this.base.read(
+        ref,
+        kind,
+        this.writer.bytes,
+        base,
+        this.batch,
+        this.span,
+        this.writes.has(ref),
+      ),
     );
   }
 

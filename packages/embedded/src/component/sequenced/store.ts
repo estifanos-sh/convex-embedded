@@ -75,6 +75,11 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
     private version: number,
     /** The space a fold reads its base's rows from: the shared tree's. */
     private readonly under?: string,
+    /**
+     * Pages a frame carried, by key, which a read takes without a fetch: a row at a key is
+     * written once, so a frame's page is the row's.
+     */
+    private readonly seeded: ReadonlyMap<string, Page> = new Map(),
   ) {}
 
   /** The seq every later write is stamped with. */
@@ -108,7 +113,8 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
    * it names a row of the shared tree it reads over.
    */
   async fetch(key: Key): Promise<Page> {
-    const held = this.#rows.get(key.key)?.page ?? this.#written.get(key.key);
+    const held =
+      this.#rows.get(key.key)?.page ?? this.#written.get(key.key) ?? this.seeded.get(key.key);
     if (held !== undefined) return held;
     const under = key.version < FOLD ? this.under : undefined;
     const own = under === undefined;
@@ -182,7 +188,8 @@ export class Store<D extends QueryCtx["db"] = QueryCtx["db"]> implements Nodes {
   }
 
   read(key: Key): Page {
-    const page = this.#rows.get(key.key)?.page ?? this.#written.get(key.key);
+    const page =
+      this.#rows.get(key.key)?.page ?? this.#written.get(key.key) ?? this.seeded.get(key.key);
     if (page === undefined) throw new Missing(key);
     return page;
   }

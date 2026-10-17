@@ -4,6 +4,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Writer } from "../../sequence/id";
 import { decodeEdits } from "../../sequence/op";
 import type { Kind } from "../../sequence/schema";
+import type { Page } from "../../sequence/v2/store";
 import { Meter } from "../meter";
 import type { Doc, Id, MutationCtx } from "../server";
 import type { Based } from "./answers";
@@ -61,12 +62,12 @@ export class Batch {
    * the field's value (its head row, tree and rendered value) and its own admission row: nothing a
    * push, a pin or a batch's collection writes.
    */
-  async hosted(field: string, record: Placing): Promise<void> {
+  async hosted(field: string, record: Placing, pages?: ReadonlyMap<string, Page>): Promise<void> {
     const writes = new Writes(this.ctx.db);
     const doc = await writes.row(field);
     if (doc === null) throw new EmbeddedInvariantError("sequencer: a hosted write of no field");
     if (Batch.text(doc)) await new Place(this.ctx).hosted(doc, record);
-    else await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], true);
+    else await Composite.place(this.ctx, doc, Batch.#kind(doc), [{ record }], true, pages);
   }
 
   /**

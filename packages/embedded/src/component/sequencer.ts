@@ -445,7 +445,7 @@ export const hosted = query({
   args: { rows: rowsValidator },
   returns: readValidator,
   handler: async (ctx, { rows }) => {
-    const base = await Base.open(ctx.db);
+    const base = new Base(ctx.db, undefined);
     const lineages = await new Lineage(ctx.db).of(
       rows.map(({ table, rowId }) => ({ table, id: rowId })),
     );
@@ -490,7 +490,6 @@ export const write = mutation({
   },
   returns: v.null(),
   handler: async (ctx, { writes }) => {
-    const base = new Base(ctx.db, await Secret.open(ctx.db));
     const fields = new Writes(ctx.db);
     for (const { field, kind, place, base: read, written, search } of writes) {
       // A field the mutation's insert starts is named by the row's fresh id: no head exists yet.
@@ -498,7 +497,6 @@ export const write = mutation({
       else if (read.token === "") await fields.fresh(field, kind, place, search);
       await new Hosted(field, kind).write(
         ctx,
-        base,
         read ?? Base.empty(kind),
         written,
         read === undefined,

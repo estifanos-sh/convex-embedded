@@ -23,6 +23,9 @@ import { Tops } from "./tops";
  */
 export type Batched = ReadonlyMap<string, readonly Folded[]>;
 
+/** A `B` as read, before a device's record's is sealed. */
+export type Unsealed = Omit<Based, "token">;
+
 /**
  * `B` for a record queued for the sequencer (protocol §4.2, §4.4): canonical at its authored base,
  * from the immutable copy (a text's) or bases (any other kind's), and its writer's earlier records
@@ -75,7 +78,12 @@ export class Base {
     return new Base(db, await Secret.find(db));
   }
 
-  seal(writer: Uint8Array, field: string, read: Omit<Based, "token">): string {
+  /** `read` sealed for `writer` and `field`: the `B` a device's record compiles against. */
+  seal(writer: Uint8Array, field: string, read: Unsealed): Based {
+    return { ...read, token: this.#token(writer, field, read) };
+  }
+
+  #token(writer: Uint8Array, field: string, read: Unsealed): string {
     if (this.secret === undefined)
       throw new EmbeddedInvariantError("sequencer: a base sealed before any field");
     const hasher = Hasher.keyed(Keyed.BASE_TOKEN, this.secret)
@@ -104,14 +112,15 @@ export class Base {
    * a field's empty `B` before its head exists (`empty`), which its writer starts.
    */
   verify(writer: Uint8Array, field: string, read: Based): void {
-    if (read.token !== "" && this.seal(writer, field, read) !== read.token)
+    if (read.token !== "" && this.#token(writer, field, read) !== read.token)
       throw new EmbeddedInvariantError("sequencer: a push's base is not the one handed over");
   }
 
   /**
-   * `B` of `field` (of `kind`, a text when absent) at `base`; a pending record of the same batch
-   * is taken from `batch` as it will merge, not read, so a read of a field the batch read before
-   * folds on only the batch-mates since, each as its device authored it on the `B` before it.
+   * `B` of `field` (of `kind`, a text when absent) at `base`, unsealed; a pending record of the
+   * same batch is taken from `batch` as it will merge, not read, so a read of a field the batch
+   * read before folds on only the batch-mates since, each as its device authored it on the `B`
+   * before it.
    */
   async read(
     field: string,
@@ -121,25 +130,19 @@ export class Base {
     batch: Batched,
     span?: Span,
     whole = false,
-  ): Promise<Based> {
-    if (kind === undefined || Texts.of(kind) !== undefined) {
-      // A field's reads share its branch and fold, which a read carries on from the last: reads of
-      // one field run one after another, however its rows' reads overlap.
-      const before = this.#reading.get(field) ?? Promise.resolve();
-      const read = before
-        .catch(() => undefined)
-        .then(async () => await this.#text(field, writer, base, span, batch));
-      this.#reading.set(field, read);
-      const unsealed = await read;
-      return { ...unsealed, token: this.seal(writer, field, unsealed) };
-    }
+  ): Promise<Unsealed> {
+    // A field's reads share its branch and fold, which a read carries on from the last: reads of
+    // one field run one after another, however its rows' reads overlap.
     const before = this.#reading.get(field) ?? Promise.resolve();
     const read = before
       .catch(() => undefined)
-      .then(async () => await this.#field(field, kind, writer, base, span, batch, whole));
+      .then(async () =>
+        kind === undefined || Texts.of(kind) !== undefined
+          ? await this.#text(field, writer, base, span, batch)
+          : await this.#field(field, kind, writer, base, span, batch, whole),
+      );
     this.#reading.set(field, read);
-    const unsealed = await read;
-    return { ...unsealed, token: this.seal(writer, field, unsealed) };
+    return await read;
   }
 
   /**
@@ -154,7 +157,7 @@ export class Base {
     span: Span | undefined,
     batch: Batched,
     whole: boolean,
-  ): Promise<Omit<Based, "token">> {
+  ): Promise<Unsealed> {
     const author = new Writer(writer);
     const composite =
       this.#composites.get(field) ??
@@ -193,7 +196,7 @@ export class Base {
     base: number,
     span: Span | undefined,
     batch: Batched,
-  ): Promise<Omit<Based, "token">> {
+  ): Promise<Unsealed> {
     const author = new Writer(writer);
     const branch =
       this.#branches.get(field) ??

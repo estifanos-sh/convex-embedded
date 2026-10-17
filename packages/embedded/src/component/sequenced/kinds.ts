@@ -2,7 +2,7 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
 import { Aliases } from "../../sequence/v2/aliases";
 import { Field } from "../../sequence/v2/field";
-import type { Key } from "../../sequence/v2/store";
+import type { Key, Page } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { Hashes } from "../../sequence/v2/view";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
@@ -52,8 +52,11 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * container its directory names, each tree a level at a time. Its store holds every page it
    * read, so a write stamped past the version replaces them.
    */
-  async open(version: Version): Promise<{ readonly field: Field; readonly store: Store<D> }> {
-    const { store, roots } = await this.#directory(version);
+  async open(
+    version: Version,
+    pages?: ReadonlyMap<string, Page>,
+  ): Promise<{ readonly field: Field; readonly store: Store<D> }> {
+    const { store, roots } = await this.#directory(version, pages);
     await Kinds.#fetch(
       store,
       roots.flatMap((held) => Store.tops(held)),
@@ -64,8 +67,9 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   /** A version's store with its directory read, and the roots its directory names. */
   async #directory(
     version: Version,
+    pages?: ReadonlyMap<string, Page>,
   ): Promise<{ readonly store: Store<D>; readonly roots: Roots[]; readonly top: Key[] }> {
-    const store = new Store(this.db, this.field, "", version.seq);
+    const store = new Store(this.db, this.field, "", version.seq, undefined, pages);
     store.indexed = false;
     const directory = Field.directory(version.tops);
     const top = directory === undefined ? [] : [directory];

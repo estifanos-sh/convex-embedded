@@ -212,14 +212,17 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     });
   }
 
-  /** The field a frame names: its own pages, and every other page the version's, read whole. */
+  /**
+   * The field a frame names: its own pages, and every other page the version's, read whole; and
+   * the pages the frame carried, by key.
+   */
   static async open<D extends QueryCtx["db"]>(
     this: void,
     db: D,
     name: string,
     kind: Kind,
     frame: Uint8Array,
-  ): Promise<Field> {
+  ): Promise<{ readonly field: Field; readonly pages: ReadonlyMap<string, Page> }> {
     const reader = new Reader(frame);
     const version = Codec.number(reader, "a frame's version");
     const tops = reader.bytes().slice();
@@ -255,14 +258,15 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const directory = Field.directory(tops);
     await fetch(directory === undefined ? [] : [directory]);
     await fetch(Field.roots(nodes, tops).flatMap((held) => Store.tops(held)));
-    return Field.open(kind, nodes, tops);
+    return { field: Field.open(kind, nodes, tops), pages: own };
   }
 
   /**
    * Place `waiting` at `doc`'s head, as many as `meter` leaves room for, each merged on its
    * writer's branch or as its Head; then the drops the floor allows as one entry of the
    * deployment's, the purge, one version, one log page and the head row. A hosted write's record
-   * leaves no queue entry, and moves no floor but by a pass of its own (`Retention.wake`).
+   * leaves no queue entry, and moves no floor but by a pass of its own (`Retention.wake`); the
+   * pages its compile read (`pages`, by key) are not read again.
    */
   static async place(
     this: void,
@@ -271,12 +275,13 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     kind: Kind,
     waiting: readonly Waiting[],
     hosted: boolean,
+    pages?: ReadonlyMap<string, Page>,
   ): Promise<void> {
     const db = ctx.db;
     const meter = new Meter(ctx);
     const kinds = new Kinds(db, doc.field, kind);
     const version = Kinds.head(doc);
-    const opened = await kinds.open(version);
+    const opened = await kinds.open(version, pages);
     const store = opened.store;
     let head = opened.field;
     const before = Rendered.encode(head.value());

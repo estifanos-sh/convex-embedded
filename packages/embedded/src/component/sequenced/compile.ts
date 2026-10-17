@@ -18,7 +18,9 @@ import { Mint } from "../../sequence/v2/mint";
 import { Edit as Edit2 } from "../../sequence/v2/ops";
 import type { QueryCtx } from "../server";
 import type { Based } from "./answers";
+import type { Unsealed } from "./base";
 import { Composite } from "./composite";
+import type { Page } from "../../sequence/v2/store";
 import { Frame } from "./frame";
 import { Bytes } from "./bytes";
 import { type Name, Named } from "./named";
@@ -28,7 +30,7 @@ export interface Written {
   readonly field: string;
   /** The field's kind; a text when absent. */
   readonly kind?: Kind | undefined;
-  readonly base: Based;
+  readonly base: Unsealed;
   readonly written: Value;
 }
 
@@ -106,7 +108,7 @@ export class Compile {
       const text = write.base.text !== undefined;
       const edits = text
         ? await Compile.text(db, write, writer, new Mint(author, from))
-        : await Compile.field(db, write, writer, new Mint(author, from));
+        : (await Compile.field(db, write, writer, new Mint(author, from))).edits;
       Compile.logged(text, edits);
       return Compile.#text(edits);
     };
@@ -218,7 +220,8 @@ export class Compile {
    * A write of a field of any kind but text compiled against its `B` (wave 3, model A): the run's
    * value diffed against `B`'s field by the write law, its positions resolved to ids on the field
    * the token's frame names under the record's writer, minting from `mint`. `B` folds `folded` of
-   * the writer's records, which the record stands after.
+   * the writer's records, which the record stands after. Beside the edits, the pages the frame
+   * carried, by key.
    */
   static async field(
     this: void,
@@ -226,14 +229,14 @@ export class Compile {
     write: Written,
     writer: Writer,
     mint: Mint,
-  ): Promise<Edit2[]> {
+  ): Promise<{ readonly edits: Edit2[]; readonly pages: ReadonlyMap<string, Page> }> {
     const { state, folded, base } = write.base;
     if (write.kind === undefined || state === undefined)
       throw new ConvexError({
         code: "EMBEDDED_INVALID_ARGUMENT",
         message: `the base of ${write.field} holds no field`,
       });
-    const field = await Composite.open(db, write.field, write.kind, Bytes.of(state));
+    const { field, pages } = await Composite.open(db, write.field, write.kind, Bytes.of(state));
     const placing = {
       writer,
       base,
@@ -244,7 +247,7 @@ export class Compile {
     };
     try {
       const changes = Diff.edits(field, write.written, mint.writer, mint.clock);
-      return field.resolve(changes, placing, mint);
+      return { edits: field.resolve(changes, placing, mint), pages };
     } catch (error) {
       if (error instanceof EmbeddedError)
         throw new ConvexError({
