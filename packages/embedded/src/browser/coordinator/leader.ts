@@ -486,8 +486,15 @@ export class Leader {
   ): void {
     this.stopRunnerWatch(runner, request.watchId);
     const key = watchKey(request.name, { ...request.args, __auth: request.auth ?? null });
+    const subscriber: WatchSubscriber = {
+      runner,
+      remoteConfigured: runner.remoteConfigured,
+      watchId: request.watchId,
+    };
+    runner.watches.set(request.watchId, key);
     let watch = this.watches.get(key);
     if (!watch) {
+      // Subscribed before it starts, so its first run already asks the scope it keeps.
       watch = {
         args: request.args,
         auth: request.auth,
@@ -495,21 +502,16 @@ export class Leader {
         hasValue: false,
         name: request.name,
         stop: () => undefined,
-        subscribers: new Map<string, WatchSubscriber>(),
+        subscribers: new Map([[`${runner.id}:${request.watchId}`, subscriber]]),
         value: undefined,
       };
       watch.stop = this.startSharedWatch(watch);
       this.watches.set(key, watch);
+    } else {
+      const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
+      watch.subscribers.set(`${runner.id}:${request.watchId}`, subscriber);
+      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
     }
-    const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
-    const subscriber: WatchSubscriber = {
-      runner,
-      remoteConfigured: runner.remoteConfigured,
-      watchId: request.watchId,
-    };
-    watch.subscribers.set(`${runner.id}:${request.watchId}`, subscriber);
-    if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
-    runner.watches.set(request.watchId, key);
     runner.post({ id: request.id, op: "result" });
     if (watch.hasValue) {
       enqueueWatchUpdate(
@@ -533,8 +535,11 @@ export class Leader {
     const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
     clearPendingWatchUpdate(watch.subscribers.get(subscriberKey));
     watch.subscribers.delete(subscriberKey);
-    if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
-    if (watch.subscribers.size) return;
+    if (watch.subscribers.size) {
+      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
+      return;
+    }
+    // Its stop takes it out of the scope and publishes what moved.
     watch.retiring = hadRemoteSubscriber;
     watch.stop();
     this.watches.delete(key);
