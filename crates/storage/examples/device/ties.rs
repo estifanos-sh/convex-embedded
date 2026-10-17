@@ -21,7 +21,7 @@ const ROWS: usize = 40;
 
 /// Base32 text of `number`'s varint, `internal` and their Fletcher-16 checksum, as convex-backend
 /// `id_v6.rs` spells a document id.
-fn hosted(number: u32, internal: [u8; 16]) -> String {
+pub(crate) fn hosted(number: u32, internal: [u8; 16]) -> String {
     const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
     let mut bytes = Vec::new();
     let mut rest = number;

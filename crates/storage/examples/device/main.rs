@@ -24,6 +24,9 @@
 //! - `ties`: a search over rows equal in score and creation time orders them as Convex does
 //!   (`ties.rs`).
 //!
+//! - `migrate`: a schema change against a populated store, step by step, a power cut after each
+//!   step reopened (`migrate.rs`, `cut.rs`).
+//!
 //! With `RICH=1` the field is a text with marks, and every handler is the kinds harness's rich
 //! application (`apps::mutate`).
 //!
@@ -31,10 +34,12 @@
 
 #[path = "../../../sequence/examples/kinds/apps.rs"]
 mod apps;
+mod cut;
 mod deployment;
 mod device;
 mod kinds;
 mod memory;
+mod migrate;
 mod scale;
 mod ties;
 
@@ -58,7 +63,7 @@ impl Random {
         self.0
     }
 
-    fn below(&mut self, bound: usize) -> usize {
+    pub(crate) fn below(&mut self, bound: usize) -> usize {
         usize::try_from(self.next() % (bound.max(1) as u64)).unwrap_or(0)
     }
 }
@@ -785,6 +790,7 @@ fn main() -> ExitCode {
         "memory" => memory::run(&dir),
         "scale" => scale::run(&dir),
         "ties" => ties::ties(&dir),
+        "migrate" => migrate::run(&dir),
         _ => Err(StorageError::InvalidArgument(format!("no mode {mode}"))),
     };
     match result {

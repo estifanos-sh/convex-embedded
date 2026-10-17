@@ -66,11 +66,13 @@ impl EmbeddedStore {
         Self::open_on(path, selector_key, identity_key, None)
     }
 
-    pub(super) fn open_on(
+    /// [`Self::open`] over the files `io` holds instead of the pool at `path`, which still names
+    /// the store's lease; `None` opens the pool.
+    pub fn open_on(
         path: &str,
         selector_key: &str,
         identity_key: &str,
-        io: Option<Arc<dyn crate::driver::Files>>,
+        io: Option<Arc<dyn lsm::Io>>,
     ) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
@@ -562,7 +564,11 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            keys.tables_drop_except(generation, &[Table::Replicas, Table::RemoteRetiredReplicas]);
+            // The copy wrote the replicas and the field store, whose pending records are unsent
+            // writes no other copy holds.
+            let mut kept = vec![Table::Replicas, Table::RemoteRetiredReplicas];
+            kept.extend(Table::FIELDS);
+            keys.tables_drop_except(generation, &kept);
             keys.documents_drop_generation(generation);
             Ok(())
         })?;

@@ -55,9 +55,6 @@ const SLOTS: usize = 48;
 /// Bytes of engine work one frame of a host's step budget stands for.
 pub(crate) const FRAME: u64 = 2048;
 
-/// The file system a store opens over.
-pub(crate) use lsm::Io as Files;
-
 /// The store over the log-structured engine: typed keyspace work runs inside the open
 /// transaction, or alone in one committed at once.
 pub(crate) struct Driver {
