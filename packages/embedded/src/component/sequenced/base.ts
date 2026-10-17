@@ -1,5 +1,5 @@
-import { convexToJson } from "convex/values";
 import { EmbeddedInvariantError } from "../../lib/error";
+import { Writer as Bytes2 } from "../../lib/writer";
 import { Hasher, Hex } from "../../lib/digest";
 import { Keyed } from "../../lib/domain";
 import { Writer } from "../../sequence/id";
@@ -98,7 +98,9 @@ export class Base {
         .bytes(Bytes.of(read.frame ?? new ArrayBuffer(0)))
         .fixed(Bytes.u64(read.folded ?? 0))
         .fixed(Bytes.u64(read.pin ?? 0))
-        .text(read.marks === undefined ? "" : JSON.stringify(convexToJson(read.marks)));
+        .bytes(
+          Bytes2.encode((out) => (read.marks === undefined ? undefined : out.value(read.marks))),
+        );
     else
       hasher
         .fixed(Uint8Array.of(1))
