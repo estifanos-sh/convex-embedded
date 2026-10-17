@@ -1,7 +1,6 @@
 /// <reference lib="dom" />
 
 import type { EmbeddedConnectionState } from "../../../runtime/connection";
-import { wait } from "../../../lib/time";
 import { SYSTEM_TABLES } from "../../../runtime/rows";
 import { handle } from "../../../runtime/handle";
 import type { Span } from "../../../runtime/trace";
@@ -42,7 +41,6 @@ export class DataTab implements Tab {
   private editError = "";
   private editor: JsonEditor | undefined;
   private generation = 0;
-  private reload: (() => void) | undefined;
   private stops: Array<() => void> = [];
   private readonly list = el("aside", { className: "ce-data-list" });
   private readonly main = el("main", { className: "ce-data-main" });
@@ -74,7 +72,6 @@ export class DataTab implements Tab {
 
   close(): void {
     this.generation += 1;
-    this.reload?.();
     this.editor?.close();
     this.editor = undefined;
     this.sentinels.disconnect();
@@ -115,8 +112,7 @@ export class DataTab implements Tab {
     if (!strings(span.attributes, "tables").includes(loaded.table)) return;
     loaded.stale = true;
     if (!this.active) return;
-    this.reload?.();
-    this.reload = wait(100, () => this.refresh());
+    this.refresh();
   }
 
   /**

@@ -10,8 +10,3 @@ export function getTimerTime(): number {
 export function getWallTime(): number {
   return Date.now();
 }
-
-export function wait(delayMs: number, run: () => void): () => void {
-  const timer = setTimeout(run, delayMs);
-  return () => clearTimeout(timer);
-}

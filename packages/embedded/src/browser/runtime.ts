@@ -12,7 +12,6 @@ import {
 import { LocalRunner, type Runner } from "../runtime/runner";
 import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
 import type { StoreSchema } from "../storage/types";
-import { getTimerTime } from "../lib/time";
 import { record, text } from "../lib/record";
 import { WasmArtifact, type WasmSource } from "./artifact";
 import type { Threads } from "./threads";
@@ -41,7 +40,6 @@ export interface WorkerStorage {
   page?: WorkerPage;
   /** The deployment's URL, the empty one when the page configured none. */
   deployment: string;
-  storageWaitNoticeMs?: number;
   storagePath: string;
   memoryStoragePath?: string;
   wasm?: WasmSource;
@@ -71,8 +69,6 @@ export interface WorkerPage {
   /** Whether any page currently listens to spans; unforwarded spans cost nothing. */
   observed(): boolean;
 }
-
-const STORAGE_WAIT_NOTICE_MS = 3_000;
 
 /** The `runtime.open` milestone each instance phase marks; `degraded` marks itself. */
 const OPEN_EVENT_BY_PHASE: Record<string, string> = {
@@ -205,13 +201,6 @@ export class Worker {
       if (event === undefined) return;
       progress({ name: event, attributes });
     };
-    const openStartedAt = getTimerTime();
-    const slowOpenTimer = setTimeout(() => {
-      progress({
-        name: "degraded",
-        attributes: { kind: "slow-open", waited_ms: getTimerTime() - openStartedAt },
-      });
-    }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS);
     const opfs = options.cell?.opfs ?? new Opfs();
     opfs.debug = phase;
     let store: Store<WasmStore> | undefined;
@@ -272,14 +261,12 @@ export class Worker {
         remote: options.deployment !== "",
         schema: bundle.storeSchema,
       }).open();
-      clearTimeout(slowOpenTimer);
       opening.event("ready");
       trace.close(opening);
       page()?.frame({ local: { durable, status: "ready" } });
       worker = new Worker(trace, options.page, opfs, runner, opened, artifact);
       return worker;
     } catch (error) {
-      clearTimeout(slowOpenTimer);
       opening.event("degraded", {
         kind: storageFault(error) === "corrupt" ? "corrupt" : "failed",
         error: errorMessage(error),

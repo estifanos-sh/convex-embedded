@@ -159,9 +159,10 @@ untyped error carries `// ast-grep-ignore: no-untyped-error` and its reason.
 
 ## 10. Time, hosts, and one implementation
 
-- Read time only through `packages/embedded/src/lib/time.ts` (`getTimerTime`, `getWallTime`,
-  `wait`) (**enforced**: oxlint `no-restricted-properties` on `Date.now` and
-  `performance.timeOrigin`).
+- Read time only through `packages/embedded/src/lib/time.ts` (`getTimerTime`, `getWallTime`)
+  (**enforced**: oxlint `no-restricted-properties` on `Date.now` and `performance.timeOrigin`).
+  A wait ends on its event (a reply, a socket's close, `online`, a lock grant, a message, a store
+  completion), never a timeout, poll, probe or zero-delay yield.
 - Code the Expo host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`
   (**enforced**: `no-array-copy-methods`), no `Blob.arrayBuffer`/`stream`, `Object.groupBy`
   (**enforced**: `no-hermes-gap`).
