@@ -1,10 +1,13 @@
 //! Where a run tree keeps its slots and its index (`Layout`): in containers a clone shares, for a
-//! field's trees: a clone costs one count, and a write copies only the chunk and the element it
-//! changes while another clone still holds them, changing them in place otherwise
-//! (`Arc::make_mut` all the way down).
+//! field's trees: a clone costs one count, and a write copies only the path to the chunk, the
+//! chunk and the element it changes while another clone still holds them, changing them in place
+//! otherwise (`Arc::make_mut` all the way down). The chunks lie in a `Dir`, so the path is a
+//! logarithm of the chunks, never every one.
 
 use std::ops::{Index, IndexMut};
 use std::sync::Arc;
+
+use crate::dir::Dir;
 
 /// A tree's slots, by handle.
 pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> {
@@ -58,18 +61,14 @@ type Chunk<T> = Arc<Vec<T>>;
 /// A vector of slots, each element behind its own count, in chunks behind theirs.
 #[derive(Clone, Debug)]
 pub struct Slots<T> {
-    #[expect(
-        clippy::rc_buffer,
-        reason = "the chunks grow in place while one version holds them, and a clone shares them"
-    )]
-    chunks: Arc<Vec<Chunk<Arc<T>>>>,
+    chunks: Dir<Chunk<Arc<T>>>,
     len: usize,
 }
 
 impl<T> Default for Slots<T> {
     fn default() -> Self {
         Self {
-            chunks: Arc::new(Vec::new()),
+            chunks: Dir::default(),
             len: 0,
         }
     }
@@ -77,12 +76,11 @@ impl<T> Default for Slots<T> {
 
 impl<T: Clone> Slots<T> {
     fn get(&self, index: usize) -> &T {
-        &self.chunks[index / CHUNK][index % CHUNK]
+        &self.chunks.at(index / CHUNK)[index % CHUNK]
     }
 
     fn get_mut(&mut self, index: usize) -> &mut T {
-        let chunks = Arc::make_mut(&mut self.chunks);
-        let chunk = Arc::make_mut(&mut chunks[index / CHUNK]);
+        let chunk = Arc::make_mut(self.chunks.at_mut(index / CHUNK));
         Arc::make_mut(&mut chunk[index % CHUNK])
     }
 }
@@ -99,19 +97,14 @@ impl<T: Clone> Slab<T> for Slots<T> {
     }
 
     fn set(&mut self, index: usize, value: T) {
-        let chunks = Arc::make_mut(&mut self.chunks);
-        let chunk = Arc::make_mut(&mut chunks[index / CHUNK]);
-        chunk[index % CHUNK] = Arc::new(value);
+        Arc::make_mut(self.chunks.at_mut(index / CHUNK))[index % CHUNK] = Arc::new(value);
     }
 
     fn push(&mut self, value: T) -> usize {
-        let chunks = Arc::make_mut(&mut self.chunks);
         if self.len.is_multiple_of(CHUNK) {
-            chunks.push(Arc::new(Vec::new()));
+            self.chunks.push(Arc::new(Vec::new()));
         }
-        if let Some(chunk) = chunks.last_mut() {
-            Arc::make_mut(chunk).push(Arc::new(value));
-        }
+        Arc::make_mut(self.chunks.at_mut(self.len / CHUNK)).push(Arc::new(value));
         self.len += 1;
         self.len - 1
     }
@@ -153,17 +146,13 @@ impl<T: Clone> FromIterator<T> for Slots<T> {
 /// A sorted map, its entries in sorted chunks behind their counts, the chunks in key order.
 #[derive(Clone, Debug)]
 pub struct Sorted<K, V> {
-    #[expect(
-        clippy::rc_buffer,
-        reason = "the chunks grow in place while one version holds them, and a clone shares them"
-    )]
-    chunks: Arc<Vec<Chunk<(K, V)>>>,
+    chunks: Dir<Chunk<(K, V)>>,
 }
 
 impl<K, V> Default for Sorted<K, V> {
     fn default() -> Self {
         Self {
-            chunks: Arc::new(Vec::new()),
+            chunks: Dir::default(),
         }
     }
 }
@@ -173,7 +162,7 @@ impl<K: Ord + Copy, V: Copy> Sorted<K, V> {
     /// first when none is.
     fn chunk(&self, key: &K) -> usize {
         self.chunks
-            .partition_point(|chunk| chunk.first().is_some_and(|entry| entry.0 <= *key))
+            .partition_point(&|chunk| chunk.first().is_some_and(|entry| entry.0 <= *key))
             .saturating_sub(1)
     }
 
@@ -181,10 +170,8 @@ impl<K: Ord + Copy, V: Copy> Sorted<K, V> {
     /// by a binary search.
     pub fn range(&self, low: K, high: K) -> impl DoubleEndedIterator<Item = &(K, V)> + '_ {
         let (first, last) = (self.chunk(&low), self.chunk(&high));
-        self.chunks
-            .get(first..=last)
-            .unwrap_or_default()
-            .iter()
+        (first..=last)
+            .filter_map(|at| self.chunks.get(at))
             .flat_map(move |chunk| {
                 let from = chunk.partition_point(|entry| entry.0 < low);
                 let to = chunk.partition_point(|entry| entry.0 <= high);
@@ -202,9 +189,9 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
     fn below(&self, key: &K) -> Option<(K, V)> {
         let at = self
             .chunks
-            .partition_point(|chunk| chunk.first().is_some_and(|entry| entry.0 <= *key))
+            .partition_point(&|chunk| chunk.first().is_some_and(|entry| entry.0 <= *key))
             .checked_sub(1)?;
-        let chunk = &self.chunks[at];
+        let chunk = self.chunks.get(at)?;
         let index = chunk
             .partition_point(|entry| entry.0 <= *key)
             .checked_sub(1)?;
@@ -213,26 +200,25 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
 
     fn insert(&mut self, key: K, value: V) {
         if self.chunks.is_empty() {
-            Arc::make_mut(&mut self.chunks).push(Arc::new(vec![(key, value)]));
+            self.chunks.push(Arc::new(vec![(key, value)]));
             return;
         }
         let at = self.chunk(&key);
-        let chunks = Arc::make_mut(&mut self.chunks);
-        let chunk = Arc::make_mut(&mut chunks[at]);
+        let chunk = Arc::make_mut(self.chunks.at_mut(at));
         match chunk.binary_search_by(|entry| entry.0.cmp(&key)) {
             Ok(index) => chunk[index].1 = value,
             Err(index) => chunk.insert(index, (key, value)),
         }
         if chunk.len() > 2 * CHUNK {
             let tail = chunk.split_off(CHUNK);
-            chunks.insert(at + 1, Arc::new(tail));
+            self.chunks.insert(at + 1, Arc::new(tail));
         }
     }
 
     fn assign(&mut self, low: &K, high: &K, value: V) {
         let first = self.chunk(low);
         for at in first..self.chunks.len() {
-            let chunk = &self.chunks[at];
+            let chunk = self.chunks.at(at);
             if chunk.first().is_some_and(|entry| entry.0 > *high) {
                 break;
             }
@@ -242,8 +228,7 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
             {
                 continue;
             }
-            let chunks = Arc::make_mut(&mut self.chunks);
-            for entry in Arc::make_mut(&mut chunks[at]) {
+            for entry in Arc::make_mut(self.chunks.at_mut(at)) {
                 if entry.0 >= *low && entry.0 <= *high {
                     entry.1 = value;
                 }
@@ -255,7 +240,7 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
         let first = self.chunk(low);
         let mut at = first;
         while at < self.chunks.len() {
-            let chunk = &self.chunks[at];
+            let chunk = self.chunks.at(at);
             if chunk.first().is_some_and(|entry| entry.0 > *high) {
                 break;
             }
@@ -266,11 +251,10 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
                 at += 1;
                 continue;
             }
-            let chunks = Arc::make_mut(&mut self.chunks);
-            let chunk = Arc::make_mut(&mut chunks[at]);
+            let chunk = Arc::make_mut(self.chunks.at_mut(at));
             chunk.retain(|entry| entry.0 < *low || entry.0 > *high);
             if chunk.is_empty() {
-                chunks.remove(at);
+                self.chunks.remove(at);
             } else {
                 at += 1;
             }

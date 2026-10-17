@@ -10,6 +10,7 @@
 mod claim;
 mod diff;
 mod digest;
+mod dir;
 mod error;
 mod fits;
 mod id;

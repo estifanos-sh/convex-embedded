@@ -5,6 +5,7 @@
  */
 import { Simulation } from "./component";
 import { FanCost } from "./fan";
+import { SlotsCost } from "./slots";
 import { StagedCost } from "./staged";
 import { Race } from "./v2";
 
@@ -50,6 +51,7 @@ export class Scale {
         small: await StagedCost.run(shape, 1_000),
         large: await StagedCost.run(shape, 10_000),
       });
+    gates.push({ name: "clones", small: SlotsCost.run(100_000), large: SlotsCost.run(1_000_000) });
     const lines = gates.map(
       ({ name, small, large }) =>
         `scale ${name}: n=${small} 10n=${large} flat=${large <= 2 * Math.max(small, 1)}`,

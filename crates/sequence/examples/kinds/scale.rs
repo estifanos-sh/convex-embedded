@@ -8,6 +8,8 @@
 //!   marks.
 //! - `scans` (19): a field of `n` list items, each a container, and the passes an answer step runs
 //!   over it (`drops`, `frames`, `expire`, `purge`) once one item has changed.
+//! - `clones` (20): a text `n` long typed apart, cloned and typed into once, counted in the bytes
+//!   it allocates too.
 
 use sequence::v2::{Field, Interval, ListEdit, MarkOp, Op, OpForm, Tag, Text, TextOp};
 use sequence::{Diff, Id, Kind};
@@ -16,11 +18,13 @@ use value::{Object, Value};
 use super::costs::{edit, id, mark, place, typist};
 use super::HEAP;
 
-/// What an operation cost: the order's descents and the allocator's blocks.
+/// What an operation cost: the order's descents and the allocator's blocks, and for a copy the
+/// bytes it allocated.
 #[derive(Clone, Copy, Default)]
 struct Cost {
     reads: u64,
     blocks: u64,
+    bytes: u64,
 }
 
 #[expect(
@@ -100,6 +104,7 @@ fn purge(n: u64) -> Result<Cost, String> {
     Ok(Cost {
         reads: text.order.reads() - before,
         blocks: usage.blocks,
+        bytes: 0,
     })
 }
 
@@ -141,6 +146,7 @@ fn keys(n: u64) -> Result<Cost, String> {
     Ok(Cost {
         reads: reads / 200,
         blocks: blocks / 200,
+        bytes: 0,
     })
 }
 
@@ -224,6 +230,7 @@ fn rich(n: u64) -> Result<Cost, String> {
     Ok(Cost {
         reads: 0,
         blocks: usage.blocks,
+        bytes: 0,
     })
 }
 
@@ -263,19 +270,43 @@ fn scans(n: u64) -> Result<Cost, String> {
     Ok(Cost {
         reads: 0,
         blocks: usage.blocks,
+        bytes: 0,
     })
 }
 
 fn line(name: &str, n: u64, small: Cost, large: Cost) -> String {
-    let flat = large.reads <= 2 * small.reads.max(1) && large.blocks <= 2 * small.blocks.max(1);
+    let flat = large.reads <= 2 * small.reads.max(1)
+        && large.blocks <= 2 * small.blocks.max(1)
+        && large.bytes <= 2 * small.bytes.max(1);
     format!(
-        "scale {name}: n={n} {} reads {} blocks, n={} {} reads {} blocks; flat: {flat}",
+        "scale {name}: n={n} {} reads {} blocks {} bytes, n={} {} reads {} blocks {} bytes; flat: {flat}",
         small.reads,
         small.blocks,
+        small.bytes,
         10 * n,
         large.reads,
-        large.blocks
+        large.blocks,
+        large.bytes
     )
+}
+
+/// A text of `n` characters typed apart, cloned and typed into once: what the clone and the write
+/// copy, the path to what they change and never a table of the text.
+fn clones(n: u64) -> Result<Cost, String> {
+    let mut text = Text::new(0);
+    for at in 0..n {
+        insert(&mut text, 0, at, at + 1)?;
+    }
+    let (usage, typed) = HEAP.measure(|| {
+        let mut copy = text.clone();
+        insert(&mut copy, n / 2, n, n + 1)
+    });
+    typed?;
+    Ok(Cost {
+        reads: 0,
+        blocks: usage.blocks,
+        bytes: usage.allocated,
+    })
 }
 
 pub(crate) fn run() -> Result<Vec<String>, String> {
@@ -284,5 +315,6 @@ pub(crate) fn run() -> Result<Vec<String>, String> {
         line("keys", 20, keys(20)?, keys(200)?),
         line("rich", 20_000, rich(20_000)?, rich(200_000)?),
         line("scans", 600, scans(600)?, scans(6_000)?),
+        line("clones", 100_000, clones(100_000)?, clones(1_000_000)?),
     ])
 }
