@@ -245,9 +245,11 @@ posted to it and not answered settles indeterminate. A store running in memory (
 its bytes in the worker, so its worker is kept through a suspension.
 
 Connection status is one cell, read by `connection.get` and observed by `connection.subscribe`:
-the local runtime's state and replication's, each its own machine. A `ready` local state carries
-`durable`: `false` only where the browser gives no durable storage and the store runs in memory,
-which opens anyway, with no error; the `runtime.open` span names the check that failed and its
+the local runtime's state and replication's, each its own machine. Replication `online` is `idle`
+only while nothing is queued, in flight or owed: a merged record whose entries the feed has not
+brought back holds the replica's next batch, so replication reads `queued` until they land
+(`RemotePending.settlements`). A `ready` local state carries `durable`: `false` only where the
+browser gives no durable storage and the store runs in memory, which opens anyway, with no error; the `runtime.open` span names the check that failed and its
 error. Node, mobile and an OPFS store report `true`. Diagnostics are spans published to
 `trace.subscribe` when they open and close; connection state is never derived from one. A listener
 observes a committed transition and cannot change it by throwing.

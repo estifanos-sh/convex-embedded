@@ -8,6 +8,8 @@ use super::mutation::{CommitResult, Digest};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RemotePending {
     pub mutations: usize,
+    /// One while a record its push answered merged awaits its entries through the feed, which
+    /// holds the replica's next batch (docs/laws/settlement.md), else none.
     pub settlements: usize,
     pub uploads: usize,
 }

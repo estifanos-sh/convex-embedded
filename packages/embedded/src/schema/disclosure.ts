@@ -79,7 +79,9 @@ export class Disclosure {
   /**
    * Runs `pass` with the fields `built` names already built and every other one built from `rows`
    * on first read, again only while a run read a search the store moved under; a pass that throws
-   * after that threw on a read that was never whole.
+   * after that threw on a read that was never whole. With no `rows` (the deployment) a pass ends
+   * at its first read of a field it did not build, whether it threw there or its handler caught
+   * that, and the next builds every field it read: each pass builds more, so the passes end.
    */
   static async run(
     pass: (disclosure: Disclosure) => Promise<unknown>,
@@ -95,7 +97,6 @@ export class Disclosure {
         value = disclosure.#wrapped ? disclosure.#settle(result) : result;
       } catch (error) {
         if (!disclosure.#stale) throw error;
-        continue;
       }
       if (!disclosure.#stale) return { value, disclosure };
       if (rows === undefined) building = Disclosure.#union(building, disclosure.#read);

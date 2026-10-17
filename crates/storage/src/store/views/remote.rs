@@ -304,7 +304,7 @@ impl Pending<'_> {
             let uploads = txn.driver.keys(&mut |keys| keys.upload_count(&identity))?;
             Ok(RemotePending {
                 mutations,
-                settlements: 0,
+                settlements: usize::from(txn.fields_answered()?),
                 uploads,
             })
         })
