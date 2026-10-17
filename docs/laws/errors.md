@@ -21,7 +21,8 @@ deployment settled without applying rejects a same-id retry with its settlement 
 refuse a page (`redacted`) reaches the device only as Convex's production redaction gives it
 (convex-backend `application/src/redaction.rs`, `into_error_payload`): every error's message
 reads `[Request ID: <id>] Server Error` (a query, which cannot read its request's id, `Server
-Error`), a `ConvexError` alone keeping its data beside it and any other error none, while the
+Error`), a `ConvexError` alone keeping its data beside it (an `EmbeddedError` the data of the
+`ConvexError` it is hosted as) and any other error none, while the
 deployment's log keeps it whole. A replay settled
 `EMBEDDED_REJECTED` because its handler threw a `ConvexError` carries that error's data in its
 settlement (`error.data`), as Convex sends a client `errorData`; the device keeps it on the
@@ -29,7 +30,9 @@ mutation's receipt beside its code, and the `EmbeddedError` a replay of the id f
 it as `data`, the value a Convex client reads as `ConvexError.data`. It stays a Convex value
 inside the system and is JSON only on the Convex wire. No other code carries data. A function cannot learn whether its
 deployment redacts, so every deployment does. `lib/error.ts` is the one place that constructs an `Error`; `vp run shape` refuses one
-anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`). Beside the runtime,
+anywhere else in the package (`.ast-grep/rules/no-untyped-error.yml`) but at a site that rebuilds
+an application's own error crossing a boundary, or source that imports nothing, which carries
+`// ast-grep-ignore: no-untyped-error` and its reason. Beside the runtime,
 storage, replication and settlement codes, three name who is at fault:
 
 - `EMBEDDED_INVALID_ARGUMENT`: input a developer passed that the API does not accept — a missing
