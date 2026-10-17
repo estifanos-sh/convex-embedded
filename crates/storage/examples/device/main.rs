@@ -13,8 +13,8 @@
 //!   it settles Head; with `EMPTY=n`, every `n`-th record's push answers merged and the deployment
 //!   then writes its Head with no changes.
 //! - `crash` (G10): a crash image of the device's store after every store operation, reopened.
-//! - `kinds`, `kinds-crash`, `kinds-cost`: the same gates and costs for every other kind
-//!   (`kinds.rs`).
+//! - `kinds`, `kinds-crash`, `kinds-cost`, `kinds-memory`: the same gates, costs and memory for
+//!   every other kind (`kinds.rs`).
 //! - `cost`: a keystroke's allocations and time in the store's write, typing at a caret, at a
 //!   text's length, its marks (`RICH=1`) and with that many records pending.
 //!
@@ -777,6 +777,7 @@ fn main() -> ExitCode {
         "kinds" => kinds::kinds(&dir),
         "kinds-crash" => kinds::crashes(&dir),
         "kinds-cost" => kinds::costs(&dir),
+        "kinds-memory" => kinds::memory(&dir),
         "cost" => [
             ((1_000, 20), 0),
             ((10_000, 20), 0),

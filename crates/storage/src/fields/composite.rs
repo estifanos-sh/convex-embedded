@@ -178,6 +178,13 @@ impl Composite {
     /// later record's `B`. A record whose edits name what the overlay does not hold stood on a
     /// record that left; it stays out.
     fn refold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
+        // A clone keeps the digests its source holds, so the canonical version is hashed before
+        // it is cloned: an answer's root check and the overlay then hash each page once, where a
+        // clone of an unhashed version left the overlay and the canonical version to hash the same
+        // pages apart.
+        self.canonical
+            .root(&mut Hashes::default())
+            .map_err(engine)?;
         self.overlay = self.canonical.clone();
         self.tip = None;
         let Some(writer) = writer else {
