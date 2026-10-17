@@ -114,7 +114,8 @@ branch never loads below the floor: a writer's entry standing on an older base, 
 pin was released or never landed, stands on the floor's state, so a device naming its pending
 records wrongly changes only its own outcome, never what the sequencer can place. A snapshot hold
 (`snapshots`) pins its version's rows, and is ended by an event, never a timer: its device's
-`close`, its next `open`, or a reset.
+`close`, its next `open`, a reset, or its replica's retirement, which releases its holds with its
+pins (`sequencer.unpin`, a slice at a time).
 
 The device holds one lineage per field (`crates/storage/src/fields`): its canonical version, the
 shared tree its feed builds with its replica's own unexpired overrides and marks, verified per answer

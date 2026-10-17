@@ -184,9 +184,9 @@ export const rotate = mutation({
 });
 
 /**
- * Removes a replica a cleared store left: its pages and holders, and its pins (`sequencer.unpin`),
- * in slices. It never pushes again, so nothing else would release a pin that holds a field's
- * floor.
+ * Removes a replica a cleared store left: its pages and holders, and its pins and snapshot holds
+ * (`sequencer.unpin`), in slices. It never pushes again, so nothing else would release a pin or a
+ * hold that keeps a field's floor.
  */
 export const remove = mutation({
   args: { identity: v.optional(v.string()), replicaId: v.string() },

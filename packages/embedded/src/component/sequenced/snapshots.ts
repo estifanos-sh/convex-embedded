@@ -1,6 +1,9 @@
+import type { Meter } from "../meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { Capabilities } from "./capabilities";
+import { Detached } from "./detached";
 import type { Head } from "./fields";
+import { Retention } from "./retention";
 
 /**
  * The snapshot holds a device pages through (docs/laws/pages.md), each under its own capability:
@@ -35,7 +38,7 @@ export class Snapshots {
   ): Promise<Id<"snapshots">> {
     const earlier = await db
       .query("snapshots")
-      .withIndex("by_field_and_writer", (q) => q.eq("field", doc.field).eq("writer", writer))
+      .withIndex("by_writer_and_field", (q) => q.eq("writer", writer).eq("field", doc.field))
       .unique();
     if (earlier !== null) await db.delete(earlier._id);
     return await db.insert("snapshots", {
@@ -46,5 +49,35 @@ export class Snapshots {
       ...(doc.tops === undefined ? {} : { tops: doc.tops }),
       count: doc.count,
     });
+  }
+
+  /**
+   * Release as many of `writer`'s holds as `meter` leaves room for, a replica that will never
+   * open or close one again, waking each field whose collection waits on them; whether more
+   * remain.
+   */
+  static async release(
+    this: void,
+    ctx: MutationCtx,
+    writer: string,
+    meter: Meter,
+  ): Promise<boolean> {
+    const room = await meter.room(Number.POSITIVE_INFINITY);
+    const held = await ctx.db
+      .query("snapshots")
+      .withIndex("by_writer_and_field", (q) => q.eq("writer", writer))
+      .take(room);
+    const detached = new Detached(ctx);
+    await Promise.all(
+      held.map(async (hold) => {
+        await ctx.db.delete(hold._id);
+        await detached.wake(hold.field);
+      }),
+    );
+    await Retention.wake(
+      ctx,
+      held.map((hold) => hold.field),
+    );
+    return room > 0 && held.length === room;
   }
 }

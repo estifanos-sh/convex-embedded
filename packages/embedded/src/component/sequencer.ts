@@ -432,16 +432,20 @@ export const collect = internalMutation({
 });
 
 /**
- * Release every pin of a replica that will never push again: one a push of which was reclaimed
- * (`EMBEDDED_REPLAY_RECLAIMED`), or one its device retired (a cleared store, whose removal `rows`
- * takes). Its device's fresh replica pins what it holds again. A slice the meter allows at a time.
+ * Release every pin and snapshot hold of a replica that will never push again: one a push of
+ * which was reclaimed (`EMBEDDED_REPLAY_RECLAIMED`), or one its device retired (a cleared store,
+ * whose removal `rows` takes). Its device's fresh replica pins what it holds again. A slice the
+ * meter allows at a time, the pins first.
  */
 export const unpin = mutation({
   args: { replicaId: v.string() },
   returns: v.null(),
   handler: async (ctx, { replicaId }) => {
-    if (await Pins.release(ctx, Writer.replica(replicaId).hex, new Meter(ctx)))
-      await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId });
+    const writer = Writer.replica(replicaId).hex;
+    const meter = new Meter(ctx);
+    const more =
+      (await Pins.release(ctx, writer, meter)) || (await Snapshots.release(ctx, writer, meter));
+    if (more) await ctx.scheduler.runAfter(0, api.sequencer.unpin, { replicaId });
     return null;
   },
 });

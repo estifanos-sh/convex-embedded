@@ -282,7 +282,7 @@ export default defineSchema({
     tops: v.optional(v.bytes()),
     count: v.number(),
   })
-    .index("by_field_and_writer", ["field", "writer"])
+    .index("by_writer_and_field", ["writer", "field"])
     .index("by_field_and_seq", ["field", "seq"]),
   /**
    * The log as immutable pages, one a sequencer batch: the entries it placed, seqs `first` through
