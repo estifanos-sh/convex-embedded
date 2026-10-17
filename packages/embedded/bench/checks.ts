@@ -47,7 +47,7 @@ import { Verdict } from "./verdict";
  *   timed from its return until every device agrees.
  * - `drain-text`: `drain` on the notes' plain text: the field's floor passes the returning device's
  *   base while it is away (its pins released), so its records stand on the oldest version the
- *   field keeps, merging where their id-form writes mean the same there and Heading otherwise.
+ *   field keeps, where every one of them is an intended Head.
  * - `late`: one device whose store first opens with no deployment URL: it inserts its note and
  *   types into it offline, then starts replicating, and every keystroke reaches the deployment.
  * - `hosted`: two devices type while the deployment types too, through the same replicated
@@ -182,6 +182,8 @@ const spec: Spec | undefined =
         notes: Number(spread[2] ?? 1),
         into: (device) => [device % Number(spread[2] ?? 1)],
       };
+/** The device that comes back: drain's second, which goes offline first, and late's only one. */
+const returning = spec?.late === true ? 0 : 1;
 /** The field a check's keystrokes, reads and archives name: the plain text where its spec says. */
 const on: Record<string, boolean> = spec?.plain === true ? { plain: true } : {};
 if (url === undefined || spec === undefined)
@@ -263,6 +265,8 @@ type Report =
       born: [number, number][];
       removed: number[];
       shouted: number[];
+      /** The records meant to settle as Heads. */
+      heads: number[];
       failed: number[];
       local: number[];
       errors: string[];
@@ -459,10 +463,15 @@ async function device(index: number): Promise<void> {
     const born: [number, number][] = [];
     const removed: number[] = [];
     const shouted: number[] = [];
+    const heads: number[] = [];
     const failed: number[] = [];
     const local: number[] = [];
     const errors: string[] = [];
     let reopened = 0;
+    // drain-text's returning device's first record names ids the floor's version no longer holds,
+    // and each later one stands on its own Head'ed predecessors, whose ids the deployment minted:
+    // every one Heads ("Merge" in docs/laws/fields.md).
+    const heading = spec!.plain === true && index === returning;
     const rate = 5 + pick(300) / 100;
     const cursors = new Map(into.map((note) => [note, pick(len(note))]));
     let due = startedAt;
@@ -522,8 +531,9 @@ async function device(index: number): Promise<void> {
               : "type";
       if (!back) born.push([record, arrived]);
       if (mode === "shout") shouted.push(record);
+      if (mode === "shout" || heading) heads.push(record);
       if (mode === "fail") failed.push(record);
-      if (mode === "shout" || mode === "fail") intended.add(record);
+      if (mode === "shout" || mode === "fail" || heading) intended.add(record);
       typed.push(
         replica
           .mutation(edit, {
@@ -554,7 +564,7 @@ async function device(index: number): Promise<void> {
       cursors.set(note, cursor + (back ? -1 : 1));
     }
     await Promise.all(typed);
-    send({ done: "typed", born, removed, shouted, failed, local, errors, reopened });
+    send({ done: "typed", born, removed, shouted, heads, failed, local, errors, reopened });
   };
   /** What the device holds, read from its store alone, and its archives against its images. */
   const show = async () => {
@@ -817,6 +827,7 @@ async function parent(): Promise<void> {
       born,
       removed,
       shouted: [],
+      heads: [],
       failed: [],
       local: [],
       errors,
@@ -827,12 +838,10 @@ async function parent(): Promise<void> {
   stage.at = "open";
   await all("ready");
   const extra: Record<string, unknown> = {};
-  // The device that comes back: drain's second, which goes offline first, and late's only one.
-  const returning = spec!.late ? [0] : [1];
   let offline: Extract<Report, { done: "offline" }>[] = [];
   if (spec!.drain) {
-    send({ go: "offline" }, returning);
-    offline = await all("offline", returning);
+    send({ go: "offline" }, [returning]);
+    offline = await all("offline", [returning]);
   }
   // drain-text's returning device must stand on a base the field collects while it is away: its
   // pins are released, as a reclaim of its writer releases them, and each of these writes
@@ -879,8 +888,8 @@ async function parent(): Promise<void> {
   if (spec!.drain || spec!.late) {
     stage.at = "drain";
     started = now();
-    send({ go: "online" }, returning);
-    await all("online", returning);
+    send({ go: "online" }, [returning]);
+    await all("online", [returning]);
     extra.drainOnlineMs = now() - started;
   }
   stage.at = "settle";
@@ -998,6 +1007,7 @@ async function parent(): Promise<void> {
   const kept = new Set(shown.flatMap((report) => report.kept));
   const struck = new Set(shown.flatMap((report) => report.struck));
   const shouted = new Set(typed.flatMap((report) => report.shouted));
+  const heads = new Set(typed.flatMap((report) => report.heads));
   const failed = new Set(typed.flatMap((report) => report.failed));
   const outcomes = {
     typed: { merge: 0, head: 0, removed: 0, archived: 0, gone: 0 },
@@ -1026,12 +1036,12 @@ async function parent(): Promise<void> {
     }
   const lost = outcomes.typed.gone + outcomes.shout.gone + outcomes.fail.gone;
   const happened = {
-    heads: [...shouted].filter((record) => struck.has(record)).length,
+    heads: [...heads].filter((record) => struck.has(record)).length,
     rejected: [...failed].filter((record) => struck.has(record)).length,
   };
   const records = typed.reduce((sum, report) => sum + report.local.length, 0);
   const unintended = [...struck].filter(
-    (record) => !shouted.has(record) && !failed.has(record),
+    (record) => !heads.has(record) && !failed.has(record),
   ).length;
   const cascade = {
     count: unintended,
@@ -1080,9 +1090,9 @@ async function parent(): Promise<void> {
     ]),
     // A Head and a rejection each archive the device's version: an intended one that archived
     // nothing never happened.
-    ...(happened.heads === shouted.size
+    ...(happened.heads === heads.size
       ? []
-      : [`${shouted.size - happened.heads} of ${shouted.size} intended Heads never happened`]),
+      : [`${heads.size - happened.heads} of ${heads.size} intended Heads never happened`]),
     ...(happened.rejected === failed.size
       ? []
       : [
@@ -1148,7 +1158,7 @@ async function parent(): Promise<void> {
       outcomes,
       lost,
       ...(gone.length === 0 ? {} : { gone: gone.slice(0, 10) }),
-      intended: { heads: shouted.size, rejected: failed.size },
+      intended: { heads: heads.size, rejected: failed.size },
       happened,
       cascade,
       devices: checks,

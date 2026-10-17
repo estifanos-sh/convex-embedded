@@ -227,9 +227,9 @@ spend a push's read budget), `install` (a device reopening its store every 25 ke
 (one device across two notes), `drain` (one device offline for `--operations` writes while another
 types, timed from its return), `drain-text` (`drain` on a plain text, the returning device's pins
 released, so the field's floor passes its base while it is away, `sequencer:stats` witnessing it;
-its records stand on the oldest version kept, merging where their id-form writes mean the same there
-and Heading otherwise), `late` (a device whose store first opens with no deployment URL inserts its
-note and types into it, then starts replicating), `hosted` (two devices type while the deployment
+its records stand on the oldest version kept, where every one is an intended Head), `late` (a
+device whose store first opens with no deployment URL inserts its note and types into it, then
+starts replicating), `hosted` (two devices type while the deployment
 types through the same mutation, run by no device), `kinds`
 (`crates/sequence/examples/kinds/apps.rs`'s edit mix on a row of every kind), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
