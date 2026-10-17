@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::v2::lane::Lane;
+use sequence::v2::rope::Rope;
 use sequence::v2::{Hashes, Mint, OpForm, Placing, Roots, Tag, Text, FOLD};
 use sequence::{v2, Diff, Entry, Kind, Own, Writer};
 use value::Value;
@@ -74,49 +75,6 @@ pub(crate) struct Shared {
 fn index(text: &mut Text) -> Result<(), StorageError> {
     (text.overrides, text.marks) = Lane::indexed(&text.order).map_err(engine)?;
     Ok(())
-}
-
-/// The window an edit from `before` to `after` changed, widened over the alphanumeric characters
-/// beside it, so its tokens are the same whatever lies outside it.
-fn window(before: &str, after: &str) -> Option<(String, String)> {
-    let prefix = before
-        .char_indices()
-        .zip(after.chars())
-        .find(|((_, old), new)| old != new)
-        .map_or_else(|| before.len().min(after.len()), |((at, _), _)| at);
-    let room = before.len().min(after.len()) - prefix;
-    let suffix = before
-        .bytes()
-        .rev()
-        .zip(after.bytes().rev())
-        .take(room)
-        .take_while(|(old, new)| old == new)
-        .count();
-    let mut suffix = suffix;
-    while !before.is_char_boundary(before.len() - suffix)
-        || !after.is_char_boundary(after.len() - suffix)
-    {
-        suffix -= 1;
-    }
-    if prefix == before.len() && prefix == after.len() {
-        return None;
-    }
-    let from = before[..prefix]
-        .char_indices()
-        .rev()
-        .take_while(|(_, ch)| ch.is_alphanumeric())
-        .last()
-        .map_or(prefix, |(at, _)| at);
-    let tail = &before[before.len() - suffix..];
-    let widen = tail
-        .char_indices()
-        .find(|(_, ch)| !ch.is_alphanumeric())
-        .map_or(tail.len(), |(at, _)| at);
-    let to = |text: &str| text.len() - suffix + widen;
-    Some((
-        before[from..to(before)].to_owned(),
-        after[from..to(after)].to_owned(),
-    ))
 }
 
 impl Shared {
@@ -209,26 +167,47 @@ impl Shared {
         let Some(writer) = writer else {
             return Ok(());
         };
-        let mut tip = None;
+        // Each record is placed on the overlay itself until one does not hold: the overlay is
+        // then folded again without it, and every later record placed on a copy it can drop.
+        let mut placed = Vec::new();
+        let mut careful = false;
         for (counter, held) in self.records.all() {
             if !held.pending() {
                 continue;
             }
-            let mut next = self.overlay.clone();
-            match Self::place(
-                &mut next,
-                &held.resolved,
-                &Self::placing(writer, counter, held),
-            ) {
-                Ok(_) => {
+            let placing = Self::placing(writer, counter, held);
+            let outcome = if careful {
+                let mut next = self.overlay.clone();
+                let outcome = Self::place(&mut next, &held.resolved, &placing);
+                if outcome.is_ok() {
                     self.overlay = next;
-                    tip = (held.authored == self.meta.version).then_some(counter);
                 }
-                Err(sequence::Error::Mismatch(_)) => tip = None,
+                outcome
+            } else {
+                Self::place(&mut self.overlay, &held.resolved, &placing)
+            };
+            match outcome {
+                Ok(_) => {
+                    placed.push(counter);
+                    self.tip = (held.authored == self.meta.version).then_some(counter);
+                }
+                Err(sequence::Error::Mismatch(_)) => {
+                    self.tip = None;
+                    if !careful {
+                        careful = true;
+                        self.overlay = self.canonical.clone();
+                        for at in &placed {
+                            if let Some(held) = self.records.pending(*at) {
+                                let placing = Self::placing(writer, *at, held);
+                                Self::place(&mut self.overlay, &held.resolved, &placing)
+                                    .map_err(engine)?;
+                            }
+                        }
+                    }
+                }
                 Err(error) => return Err(engine(error)),
             }
         }
-        self.tip = tip;
         Ok(())
     }
 
@@ -417,15 +396,20 @@ impl Shared {
         self.canonical.value().map_err(engine)
     }
 
-    /// The text the overlay renders, which a search index reads.
-    pub(crate) fn rendered(&self) -> Result<String, StorageError> {
-        self.overlay.render().map_err(engine)
+    /// The text the overlay renders, as a version a clone shares: what a search index compares
+    /// the text an operation leaves against.
+    pub(crate) fn rendered(&self) -> Rope {
+        self.overlay.content().clone()
     }
 
-    /// What the rendered text did between `before` and now, for a search index over it.
-    pub(crate) fn moved(&self, before: Option<&str>) -> Option<Moved> {
-        let after = self.overlay.render().ok()?;
-        let window = window(before?, &after)?;
+    /// What the rendered text did since `before`, for a search index over it: the window that
+    /// tells them apart, widened over the alphanumeric scalars beside it, so its tokens are the
+    /// same whatever lies outside it.
+    pub(crate) fn moved(&self, before: Option<&Rope>) -> Option<Moved> {
+        let window = self
+            .overlay
+            .content()
+            .window(before?, &|scalar| scalar.is_alphanumeric())?;
         Some(Moved::Edits(vec![window]))
     }
 
@@ -462,6 +446,7 @@ impl Shared {
             }
             Value::String(written) => {
                 Diff::text_changes((self.overlay.chunks(), self.overlay.chunks_rev()), written)
+                    .map_err(engine)?
             }
             _ => {
                 return Err(StorageError::InvalidArgument(
@@ -628,12 +613,8 @@ impl Shared {
     /// floor (§3.5).
     fn floor(&self) -> u64 {
         self.records
-            .all()
-            .filter(|(_, held)| held.pending())
-            .map(|(_, held)| held.pin)
-            .min()
-            .unwrap_or(self.meta.seq)
-            .min(self.meta.seq)
+            .floor()
+            .map_or(self.meta.seq, |pin| pin.min(self.meta.seq))
     }
 
     /// The pin this replica's records hold the field at (§8.1): the lowest base a pending
@@ -641,12 +622,7 @@ impl Shared {
     /// placed past it can still decide where a pending record's fold sits, so it stays on both
     /// sides; one at or below it decides nothing any pending or later record reads (§3.5).
     pub(crate) fn pin(&self) -> u64 {
-        self.records
-            .all()
-            .filter(|(_, held)| held.pending())
-            .map(|(_, held)| held.pin)
-            .min()
-            .unwrap_or(self.meta.seq)
+        self.records.floor().unwrap_or(self.meta.seq)
     }
 
     /// Write the canonical version's changed pages at the field's next version and its tops to
@@ -708,6 +684,7 @@ impl Shared {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
+        let shown = self.overlay.root(&mut Hashes::default()).map_err(engine)?;
         let mut step = Step {
             author,
             ..Step::default()
@@ -722,12 +699,11 @@ impl Shared {
                     answer: entry.seq,
                 });
             }
-            let placed = match self.entry(author, entry, heads, (&mut own, &mut step.items)) {
-                Ok(()) => Ok(()),
+            match self.entry(author, entry, heads, (&mut own, &mut step.items)) {
+                Ok(()) => {}
                 Err(sequence::Error::Mismatch(what)) => return Ok(Fed::Mismatch(what)),
-                Err(error) => Err(engine(error)),
-            };
-            placed?;
+                Err(error) => return Err(engine(error)),
+            }
             self.meta.seq = entry.seq;
             root = Some(entry.root);
         }
@@ -738,6 +714,7 @@ impl Shared {
                 seq,
                 own,
                 archived: crate::types::AuthoritativeApplyResult::default(),
+                moved: false,
             });
         };
         let Some(root) = root else {
@@ -769,10 +746,12 @@ impl Shared {
         self.step(keys, prefix, staged, &step)?;
         self.prune(prefix, staged);
         self.fold(author)?;
+        let moved = self.overlay.root(&mut Hashes::default()).map_err(engine)? != shown;
         Ok(Fed::Applied {
             seq,
             own,
             archived: crate::types::AuthoritativeApplyResult::default(),
+            moved,
         })
     }
 
@@ -793,9 +772,6 @@ impl Shared {
         heads: &BTreeMap<u64, Own>,
         (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
-        if entry.resolved.is_empty() && !entry.ops.is_empty() {
-            return Err(sequence::Error::mismatch("an entry a text does not hold"));
-        }
         let Some(writer) = author else {
             return self.apply(entry, entry.head_of.map(|(of, _)| of), items);
         };
@@ -959,6 +935,7 @@ impl Shared {
             }
             Err(error) => return Err(engine(error)),
         };
+        text.rehash();
         if text.root(&mut Hashes::default()).map_err(engine)? != root {
             prefix.clear(next, staged);
             return Ok(Err("the snapshot's root".to_owned()));

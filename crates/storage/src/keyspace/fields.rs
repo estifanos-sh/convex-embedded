@@ -83,16 +83,24 @@ impl Keys<'_> {
         Ok(held)
     }
 
+    /// A field's prefixes: one place under each of its tables, the names it spells looked up
+    /// once.
     pub(crate) fn field_prefix(&self, place: Place<'_>) -> Result<Prefix, StorageError> {
-        let at =
-            |table| -> Result<Vec<u8>, StorageError> { Ok(self.place(table, place)?.into_bytes()) };
+        let meta = self.place(Table::FieldMeta, place)?.into_bytes();
+        let head = self.table(Table::FieldMeta).into_bytes().len();
+        let tail = meta.get(head..).unwrap_or_default();
+        let at = |table| {
+            let mut key = self.table(table).into_bytes();
+            key.extend_from_slice(tail);
+            key
+        };
         Ok(Prefix {
-            meta: at(Table::FieldMeta)?,
-            order: at(Table::FieldOrder)?,
-            view: at(Table::FieldView)?,
-            gone: at(Table::FieldGone)?,
-            pending: at(Table::FieldPending)?,
-            steps: at(Table::FieldSteps)?,
+            order: at(Table::FieldOrder),
+            view: at(Table::FieldView),
+            gone: at(Table::FieldGone),
+            pending: at(Table::FieldPending),
+            steps: at(Table::FieldSteps),
+            meta,
         })
     }
 
@@ -152,6 +160,8 @@ impl Keys<'_> {
         Ok(())
     }
 
+    /// Deletes record `counter`. The oldest one going moves the replica's `low` past it to the
+    /// next it holds, so no listing walks over the records already gone.
     pub(crate) fn field_record_delete(
         &mut self,
         identity: &str,
@@ -159,10 +169,14 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let key = self.field_record_key(identity, counter)?;
         self.delete(key);
+        let mut replica = self.field_replica_read(identity)?;
+        if replica.low == counter {
+            replica.low = self.field_record_first(identity)?.unwrap_or(counter + 1);
+            self.field_replica_write(identity, &replica)?;
+        }
         Ok(())
     }
 
-    /// Every record the replica holds unresolved from counter `from` on, oldest first.
     /// The counter of the oldest record the replica holds unresolved.
     pub(crate) fn field_record_first(&self, identity: &str) -> Result<Option<u64>, StorageError> {
         let prefix = self.scoped(Table::FieldRecords, identity)?;
@@ -184,10 +198,22 @@ impl Keys<'_> {
         Ok(first)
     }
 
+    /// Every record the replica holds unresolved from counter `from` on, oldest first.
     pub(crate) fn field_records(
         &self,
         identity: &str,
         from: u64,
+    ) -> Result<Vec<Unsent>, StorageError> {
+        self.field_records_through(identity, from, usize::MAX)
+    }
+
+    /// At most `limit` of the records the replica holds unresolved from counter `from` on,
+    /// oldest first.
+    pub(crate) fn field_records_through(
+        &self,
+        identity: &str,
+        from: u64,
+        limit: usize,
     ) -> Result<Vec<Unsent>, StorageError> {
         let prefix = self.scoped(Table::FieldRecords, identity)?;
         let from = from.max(self.field_replica_read(identity)?.low);
@@ -198,7 +224,7 @@ impl Keys<'_> {
             std::ops::Bound::Included(low.as_slice()),
             std::ops::Bound::Excluded(prefix.end().as_slice()),
             lsm::Order::Asc,
-            usize::MAX,
+            limit,
             &mut |_, value| match Unsent::decode(value) {
                 Ok(unsent) => records.push(unsent),
                 Err(refusal) => failed = Some(corrupt("a record", &refusal)),

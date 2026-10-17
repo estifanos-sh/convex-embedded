@@ -594,7 +594,7 @@ impl Txn<'_> {
             .collect();
         *self.store().tables.lock() = tables;
         let high = self.creation_time_high()?;
-        self.store().clock.lock().observe(high);
+        Self::seed(&mut self.store().clock.lock(), high);
         Ok(())
     }
 
@@ -654,6 +654,13 @@ impl Txn<'_> {
         if value > *pending {
             *pending = value;
         }
+    }
+
+    /// Seeds the clock with `high`, which the creation-time floor already holds durably, so the
+    /// next commit does not write it again.
+    pub(super) fn seed(clock: &mut Clock, high: f64) {
+        clock.observe(high);
+        clock.mark(high);
     }
 
     pub(super) fn creation_time_high(&self) -> Result<f64, StorageError> {

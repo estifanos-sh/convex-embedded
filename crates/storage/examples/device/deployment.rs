@@ -324,6 +324,7 @@ impl Deployment {
                     ),
                     &intent.apply(&shown),
                 )
+                .unwrap_or_default()
             };
             let placing = Placing {
                 writer,
@@ -397,7 +398,6 @@ impl Deployment {
                 counter,
                 head_of: None,
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: ops,
             }
         } else {
@@ -428,7 +428,6 @@ impl Deployment {
                 counter: 0,
                 head_of: Some((writer, counter)),
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: ops,
             }
         };
@@ -619,7 +618,6 @@ impl Deployment {
                 counter: 0,
                 head_of: None,
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: vec![v2::Op {
                     path: Vec::new(),
                     form: OpForm::Drop(drops),

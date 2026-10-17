@@ -39,7 +39,6 @@ export class Rows {
       counter: 0,
       headOf,
       root: undefined,
-      ops: [],
       resolved: [],
     });
     return {
@@ -63,7 +62,6 @@ export class Rows {
       counter: 0,
       headOf: undefined,
       root: undefined,
-      ops: [],
       resolved: [...ops],
     });
     return {

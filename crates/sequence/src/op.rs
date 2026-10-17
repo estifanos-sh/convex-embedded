@@ -153,78 +153,6 @@ pub struct Record {
     pub fields: Vec<Write>,
 }
 
-/// One canonical op, checked against the ids it expects before it applies.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Op {
-    Insert {
-        rank: u32,
-        left: Option<Id>,
-        first: Id,
-        text: String,
-    },
-    Delete {
-        rank: u32,
-        len: u32,
-        first: Id,
-    },
-    /// Marks the visible run `[rank, rank + len)`.
-    Mark {
-        rank: u32,
-        len: u32,
-        key: String,
-        value: Option<Value>,
-        first: Id,
-        last: Id,
-    },
-    /// Items placed at `rank` under `parent`: fresh ones with their value, and an existing one
-    /// (a move's or a repair's placement) with none.
-    Place {
-        parent: Option<Id>,
-        rank: u32,
-        left: Option<Id>,
-        items: Vec<(Id, Option<Value>)>,
-    },
-    /// Placements taken out at `rank` under `parent`: retractions (a tree node's subtree with
-    /// it), or a move's source or a superseded placement.
-    Unplace {
-        parent: Option<Id>,
-        rank: u32,
-        len: u32,
-        first: Id,
-        retract: bool,
-    },
-    Assign {
-        key: String,
-        value: Value,
-    },
-    Unset {
-        key: String,
-    },
-    Add {
-        value: Value,
-    },
-    Remove {
-        value: Value,
-    },
-    Count {
-        value: f64,
-    },
-    Cell {
-        value: Value,
-    },
-    Clear,
-}
-
-/// An op at its container's path. A fixup is the sequencer's: a superseded placement, a
-/// placement of a retracted item, or a tree move the cycle law reverts; it is a walker event of
-/// its own, never part of the authored transform.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Canon {
-    pub path: Path,
-    pub op: Op,
-    pub fixup: bool,
-}
-
 /// One canonical entry: its seq, the record it names (a replica's when it merged, the
 /// deployment's otherwise), the record a Head entry was written for (`head_of`: its writer and
 /// counter), the visible root after it, and its ops.
@@ -237,9 +165,7 @@ pub struct Entry {
     /// The field's view root after the entry: carried by a batch's last entry alone, where every
     /// feed answer page ends.
     pub root: Option<[u8; 32]>,
-    pub ops: Vec<Canon>,
-    /// A text's ops in the v2 canonical form (id form, drops included); every other kind's are
-    /// `ops`, until wave 3.
+    /// Its ops in the v2 canonical form (id form, drops included).
     pub resolved: Vec<crate::v2::Op>,
 }
 
@@ -277,7 +203,6 @@ pub enum Answer {
 }
 
 const CHANGES: u64 = 13;
-const OPS: u64 = 12;
 const ANSWERS: u64 = 7;
 
 impl Step {
@@ -757,173 +682,6 @@ impl Record {
     }
 }
 
-impl Canon {
-    pub fn write(&self, out: &mut Bytes) {
-        Step::write(&self.path, out);
-        out.byte(u8::from(self.fixup));
-        match &self.op {
-            Op::Insert {
-                rank,
-                left,
-                first,
-                text,
-            } => {
-                out.byte(0);
-                out.u32(*rank);
-                write_parent(out, left.as_ref());
-                write_id(out, first);
-                out.str(text);
-            }
-            Op::Delete { rank, len, first } => {
-                out.byte(1);
-                out.u32(*rank);
-                out.u32(*len);
-                write_id(out, first);
-            }
-            Op::Mark {
-                rank,
-                len,
-                key,
-                value,
-                first,
-                last,
-            } => {
-                out.byte(2);
-                out.u32(*rank);
-                out.u32(*len);
-                out.str(key);
-                write_value(out, value.as_ref());
-                write_id(out, first);
-                write_id(out, last);
-            }
-            Op::Place {
-                parent,
-                rank,
-                left,
-                items,
-            } => {
-                out.byte(3);
-                write_parent(out, parent.as_ref());
-                out.u32(*rank);
-                write_parent(out, left.as_ref());
-                out.count(items.len());
-                for (id, value) in items {
-                    write_id(out, id);
-                    write_value(out, value.as_ref());
-                }
-            }
-            Op::Unplace {
-                parent,
-                rank,
-                len,
-                first,
-                retract,
-            } => {
-                out.byte(4);
-                write_parent(out, parent.as_ref());
-                out.u32(*rank);
-                out.u32(*len);
-                write_id(out, first);
-                out.bool(*retract);
-            }
-            Op::Assign { key, value } => {
-                out.byte(5);
-                out.str(key);
-                value.write(out);
-            }
-            Op::Unset { key } => {
-                out.byte(6);
-                out.str(key);
-            }
-            Op::Add { value } => {
-                out.byte(7);
-                value.write(out);
-            }
-            Op::Remove { value } => {
-                out.byte(8);
-                value.write(out);
-            }
-            Op::Count { value } => {
-                out.byte(9);
-                out.f64(*value);
-            }
-            Op::Cell { value } => {
-                out.byte(10);
-                value.write(out);
-            }
-            Op::Clear => out.byte(11),
-        }
-    }
-
-    pub fn read(reader: &mut Reader<'_>) -> Result<Self, Refusal> {
-        let path = Step::read(reader)?;
-        let fixup = reader.bool()?;
-        let op = match reader.tag(OPS)? {
-            0 => Op::Insert {
-                rank: reader.u32()?,
-                left: read_parent(reader)?,
-                first: read_id(reader)?,
-                text: reader.str()?,
-            },
-            1 => Op::Delete {
-                rank: reader.u32()?,
-                len: reader.u32()?,
-                first: read_id(reader)?,
-            },
-            2 => Op::Mark {
-                rank: reader.u32()?,
-                len: reader.u32()?,
-                key: reader.str()?,
-                value: read_value(reader)?,
-                first: read_id(reader)?,
-                last: read_id(reader)?,
-            },
-            3 => {
-                let parent = read_parent(reader)?;
-                let rank = reader.u32()?;
-                let left = read_parent(reader)?;
-                let count = reader.count()?;
-                let mut items = Vec::with_capacity(count);
-                for _ in 0..count {
-                    items.push((read_id(reader)?, read_value(reader)?));
-                }
-                Op::Place {
-                    parent,
-                    rank,
-                    left,
-                    items,
-                }
-            }
-            4 => Op::Unplace {
-                parent: read_parent(reader)?,
-                rank: reader.u32()?,
-                len: reader.u32()?,
-                first: read_id(reader)?,
-                retract: reader.bool()?,
-            },
-            5 => Op::Assign {
-                key: reader.str()?,
-                value: Value::read(reader)?,
-            },
-            6 => Op::Unset { key: reader.str()? },
-            7 => Op::Add {
-                value: Value::read(reader)?,
-            },
-            8 => Op::Remove {
-                value: Value::read(reader)?,
-            },
-            9 => Op::Count {
-                value: reader.f64()?,
-            },
-            10 => Op::Cell {
-                value: Value::read(reader)?,
-            },
-            _ => Op::Clear,
-        };
-        Ok(Self { path, op, fixup })
-    }
-}
-
 impl Entry {
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
@@ -936,10 +694,6 @@ impl Entry {
             out.u64(*counter);
         });
         out.option(self.root.as_ref(), &mut |out, root| out.raw(root));
-        out.count(self.ops.len());
-        for op in &self.ops {
-            op.write(&mut out);
-        }
         out.count(self.resolved.len());
         for op in &self.resolved {
             op.write(&mut out);
@@ -956,11 +710,6 @@ impl Entry {
             .option(&mut |reader| Ok((Writer(reader.array::<WRITER>()?), read_u64(reader)?)))?;
         let root = reader.option(&mut |reader| reader.array::<32>())?;
         let count = reader.count()?;
-        let mut ops = Vec::with_capacity(count);
-        for _ in 0..count {
-            ops.push(Canon::read(&mut reader)?);
-        }
-        let count = reader.count()?;
         let mut resolved = Vec::with_capacity(count.min(1024));
         for _ in 0..count {
             resolved.push(crate::v2::Op::read(&mut reader)?);
@@ -972,7 +721,6 @@ impl Entry {
             counter,
             head_of,
             root,
-            ops,
             resolved,
         })
     }

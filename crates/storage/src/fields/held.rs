@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use sequence::v2::rope::Rope;
 use sequence::{Edits, Entry, Kind, Own, Writer};
 use value::Value;
 
@@ -122,15 +123,22 @@ impl Held {
         }
     }
 
+    /// [`Self::pin`] of a field not resident, from the seq its meta holds and its records alone.
+    pub(crate) fn pin_stored(
+        keys: &Keys<'_>,
+        prefix: &Prefix,
+        seq: u64,
+    ) -> Result<u64, StorageError> {
+        Ok(Records::open(keys, prefix)?
+            .floor()
+            .map_or(seq, |pin| pin.min(seq)))
+    }
+
     /// The seq the replica's pin may hold the field at: the lowest floor of its pending records,
     /// else the seq it holds, never past either.
     pub(crate) fn pin(&self) -> u64 {
         let seq = self.meta().seq;
-        self.records()
-            .all()
-            .filter(|(_, held)| held.pending())
-            .map(|(_, held)| held.pin)
-            .fold(seq, u64::min)
+        self.records().floor().map_or(seq, |pin| pin.min(seq))
     }
 
     /// The seq pending record `counter` holds the field's pin at: its floor.
@@ -209,16 +217,16 @@ impl Held {
 
     /// The rendered text of a plain text or a text with marks, which a search index over it
     /// reads.
-    pub(crate) fn text(&self) -> Option<String> {
+    pub(crate) fn text(&self) -> Option<Rope> {
         match self {
-            Self::Text(text) => text.rendered().ok(),
+            Self::Text(text) => Some(text.rendered()),
             Self::Composite(_) => None,
         }
     }
 
     /// What the rendered text did since `before`, for the search indexes over it when
     /// `searched`: the window the edit changed.
-    pub(crate) fn moved(&mut self, searched: bool, before: Option<&str>) -> Option<Moved> {
+    pub(crate) fn moved(&mut self, searched: bool, before: Option<&Rope>) -> Option<Moved> {
         if !searched {
             return None;
         }

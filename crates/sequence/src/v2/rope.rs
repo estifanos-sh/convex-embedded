@@ -6,6 +6,9 @@ use std::sync::Arc;
 
 use crate::tree::{At, Total, Tree, Unit, Write};
 
+/// Scalars a widening reads at a time.
+const READ: u64 = 32;
+
 /// Bytes a chunk grows to before a run of text starts another.
 const BYTES: usize = 512;
 
@@ -235,5 +238,217 @@ impl Rope {
             out.push_str(&chunk.text);
         }
         out
+    }
+
+    /// The window that tells `before` from this rope, as each renders it, widened on either side
+    /// over the scalars `wide` holds: none when they render alike. The scalars both share from
+    /// either end are found by walking both a subtree at a time, so a subtree a version shares
+    /// with the other is passed whole, and the walk reads what differs and the paths to it.
+    #[must_use]
+    pub fn window(&self, before: &Self, wide: &dyn Fn(char) -> bool) -> Option<(String, String)> {
+        let most = self.len().min(before.len());
+        let prefix = Walk::shared(self, before, false, most);
+        if prefix == self.len() && prefix == before.len() {
+            return None;
+        }
+        let suffix = Walk::shared(self, before, true, most - prefix);
+        let from = prefix - self.reach(prefix, true, wide);
+        let past = suffix - suffix.min(self.reach(self.len() - suffix, false, wide));
+        let mut out = (String::new(), String::new());
+        before.slice(from, before.len() - past, &mut out.0);
+        self.slice(from, self.len() - past, &mut out.1);
+        Some(out)
+    }
+
+    /// How many scalars beside `at` (before it when `back`) `wide` holds, read a piece at a time.
+    fn reach(&self, at: u64, back: bool, wide: &dyn Fn(char) -> bool) -> u64 {
+        let mut count = 0;
+        let mut piece = String::new();
+        loop {
+            let (from, to) = if back {
+                ((at - count).saturating_sub(READ), at - count)
+            } else {
+                (at + count, (at + count + READ).min(self.len()))
+            };
+            if from == to {
+                return count;
+            }
+            piece.clear();
+            self.slice(from, to, &mut piece);
+            let run = if back {
+                piece
+                    .chars()
+                    .rev()
+                    .take_while(|scalar| wide(*scalar))
+                    .count()
+            } else {
+                piece.chars().take_while(|scalar| wide(*scalar)).count()
+            } as u64;
+            count += run;
+            if run != to - from {
+                return count;
+            }
+        }
+    }
+}
+
+/// What a walk over a rope has yet to pass at its front: a subtree with its scalars, or a chunk
+/// with how many of its scalars the walk has passed.
+#[derive(Clone, Copy)]
+enum Part<'a> {
+    Node(u32, u64),
+    Leaf(u32, u64),
+    Chunk(&'a Chunk, u32),
+}
+
+impl Part<'_> {
+    fn len(&self) -> u64 {
+        match self {
+            Self::Node(_, len) | Self::Leaf(_, len) => *len,
+            Self::Chunk(chunk, passed) => u64::from(chunk.len - passed),
+        }
+    }
+}
+
+/// A walk over a rope's scalars from one end, a subtree at a time.
+struct Walk<'a> {
+    tree: &'a Tree<Chunk>,
+    parts: Vec<Part<'a>>,
+    back: bool,
+}
+
+impl<'a> Walk<'a> {
+    fn new(rope: &'a Rope, back: bool) -> Self {
+        Self {
+            tree: &rope.tree,
+            parts: vec![Part::Node(rope.tree.root(), rope.len())],
+            back,
+        }
+    }
+
+    /// The front part opened into its children, in the walk's order.
+    fn open(&mut self) {
+        let start = self.parts.len();
+        match self.parts.pop() {
+            Some(Part::Node(node, _)) => {
+                let branch = self.tree.node(node);
+                self.parts
+                    .extend(branch.children.iter().zip(branch.sums).map(|(child, sum)| {
+                        if branch.leaves {
+                            Part::Leaf(*child, *sum)
+                        } else {
+                            Part::Node(*child, *sum)
+                        }
+                    }));
+            }
+            Some(Part::Leaf(leaf, _)) => {
+                self.parts.extend(
+                    self.tree
+                        .leaf(leaf)
+                        .iter()
+                        .map(|chunk| Part::Chunk(chunk, 0)),
+                );
+            }
+            Some(chunk) => {
+                self.parts.push(chunk);
+                return;
+            }
+            None => return,
+        }
+        if !self.back {
+            self.parts[start - 1..].reverse();
+        }
+    }
+
+    /// Whether two fronts are one part both versions share unchanged: a node or leaf both hold
+    /// (a version that changes one copies it), or one chunk at the same place.
+    fn same(&self, other: &Self, mine: Part<'_>, theirs: Part<'_>) -> bool {
+        match (mine, theirs) {
+            (Part::Node(left, _), Part::Node(right, _)) => std::ptr::eq(
+                self.tree.node(left).children,
+                other.tree.node(right).children,
+            ),
+            (Part::Leaf(left, _), Part::Leaf(right, _)) => {
+                std::ptr::eq(self.tree.leaf(left), other.tree.leaf(right))
+            }
+            (Part::Chunk(left, at), Part::Chunk(right, from)) => {
+                at == from && Arc::ptr_eq(&left.text, &right.text) && left.len == right.len
+            }
+            _ => false,
+        }
+    }
+
+    /// Passes `count` scalars of the front chunk.
+    fn pass(&mut self, count: u32) {
+        if let Some(Part::Chunk(chunk, passed)) = self.parts.last_mut() {
+            *passed += count;
+            if *passed >= chunk.len {
+                self.parts.pop();
+            }
+        }
+    }
+
+    /// How many scalars `mine` and `theirs` share from their start, or from their end when
+    /// `back`, at most `most`.
+    fn shared(mine: &Rope, theirs: &Rope, back: bool, most: u64) -> u64 {
+        let (mut left, mut right) = (Walk::new(mine, back), Walk::new(theirs, back));
+        let mut same = 0;
+        while same < most {
+            let (Some(this), Some(that)) =
+                (left.parts.last().copied(), right.parts.last().copied())
+            else {
+                break;
+            };
+            if this.len() == 0 {
+                left.parts.pop();
+                continue;
+            }
+            if that.len() == 0 {
+                right.parts.pop();
+                continue;
+            }
+            if left.same(&right, this, that) && same + this.len() <= most {
+                same += this.len();
+                left.parts.pop();
+                right.parts.pop();
+                continue;
+            }
+            match (this, that) {
+                (Part::Chunk(ours, at), Part::Chunk(other, from)) => {
+                    let limit = this.len().min(that.len()).min(most - same);
+                    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+                    let equal = |(left, right): &(char, char)| left == right;
+                    let run = if back {
+                        ours.text
+                            .chars()
+                            .rev()
+                            .skip(at as usize)
+                            .zip(other.text.chars().rev().skip(from as usize))
+                            .take(limit)
+                            .take_while(equal)
+                            .count()
+                    } else {
+                        ours.text[ours.byte(at)..]
+                            .chars()
+                            .zip(other.text[other.byte(from)..].chars())
+                            .take(limit)
+                            .take_while(equal)
+                            .count()
+                    };
+                    same += run as u64;
+                    if run < limit {
+                        break;
+                    }
+                    let run = u32::try_from(run).unwrap_or(u32::MAX);
+                    left.pass(run);
+                    right.pass(run);
+                }
+                (Part::Chunk(..), _) => right.open(),
+                (_, Part::Chunk(..)) => left.open(),
+                _ if this.len() >= that.len() => left.open(),
+                _ => right.open(),
+            }
+        }
+        same
     }
 }

@@ -240,6 +240,7 @@ impl Samples {
                 tops: vec![1, 2, 3],
                 from: 1,
                 settled: Some(5),
+                refused: Some(7),
                 image: Some(Value::String("ab".to_owned())),
             },
         );

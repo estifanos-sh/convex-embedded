@@ -386,12 +386,15 @@ impl Driver {
         let staged = open.txn.take().ok_or_else(|| {
             StorageError::Unsatisfiable("cannot commit - no transaction is active".into())
         })?;
+        let wrote = staged.staged();
         if let Err(error) = staged.commit(self.durable()) {
             self.names.lock().rollback();
             return Err(self.failed(error));
         }
         self.names.lock().commit();
-        self.owe();
+        if wrote {
+            self.owe();
+        }
         Ok(())
     }
 
@@ -438,6 +441,7 @@ impl Driver {
         let mut keys = Keys::new(&mut alone, &self.names, generation);
         let done = work(&mut keys);
         keys.names_flush();
+        let wrote = alone.staged();
         let committed = done.and_then(|()| {
             alone
                 .commit(self.durable())
@@ -446,7 +450,9 @@ impl Driver {
         match committed {
             Ok(()) => {
                 self.names.lock().commit();
-                self.owe();
+                if wrote {
+                    self.owe();
+                }
             }
             Err(_) => self.names.lock().rollback(),
         }

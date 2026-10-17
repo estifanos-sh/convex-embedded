@@ -417,7 +417,6 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       counter: of === undefined ? record.counter : 0,
       headOf: of,
       root: undefined,
-      ops: [],
       resolved: placed.map(([path, held]) => new Op(path, held.op)),
     });
     return {

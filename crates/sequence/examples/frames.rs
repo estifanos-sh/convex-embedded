@@ -8,8 +8,8 @@ use sequence::v2::{
     Range, TextEdit, TextOp,
 };
 use sequence::{
-    Answer, Canon, Change, Claim, Diff, Digest, Edit, Edits, Entry, Id, Key, Kind, Op, Own, Record,
-    Step, Write, Writer,
+    Answer, Change, Claim, Diff, Edit, Edits, Entry, Id, Key, Kind, Own, Record, Step, Write,
+    Writer,
 };
 use value::{Hex, Object, Value};
 
@@ -454,86 +454,6 @@ fn main() {
     };
     line("record", &record.encode());
     println!("commands {}", record.commands());
-    let ops = vec![
-        Op::Insert {
-            rank: 0,
-            left: None,
-            first: id(1),
-            text: "ab".to_owned(),
-        },
-        Op::Delete {
-            rank: 1,
-            len: 1,
-            first: id(2),
-        },
-        Op::Mark {
-            rank: 0,
-            len: 1,
-            key: "c".to_owned(),
-            value: None,
-            first: id(1),
-            last: id(1),
-        },
-        Op::Place {
-            parent: None,
-            rank: 0,
-            left: Some(item),
-            items: vec![(id(3), Some(Value::Int64(4))), (id(4), None)],
-        },
-        Op::Unplace {
-            parent: Some(item),
-            rank: 0,
-            len: 2,
-            first: id(3),
-            retract: true,
-        },
-        Op::Assign {
-            key: "k".to_owned(),
-            value: Value::Float64(0.5),
-        },
-        Op::Unset {
-            key: "k".to_owned(),
-        },
-        Op::Add {
-            value: Value::Bytes(vec![1]),
-        },
-        Op::Remove {
-            value: Value::Bytes(vec![1]),
-        },
-        Op::Count { value: 12.0 },
-        Op::Cell { value: string("v") },
-        Op::Clear,
-    ];
-    let entry = Entry {
-        seq: 77,
-        writer: Writer::deployment(),
-        counter: 77,
-        head_of: Some((writer, 5)),
-        root: Some(Digest::text(None)),
-        resolved: Vec::new(),
-        ops: ops
-            .into_iter()
-            .enumerate()
-            .map(|(at, op)| Canon {
-                path: vec![Step::Key("f".to_owned())],
-                op,
-                fixup: at % 2 == 1,
-            })
-            .collect(),
-    };
-    line("entry", &entry.encode());
-    let merged = Entry {
-        seq: 78,
-        writer,
-        counter: 6,
-        head_of: None,
-        ops: entry.ops[..1].to_vec(),
-        ..entry
-    };
-    match Entry::decode(&merged.encode()) {
-        Ok(read) => line("entry.merge", &read.encode()),
-        Err(_) => println!("entry.merge refused"),
-    }
     // A text's entry: v2 ops in id form, and a drop, the collection watermark.
     let typed = Entry {
         seq: 79,
@@ -541,7 +461,6 @@ fn main() {
         counter: 79,
         head_of: Some((writer, 7)),
         root: Some([9; 32]),
-        ops: Vec::new(),
         resolved: vec![
             v2::Op {
                 path: Vec::new(),
@@ -707,7 +626,6 @@ fn main() {
         counter: 80,
         head_of: None,
         root: Some([8; 32]),
-        ops: Vec::new(),
         resolved: (1u32..)
             .zip(forms)
             .map(|(at, form)| v2::Op {

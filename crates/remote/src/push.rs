@@ -634,12 +634,15 @@ pub struct RecordAnswer {
 
 impl RecordAnswer {
     /// The fields a merged or Head'ed record writes, each with the capability its replica follows
-    /// it under until the record resolves; none for any other outcome.
-    pub(crate) fn owned(&self) -> impl Iterator<Item = (String, Capability)> + '_ {
+    /// it under until the record resolves and the record's `counter`; none for any other outcome.
+    pub(crate) fn owned(
+        &self,
+        counter: u64,
+    ) -> impl Iterator<Item = (String, Capability, u64)> + '_ {
         self.follow
             .iter()
             .filter(|_| matches!(self.outcome, Outcome::Merge | Outcome::Head))
-            .cloned()
+            .map(move |(reference, capability)| (reference.clone(), capability.clone(), counter))
     }
 
     /// A batch call's answers, one per record it ran, in order, and the deployment's answer to

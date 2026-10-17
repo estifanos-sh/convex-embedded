@@ -229,7 +229,6 @@ impl Deployment {
                 counter,
                 head_of: None,
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: ops,
             }
         } else {
@@ -251,7 +250,6 @@ impl Deployment {
                 counter: 0,
                 head_of: Some((writer, counter)),
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: ops,
             }
         };
@@ -324,7 +322,6 @@ impl Deployment {
                 counter: 0,
                 head_of: None,
                 root: Some(self.head.root(&mut Hashes::default())?),
-                ops: Vec::new(),
                 resolved: drops,
             };
             let base = self.seq;

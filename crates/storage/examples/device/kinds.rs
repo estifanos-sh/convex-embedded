@@ -372,7 +372,6 @@ impl Deployment {
                 counter,
                 head_of: None,
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: ops,
             }
         } else {
@@ -396,7 +395,6 @@ impl Deployment {
                 counter: 0,
                 head_of: Some((writer, counter)),
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: ops,
             }
         };
@@ -555,7 +553,6 @@ impl Deployment {
                 counter: 0,
                 head_of: None,
                 root: Some(root),
-                ops: Vec::new(),
                 resolved: drops,
             };
             let base = self.seq;
@@ -747,17 +744,21 @@ impl Device {
 
     fn push(&mut self, deployment: &mut Deployment, room: usize) -> Result<usize, StorageError> {
         let replica = self.store.fields().replica()?;
-        let batch = self.store.fields().batch()?;
-        let floors: BTreeMap<u64, u64> = self
+        let batch: Vec<_> = self
             .store
             .fields()
-            .records()?
+            .batch(room)?
             .into_iter()
+            .filter(|held| !held.answered)
+            .collect();
+        let floors: BTreeMap<u64, u64> = batch
+            .iter()
             .filter_map(|held| Some((held.record.counter, *held.floors.first()?)))
             .collect();
         let mut sent = 0;
-        for record in batch.into_iter().take(room) {
-            self.store.fields().send(record.counter)?;
+        for held in batch.into_iter().take(room) {
+            let record = held.record;
+            self.store.fields().send(&[&record])?;
             let Some(write) = record.fields.first() else {
                 self.store.fields().settle(&Answer::Merge {
                     counter: record.counter,
@@ -811,6 +812,7 @@ impl Device {
                 seq: seq as u64,
                 own: Vec::new(),
                 archived: storage::AuthoritativeApplyResult::default(),
+                moved: false,
             });
         }
         let entries = &deployment.log[seq..end];
@@ -823,7 +825,13 @@ impl Device {
                     .map(|own| (entry.seq, own.clone()))
             })
             .collect();
+        let before = self.value()?;
         let fed = self.store.fields().answer(&self.field(), entries, &heads)?;
+        if matches!(fed, Fed::Applied { moved: false, .. }) && self.value()? != before {
+            return Err(StorageError::Invariant(
+                "an answer that moved the field's value reported none".to_owned(),
+            ));
+        }
         if let Fed::Applied { own, .. } = &fed {
             self.inflight = self.inflight.saturating_sub(own.len());
             let pin = self.pin()?;

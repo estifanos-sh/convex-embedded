@@ -9,13 +9,11 @@ import { Hex } from "../../src/lib/digest";
 import { EmbeddedInadmissibleError } from "../../src/lib/error";
 import { recordClaim } from "../../src/sequence/claim";
 import { Diff } from "../../src/sequence/diff";
-import { Digest } from "../../src/sequence/digest";
 import { Id, Writer } from "../../src/sequence/id";
 import { Key } from "../../src/sequence/key";
 import { Logged } from "../../src/sequence/logged";
 import {
   type Answer,
-  type Canon,
   decodeAnswer,
   decodeEntry,
   decodeHead,
@@ -27,7 +25,6 @@ import {
   encodeHead,
   encodeRecord,
   type Entry,
-  type Op,
   type Path,
   type Record,
   recordCommands,
@@ -354,54 +351,6 @@ export async function frames(): Promise<string[]> {
   };
   line("record", encodeRecord(record));
   lines.push(`commands ${recordCommands(record)}`);
-  const ops: Op[] = [
-    { kind: "insert", rank: 0, left: undefined, first: id(1), text: "ab" },
-    { kind: "delete", rank: 1, len: 1, first: id(2) },
-    { kind: "mark", rank: 0, len: 1, key: "c", value: undefined, first: id(1), last: id(1) },
-    {
-      kind: "place",
-      parent: undefined,
-      rank: 0,
-      left: item,
-      items: [
-        [id(3), 4n],
-        [id(4), undefined],
-      ],
-    },
-    { kind: "unplace", parent: item, rank: 0, len: 2, first: id(3), retract: true },
-    { kind: "assign", key: "k", value: 0.5 },
-    { kind: "unset", key: "k" },
-    { kind: "add", value: Uint8Array.of(1).buffer },
-    { kind: "remove", value: Uint8Array.of(1).buffer },
-    { kind: "count", value: 12 },
-    { kind: "cell", value: "v" },
-    { kind: "clear" },
-  ];
-  const entry: Entry = {
-    seq: 77,
-    writer: Writer.deployment(),
-    counter: 77,
-    headOf: { writer, counter: 5 },
-    root: Digest.text(undefined),
-    ops: ops.map((op, at): Canon => ({ path: [{ key: "f" }], op, fixup: at % 2 === 1 })),
-    resolved: [],
-  };
-  line("entry", encodeEntry(entry));
-  line(
-    "entry.merge",
-    encodeEntry(
-      decodeEntry(
-        encodeEntry({
-          ...entry,
-          seq: 78,
-          writer,
-          counter: 6,
-          headOf: undefined,
-          ops: entry.ops.slice(0, 1),
-        }),
-      ),
-    ),
-  );
   // A text's entry: v2 ops in id form, and a drop, the collection watermark.
   const typed: Entry = {
     seq: 79,
@@ -409,7 +358,6 @@ export async function frames(): Promise<string[]> {
     counter: 79,
     headOf: { writer, counter: 7 },
     root: new Uint8Array(32).fill(9),
-    ops: [],
     resolved: [
       new Canonical([], {
         kind: "text",
@@ -512,7 +460,6 @@ export async function frames(): Promise<string[]> {
           counter: 80,
           headOf: undefined,
           root: new Uint8Array(32).fill(8),
-          ops: [],
           resolved: forms.map((form, at) => new Canonical(path(at + 1), form)),
         }),
       ),

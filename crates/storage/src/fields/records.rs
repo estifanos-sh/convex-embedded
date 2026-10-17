@@ -24,6 +24,9 @@ pub(crate) struct Records {
     held: BTreeMap<u64, Pending>,
     /// How many of them are pending.
     pending: usize,
+    /// The pending records' pins, each with how many hold it, so the lowest is read without a
+    /// scan of the records.
+    pins: BTreeMap<u64, u32>,
 }
 
 impl Records {
@@ -42,7 +45,7 @@ impl Records {
                     .map(u64::from_be_bytes);
                 match (counter, Pending::decode(bytes)) {
                     (Some(counter), Ok(record)) => {
-                        records.pending += usize::from(record.pending());
+                        records.hold(&record, true);
                         records.held.insert(counter, record);
                     }
                     (None, _) => failed = Some(corrupt("a record's key".to_owned())),
@@ -61,6 +64,29 @@ impl Records {
     /// How many records are pending.
     pub(crate) const fn count(&self) -> usize {
         self.pending
+    }
+
+    /// The lowest pin of a pending record.
+    pub(crate) fn floor(&self) -> Option<u64> {
+        self.pins.first_key_value().map(|(pin, _)| *pin)
+    }
+
+    fn hold(&mut self, record: &Pending, add: bool) {
+        if !record.pending() {
+            return;
+        }
+        if add {
+            self.pending += 1;
+            *self.pins.entry(record.pin).or_default() += 1;
+        } else {
+            self.pending -= 1;
+            if let Some(count) = self.pins.get_mut(&record.pin) {
+                *count -= 1;
+                if *count == 0 {
+                    self.pins.remove(&record.pin);
+                }
+            }
+        }
     }
 
     /// Every record held, pending or kept, oldest first.
@@ -86,9 +112,9 @@ impl Records {
         record: Pending,
     ) {
         staged.put(Prefix::at(&prefix.pending, counter), record.encode());
-        self.pending += usize::from(record.pending());
+        self.hold(&record, true);
         if let Some(old) = self.held.insert(counter, record) {
-            self.pending -= usize::from(old.pending());
+            self.hold(&old, false);
         }
     }
 
@@ -100,13 +126,14 @@ impl Records {
         counter: u64,
         change: &mut dyn FnMut(&mut Pending),
     ) -> bool {
-        let Some(record) = self.held.get_mut(&counter) else {
+        let Some(mut record) = self.held.remove(&counter) else {
             return false;
         };
-        let was = record.pending();
-        change(record);
-        self.pending = self.pending - usize::from(was) + usize::from(record.pending());
+        self.hold(&record, false);
+        change(&mut record);
+        self.hold(&record, true);
         staged.put(Prefix::at(&prefix.pending, counter), record.encode());
+        self.held.insert(counter, record);
         true
     }
 
@@ -117,7 +144,7 @@ impl Records {
         counter: u64,
     ) -> Option<Pending> {
         let record = self.held.remove(&counter)?;
-        self.pending -= usize::from(record.pending());
+        self.hold(&record, false);
         staged.delete(Prefix::at(&prefix.pending, counter));
         Some(record)
     }

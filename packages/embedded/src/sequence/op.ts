@@ -107,60 +107,6 @@ export interface Record {
   readonly fields: readonly Write[];
 }
 
-/** One canonical op, checked against the ids it expects before it applies. */
-export type Op =
-  | {
-      readonly kind: "insert";
-      readonly rank: number;
-      readonly left: Id | undefined;
-      readonly first: Id;
-      readonly text: string;
-    }
-  | { readonly kind: "delete"; readonly rank: number; readonly len: number; readonly first: Id }
-  /** Marks the visible run `[rank, rank + len)`. */
-  | {
-      readonly kind: "mark";
-      readonly rank: number;
-      readonly len: number;
-      readonly key: string;
-      readonly value: Value | undefined;
-      readonly first: Id;
-      readonly last: Id;
-    }
-  | {
-      readonly kind: "place";
-      readonly parent: Id | undefined;
-      readonly rank: number;
-      readonly left: Id | undefined;
-      readonly items: readonly (readonly [Id, Value | undefined])[];
-    }
-  | {
-      readonly kind: "unplace";
-      readonly parent: Id | undefined;
-      readonly rank: number;
-      readonly len: number;
-      readonly first: Id;
-      readonly retract: boolean;
-    }
-  | { readonly kind: "assign"; readonly key: string; readonly value: Value }
-  | { readonly kind: "unset"; readonly key: string }
-  | { readonly kind: "add"; readonly value: Value }
-  | { readonly kind: "remove"; readonly value: Value }
-  | { readonly kind: "count"; readonly value: number }
-  | { readonly kind: "cell"; readonly value: Value }
-  | { readonly kind: "clear" };
-
-/**
- * An op at its container's path. A fixup is the sequencer's: a superseded placement, a placement
- * of a retracted item, or a tree move the cycle law reverts; it is a walker event of its own,
- * never part of the authored transform.
- */
-export interface Canon {
-  readonly path: Path;
-  readonly op: Op;
-  readonly fixup: boolean;
-}
-
 /**
  * One canonical entry: its seq, the record it names (a replica's when it merged, the
  * deployment's otherwise), the record a Head entry was written for (`headOf`), the visible root
@@ -173,8 +119,7 @@ export interface Entry {
   readonly headOf: HeadOf | undefined;
   /** The field's view root after the entry: carried by a batch's last entry alone, where every feed answer page ends. */
   readonly root: Uint8Array | undefined;
-  readonly ops: readonly Canon[];
-  /** A text's ops in the v2 canonical form (id form, drops included); every other kind's are `ops`, until wave 3. */
+  /** Its ops in the v2 canonical form (id form, drops included). */
   readonly resolved: readonly Canonical[];
 }
 
@@ -608,140 +553,6 @@ export function decodeHead(bytes: Uint8Array): HeadRecord {
   return { base, clock, edits, fixes, resolved };
 }
 
-function writeCanon(out: Bytes, canon: Canon): void {
-  writePath(out, canon.path);
-  out.bool(canon.fixup);
-  const op = canon.op;
-  switch (op.kind) {
-    case "insert":
-      out.byte(0);
-      out.u32(op.rank);
-      writeParent(out, op.left);
-      writeId(out, op.first);
-      out.str(op.text);
-      break;
-    case "delete":
-      out.byte(1);
-      out.u32(op.rank);
-      out.u32(op.len);
-      writeId(out, op.first);
-      break;
-    case "mark":
-      out.byte(2);
-      out.u32(op.rank);
-      out.u32(op.len);
-      out.str(op.key);
-      writeValue(out, op.value);
-      writeId(out, op.first);
-      writeId(out, op.last);
-      break;
-    case "place":
-      out.byte(3);
-      writeParent(out, op.parent);
-      out.u32(op.rank);
-      writeParent(out, op.left);
-      out.count(op.items.length);
-      for (const [id, value] of op.items) {
-        writeId(out, id);
-        writeValue(out, value);
-      }
-      break;
-    case "unplace":
-      out.byte(4);
-      writeParent(out, op.parent);
-      out.u32(op.rank);
-      out.u32(op.len);
-      writeId(out, op.first);
-      out.bool(op.retract);
-      break;
-    case "assign":
-      out.byte(5);
-      out.str(op.key);
-      out.value(op.value);
-      break;
-    case "unset":
-      out.byte(6);
-      out.str(op.key);
-      break;
-    case "add":
-      out.byte(7);
-      out.value(op.value);
-      break;
-    case "remove":
-      out.byte(8);
-      out.value(op.value);
-      break;
-    case "count":
-      out.byte(9);
-      out.f64(op.value);
-      break;
-    case "cell":
-      out.byte(10);
-      out.value(op.value);
-      break;
-    case "clear":
-      out.byte(11);
-      break;
-  }
-}
-
-function readOp(reader: Reader): Op {
-  switch (reader.tag(12)) {
-    case 0:
-      return {
-        kind: "insert",
-        rank: reader.u32(),
-        left: readParent(reader),
-        first: readId(reader),
-        text: reader.str(),
-      };
-    case 1:
-      return { kind: "delete", rank: reader.u32(), len: reader.u32(), first: readId(reader) };
-    case 2:
-      return {
-        kind: "mark",
-        rank: reader.u32(),
-        len: reader.u32(),
-        key: reader.str(),
-        value: readValue(reader),
-        first: readId(reader),
-        last: readId(reader),
-      };
-    case 3: {
-      const parent = readParent(reader);
-      const rank = reader.u32();
-      const left = readParent(reader);
-      const count = reader.count();
-      const items: (readonly [Id, Value | undefined])[] = [];
-      for (let at = 0; at < count; at++) items.push([readId(reader), readValue(reader)]);
-      return { kind: "place", parent, rank, left, items };
-    }
-    case 4:
-      return {
-        kind: "unplace",
-        parent: readParent(reader),
-        rank: reader.u32(),
-        len: reader.u32(),
-        first: readId(reader),
-        retract: reader.bool(),
-      };
-    case 5:
-      return { kind: "assign", key: reader.str(), value: reader.value() };
-    case 6:
-      return { kind: "unset", key: reader.str() };
-    case 7:
-      return { kind: "add", value: reader.value() };
-    case 8:
-      return { kind: "remove", value: reader.value() };
-    case 9:
-      return { kind: "count", value: reader.f64() };
-    case 10:
-      return { kind: "cell", value: reader.value() };
-    default:
-      return { kind: "clear" };
-  }
-}
-
 export function encodeEntry(entry: Entry): Uint8Array {
   return Bytes.encode((out) => {
     u64(out, entry.seq);
@@ -758,8 +569,6 @@ export function encodeEntry(entry: Entry): Uint8Array {
       out.byte(1);
       out.raw(entry.root);
     }
-    out.count(entry.ops.length);
-    for (const op of entry.ops) writeCanon(out, op);
     out.count(entry.resolved.length);
     for (const op of entry.resolved) op.write(out);
   });
@@ -774,18 +583,11 @@ export function decodeEntry(bytes: Uint8Array): Entry {
     ? { writer: new Writer(reader.take(WRITER).slice()), counter: readU64(reader) }
     : undefined;
   const root = reader.bool() ? reader.take(32).slice() : undefined;
-  const count = reader.count();
-  const ops: Canon[] = [];
-  for (let at = 0; at < count; at++) {
-    const path = readPath(reader);
-    const fixup = reader.bool();
-    ops.push({ path, fixup, op: readOp(reader) });
-  }
   const resolved: Canonical[] = [];
   const held = reader.count();
   for (let at = 0; at < held; at++) resolved.push(Canonical.read(reader));
   reader.finish();
-  return { seq, writer, counter, headOf, root, ops, resolved };
+  return { seq, writer, counter, headOf, root, resolved };
 }
 
 export function encodeAnswer(answer: Answer): Uint8Array {

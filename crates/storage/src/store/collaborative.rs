@@ -2,7 +2,7 @@
 //! and queues its push, and its rows' collaborative fields rendered from the device's field store
 //! (`crate::fields`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sequence::{Kind, Writer};
 use value::{Domain, Hasher, Hex, Value};
@@ -96,33 +96,6 @@ impl Txn<'_> {
         Ok(places)
     }
 
-    /// The meta of the field at `table`, `row`, `field`, as the transaction stands.
-    fn fields_meta(
-        &self,
-        table: &str,
-        row: &str,
-        field: &str,
-    ) -> Result<Option<Meta>, StorageError> {
-        let identity = self.identity_key.read();
-        self.driver.keys(&mut |keys| {
-            let prefix = keys.field_prefix(Place {
-                identity: &identity,
-                table,
-                row,
-                field,
-            })?;
-            keys.read(&prefix.meta)?
-                .map(|bytes| {
-                    Meta::decode(&bytes).map_err(|refusal| StorageError::Decode {
-                        expected: "a field's meta",
-                        index: 0,
-                        got: refusal.to_string(),
-                    })
-                })
-                .transpose()
-        })
-    }
-
     /// The seq each collaborative field of the rows `reads` names, and each field `writes`
     /// writes, stands at, by `fieldRef`: the bases the push's run reads its fields at, each with
     /// the lowest pin of the field's pending records, since the deployment's `B` at that seq folds
@@ -134,10 +107,10 @@ impl Txn<'_> {
         fresh: &[RowKey],
         writes: &[FieldWrite],
     ) -> Result<Vec<crate::push::Base>, StorageError> {
-        let mut places = Vec::new();
+        let mut places = BTreeSet::new();
         for read in reads {
             for field in &self.store().def(&read.table)?.merge_fields {
-                places.push((read.table.clone(), read.row_id.clone(), field.field.clone()));
+                places.insert((read.table.clone(), read.row_id.clone(), field.field.clone()));
             }
         }
         places.extend(writes.iter().map(|write| {
@@ -147,26 +120,21 @@ impl Txn<'_> {
                 write.field.clone(),
             )
         }));
-        let mut bases = BTreeMap::new();
-        for (table, row, field) in places {
-            if fresh
+        places.retain(|(table, row, _)| {
+            !fresh
                 .iter()
-                .any(|fresh| fresh.table == table && fresh.document_id == row)
-            {
-                continue;
-            }
-            if let Some(meta) = self.fields_meta(&table, &row, &field)? {
-                let floor = self
-                    .fields_pin_at((&table, &row, &field))?
-                    .map_or(meta.seq, |pin| pin.min(meta.seq));
-                bases.insert(
-                    String::from_utf8_lossy(&meta.name).into_owned(),
-                    (
-                        i64::try_from(meta.seq).unwrap_or(i64::MAX),
-                        i64::try_from(floor).unwrap_or(i64::MAX),
-                    ),
-                );
-            }
+                .any(|fresh| &fresh.table == table && &fresh.document_id == row)
+        });
+        let places: Vec<_> = places.into_iter().collect();
+        let mut bases = BTreeMap::new();
+        for (name, seq, pin) in self.fields_standing(&places)? {
+            bases.insert(
+                String::from_utf8_lossy(&name).into_owned(),
+                (
+                    i64::try_from(seq).unwrap_or(i64::MAX),
+                    i64::try_from(pin).unwrap_or(i64::MAX),
+                ),
+            );
         }
         Ok(bases
             .into_iter()

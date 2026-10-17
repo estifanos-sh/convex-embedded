@@ -287,9 +287,14 @@ impl Feeds {
         merges: Vec<PullMerge>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = self.restore(session)?;
+        let mut references = BTreeSet::new();
         let merges = merges
             .into_iter()
             .filter(|merge| {
+                if self.known(merge) {
+                    references.insert(merge.reference.clone());
+                    return false;
+                }
                 !matches!(merge.disclosed, Disclosed::Lazy)
                     || !self.held.contains_key(&merge.reference)
             })
@@ -341,7 +346,6 @@ impl Feeds {
         for row in released {
             tick.row(row);
         }
-        let mut references = BTreeSet::new();
         for Held { reference, feed } in held {
             references.insert(reference.clone());
             if let Some(known) = self.held.get_mut(&reference) {
@@ -373,6 +377,26 @@ impl Feeds {
             self.adopt(session, &mut tick, RESTORED, BTreeSet::new())?;
         }
         Ok(tick)
+    }
+
+    /// Whether the driver already follows the field `merge` discloses at the seq it discloses,
+    /// or past it: holding it again changes nothing in the store or here, and it only stays
+    /// among the page's.
+    fn known(&self, merge: &PullMerge) -> bool {
+        let Some(feed) = self.held.get(&merge.reference) else {
+            return false;
+        };
+        if self.redisclosing.contains_key(&merge.reference) {
+            return false;
+        }
+        match &merge.disclosed {
+            Disclosed::Lazy => false,
+            Disclosed::Unsealed => true,
+            Disclosed::Sealed(capability) => feed
+                .capability
+                .as_ref()
+                .is_some_and(|held| held.seq >= capability.seq),
+        }
     }
 
     /// `page` now discloses `references`: each it newly discloses gains it as a holder, each it
@@ -471,9 +495,9 @@ impl Feeds {
     pub(crate) fn own(
         &mut self,
         session: &mut Session,
-        owned: Vec<(String, Capability)>,
+        owned: Vec<(String, Capability, u64)>,
     ) -> RemoteResult<()> {
-        for (reference, capability) in owned {
+        for (reference, capability, counter) in owned {
             // A field already followed under a capability as new reads its own entries already.
             if self.held.get(&reference).is_some_and(|feed| {
                 feed.subscriber.is_some()
@@ -491,7 +515,9 @@ impl Feeds {
                 let place = if let Some(place) = known {
                     place
                 } else {
-                    let Some((table, row, field)) = store.fields().place(name.as_bytes())? else {
+                    let Some((table, row, field)) =
+                        store.fields().place(counter, name.as_bytes())?
+                    else {
                         return Ok(None);
                     };
                     Place {
@@ -682,7 +708,12 @@ impl Feeds {
             .store
             .write(move |store| Ok(store.fields().answer(&place.field(), &entries, &heads)?))?;
         match applied {
-            Fed::Applied { seq, own, archived } => {
+            Fed::Applied {
+                seq,
+                own,
+                archived,
+                moved,
+            } => {
                 // A record its push answered merged that the deployment wrote a Head for
                 // archived its write as its device showed it, in the page's transaction.
                 tick.rows_applied += archived.committed.len();
@@ -692,10 +723,13 @@ impl Feeds {
                 tick.revisions(archived.reroots.iter().cloned());
                 if seq > feed.seq {
                     feed.seq = seq;
-                    tick.row(feed.place.changed());
+                    if moved {
+                        tick.row(feed.place.changed());
+                    }
                     self.subscribe(session, reference)?;
                 }
                 if !own.is_empty() {
+                    self.pinning.insert(reference.to_owned());
                     tick.merge(self.drain(session, Some(reference))?);
                 }
             }
@@ -904,6 +938,8 @@ impl Feeds {
             }
             tick.row(feed.place.changed());
         }
+        // The records the snapshot held left the device: the field's pin may rise.
+        self.pinning.insert(reference.to_owned());
         Ok((tick, true))
     }
 

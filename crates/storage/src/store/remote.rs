@@ -154,13 +154,21 @@ impl EmbeddedStore {
     }
 
     pub(super) fn observe_authoritative_clocks(&self, records: &[AuthoritativeRow]) {
-        let mut clock = self.clock.lock();
-        for value in records
+        self.observe_clock(Self::authoritative_clock(records));
+    }
+
+    /// The latest logical clock among `records`.
+    pub(super) fn authoritative_clock(records: &[AuthoritativeRow]) -> Option<f64> {
+        records
             .iter()
             .filter_map(|record| record.logical_clock)
             .filter(|value| value.is_finite())
-        {
-            clock.observe(value);
+            .reduce(f64::max)
+    }
+
+    pub(super) fn observe_clock(&self, value: Option<f64>) {
+        if let Some(value) = value {
+            self.clock.lock().observe(value);
         }
     }
 }

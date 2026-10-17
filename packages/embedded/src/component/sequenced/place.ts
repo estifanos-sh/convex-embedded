@@ -224,7 +224,6 @@ export class Place {
       counter,
       headOf: head,
       root: undefined,
-      ops: [],
       resolved: ops,
     });
     return {

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
+use sequence::v2::rope::Rope;
 use sequence::{Answer, Edits, Entry, Kind, Own, Record, Write, Writer};
 use value::{Limits, Value};
 
@@ -104,6 +105,15 @@ fn pending(field: &Field<'_>) -> StorageError {
     ))
 }
 
+/// A field's meta as the store holds it.
+fn stored(bytes: &[u8]) -> Result<Meta, StorageError> {
+    Meta::decode(bytes).map_err(|refusal| StorageError::Decode {
+        expected: "a field's meta",
+        index: 0,
+        got: refusal.to_string(),
+    })
+}
+
 #[cold]
 #[inline(never)]
 fn invalid(what: &str) -> StorageError {
@@ -139,14 +149,11 @@ fn advance(at: u64, by: u64) -> Result<u64, StorageError> {
 /// What one operation touched: the fields it took from the residents, each with its charge
 /// when it was resident, put back once its transaction commits.
 #[derive(Default)]
-struct Touched(Vec<(Resident, Option<usize>, Held)>);
+struct Touched(FxHashMap<Resident, (Option<usize>, Held)>);
 
 impl Touched {
     fn held(&mut self, key: &Resident) -> Option<&mut Held> {
-        self.0
-            .iter_mut()
-            .find(|(held, _, _)| held == key)
-            .map(|(_, _, field)| field)
+        self.0.get_mut(key).map(|(_, field)| field)
     }
 }
 
@@ -192,15 +199,11 @@ impl Txn<'_> {
                 let Some(bytes) = keys.read(&prefix.meta)? else {
                     return Ok(None);
                 };
-                let meta = Meta::decode(&bytes).map_err(|refusal| StorageError::Decode {
-                    expected: "a field's meta",
-                    index: 0,
-                    got: refusal.to_string(),
-                })?;
+                let meta = stored(&bytes)?;
                 let writer = keys.field_replica_read(identity)?.writer;
                 (None, Held::open(keys, prefix, meta, writer)?)
             };
-            touched.0.push((key.clone(), charge, field));
+            touched.0.insert(key.clone(), (charge, field));
         }
         Ok(touched.held(&key))
     }
@@ -217,7 +220,7 @@ impl Txn<'_> {
         let mut residents = self.store().fields.lock();
         // What the operation's reads pushed out leaves first; a field it held is charged again.
         residents.evict(driver);
-        for (key, charge, field) in touched.0 {
+        for (key, (charge, field)) in touched.0 {
             residents.put(driver, key, charge, field);
         }
         residents.evict(driver);
@@ -244,7 +247,7 @@ impl Txn<'_> {
         held: &Held,
         table: &str,
         field: &str,
-    ) -> Result<(bool, Option<String>), StorageError> {
+    ) -> Result<(bool, Option<Rope>), StorageError> {
         if !matches!(held.meta().kind, Kind::Text | Kind::Rich) {
             return Ok((false, None));
         }
@@ -266,9 +269,9 @@ impl Txn<'_> {
         identity: &str,
         place: (&str, &str, &str),
         held: &mut Held,
-        searched: &(bool, Option<String>),
+        searched: &(bool, Option<Rope>),
     ) -> Result<(), StorageError> {
-        let Some(moved) = held.moved(searched.0, searched.1.as_deref()) else {
+        let Some(moved) = held.moved(searched.0, searched.1.as_ref()) else {
             return Ok(());
         };
         let runtime = self.store().runtime(place.0)?;
@@ -398,27 +401,36 @@ impl Txn<'_> {
             let prefix = Self::prefix(keys, &identity, place)?;
             let mut staged = Writes::default();
             let key = Self::resident(&identity, place);
+            // A field held but not resident takes the disclosure in its meta alone: nothing
+            // else of it moves, so it is not read.
+            if txn.store().fields.lock().get(&key).is_none() {
+                if let Some(bytes) = keys.read(&prefix.meta)? {
+                    let mut meta = stored(&bytes)?;
+                    meta.disclose(seq, cap);
+                    let encoded = meta.encode();
+                    if encoded != bytes {
+                        staged.put(prefix.meta.clone(), encoded);
+                        staged.apply(keys);
+                    }
+                    return Ok(meta.seq);
+                }
+            }
             if txn
                 .take(keys, touched, &identity, place, &prefix)?
                 .is_none()
             {
                 let meta = Meta::new(field.kind.clone(), field.name.to_vec());
                 let writer = keys.field_replica_read(&identity)?.writer;
-                touched
-                    .0
-                    .push((key.clone(), None, Held::open(keys, &prefix, meta, writer)?));
+                touched.0.insert(
+                    key.clone(),
+                    (None, Held::open(keys, &prefix, meta, writer)?),
+                );
             }
             let held = touched
                 .held(&key)
                 .ok_or_else(|| broken("a field just opened"))?;
             let meta = held.meta_mut();
-            // The capability kept is the one of the newest seq disclosed, which a feed reads
-            // under after a restart.
-            if seq >= meta.due {
-                meta.cap = cap.or(meta.cap);
-            }
-            meta.due = meta.due.max(seq);
-            meta.ready |= meta.seq >= meta.due;
+            meta.disclose(seq, cap);
             let at = meta.seq;
             held.finish(&prefix, &mut staged);
             staged.apply(keys);
@@ -496,20 +508,52 @@ impl Txn<'_> {
     }
 
     pub(crate) fn fields_pin(&self, field: &Field<'_>) -> Result<Option<u64>, StorageError> {
-        self.fields_pin_at(Self::place(field))
+        let identity = self.identity();
+        let place = Self::place(field);
+        self.fields_run(&mut |txn, keys, touched| {
+            Ok(txn
+                .standing(keys, touched, &identity, place)?
+                .map(|(_, _, pin)| pin))
+        })
     }
 
-    pub(crate) fn fields_pin_at(
+    /// Each field of `places` the device holds: its name, the seq it stands at and its pin.
+    pub(crate) fn fields_standing(
         &self,
-        place: (&str, &str, &str),
-    ) -> Result<Option<u64>, StorageError> {
+        places: &[Owned],
+    ) -> Result<Vec<(Vec<u8>, u64, u64)>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |txn, keys, touched| {
-            let prefix = Self::prefix(keys, &identity, place)?;
-            Ok(txn
-                .take(keys, touched, &identity, place, &prefix)?
-                .map(|held| held.pin()))
+            let mut out = Vec::with_capacity(places.len());
+            for place in places {
+                out.extend(txn.standing(keys, touched, &identity, Self::borrowed(place))?);
+            }
+            Ok(out)
         })
+    }
+
+    /// The field at `place`'s name, the seq it stands at and its pin, when the device holds it:
+    /// a field not resident is read from its meta and its records, never opened.
+    fn standing(
+        &self,
+        keys: &Keys<'_>,
+        touched: &mut Touched,
+        identity: &Arc<str>,
+        place: (&str, &str, &str),
+    ) -> Result<Option<(Vec<u8>, u64, u64)>, StorageError> {
+        let prefix = Self::prefix(keys, identity, place)?;
+        let key = Self::resident(identity, place);
+        if touched.held(&key).is_none() && self.store().fields.lock().get(&key).is_none() {
+            let Some(bytes) = keys.read(&prefix.meta)? else {
+                return Ok(None);
+            };
+            let meta = stored(&bytes)?;
+            let pin = Held::pin_stored(keys, &prefix, meta.seq)?;
+            return Ok(Some((meta.name, meta.seq, pin)));
+        }
+        Ok(self
+            .take(keys, touched, identity, place, &prefix)?
+            .map(|held| (held.meta().name.clone(), held.meta().seq, held.pin())))
     }
 
     pub(crate) fn fields_tombstones(&self, field: &Field<'_>) -> Result<u64, StorageError> {
@@ -654,14 +698,14 @@ impl Txn<'_> {
     /// row and field.
     pub(crate) fn fields_place(
         &self,
+        counter: u64,
         name: &[u8],
     ) -> Result<Option<(String, String, String)>, StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {
             Ok(keys
-                .field_records(&identity, 0)?
-                .into_iter()
-                .find_map(|unsent| {
+                .field_record_read(&identity, counter)?
+                .and_then(|unsent| {
                     let at = unsent
                         .record
                         .fields
@@ -707,43 +751,75 @@ impl Txn<'_> {
         self.store().fields.lock().clear(&self.store().driver);
     }
 
-    /// Every record not in flight, oldest first, as it goes now, with the newest capability its
-    /// fields hold: each at the seq it was authored on, since its handler's arguments mean what
-    /// they meant on that base (§4.4). None is marked sent; `fields_send` marks what the replica
-    /// sends. One answered `OutOfOrder` or `Clock` goes again as it stands.
-    pub(crate) fn fields_batch(&self) -> Result<Vec<Record>, StorageError> {
+    /// Whether a record of the replica its push answered awaits its entries through the feed.
+    /// The deployment answers records in counter order, so such a record is the oldest one held.
+    pub(crate) fn fields_answered(&self) -> Result<bool, StorageError> {
         let identity = self.identity();
-        self.fields_run(&mut |txn, keys, touched| {
+        self.fields_run(&mut |_, keys, _| {
+            let Some(first) = keys.field_record_first(&identity)? else {
+                return Ok(false);
+            };
+            Ok(keys
+                .field_record_read(&identity, first)?
+                .is_some_and(|unsent| unsent.answered))
+        })
+    }
+
+    /// The records the replica's push answered, which await their entries, then the next `limit`
+    /// it holds unanswered, oldest first, each not in flight as it goes now: with the newest
+    /// capability each field it writes holds, at the seq it was authored on, since its handler's
+    /// arguments mean what they meant on that base (§4.4). Nothing is written: `fields_send`
+    /// marks what the replica sends. One answered `OutOfOrder` or `Clock` goes again as it
+    /// stands. It reads what it answers, never the records past them.
+    pub(crate) fn fields_batch(&self, limit: usize) -> Result<Vec<Authored>, StorageError> {
+        let identity = self.identity();
+        self.fields_run(&mut |_, keys, _| {
             let mut batch = Vec::new();
-            for mut unsent in keys.field_records(&identity, 0)? {
-                if unsent.status == Status::Sent {
-                    continue;
+            let mut unanswered = 0;
+            let mut from = 0;
+            while unanswered < limit {
+                let chunk = keys.field_records_through(&identity, from, limit - unanswered)?;
+                let Some(last) = chunk.last() else {
+                    break;
+                };
+                from = last.record.counter + 1;
+                for mut unsent in chunk {
+                    unanswered += usize::from(!unsent.answered);
+                    if unsent.status != Status::Sent {
+                        for (write, place) in unsent.record.fields.iter_mut().zip(&unsent.places) {
+                            let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
+                            let bytes = keys
+                                .read(&prefix.meta)?
+                                .ok_or_else(|| broken("a record's field"))?;
+                            write.cap = stored(&bytes)?.cap;
+                        }
+                    }
+                    batch.push(Authored {
+                        mutation: unsent.mutation,
+                        record: unsent.record,
+                        answered: unsent.answered,
+                        floors: unsent.floors,
+                    });
                 }
-                for (write, place) in unsent.record.fields.iter_mut().zip(&unsent.places) {
-                    let prefix = Self::prefix(keys, &identity, Self::borrowed(place))?;
-                    let field = txn
-                        .take(keys, touched, &identity, Self::borrowed(place), &prefix)?
-                        .ok_or_else(|| broken("a record's field"))?;
-                    write.cap = field.meta().cap;
-                }
-                keys.field_record_write(&identity, &unsent)?;
-                batch.push(unsent.record);
             }
             Ok(batch)
         })
     }
 
-    /// The replica sends its records through counter `through`, as `fields_batch` last answered
-    /// them: each is marked sent.
-    pub(crate) fn fields_send(&self, through: u64) -> Result<(), StorageError> {
+    /// The replica sends `sent`, records [`Self::fields_batch`] answered: each is kept as it went,
+    /// with the capabilities it carried, and marked sent.
+    pub(crate) fn fields_send(&self, sent: &[&Record]) -> Result<(), StorageError> {
         let identity = self.identity();
         self.fields_run(&mut |_, keys, _| {
-            for mut unsent in keys.field_records(&identity, 0)? {
-                if unsent.record.counter > through {
-                    break;
-                }
+            for record in sent {
+                let Some(mut unsent) = keys.field_record_read(&identity, record.counter)? else {
+                    continue;
+                };
                 if unsent.status == Status::Sent {
                     continue;
+                }
+                for (write, carried) in unsent.record.fields.iter_mut().zip(&record.fields) {
+                    write.cap = carried.cap;
                 }
                 unsent.status = Status::Sent;
                 keys.field_record_write(&identity, &unsent)?;
@@ -831,14 +907,16 @@ impl Txn<'_> {
                 }
                 let mut late = Self::late((keys, &prefix), &identity, author, held, &entries)?;
                 let searched = txn.searched(held, place.0, place.2)?;
-                let fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
-                let Fed::Applied { own, .. } = &fed else {
+                let mut fed = held.answer(keys, &prefix, &mut staged, author, &entries, &heads)?;
+                let Fed::Applied { own, moved, .. } = &mut fed else {
                     touched.0.clear();
                     dropped = true;
                     return Ok((fed, Vec::new()));
                 };
                 txn.index(keys, &identity, place, held, &searched)?;
                 let meta = held.meta_mut();
+                // A field becoming ready to read is a change every read of it waits for.
+                *moved |= !meta.ready && meta.seq >= meta.due;
                 meta.ready |= meta.seq >= meta.due;
                 held.finish(&prefix, &mut staged);
                 staged.apply(keys);

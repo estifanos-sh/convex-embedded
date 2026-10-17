@@ -520,16 +520,17 @@ impl<'a> Diff<'a> {
         Ok(diff.edits)
     }
 
-    /// A text field's write against its base, read as its chunks: the changes at its root.
-    #[must_use]
+    /// A text field's write against its base, read as its chunks: the changes at its root, or
+    /// `limitExceeded` for a text past the document bound (`Fits`).
     pub fn text_changes<'t>(
         base: (
             impl Iterator<Item = &'t str> + Clone,
             impl Iterator<Item = &'t str>,
         ),
         written: &str,
-    ) -> Vec<Change> {
-        Trim::of(base, written).changes(written)
+    ) -> Result<Vec<Change>, Error> {
+        Fits::text(written)?;
+        Ok(Trim::of(base, written).changes(written))
     }
 
     /// A rich text's write against its base's rendering `{ text, marks }`: the text's window,

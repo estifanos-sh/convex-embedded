@@ -154,23 +154,52 @@ impl Composite {
         let Some(writer) = writer else {
             return Ok(());
         };
-        let mut tip = None;
+        // As a text's fold: on the overlay itself until a record does not hold, then on copies.
+        let mut placed = Vec::new();
+        let mut careful = false;
         for (counter, held) in self.records.all() {
             if !held.pending() {
                 continue;
             }
-            let mut next = self.overlay.clone();
             let placing = Self::placing(writer, counter, held);
-            match next.place(&held.resolved, &placing, &mut Mint::new(writer, held.clock)) {
-                Ok(_) => {
+            let mut mint = Mint::new(writer, held.clock);
+            let outcome = if careful {
+                let mut next = self.overlay.clone();
+                let outcome = next.place(&held.resolved, &placing, &mut mint);
+                if outcome.is_ok() {
                     self.overlay = next;
-                    tip = (held.authored == self.meta.version).then_some(counter);
                 }
-                Err(sequence::Error::Mismatch(_)) => tip = None,
+                outcome
+            } else {
+                self.overlay.place(&held.resolved, &placing, &mut mint)
+            };
+            match outcome {
+                Ok(_) => {
+                    placed.push(counter);
+                    self.tip = (held.authored == self.meta.version).then_some(counter);
+                }
+                Err(sequence::Error::Mismatch(_)) => {
+                    self.tip = None;
+                    if !careful {
+                        careful = true;
+                        self.overlay = self.canonical.clone();
+                        for at in &placed {
+                            if let Some(held) = self.records.pending(*at) {
+                                let placing = Self::placing(writer, *at, held);
+                                self.overlay
+                                    .place(
+                                        &held.resolved,
+                                        &placing,
+                                        &mut Mint::new(writer, held.clock),
+                                    )
+                                    .map_err(engine)?;
+                            }
+                        }
+                    }
+                }
                 Err(error) => return Err(engine(error)),
             }
         }
-        self.tip = tip;
         Ok(())
     }
 
@@ -530,23 +559,14 @@ impl Composite {
     /// floor (§3.5).
     fn floor(&self) -> u64 {
         self.records
-            .all()
-            .filter(|(_, held)| held.pending())
-            .map(|(_, held)| held.pin)
-            .min()
-            .unwrap_or(self.meta.seq)
-            .min(self.meta.seq)
+            .floor()
+            .map_or(self.meta.seq, |pin| pin.min(self.meta.seq))
     }
 
     /// The pin this replica's records hold the field at (§8.1): the lowest floor a pending
     /// record's `B` folds a record at, else the seq the device holds.
     pub(crate) fn pin(&self) -> u64 {
-        self.records
-            .all()
-            .filter(|(_, held)| held.pending())
-            .map(|(_, held)| held.pin)
-            .min()
-            .unwrap_or(self.meta.seq)
+        self.records.floor().unwrap_or(self.meta.seq)
     }
 
     /// Write the canonical version's changed pages at the field's next version and its tops to
@@ -606,6 +626,7 @@ impl Composite {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
+        let shown = self.overlay.root(&mut Hashes::default()).map_err(engine)?;
         let mut step = Step {
             author,
             ..Step::default()
@@ -629,14 +650,15 @@ impl Composite {
             root = Some(entry.root);
         }
         let seq = self.meta.seq;
-        let applied = |own| Fed::Applied {
+        let applied = |own, moved| Fed::Applied {
             seq,
             own,
             archived: crate::types::AuthoritativeApplyResult::default(),
+            moved,
         };
         // An answer page ends at a batch's last entry, the one that carries the root.
         let Some(root) = root else {
-            return Ok(applied(own));
+            return Ok(applied(own, false));
         };
         let Some(root) = root else {
             return Ok(Fed::Mismatch(
@@ -667,7 +689,8 @@ impl Composite {
         self.step(keys, prefix, staged, &step)?;
         self.prune(prefix, staged);
         self.fold(author)?;
-        Ok(applied(own))
+        let moved = self.overlay.root(&mut Hashes::default()).map_err(engine)? != shown;
+        Ok(applied(own, moved))
     }
 
     /// One canonical entry on the canonical version.
@@ -678,11 +701,6 @@ impl Composite {
         heads: &BTreeMap<u64, Own>,
         (own, items): (&mut Vec<u64>, &mut Vec<Item>),
     ) -> Result<(), sequence::Error> {
-        if entry.resolved.is_empty() && !entry.ops.is_empty() {
-            return Err(sequence::Error::mismatch(
-                "an entry the field does not hold",
-            ));
-        }
         let Some(writer) = author else {
             return self.apply(entry, entry.head_of.map(|(of, _)| of), items);
         };

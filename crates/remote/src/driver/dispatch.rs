@@ -124,14 +124,14 @@ pub(crate) struct PushLane {
     /// feeds to disclose again.
     refused: BTreeMap<String, Capability>,
     /// Each field a merged or Head'ed record of the replica writes, with the capability its answer
-    /// handed, for the feeds to follow until the record resolves.
-    owned: Vec<(String, Capability)>,
+    /// handed and the record's counter, for the feeds to follow until the record resolves.
+    owned: Vec<(String, Capability, u64)>,
 }
 
 impl PushLane {
     /// The fields the records settled since the last call write, each with the capability its
     /// answer handed.
-    pub(crate) fn owned(&mut self) -> Vec<(String, Capability)> {
+    pub(crate) fn owned(&mut self) -> Vec<(String, Capability, u64)> {
         std::mem::take(&mut self.owned)
     }
 
@@ -229,7 +229,7 @@ impl PushLane {
             match written {
                 Ok(written) => {
                     tick.merge(written);
-                    self.owned.extend(answer.owned());
+                    self.owned.extend(answer.owned(sent.counter));
                 }
                 Err(error) => {
                     call.answers
@@ -264,16 +264,19 @@ impl PushLane {
         session.mutation_ts.remove(&call.request_id);
         self.remainder |= stopped;
         self.call = None;
-        if let Some(through) = reclaimed {
-            self.reclaimed = Some(self.reclaimed.map_or(through, |held| held.max(through)));
-            if let Err(error) = session
-                .store
-                .write(move |store| Ok(store.fields().reclaimed(through)?))
-            {
-                return Self::failed(session, tick, error);
-            }
+        self.unpinned.append(&mut self.blocked);
+        match reclaimed.map_or(Ok(()), |through| self.reclaimed(session, through)) {
+            Ok(()) => Ok(tick),
+            Err(error) => Self::failed(session, tick, error),
         }
-        Ok(tick)
+    }
+
+    /// A reclaimed or acked answer named counter `through`: the store marks its replica so.
+    fn reclaimed(&mut self, session: &Session, through: u64) -> RemoteResult<()> {
+        self.reclaimed = Some(self.reclaimed.map_or(through, |held| held.max(through)));
+        session
+            .store
+            .write(move |store| Ok(store.fields().reclaimed(through)?))
     }
 
     /// Takes up the call's result once it arrives: whether the call holds answers to settle.
@@ -490,12 +493,58 @@ impl PushLane {
     /// records', `Feeds::ceiling`) and the lowest floor a queued mutation's read of it folds (its
     /// envelope's `bases`), or the seq the store holds it at when it has none, never the feed's: no record
     /// the device may still push, or author on what it holds, reads below that.
-    /// A rise the field's records hold back waits until they resolve.
+    /// A rise the field's records hold back waits until a settlement, a feed answer of the
+    /// replica's own records or a snapshot lets it go again.
     fn carry(&mut self, session: &Session, feeds: &Feeds) -> RemoteResult<Vec<Pin>> {
-        self.unpinned.append(&mut self.blocked);
-        if self.unpinned.is_empty() {
-            return Ok(Vec::new());
+        let mut pins = Vec::new();
+        let mut rising = Vec::new();
+        for field in std::mem::take(&mut self.unpinned) {
+            let held = self.pins.get(&field).copied();
+            let Some((seq, kept, capability)) = feeds.pin(&field) else {
+                if held.is_some() {
+                    pins.push(Pin {
+                        field,
+                        seq: None,
+                        capability: None,
+                    });
+                }
+                continue;
+            };
+            if held.is_some_and(|held| held >= kept) {
+                continue;
+            }
+            rising.push((field, held, seq, capability.clone()));
         }
+        if rising.is_empty() {
+            return Ok(pins);
+        }
+        let lowest = Self::floors(session)?;
+        for (field, held, seq, capability) in rising {
+            let ceiling = feeds.ceiling(session, &field)?;
+            let want = lowest
+                .get(&field)
+                .copied()
+                .into_iter()
+                .chain(ceiling)
+                .min()
+                .unwrap_or(seq);
+            match held {
+                Some(held) if want <= held => {
+                    self.blocked.insert(field);
+                }
+                _ => pins.push(Pin {
+                    field,
+                    seq: Some(want),
+                    capability: Some(capability),
+                }),
+            }
+        }
+        Ok(pins)
+    }
+
+    /// The lowest floor of each field among the device's unresolved records, and among the
+    /// floors its queued mutations' reads fold.
+    fn floors(session: &Session) -> RemoteResult<BTreeMap<String, u64>> {
         let mut lowest = BTreeMap::<String, u64>::new();
         for authored in session.store.read(|store| Ok(store.fields().records()?))? {
             for (write, floor) in authored.record.fields.iter().zip(authored.floors) {
@@ -519,40 +568,7 @@ impl PushLane {
                 *held = (*held).min(seq);
             }
         }
-        let mut pins = Vec::new();
-        for field in std::mem::take(&mut self.unpinned) {
-            let held = self.pins.get(&field).copied();
-            let Some((seq, kept, capability)) = feeds.pin(&field) else {
-                if held.is_some() {
-                    pins.push(Pin {
-                        field,
-                        seq: None,
-                        capability: None,
-                    });
-                }
-                continue;
-            };
-            let ceiling = feeds.ceiling(session, &field)?;
-            let want = lowest
-                .get(&field)
-                .copied()
-                .into_iter()
-                .chain(ceiling)
-                .min()
-                .unwrap_or(seq);
-            match held {
-                Some(held) if held >= kept => {}
-                Some(held) if want <= held => {
-                    self.blocked.insert(field);
-                }
-                _ => pins.push(Pin {
-                    field,
-                    seq: Some(want),
-                    capability: Some(capability.clone()),
-                }),
-            }
-        }
-        Ok(pins)
+        Ok(lowest)
     }
 
     /// Whether the socket is up for a call. A connect the transport refuses is the socket being
@@ -788,7 +804,7 @@ impl PushLane {
         frame: usize,
     ) -> RemoteResult<Next> {
         let fields = store.fields();
-        if !remainder && fields.records()?.iter().any(|authored| authored.answered) {
+        if !remainder && fields.answered()? {
             return Ok(Next::Hold);
         }
         let envelopes = store
@@ -832,20 +848,25 @@ impl PushLane {
         if bound.is_empty() {
             return Ok(Next::Hold);
         }
-        fields.batch()?;
         let base = fields.replica()?.base;
         let mut pending = Vec::new();
         let mut unanswered = BTreeMap::new();
-        for authored in fields.records()? {
+        let mut sent = BTreeMap::new();
+        for authored in fields.batch(bound.len())? {
             if authored.answered {
                 pending.push(authored.record.counter.saturating_sub(base));
             } else {
+                sent.insert(authored.record.counter, authored.record.clone());
                 unanswered.insert(authored.mutation, authored.record);
             }
         }
         let (ready, bounded) = Self::ready(bound, unanswered, base, frame + listed(&pending))?;
-        if let Some(last) = ready.last() {
-            fields.send(last.counter)?;
+        let carried: Vec<&Record> = ready
+            .iter()
+            .filter_map(|ready| sent.get(&ready.counter))
+            .collect();
+        if !carried.is_empty() {
+            fields.send(&carried)?;
         }
         Ok(Next::Send {
             ready,

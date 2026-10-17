@@ -1,7 +1,7 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::replicas::ReplicaRecord;
-use crate::store::{commit_seq_key, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
+use crate::store::{commit_seq_key, Clock, OriginKind, StorageError, Txn, IDENTITY_STATE_META};
 use crate::types::IdentityState;
 
 scoped! { Identity }
@@ -51,19 +51,27 @@ impl Identity<'_> {
             }
             .encode();
             let has_origin = txn.store().layout()? == Layout::Bootstrapped;
+            // The state the store already holds, as an open finds it, is not written again.
+            let held = txn
+                .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
+                .is_some_and(|held| held == state);
             let replica_id = txn.atomic(|| {
-                txn.write_meta_for_identity(
-                    &txn.store().selector_key,
-                    IDENTITY_STATE_META,
-                    &state,
-                )?;
-                if has_origin {
-                    txn.origin_write_for_identity(
-                        identity_key,
-                        OriginKind::Identity,
-                        txn.store().selector_key.as_bytes(),
-                        state.clone(),
+                if !held {
+                    txn.write_meta_for_identity(
+                        &txn.store().selector_key,
+                        IDENTITY_STATE_META,
+                        &state,
                     )?;
+                }
+                if has_origin {
+                    if !held {
+                        txn.origin_write_for_identity(
+                            identity_key,
+                            OriginKind::Identity,
+                            txn.store().selector_key.as_bytes(),
+                            state.clone(),
+                        )?;
+                    }
                     return txn
                         .ensure_replica_for_identity(identity_key)
                         .map(|replica| Some(replica.id));
@@ -86,7 +94,7 @@ impl Identity<'_> {
             *txn.store().clock.lock() = Clock::new();
             txn.store().reset_commit_seq_cache(txn.commit_seq_high()?);
             let high = txn.creation_time_high()?;
-            txn.store().clock.lock().observe(high);
+            Txn::seed(&mut txn.store().clock.lock(), high);
             Ok(())
         })
     }

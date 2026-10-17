@@ -190,8 +190,11 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     return undefined;
   }
 
-  /** A staged row (`null` once deleted), or `undefined` when the store's row stands. */
-  protected staged(_table: string, _id: string): StoredDoc | null | undefined {
+  /**
+   * A staged row (`null` once deleted), or `undefined` when the store's row stands; `plain`
+   * answers it as its write stands, without the collaborative fields it did not write.
+   */
+  protected staged(_table: string, _id: string, _plain = false): StoredDoc | null | undefined {
     return undefined;
   }
 
@@ -204,6 +207,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     id: string,
     disclosed = true,
     metered = false,
+    fields?: readonly string[],
   ): Promise<StoredDoc | null> {
     const { store, tracker, view } = this;
     const minted = owner(id);
@@ -219,7 +223,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const def = tableDef(this.schema, table, view);
     const meter = metered ? this.meter : undefined;
     meter?.point(def.name, id);
-    const staged = this.staged(def.name, id);
+    const staged = this.staged(def.name, id, fields !== undefined);
     if (staged === null) return null;
     if (staged !== undefined) {
       meter?.read(def, staged);
@@ -239,7 +243,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
       throw new EmbeddedInvalidArgumentError(`get: id does not belong to table ${table}`);
     }
     tracker?.doc?.(def.name, localId);
-    const stored = await this.base(def, localId);
+    const stored = await this.base(def, localId, fields);
     tracker?.authority?.readPoint(stored !== undefined, localId);
     if (stored === undefined) return null;
     if (def.mergeFields?.length) tracker?.point?.({ table: def.name, id: localId });
@@ -254,9 +258,13 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
    * The stored row with the collaborative fields the function's disclosure builds. A field the
    * handler never reads is never rendered: nothing the function observes depends on it.
    */
-  protected base(def: TableDef, id: string): Promise<StoredDoc | undefined> {
+  protected base(
+    def: TableDef,
+    id: string,
+    fields?: readonly string[],
+  ): Promise<StoredDoc | undefined> {
     // A table without collaborative fields reads through the store's shared row cache.
-    const selected = def.mergeFields?.length ? this.built(def) : undefined;
+    const selected = def.mergeFields?.length ? (fields ?? this.built(def)) : undefined;
     // Keyed by the fields the read builds, so a read naming a field the row's read builds
     // already, as every field of a mutation's reads is, shares it rather than reading again.
     const key = `${def.name}${SEP}${id}${selected === undefined ? "" : `${SEP}${selected.join(SEP)}`}`;
@@ -331,10 +339,15 @@ export class Writer<DM extends GenericDataModel>
     return await mapped(this.store, [def.name], id);
   }
 
-  protected override staged(table: string, id: string): StoredDoc | null | undefined {
+  protected override staged(
+    table: string,
+    id: string,
+    plain = false,
+  ): StoredDoc | null | undefined {
     const overlay = this.writes.overlays.get(table);
     if (overlay?.deleted.has(id)) return null;
-    const row = overlay?.row(id);
+    const write = plain ? this.writes.docWrites.get(table)?.get(id) : undefined;
+    const row = write === undefined ? overlay?.row(id) : standing(write.shown);
     return row && Value.clone(row);
   }
 
@@ -388,7 +401,7 @@ export class Writer<DM extends GenericDataModel>
       throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${named}`);
     if (!belongs(this.schema, table, owner(id)))
       throw new EmbeddedInvalidArgumentError(`patch: id does not belong to table ${table}`);
-    const current = await this.read(table, id, false, true);
+    const current = await this.read(table, id, false, true, this.blind(table));
     if (!current) throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
@@ -412,6 +425,7 @@ export class Writer<DM extends GenericDataModel>
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
       this.stage(def, id, mergedData, current._creationTime, { dataOnly: stored, mergeOnly });
+      this.lazy(def, id, current._creationTime, written);
       return;
     }
     const mergedCols = extractColEntries(def, mergedData.value);
@@ -426,6 +440,7 @@ export class Writer<DM extends GenericDataModel>
           return other !== undefined && other[0] === name && Value.equal(other[1], value);
         }),
     });
+    this.lazy(def, id, current._creationTime, written);
   }
 
   async replace<T extends TableNamesInDataModel<DM>>(
@@ -439,7 +454,7 @@ export class Writer<DM extends GenericDataModel>
       throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${named}`);
     if (!belongs(this.schema, table, owner(id)))
       throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
-    const current = await this.read(table, id, false, true);
+    const current = await this.read(table, id, false, true, this.blind(table));
     if (!current)
       throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
@@ -475,7 +490,7 @@ export class Writer<DM extends GenericDataModel>
     }
     if (!belongs(this.schema, table, owner(id)))
       throw new EmbeddedInvalidArgumentError(`delete: id does not belong to table ${table}`);
-    const current = await this.read(table, id, false, true);
+    const current = await this.read(table, id, false, true, this.blind(table));
     if (!current) throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${id}`);
     writes.base(def.name, id, current);
     this.meter?.write(def, undefined);
@@ -634,6 +649,45 @@ export class Writer<DM extends GenericDataModel>
    * Records the value each written collaborative field leaves, as the row's checked data holds
    * it. A row this mutation inserted is staged whole by `settle`, from its row as it ends.
    */
+  /**
+   * The collaborative fields a write's read of its row builds: none, since a mutation builds no
+   * field of a row it only writes (AGENTS.md "Disclosure"), but each one nested in a plain value,
+   * which the row's plain value holds.
+   */
+  private blind(table: string): readonly string[] {
+    const def = tableDef(this.schema, table, this.view);
+    return mergeFields(def).filter((field) => field.includes("."));
+  }
+
+  /**
+   * The row a patch leaves, as a later read in the mutation sees it: what it staged, and each
+   * collaborative field it did not write that the row holds built from the store on first read,
+   * so a read of it is refused `EMBEDDED_FIELD_PENDING` as a read of the stored row is.
+   */
+  private lazy(def: TableDef, id: string, time: number, written: readonly string[]): void {
+    const write = this.writes.docWrites.get(def.name)?.get(id);
+    const unwritten = mergeFields(def).filter(
+      (field) => !field.includes(".") && !written.includes(field),
+    );
+    if (write === undefined || unwritten.length === 0 || this.writes.fresh(def.name, id)) return;
+    const data = { ...write.shown.data };
+    const held = this.store.doc.held(def.name, [id], unwritten);
+    unwritten.forEach((field, at) => {
+      if (held[at] !== true) return;
+      Object.defineProperty(data, field, {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          const [row] = this.store.doc.rows.read(def.name, [id], [time], [field]);
+          const value = row?.[field];
+          Object.defineProperty(data, field, { value, enumerable: true, writable: true });
+          return value;
+        },
+      });
+    });
+    this.writes.write(def.name, id, { ...write, shown: { ...write.shown, data } });
+  }
+
   private written(
     def: TableDef,
     id: string,
@@ -732,6 +786,17 @@ function optionalAtPath(validator: ValidatorJSON, [head, ...tail]: string[]): Va
 }
 
 /** `data` without the collaborative fields `def` declares, copied only when it holds one. */
+/**
+ * A staged row as its write stands: every value it holds, but no collaborative field a patch left
+ * to build on read.
+ */
+function standing(write: DocWrite): StoredDoc {
+  const data: Record<string, unknown> = {};
+  for (const [key, held] of Object.entries(Object.getOwnPropertyDescriptors(write.data)))
+    if ("value" in held) data[key] = held.value;
+  return { ...data, _id: write.id, _creationTime: write.creationTime };
+}
+
 function plainData(def: TableDef, data: Record<string, unknown>): Record<string, unknown> {
   const fields = def.mergeFields ?? [];
   if (!fields.some(({ field }) => Object.hasOwn(data, field))) return data;

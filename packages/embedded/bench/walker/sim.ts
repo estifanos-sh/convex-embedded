@@ -199,14 +199,13 @@ export class Deployment {
       .place(placed, { writer, base, pin, seq, own: true, names: true }, new Mint(minter, from))
       .map(([path, done]) => new Op(path, done.op));
     const entry: Entry = merged
-      ? { seq, writer, counter, headOf: undefined, root: root(this.head), ops: [], resolved: ops }
+      ? { seq, writer, counter, headOf: undefined, root: root(this.head), resolved: ops }
       : {
           seq,
           writer: minter,
           counter: 0,
           headOf: { writer, counter },
           root: root(this.head),
-          ops: [],
           resolved: ops,
         };
     if (!merged) this.#heads.set(seq, { base, writer: minter, clock: 0, resolved: placed });
@@ -264,7 +263,6 @@ export class Deployment {
         counter: 0,
         headOf: undefined,
         root: root(this.head),
-        ops: [],
         resolved: drops,
       };
       this.#commit(logged, this.seq);

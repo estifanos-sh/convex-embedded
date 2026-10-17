@@ -73,6 +73,12 @@ export class Fits {
     }
   }
 
+  /** Refuses a plain text `written` past the document bound, as `check` refuses it. */
+  static text(written: string): void {
+    if (Fits.#quoted(written) > LIMITS.documentBytes)
+      refuse(`a field's value is more than ${LIMITS.documentBytes} bytes of JSON`);
+  }
+
   static #fields(): never {
     return refuse(`a field's object holds more than ${LIMITS.objectFields} fields`);
   }

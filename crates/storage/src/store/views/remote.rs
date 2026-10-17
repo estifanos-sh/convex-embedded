@@ -1,7 +1,7 @@
 use super::{scoped, subviews};
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    AuthoritativeApplyResult, Ident, RemoteHeldPage, RemotePageAttempt,
+    AuthoritativeApplyResult, EmbeddedStore, Ident, RemoteHeldPage, RemotePageAttempt,
     RemotePageAttemptResolution, RemotePageReceipt, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
@@ -375,6 +375,7 @@ impl RemotePage<'_> {
             txn.validate_remote_pull(&pull)?;
             let results = std::mem::take(&mut pull.results);
             let projections = std::mem::take(&mut pull.projections);
+            let clock = EmbeddedStore::authoritative_clock(&projections);
             let result = txn.atomic(|| {
                 if let Some(receipt) = receipt {
                     let attempt = txn.page_attempt_read(&pull.subscription)?.ok_or_else(|| {
@@ -435,7 +436,7 @@ impl RemotePage<'_> {
             })?;
             txn.store()
                 .observe_commit_results(&result.projection.committed);
-            txn.store().observe_authoritative_clocks(&pull.projections);
+            txn.store().observe_clock(clock);
             Ok(result)
         })
     }

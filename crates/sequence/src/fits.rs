@@ -96,13 +96,27 @@ impl Fits {
                 _ => {}
             }
             if fits.bytes > Limits::DOCUMENT_BYTES {
-                return Err(Error::limit(format!(
-                    "a field's value is more than {} bytes of JSON",
-                    Limits::DOCUMENT_BYTES
-                )));
+                return Err(Self::bytes());
             }
         }
         Ok(())
+    }
+
+    /// Refuses a plain text `written` past the document bound, as [`Self::check`] refuses it.
+    pub fn text(written: &str) -> Result<(), Error> {
+        if Self::quoted(written) > Limits::DOCUMENT_BYTES {
+            return Err(Self::bytes());
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn bytes() -> Error {
+        Error::limit(format!(
+            "a field's value is more than {} bytes of JSON",
+            Limits::DOCUMENT_BYTES
+        ))
     }
 
     #[cold]
@@ -162,6 +176,16 @@ impl Fits {
         }
         if !value.is_finite() {
             return None;
+        }
+        // An integer below 2^53 is written as its decimal digits, which need no formatting.
+        if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a whole magnitude below 2^53"
+            )]
+            let whole = value.abs() as u64;
+            return Some(usize::from(value < 0.0) + whole.ilog10() as usize + 1);
         }
         let mut digits = Digits {
             text: [0; 32],

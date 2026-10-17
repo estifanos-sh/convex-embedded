@@ -112,10 +112,14 @@ impl Fields<'_> {
         self.store.lock().fields_records()
     }
 
-    /// Where a record the replica holds unresolved writes the field named `name`: its table, row
-    /// and field.
-    pub fn place(&self, name: &[u8]) -> Result<Option<(String, String, String)>, StorageError> {
-        self.store.lock().fields_place(name)
+    /// Where record `counter`, which the replica holds unresolved, writes the field named
+    /// `name`: its table, row and field.
+    pub fn place(
+        &self,
+        counter: u64,
+        name: &[u8],
+    ) -> Result<Option<(String, String, String)>, StorageError> {
+        self.store.lock().fields_place(counter, name)
     }
 
     /// The kind the schema declares for `table`'s collaborative `field`.
@@ -123,16 +127,22 @@ impl Fields<'_> {
         self.store.lock().fields_kind(table, field)
     }
 
-    /// Every record not in flight, oldest first, each at the seq it was authored on (§4.4). None
-    /// is marked sent: [`Self::send`] marks the prefix the replica sends.
-    pub fn batch(&self) -> Result<Vec<Record>, StorageError> {
-        self.store.lock().fields_batch()
+    /// Whether a record the replica's push answered awaits its entries through the feed.
+    pub fn answered(&self) -> Result<bool, StorageError> {
+        self.store.lock().fields_answered()
     }
 
-    /// The replica sends the records [`Self::batch`] answered through counter `through`: each is
+    /// The records the replica's push answered, then the next `limit` of [`Self::records`], each
+    /// not in flight as it goes now, at the seq it was authored on (§4.4). None is marked sent:
+    /// [`Self::send`] marks what the replica sends.
+    pub fn batch(&self, limit: usize) -> Result<Vec<Authored>, StorageError> {
+        self.store.lock().fields_batch(limit)
+    }
+
+    /// The replica sends `sent`, records [`Self::batch`] answered, each kept as it went and
     /// marked sent.
-    pub fn send(&self, through: u64) -> Result<(), StorageError> {
-        self.store.lock().fields_send(through)
+    pub fn send(&self, sent: &[&Record]) -> Result<(), StorageError> {
+        self.store.lock().fields_send(sent)
     }
 
     /// Every field held under a capability a page disclosed, which the replica follows again

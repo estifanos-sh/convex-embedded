@@ -76,12 +76,15 @@ pub enum Fed {
     /// (a copy of this store restored, §P6) only the answer tells. Nothing was written; the page
     /// applies once the record is answered.
     Wait(u64),
-    /// Applied through `seq`; `own` are this replica's records the page made canonical, and
-    /// `archived` what archiving the records it settled as Head after merged receipts wrote.
+    /// Applied through `seq`; `own` are this replica's records the page made canonical,
+    /// `archived` what archiving the records it settled as Head after merged receipts wrote, and
+    /// `moved` whether what the field renders changed: a page of this replica's own records
+    /// placed as its overlay showed them changes nothing a read sees.
     Applied {
         seq: u64,
         own: Vec<u64>,
         archived: crate::types::AuthoritativeApplyResult,
+        moved: bool,
     },
     /// The page does not continue the seq the device holds: it installs a snapshot.
     Gap { holds: u64, answer: u64 },

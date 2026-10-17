@@ -328,6 +328,12 @@ impl Text {
         Ok(self.content.text())
     }
 
+    /// The text it renders, as a rope a clone shares.
+    #[must_use]
+    pub const fn content(&self) -> &Rope {
+        &self.content
+    }
+
     /// The text it renders, as its chunks: what the write law scans, never copied whole.
     pub fn chunks(&self) -> impl Iterator<Item = &str> + Clone {
         self.content.chunks()

@@ -27,6 +27,10 @@ pub(crate) struct Pending {
     /// The version the feed placed it at; kept past that only while a pending record's
     /// after-image replays it.
     pub(crate) settled: Option<u64>,
+    /// The highest counter the replica held when the deployment refused it (`None` or a
+    /// rejection): it folds onto the overlay no more, and is kept, as a placed one is, while the
+    /// after-image of a pending record from it through that counter replays it.
+    pub(crate) refused: Option<u64>,
     /// The after-image as its device showed it: a fold renders it again only on the version it
     /// was authored on.
     pub(crate) image: Option<Value>,
@@ -34,7 +38,7 @@ pub(crate) struct Pending {
 
 impl Pending {
     pub(crate) const fn pending(&self) -> bool {
-        self.settled.is_none()
+        self.settled.is_none() && self.refused.is_none()
     }
 
     pub(crate) fn encode(&self) -> Vec<u8> {
@@ -50,6 +54,7 @@ impl Pending {
         out.bytes(&self.tops);
         out.u64(self.from);
         out.option(self.settled.as_ref(), &mut |out, version| out.u64(*version));
+        out.option(self.refused.as_ref(), &mut |out, counter| out.u64(*counter));
         out.option(self.image.as_ref(), &mut |out, image| image.write(out));
         out.finish()
     }
@@ -67,6 +72,7 @@ impl Pending {
         let tops = reader.bytes()?;
         let from = reader.u64()?;
         let settled = reader.option(&mut |reader| reader.u64())?;
+        let refused = reader.option(&mut |reader| reader.u64())?;
         let image = reader.option(&mut |reader| Value::read(reader))?;
         reader.finish()?;
         Ok(Self {
@@ -78,6 +84,7 @@ impl Pending {
             tops,
             from,
             settled,
+            refused,
             image,
         })
     }
@@ -113,6 +120,16 @@ pub(crate) struct Meta {
 }
 
 impl Meta {
+    /// A page disclosed the field at `seq` with `cap`. The capability kept is the one of the
+    /// newest seq disclosed, which a feed reads under after a restart.
+    pub(crate) fn disclose(&mut self, seq: u64, cap: Option<[u8; 16]>) {
+        if seq >= self.due {
+            self.cap = cap.or(self.cap);
+        }
+        self.due = self.due.max(seq);
+        self.ready |= self.seq >= self.due;
+    }
+
     pub(crate) fn new(kind: Kind, name: Vec<u8>) -> Self {
         Self {
             kind,
