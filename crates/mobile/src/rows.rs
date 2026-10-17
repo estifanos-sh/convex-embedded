@@ -10,6 +10,8 @@ use binding::{Limits, Reader, Refusal};
 use value::Tag;
 
 const CREATION_TIME: &str = "_creationTime";
+/// Where a page's text starts: behind its length, four bytes.
+const TEXT_AT: usize = 4;
 const ID: &str = "_id";
 /// What a row adds to its Convex size beside its fields: the object, the `_id` key and its
 /// string's marker, and `_creationTime` and its float.
@@ -18,13 +20,16 @@ const SYSTEM_SIZE: usize = 2 + (ID.len() + 1 + 2) + (CREATION_TIME.len() + 1 + 9
 /// What holding a row, or an array or object inside one, costs, as `Value.freeze` estimates it
 /// (`runtime/value.ts`), and how deep its objects nest below it; one holding bytes cannot be shared
 /// and carries none. `size` is its size as Convex measures it (`DocumentSize.value` in
-/// `lib/size.ts`), a row's with its own `_id`.
+/// `lib/size.ts`), a row's with its own `_id`. `records` is where the page's bytes hold an array
+/// or object: its records from the first to the second and its strings' text from the third to
+/// the fourth, which a write that carries it back copies (`Writer.stored`); a row has none.
 #[derive(Clone, Copy)]
 pub(crate) struct Mark {
     pub(crate) depth: u32,
     pub(crate) bytes: f64,
     pub(crate) binary: bool,
     pub(crate) size: f64,
+    pub(crate) records: [f64; 4],
 }
 
 /// What a walk of rows hands its host, in document order. A row's own field names are handed by
@@ -98,12 +103,14 @@ impl Rows {
             .and_then(|(text, rows)| Some((std::str::from_utf8(text).ok()?, rows)))
             .ok_or_else(|| Reader::new(bytes).refusal_at(0, "a page's UTF-8 text"))?;
         let mut input = Reader::new(rows);
+        let rows_at = bytes.len() - rows.len();
         let mut text = Text { text, at: 0 };
         let mut slots: Vec<(&str, Slot)> = Vec::with_capacity(shape.len() + 2);
         while input.at() < rows.len() {
             let id = text.string(&mut input)?;
             let creation_time = input.f64()?;
             let length = u32::from_le_bytes(input.array::<4>()?);
+            let part_at = rows_at + input.at();
             let part = input.take(
                 usize::try_from(length)
                     .map_err(|_| input.refusal_at(input.at(), "a row's length"))?,
@@ -152,7 +159,14 @@ impl Rows {
             if extras > 0 {
                 slots.sort_unstable_by_key(|&(name, _)| name);
             }
-            Self::emit(&shape, &slots, (id, creation_time), part, text.text, sink)?;
+            Self::emit(
+                &shape,
+                &slots,
+                (id, creation_time),
+                (part, part_at),
+                text.text,
+                sink,
+            )?;
         }
         if text.at != text.text.len() {
             return Err(input.refusal_at(input.at(), "a page's text read whole by its rows"));
@@ -165,7 +179,7 @@ impl Rows {
         shape: &[&str],
         slots: &[(&str, Slot)],
         (id, creation_time): (&str, f64),
-        part: &[u8],
+        (part, part_at): (&[u8], usize),
         text: &str,
         sink: &mut dyn Sink,
     ) -> Result<(), Refusal> {
@@ -190,12 +204,14 @@ impl Rows {
                 Slot::Shape(index, at, from) => {
                     sink.field(index);
                     let mut strings = Text { text, at: from };
-                    held.field(name, sink, &mut Reader::new(&part[at..]), &mut strings)?;
+                    let mut input = Reader::new(&part[at..]);
+                    held.field(name, sink, (&mut input, part_at + at), &mut strings)?;
                 }
                 Slot::Extra(at, from) => {
                     sink.key(name);
                     let mut strings = Text { text, at: from };
-                    held.field(name, sink, &mut Reader::new(&part[at..]), &mut strings)?;
+                    let mut input = Reader::new(&part[at..]);
+                    held.field(name, sink, (&mut input, part_at + at), &mut strings)?;
                 }
             }
         }
@@ -204,6 +220,7 @@ impl Rows {
             bytes: held.bytes,
             binary: held.binary,
             size: Held::count(held.size),
+            records: [0.0; 4],
         });
         Ok(())
     }
@@ -285,9 +302,8 @@ impl Held {
     fn shut(
         &mut self,
         (size, binary): (usize, bool),
-        level: u32,
-        inner: u32,
-        bytes: f64,
+        (level, inner, bytes): (u32, u32, f64),
+        records: [usize; 4],
         deepest: &mut u32,
     ) -> Mark {
         *deepest = (*deepest).max(inner);
@@ -296,6 +312,7 @@ impl Held {
             bytes,
             binary: self.binary,
             size: Self::count(self.size - size),
+            records: records.map(Self::count),
         };
         self.binary |= binary;
         mark
@@ -307,11 +324,12 @@ impl Held {
         f64::from(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
+    /// A field's value, read by `input` over the page's bytes from the second of its pair on.
     fn field(
         &mut self,
         name: &str,
         sink: &mut dyn Sink,
-        input: &mut Reader<'_>,
+        input: (&mut Reader<'_>, usize),
         text: &mut Text<'_>,
     ) -> Result<(), Refusal> {
         let mut deepest = 0u32;
@@ -326,13 +344,14 @@ impl Held {
     /// the row's; `level` is how many arrays and objects hold it within its field.
     fn value(
         sink: &mut dyn Sink,
-        input: &mut Reader<'_>,
+        (input, base): (&mut Reader<'_>, usize),
         text: &mut Text<'_>,
         level: u32,
         deepest: &mut u32,
         row: &mut Self,
     ) -> Result<f64, Refusal> {
         let at = input.at();
+        let text_at = TEXT_AT + text.at;
         Ok(match input.byte()? {
             Tag::NULL => {
                 sink.null();
@@ -386,9 +405,11 @@ impl Held {
                 let mut inner = level + 1;
                 let mut bytes = 32.0 + 8.0 * Self::count(count);
                 for _ in 0..count {
-                    bytes += Self::value(sink, input, text, level + 1, &mut inner, row)?;
+                    bytes +=
+                        Self::value(sink, (&mut *input, base), text, level + 1, &mut inner, row)?;
                 }
-                sink.close(row.shut(open, level, inner, bytes, deepest));
+                let records = [base + at, base + input.at(), text_at, TEXT_AT + text.at];
+                sink.close(row.shut(open, (level, inner, bytes), records, deepest));
                 bytes
             }
             Tag::OBJECT => {
@@ -409,9 +430,10 @@ impl Held {
                     row.size += name.len() + 1;
                     bytes += 24.0
                         + Self::text(name)
-                        + Self::value(sink, input, text, level + 1, &mut inner, row)?;
+                        + Self::value(sink, (&mut *input, base), text, level + 1, &mut inner, row)?;
                 }
-                sink.close(row.shut(open, level, inner, bytes, deepest));
+                let records = [base + at, base + input.at(), text_at, TEXT_AT + text.at];
+                sink.close(row.shut(open, (level, inner, bytes), records, deepest));
                 bytes
             }
             Tag::COMMIT_TS => {

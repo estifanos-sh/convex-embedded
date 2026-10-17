@@ -60,7 +60,8 @@ typedef struct CemRowSink {
   void (*commit_ts)(void *context);
   void (*array)(void *context, uintptr_t items);
   void (*object)(void *context, uintptr_t fields);
-  void (*close)(void *context, uint32_t depth, double bytes, bool binary, double size);
+  void (*close)(void *context, uint32_t depth, double bytes, bool binary, double size,
+                const double *records);
   void (*end)(void *context, uint32_t depth, double bytes, bool binary, double size);
 } CemRowSink;
 

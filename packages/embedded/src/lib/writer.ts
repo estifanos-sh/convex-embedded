@@ -3,6 +3,7 @@ import { EmbeddedInvalidArgumentError, EmbeddedInvariantError } from "./error";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
 import { Minted } from "./minted";
+import { Stored, type StoredMark } from "./stored";
 
 const encoder = new TextEncoder();
 const TWO_POW_32 = 2 ** 32;
@@ -16,6 +17,8 @@ export class Writer {
   private buffer: Uint8Array<ArrayBuffer>;
   #view: DataView | undefined;
   private at = 0;
+  /** Whether {@link stored} is writing, so a page's arrays and objects go as their records. */
+  #runs = false;
 
   constructor(capacity = 64) {
     this.buffer = new Uint8Array(capacity);
@@ -258,6 +261,47 @@ export class Writer {
     this.nested(value, 0);
   }
 
+  /**
+   * {@link value}, each array or object a page answered (its `StoredMark` names its `source`)
+   * written as its records (`Tag.RECORDS`), copied rather than encoded again, an array's
+   * consecutive ones as one run. Only a collaborative field's write admits a run, which the store
+   * expands as it reads the value (`Value::decode` in `crates/value`).
+   */
+  stored(value: unknown): void {
+    this.#runs = true;
+    try {
+      this.nested(value, 0);
+    } finally {
+      this.#runs = false;
+    }
+  }
+
+  /**
+   * The records `source` holds of `first` through `last`, `count` consecutive values a page
+   * answered, as one run.
+   */
+  private run(source: Uint8Array, first: StoredMark, last: StoredMark, count: number): void {
+    const rows = last.rowsEnd - first.rows;
+    const text = last.textEnd - first.text;
+    this.byte(Tag.RECORDS);
+    this.count(count);
+    this.count(rows);
+    this.reserve(rows);
+    this.buffer.set(source.subarray(first.rows, last.rowsEnd), this.at);
+    this.at += rows;
+    this.count(text);
+    this.reserve(text);
+    this.buffer.set(source.subarray(first.text, last.textEnd), this.at);
+    this.at += text;
+  }
+
+  /** The mark of a value a page answered, whose records {@link stored} copies. */
+  #page(value: unknown): StoredMark | undefined {
+    if (typeof value !== "object" || value === null) return undefined;
+    const mark = Stored.read(value);
+    return mark?.source === undefined ? undefined : mark;
+  }
+
   private nested(value: unknown, depth: number): void {
     switch (typeof value) {
       case "undefined":
@@ -317,10 +361,18 @@ export class Writer {
             "binding message: a value nests past the depth limit",
           );
         }
+        if (this.#runs) {
+          const page = this.#page(value);
+          if (page?.source !== undefined) {
+            this.run(page.source, page, page, 1);
+            return;
+          }
+        }
         if (Array.isArray(value)) {
           this.byte(Tag.ARRAY);
           this.count(value.length);
-          for (const item of value) this.nested(item, depth + 1);
+          if (this.#runs) this.items(value, depth);
+          else for (const item of value) this.nested(item, depth + 1);
           return;
         }
         this.object(value, depth);
@@ -330,6 +382,45 @@ export class Writer {
           `binding message: a ${typeof value} is not a Convex value`,
         );
     }
+  }
+
+  /** An array's items as {@link stored} writes them: each consecutive run of a page's as one. */
+  private items(value: readonly unknown[], depth: number): void {
+    let source: Uint8Array | undefined;
+    let first: StoredMark | undefined;
+    let last: StoredMark | undefined;
+    let count = 0;
+    for (const item of value) {
+      const page = this.#page(item);
+      const from = page?.source;
+      if (
+        page !== undefined &&
+        from === source &&
+        last !== undefined &&
+        page.rows === last.rowsEnd &&
+        page.text === last.textEnd
+      ) {
+        last = page;
+        count += 1;
+        continue;
+      }
+      if (source !== undefined && first !== undefined && last !== undefined)
+        this.run(source, first, last, count);
+      if (page !== undefined && from !== undefined) {
+        source = from;
+        first = page;
+        last = page;
+        count = 1;
+      } else {
+        source = undefined;
+        first = undefined;
+        last = undefined;
+        count = 0;
+        this.nested(item, depth + 1);
+      }
+    }
+    if (source !== undefined && first !== undefined && last !== undefined)
+      this.run(source, first, last, count);
   }
 
   private object(value: object, depth: number): void {

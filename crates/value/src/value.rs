@@ -9,7 +9,9 @@ use crate::{Fault, Limits, Minted, Object, Reader, Refusal, Tag, Writer};
 /// and sixteen bytes behind a tag of its own, an array its count then its items, and an object its
 /// count then its fields in ascending UTF-8 order of their names, each name once. `CommitTs` is
 /// the placeholder a pending commit timestamp stands in as until its commit resolves it. The
-/// decoder admits only these bytes, so a value has exactly one encoding.
+/// decoder admits only these bytes, so a value has exactly one encoding; the one other spelling
+/// [`Self::decode`] reads is a run of a read's records ([`Tag::RECORDS`]), which a collaborative
+/// field's write carries back for the values it read, and which it expands into those values.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,
@@ -241,10 +243,114 @@ impl Value {
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
-            Tag::ARRAY => Self::Array(input.list(&mut |input| Self::nested(input, depth + 1))?),
+            Tag::ARRAY => Self::Array(Self::items(input, depth + 1)?),
             Tag::OBJECT => Self::Object(Self::fields(input, depth + 1)?),
             Tag::COMMIT_TS => Self::CommitTs,
+            Tag::RECORDS => {
+                let mut one = Vec::with_capacity(1);
+                if Self::records(input, depth, 1, &mut one)? != 1 {
+                    return Err(input.refusal_at(at, "a run of one value standing as a value"));
+                }
+                one.pop().unwrap_or(Self::Null)
+            }
             _ => return Err(input.refusal_at(at, "a value tag")),
+        })
+    }
+
+    /// An array's items: a count, then each item, a run of [`Tag::RECORDS`] standing for as many.
+    fn items(input: &mut Reader<'_>, depth: usize) -> Result<Vec<Self>, Refusal> {
+        let count = input.count()?;
+        let mut items = Vec::with_capacity(count);
+        while items.len() < count {
+            if input.clone().byte()? == Tag::RECORDS {
+                input.byte()?;
+                Self::records(input, depth, count - items.len(), &mut items)?;
+            } else {
+                items.push(Self::nested(input, depth)?);
+            }
+        }
+        Ok(items)
+    }
+
+    /// Appends the values of the [`Tag::RECORDS`] run at `input`, past its tag, to `out`: at most
+    /// `room` of them, each read as `data::Records` writes one, its strings' text taken in order
+    /// from the run's text. Answers how many it held.
+    fn records(
+        input: &mut Reader<'_>,
+        depth: usize,
+        room: usize,
+        out: &mut Vec<Self>,
+    ) -> Result<usize, Refusal> {
+        let at = input.at();
+        let count = input.count()?;
+        if count == 0 || count > room {
+            return Err(input.refusal_at(at, "a run of values within its array"));
+        }
+        let mut rows = Reader::new(input.slice()?);
+        let mut text = Reader::new(input.slice()?);
+        for _ in 0..count {
+            out.push(Self::record(&mut rows, &mut text, depth)?);
+        }
+        rows.finish()?;
+        text.finish()?;
+        Ok(count)
+    }
+
+    /// One value as a read's records hold it: a string's tag then its length in bytes and in
+    /// UTF-16 units, its text in `text`, a minted id spelled out as the string it is, and every
+    /// other value, an object's names among it, as [`Self::nested`] reads it.
+    fn record(rows: &mut Reader<'_>, text: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
+        let at = rows.at();
+        let tag = rows.clone().byte()?;
+        if !matches!(
+            tag,
+            Tag::STRING | Tag::ARRAY | Tag::OBJECT | Tag::ID | Tag::RECORDS
+        ) {
+            return Self::nested(rows, depth);
+        }
+        rows.byte()?;
+        Ok(match tag {
+            Tag::STRING => {
+                // Both lengths count the run's text, not its records, so neither is bounded by
+                // the records left.
+                let length = rows.u64()?;
+                let units = rows.u64()?;
+                let start = text.at();
+                let bytes = usize::try_from(length)
+                    .map_err(|_| text.refusal_at(start, "a string within the run's text"))
+                    .and_then(|length| text.take(length))?;
+                let string =
+                    std::str::from_utf8(bytes).map_err(|_| text.refusal_at(start, "UTF-8 text"))?;
+                if u64::try_from(string.encode_utf16().count()).ok() != Some(units) {
+                    return Err(rows.refusal_at(at, "a string's length in UTF-16 units"));
+                }
+                Self::String(string.to_owned())
+            }
+            Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
+                return Err(rows.refusal_at(at, "a value nested within the depth limit"));
+            }
+            Tag::ARRAY => {
+                let count = rows.count()?;
+                let mut items = Vec::with_capacity(count);
+                for _ in 0..count {
+                    items.push(Self::record(rows, text, depth + 1)?);
+                }
+                Self::Array(items)
+            }
+            Tag::OBJECT => {
+                let count = rows.count()?;
+                let mut fields: Vec<(Arc<str>, Value)> = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let at = rows.at();
+                    let name = rows.text()?;
+                    if fields.last().is_some_and(|(last, _)| **last >= *name) {
+                        return Err(rows.refusal_at(at, "map keys in ascending order"));
+                    }
+                    fields.push((Arc::from(name), Self::record(rows, text, depth + 1)?));
+                }
+                Self::Object(Object::sorted(fields))
+            }
+            _ => return Err(rows.refusal_at(at, "a value a read's records hold")),
         })
     }
 

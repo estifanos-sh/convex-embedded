@@ -7,13 +7,14 @@ import { Rows, type RowShape } from "../storage/rows";
 export interface NativeRows {
   /**
    * `[docs, marks, nested, nestedMarks]` (`Rows.built`): the documents, then every array and
-   * object inside them; or the walk's refusal.
+   * object inside them, each with where `rows` holds it, the marks as the bytes of a
+   * `Float64Array`; or the walk's refusal.
    */
   docs(
     names: string,
     rows: Uint8Array,
     commitTs: unknown,
-  ): [Record<string, unknown>[], number[], object[], number[]] | string;
+  ): [Record<string, unknown>[], ArrayBuffer, object[], ArrayBuffer] | string;
 }
 
 /**
@@ -29,6 +30,12 @@ export class JsiDecoder implements RowDecoder {
   decode(shape: RowShape, bytes: Uint8Array): Rows {
     const built = this.native.docs(shape.joined, bytes, commitTsPlaceholder);
     if (typeof built === "string") throw new EmbeddedInvariantError(built);
-    return Rows.built(built[0], built[1], built[2], built[3]);
+    return Rows.built(
+      bytes,
+      built[0],
+      new Float64Array(built[1]),
+      built[2],
+      new Float64Array(built[3]),
+    );
   }
 }

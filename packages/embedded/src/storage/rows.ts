@@ -132,27 +132,34 @@ export class Rows {
   }
 
   /**
-   * The documents a native walk of the rows built (`crates/mobile/src/rows.rs`), with each row's
+   * The documents a native walk of `bytes` built (`crates/mobile/src/rows.rs`), with each row's
    * mark as four numbers: how deep its objects nest, what holding it costs, its flags, and its
    * Convex size; then every array and object inside them with its own mark, as `decode` marks
-   * each one it builds. The walk counts them as `decode` does, so only freezing and marking are
-   * left.
+   * each one it builds, as eight: those four, then where `bytes` hold its records and its text.
+   * The walk counts them as `decode` does, so only freezing and marking are left.
    */
   static built(
+    bytes: Uint8Array,
     docs: Record<string, unknown>[],
-    marks: readonly number[],
+    marks: Float64Array,
     nested: readonly object[],
-    nestedMarks: readonly number[],
+    nestedMarks: Float64Array,
   ): Rows {
     for (let index = 0; index < nested.length; index++) {
       const value = nested[index];
-      if ((nestedMarks[4 * index + 2] & BINARY) === 0)
+      const at = 8 * index;
+      if ((nestedMarks[at + 2] & BINARY) === 0)
         Stored.write(
           value,
           new StoredMark(
-            nestedMarks[4 * index],
-            nestedMarks[4 * index + 1],
-            nestedMarks[4 * index + 3],
+            nestedMarks[at],
+            nestedMarks[at + 1],
+            nestedMarks[at + 3],
+            bytes,
+            nestedMarks[at + 4],
+            nestedMarks[at + 5],
+            nestedMarks[at + 6],
+            nestedMarks[at + 7],
           ),
         );
       Object.freeze(value);

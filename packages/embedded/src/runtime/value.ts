@@ -177,7 +177,7 @@ export class Value {
     const encoded = new Map<string, Encoded>();
     for (const [key, measured] of walk.fitted)
       encoded.set(key, {
-        bytes: Writer.encode((out) => out.value(value[key])),
+        bytes: Writer.encode((out) => out.stored(value[key])),
         size: measured,
       });
     return { value, pending: walk.pending, bytes: size.document, encoded };

@@ -38,6 +38,9 @@ export class Reader {
   #text: string | undefined;
   #cursor = 0;
   #unread = 0;
+  /** Where a page's text starts in the message and how long it is, once {@link records} read it. */
+  #textFrom = -1;
+  #textLength = 0;
   readonly #held: Held = { value: null, bytes: 0, depth: 0, binary: false, size: 0 };
 
   constructor(private readonly message: Uint8Array) {}
@@ -274,6 +277,8 @@ export class Reader {
     this.#text = length === 0 ? "" : this.text(from, this.at, start);
     this.#cursor = 0;
     this.#unread = length;
+    this.#textFrom = from;
+    this.#textLength = length;
   }
 
   /** Refuses unless the page's rows read its text whole. */
@@ -425,7 +430,7 @@ export class Reader {
     held.size = 0;
     const start = this.at;
     const tag = this.message[start];
-    if (tag === Tag.ARRAY || tag === Tag.OBJECT) {
+    if (tag === Tag.ARRAY || tag === Tag.OBJECT || tag === Tag.RECORDS) {
       held.value = this.frozen(1, 0, held);
       return held;
     }
@@ -482,6 +487,15 @@ export class Reader {
   private frozen(depth: number, level: number, held: Held): ConvexValue {
     const start = this.at;
     const tag = this.message[start];
+    if (tag === Tag.RECORDS) {
+      this.at = start + 1;
+      const one: ConvexValue[] = [];
+      if (this.run(1, one, (run) => run.frozen(depth, level, held)) !== 1) {
+        this.at = start;
+        this.refuse("a run of one value standing as a value");
+      }
+      return one[0] ?? null;
+    }
     if (tag !== Tag.ARRAY && tag !== Tag.OBJECT) {
       const value = this.nested(depth);
       Reader.scalar(held, value, tag, this.#measured);
@@ -489,6 +503,7 @@ export class Reader {
     }
     if (depth >= LIMITS.valueNesting) this.refuse("a value nested within the depth limit");
     this.at = start + 1;
+    const text = this.#textFrom + this.#textLength - this.#unread;
     const { depth: deepest, binary, bytes, size } = held;
     held.depth = level + 1;
     held.binary = false;
@@ -498,7 +513,18 @@ export class Reader {
     if (!held.binary)
       Stored.write(
         value,
-        new StoredMark(held.depth - level - 1, held.bytes - bytes, held.size - size),
+        this.#textFrom < 0
+          ? new StoredMark(held.depth - level - 1, held.bytes - bytes, held.size - size)
+          : new StoredMark(
+              held.depth - level - 1,
+              held.bytes - bytes,
+              held.size - size,
+              this.message,
+              start,
+              this.at,
+              text,
+              this.#textFrom + this.#textLength - this.#unread,
+            ),
       );
     if (deepest > held.depth) held.depth = deepest;
     held.binary ||= binary;
@@ -510,7 +536,12 @@ export class Reader {
     const count = this.count();
     held.bytes += 32 + count * 8;
     const items: ConvexValue[] = [];
-    for (let index = 0; index < count; index++) items.push(this.frozen(depth + 1, level + 1, held));
+    while (items.length < count) {
+      if (this.message[this.at] === Tag.RECORDS) {
+        this.at += 1;
+        this.run(count - items.length, items, (run) => run.frozen(depth + 1, level + 1, held));
+      } else items.push(this.frozen(depth + 1, level + 1, held));
+    }
     return items;
   }
 
@@ -550,6 +581,35 @@ export class Reader {
       put(values, key, this.nested(depth + 1));
     }
     return values;
+  }
+
+  /**
+   * Appends the values of the `Tag.RECORDS` run at the reader, past its tag, to `out`: at most
+   * `room` of them, each `read` as a page's records hold one, its strings' text the run's own.
+   * Answers how many it held.
+   */
+  private run(room: number, out: ConvexValue[], read: (run: Reader) => ConvexValue): number {
+    const start = this.at;
+    const count = this.count();
+    if (count === 0 || count > room) {
+      this.at = start;
+      this.refuse("a run of values within its array");
+    }
+    const run = new Reader(this.bytes());
+    const from = this.at;
+    const text = this.bytes();
+    try {
+      run.#text = decoder.decode(text);
+    } catch {
+      this.at = from;
+      this.refuse("UTF-8 text");
+    }
+    run.#unread = text.length;
+    for (let index = 0; index < count; index++) out.push(read(run));
+    run.finish();
+    if (run.#cursor !== run.#text?.length || run.#unread !== 0)
+      run.refuse("a run's text read whole by its records");
+    return count;
   }
 
   private nested(depth: number): ConvexValue {
@@ -592,12 +652,25 @@ export class Reader {
         if (tag === Tag.ARRAY) {
           const count = this.count();
           const items: ConvexValue[] = [];
-          for (let index = 0; index < count; index++) items.push(this.nested(depth + 1));
+          while (items.length < count) {
+            if (this.message[this.at] === Tag.RECORDS) {
+              this.at += 1;
+              this.run(count - items.length, items, (run) => run.nested(depth + 1));
+            } else items.push(this.nested(depth + 1));
+          }
           return items;
         }
         return this.object(depth);
       case Tag.COMMIT_TS:
         return commitTsPlaceholder;
+      case Tag.RECORDS: {
+        const one: ConvexValue[] = [];
+        if (this.run(1, one, (run) => run.nested(depth)) !== 1) {
+          this.at = start;
+          this.refuse("a run of one value standing as a value");
+        }
+        return one[0] ?? null;
+      }
       default:
         this.at = start;
         return this.refuse("a value tag");

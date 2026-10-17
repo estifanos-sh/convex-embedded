@@ -27,6 +27,18 @@ class Bytes final : public jsi::MutableBuffer {
   std::vector<uint8_t> bytes_;
 };
 
+/// Numbers handed over as the bytes of one `Float64Array`: one buffer, where an array of numbers
+/// costs the runtime a call for each.
+class Doubles final : public jsi::MutableBuffer {
+ public:
+  explicit Doubles(std::vector<double> values) : values_(std::move(values)) {}
+  size_t size() const override { return values_.size() * sizeof(double); }
+  uint8_t *data() override { return reinterpret_cast<uint8_t *>(values_.data()); }
+
+ private:
+  std::vector<double> values_;
+};
+
 /// The documents a walk of rows (`crates/mobile/src/rows.rs`) builds, a value at a time,
 /// straight into the runtime: each row's names made once a page, every string made once from
 /// the row's own UTF-8.
@@ -92,9 +104,8 @@ class Builder {
         .array = [](void *self, uintptr_t items) { at(self).array(items); },
         .object = [](void *self, uintptr_t) { at(self).object(); },
         .close =
-            [](void *self, uint32_t depth, double bytes, bool binary, double size) {
-              at(self).close(depth, bytes, binary, size);
-            },
+            [](void *self, uint32_t depth, double bytes, bool binary, double size,
+               const double *records) { at(self).close(depth, bytes, binary, size, records); },
         .end =
             [](void *self, uint32_t depth, double bytes, bool binary, double size) {
               Builder &builder = at(self);
@@ -110,24 +121,19 @@ class Builder {
   }
 
   /// `[docs, marks, nested, nestedMarks]`: the documents and each one's mark as four numbers,
-  /// then every array and object inside them, children first, and each one's (`Rows.built`).
+  /// then every array and object inside them, children first, and each one's as eight, where the
+  /// page holds it among them (`Rows.built`); the marks as the bytes of a `Float64Array`.
   jsi::Value finish() {
     jsi::Array docs(runtime_, docs_.size());
     for (size_t index = 0; index < docs_.size(); index++) {
       docs.setValueAtIndex(runtime_, index, std::move(docs_[index]));
     }
-    jsi::Array marks(runtime_, marks_.size());
-    for (size_t index = 0; index < marks_.size(); index++) {
-      marks.setValueAtIndex(runtime_, index, jsi::Value(marks_[index]));
-    }
+    jsi::ArrayBuffer marks(runtime_, std::make_shared<Doubles>(std::move(marks_)));
     jsi::Array nested(runtime_, nested_.size());
     for (size_t index = 0; index < nested_.size(); index++) {
       nested.setValueAtIndex(runtime_, index, std::move(nested_[index]));
     }
-    jsi::Array nestedMarks(runtime_, nestedMarks_.size());
-    for (size_t index = 0; index < nestedMarks_.size(); index++) {
-      nestedMarks.setValueAtIndex(runtime_, index, jsi::Value(nestedMarks_[index]));
-    }
+    jsi::ArrayBuffer nestedMarks(runtime_, std::make_shared<Doubles>(std::move(nestedMarks_)));
     jsi::Array out(runtime_, 4);
     out.setValueAtIndex(runtime_, 0, std::move(docs));
     out.setValueAtIndex(runtime_, 1, std::move(marks));
@@ -168,7 +174,8 @@ class Builder {
     frames_.push_back(std::move(frame));
   }
 
-  void close(uint32_t depth, double bytes, bool binary, double size) {
+  /// `records`: where the page's bytes hold the value's records and its strings' text, four numbers.
+  void close(uint32_t depth, double bytes, bool binary, double size, const double *records) {
     Frame frame = std::move(frames_.back());
     frames_.pop_back();
     jsi::Value value = frame.array ? jsi::Value(runtime_, std::move(*frame.array))
@@ -178,6 +185,7 @@ class Builder {
     nestedMarks_.push_back(bytes);
     nestedMarks_.push_back(binary ? 1 : 0);
     nestedMarks_.push_back(size);
+    nestedMarks_.insert(nestedMarks_.end(), records, records + 4);
     place(std::move(value));
   }
 
