@@ -45,7 +45,8 @@
  *   each shape spends reading its `B`, compiling, placing and collecting (`walker/kindcost.ts`);
  * - `v2 kinds3 <kind> <writers> <steps> <every> <seed>...` types a field of another kind through the
  *   component's path (`Base`, `Compile`, `Composite`) over an in-memory deployment, devices on the
- *   v2 `Field`; every device must end on the head (`walker/composite.ts`);
+ *   v2 `Field`; every device must end on the head (`walker/composite.ts`); with `EMBEDDED_RECLAIM=n`
+ *   a device takes a fresh writer under its root after every `n`-th of its pushes;
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
  *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
  *   `walker/chains.ts`);
@@ -144,7 +145,7 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   const [, kind, writers, steps, every, ...seeds] = rest;
   for (const seed of seeds)
     process.stdout.write(
-      `${JSON.stringify(await Kinds3.run(kind ?? "", Number(writers), Number(steps), Number(every), Number(seed), Number(process.env.EMBEDDED_DIVERGE ?? 0)))}\n`,
+      `${JSON.stringify(await Kinds3.run(kind ?? "", Number(writers), Number(steps), Number(every), Number(seed), Number(process.env.EMBEDDED_DIVERGE ?? 0), Number(process.env.EMBEDDED_RECLAIM ?? 0)))}\n`,
     );
 } else if (command === "v2" && rest[0] === "kindcost" && rest.length > 2) {
   const [, kind, ...sizes] = rest;

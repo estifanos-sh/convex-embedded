@@ -63,6 +63,9 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
          * later frame of the same `B` names them, and carries them too.
          */
         readonly overlay: Overlay;
+        /** The writers it succeeded, nearest first, and the one their frames are moved into yet. */
+        readonly ancestors: readonly Writer[];
+        moved: Writer | undefined;
       }
     | undefined;
 
@@ -110,11 +113,17 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
         field,
         store,
         overlay: new Overlay(),
+        ancestors,
+        moved: undefined,
       };
       this.#held = held;
     }
-    for (; held.folded < folds.length; held.folded++)
-      Composite.fold(held.field, writer, folds[held.folded] as Folded, held.folded);
+    for (; held.folded < folds.length; held.folded++) {
+      const folded = folds[held.folded] as Folded;
+      Composite.#move(held, folded.writer ?? writer);
+      Composite.fold(held.field, writer, folded, held.folded);
+    }
+    Composite.#move(held, writer);
     return {
       frame: Composite.frame(
         held.version,
@@ -124,6 +133,34 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       ),
       field: held.field,
     };
+  }
+
+  /**
+   * A reclaimed writer's frame becomes its successor's (§3.5, `Field.reclaim`) once the records it
+   * placed past the base are folded as its own.
+   */
+  static #move(
+    this: void,
+    held: {
+      readonly field: Field;
+      readonly ancestors: readonly Writer[];
+      moved: Writer | undefined;
+    },
+    writer: Writer,
+  ): void {
+    if (held.ancestors.length === 0 || held.moved?.equals(writer) === true) return;
+    held.moved = writer;
+    Composite.#succeed(held.field, writer, held.ancestors);
+  }
+
+  /**
+   * `owner`, the writer or one of `ancestors` (the writers it succeeded, nearest first), takes the
+   * frame of every ancestor older than it: the frame its device authored its records on, and the
+   * one the head placed them on (`Composite.#reclaim`).
+   */
+  static #succeed(this: void, field: Field, owner: Writer, ancestors: readonly Writer[]): void {
+    for (const ancestor of ancestors.slice(ancestors.findIndex((held) => held.equals(owner)) + 1))
+      field.reclaim(ancestor, owner);
   }
 
   /** One logged entry, as the writer's branch takes it: placed when its own, applied otherwise. */
@@ -138,6 +175,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const owner = entry.headOf?.writer ?? entry.writer;
     const own = owner.equals(writer) || ancestors.some((ancestor) => ancestor.equals(owner));
     if (own && row.changes !== undefined) {
+      if (ancestors.length > 0) Composite.#succeed(field, owner, ancestors);
       const author = entry.headOf === undefined ? owner : entry.writer;
       field.place(
         decodeResolved(Bytes.of(row.changes)),

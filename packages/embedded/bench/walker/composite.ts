@@ -1,17 +1,20 @@
 import { ConvexError, type Value } from "convex/values";
 
-import { Writer } from "../../src/sequence/id";
 import type { Kind } from "../../src/sequence/schema";
 import { Diff } from "../../src/sequence/diff";
 import { decodeEntry, decodeResolved, type Record as Pushed } from "../../src/sequence/op";
 import { Field } from "../../src/sequence/v2/field";
 import { FOLD } from "../../src/sequence/v2/integrate";
 import { Mint } from "../../src/sequence/v2/mint";
-import type { Edit } from "../../src/sequence/v2/ops";
+import { Id as Ident, Writer } from "../../src/sequence/id";
+import { MarkEdit } from "../../src/sequence/v2/marks";
+import { Edit, type EditForm } from "../../src/sequence/v2/ops";
+import type { Range } from "../../src/sequence/v2/resolve";
 import { Tag } from "../../src/sequence/v2/tag";
 import { Hashes } from "../../src/sequence/v2/view";
 import { Values } from "../../src/sequence/values";
 import type { Id, MutationCtx } from "../../src/component/server";
+import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Compile } from "../../src/component/sequenced/compile";
@@ -47,12 +50,16 @@ class Device {
   next = 0;
   clock = 0;
   readonly inflight: Rec[] = [];
+  /** Its replica's root, which every writer a reclaim gives it keeps. */
+  readonly root: string;
+  reclaims = 0;
 
   constructor(
     kind: Kind,
-    readonly writer: Writer,
+    public writer: Writer,
   ) {
     this.field = new Field(kind);
+    this.root = writer.hex;
   }
 
   /** The pin it would send: the lowest floor of its records in flight, or the seq it holds. */
@@ -115,6 +122,9 @@ export class Kinds3 {
   readonly outcomes = { merge: 0, head: 0, none: 0, rejected: 0 };
   /** Every `diverge`-th record's run writes otherwise than its device did (a Head); 0 for none. */
   diverge = 0;
+  /** Every `reclaim`-th push of a device, it then takes a fresh writer under its root; 0 for none. */
+  reclaim = 0;
+  reclaimed = 0;
 
   constructor(
     readonly name: string,
@@ -177,12 +187,12 @@ export class Kinds3 {
     device.clock = mint.clock;
   }
 
-  /** Device `w` pushes every record it holds unpushed, one call. */
-  async push(w: number, from: number): Promise<Spent> {
+  /** Device `w` pushes the records it holds from `from` up to `to`, one call. */
+  async push(w: number, from: number, to?: number): Promise<Spent> {
     const device = this.devices[w] as Device;
     const { spent } = await this.deployment.run("push", async (ctx: MutationCtx) => {
       const base = new Base(ctx.db, SECRET);
-      for (const rec of device.inflight.slice(from)) await this.#push(ctx, base, device, rec);
+      for (const rec of device.inflight.slice(from, to)) await this.#push(ctx, base, device, rec);
     });
     return spent;
   }
@@ -210,6 +220,7 @@ export class Kinds3 {
   }
 
   async #push(ctx: MutationCtx, base: Base, device: Device, rec: Rec): Promise<void> {
+    await Ancestry.file(ctx.db, device.root, device.writer);
     const read = await this.#read(base, device, rec);
     const record: Pushed = {
       counter: rec.counter,
@@ -352,6 +363,95 @@ export class Kinds3 {
     device.field.expire(device.writer, device.pin);
   }
 
+  /**
+   * Device `w`, every record it pushed placed and learned, takes a fresh writer under its root (a
+   * copy of its store pushed under its replica): the records it holds unpushed move to the fresh
+   * writer, each id they minted renamed to it, its old writer's runs and overrides become the fresh
+   * writer's own, and the old writer's pin goes.
+   */
+  async rotate(w: number): Promise<void> {
+    const device = this.devices[w] as Device;
+    const old = device.writer;
+    device.reclaims += 1;
+    const fresh = Writer.replica(`${old.hex}r${device.reclaims}`);
+    const from = device.inflight[0]?.clock ?? device.clock;
+    const rename = (id: Ident): Ident =>
+      id.writer.equals(old) && id.clock >= from ? new Ident(fresh, id.clock) : id;
+    const optional = (id: Ident | undefined): Ident | undefined =>
+      id === undefined ? undefined : rename(id);
+    const range = (held: Range): Range => ({
+      first: rename(held.first),
+      last: rename(held.last),
+      frame: held.frame,
+    });
+    const form = (held: EditForm): EditForm => {
+      if (held.kind === "mark")
+        return {
+          kind: "mark",
+          edit: new MarkEdit(range(held.edit.range), held.edit.key, held.edit.value),
+        };
+      if (held.kind === "text")
+        return {
+          kind: "text",
+          edit:
+            held.edit.kind === "insert"
+              ? {
+                  ...held.edit,
+                  left: optional(held.edit.left),
+                  right: optional(held.edit.right),
+                  first: rename(held.edit.first),
+                }
+              : { kind: "delete", range: range(held.edit.range) },
+        };
+      if (held.kind === "list") {
+        const edit = held.edit;
+        return {
+          kind: "list",
+          edit:
+            edit.kind === "retract"
+              ? { kind: "retract", range: range(edit.range) }
+              : edit.kind === "place"
+                ? {
+                    ...edit,
+                    parent: optional(edit.parent),
+                    left: optional(edit.left),
+                    right: optional(edit.right),
+                  }
+                : {
+                    kind: "move",
+                    item: rename(edit.item),
+                    leaves: rename(edit.leaves),
+                    parent: optional(edit.parent),
+                    left: optional(edit.left),
+                    right: optional(edit.right),
+                  },
+        };
+      }
+      return held;
+    };
+    for (const [at, rec] of device.inflight.entries())
+      device.inflight[at] = {
+        ...rec,
+        edits: rec.edits.map(
+          (edit) =>
+            new Edit(
+              edit.path.map((step) => ("item" in step ? { item: rename(step.item) } : step)),
+              form(edit.form),
+            ),
+        ),
+      };
+    device.writer = fresh;
+    device.field.reclaim(old, fresh);
+    this.reclaimed += 1;
+    await this.deployment.run("unpin", async (ctx: MutationCtx) => {
+      for (const pin of await ctx.db
+        .query("pins")
+        .withIndex("by_writer_and_field", (q) => q.eq("writer", old.hex).eq("field", FIELD))
+        .collect())
+        await ctx.db.delete(pin._id);
+    });
+  }
+
   /** Every device's pin, as its push carries it. */
   async pins(): Promise<void> {
     await this.deployment.run("pin", async (ctx: MutationCtx) => {
@@ -394,11 +494,13 @@ export class Kinds3 {
     every: number,
     seed: number,
     diverge = 0,
+    reclaim = 0,
   ): Promise<Record<string, unknown>> {
     const kind = named(name);
     if (kind === undefined) throw new Error(`no kind ${name}`);
     const simulation = new Kinds3(name, kind, writers);
     simulation.diverge = diverge;
+    simulation.reclaim = reclaim;
     await simulation.start();
     let state = seed >>> 0;
     const draw = (): number => {
@@ -407,17 +509,28 @@ export class Kinds3 {
     };
     let thrown: string | undefined;
     const pushed = simulation.devices.map(() => 0);
+    const pushes = simulation.devices.map(() => 0);
     try {
       for (let step = 0; step < steps; step++) {
         const w = draw() % writers;
         simulation.author(w, [draw(), draw(), draw(), draw()]);
         const device = simulation.devices[w] as Device;
         if (device.inflight.length - (pushed[w] ?? 0) >= every) {
-          await simulation.push(w, pushed[w] ?? 0);
-          pushed[w] = device.inflight.length;
+          pushes[w] = (pushes[w] ?? 0) + 1;
+          // A reclaim's device holds its last record back: authored while the others were in
+          // flight, it moves to the fresh writer and is pushed under it.
+          const reclaiming = reclaim > 0 && (pushes[w] ?? 0) % reclaim === 0;
+          const held = reclaiming ? device.inflight.length - 1 : device.inflight.length;
+          await simulation.push(w, pushed[w] ?? 0, held);
           await simulation.sequence();
           simulation.learn(w);
-          pushed[w] = device.inflight.length;
+          pushed[w] = reclaiming ? 0 : device.inflight.length;
+          if (reclaiming) {
+            await simulation.rotate(w);
+            await simulation.pins();
+            await simulation.push(w, 0);
+            pushed[w] = device.inflight.length;
+          }
           await simulation.pins();
         }
       }
@@ -454,6 +567,7 @@ export class Kinds3 {
       every,
       seed,
       ...simulation.outcomes,
+      reclaimed: simulation.reclaimed,
       thrown: thrown ?? null,
       agreed,
     };
