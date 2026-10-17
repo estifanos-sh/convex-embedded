@@ -16,7 +16,7 @@ use crate::types::{RemoteMember, ResultEntry, ResultSince, RowHead};
 fn head_encode(head: &RowHead) -> Vec<u8> {
     Record::default()
         .text(&head.current_rev_id)
-        .text(&head.server_document_id)
+        .packed(&head.server_document_id)
         .bytes(&head.projection_hash)
         .opt_text(head.server_base.as_deref())
         .int(head.updated_time)
@@ -42,7 +42,7 @@ fn head_decode(
         table: table.to_owned(),
         local_document_id: local_document_id.to_owned(),
         current_rev_id: values.text()?,
-        server_document_id: values.text()?,
+        server_document_id: values.packed()?,
         projection_hash: digest(values.bytes()?)?,
         server_base: values.opt_text()?,
         updated_time: values.int()?,
@@ -60,7 +60,7 @@ impl Keys<'_> {
     ) -> Result<Vec<u8>, StorageError> {
         Ok(id_field(
             self.tabled(Table::ProjectionsByServer, identity, table)?
-                .text(server_document_id),
+                .packed(server_document_id),
             table,
             local_document_id,
         )
@@ -149,10 +149,7 @@ impl Keys<'_> {
         let mut server = None;
         let held = self.read_with(&key, &mut |bytes| {
             let mut values = Values::new(bytes);
-            server = values
-                .text_ref()
-                .and_then(|_| values.text_ref().map(str::to_owned))
-                .ok();
+            server = values.text_ref().and_then(|_| values.packed()).ok();
         })?;
         if !held {
             return Ok(false);
@@ -177,7 +174,7 @@ impl Keys<'_> {
     ) -> Result<Vec<RowHead>, StorageError> {
         let prefix = self
             .tabled(Table::ProjectionsByServer, identity, table)?
-            .text(server_document_id);
+            .packed(server_document_id);
         let mut local_ids = Vec::new();
         self.range(
             &prefix,
@@ -442,7 +439,7 @@ impl Keys<'_> {
     ) -> Result<(), StorageError> {
         let entry = self
             .tabled(Table::ResultsByMember, identity, &member.table)?
-            .text(&member.server_document_id)
+            .packed(&member.server_document_id)
             .text(key)
             .into_bytes();
         if held {
@@ -462,7 +459,7 @@ impl Keys<'_> {
     ) -> Result<bool, StorageError> {
         let prefix = self
             .tabled(Table::ResultsByMember, identity, &member.table)?
-            .text(&member.server_document_id);
+            .packed(&member.server_document_id);
         let mut disclosed = false;
         self.range(
             &prefix,

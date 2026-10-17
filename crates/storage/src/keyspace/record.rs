@@ -2,6 +2,7 @@
 //! zigzag varint, a real its eight little-endian bytes, text and bytes a varint length and the
 //! bytes, and an optional column a presence byte before its value.
 
+use super::hosted::Hosted;
 use crate::error::StorageError;
 
 /// The digest of the bytes every record codec writes for the store's samples
@@ -81,6 +82,21 @@ impl Record {
         self.bytes(value.as_bytes())
     }
 
+    /// Text that is a deployment's document id held as its table number and sixteen bytes, any
+    /// other as itself: [`Values::packed`] reads either back as the text it was.
+    #[must_use]
+    pub(crate) fn packed(self, value: &str) -> Self {
+        self.bytes(&Hosted::column(value))
+    }
+
+    #[must_use]
+    pub(crate) fn opt_packed(self, value: Option<&str>) -> Self {
+        match value {
+            Some(text) => self.flag(true).packed(text),
+            None => self.flag(false),
+        }
+    }
+
     #[must_use]
     pub(crate) fn flag(mut self, value: bool) -> Self {
         self.0.bool(value);
@@ -141,6 +157,16 @@ impl Record {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn packed_corrupt() -> StorageError {
+    StorageError::Decode {
+        expected: "a packed column",
+        index: 0,
+        got: "a malformed packed column".to_owned(),
+    }
+}
+
 /// A stored record's columns, read in the order they were written.
 pub(crate) struct Values<'a>(value::Reader<'a>);
 
@@ -181,6 +207,19 @@ impl<'a> Values<'a> {
 
     pub(crate) fn flag(&mut self) -> Result<bool, StorageError> {
         self.0.bool().map_err(corrupt)
+    }
+
+    /// A column [`Record::packed`] wrote, as its text.
+    pub(crate) fn packed(&mut self) -> Result<String, StorageError> {
+        Hosted::uncolumn(self.bytes()?).ok_or_else(packed_corrupt)
+    }
+
+    pub(crate) fn opt_packed(&mut self) -> Result<Option<String>, StorageError> {
+        if self.flag()? {
+            self.packed().map(Some)
+        } else {
+            Ok(None)
+        }
     }
 
     pub(crate) fn opt_text(&mut self) -> Result<Option<String>, StorageError> {

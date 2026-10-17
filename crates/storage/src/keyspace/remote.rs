@@ -384,7 +384,7 @@ impl Keys<'_> {
         hosted: &str,
     ) -> Result<Key, StorageError> {
         let key = self.scoped(Table::RemoteSettled, identity)?.int(at);
-        Ok(self.table_named(key, table)?.text(hosted))
+        Ok(self.table_named(key, table)?.packed(hosted))
     }
 
     pub(crate) fn settled_write(
@@ -431,7 +431,7 @@ impl Keys<'_> {
                 if at >= through {
                     return Ok(false);
                 }
-                out.push((at, keys.table_of(&mut fields)?, fields.text()?));
+                out.push((at, keys.table_of(&mut fields)?, fields.packed()?));
                 Ok(true)
             },
         )?;

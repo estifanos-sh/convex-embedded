@@ -1,5 +1,5 @@
 //! Id mappings between local and hosted ids: `[IdMappings][identity][table][local id]` → the
-//! hosted id, state and times. A hosted id a live mapping holds is indexed under
+//! hosted id, state and times, every hosted id held packed (`hosted`). A hosted id a live mapping holds is indexed under
 //! `[IdMappingsByConvex][identity][table][hosted id][local id]`, where at most one live mapping
 //! names a hosted id: writing another replaces it. A deleted mapping's hosted id is indexed under
 //! `[IdMappingsDeletedByConvex]` the same way.
@@ -14,7 +14,7 @@ use crate::types::{IdMapping, IdMappingContent};
 
 fn decode(table: String, local_id: String, bytes: &[u8]) -> Result<IdMapping, StorageError> {
     let mut values = Values::new(bytes);
-    let convex_id = values.opt_text()?;
+    let convex_id = values.opt_packed()?;
     let state = values.text()?;
     let mapping = IdMappingContent::decode(&state, convex_id).ok_or(StorageError::Decode {
         expected: "id mapping state",
@@ -61,7 +61,7 @@ impl Keys<'_> {
         };
         let key = self
             .tabled(space, identity, &mapping.table)?
-            .text(convex_id)
+            .packed(convex_id)
             .int(mapping.created_time);
         Ok(Some(
             id_field(key, &mapping.table, &mapping.local_id).into_bytes(),
@@ -101,7 +101,7 @@ impl Keys<'_> {
             .mapping_key(identity, &mapping.table, &mapping.local_id)?
             .into_bytes();
         let record = Record::default()
-            .opt_text(mapping.convex_id())
+            .opt_packed(mapping.convex_id())
             .text(mapping.mapping.as_str())
             .int(mapping.created_time)
             .int(mapping.updated_time);
@@ -201,7 +201,7 @@ impl Keys<'_> {
         convex_id: &str,
         limit: usize,
     ) -> Result<Vec<IdMapping>, StorageError> {
-        let prefix = self.tabled(space, identity, table)?.text(convex_id);
+        let prefix = self.tabled(space, identity, table)?.packed(convex_id);
         self.id_mappings_indexed(identity, table, &prefix, limit)
     }
 
@@ -228,7 +228,7 @@ impl Keys<'_> {
             let prefix = self.tabled(space, identity, table)?;
             let mut found = None;
             self.range(&prefix, None, lsm::Order::Asc, 1, &mut |mut fields, _| {
-                found = Some(fields.text()?);
+                found = Some(fields.packed()?);
                 Ok(false)
             })?;
             if found.is_some() {
@@ -251,7 +251,7 @@ impl Keys<'_> {
         }
         let prefix = self
             .tabled(Table::IdMappingsDeletedByConvex, identity, table)?
-            .text(convex_id);
+            .packed(convex_id);
         let mut last = None;
         self.range(&prefix, None, lsm::Order::Desc, 1, &mut |mut fields, _| {
             fields.int()?;

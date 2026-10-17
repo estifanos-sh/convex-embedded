@@ -2,6 +2,7 @@ use super::{
     origin_hash, origin_key, FileMetadata, IdMapping, OriginKind, PendingUpload, RemoteMember,
     ResultEntry, RowHead, ScheduledJob, StorageError, Txn, ORIGIN_FLAGS_NONE,
 };
+use crate::keyspace::hosted::Hosted;
 use crate::types::{Origin, OriginRecord};
 
 impl Txn<'_> {
@@ -148,7 +149,7 @@ impl Txn<'_> {
             let record_key = origin_key(&[
                 subscription.as_bytes(),
                 member.table.as_bytes(),
-                member.server_document_id.as_bytes(),
+                &Hosted::column(&member.server_document_id),
             ]);
             let payload = Origin::RemoteMembership {
                 subscription: subscription.to_owned(),

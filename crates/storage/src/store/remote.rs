@@ -6,6 +6,7 @@ use super::{
     RemoteSettlementWriteResult, ResultEntry, RowHead, StorageError, TableDef, Txn, WriteBatch,
     REMOTE_PUSH_ENVELOPE_PREFIX,
 };
+use crate::keyspace::hosted::Hosted;
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
@@ -982,7 +983,7 @@ impl Txn<'_> {
                 &origin_key(&[
                     subscription.as_bytes(),
                     member.table.as_bytes(),
-                    member.server_document_id.as_bytes(),
+                    &Hosted::column(&member.server_document_id),
                 ]),
             )?;
         }

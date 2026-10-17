@@ -27,7 +27,7 @@ impl Keys<'_> {
         let key = self.keyed(Table::Memberships, identity, &[subscription])?;
         Ok(self
             .table_named(key, &member.table)?
-            .text(&member.server_document_id))
+            .packed(&member.server_document_id))
     }
 
     fn membership_row_key(
@@ -38,7 +38,7 @@ impl Keys<'_> {
     ) -> Result<Key, StorageError> {
         Ok(self
             .tabled(Table::MembershipsByRow, identity, &member.table)?
-            .text(&member.server_document_id)
+            .packed(&member.server_document_id)
             .text(subscription))
     }
 
@@ -98,7 +98,7 @@ impl Keys<'_> {
             &mut |mut fields, _| {
                 out.push(RemoteMember {
                     table: keys.table_of(&mut fields)?,
-                    server_document_id: fields.text()?,
+                    server_document_id: fields.packed()?,
                 });
                 Ok(true)
             },
@@ -143,7 +143,7 @@ impl Keys<'_> {
     ) -> Result<Vec<String>, StorageError> {
         let prefix = self
             .tabled(Table::MembershipsByRow, identity, table)?
-            .text(server_document_id);
+            .packed(server_document_id);
         let mut out = Vec::new();
         self.range(
             &prefix,

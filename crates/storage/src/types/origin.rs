@@ -140,7 +140,7 @@ impl Origin {
                 .text(&mapping.table)
                 .text(&mapping.local_id)
                 .text(mapping.mapping.as_str())
-                .opt_text(mapping.convex_id())
+                .opt_packed(mapping.convex_id())
                 .int(mapping.created_time)
                 .int(mapping.updated_time),
             Self::RemoteProjection { head, row } => {
@@ -152,7 +152,7 @@ impl Origin {
             } => record
                 .text(subscription)
                 .text(&member.table)
-                .text(&member.server_document_id),
+                .packed(&member.server_document_id),
             Self::RemoteResult(entry) => return Self::result_payload(entry),
         }
         .into_bytes()
@@ -165,7 +165,7 @@ impl Origin {
             .text(&head.table)
             .text(&head.local_document_id)
             .text(&head.current_rev_id)
-            .text(&head.server_document_id)
+            .packed(&head.server_document_id)
             .bytes(&head.projection_hash)
             .opt_text(head.server_base.as_deref())
             .opt_value(row)
@@ -207,7 +207,7 @@ impl Origin {
                 local_id: values.text()?,
                 mapping: {
                     let state = values.text_ref()?;
-                    IdMappingContent::decode(state, values.opt_text()?)
+                    IdMappingContent::decode(state, values.opt_packed()?)
                         .ok_or_else(|| invalid("id mapping state"))?
                 },
                 created_time: values.int()?,
@@ -225,7 +225,7 @@ impl Origin {
                 subscription: values.text()?,
                 member: RemoteMember {
                     table: values.text()?,
-                    server_document_id: values.text()?,
+                    server_document_id: values.packed()?,
                 },
             },
             OriginKind::RemoteResult => Self::RemoteResult(Self::result(&mut values)?),
@@ -273,7 +273,7 @@ impl Origin {
         let table = values.text()?;
         let local_document_id = values.text()?;
         let current_rev_id = values.text()?;
-        let server_document_id = values.text()?;
+        let server_document_id = values.packed()?;
         let projection_hash = values
             .bytes()?
             .try_into()

@@ -50,7 +50,7 @@ impl Dirty {
             .int(self.updated_commit_seq)
             .int(self.created_time)
             .int(self.updated_time)
-            .opt_text(self.server_document_id.as_deref())
+            .opt_packed(self.server_document_id.as_deref())
             .opt_text(self.base_projection_hash.as_deref())
             .real(self.logical_clock)
             .into_bytes()
@@ -67,7 +67,7 @@ impl Dirty {
             updated_commit_seq: values.int()?,
             created_time: values.int()?,
             updated_time: values.int()?,
-            server_document_id: values.opt_text()?,
+            server_document_id: values.opt_packed()?,
             base_projection_hash: values.opt_text()?,
             logical_clock: values.real()?,
         })

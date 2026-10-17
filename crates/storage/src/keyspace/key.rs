@@ -3,6 +3,7 @@
 //! ends with `00`, so no field is a prefix of a longer one; a small unsigned integer is one byte, or
 //! a length byte and its big-endian bytes.
 
+use super::hosted::Hosted;
 use crate::error::StorageError;
 
 const SIGN: u64 = 0x8000_0000_0000_0000;
@@ -16,6 +17,10 @@ const PACKED: [&str; 2] = ["", "push_envelope:"];
 
 /// The tag of a packed text field held as its text.
 const PACKED_TEXT: u8 = 0;
+
+/// The tag of a packed text field that is a deployment's document id ([`Hosted`]), held as its
+/// table number and internal id.
+const PACKED_HOSTED: u8 = 3;
 
 /// A client's mutation id, `client:<uuid>:<n>` with its uuid in lowercase hyphenated form and
 /// `n` a decimal without leading zeros: its uuid's sixteen bytes and `n`, or `None` for any
@@ -89,8 +94,9 @@ impl Key {
     }
 
     /// A text field whose common shapes pack to bytes: a client's mutation id, alone or after a
-    /// prefix [`PACKED`] names, is its uuid's sixteen bytes and its sequence; any other text is
-    /// itself. Each reads back as the text it was.
+    /// prefix [`PACKED`] names, is its uuid's sixteen bytes and its sequence; a deployment's
+    /// document id its table number and sixteen bytes; any other text is itself. Each reads back
+    /// as the text it was.
     #[must_use]
     pub(crate) fn packed(self, value: &str) -> Self {
         for (at, prefix) in PACKED.iter().enumerate() {
@@ -98,6 +104,12 @@ impl Key {
                 let tag = u8::try_from(at + 1).unwrap_or(u8::MAX);
                 return self.tag(tag).fixed(&uuid).ordinal(n);
             }
+        }
+        if let Some(hosted) = Hosted::decode(value) {
+            return self
+                .tag(PACKED_HOSTED)
+                .ordinal(u64::from(hosted.table))
+                .fixed(&hosted.internal);
         }
         self.tag(PACKED_TEXT).text(value)
     }
@@ -196,6 +208,14 @@ impl<'a> Fields<'a> {
         let tag = self.tag()?;
         if tag == PACKED_TEXT {
             return self.text();
+        }
+        if tag == PACKED_HOSTED {
+            let table = u32::try_from(self.ordinal()?).map_err(|_| corrupt("a hosted id"))?;
+            let internal = self
+                .fixed(16)?
+                .try_into()
+                .map_err(|_| corrupt("a hosted id"))?;
+            return Ok(Hosted { table, internal }.text());
         }
         let prefix = PACKED
             .get(usize::from(tag) - 1)
