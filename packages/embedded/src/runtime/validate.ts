@@ -6,79 +6,114 @@ import { owner } from "./doc";
 
 /** Refuses `value` unless it matches the declared validator; `path` names it in the refusal. */
 export function validateJson(value: unknown, validator: ValidatorJSON, path: string): void {
-  const message = check(value, validator, path);
+  const message = check(value, validator, new Trail(path));
   if (message !== undefined) throw new EmbeddedInvalidArgumentError(message);
 }
 
 /** Whether `value` matches the declared validator. */
 export function admitted(value: unknown, validator: ValidatorJSON): boolean {
-  return check(value, validator, "value") === undefined;
+  return check(value, validator, new Trail("value")) === undefined;
 }
 
-function check(value: unknown, validator: ValidatorJSON, path: string): string | undefined {
-  if (value === undefined) return `${path} is required but absent`;
+/**
+ * The path a check stands at: its root and the steps to it, a field's name or an item's index,
+ * written out only into a refusal, so a value that passes names no path.
+ */
+class Trail {
+  readonly steps: (string | number)[] = [];
+
+  constructor(private readonly root: string) {}
+
+  get at(): string {
+    let path = this.root;
+    for (const step of this.steps) path += typeof step === "number" ? `[${step}]` : `.${step}`;
+    return path;
+  }
+
+  /** What `check` answers for `value` one `step` down. */
+  under(step: string | number, value: unknown, validator: ValidatorJSON): string | undefined {
+    this.steps.push(step);
+    const message = check(value, validator, this);
+    this.steps.pop();
+    return message;
+  }
+}
+
+function check(value: unknown, validator: ValidatorJSON, path: Trail): string | undefined {
+  if (value === undefined) return `${path.at} is required but absent`;
   switch (validator.type) {
     case "any":
       try {
-        Value.verify(value, path);
+        Value.verify(value, path.at);
         return undefined;
       } catch (error) {
         return errorMessage(error);
       }
     case "string":
-      return typeof value === "string" ? undefined : `${path} must be a string${received(value)}`;
+      return typeof value === "string"
+        ? undefined
+        : `${path.at} must be a string${received(value)}`;
     case "number":
-      return typeof value === "number" ? undefined : `${path} must be a number${received(value)}`;
+      return typeof value === "number"
+        ? undefined
+        : `${path.at} must be a number${received(value)}`;
     case "bigint":
-      return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
+      return typeof value === "bigint"
+        ? undefined
+        : `${path.at} must be an int64${received(value)}`;
     case "commitTs":
       return typeof value === "bigint" || value === commitTsPlaceholder
         ? undefined
-        : `${path} must be a commit timestamp${received(value)}`;
+        : `${path.at} must be a commit timestamp${received(value)}`;
     case "boolean":
-      return typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`;
+      return typeof value === "boolean"
+        ? undefined
+        : `${path.at} must be a boolean${received(value)}`;
     case "bytes":
-      return value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`;
+      return value instanceof ArrayBuffer
+        ? undefined
+        : `${path.at} must be bytes${received(value)}`;
     case "null":
-      return value === null ? undefined : `${path} must be null${received(value)}`;
+      return value === null ? undefined : `${path.at} must be null${received(value)}`;
     case "id":
-      if (typeof value !== "string") return `${path} must be an id${received(value)}`;
+      if (typeof value !== "string") return `${path.at} must be an id${received(value)}`;
       return owner(value) === validator.tableName
         ? undefined
-        : `${path} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this came from stale local browser data, clear local data for this origin, including OPFS/storage buckets. Clearing only localStorage does not reset the embedded database.`;
+        : `${path.at} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this came from stale local browser data, clear local data for this origin, including OPFS/storage buckets. Clearing only localStorage does not reset the embedded database.`;
     case "literal":
       return Value.equal(value, Value.convex(validator.value))
         ? undefined
-        : `${path} must be the literal value${received(value)}`;
+        : `${path.at} must be the literal value${received(value)}`;
     case "array": {
-      if (!Array.isArray(value)) return `${path} must be an array${received(value)}`;
-      for (const [i, entry] of value.entries()) {
-        const error = check(entry, validator.value, `${path}[${i}]`);
+      if (!Array.isArray(value)) return `${path.at} must be an array${received(value)}`;
+      for (let i = 0; i < value.length; i += 1) {
+        const error = path.under(i, value[i], validator.value);
         if (error !== undefined) return error;
       }
       return undefined;
     }
     case "object": {
       const fields = Value.plain(value);
-      if (fields === undefined) return `${path} must be an object${received(value)}`;
+      if (fields === undefined) return `${path.at} must be an object${received(value)}`;
       for (const key of Object.keys(fields)) {
-        if (!Object.hasOwn(validator.value, key)) return `${path}.${key} is not a declared field`;
+        if (!Object.hasOwn(validator.value, key))
+          return `${path.at}.${key} is not a declared field`;
       }
       for (const [key, field] of Object.entries(validator.value)) {
         if (fields[key] === undefined && field.optional) continue;
-        const error = check(fields[key], field.fieldType, `${path}.${key}`);
+        const error = path.under(key, fields[key], field.fieldType);
         if (error !== undefined) return error;
       }
       return undefined;
     }
     case "record": {
       const fields = Value.plain(value);
-      if (fields === undefined) return `${path} must be an object${received(value)}`;
+      if (fields === undefined) return `${path.at} must be an object${received(value)}`;
       for (const [key, entry] of Object.entries(fields)) {
         const error =
           recordKey(key, path) ??
-          check(key, validator.keys, `${path}.${key} key`) ??
-          check(entry, validator.values.fieldType, `${path}.${key}`);
+          path.under(`${key} key`, key, validator.keys) ??
+          path.under(key, entry, validator.values.fieldType);
         if (error !== undefined) return error;
       }
       return undefined;
@@ -87,18 +122,18 @@ function check(value: unknown, validator: ValidatorJSON, path: string): string |
       for (const member of validator.value) {
         if (check(value, member, path) === undefined) return undefined;
       }
-      return `${path} does not match any union member${received(value)}`;
+      return `${path.at} does not match any union member${received(value)}`;
   }
 }
 
-function recordKey(key: string, path: string): string | undefined {
-  if (key.length === 0) return `${path}: record keys must be nonempty`;
-  if (key.startsWith("$")) return `${path}: record key "${key}" starts with a reserved '$'`;
-  if (key.startsWith("_")) return `${path}: record key "${key}" starts with a reserved '_'`;
+function recordKey(key: string, path: Trail): string | undefined {
+  if (key.length === 0) return `${path.at}: record keys must be nonempty`;
+  if (key.startsWith("$")) return `${path.at}: record key "${key}" starts with a reserved '$'`;
+  if (key.startsWith("_")) return `${path.at}: record key "${key}" starts with a reserved '_'`;
   for (let i = 0; i < key.length; i += 1) {
     const code = key.charCodeAt(i);
     if (code < 32 || code >= 127) {
-      return `${path}: record key "${key}" must contain only non-control ASCII characters`;
+      return `${path.at}: record key "${key}" must contain only non-control ASCII characters`;
     }
   }
   return undefined;
