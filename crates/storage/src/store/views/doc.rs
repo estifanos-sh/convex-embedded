@@ -50,9 +50,10 @@ impl Doc<'_> {
         table: &str,
         ids: &[String],
         fields: Option<&[String]>,
+        early: bool,
     ) -> Result<Page, StorageError> {
         self.store
-            .snapshot(|txn| txn.doc_rows_by_id(table, ids, fields))
+            .snapshot(|txn| txn.doc_rows_by_id(table, ids, fields, early))
     }
 
     /// The rows of `table` that `rows` names by id and creation time, in that order, with the merge

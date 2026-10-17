@@ -119,12 +119,13 @@ export interface QueryStore {
       /**
        * The rows `ids` names, one answer for each id in its order, as the store reads them on the
        * calling thread or a system table answers them, building the collaborative fields `merge`
-       * names (every one when `merge` is absent).
+       * names as `DocSurface.read` does.
        */
       read(
         table: string,
         ids: readonly string[],
         merge?: readonly string[],
+        early?: boolean,
       ): readonly (StoredDoc | undefined)[] | Promise<readonly (StoredDoc | undefined)[]>;
     };
 }

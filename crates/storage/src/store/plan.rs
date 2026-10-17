@@ -8,39 +8,81 @@ use std::cmp::Ordering;
 
 use rustc_hash::FxHashSet;
 
-use super::documents::{doc_scan, doc_scan_run, page_merge_fields, TableRuntime};
+use super::documents::{doc_scan, doc_scan_run, reading, TableRuntime};
 use super::{Arc, ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
 use crate::data::{Data, Fields, Records};
 use crate::keyspace::documents::Found;
 use crate::query::Filters;
 use crate::types::{Order, Page, Plan, PlanAnswer};
 
-/// The collaborative fields a read renders, and those of them its rows leave out, in ascending
-/// order: the run's, and each a filter reads that the run has not built, which the filter reads as
-/// the row stands and the row handed on builds on first read.
-fn rendering(
-    table: &crate::types::TableDef,
-    plan: &Plan,
-) -> (Vec<crate::types::MergeFieldDef>, Vec<Arc<str>>) {
-    let built = page_merge_fields(table, plan.merge.as_deref());
-    let mut paths = Vec::new();
-    for filter in &plan.filters {
-        filter.fields(&mut paths);
+/// The collaborative fields a read renders: those its filters read, as a filter reads them,
+/// waiting on one the device has not caught up on; besides them, those the run builds, for the
+/// run's `reader`; and of the first, in ascending order, those the run does not build, which its
+/// rows leave out for the handler's first read to build.
+struct Rendering {
+    /// The top-level fields the read's filters read, in ascending order.
+    read: Vec<String>,
+    filtered: Vec<crate::types::MergeFieldDef>,
+    built: Vec<crate::types::MergeFieldDef>,
+    reader: super::dirty::Reader,
+    unbuilt: Vec<Arc<str>>,
+}
+
+impl Rendering {
+    fn new(table: &crate::types::TableDef, plan: &Plan) -> Self {
+        let (built, reader) = reading(table, plan.merge.as_deref());
+        let mut paths = Vec::new();
+        for filter in &plan.filters {
+            filter.fields(&mut paths);
+        }
+        let mut read: Vec<String> = paths.iter().map(|path| path.root().to_owned()).collect();
+        read.sort_unstable();
+        read.dedup();
+        let reads = |field: &crate::types::MergeFieldDef| {
+            let root = field.field.split('.').next().unwrap_or(&field.field);
+            read.binary_search_by(|held| held.as_str().cmp(root))
+                .is_ok()
+        };
+        let filtered: Vec<_> = table
+            .merge_fields
+            .iter()
+            .filter(|field| reads(field))
+            .cloned()
+            .collect();
+        let mut unbuilt: Vec<Arc<str>> = (filtered.iter())
+            .filter(|field| !built.iter().any(|held| held.field == field.field))
+            .map(|field| Arc::from(field.field.as_str()))
+            .collect();
+        unbuilt.sort_unstable();
+        let built = built.into_iter().filter(|field| !reads(field)).collect();
+        Self {
+            read,
+            filtered,
+            built,
+            reader,
+            unbuilt,
+        }
     }
-    let roots: FxHashSet<&str> = paths.iter().map(|path| path.root()).collect();
-    let unbuilt: Vec<_> = (table.merge_fields.iter())
-        .filter(|field| roots.contains(field.field.split('.').next().unwrap_or(&field.field)))
-        .filter(|field| !built.iter().any(|held| held.field == field.field))
-        .cloned()
-        .collect();
-    let mut names: Vec<Arc<str>> = unbuilt
-        .iter()
-        .map(|field| Arc::from(field.field.as_str()))
-        .collect();
-    names.sort_unstable();
-    let mut rendered = built;
-    rendered.extend(unbuilt);
-    (rendered, names)
+
+    const fn is_empty(&self) -> bool {
+        self.filtered.is_empty() && self.built.is_empty()
+    }
+}
+
+/// What the walk holds of a store row beside its bytes.
+#[derive(Clone, Copy)]
+enum Body<'b> {
+    /// Nothing: no filter reads the row and the read renders none of its fields.
+    Stored,
+    /// The fields its filters read, and its size.
+    Picked(&'b Fields, usize),
+    /// Its rendered collaborative fields it hands on, the size of those it leaves out, and the
+    /// fields its filters read.
+    Rendered {
+        set: &'b [(String, value::Value)],
+        aside: usize,
+        filtered: Option<&'b Fields>,
+    },
 }
 
 /// Two keys in the walk's order, compared column by column as the index orders them.
@@ -66,8 +108,7 @@ enum Next {
 #[derive(Clone, Copy)]
 struct Reading<'r> {
     runtime: &'r TableRuntime,
-    rendered: &'r [crate::types::MergeFieldDef],
-    unbuilt: &'r [Arc<str>],
+    rendering: &'r Rendering,
     shadowed: &'r FxHashSet<&'r str>,
     replicated: bool,
 }
@@ -263,12 +304,11 @@ impl Txn<'_> {
             plan.order == Order::Desc,
         )?;
         scan.budget = self.driver.step_bytes();
-        let (rendered, unbuilt) = rendering(&runtime.def, plan);
+        let rendering = Rendering::new(&runtime.def, plan);
         let shadowed: FxHashSet<&str> = plan.shadowed.iter().map(String::as_str).collect();
         let reading = Reading {
             runtime: &runtime,
-            rendered: &rendered,
-            unbuilt: &unbuilt,
+            rendering: &rendering,
             shadowed: &shadowed,
             replicated: runtime.def.placement == crate::types::TablePlacement::Replicated,
         };
@@ -332,24 +372,17 @@ impl Txn<'_> {
     ) -> Result<(Found, bool), StorageError> {
         let Reading {
             runtime,
-            rendered,
+            rendering,
             shadowed,
             ..
         } = *reading;
         let data = &runtime.layout.data;
+        let filtered = !walk.plan.filters.is_empty();
+        let read: Vec<&str> = rendering.read.iter().map(String::as_str).collect();
         let mut done = false;
-        if rendered.is_empty() {
+        if rendering.is_empty() {
             // A walk hands each row on as it is stored, so it builds none but the fields its
             // filters read: it reads each row's size off its bytes.
-            let plan = walk.plan;
-            let filtered = !plan.filters.is_empty();
-            let mut paths = Vec::new();
-            for expression in &plan.filters {
-                expression.fields(&mut paths);
-            }
-            let mut read: Vec<&str> = paths.iter().map(|path| path.root()).collect();
-            read.sort_unstable();
-            read.dedup();
             let found = doc_scan_run(
                 self,
                 runtime,
@@ -363,21 +396,17 @@ impl Txn<'_> {
                     } else {
                         None
                     };
-                    done = Self::plan_row(
-                        reading,
-                        walk,
-                        found,
-                        (place, index),
-                        stored,
-                        picked.as_ref().map(|(fields, size)| (fields, Some(*size))),
-                    )?;
+                    let body = match &picked {
+                        Some((fields, size)) => Body::Picked(fields, *size),
+                        None => Body::Stored,
+                    };
+                    done = Self::plan_row(reading, walk, found, (place, index), stored, body)?;
                     Ok(!done)
                 },
             )?;
             return Ok((found, done));
         }
-        let mut docs = Vec::new();
-        let mut places = Vec::new();
+        let mut stored = Vec::new();
         let found = doc_scan_run(
             self,
             runtime,
@@ -385,52 +414,72 @@ impl Txn<'_> {
             filter,
             chunk + 1,
             chunk,
-            &mut |found, index, stored| {
-                let id = found.id(&found.hits[index]);
-                if !shadowed.contains(id) {
-                    docs.push((id.to_owned(), data.decode(stored)?));
-                    places.push(index);
+            &mut |found, index, bytes| {
+                if !shadowed.contains(found.id(&found.hits[index])) {
+                    stored.push((index, bytes.to_vec()));
                 }
                 Ok(true)
             },
         )?;
-        self.render_rows(
-            &runtime.def,
-            rendered,
-            &mut docs,
-            super::dirty::Reader::Caller,
-        )?;
-        let mut decoded = places.into_iter().zip(docs).peekable();
+        let mut stored = stored.into_iter().peekable();
         for index in 0..found.read {
-            let fields = match decoded.peek() {
-                Some((at, _)) if *at == index => decoded.next().map(|(_, (_, fields))| fields),
-                _ => None,
+            let Some((_, bytes)) = stored.next_if(|(at, _)| *at == index) else {
+                if Self::plan_row(reading, walk, &found, (place, index), &[], Body::Stored)? {
+                    return Ok((found, true));
+                }
+                continue;
             };
-            let fields = fields.as_ref().map(|fields| (fields, None));
-            if Self::plan_row(reading, walk, &found, (place, index), &[], fields)? {
+            let id = found.id(&found.hits[index]);
+            let table = &runtime.def;
+            let given =
+                self.rendered(table, &rendering.filtered, id, super::dirty::Reader::Caller)?;
+            let mut set = self.rendered(table, &rendering.built, id, rendering.reader)?;
+            let mut aside = 0;
+            for (name, value) in &given {
+                if rendering
+                    .unbuilt
+                    .binary_search_by(|held| (**held).cmp(name))
+                    .is_ok()
+                {
+                    aside += name.len() + 1 + value.size();
+                } else {
+                    set.push((name.clone(), value.clone()));
+                }
+            }
+            let fields = if filtered {
+                let (mut fields, _) = data.pick(&bytes, &read)?;
+                Data::set(&mut fields, given);
+                Some(fields)
+            } else {
+                None
+            };
+            let body = Body::Rendered {
+                set: &set,
+                aside,
+                filtered: fields.as_ref(),
+            };
+            if Self::plan_row(reading, walk, &found, (place, index), &bytes, body)? {
                 return Ok((found, true));
             }
         }
         Ok((found, false))
     }
 
-    /// Walks the store row `found` holds at `index` of the chunk `place`, stored as `stored`, with
-    /// `fields` the row built, or the fields its filters read with its size, or none. Whether the
-    /// walk ended at it.
+    /// Walks the store row `found` holds at `index` of the chunk `place`, stored as `stored`,
+    /// with what `body` holds of it. Whether the walk ended at it.
     fn plan_row(
         reading: &Reading<'_>,
         walk: &mut Walk<'_>,
         found: &Found,
         (place, index): (usize, usize),
         stored: &[u8],
-        fields: Option<(&Fields, Option<usize>)>,
+        body: Body<'_>,
     ) -> Result<bool, StorageError> {
         let Reading {
             runtime,
-            rendered,
-            unbuilt,
             shadowed,
             replicated,
+            ..
         } = *reading;
         let data = &runtime.layout.data;
         let hit = &found.hits[index];
@@ -443,20 +492,28 @@ impl Txn<'_> {
             walk.after_at = Some(index);
             return Ok(false);
         }
-        // A row handed on as it is stored, and no filter reads, is copied into the answer as it
-        // is measured, and cut from it again when the walk does not hand it on: one walk of its
-        // bytes, not two. A filtered row is measured as its filters' fields are picked from it,
-        // and copied only once it passes.
+        // A row no filter picked from is copied into the answer as it is measured, and cut from
+        // it again when the walk does not hand it on: one walk of its bytes, not two. A filtered
+        // row is measured as its filters' fields are picked from it, and copied only once it
+        // passes.
         let mark = walk.rows.mark();
-        let (size, copied) = match fields {
-            Some((_, Some(size))) => (size, false),
-            Some((fields, None)) => (fields.size(), false),
-            None => (
+        let (size, copied, fields) = match body {
+            Body::Picked(fields, size) => (size, false, Some(fields)),
+            Body::Stored => (
                 data.row(&mut walk.rows, id, hit.creation_time, stored)?,
                 true,
+                None,
+            ),
+            Body::Rendered {
+                set,
+                aside,
+                filtered,
+            } => (
+                data.row_with(&mut walk.rows, id, hit.creation_time, stored, set)? + aside,
+                true,
+                filtered,
             ),
         };
-        let fields = fields.map(|(fields, _)| fields);
         let read = walk.answer.read;
         let mut written = Ok(());
         let mut handed = false;
@@ -469,18 +526,11 @@ impl Txn<'_> {
             fields,
             |walk| {
                 handed = true;
-                written = match fields {
-                    _ if copied => {
-                        walk.answer.order.push(0);
-                        Ok(())
-                    }
-                    Some(fields) if !rendered.is_empty() => walk.hand(
-                        data,
-                        id,
-                        hit.creation_time,
-                        &data.encode_without(fields, unbuilt),
-                    ),
-                    _ => walk.hand(data, id, hit.creation_time, stored),
+                written = if copied {
+                    walk.answer.order.push(0);
+                    Ok(())
+                } else {
+                    walk.hand(data, id, hit.creation_time, stored)
                 };
                 if replicated {
                     walk.ids.push((place, index));

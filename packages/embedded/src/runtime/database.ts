@@ -103,7 +103,11 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly disclosure?: Disclosure,
     protected readonly meter?: Meter,
   ) {
-    this.points = new Points(store, (table, docs) => this.holding(table, docs));
+    this.points = new Points(
+      store,
+      (table, docs) => this.holding(table, docs),
+      disclosure !== undefined,
+    );
   }
 
   /** The rows one point read answered, asked of the store at once which fields each holds. */

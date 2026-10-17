@@ -2056,6 +2056,7 @@ function requestDocRead(
   table: string,
   ids: readonly string[],
   merge?: readonly string[],
+  early?: boolean,
 ): void {
   out.u32(25);
   out.str(table);
@@ -2070,6 +2071,11 @@ function requestDocRead(
     for (const v0 of merge) {
       out.str(v0);
     }
+  }
+  if (early === undefined || early === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.bool(early);
   }
 }
 function requestDocRowsRead(
@@ -2639,7 +2645,7 @@ class MutationCalls implements NativeMutation {
 }
 
 export interface NativeDoc {
-  read(table: string, ids: readonly string[], merge?: readonly string[]): Page;
+  read(table: string, ids: readonly string[], merge?: readonly string[], early?: boolean): Page;
   rowsRead(
     table: string,
     ids: readonly string[],
@@ -2667,9 +2673,9 @@ export interface NativeDoc {
 
 class DocCalls implements NativeDoc {
   constructor(private readonly transport: Transport) {}
-  read(table: string, ids: readonly string[], merge?: readonly string[]): Page {
+  read(table: string, ids: readonly string[], merge?: readonly string[], early?: boolean): Page {
     const out = new Writer();
-    requestDocRead(out, table, ids, merge);
+    requestDocRead(out, table, ids, merge, early);
     return Reader.reply(this.transport.callSync(out.finish()), (input) => readPage(input));
   }
   rowsRead(

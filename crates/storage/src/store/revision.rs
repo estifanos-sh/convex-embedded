@@ -374,7 +374,8 @@ impl Txn<'_> {
                     .filter(|field| !fields.contains_key(&field.field))
                     .cloned()
                     .collect();
-                self.render_fields(&def, &left, local_id, fields, super::dirty::Reader::Store)?;
+                let set = self.rendered(&def, &left, local_id, super::dirty::Reader::Store)?;
+                crate::data::Data::set(fields, set);
             }
             row.insert("value".to_owned(), value);
         }

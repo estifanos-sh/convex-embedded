@@ -39,6 +39,21 @@ impl TableRuntime {
     }
 }
 
+/// The collaborative fields a run's read renders and how: every one, waiting on one the device
+/// has not caught up on, for a run that builds every field of a row it reads (`None`); else those
+/// the run builds ahead of its handler's first read, leaving one the device has not caught up on
+/// for that read to ask for, which waits on it.
+pub(super) fn reading(
+    table: &TableDef,
+    built: Option<&[String]>,
+) -> (Vec<crate::types::MergeFieldDef>, super::dirty::Reader) {
+    let reader = match built {
+        None => super::dirty::Reader::Caller,
+        Some(_) => super::dirty::Reader::Store,
+    };
+    (page_merge_fields(table, built), reader)
+}
+
 /// The merge fields a document page materialises. `disclosed` is the caller's declared field set;
 /// `None` keeps the legacy behavior of materialising every declared field.
 pub(super) fn page_merge_fields(
@@ -259,7 +274,8 @@ impl Txn<'_> {
         // comes first, and at least one row: the hit past the last body read only tells whether
         // more follow, so its body is never read.
         scan.budget = self.driver.step_bytes();
-        let (found, rows) = self.page_rows(&runtime, spec.merge.as_deref(), &mut |visit| {
+        let (fields, reader) = reading(&runtime.def, spec.merge.as_deref());
+        let (found, rows) = self.page_rows(&runtime, &fields, reader, &mut |visit| {
             doc_scan_run(
                 self,
                 &runtime,
@@ -279,19 +295,19 @@ impl Txn<'_> {
         self.page_of(&runtime, &found, rows, next)
     }
 
-    /// The rows `read` reads, written as it reads them, each as it is stored or, with the merge
-    /// fields `merge` discloses to render, decoded and rendered once the read ends; and what the
-    /// read found.
+    /// The rows `read` reads, written as it reads them, each as it is stored or, with the
+    /// collaborative `fields` rendered for `reader`, copied with them spliced in once the read
+    /// ends; and what the read found.
     pub(super) fn page_rows(
         &self,
         runtime: &TableRuntime,
-        merge: Option<&[String]>,
+        fields: &[crate::types::MergeFieldDef],
+        reader: super::dirty::Reader,
         read: &mut dyn FnMut(&mut Bodies<'_>) -> Result<Found, StorageError>,
     ) -> Result<(Found, Records), StorageError> {
         let table = &runtime.def;
         let data = &runtime.layout.data;
         let mut rows = Records::default();
-        let fields = page_merge_fields(table, merge);
         if fields.is_empty() {
             let found = read(&mut |found, at, stored| {
                 let hit = &found.hits[at];
@@ -300,14 +316,15 @@ impl Txn<'_> {
             })?;
             return Ok((found, rows));
         }
-        let mut docs = Vec::new();
-        let found = read(&mut |found, at, stored| {
-            docs.push((found.id(&found.hits[at]).to_owned(), data.decode(stored)?));
+        let mut stored = Vec::new();
+        let found = read(&mut |found, at, bytes| {
+            let hit = &found.hits[at];
+            stored.push((found.id(hit).to_owned(), hit.creation_time, bytes.to_vec()));
             Ok(true)
         })?;
-        self.render_rows(table, &fields, &mut docs, super::dirty::Reader::Caller)?;
-        for (hit, (id, fields)) in found.hits.iter().zip(docs) {
-            data.row(&mut rows, &id, hit.creation_time, &data.encode(&fields))?;
+        for (id, creation_time, bytes) in stored {
+            let set = self.rendered(table, fields, &id, reader)?;
+            data.row_with(&mut rows, &id, creation_time, &bytes, &set)?;
         }
         Ok((found, rows))
     }
@@ -408,13 +425,13 @@ impl Txn<'_> {
         };
         let data = &table.layout.data;
         let mut fields = data.decode(doc.data())?;
-        self.render_fields(
+        let set = self.rendered(
             &table.def,
-            &page_merge_fields(&table.def, None),
+            &table.def.merge_fields,
             id,
-            &mut fields,
             super::dirty::Reader::Store,
         )?;
+        crate::data::Data::set(&mut fields, set);
         fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
         fields.insert(
             "_creationTime".to_owned(),
@@ -431,7 +448,8 @@ impl Txn<'_> {
         id: &str,
         fields: Option<&[String]>,
     ) -> Result<Option<crate::Row>, StorageError> {
-        let (shape, rows) = self.doc_records(table, &[id.to_owned()], fields)?;
+        let runtime = self.store().runtime(table)?;
+        let (shape, rows) = self.doc_records(&runtime, &[id.to_owned()], fields, false)?;
         Ok((!rows.is_empty()).then(|| crate::Row {
             shape,
             row: rows.finish(),
@@ -439,15 +457,18 @@ impl Txn<'_> {
     }
 
     /// The documents of `table` that `ids` names, in that order, as the rows its table stores,
-    /// materialising only the merge `fields` the caller discloses (`None` keeps every declared
-    /// one); an id no row holds is left out.
+    /// with the collaborative `fields` named rendered: every one the device holds when none are
+    /// named; waiting on one the device has not caught up on, unless the fields are built
+    /// `early`, ahead of a handler's first read; an id no row holds is left out.
     pub(super) fn doc_rows_by_id(
         &self,
         table: &str,
         ids: &[String],
         fields: Option<&[String]>,
+        early: bool,
     ) -> Result<Page, StorageError> {
-        let (shape, rows) = self.doc_records(table, ids, fields)?;
+        let runtime = self.store().runtime(table)?;
+        let (shape, rows) = self.doc_records(&runtime, ids, fields, early)?;
         Ok(Page {
             shape,
             rows: rows.finish(),
@@ -456,48 +477,41 @@ impl Txn<'_> {
         })
     }
 
-    /// The shape of `table`'s rows and the rows `ids` names in it, as [`Self::doc_rows_by_id`]
-    /// answers them.
+    /// The shape of `runtime`'s rows and the rows `ids` names in it, each with the collaborative
+    /// fields [`Self::doc_rows_by_id`] renders spliced in.
     fn doc_records(
         &self,
-        table: &str,
+        runtime: &TableRuntime,
         ids: &[String],
-        fields: Option<&[String]>,
+        named: Option<&[String]>,
+        early: bool,
     ) -> Result<(u32, Records), StorageError> {
-        let table = self.store().runtime(table)?;
-        debug_assert!(Ident::decode(&table.def.name).is_ok());
-        let data = &table.layout.data;
-        let selected = page_merge_fields(&table.def, fields);
-        let every = fields.is_none();
+        let reader = match named {
+            None => super::dirty::Reader::Whole,
+            Some(_) if early => super::dirty::Reader::Store,
+            Some(_) => super::dirty::Reader::Caller,
+        };
+        let fields = page_merge_fields(&runtime.def, named);
+        debug_assert!(Ident::decode(&runtime.def.name).is_ok());
+        let data = &runtime.layout.data;
         let mut rows = Records::default();
-        if selected.is_empty() {
-            self.documents(&table, |documents| {
+        if fields.is_empty() {
+            self.documents(runtime, |documents| {
                 documents.visit(ids, &mut |id, creation_time, bytes| {
                     data.row(&mut rows, id, creation_time, bytes).map(drop)
                 })
             })?;
             return Ok((self.store().shape_id(data), rows));
         }
-        let docs = self.documents(&table, |documents| {
+        let docs = self.documents(runtime, |documents| {
             ids.iter()
                 .map(|id| documents.read(id))
                 .collect::<Result<Vec<_>, _>>()
         })?;
         for (id, doc) in ids.iter().zip(docs) {
             let Some(doc) = doc else { continue };
-            let mut fields = data.decode(doc.data())?;
-            self.render_fields(
-                &table.def,
-                &selected,
-                id,
-                &mut fields,
-                if every {
-                    super::dirty::Reader::Whole
-                } else {
-                    super::dirty::Reader::Caller
-                },
-            )?;
-            data.row(&mut rows, id, doc.creation_time(), &data.encode(&fields))?;
+            let set = self.rendered(&runtime.def, &fields, id, reader)?;
+            data.row_with(&mut rows, id, doc.creation_time(), doc.data(), &set)?;
         }
         Ok((self.store().shape_id(data), rows))
     }

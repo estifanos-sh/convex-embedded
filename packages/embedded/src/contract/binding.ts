@@ -530,7 +530,7 @@ export const BINDING_DECLARATION = {
     "mutation.ownersRead": { returns: "str[]" },
     "doc.read": {
       mode: "sync",
-      args: { table: "str", ids: "str[]", merge: "str[]?" },
+      args: { table: "str", ids: "str[]", merge: "str[]?", early: "bool?" },
       returns: "Page",
     },
     "doc.rowsRead": {

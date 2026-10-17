@@ -196,8 +196,10 @@ export interface ReadSpec {
   /** The key past which the page starts: a prior page's `next`, or a key of the read's order. */
   resumeAfterKey?: ColValue[];
   /**
-   * The merge field paths the caller discloses. Storage materialises only these; omitting the list
-   * materialises every declared field. Hidden fields stay guarded out of results either way.
+   * The collaborative fields a run builds ahead of its handler's first read: each is built where
+   * the device has caught up on it and left out where it has not, for that read to ask for.
+   * Omitting the list builds every declared field, refusing one the device has not caught up on
+   * (`EMBEDDED_FIELD_PENDING`).
    */
   merge?: readonly string[];
 }
@@ -408,13 +410,16 @@ export type DocAnswer =
 export interface DocSurface {
   /**
    * The rows of `table` that `ids` names, one answer for each id in its order (`undefined` where
-   * no row holds it), read from one snapshot on the calling thread: a handler's first read of a
-   * field builds it here.
+   * no row holds it), read from one snapshot on the calling thread, building the collaborative
+   * fields `merge` names, every one the device holds when `merge` is absent. A field the device
+   * has not caught up on refuses the read (`EMBEDDED_FIELD_PENDING`), unless the read builds it
+   * `early`, ahead of a handler's first read of it, which then asks for it.
    */
   read(
     table: string,
     ids: readonly string[],
     merge?: readonly string[],
+    early?: boolean,
   ): readonly (StoredDoc | undefined)[];
   /**
    * Whether each row `ids` names holds each of `fields`, collaborative fields of `table`, row by

@@ -973,8 +973,11 @@ impl Handler for EmbeddedStore {
         table: String,
         ids: Vec<String>,
         merge: Option<Vec<String>>,
+        early: Option<bool>,
     ) -> Result<Page, Failure> {
-        self.doc().read(&table, &ids, merge.as_deref())?.try_into()
+        self.doc()
+            .read(&table, &ids, merge.as_deref(), early == Some(true))?
+            .try_into()
     }
 
     fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure> {

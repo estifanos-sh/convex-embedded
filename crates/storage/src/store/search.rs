@@ -105,7 +105,8 @@ impl Txn<'_> {
             .filter(|(id, _, _)| !staged.holds(id))
             .map(|(id, _, time)| (id.clone(), *time))
             .collect::<Vec<_>>();
-        let page = self.rows_read(&runtime, &stored, merge)?;
+        let (fields, reader) = super::documents::reading(&runtime.def, merge);
+        let page = self.rows_read(&runtime, &stored, &fields, reader)?;
         let scores = ranked[start..]
             .iter()
             .map(|(_, score, _)| f64::from(*score))
@@ -135,7 +136,8 @@ impl Txn<'_> {
             return Ok(None);
         }
         let runtime = self.store().runtime(table)?;
-        self.rows_read(&runtime, rows, merge).map(Some)
+        let (fields, reader) = super::documents::reading(&runtime.def, merge);
+        self.rows_read(&runtime, rows, &fields, reader).map(Some)
     }
 
     /// The stored rows of `table` that `rows` names by id and creation time, in that order, with
@@ -147,23 +149,25 @@ impl Txn<'_> {
         merge: &[String],
     ) -> Result<Page, StorageError> {
         let runtime = self.store().runtime(table)?;
-        self.rows_read(&runtime, rows, Some(merge))
+        let fields = super::documents::page_merge_fields(&runtime.def, Some(merge));
+        self.rows_read(&runtime, rows, &fields, super::dirty::Reader::Caller)
     }
 
     fn version(&self) -> Result<i64, StorageError> {
         Ok(i64::try_from(self.driver.version()?).unwrap_or(i64::MAX))
     }
 
-    /// The stored rows `rows` names by id and creation time, in that order, with the merge fields
-    /// `merge` discloses rendered.
+    /// The stored rows `rows` names by id and creation time, in that order, with the
+    /// collaborative `fields` rendered for `reader`.
     fn rows_read(
         &self,
         runtime: &TableRuntime,
         rows: &[(String, f64)],
-        merge: Option<&[String]>,
+        fields: &[crate::types::MergeFieldDef],
+        reader: super::dirty::Reader,
     ) -> Result<Page, StorageError> {
         let identity = self.identity_key.read();
-        let (found, records) = self.page_rows(runtime, merge, &mut |visit| {
+        let (found, records) = self.page_rows(runtime, fields, reader, &mut |visit| {
             let mut found = crate::keyspace::documents::Found::default();
             if !rows.is_empty() {
                 self.documents_run(runtime, &identity, &mut |documents| {

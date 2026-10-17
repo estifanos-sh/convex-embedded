@@ -169,15 +169,15 @@ impl Txn<'_> {
         self.doc_read(&row.table, &row.document_id)
     }
 
-    /// The document's `fields` with the collaborative `fields` it declares rendered into them.
-    pub(super) fn render_fields(
+    /// The collaborative `fields` of the row `id` as `reader` renders them, each with its name: a
+    /// field `reader` does not wait on that the device has not caught up on is left out.
+    pub(super) fn rendered(
         &self,
         table: &TableDef,
         fields: &[crate::types::MergeFieldDef],
         id: &str,
-        data: &mut crate::data::Fields,
         reader: Reader,
-    ) -> Result<(), StorageError> {
+    ) -> Result<Vec<(String, value::Value)>, StorageError> {
         let mut set = Vec::with_capacity(fields.len());
         for field in fields {
             let mut value = match self.fields_render(&table.name, id, &field.field) {
@@ -194,22 +194,7 @@ impl Txn<'_> {
             self.localize_ids(table, &field.field, &mut value)?;
             set.push((field.field.clone(), value));
         }
-        crate::data::Data::set(data, set);
-        Ok(())
-    }
-
-    /// Each document of a page with the collaborative `fields` its table declares rendered into it.
-    pub(super) fn render_rows(
-        &self,
-        table: &TableDef,
-        fields: &[crate::types::MergeFieldDef],
-        docs: &mut [(String, crate::data::Fields)],
-        reader: Reader,
-    ) -> Result<(), StorageError> {
-        for (id, data) in docs {
-            self.render_fields(table, fields, id, data, reader)?;
-        }
-        Ok(())
+        Ok(set)
     }
 
     /// Rewrites each `v.id` the table declares inside a collaborative value from the row's

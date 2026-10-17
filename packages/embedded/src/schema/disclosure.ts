@@ -240,13 +240,19 @@ export class Disclosure {
     for (const field of names) this.#mark(table, field);
     const built = this.#built.get(table);
     const rows = this.#rows;
-    if (rows === undefined || names.every((field) => built?.has(field) === true)) {
+    // A field the run builds is in each row the store held it in; one it held unbuilt (the
+    // device has not caught up on it) is asked for as the run had not built it.
+    const prebuilt = names.every((field) => built?.has(field) === true);
+    const carries = (state: Held): boolean =>
+      prebuilt &&
+      wanted.every((key) => !state.pending.has(key) || Object.hasOwn(state.fields, key));
+    if (rows === undefined || carries(held)) {
       for (const key of wanted) this.#give(row, key, held.fields[key]);
       return;
     }
     const sharing = held.handed.flatMap((other) => {
       const state = this.#held.get(other);
-      return state !== undefined && wanted.some((key) => state.pending.has(key))
+      return state !== undefined && wanted.some((key) => state.pending.has(key)) && !carries(state)
         ? [{ other, state }]
         : [];
     });

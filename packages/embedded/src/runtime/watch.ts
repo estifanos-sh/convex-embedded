@@ -435,6 +435,7 @@ export class Watch {
             const value = await query.run(watcher.ref, watcher.args, {
               ...watcher.options,
               tracker: reads,
+              built: watcher.reads.disclosed,
             });
             if (!watchers.has(watcher.key)) return;
             if (admissions !== this.admissions) {

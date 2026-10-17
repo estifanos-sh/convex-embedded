@@ -2109,6 +2109,7 @@ pub trait Handler {
         table: String,
         ids: Vec<String>,
         merge: Option<Vec<String>>,
+        early: Option<bool>,
     ) -> Result<Page, Failure>;
     fn doc_rows_read(
         &self,
@@ -2755,8 +2756,9 @@ fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Me
     let table = input.str()?;
     let ids = input.list(&mut |input| input.str())?;
     let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
+    let early = input.option(&mut |input| input.bool())?;
     input.finish()?;
-    Ok(match handler.doc_read(table, ids, merge) {
+    Ok(match handler.doc_read(table, ids, merge, early) {
         Ok(value) => {
             let encode = |out: &mut Writer| {
                 value.encode(out);

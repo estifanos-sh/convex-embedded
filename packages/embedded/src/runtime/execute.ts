@@ -42,6 +42,11 @@ interface QueryRun extends RunOptions {
   meter?: Meter;
   /** The calling query's snapshot: a nested query reads at its caller's. */
   snapshot?: Snapshot;
+  /**
+   * The collaborative fields to build in each read, by table, ahead of the handler's first read
+   * of them: what the run before it read, which a read builds in the same store call.
+   */
+  built?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 /** Runs queries: standalone against the store, or inside a mutation's transaction. */
@@ -162,7 +167,7 @@ export class Queries {
           ),
         );
       },
-      new Map(),
+      options.built,
       rows,
     ).catch((error: unknown) => {
       // A run that fails on a field the device does not hold yet still read it, whether its

@@ -170,18 +170,32 @@ impl Data {
         bytes: &[u8],
     ) -> Result<usize, StorageError> {
         records
-            .push(self.shape.names(), id, creation_time, bytes)
+            .push(self.shape.names(), id, creation_time, bytes, &[])
             .map_err(refused)
     }
 
-    pub(crate) fn encode(&self, fields: &Fields) -> Vec<u8> {
-        self.shape.encode(fields)
-    }
-
-    /// The row `fields` encode with the top-level fields `skip` names, in ascending order, left
-    /// out.
-    pub(crate) fn encode_without(&self, fields: &Fields, skip: &[Arc<str>]) -> Vec<u8> {
-        self.shape.encode_without(fields, skip)
+    /// [`Self::row`], with each of `set` in place of the stored row's own value of that field:
+    /// a read's rendered collaborative fields, spliced in as the row is copied, never building it.
+    pub(crate) fn row_with(
+        &self,
+        records: &mut Records,
+        id: &str,
+        creation_time: f64,
+        bytes: &[u8],
+        set: &[(String, Value)],
+    ) -> Result<usize, StorageError> {
+        let mut encoded: Vec<(&str, Vec<u8>)> = set
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.encode()))
+            .collect();
+        encoded.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        let encoded: Vec<(&str, &[u8])> = encoded
+            .iter()
+            .map(|(name, value)| (*name, value.as_slice()))
+            .collect();
+        records
+            .push(self.shape.names(), id, creation_time, bytes, &encoded)
+            .map_err(refused)
     }
 
     /// The document the object `document` encodes as a write stores it, in one buffer: its
@@ -473,31 +487,42 @@ impl Default for Records {
 }
 
 impl Records {
-    /// Appends the row `bytes` encode under a shape of `names`; answers the row's size as
-    /// [`value::Object::size`] counts it.
+    /// Appends the row `bytes` encode under a shape of `names`, with each field `set` names (in
+    /// ascending order, each a name of the shape, each value as its own encoding) in place of the
+    /// row's own value of it; answers the row's size as [`value::Object::size`] counts it.
     fn push(
         &mut self,
         names: &[Arc<str>],
         id: &str,
         creation_time: f64,
         bytes: &[u8],
+        set: &[(&str, &[u8])],
     ) -> Result<usize, Refusal> {
         let Self { text, rows } = self;
         Self::text(rows, text, id.as_bytes());
         rows.extend_from_slice(&creation_time.to_le_bytes());
         let framed = rows.len();
         rows.extend_from_slice(&[0; 4]);
-        let width = names.len().div_ceil(8);
-        let bitmap = bytes.get(..width).unwrap_or_default();
         let mut input = Reader::new(bytes);
-        for _ in 0..width {
-            rows.push(input.byte()?);
-        }
+        let bitmap = input.take(names.len().div_ceil(8))?;
+        let at = rows.len();
+        rows.extend_from_slice(bitmap);
         let mut size = 2;
+        let mut given = set.iter().peekable();
         for (index, name) in names.iter().enumerate() {
-            if bitmap[index / 8] & (1 << (index % 8)) != 0 {
+            let stored = bitmap[index / 8] & (1 << (index % 8)) != 0;
+            if let Some((_, value)) = given.next_if(|(given, _)| *given == &**name) {
+                rows[at + index / 8] |= 1 << (index % 8);
+                if stored {
+                    Self::skip(&mut input, bytes, text)?;
+                }
+                size += name.len() + 1 + Self::value(&mut Reader::new(value), value, rows, text)?;
+            } else if stored {
                 size += name.len() + 1 + Self::value(&mut input, bytes, rows, text)?;
             }
+        }
+        if given.peek().is_some() {
+            return Err(input.refusal_at(0, "a shape naming each field rendered into its row"));
         }
         let at = input.at();
         let extras = input.count()?;
@@ -513,6 +538,14 @@ impl Records {
             .map_err(|_| input.refusal_at(0, "a row within four gigabytes"))?;
         rows[framed..framed + 4].copy_from_slice(&length.to_le_bytes());
         Ok(size)
+    }
+
+    /// Reads past the value at `input`, writing nothing.
+    fn skip(input: &mut Reader<'_>, bytes: &[u8], text: &mut Chunks) -> Result<(), Refusal> {
+        let mark = text.mark();
+        Self::value(input, bytes, &mut Vec::new(), text)?;
+        text.truncate(mark);
+        Ok(())
     }
 
     /// Where the rows end now, which [`Self::truncate`] cuts back to.

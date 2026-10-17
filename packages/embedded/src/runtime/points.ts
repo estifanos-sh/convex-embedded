@@ -28,11 +28,12 @@ export class Points {
 
   /**
    * `answered` sees every row one store call answered, of `table`, before any read is handed its
-   * row.
+   * row; a run's handler reads them, so its fields are built `early` (`DocSurface.read`).
    */
   constructor(
     private readonly store: Pick<StoreBinding, "doc">,
     private readonly answered?: (table: string, docs: readonly (StoredDoc | undefined)[]) => void,
+    private readonly early = false,
   ) {}
 
   /** The row of `table` that `id` names with the collaborative `fields` built, once read. */
@@ -59,7 +60,7 @@ export class Points {
     this.#asked.delete(key);
     const { table, fields, ids, waiting } = asked;
     try {
-      const docs = this.store.doc.read(table, ids, fields);
+      const docs = this.store.doc.read(table, ids, fields, this.early);
       this.answered?.(table, docs);
       for (const [index, read] of waiting.entries()) read.resolve(docs[index]);
     } catch (error) {

@@ -34,38 +34,16 @@ impl Shape {
         &self.names
     }
 
-    #[must_use]
-    pub fn encode(&self, fields: &Object) -> Vec<u8> {
-        self.encode_without(fields, &[])
-    }
-
-    /// The row `fields` encode under this shape with every field `skip` names left out, as if
-    /// the row lacked it: a row's durable copy drops its collaborative fields without a copy of
-    /// the row. `skip` is in ascending order, and each walk over the fields steps through it
-    /// beside them.
-    #[must_use]
-    pub fn encode_without(&self, fields: &Object, skip: &[Arc<str>]) -> Vec<u8> {
-        let mut skipped = Cursor::new(skip);
-        let held = fields
-            .iter()
-            .filter(|(name, _)| !skipped.holds(name))
-            .map(|(name, value)| name.len() + 1 + value.size())
-            .sum::<usize>();
-        let mut out = Writer::with_capacity(self.names.len().div_ceil(8) + held);
-        self.write_from(&Source::Object(fields), skip, &mut out);
-        out.finish()
-    }
-
     /// Writes the row the object `document` encodes under this shape, every field `skip` names
-    /// left out, the bytes [`Self::encode_without`] writes from its decoded fields: a document
-    /// crosses into the store without being built.
+    /// (in ascending order) left out as if the object lacked it: a document crosses into the
+    /// store without being built, its collaborative fields dropped without a copy of it.
     pub fn write_encoded(
         &self,
         document: &[u8],
         skip: &[Arc<str>],
         out: &mut Writer,
     ) -> Result<(), Refusal> {
-        self.write_from(&Source::Encoded(Entries::new(document)?), skip, out);
+        self.write_from(&Entries::new(document)?, skip, out);
         Ok(())
     }
 
@@ -77,17 +55,13 @@ impl Shape {
         Ok(fields)
     }
 
-    pub fn write(&self, fields: &Object, out: &mut Writer) {
-        self.write_from(&Source::Object(fields), &[], out);
-    }
-
     /// Writes the row in three walks over the shape's names and the source's fields side by
     /// side, both in ascending order, so it holds nothing but the bitmap byte it is filling: the
     /// bitmap, the present fields' values, then the fields the shape lacks.
-    fn write_from(&self, source: &Source<'_>, skip: &[Arc<str>], out: &mut Writer) {
+    fn write_from(&self, source: &Entries<'_>, skip: &[Arc<str>], out: &mut Writer) {
         let mut extras = 0usize;
         let mut byte = 0u8;
-        let mut held = source.fields(skip).peekable();
+        let mut held = Self::kept(source, skip).peekable();
         for (index, name) in self.names.iter().enumerate() {
             while held.next_if(|(field, _)| *field < &**name).is_some() {
                 extras += 1;
@@ -104,23 +78,34 @@ impl Shape {
             out.byte(byte);
         }
         extras += held.count();
-        let mut held = source.fields(skip).peekable();
+        let mut held = Self::kept(source, skip).peekable();
         for name in &self.names {
             while held.next_if(|(field, _)| *field < &**name).is_some() {}
             if let Some((_, value)) = held.next_if(|(field, _)| *field == &**name) {
-                value.write(out);
+                out.raw(value);
             }
         }
         out.count(extras);
         let mut names = self.names.iter().peekable();
-        for (name, value) in source.fields(skip) {
+        for (name, value) in Self::kept(source, skip) {
             while names.next_if(|held| &***held < name).is_some() {}
             if names.peek().is_some_and(|held| &***held == name) {
                 continue;
             }
             out.str(name);
-            value.write(out);
+            out.raw(value);
         }
+    }
+
+    /// The fields `entries` holds in ascending order of name, but those `skip` names.
+    fn kept<'a>(
+        entries: &Entries<'a>,
+        skip: &'a [Arc<str>],
+    ) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+        let mut skipped = Cursor::new(skip);
+        entries
+            .clone()
+            .filter(move |(name, _)| !skipped.holds(name))
     }
 
     /// The fields of the row `bytes` encode under this shape, each name and its value's own
@@ -216,51 +201,6 @@ impl<'a> Cursor<'a> {
             self.at += 1;
         }
         self.names.get(self.at).is_some_and(|held| **held == *name)
-    }
-}
-
-/// Where a row is written from: an object's decoded fields, or its encoding read field by field.
-#[derive(Clone)]
-enum Source<'a> {
-    Object(&'a Object),
-    Encoded(Entries<'a>),
-}
-
-/// A field's value as its source holds it.
-#[derive(Clone, Copy)]
-enum Held<'a> {
-    Value(&'a Value),
-    Encoded(&'a [u8]),
-}
-
-impl Held<'_> {
-    fn write(self, out: &mut Writer) {
-        match self {
-            Self::Value(value) => value.write(out),
-            Self::Encoded(bytes) => out.raw(bytes),
-        }
-    }
-}
-
-impl<'a> Source<'a> {
-    /// The source's fields in ascending order of name, but those `skip` names.
-    fn fields(&self, skip: &'a [Arc<str>]) -> impl Iterator<Item = (&'a str, Held<'a>)> {
-        let (object, encoded) = match self {
-            Self::Object(object) => (Some(object.iter()), None),
-            Self::Encoded(entries) => (None, Some(entries.clone())),
-        };
-        let mut skipped = Cursor::new(skip);
-        object
-            .into_iter()
-            .flatten()
-            .map(|(name, value)| (name, Held::Value(value)))
-            .chain(
-                encoded
-                    .into_iter()
-                    .flatten()
-                    .map(|(name, bytes)| (name, Held::Encoded(bytes))),
-            )
-            .filter(move |(name, _)| !skipped.holds(name))
     }
 }
 
