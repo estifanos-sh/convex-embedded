@@ -91,6 +91,18 @@ export class Workspace {
     return ran.stdout ?? "";
   }
 
+  /** A program's standard output and exit code, its standard error passed through. */
+  outcome(program: string, args: readonly string[]): { output: string; code: number } {
+    const ran = spawnSync(program, args, {
+      cwd: this.root,
+      env: this.environment(),
+      encoding: "utf8",
+      maxBuffer: 1 << 30,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    return { output: ran.stdout ?? "", code: ran.status ?? 1 };
+  }
+
   /** A program's standard output, or "" when it cannot run; never fails. */
   quiet(program: string, args: readonly string[]): string {
     try {

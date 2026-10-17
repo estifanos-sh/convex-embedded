@@ -60,7 +60,7 @@ fn main() -> ExitCode {
         let held = large <= 2 * small.max(1);
         flat &= held;
         println!(
-            "scale ranges {name}: n=1000 {small} blocks, n=10000 {large} blocks; flat: {held}"
+            "gate {{\"item\":\"11\",\"gate\":\"ranges {name}\",\"unit\":\"allocations\",\"n\":1000,\"m\":10000,\"at\":{small},\"atM\":{large},\"bound\":\"<= 2x\",\"pass\":{held}}}"
         );
     }
     if flat {

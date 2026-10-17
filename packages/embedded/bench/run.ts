@@ -27,12 +27,15 @@ import { type Json, load, record, records } from "./runner/json.ts";
 import { Linear } from "./runner/linear.ts";
 import { Engine, Kinds, TRACES, mergeTable, traces } from "./runner/merge.ts";
 import { Monitor, type Verdict } from "./runner/monitor.ts";
-import { profile, provenance, revisions, schedule, since } from "./runner/machine.ts";
+import { profile, provenance, revisions, schedule, type Span } from "./runner/machine.ts";
+import { Scale } from "./runner/scale.ts";
 import { Workspace } from "./runner/workspace.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge       stores on Linear data (default), or merge engines on editing traces
+  --race linear|merge|scale stores on Linear data (default), merge engines on editing traces, or
+                            every scale gate (the quadratics audit's and the G-series cost
+                            laws), one table, failing on any red
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
   --venue device|backend    with --host node: the store alone (default), or replicating with a
                             private local backend (scales are notes, default 200)
@@ -485,6 +488,9 @@ const deploy = async (backend: Backend): Promise<string> => {
 };
 
 /** A workload's timed part in epoch seconds, else its whole process (`ran`). */
+/** The wall clock in nanoseconds since the epoch, as the backend stamps a commit. */
+const nanoseconds = (): bigint => BigInt(Date.now()) * 1_000_000n;
+
 const timed = (path: string, ran: [number, number]): [number, number] => {
   const report = load(path);
   const span = report?.timed;
@@ -512,7 +518,8 @@ const backendRace = async (prefix: string, scales: number[], heap: boolean): Pro
   const red: string[] = [];
   const written: string[] = [];
   const windows: Window[] = [];
-  const counted = new Map<string, Record<string, number>>();
+  const spans: Span[] = [];
+  let counted = new Map<string, Record<string, number>>();
   const backend = await Backend.open(
     `bench-${process.pid}`,
     workspace.bin("convex"),
@@ -540,7 +547,7 @@ const backendRace = async (prefix: string, scales: number[], heap: boolean): Pro
       });
       for (const scale of scales) {
         for (const workload of names) {
-          const start = revisions(backend.database);
+          const from = nanoseconds();
           const started = Date.now() / 1000;
           const check = CHECKS.includes(workload) || TYPISTS.test(workload);
           const report = at(prefix, `backend.${scale}.${workload}.json`);
@@ -556,7 +563,7 @@ const backendRace = async (prefix: string, scales: number[], heap: boolean): Pro
           if (code !== 0) red.push(name);
           const [first, last] = timed(report, [started, Date.now() / 1000]);
           windows.push({ name, first, last });
-          counted.set(name, since(revisions(backend.database), start));
+          spans.push({ name, from, to: nanoseconds() });
           written.push(report);
         }
       }
@@ -567,7 +574,12 @@ const backendRace = async (prefix: string, scales: number[], heap: boolean): Pro
     }
   } finally {
     if (project !== undefined) rmSync(project, { recursive: true, force: true });
-    await backend.close();
+    await backend.stop();
+    try {
+      counted = revisions(backend.database, spans);
+    } finally {
+      await backend.close();
+    }
     rmSync(stores, { recursive: true, force: true });
   }
   const stats = new Functions(functions, windows, counted);
@@ -742,6 +754,49 @@ const mergeRace = async (prefix: string): Promise<void> => {
   quiet(before);
 };
 
+/**
+ * Every scale gate, each harness built as the merge race builds it and run in turn: the device
+ * store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, and the G9,
+ * G19, G20 and G21 cost laws. One table; any red gate, or a harness that broke, fails the bench.
+ */
+const scaleRace = async (prefix: string): Promise<void> => {
+  const before = Monitor.others(ours);
+  await workspace.cargo("-p", "storage", "--release", "--example", "device");
+  await workspace.cargo("-p", "sequence", "--release", "--example", "kinds");
+  await workspace.cargo("-p", "sequence", "--release", "--example", "parity");
+  await workspace.cargo("-p", "lsm", "--release", "--example", "scale");
+  await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
+    cwd: workspace.package,
+  });
+  const examples = join(workspace.target, "release/examples");
+  const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
+  const stores = mkdtempSync(join(workspace.scratch, "scale-"));
+  const kinds = join(examples, "kinds");
+  const runs = [
+    ["device scale", join(examples, "device"), ["scale", stores]],
+    ["kinds scale", kinds, ["scale"]],
+    ["kinds g21", kinds, ["g21"]],
+    ["kinds chains (g9)", kinds, ["chains"]],
+    ["kinds g19", kinds, ["g19"]],
+    ["kinds g20", kinds, ["g20"]],
+    ["parity scale", join(examples, "parity"), ["scale", stores]],
+    ["lsm scale", join(examples, "scale"), []],
+    // After parity scale, whose traces its overrides gate reads.
+    ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
+    ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],
+  ] as const;
+  const ran = runs.map(([harness, program, args]) => {
+    console.log(`scale: ${harness}`);
+    return { harness, ...workspace.outcome(program, args) };
+  });
+  rmSync(stores, { recursive: true, force: true });
+  const scale = new Scale(ran);
+  writeFileSync(at(prefix, "scale.txt"), scale.table.text);
+  console.log(scale.table.text);
+  quiet(before);
+  fail("scale gates are red", scale.failures);
+};
+
 const main = async (): Promise<void> => {
   if (values.help === true) {
     console.log(HELP);
@@ -759,7 +814,12 @@ const main = async (): Promise<void> => {
     await mergeRace(out("merge"));
     return;
   }
-  if (values.race !== "linear") throw new Error(`--race is linear or merge, not ${values.race}`);
+  if (values.race === "scale") {
+    await scaleRace(out("scale"));
+    return;
+  }
+  if (values.race !== "linear")
+    throw new Error(`--race is linear, merge or scale, not ${values.race}`);
   const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)

@@ -131,9 +131,13 @@ pub(crate) fn chains() -> Result<Vec<String>, String> {
     out.push(format!(
         "g9 chain=0 read-through={read0} named-raise={raise0} order-height={h0}"
     ));
+    let mut walked = Vec::new();
+    let mut pass = true;
     for len in [100u64, 1_000, 10_000] {
         let (read, raise, h) = chain(len)?;
         let slack = 2 * h.saturating_sub(h0);
+        walked.push(read);
+        pass &= read <= 2 * h && raise <= 2 * h;
         // G9: flat in the chain's length, at most two nodes a level of height. Beside it, the
         // length-0 walk plus 2·Δh and the one leaf more a walk past a chain reads when the chain
         // ends in the leaf after the anchor's, as any chain longer than a leaf's room does.
@@ -145,6 +149,18 @@ pub(crate) fn chains() -> Result<Vec<String>, String> {
             read <= read0 + slack + 1 && raise <= raise0 + slack + 1
         ));
     }
+    out.push(super::scale::gate(
+        "G9",
+        "chains",
+        "nodes a read through a chain walks",
+        (1_000, 10_000),
+        (
+            walked.get(1).copied().unwrap_or(0) as f64,
+            walked.get(2).copied().unwrap_or(0) as f64,
+        ),
+        "<= 2 a level of height",
+        pass,
+    ));
     Ok(out)
 }
 

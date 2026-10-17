@@ -1,9 +1,10 @@
 //! `scale`: the device store's paths the quadratics audit found growing with what the replica
-//! held, each run at `n` and `10n` and counted on the allocator (blocks and bytes an operation),
-//! which no other work on the thread touches. A path is flat when an operation at `10n` takes at
-//! most twice the allocations it takes at `n`; one that walked what the replica holds takes ten
-//! times. Bytes are reported beside them: a block the engine decodes on a cache miss is a whole
-//! block, and a larger store misses more often, which costs a constant an operation.
+//! held, each run at `n` and `10n` and counted on the allocator (allocations an operation), which
+//! no other work on the thread touches. A path is flat when an operation at `10n` takes at most
+//! twice the allocations it takes at `n`; one that walked what the replica holds takes ten times.
+//! Bytes are not counted: a block the engine decodes on a cache miss is a whole block, and a
+//! larger store misses more often, which costs a constant an operation. Each gate prints one
+//! `gate` line, which `bench/run.ts --race scale` reads.
 //!
 //! - `drain` (audit 1): one push window (`batch` of 256 and its `send`) with `n` records pending.
 //! - `page` (2): a 32-entry feed page of another writer's entries with `n` records pending.
@@ -12,7 +13,7 @@
 //! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
 //!   within its command bound), a field's share.
 //! - `queue` (7): one scheduled job leased and completed after `n` were, counted in the entries the
-//!   engine's scans step onto (reported as blocks).
+//!   engine's scans step onto.
 
 use std::path::Path;
 
@@ -22,29 +23,6 @@ use storage::{ScheduledFunctionKind, ScheduledJob, ScheduledState};
 use super::deployment::{Deployment, Intent};
 use super::device::{schema, Device};
 use super::{catch_up, fresh, Run, HEAP};
-
-/// What an operation cost: its allocated blocks and bytes.
-#[derive(Clone, Copy, Default)]
-struct Cost {
-    blocks: u64,
-    bytes: u64,
-}
-
-impl Cost {
-    fn of(usage: heap::Usage) -> Self {
-        Self {
-            blocks: usage.blocks,
-            bytes: usage.allocated,
-        }
-    }
-
-    fn per(self, count: u64) -> Self {
-        Self {
-            blocks: self.blocks / count.max(1),
-            bytes: self.bytes / count.max(1),
-        }
-    }
-}
 
 fn typed(at: usize) -> Intent {
     Intent {
@@ -77,7 +55,7 @@ fn offline(
     Ok((deployment, device))
 }
 
-fn drain(dir: &Path, n: usize) -> Result<Cost, StorageError> {
+fn drain(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (_, device) = offline(dir, &format!("scale-drain-{n}"), 100, n)?;
     let fields = device.store.fields();
     let (usage, sent) = HEAP.measure(|| -> Result<(), StorageError> {
@@ -86,10 +64,10 @@ fn drain(dir: &Path, n: usize) -> Result<Cost, StorageError> {
         fields.send(&records)
     });
     sent?;
-    Ok(Cost::of(usage))
+    Ok(usage.blocks)
 }
 
-fn page(dir: &Path, n: usize) -> Result<Cost, StorageError> {
+fn page(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (mut deployment, device) = offline(dir, &format!("scale-page-{n}"), 100, n)?;
     let mut other = Device::open(&fresh(dir, &format!("scale-page-{n}-other")))?;
     let mut run = Run::default();
@@ -105,15 +83,15 @@ fn page(dir: &Path, n: usize) -> Result<Cost, StorageError> {
     let (usage, fed) =
         HEAP.measure(|| device.store.fields().answer(&device.field, entries, &heads));
     fed?;
-    Ok(Cost::of(usage))
+    Ok(usage.blocks)
 }
 
-fn refusal(dir: &Path, chars: usize, n: usize) -> Result<Cost, StorageError> {
+fn refusal(dir: &Path, chars: usize, n: usize) -> Result<u64, StorageError> {
     let (_, device) = offline(dir, &format!("scale-refusal-{chars}-{n}"), chars, n)?;
     let fields = device.store.fields();
     let window = fields.batch(1)?;
     let Some(first) = window.first() else {
-        return Ok(Cost::default());
+        return Ok(0);
     };
     fields.send(&[&first.record])?;
     let counter = first.record.counter;
@@ -124,20 +102,20 @@ fn refusal(dir: &Path, chars: usize, n: usize) -> Result<Cost, StorageError> {
         })
     });
     settled?;
-    Ok(Cost::of(usage))
+    Ok(usage.blocks)
 }
 
-fn place(dir: &Path, n: usize) -> Result<Cost, StorageError> {
+fn place(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (_, device) = offline(dir, &format!("scale-place-{n}"), 100, n)?;
     let fields = device.store.fields();
     let counter = fields.replica()?.next - 1;
     let name = device.field.name.to_vec();
     let (usage, found) = HEAP.measure(|| fields.place(counter, &name));
     found?;
-    Ok(Cost::of(usage))
+    Ok(usage.blocks)
 }
 
-fn written(dir: &Path, n: usize) -> Result<Cost, StorageError> {
+fn written(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let device = Device::open(&fresh(dir, &format!("scale-fields-{n}")))?;
     let kind = &sequence::Kind::Text;
     let rows: Vec<(String, Vec<u8>)> = (0..n)
@@ -162,7 +140,7 @@ fn written(dir: &Path, n: usize) -> Result<Cost, StorageError> {
     let counter = device.store.fields().replica()?.next;
     let (usage, wrote) = HEAP.measure(|| device.store.fields().author(counter, "m", &values));
     wrote?;
-    Ok(Cost::of(usage).per(n as u64))
+    Ok(usage.blocks / u64::try_from(n).unwrap_or(1).max(1))
 }
 
 fn job(at: usize) -> ScheduledJob {
@@ -191,7 +169,7 @@ fn pop(store: &EmbeddedStore) -> Result<(), StorageError> {
 /// The entries the engine's scans step onto to lease and complete one job after `n` were, each a
 /// delete of its pending entry a scan of the queue from its prefix would step over until a merge
 /// drops it; a queue is read from its kept front.
-fn queue(dir: &Path, n: usize) -> Result<Cost, StorageError> {
+fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let store = EmbeddedStore::open(
         &fresh(dir, &format!("scale-queue-{n}")),
         "selector",
@@ -206,52 +184,72 @@ fn queue(dir: &Path, n: usize) -> Result<Cost, StorageError> {
     }
     let before = store.maintenance().steps();
     pop(&store)?;
-    Ok(Cost {
-        blocks: store.maintenance().steps() - before,
-        bytes: 0,
-    })
+    Ok(store.maintenance().steps() - before)
 }
 
-/// One gate: its costs at `n` and `10n`, whether flat, and the line it prints.
-fn report(name: &str, n: usize, small: Cost, large: Cost) -> bool {
-    let flat = large.blocks <= 2 * small.blocks.max(1);
+/// One gate: its count at `n` and `10n` and whether it is flat, as the line `run.ts --race scale`
+/// reads (`gate` and its JSON).
+fn report(item: u8, name: &str, unit: &str, n: usize, small: u64, large: u64) -> bool {
+    let flat = large <= 2 * small.max(1);
     println!(
-        "scale {name}: n={n} {} blocks {} bytes, n={} {} blocks {} bytes; ratio {:.2} blocks {:.2} bytes; flat: {flat}",
-        small.blocks,
-        small.bytes,
-        10 * n,
-        large.blocks,
-        large.bytes,
-        ratio(large.blocks, small.blocks),
-        ratio(large.bytes, small.bytes),
+        "gate {{\"item\":\"{item}\",\"gate\":\"{name}\",\"unit\":\"{unit}\",\"n\":{n},\"m\":{},\"at\":{small},\"atM\":{large},\"bound\":\"<= 2x\",\"pass\":{flat}}}",
+        10 * n
     );
     flat
 }
 
-#[expect(clippy::cast_precision_loss, reason = "a ratio for a report")]
-fn ratio(large: u64, small: u64) -> f64 {
-    large as f64 / small.max(1) as f64
-}
-
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
+    let blocks = "allocations";
     let mut flat = true;
-    flat &= report("drain", 1_000, drain(dir, 1_000)?, drain(dir, 10_000)?);
-    flat &= report("page", 500, page(dir, 500)?, page(dir, 5_000)?);
     flat &= report(
+        1,
+        "drain",
+        blocks,
+        1_000,
+        drain(dir, 1_000)?,
+        drain(dir, 10_000)?,
+    );
+    flat &= report(2, "page", blocks, 500, page(dir, 500)?, page(dir, 5_000)?);
+    flat &= report(
+        3,
         "refusal pending",
+        blocks,
         500,
         refusal(dir, 1_000, 500)?,
         refusal(dir, 1_000, 5_000)?,
     );
     flat &= report(
+        3,
         "refusal text",
+        blocks,
         1_000,
         refusal(dir, 1_000, 200)?,
         refusal(dir, 10_000, 200)?,
     );
-    flat &= report("place", 1_000, place(dir, 1_000)?, place(dir, 10_000)?);
-    flat &= report("fields", 1_000, written(dir, 1_000)?, written(dir, 10_000)?);
-    flat &= report("queue", 2_000, queue(dir, 2_000)?, queue(dir, 20_000)?);
+    flat &= report(
+        10,
+        "place",
+        blocks,
+        1_000,
+        place(dir, 1_000)?,
+        place(dir, 10_000)?,
+    );
+    flat &= report(
+        14,
+        "fields",
+        "allocations a field",
+        1_000,
+        written(dir, 1_000)?,
+        written(dir, 10_000)?,
+    );
+    flat &= report(
+        7,
+        "queue",
+        "entries stepped",
+        2_000,
+        queue(dir, 2_000)?,
+        queue(dir, 20_000)?,
+    );
     if flat {
         Ok(())
     } else {

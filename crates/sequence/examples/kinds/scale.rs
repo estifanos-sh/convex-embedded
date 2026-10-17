@@ -274,20 +274,45 @@ fn scans(n: u64) -> Result<Cost, String> {
     })
 }
 
-fn line(name: &str, n: u64, small: Cost, large: Cost) -> String {
-    let flat = large.reads <= 2 * small.reads.max(1)
-        && large.blocks <= 2 * small.blocks.max(1)
-        && large.bytes <= 2 * small.bytes.max(1);
+/// One gate's line, as `run.ts --race scale` reads it: `gate` and its JSON, the gate's audit
+/// item, name and unit, the sizes `n` and `m` it ran at (`10n`, or the larger size its own law
+/// names), its count at each, the bound it is held to and whether it holds.
+pub(crate) fn gate(
+    item: &str,
+    name: &str,
+    unit: &str,
+    (n, m): (u64, u64),
+    (at, at_m): (f64, f64),
+    bound: &str,
+    pass: bool,
+) -> String {
     format!(
-        "scale {name}: n={n} {} reads {} blocks {} bytes, n={} {} reads {} blocks {} bytes; flat: {flat}",
-        small.reads,
-        small.blocks,
-        small.bytes,
-        10 * n,
-        large.reads,
-        large.blocks,
-        large.bytes
+        "gate {{\"item\":\"{item}\",\"gate\":\"{name}\",\"unit\":\"{unit}\",\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":\"{bound}\",\"pass\":{pass}}}"
     )
+}
+
+/// A gate's lines, as `run.ts --race scale` reads them (`gate` and its JSON): one for each count
+/// it measured, each flat when its count at `10n` is at most twice its count at `n`.
+fn line(item: u8, name: &str, n: u64, small: Cost, large: Cost) -> Vec<String> {
+    [
+        ("order reads", small.reads, large.reads),
+        ("allocations", small.blocks, large.blocks),
+        ("bytes allocated", small.bytes, large.bytes),
+    ]
+    .into_iter()
+    .filter(|(_, at, at10)| *at > 0 || *at10 > 0)
+    .map(|(unit, at, at10)| {
+        gate(
+            &item.to_string(),
+            name,
+            unit,
+            (n, 10 * n),
+            (float(at), float(at10)),
+            "<= 2x",
+            at10 <= 2 * at.max(1),
+        )
+    })
+    .collect()
 }
 
 /// A text of `n` characters typed apart, cloned and typed into once: what the clone and the write
@@ -309,12 +334,18 @@ fn clones(n: u64) -> Result<Cost, String> {
     })
 }
 
+#[expect(clippy::cast_precision_loss, reason = "a count for a report")]
+fn float(count: u64) -> f64 {
+    count as f64
+}
+
 pub(crate) fn run() -> Result<Vec<String>, String> {
-    Ok(vec![
-        line("purge", 1_000, purge(1_000)?, purge(10_000)?),
-        line("keys", 20, keys(20)?, keys(200)?),
-        line("rich", 20_000, rich(20_000)?, rich(200_000)?),
-        line("scans", 600, scans(600)?, scans(6_000)?),
-        line("clones", 100_000, clones(100_000)?, clones(1_000_000)?),
-    ])
+    Ok([
+        line(16, "purge", 1_000, purge(1_000)?, purge(10_000)?),
+        line(12, "keys", 20, keys(20)?, keys(200)?),
+        line(13, "rich", 20_000, rich(20_000)?, rich(200_000)?),
+        line(19, "scans", 600, scans(600)?, scans(6_000)?),
+        line(20, "clones", 100_000, clones(100_000)?, clones(1_000_000)?),
+    ]
+    .concat())
 }

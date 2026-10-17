@@ -146,12 +146,17 @@ export class Backend {
     throw new Error(`convex-local-backend: no answer on ${this.url}`);
   }
 
-  async close(): Promise<void> {
-    if (this.#process.exitCode === null) {
+  /** Stop the backend, keeping what it persisted until `close`. */
+  async stop(): Promise<void> {
+    if (this.#process.exitCode === null && this.#process.signalCode === null) {
       const exited = new Promise((resolve) => this.#process.once("exit", resolve));
       this.#process.kill();
       await exited;
     }
+  }
+
+  async close(): Promise<void> {
+    await this.stop();
     rmSync(this.#scratch, { recursive: true, force: true });
   }
 

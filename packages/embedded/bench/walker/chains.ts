@@ -58,8 +58,12 @@ export class Chains {
   static lines(): string[] {
     const [read0, raise0, h0] = Chains.chain(0);
     const out = [`g9 chain=0 read-through=${read0} named-raise=${raise0} order-height=${h0}`];
+    const reads: number[] = [];
+    let pass = true;
     for (const len of [100, 1_000, 10_000]) {
       const [read, raise, h] = Chains.chain(len);
+      reads.push(read);
+      pass &&= read <= 2 * h && raise <= 2 * h;
       const slack = 2 * Math.max(h - h0, 0);
       // G9: flat in the chain's length, at most two nodes a level of height. The length-0 walk
       // plus 2·Δh is printed beside it: a chain that straddles a leaf boundary at the same height
@@ -68,6 +72,10 @@ export class Chains {
         `g9 chain=${len} read-through=${read} named-raise=${raise} order-height=${h} bound(2 a level)=${2 * h} pass=${read <= 2 * h && raise <= 2 * h} length-0+2dh=${read0 + slack} within-length-0+2dh=${read <= read0 + slack && raise <= raise0 + slack}`,
       );
     }
+    // The line `run.ts --race scale` reads.
+    out.push(
+      `gate ${JSON.stringify({ item: "G9", gate: "chains (TS)", unit: "nodes a read through a chain walks", n: 1_000, m: 10_000, at: reads[1], atM: reads[2], bound: "<= 2 a level of height", pass })}`,
+    );
     return out;
   }
 }

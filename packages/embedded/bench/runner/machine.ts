@@ -53,19 +53,29 @@ const hex = (value: unknown): string =>
 const bytes = (value: unknown): string =>
   value instanceof Uint8Array ? Buffer.from(value).toString("utf8") : String(value);
 
+/** A part of a run, between two wall-clock instants in nanoseconds since the epoch. */
+export interface Span {
+  readonly name: string;
+  readonly from: bigint;
+  readonly to: bigint;
+}
+
 /**
- * Document revisions a local backend has persisted, by table name: every write of a document
- * appends a revision to the backend's SQLite `documents` log, keyed by the table's own document
- * in `_tables`, so the counts are what the deployment wrote, system tables included.
+ * The document revisions a local backend persisted in each span, by table name, the busiest
+ * first: every write of a document appends a revision to the backend's SQLite `documents` log at
+ * its commit timestamp, keyed by the table's own document in `_tables`, so the counts are what the
+ * deployment wrote, system tables included. The log is read once the backend has stopped: the
+ * backend's SQLite keeps a rollback journal, so a reader beside it takes a lock its writes then
+ * refuse (`database is locked`).
  */
-export const revisions = (database: string): Map<string, number> => {
-  const counts = new Map<string, number>();
-  if (!existsSync(database)) return counts;
+export const revisions = (
+  database: string,
+  spans: readonly Span[],
+): Map<string, Record<string, number>> => {
+  const out = new Map<string, Record<string, number>>();
+  if (!existsSync(database)) return out;
   const connection = new DatabaseSync(database, { readOnly: true });
   try {
-    const rows = connection
-      .prepare("SELECT table_id, COUNT(*) AS count FROM documents GROUP BY table_id")
-      .all();
     const names = new Map<string, string>();
     const statement = connection.prepare(
       "SELECT id, json_value FROM documents WHERE id IN (SELECT DISTINCT table_id FROM documents)",
@@ -78,27 +88,22 @@ export const revisions = (database: string): Map<string, number> => {
       } catch {}
       names.set(hex(row.id), name);
     }
-    for (const row of rows) {
-      const name = names.get(hex(row.table_id)) ?? "?";
-      counts.set(name, (counts.get(name) ?? 0) + Number(row.count));
+    const counts = connection.prepare(
+      "SELECT table_id, COUNT(*) AS count FROM documents WHERE ts >= ? AND ts <= ? GROUP BY table_id",
+    );
+    for (const { name, from, to } of spans) {
+      const tables = new Map<string, number>();
+      for (const row of counts.all(from, to)) {
+        const table = names.get(hex(row.table_id)) ?? "?";
+        tables.set(table, (tables.get(table) ?? 0) + Number(row.count));
+      }
+      out.set(name, Object.fromEntries([...tables].sort(([, a], [, b]) => b - a)));
     }
   } finally {
     connection.close();
   }
-  return counts;
+  return out;
 };
-
-/** The revisions written since `before`, by table, the busiest first. */
-export const since = (
-  after: Map<string, number>,
-  before: Map<string, number>,
-): Record<string, number> =>
-  Object.fromEntries(
-    [...after]
-      .map(([table, count]) => [table, count - (before.get(table) ?? 0)] as const)
-      .filter(([, grown]) => grown > 0)
-      .sort(([, a], [, b]) => b - a),
-  );
 
 /** The order each trial runs the subjects in, drawn from a seed the report records. */
 export const schedule = (subjects: readonly string[], trials: number, seed: number): string[][] => {

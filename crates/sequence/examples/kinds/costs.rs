@@ -290,6 +290,17 @@ pub(crate) fn lists() -> Result<Vec<String>, String> {
         ),
     ] {
         let ([small, large], most) = appends(&kind, &value)?;
+        let paths = small.2 <= small.3 && large.2 <= large.3;
+        let bytes = small.1 <= (small.3 * most) as f64 && large.1 <= (large.3 * most) as f64;
+        out.push(super::scale::gate(
+            "G19",
+            &format!("appends {name}"),
+            "most pages an append writes",
+            (100, 8_192),
+            (small.2 as f64, large.2 as f64),
+            "one path, bytes <= path x page",
+            paths && bytes,
+        ));
         out.push(format!(
             "g19 {name}: an append at item 100 writes {:.1} pages / {:.0} bytes (most {}, bound {}), at item 8192 {:.1} pages / {:.0} bytes (most {}, bound {}); one path a tree: {}; bytes <= bound x largest page {most}: {}",
             small.0,
@@ -300,8 +311,8 @@ pub(crate) fn lists() -> Result<Vec<String>, String> {
             large.1,
             large.2,
             large.3,
-            small.2 <= small.3 && large.2 <= large.3,
-            small.1 <= (small.3 * most) as f64 && large.1 <= (large.3 * most) as f64,
+            paths,
+            bytes,
         ));
     }
     Ok(out)
@@ -470,12 +481,11 @@ pub(crate) fn trees() -> Result<Vec<String>, String> {
         ));
     }
     let bound = depth + 6;
+    let moves = hashed.windows(2).all(|pair| pair[0] == pair[1])
+        && hashed.iter().all(|held| *held <= bound);
+    let retractions = written.windows(2).all(|pair| pair[0] == pair[1]);
     out.push(format!(
-        "g20 hashes a move equal ({:?}) and <= depth + 6 ({bound}): {}; writes a retraction beyond its directory path equal ({:?}): {}",
-        hashed,
-        hashed.windows(2).all(|pair| pair[0] == pair[1]) && hashed.iter().all(|held| *held <= bound),
-        written,
-        written.windows(2).all(|pair| pair[0] == pair[1])
+        "g20 hashes a move equal ({hashed:?}) and <= depth + 6 ({bound}): {moves}; writes a retraction beyond its directory path equal ({written:?}): {retractions}"
     ));
     // A cycle a view keeps: `b`'s chain moved under its own last node, at a fold's seq, which no
     // cycle law reverts.
@@ -519,6 +529,18 @@ pub(crate) fn trees() -> Result<Vec<String>, String> {
         "g20 a view holding a cycle of 5 nodes of 10: render, root and an ancestor walk end; nodes rendered {} (each once: {}), the cycle's node retracted {looped:?}",
         seen.len(),
         !twice
+    ));
+    out.push(super::scale::gate(
+        "G20",
+        "tree moves",
+        "pages a move hashes",
+        (1, 1_000),
+        (
+            hashed.first().copied().unwrap_or(0) as f64,
+            hashed.last().copied().unwrap_or(0) as f64,
+        ),
+        "equal, <= depth + 6; a cycle renders once",
+        moves && retractions && !twice,
     ));
     Ok(out)
 }
@@ -609,15 +631,19 @@ pub(crate) fn churn() -> Result<Vec<String>, String> {
             held.0, held.1, held.2
         ));
     }
+    let flat = large.0 <= small.0 && large.1 * 2 <= small.1 * 3 && large.2 <= small.2 + 1.0;
     out.push(format!(
-        "g21 after 10x the history: height {} -> {}, pages {} -> {}, descents a keystroke {:.1} -> {:.1}; flat: {}",
-        small.0,
-        large.0,
-        small.1,
-        large.1,
-        small.2,
-        large.2,
-        large.0 <= small.0 && large.1 * 2 <= small.1 * 3 && large.2 <= small.2 + 1.0
+        "g21 after 10x the history: height {} -> {}, pages {} -> {}, descents a keystroke {:.1} -> {:.1}; flat: {flat}",
+        small.0, large.0, small.1, large.1, small.2, large.2,
+    ));
+    out.push(super::scale::gate(
+        "18",
+        "churn",
+        "descents a keystroke",
+        (10_000, 100_000),
+        (small.2, large.2),
+        "<= +1, height and pages flat",
+        flat,
     ));
     Ok(out)
 }

@@ -137,13 +137,13 @@ fn scale(dir: &str) -> Result<(), String> {
         let (records, reads) = v2::held(&path, 5, 8)?;
         let records = records.max(1);
         per.push(reads / records);
-        println!(
-            "scale overrides: events={events} records={records} reads={reads} reads a record={}",
-            reads / records
-        );
     }
     let flat = per[1] <= 2 * per[0].max(1);
-    println!("scale overrides: flat: {flat}");
+    // The line `run.ts --race scale` reads.
+    println!(
+        "gate {{\"item\":\"6\",\"gate\":\"overrides\",\"unit\":\"order reads a record\",\"n\":2000,\"m\":20000,\"at\":{},\"atM\":{},\"bound\":\"<= 2x\",\"pass\":{flat}}}",
+        per[0], per[1]
+    );
     if flat {
         Ok(())
     } else {

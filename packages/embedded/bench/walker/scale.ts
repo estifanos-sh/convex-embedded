@@ -1,7 +1,8 @@
 /**
  * The quadratics audit's gates on the TypeScript side: each runs one shape at `n` and `10n` and is
  * flat when what it counts at `10n` is at most twice what it counts at `n`. The overrides gate
- * reads the traces `crates/sequence/examples/parity.rs scale <dir>` writes into `dir`.
+ * reads the traces `crates/sequence/examples/parity.rs scale <dir>` writes into `dir`. Each gate
+ * is one `gate` line, its JSON as `run.ts --race scale` reads it.
  */
 import { Simulation } from "./component";
 import { FanCost } from "./fan";
@@ -10,7 +11,10 @@ import { StagedCost } from "./staged";
 import { Race } from "./v2";
 
 interface Gate {
+  readonly item: string;
   readonly name: string;
+  readonly unit: string;
+  readonly n: number;
   readonly small: number;
   readonly large: number;
 }
@@ -20,17 +24,26 @@ export class Scale {
     const gates: Gate[] = [];
     const receipts = [await Simulation.receipts(200, 20), await Simulation.receipts(200, 200)];
     gates.push({
+      item: "4",
       name: "receipts written",
+      unit: "bytes a record",
+      n: 20,
       small: receipts[0]?.written ?? 0,
       large: receipts[1]?.written ?? 0,
     });
     gates.push({
+      item: "4",
       name: "receipts read",
+      unit: "bytes a record",
+      n: 20,
       small: receipts[0]?.read ?? 0,
       large: receipts[1]?.read ?? 0,
     });
     gates.push({
+      item: "5",
       name: "tombstones",
+      unit: "documents a batch",
+      n: 500,
       small: await Simulation.tombstones(2_000),
       large: await Simulation.tombstones(20_000),
     });
@@ -38,23 +51,43 @@ export class Scale {
       const { records, reads } = Race.held(`${dir}/scale-${events}.json`, 5, 8);
       return Math.round(reads / Math.max(records, 1));
     });
-    gates.push({ name: "overrides", small: held[0] ?? 0, large: held[1] ?? 0 });
+    gates.push({
+      item: "6",
+      name: "overrides",
+      unit: "order reads a record",
+      n: 2_000,
+      small: held[0] ?? 0,
+      large: held[1] ?? 0,
+    });
     for (const shape of ["replicas", "tilings"] as const)
       gates.push({
+        item: shape === "replicas" ? "17" : "15",
         name: `fan ${shape}`,
+        unit: "documents a write",
+        n: 100,
         small: await FanCost.run(shape, 100),
         large: await FanCost.run(shape, 1_000),
       });
     for (const shape of ["inserts", "patches"] as const)
       gates.push({
+        item: shape === "inserts" ? "9" : "8",
         name: `staged ${shape}`,
+        unit: "rows handed a plan call",
+        n: 1_000,
         small: await StagedCost.run(shape, 1_000),
         large: await StagedCost.run(shape, 10_000),
       });
-    gates.push({ name: "clones", small: SlotsCost.run(100_000), large: SlotsCost.run(1_000_000) });
+    gates.push({
+      item: "20",
+      name: "clones",
+      unit: "elements stepped",
+      n: 100_000,
+      small: SlotsCost.run(100_000),
+      large: SlotsCost.run(1_000_000),
+    });
     const lines = gates.map(
-      ({ name, small, large }) =>
-        `scale ${name}: n=${small} 10n=${large} flat=${large <= 2 * Math.max(small, 1)}`,
+      ({ item, name, unit, n, small, large }) =>
+        `gate ${JSON.stringify({ item, gate: `${name} (TS)`, unit, n, m: 10 * n, at: small, atM: large, bound: "<= 2x", pass: large <= 2 * Math.max(small, 1) })}`,
     );
     return { lines, flat: gates.every(({ small, large }) => large <= 2 * Math.max(small, 1)) };
   }
