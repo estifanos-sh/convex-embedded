@@ -17,8 +17,7 @@ use napi::Env;
 use napi_derive::napi;
 use storage::EmbeddedStore;
 
-use crate::lane::Job;
-use crate::lane::{store_closed, Inner, Lane};
+use crate::lane::{store_closed, Inner, Job, Lane, Settle, SettleFunction};
 use crate::remote::{Host, HostFunction};
 
 #[napi(js_name = "bindingContractId")]
@@ -42,16 +41,24 @@ pub struct Store {
 
 #[napi]
 impl Store {
-    /// One call of the table, answered by its encoded reply: a store job on the storage lane, a
-    /// sync call on this thread, or the replication client's once it settles.
-    #[napi(ts_return_type = "Promise<Uint8Array> | Uint8Array")]
-    pub fn call<'env>(&self, env: &'env Env, request: Uint8Array) -> napi::Result<Answer<'env>> {
+    /// One call of the table, answered by its encoded reply when it settles on this thread, else
+    /// by the ticket its reply reaches the function `settle` installed under: a store job on the
+    /// storage lane, or the replication client's call once it settles.
+    #[napi(ts_return_type = "Uint8Array | number")]
+    pub fn call(&self, request: Uint8Array) -> napi::Result<Answer> {
         match binding::route(&request) {
-            Some(Mode::Lane) => Ok(Either::B(self.lane.run(env, request.to_vec())?)),
+            Some(Mode::Lane) => Ok(Either::B(self.lane.run(request.to_vec())?)),
             Some(Mode::Sync) => Ok(reply(binding::run(&*self.lane.store()?, &request))),
-            Some(Mode::Remote) => self.remote_call(env, &request),
+            Some(Mode::Remote) => self.remote_call(&request),
             None => Ok(reply(Reply::refused(binding::Refusal::operation()))),
         }
+    }
+
+    /// The function every reply a call answered by ticket reaches, as its ticket and its bytes.
+    #[napi(ts_args_type = "settle: (ticket: number, reply: Uint8Array) => void")]
+    pub fn settle(&self, settle: SettleFunction) -> napi::Result<()> {
+        self.lane.lock().as_mut().ok_or_else(store_closed)?.settle = Some(Settle::new(settle));
+        Ok(())
     }
 
     /// The function the store calls its host through: an encoded host call in, the encoded reply
@@ -64,8 +71,8 @@ impl Store {
     }
 
     /// A remote call's reply: on this thread when it settles at once, as a frame handed to the
-    /// actor does; otherwise a promise the executor settles.
-    fn remote_call<'env>(&self, env: &'env Env, request: &[u8]) -> napi::Result<Answer<'env>> {
+    /// actor does; otherwise a ticket the executor settles.
+    fn remote_call(&self, request: &[u8]) -> napi::Result<Answer> {
         let call = match binding::RemoteCall::decode(request) {
             Ok(call) => call,
             Err(refusal) => return Ok(reply(Reply::refused(refusal))),
@@ -78,24 +85,24 @@ impl Store {
         {
             return Ok(reply(answer));
         }
-        let (deferred, promise) = env.create_deferred::<Uint8Array, _>()?;
+        let settle = self.lane.settle()?;
+        let ticket = settle.ticket();
         remote::executor::spawn(
             async move {
-                let answer = answer.await;
-                deferred.resolve(move |_| Ok(Uint8Array::from(answer.join())));
+                settle.reply(ticket, answer.await.join());
             }
             .boxed(),
         );
-        Ok(Either::B(promise))
+        Ok(Either::B(ticket))
     }
 }
 
-/// A call's reply: its bytes when it settled on this thread, else the promise that settles it.
-pub type Answer<'env> = Either<Uint8Array, Object<'env>>;
+/// A call's reply: its bytes when it settled on this thread, else the ticket that names it.
+pub type Answer = Either<Uint8Array, u32>;
 
 /// The reply itself, answered on this thread as a `Uint8Array` (the browser's N-API has no
 /// `Buffer`).
-fn reply<'env>(reply: impl Into<binding::Message>) -> Answer<'env> {
+fn reply(reply: impl Into<binding::Message>) -> Answer {
     Either::A(Uint8Array::from(reply.into().join()))
 }
 
@@ -205,6 +212,7 @@ fn open_inner(
         jobs: jobs_tx,
         remote: None,
         host: None,
+        settle: None,
         thread,
     })
 }

@@ -50,6 +50,9 @@ export class WasmAddon implements Addon {
     this.instance.host(handler);
   }
 
+  /** The module answers no call by ticket: a reply it settles later reaches its host queue. */
+  settle(): void {}
+
   /** Hands `owing` each maintenance step the store's commits owe, in frames. */
   due(owing: (frames: number) => void): void {
     this.instance.due(owing);

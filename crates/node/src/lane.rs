@@ -1,15 +1,16 @@
 //! The storage lane: where a database job runs and how its reply reaches JavaScript.
 //!
-//! A dedicated storage thread owns all database work: every call posts a job and hands
-//! JavaScript a promise the job settles, so `SQLite` I/O never runs on the JS event loop, calls
-//! stay FIFO (a commit is visible to the read awaited after it), and the process-global per-path
-//! lock can never park the JS thread.
+//! A dedicated storage thread owns the store's jobs: a call posts one and hands JavaScript a
+//! ticket its reply settles, so a write never runs on the JS event loop, calls stay FIFO (a
+//! commit is visible to the read awaited after it), and the process-global per-path lock can
+//! never park the JS thread.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use napi::bindgen_prelude::Object;
-use napi::bindgen_prelude::Uint8Array;
-use napi::Env;
+use napi::bindgen_prelude::{FnArgs, Uint8Array};
+use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
+use napi::Status;
 use storage::{EmbeddedStore, StorageError};
 
 use binding::Resident;
@@ -25,6 +26,7 @@ pub(crate) struct Inner {
     pub(crate) jobs: std::sync::mpsc::Sender<Job>,
     pub(crate) remote: Option<Resident>,
     pub(crate) host: Option<Host>,
+    pub(crate) settle: Option<Settle>,
     pub(crate) thread: std::thread::JoinHandle<()>,
 }
 
@@ -87,17 +89,70 @@ impl Lane {
             .ok_or_else(store_closed)
     }
 
-    /// Post the call to the storage thread and hand JavaScript the promise its reply settles.
-    pub(crate) fn run<'env>(&self, env: &'env Env, request: Vec<u8>) -> napi::Result<Object<'env>> {
+    /// Posts the call to the storage thread, answering the ticket its reply settles.
+    pub(crate) fn run(&self, request: Vec<u8>) -> napi::Result<u32> {
         let inner = self.lock();
-        let jobs = &inner.as_ref().ok_or_else(store_closed)?.jobs;
-        let (deferred, promise) = env.create_deferred::<Uint8Array, _>()?;
-        jobs.send(Box::new(move |store| {
-            let reply = binding::run(store, &request).join();
-            deferred.resolve(move |_| Ok(Uint8Array::from(reply)));
-        }))
-        .map_err(|_| napi::Error::from_reason("storage thread terminated"))?;
-        Ok(promise)
+        let inner = inner.as_ref().ok_or_else(store_closed)?;
+        let settle = inner.settle.clone().ok_or_else(Settle::missing)?;
+        let ticket = settle.ticket();
+        inner
+            .jobs
+            .send(Box::new(move |store| {
+                settle.reply(ticket, binding::run(store, &request).join());
+            }))
+            .map_err(|_| napi::Error::from_reason("storage thread terminated"))?;
+        Ok(ticket)
+    }
+
+    /// Where the replies of the store's later calls go.
+    pub(crate) fn settle(&self) -> napi::Result<Settle> {
+        self.lock()
+            .as_ref()
+            .ok_or_else(store_closed)?
+            .settle
+            .clone()
+            .ok_or_else(Settle::missing)
+    }
+}
+
+/// The JavaScript function every later reply reaches, as its ticket and its bytes.
+pub type SettleFunction =
+    ThreadsafeFunction<FnArgs<(u32, Uint8Array)>, (), FnArgs<(u32, Uint8Array)>, Status, false>;
+
+/// The one threadsafe function a store's later replies reach JavaScript through, for the store's
+/// life, each named by the ticket its call answered: a call that settles later costs a message
+/// on it, never a threadsafe function of its own.
+#[derive(Clone)]
+pub(crate) struct Settle {
+    function: Arc<SettleFunction>,
+    tickets: Arc<AtomicU32>,
+}
+
+impl Settle {
+    pub(crate) fn new(function: SettleFunction) -> Self {
+        Self {
+            function: Arc::new(function),
+            tickets: Arc::new(AtomicU32::new(0)),
+        }
+    }
+
+    /// The ticket a later reply names its call by.
+    pub(crate) fn ticket(&self) -> u32 {
+        self.tickets.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Hands `reply` to JavaScript, under `ticket`.
+    pub(crate) fn reply(&self, ticket: u32, reply: Vec<u8>) {
+        self.function.call(
+            FnArgs::from((ticket, Uint8Array::from(reply))),
+            ThreadsafeFunctionCallMode::NonBlocking,
+        );
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn missing() -> napi::Error {
+        napi::Error::from_reason("the store has no function to settle its calls through")
     }
 }
 

@@ -43,9 +43,15 @@ export type * from "./call";
  * host back through. The Node, Bun and browser artifacts all export it.
  */
 export interface Addon {
-  call(request: Uint8Array): Promise<Uint8Array> | Uint8Array;
+  /**
+   * The call's reply: its bytes when answered on the calling thread, a promise of them, or the
+   * ticket of the reply `settle`'s handler is handed once it settles.
+   */
+  call(request: Uint8Array): Promise<Uint8Array> | Uint8Array | number;
   close(): Promise<void> | void;
   host(handler: (request: Uint8Array) => Promise<Uint8Array>): void;
+  /** Installs the one function every reply answered by ticket reaches. */
+  settle(handler: (ticket: number, reply: Uint8Array) => void): void;
 }
 
 export interface NativeArtifactStore {
@@ -66,6 +72,7 @@ export class AddonTransport {
   private constructor(
     private readonly addon: Addon,
     readonly calls: HostCalls,
+    private readonly waiting: Map<number, (reply: Uint8Array) => void>,
   ) {}
 
   static open(addon: Addon, host: Host): CallBinding {
@@ -76,16 +83,25 @@ export class AddonTransport {
         held.deref()?.answer(request) ??
         Promise.resolve(Writer.failure(new EmbeddedClosedError("the store was released"))),
     );
-    return new CallBinding(new AddonTransport(addon, calls));
+    // The handler holds the waiting calls alone, never the addon, for the same reason.
+    const waiting = new Map<number, (reply: Uint8Array) => void>();
+    addon.settle((ticket, reply) => {
+      const settle = waiting.get(ticket);
+      waiting.delete(ticket);
+      settle?.(reply);
+    });
+    return new CallBinding(new AddonTransport(addon, calls, waiting));
   }
 
   async call(request: Uint8Array): Promise<Uint8Array> {
-    return this.addon.call(request);
+    const reply = this.addon.call(request);
+    if (typeof reply !== "number") return reply;
+    return new Promise((resolve) => this.waiting.set(reply, resolve));
   }
 
   callSync(request: Uint8Array): Uint8Array {
     const reply = this.addon.call(request);
-    if (reply instanceof Promise)
+    if (typeof reply === "number" || reply instanceof Promise)
       throw new EmbeddedInvariantError("a synchronous store call was answered later");
     return reply;
   }
