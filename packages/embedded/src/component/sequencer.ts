@@ -64,7 +64,7 @@ import { internalAction, internalMutation, internalQuery, mutation, query } from
 // or none, and queues each field's write for its field's sequencer. The call's first read-ahead
 // reads on the push's snapshot, so a batch placing or collecting what it read meets no push; what
 // that read stands on and a batch or another push of the replica moves, the push reads in its own
-// transaction (`begin`).
+// transaction (each record's settle, or `begin` when none ran).
 
 /**
  * A device batch's records before their handlers run, in order (D43): what each gets without
@@ -331,13 +331,13 @@ export const refuse = mutation({
 });
 
 /**
- * A replica's batch begins: its pins (`Pins`), as its push carries them, as many as the call holds
+ * A replica's batch ends: its pins (`Pins`), as its push carries them, as many as the call holds
  * room for, each raising or releasing the replica's own or starting one a page disclosed the field
  * for, answered taken or refused in order, the device carrying the rest again. Beside them it reads
  * the replica's admission row, which the call's first read-ahead reads on the push's snapshot and
  * so outside its conflicts, so another push of the replica that settles a record still retries
- * this one, whose answers to the records that do not run stand on it. It writes only the
- * replica's own pins.
+ * this one, whose answers to the records that do not run stand on it; a push one of whose records
+ * ran read it there, and calls this only for its pins. It writes only the replica's own pins.
  */
 export const begin = mutation({
   args: {
@@ -349,6 +349,7 @@ export const begin = mutation({
   handler: async (ctx, { writer, identity, pins }) => {
     const hex = new Writer(Bytes.of(writer)).hex;
     await Replicas.row(ctx.db, hex);
+    if (pins.length === 0) return [];
     return await Pins.apply(ctx, await Secret.find(ctx.db), hex, identity, pins);
   },
 });

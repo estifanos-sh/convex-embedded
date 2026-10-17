@@ -160,7 +160,7 @@ export class Push {
    * of a call that cannot fit, or that crosses a limit, is refused `limitExceeded`, since no fresher
    * transaction would hold it. A record's run starts no nested call past what
    * Convex reads before the call's handler (`Meter.guard`), so every crossing is typed. The
-   * replica's pins go first, under half of what the call has left, each answered taken or refused
+   * replica's pins go last, under half of what the call has left, each answered taken or refused
    * in order. A record answered `reclaimed` or `acked` was pushed by a copy of its device's store
    * (a store restored from an older copy, §P6): every record after it past the counter the
    * replica is settled through is answered `out-of-order`, writing nothing, so its device sends it
@@ -182,8 +182,6 @@ export class Push {
     const meter = new Meter(ctx);
     const identity = await Identities.of(ctx);
     const caller = identity === undefined ? {} : { identity };
-    const pinned = await this.#begin(ctx, writer, request, meter, caller);
-    if (request.records.length === 0) return { answers: [], pinned };
     let prepared: Prepared = { from: 0, answers: [], reads: [], pages: [] };
     const answers: RecordAnswer[] = [];
     /** Whether the reads `prepare` read ahead hold: every record so far merged as authored. */
@@ -194,6 +192,8 @@ export class Push {
     let reclaimed: number | undefined;
     /** The records the writer's fold cursors hold, from the call's first. */
     let folded = 0;
+    /** The records answered without running, from what the read-ahead read on the snapshot. */
+    let unrun = 0;
     for (const [at, pushed] of request.records.entries()) {
       const push = envelopes[at];
       if (push === undefined) break;
@@ -229,12 +229,14 @@ export class Push {
       const answered = prepared.answers[at - prepared.from];
       if (answered !== null && answered !== undefined) {
         predicted = false;
+        unrun += 1;
         answers.push({ ...answered, rows: [] });
         if (answered.outcome === "reclaimed" || answered.outcome === "acked")
           reclaimed = Math.max(reclaimed ?? answered.readyThrough, answered.readyThrough);
         continue;
       }
       if (reclaimed !== undefined) {
+        unrun += 1;
         answers.push({ outcome: "out-of-order", seq: 0, readyThrough: reclaimed, rows: [] });
         continue;
       }
@@ -322,8 +324,14 @@ export class Push {
     }
     if (answers.length < request.records.length && answers.length > folded)
       await this.#fold(ctx, writer, request, envelopes, meter, folded, answers.length);
+    // A record that ran read the replica's admission row in this transaction (`enqueue`,
+    // `refuse`); when none did, `begin` reads it, which the answers read on the snapshot stand on.
+    const guard = answers.length > 0 && answers.length === unrun;
+    const pinned =
+      request.pins.length > 0 || guard ? await this.#begin(ctx, writer, request, meter, caller) : [];
+    if (pinned === undefined && guard) return { answers: [], pinned: [] };
     if (reclaimed !== undefined) await ctx.runMutation(component.sequencer.unpin, { replicaId });
-    return { answers, pinned };
+    return { answers, pinned: pinned ?? [] };
   }
 
   /**
@@ -391,9 +399,10 @@ export class Push {
   }
 
   /**
-   * Begin the batch (`sequencer.begin`): its pins, as many as half of what the call has left
-   * holds, so its records keep the rest, and the replica's admission row, which the first
-   * read-ahead reads on the push's snapshot, read in the push's transaction.
+   * End the batch (`sequencer.begin`): its pins, as many as half of what the call has left holds,
+   * and the replica's admission row, which the first read-ahead reads on the push's snapshot, read
+   * in the push's transaction. Nothing when the call no longer holds the call's load, so its
+   * device carries every pin again.
    */
   async #begin(
     ctx: Ctx,
@@ -401,7 +410,12 @@ export class Push {
     request: Batch,
     meter: Meter,
     caller: { identity?: string },
-  ): Promise<PinAnswer[]> {
+  ): Promise<PinAnswer[] | undefined> {
+    if (
+      (await meter.shortfall(Meter.plus(Meter.SETTLE, Meter.plus(Meter.CALL, Meter.CALL)))) !==
+      undefined
+    )
+      return undefined;
     return await ctx.runMutation(
       this.installation.component.sequencer.begin,
       { writer, pins: request.pins, ...caller },

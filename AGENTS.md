@@ -728,8 +728,9 @@ Nothing is added to an app table's schema.
   records and queue rows and its replica's admission row. The call's first read-ahead reads on
   the push's own snapshot (`useStaleSnapshot`), so a batch that places or collects what it read
   meets no push; what that read stands on and another commit can move the push reads again in its
-  transaction: its admission row (`begin`), and in each record's settle the oldest version its
-  `B` stands on (`Tops.stood`), which only a floor passing it deletes. A hosted write's record has no row or queue entry; a replica's record, merged or
+  transaction: its admission row (each record's settle, or `begin` at the call's end, with its
+  pins, when no record ran), and in each record's settle the oldest version its `B` stands on
+  (`Tops.stood`), which only a floor passing it deletes. A hosted write's record has no row or queue entry; a replica's record, merged or
   Head, stays, since that replica's later pushes fold on it while its device names it pending: a
   push that moves the replica's release point (the lowest counter its device still names, kept on
   the admission row) carries it on its first queue row, and the batch that places that row deletes
