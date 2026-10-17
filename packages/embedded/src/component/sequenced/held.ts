@@ -43,10 +43,15 @@ export class Held {
       queued === null ? last.high : queued.counter - 1,
     );
     if (through < first.low) return [];
-    const gaps = (row?.receipts ?? [])
+    const receipts = await db
+      .query("receipts")
+      .withIndex("by_writer_and_counter", (q) =>
+        q.eq("writer", hex).gte("counter", first.low).lte("counter", through),
+      )
+      .collect();
+    const gaps = receipts
       .filter(({ outcome }) => outcome !== "merge" && outcome !== "head")
-      .map(({ counter }) => counter)
-      .sort((a, b) => a - b);
+      .map(({ counter }) => counter);
     const held: Run[] = [];
     let gap = 0;
     for (const { low, high: end } of pending) {

@@ -22,10 +22,10 @@ export interface Claimed {
 }
 
 /**
- * A replica's admission (§P6, §4.4): one row holding its cursor, its clock and the receipts its
- * device has not yet acknowledged, so a push reads and writes one document for all of it. A push
- * names the newest counter whose answer its device holds (`acked`); the receipts through it
- * retire, so the row keeps only the records in flight, a few at most. A record writes any number
+ * A replica's admission (§P6, §4.4): one row holding its cursor, its clock and the counter its
+ * device last acknowledged, and a document a receipt its device has not, so settling a record
+ * writes its own receipt and never the others in flight. A push names the newest counter whose
+ * answer its device holds (`acked`); the receipts through it retire. A record writes any number
  * of fields, and none: a mutation that writes no collaborative field is a record of no field,
  * admitted in the replica's one counter like any other.
  */
@@ -39,6 +39,8 @@ export class Replicas {
     private readonly writer: Writer,
     private readonly root: string,
     private readonly claimed: Claimed,
+    /** The record's receipt, when it is a resend of a counter its device has not acknowledged. */
+    private readonly receipt: Receipt | null,
     private readonly acked: number,
     private readonly handle: (counter: number) => string,
   ) {}
@@ -92,6 +94,30 @@ export class Replicas {
       .unique();
   }
 
+  /** The receipt of `hex`'s record `counter`, while its device has not acknowledged it. */
+  static async receipt(
+    this: void,
+    db: QueryCtx["db"],
+    hex: string,
+    counter: number,
+  ): Promise<Receipt | null> {
+    return await db
+      .query("receipts")
+      .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).eq("counter", counter))
+      .unique();
+  }
+
+  /** The receipt a resend of `record` under `row` answers: none for a counter not settled. */
+  static async #resent(
+    db: QueryCtx["db"],
+    row: Doc<"admissions"> | null,
+    record: Record,
+  ): Promise<Receipt | null> {
+    return row === null || record.counter > row.readyThrough
+      ? null
+      : await Replicas.receipt(db, row.writer, record.counter);
+  }
+
   /**
    * The admission of one replica's push of a record; `secret` is the component's, read beside the
    * replica's row.
@@ -104,9 +130,10 @@ export class Replicas {
     const claimed = Replicas.claim(push.writer, push);
     const writer = new Writer(Bytes.of(push.writer));
     const [key, row] = await Promise.all([secret, Replicas.row(db, writer.hex)]);
+    const receipt = await Replicas.#resent(db, row, claimed.record);
     const capabilities = new Capabilities(key);
     const handle = (counter: number) => capabilities.handle(push.push.replicaId, counter);
-    return new Replicas(db, row, writer, push.root, claimed, push.acked, handle);
+    return new Replicas(db, row, writer, push.root, claimed, receipt, push.acked, handle);
   }
 
   /**
@@ -114,17 +141,22 @@ export class Replicas {
    * settles: a receipt or a refusal of its own, or nothing when it is admitted. Admission is in the
    * replica's counter order, so once one is not admitted no later one is.
    */
-  static admit(
+  static async admit(
+    db: QueryCtx["db"],
     row: Doc<"admissions"> | null,
     handle: (counter: number) => string,
     records: readonly Claimed[],
-  ): (Answered | undefined)[] {
+  ): Promise<(Answered | undefined)[]> {
     const readyThrough = row?.readyThrough ?? -1;
     let through = readyThrough;
     let clock = row?.clock ?? 0;
-    return records.map((claimed) => {
+    const receipts = await Promise.all(
+      records.map(({ record }) => Replicas.#resent(db, row, record)),
+    );
+    return records.map((claimed, at) => {
       const { record } = claimed;
-      const answered = Replicas.#answer(row, handle, claimed, readyThrough, through, clock);
+      const receipt = receipts[at] ?? null;
+      const answered = Replicas.#answer(receipt, handle, claimed, readyThrough, through, clock);
       if (answered === undefined) {
         through = record.counter;
         clock = record.clock + recordMinted(record);
@@ -140,7 +172,7 @@ export class Replicas {
    * admitted. Only a resend's claim is compared, so only a resend's is computed here.
    */
   static #answer(
-    row: Doc<"admissions"> | null,
+    receipt: Receipt | null,
     handle: (counter: number) => string,
     { record, push }: Claimed,
     readyThrough: number,
@@ -148,9 +180,8 @@ export class Replicas {
     clock: number,
   ): Answered | undefined {
     if (record.counter <= readyThrough) {
-      const receipt = row?.receipts.find((held) => held.counter === record.counter);
       // A counter its device acknowledged is never sent again by a device that keeps its word.
-      if (receipt === undefined) return { outcome: "acked", seq: 0, readyThrough };
+      if (receipt === null) return { outcome: "acked", seq: 0, readyThrough };
       if (receipt.claim !== Claim.of(push, record))
         return { outcome: "reclaimed", seq: 0, readyThrough };
       return Replicas.#receipted(receipt, readyThrough, handle(record.counter));
@@ -176,7 +207,7 @@ export class Replicas {
   answer(): Answered | undefined {
     const through = this.row?.readyThrough ?? -1;
     return Replicas.#answer(
-      this.row,
+      this.receipt,
       this.handle,
       this.claimed,
       through,
@@ -197,8 +228,9 @@ export class Replicas {
   }
 
   /**
-   * Settle the admitted record: its receipt joins those in flight, and its counter is ready. The
-   * writer's first settles its admission row and files it under its root (`Ancestry`).
+   * Settle the admitted record: its receipt joins those in flight, those its device acknowledged
+   * since the last settle retire, and its counter is ready. The writer's first settles its
+   * admission row and files it under its root (`Ancestry`).
    */
   async settle(outcome: Settled, effects?: Effects, error?: Refused): Promise<Answered> {
     const { record, push } = this.claimed;
@@ -210,19 +242,24 @@ export class Replicas {
       ...(effects === undefined ? {} : { effects }),
       ...(error === undefined ? {} : { error }),
     };
+    const hex = this.writer.hex;
+    const retires = this.acked > (this.row?.acked ?? -1);
     const fields = {
       readyThrough: record.counter,
       clock: record.clock + recordMinted(record),
-      receipts: [
-        ...(this.row?.receipts ?? []).filter((held) => held.counter > this.acked),
-        receipt,
-      ],
+      ...(retires ? { acked: this.acked } : {}),
       ...(this.#released === undefined ? {} : { released: this.#released }),
     };
     if (this.row === null) {
-      await this.db.insert("admissions", { writer: this.writer.hex, ...fields });
+      await this.db.insert("admissions", { writer: hex, ...fields });
       await Ancestry.file(this.db, this.root, this.writer);
     } else await this.db.patch(this.row._id, fields);
+    if (retires)
+      for await (const held of this.db
+        .query("receipts")
+        .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).lte("counter", this.acked)))
+        await this.db.delete(held._id);
+    await this.db.insert("receipts", { writer: hex, ...receipt });
     return Replicas.#receipted(receipt, record.counter, this.handle(record.counter));
   }
 }

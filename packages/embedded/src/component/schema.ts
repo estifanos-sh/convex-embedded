@@ -362,7 +362,7 @@ export default defineSchema({
     .index("by_root", ["root"])
     .index("by_hex", ["hex"]),
   /**
-   * Each writer's admission (§P6): its cursor, its clock and the receipts above what its device
+   * Each writer's admission (§P6): its cursor, its clock and the counter its device last
    * acknowledged. A replica's writer is its device's; a field's hosted writer has one too.
    */
   admissions: defineTable({
@@ -370,11 +370,16 @@ export default defineSchema({
     readyThrough: v.number(),
     /** The least clock the replica's next record may mint from: its ids are never reused. */
     clock: v.number(),
-    /** The receipts its device has not acknowledged: the records in flight (§P6). */
-    receipts: v.array(receiptValidator),
+    /** The newest counter its device acknowledged: its receipts through it are retired. */
+    acked: v.optional(v.number()),
     /** A replica's release point: its record rows below it are collected (`Release`). */
     released: v.optional(v.number()),
   }).index("by_writer", ["writer"]),
+  /** A writer's receipt its device has not acknowledged, one a record in flight (§P6). */
+  receipts: defineTable({ writer: v.string(), ...receiptValidator.fields }).index(
+    "by_writer_and_counter",
+    ["writer", "counter"],
+  ),
   /**
    * One run of a replicated query a replica holds: a `paginate` window pinned by `cursor` and
    * `endCursor` (open-ended once `null`), or a whole unpaginated query. `lo`, `hi` and `edge` are

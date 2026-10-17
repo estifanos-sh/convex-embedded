@@ -102,7 +102,7 @@ export class Hosted {
     counter: number,
     clock: number,
   ): Promise<void> {
-    const fields = { readyThrough: counter, clock, receipts: [] };
+    const fields = { readyThrough: counter, clock };
     if (admission === null) await db.insert("admissions", { writer: this.writer.hex, ...fields });
     else await db.patch(admission._id, fields);
   }

@@ -104,10 +104,13 @@ export const prepare = query({
       Replicas.row(ctx.db, new Writer(Bytes.of(writer)).hex),
     ]);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
-    const answers = Replicas.admit(
-      row,
-      (counter) => capabilities?.handle(replicaId, counter) ?? "",
-      claimed,
+    const answers = (
+      await Replicas.admit(
+        ctx.db,
+        row,
+        (counter) => capabilities?.handle(replicaId, counter) ?? "",
+        claimed,
+      )
     ).map((answered, at) => {
       const record = claimed[at]?.record;
       if (answered === undefined) return null;

@@ -683,10 +683,12 @@ the deployment, never of delivery order or of the path it arrives by (`component
   under its replica, so once a record of a batch is answered either, every later record of the
   batch past `readyThrough` is answered `out-of-order`, writing nothing, and goes again under the
   fresh replica its device takes ("Retention and recovery").
-- Receipts: a replica's receipts live on its admission row (`admissions`) above the newest counter
-  its device acknowledged (`acked`), each with its outcome, what its run did besides (the rows its
-  inserts took, the functions it scheduled, the upload URLs and revisions it made) and a refused
-  record's error, so a resend is answered as the first send was.
+- Receipts: a replica's receipts are documents of their own (`receipts`, by writer and counter)
+  above the newest counter its device acknowledged (`acked`, kept on its admission row, through
+  which they retire), each with its outcome, what its run did besides (the rows its inserts took,
+  the functions it scheduled, the upload URLs and revisions it made) and a refused record's error,
+  so a resend is answered as the first send was, and settling a record writes its own receipt
+  alone.
 - Empty: a mutation that writes no collaborative field is a record of no field, admitted in the
   same counter; one whose run writes nothing is `none`.
 - Verdict: `merge`, `head` or `none` apply the run's writes; `rejected` (its handler threw) and
