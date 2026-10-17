@@ -6,7 +6,10 @@ esbuild) emits `convex-embedded-sw.js` at the build's base, precaching every fil
 wrote but source maps and paths with a segment starting `.` (Vite's `.vite/manifest.json`) (the HTML entry, the hashed JS and CSS, the workers and the WASM), and the
 browser `ConvexEmbeddedClient` registers it with `updateViaCache: "none"`. Embedded owns the
 origin's service worker. A dev server or watch build emits none, and its client unregisters one
-an earlier build left, so nothing answers its modules but the dev server. Metro builds native
+an earlier build left, so nothing answers its modules but the dev server. esbuild tells a plugin
+nothing of watch or serve (its `PluginBuild` names neither; evanw/esbuild#2823), so every esbuild
+build, `context().watch()` and `serve()` included, emits the shell, and a page there runs the
+build before last until the new build's worker takes over (Update). Metro builds native
 apps and has no service worker.
 
 | Law     | Guarantee                                                                                                                                                                                                                 |
