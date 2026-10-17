@@ -523,37 +523,37 @@ class Bench(Command):
             "bench/node.config.ts",
             cwd=workspace.package,
         )
-        stores = workspace.scratch / "bench/linear-node"
-        shutil.rmtree(stores, ignore_errors=True)
-        stores.mkdir(parents=True)
         runner = workspace.package / "node_modules/.cache/linear-node-build/node.mjs"
-        env = {
-            **workspace.environment(),
-            **flags,
-            "CONVEX_EMBEDDED_NATIVE": str(addon),
-            "EMBEDDED_LINEAR_STORES": str(stores),
-            "EMBEDDED_LINEAR_RUN": uuid.uuid4().hex[:8],
-            **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
-        }
         before = self.others()
         written: list[Path] = []
-        for scale in scales:
-            # Reads before writes, as `Race.WORKLOADS` orders them, so the oracle of each
-            # process knows every write the store holds.
-            wanted = [name for name in self.WORKLOADS if workloads is None or name in workloads]
-            for phase in ("load", *wanted):
-                self.shell.run(
-                    runtime,
-                    str(runner),
-                    cwd=workspace.package,
-                    env={
-                        **env,
-                        "EMBEDDED_LINEAR_SCALES": str(scale),
-                        "EMBEDDED_LINEAR_PHASE": phase,
-                    },
-                )
-                written.append(prefix.with_name(f"{prefix.name}.{runtime}.{scale}.{phase}.json"))
-        shutil.rmtree(stores, ignore_errors=True)
+        # The store is this run's alone: another race of the checkout beside it never removes it.
+        with workspace.temporary("bench-linear-node-") as stores:
+            env = {
+                **workspace.environment(),
+                **flags,
+                "CONVEX_EMBEDDED_NATIVE": str(addon),
+                "EMBEDDED_LINEAR_STORES": stores,
+                "EMBEDDED_LINEAR_RUN": uuid.uuid4().hex[:8],
+                **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
+            }
+            for scale in scales:
+                # Reads before writes, as `Race.WORKLOADS` orders them, so the oracle of each
+                # process knows every write the store holds.
+                wanted = [name for name in self.WORKLOADS if workloads is None or name in workloads]
+                for phase in ("load", *wanted):
+                    self.shell.run(
+                        runtime,
+                        str(runner),
+                        cwd=workspace.package,
+                        env={
+                            **env,
+                            "EMBEDDED_LINEAR_SCALES": str(scale),
+                            "EMBEDDED_LINEAR_PHASE": phase,
+                        },
+                    )
+                    written.append(
+                        prefix.with_name(f"{prefix.name}.{runtime}.{scale}.{phase}.json"),
+                    )
         reports = [report for path in written if (report := Linear.open(path)) is not None]
         prefix.with_name(f"{prefix.name}.{runtime}.json").write_text(
             json.dumps(
@@ -787,12 +787,12 @@ class Bench(Command):
             "bench/node.config.ts",
             cwd=workspace.package,
         )
-        stores = workspace.scratch / "bench/replication"
-        shutil.rmtree(stores, ignore_errors=True)
-        stores.mkdir(parents=True)
         before = self.others()
         functions = prefix.with_name(f"{prefix.name}.backend.functions.jsonl")
+        # The devices' stores are this run's alone: another race of the checkout beside it never
+        # removes a store a device still reopens.
         with (
+            workspace.temporary("bench-replication-") as stores,
             self.target(venue) as target,
             self.deployed(target) as project,
             self.logged(target, project, functions),
@@ -801,12 +801,11 @@ class Bench(Command):
                 **workspace.environment(),
                 **flags,
                 "CONVEX_EMBEDDED_NATIVE": str(addon),
-                "EMBEDDED_LINEAR_STORES": str(stores),
+                "EMBEDDED_LINEAR_STORES": stores,
                 "EMBEDDED_BENCH_URL": target.url,
                 **({"EMBEDDED_LINEAR_HEAP": "1"} if heap else {}),
             }
             ran = self.replicate(target, env, prefix, scales, names)
-        shutil.rmtree(stores, ignore_errors=True)
         checks = self.report(prefix, ran, functions)
         self.quiet(before)
         if ran.red:
