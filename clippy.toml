@@ -1,3 +1,5 @@
+# Names doc comments spell as prose, beside clippy's own list.
+doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "read absolute time through the storage clock (crates/storage/src/clock.rs)" },
 ]

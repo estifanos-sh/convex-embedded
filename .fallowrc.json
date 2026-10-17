@@ -47,7 +47,9 @@
     "packages/embedded/bench/tabs/page.ts",
     "packages/embedded/bench/linear/entries/*.ts",
     "packages/embedded/bench/linear/worker/*.ts",
-    "packages/embedded/bench/linear/convex/*.ts"
+    "packages/embedded/bench/linear/convex/*.ts",
+    "crates/script/probes/entry.js",
+    "crates/script/probes/node.mjs"
   ],
   "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {

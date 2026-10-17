@@ -2,7 +2,9 @@
 // (comments removed) that each TypeScript side's roots export or name transitively, the bytes the
 // store's record codecs write for its samples, and the digest of the frames the sequence codec
 // writes for its fixed histories. A byte-format change made alike in both engines keeps every
-// signature and still breaks older deployed peers, so the encoder's output is digested in too.
+// signature and still breaks older deployed peers, so the encoder's output is digested in too; for
+// the same reason the bytecode the vendored QuickJS-ng writes for a fixed program is digested into
+// the `script` identity, since QuickJS reads bytecode unchecked.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -48,6 +50,7 @@ export const CRATES: Record<string, Crate[]> = {
   ],
   mobile: [["mobile", true, undefined]],
   browser: [],
+  script: [["script", false, undefined]],
 };
 const DECLARATIONS: Record<string, string[]> = {
   wire: ["src/sequence/op.ts"],
@@ -63,6 +66,7 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/browser/protocol.ts",
     "src/browser/identity.ts",
   ],
+  script: [],
 };
 // This script's own outputs; a surface that read them would derive an identity from itself.
 const GENERATED = /(^|\/)(_generated\/|contract\/generated\.d\.ts$|contract\.d\.ts$)/;
@@ -103,6 +107,7 @@ export interface Surfaces {
   typescript: Record<string, Record<string, string>>;
   records: string;
   frames: string;
+  bytecode: string;
 }
 
 export const bin = (root: string, name: string): string =>
@@ -132,7 +137,16 @@ export const surfaces = (root: string, target: string): Surfaces => {
       read("cargo", ["run", "-q", "--locked", "-p", "sequence", "--example", "frames"], cargo),
     )
     .digest("hex");
-  return { rust: crates(cargo), typescript: declarations(root), records, frames };
+  const bytecode = createHash("sha256")
+    .update(
+      read(
+        "cargo",
+        ["run", "-q", "--locked", "-p", "script", "--features", "compile", "--example", "bytecode"],
+        cargo,
+      ),
+    )
+    .digest("hex");
+  return { rust: crates(cargo), typescript: declarations(root), records, frames, bytecode };
 };
 
 const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {
@@ -172,6 +186,10 @@ const declarations = (root: string): Record<string, Record<string, string>> => {
   const pkg = join(root, "packages/embedded");
   const typescript: Record<string, Record<string, string>> = {};
   for (const [name, roots] of Object.entries(DECLARATIONS)) {
+    if (roots.length === 0) {
+      typescript[name] = {};
+      continue;
+    }
     const out = mkdtempSync(join(tmpdir(), "embedded-contract-"));
     try {
       execFileSync(bin(root, "tsc"), [...TSC, "--rootDir", ".", "--outDir", out, ...roots], {

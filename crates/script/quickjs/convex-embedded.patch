@@ -1,0 +1,394 @@
+--- a/quickjs-amalgam.c
++++ b/quickjs-amalgam.c
+@@ -8955,6 +8955,10 @@
+ JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
+ JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
+ JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
++/* convex-embedded: ClearKeptObjects, which the host performs when a synchronous sequence of
++   executions (its jobs drained) completes: the targets a WeakRef was made with or dereferenced to
++   since are no longer kept alive by it. */
++JS_EXTERN void JS_ClearKeptObjects(JSRuntime *rt);
+ 
+ /* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
+ typedef struct JSSABTab {
+@@ -9569,6 +9573,10 @@
+     void *host_promise_rejection_tracker_opaque;
+ 
+     struct list_head job_list; /* list of JSJobEntry.link */
++    /* convex-embedded: AddToKeptObjects' list, emptied by JS_ClearKeptObjects */
++    JSValue *kept_objects;
++    int kept_count;
++    int kept_size;
+ 
+     bool module_normalize_has_attr;
+     union {
+@@ -9753,6 +9761,8 @@
+     JSShape *mapped_arguments_shape;  /* shape for mapped arguments objects */
+     JSShape *regexp_shape;  /* shape for regexp objects */
+     JSShape *regexp_result_shape;  /* shape for regexp result objects */
++    /* convex-embedded: shape for promise resolving functions (length, name) */
++    JSShape *resolving_function_shape;
+ 
+     JSValue *class_proto;
+     JSValue function_proto;
+@@ -13512,6 +13522,9 @@
+ 
+     rt->in_free = true;
+     JS_FreeValueRT(rt, rt->current_exception);
++    JS_ClearKeptObjects(rt);
++    js_free_rt(rt, rt->kept_objects);
++    rt->kept_objects = NULL;
+ 
+     list_for_each_safe(el, el1, &rt->job_list) {
+         JSJobEntry *e = list_entry(el, JSJobEntry, link);
+@@ -13898,6 +13911,9 @@
+ 
+     if (ctx->regexp_result_shape)
+         mark_func(rt, &ctx->regexp_result_shape->header);
++
++    if (ctx->resolving_function_shape)
++        mark_func(rt, &ctx->resolving_function_shape->header);
+ }
+ 
+ void JS_FreeContext(JSContext *ctx)
+@@ -13972,6 +13988,7 @@
+     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
+     js_free_shape_null(ctx->rt, ctx->regexp_shape);
+     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
++    js_free_shape_null(ctx->rt, ctx->resolving_function_shape);
+ 
+     list_del(&ctx->link);
+     remove_gc_object(&ctx->header);
+@@ -33531,6 +33548,10 @@
+     }
+     return 0;
+ }
++
++/* convex-embedded: see js_async_function_await. */
++static int js_async_function_await(JSContext *ctx, JSAsyncFunctionData *s,
++                                   JSValue value);
+ 
+ static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)
+ {
+@@ -33569,32 +33590,9 @@
+             JS_FreeValue(ctx, value);
+             goto resolved;
+         } else {
+-            JSValue promise, resolving_funcs[2], resolving_funcs1[2];
+-            int i, res;
+-
+             /* await */
+             JS_FreeValue(ctx, func_ret); /* not used */
+-            promise = js_promise_resolve(ctx, ctx->promise_ctor,
+-                                         1, vc(&value), 0);
+-            JS_FreeValue(ctx, value);
+-            if (JS_IsException(promise))
+-                goto fail;
+-            if (js_async_function_resolve_create(ctx, s, resolving_funcs)) {
+-                JS_FreeValue(ctx, promise);
+-                goto fail;
+-            }
+-
+-            /* Note: no need to create 'thrownawayCapability' as in
+-               the spec */
+-            for(i = 0; i < 2; i++)
+-                resolving_funcs1[i] = JS_UNDEFINED;
+-            res = perform_promise_then(ctx, promise,
+-                                       vc(resolving_funcs),
+-                                       vc(resolving_funcs1));
+-            JS_FreeValue(ctx, promise);
+-            for(i = 0; i < 2; i++)
+-                JS_FreeValue(ctx, resolving_funcs[i]);
+-            if (res)
++            if (js_async_function_await(ctx, s, value))
+                 goto fail;
+         }
+     }
+@@ -67974,10 +67972,174 @@
+ {
+     js_promise_set_handled(ctx, promise);
+ }
++
++static JSValue js_promise_new(JSContext *ctx, JSValueConst new_target,
++                              JSValue *resolving_funcs);
++
++/* convex-embedded: a promise born settled, as Promise.resolve() of a value that is not a thenable
++   or Promise.reject() leaves one, without the resolving functions it would make and discard. */
++static JSValue js_promise_settled(JSContext *ctx, bool is_reject, JSValueConst value)
++{
++    JSValue obj;
++    JSPromiseData *s;
+ 
++    obj = js_create_from_ctor(ctx, ctx->promise_ctor, JS_CLASS_PROMISE);
++    if (JS_IsException(obj))
++        return JS_EXCEPTION;
++    s = js_mallocz(ctx, sizeof(*s));
++    if (!s) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    s->promise_state = JS_PROMISE_FULFILLED + is_reject;
++    s->is_handled = false;
++    init_list_head(&s->promise_reactions[0]);
++    init_list_head(&s->promise_reactions[1]);
++    s->promise_result = js_dup(value);
++    JS_SetOpaqueInternal(obj, s);
++    call_promise_rejection_tracker(ctx, obj, false);
++    return obj;
++}
++
++/* convex-embedded: Promise.resolve(value) or Promise.reject(value) with the steps the spec takes
++   (a promise of the same constructor is answered as itself; a resolution's `then` is read once
++   and a callable one queues the thenable job), building a settled promise directly otherwise. */
+ JSValue JS_NewSettledPromise(JSContext *ctx, bool is_reject, JSValueConst value)
+ {
+-    return js_promise_resolve(ctx, ctx->promise_ctor, 1, &value, is_reject);
++    JSValue then, promise, error, resolving_funcs[2], args[3];
++
++    if (ctx->rt->promise_hook ||
++        (!is_reject && JS_GetOpaque(value, JS_CLASS_PROMISE)))
++        return js_promise_resolve(ctx, ctx->promise_ctor, 1, &value, is_reject);
++    if (!is_reject && JS_IsObject(value)) {
++        then = JS_GetProperty(ctx, value, JS_ATOM_then);
++        if (JS_IsException(then)) {
++            error = JS_GetException(ctx);
++            promise = js_promise_settled(ctx, true, error);
++            JS_FreeValue(ctx, error);
++            return promise;
++        }
++        if (JS_IsFunction(ctx, then)) {
++            promise = js_promise_new(ctx, ctx->promise_ctor, resolving_funcs);
++            if (!JS_IsException(promise)) {
++                JS_FreeValue(ctx, resolving_funcs[0]);
++                JS_FreeValue(ctx, resolving_funcs[1]);
++                args[0] = promise;
++                args[1] = value;
++                args[2] = then;
++                if (JS_EnqueueJob(ctx, js_promise_resolve_thenable_job, 3, vc(args)) < 0) {
++                    JS_FreeValue(ctx, promise);
++                    promise = JS_EXCEPTION;
++                }
++            }
++            JS_FreeValue(ctx, then);
++            return promise;
++        }
++        JS_FreeValue(ctx, then);
++    }
++    return js_promise_settled(ctx, is_reject, value);
++}
++
++static JSValue js_async_function_settled_job(JSContext *ctx, int argc,
++                                             JSValueConst *argv)
++{
++    return JS_Call(ctx, argv[0], JS_UNDEFINED, 1, &argv[1]);
++}
++
++/* convex-embedded: the await of `value` (owned), in the spec's steps: PromiseResolve reads a
++   promise's `constructor` once, and PerformPromiseThen on a promise already settled queues its
++   reaction job at once. Where no other step can observe the promise the general path builds (a
++   value that is not an object, or a settled promise of %Promise%), the function's resume is
++   queued as one job holding one resolving function, in the place the reaction job would take,
++   without the promise, its resolving functions and its two reaction records. */
++static int js_async_function_await(JSContext *ctx, JSAsyncFunctionData *s,
++                                   JSValue value)
++{
++    JSValue promise, ctor, func, resolving_funcs[2], resolving_funcs1[2], args[2];
++    JSPromiseData *pd;
++    JSObject *p;
++    bool same, is_reject;
++    int i, res;
++
++    pd = JS_GetOpaque(value, JS_CLASS_PROMISE);
++    promise = JS_UNDEFINED;
++    if (pd) {
++        ctor = JS_GetProperty(ctx, value, JS_ATOM_constructor);
++        if (JS_IsException(ctor)) {
++            JS_FreeValue(ctx, value);
++            return -1;
++        }
++        same = js_same_value(ctx, ctor, ctx->promise_ctor);
++        JS_FreeValue(ctx, ctor);
++        if (same) {
++            promise = value;
++        } else {
++            promise = js_new_promise_capability(ctx, resolving_funcs,
++                                                ctx->promise_ctor);
++            if (!JS_IsException(promise)) {
++                JSValue ret = JS_Call(ctx, resolving_funcs[0], JS_UNDEFINED,
++                                      1, vc(&value));
++                JS_FreeValue(ctx, resolving_funcs[0]);
++                JS_FreeValue(ctx, resolving_funcs[1]);
++                if (JS_IsException(ret)) {
++                    JS_FreeValue(ctx, promise);
++                    promise = JS_EXCEPTION;
++                }
++                JS_FreeValue(ctx, ret);
++            }
++            JS_FreeValue(ctx, value);
++            pd = NULL;
++            if (JS_IsException(promise))
++                return -1;
++        }
++    }
++    if (!ctx->rt->promise_hook &&
++        ((pd && pd->promise_state != JS_PROMISE_PENDING) ||
++         (!pd && JS_IsUndefined(promise) && !JS_IsObject(value)))) {
++        is_reject = pd && pd->promise_state == JS_PROMISE_REJECTED;
++        func = JS_NewObjectProtoClass(ctx, ctx->function_proto,
++                                      JS_CLASS_ASYNC_FUNCTION_RESOLVE + is_reject);
++        if (JS_IsException(func)) {
++            JS_FreeValue(ctx, value);
++            return -1;
++        }
++        p = JS_VALUE_GET_OBJ(func);
++        JS_REF_COUNT(s)++;
++        p->u.async_function_data = s;
++        /* as perform_promise_then: the rejection is handled, then the job is queued, and a
++           failure to queue it is not an exception */
++        if (pd) {
++            call_promise_rejection_tracker(ctx, promise, true);
++            pd->is_handled = true;
++            args[1] = pd->promise_result;
++        } else {
++            args[1] = value;
++        }
++        args[0] = func;
++        JS_EnqueueJob(ctx, js_async_function_settled_job, 2, vc(args));
++        JS_FreeValue(ctx, func);
++        JS_FreeValue(ctx, value);
++        return 0;
++    }
++    if (JS_IsUndefined(promise) && !pd) {
++        promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&value), 0);
++        JS_FreeValue(ctx, value);
++        if (JS_IsException(promise))
++            return -1;
++    }
++    if (js_async_function_resolve_create(ctx, s, resolving_funcs)) {
++        JS_FreeValue(ctx, promise);
++        return -1;
++    }
++    /* Note: no need to create 'thrownawayCapability' as in the spec */
++    for(i = 0; i < 2; i++)
++        resolving_funcs1[i] = JS_UNDEFINED;
++    res = perform_promise_then(ctx, promise, vc(resolving_funcs),
++                               vc(resolving_funcs1));
++    JS_FreeValue(ctx, promise);
++    for(i = 0; i < 2; i++)
++        JS_FreeValue(ctx, resolving_funcs[i]);
++    return res;
+ }
+ 
+ static int js_create_resolving_functions(JSContext *ctx, JSValue *args,
+@@ -68153,6 +68315,7 @@
+ 
+ {
+     JSValue obj;
++    JSProperty props[2];
+     JSPromiseFunctionData *s;
+     JSPromiseFunctionDataResolved *sr;
+     int i, ret;
+@@ -68166,8 +68329,12 @@
+     sr->already_resolved = false; /* must be shared between the two functions */
+     ret = 0;
+     for(i = 0; i < 2; i++) {
+-        obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
+-                                     JS_CLASS_PROMISE_RESOLVE_FUNCTION + i);
++        props[0].u.value = js_int32(1);
++        props[1].u.value = JS_AtomToString(ctx, JS_ATOM_empty_string);
++        obj = JS_NewObjectFromShape(ctx,
++                                    js_dup_shape(ctx->resolving_function_shape),
++                                    JS_CLASS_PROMISE_RESOLVE_FUNCTION + i,
++                                    props);
+         if (JS_IsException(obj))
+             goto fail;
+         s = js_malloc(ctx, sizeof(*s));
+@@ -68183,7 +68350,6 @@
+         s->presolved = sr;
+         s->promise = js_dup(promise);
+         JS_SetOpaqueInternal(obj, s);
+-        js_function_set_properties(ctx, obj, JS_ATOM_empty_string, 1);
+         resolving_funcs[i] = obj;
+     }
+     js_promise_resolve_function_free_resolved(ctx->rt, sr);
+@@ -69328,6 +69494,21 @@
+     if (JS_IsException(obj1))
+         return -1;
+     ctx->promise_ctor = obj1;
++
++    /* convex-embedded: every promise capability makes two resolving functions, each with
++       `length` and `name`; built from one shape the context keeps, they no longer re-create
++       the shape transitions the last ones freed. */
++    {
++        static const JSShapeProperty resolving_function_props[] = {
++            {.atom=JS_ATOM_length, .flags=JS_PROP_CONFIGURABLE},
++            {.atom=JS_ATOM_name,   .flags=JS_PROP_CONFIGURABLE},
++        };
++        if (js_new_shape_with(ctx, &ctx->resolving_function_shape,
++                              ctx->function_proto,
++                              countof(resolving_function_props),
++                              resolving_function_props))
++            return -1;
++    }
+ 
+     /* AsyncFunction */
+     ft.generic_magic = js_function_constructor;
+@@ -75483,6 +75664,25 @@
+     js_free_rt(rt, wr);
+ }
+ 
++/* convex-embedded: AddToKeptObjects (ECMA-262 9.10.3): `target` stays alive until the host
++   clears the kept objects, so a WeakRef made or dereferenced in a job answers its target to the
++   rest of that job's synchronous sequence, as the spec requires. */
++static int js_add_to_kept_objects(JSContext *ctx, JSValueConst target)
++{
++    JSRuntime *rt = ctx->rt;
++    if (js_resize_array(ctx, (void **)&rt->kept_objects, sizeof(JSValue),
++                        &rt->kept_size, rt->kept_count + 1))
++        return -1;
++    rt->kept_objects[rt->kept_count++] = js_dup(target);
++    return 0;
++}
++
++void JS_ClearKeptObjects(JSRuntime *rt)
++{
++    while (rt->kept_count > 0)
++        JS_FreeValueRT(rt, rt->kept_objects[--rt->kept_count]);
++}
++
+ static JSValue js_weakref_constructor(JSContext *ctx, JSValueConst new_target,
+                                       int argc, JSValueConst *argv)
+ {
+@@ -75513,6 +75713,10 @@
+     insert_weakref_record(arg, wr);
+ 
+     JS_SetOpaqueInternal(obj, wrd);
++    if (js_add_to_kept_objects(ctx, arg)) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
+     return obj;
+ }
+ 
+@@ -75523,6 +75727,8 @@
+         return JS_EXCEPTION;
+     if (wrd == &js_weakref_sentinel)
+         return JS_UNDEFINED;
++    if (js_add_to_kept_objects(ctx, wrd->target))
++        return JS_EXCEPTION;
+     return js_dup(wrd->target);
+ }
+ 
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1250,6 +1250,10 @@
+ JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
+ JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
+ JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
++/* convex-embedded: ClearKeptObjects, which the host performs when a synchronous sequence of
++   executions (its jobs drained) completes: the targets a WeakRef was made with or dereferenced to
++   since are no longer kept alive by it. */
++JS_EXTERN void JS_ClearKeptObjects(JSRuntime *rt);
+ 
+ /* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
+ typedef struct JSSABTab {

@@ -11,6 +11,7 @@ members = [
   "crates/heap",
   "crates/race",
   "crates/sequence",
+  "crates/script",
 ]
 
 [workspace.package]
@@ -96,6 +97,7 @@ missing_panics_doc = "allow"
 automerge = "0.12"
 base64 = "0.23"
 binding = { path = "crates/binding" }
+cc = "1.7"
 diamond-types = "1"
 value = { path = "crates/value" }
 sequence = { path = "crates/sequence" }

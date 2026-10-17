@@ -26,6 +26,22 @@ export default defineConfig({
         },
       },
       {
+        // The engine's coverage probes write what V8's job order and error shapes are measured
+        // on: awaits of plain values, promises left floating, thenables and bare expressions.
+        files: ["crates/script/probes/**"],
+        rules: {
+          "eslint/no-unused-expressions": "off",
+          "typescript/await-thenable": "off",
+          "typescript/no-base-to-string": "off",
+          "typescript/no-floating-promises": "off",
+          "typescript/require-array-sort-compare": "off",
+          "typescript/restrict-template-expressions": "off",
+          "unicorn/no-single-promise-in-promise-methods": "off",
+          "unicorn/no-thenable": "off",
+          "unicorn/no-unnecessary-await": "off",
+        },
+      },
+      {
         files: [
           "packages/embedded/src/component/time.ts",
           "packages/embedded/src/lib/entropy.ts",

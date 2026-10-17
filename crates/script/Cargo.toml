@@ -1,0 +1,43 @@
+[package]
+name = "script"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "QuickJS-ng, the one engine that runs an application's handlers inside the core"
+links = "quickjs"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[features]
+# The parser, which only the pack compiler links: a shipped engine reads bytecode alone.
+compile = []
+# QuickJS's own allocations through Rust's global allocator, so the counting allocator a measured
+# build installs (`crates/heap`) sees them; never packed.
+heap = []
+
+[dependencies]
+rustc-hash = { workspace = true }
+value = { workspace = true }
+
+[dev-dependencies]
+heap = { workspace = true }
+libc = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
+
+[[bin]]
+name = "pack"
+required-features = ["compile"]
+
+[[example]]
+name = "bytecode"
+required-features = ["compile"]
+
+[[example]]
+name = "probe"

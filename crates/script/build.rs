@@ -1,0 +1,24 @@
+//! Compiles the vendored QuickJS-ng amalgamation (`quickjs/`, the v0.17.0 release with
+//! `quickjs/convex-embedded.patch` applied: the await path, settled promises, resolving functions'
+//! shape and `WeakRef`'s kept objects) at the profile's own optimization level. Without the
+//! `compile` feature it is built without its parser: a shipped engine only reads the bytecode the
+//! pack compiler wrote.
+
+fn main() {
+    println!("cargo:rerun-if-changed=quickjs/quickjs-amalgam.c");
+    println!("cargo:rerun-if-changed=quickjs/quickjs.h");
+    let mut build = cc::Build::new();
+    build
+        .file("quickjs/quickjs-amalgam.c")
+        .include("quickjs")
+        .define("_GNU_SOURCE", None)
+        .define("NDEBUG", None)
+        .warnings(false)
+        .extra_warnings(false)
+        .flag_if_supported("-Wno-implicit-const-int-float-conversion")
+        .flag_if_supported("-fvisibility=hidden");
+    if std::env::var_os("CARGO_FEATURE_COMPILE").is_none() {
+        build.define("QJS_DISABLE_PARSER", None);
+    }
+    build.compile("quickjs");
+}
