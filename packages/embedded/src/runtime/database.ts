@@ -392,6 +392,7 @@ export class Writer<DM extends GenericDataModel>
     if (!current) throw new EmbeddedInvalidArgumentError(`Update on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
+    this.writes.base(def.name, id, current);
     if (this.view === "device" && def.placement === "replicated") {
       const [field] = Object.keys(partial);
       throw new EmbeddedUnsupportedError(
@@ -443,6 +444,7 @@ export class Writer<DM extends GenericDataModel>
       throw new EmbeddedInvalidArgumentError(`Replace on nonexistent document ID ${id}`);
     assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
     const def = tableDef(this.schema, table, this.view);
+    this.writes.base(def.name, id, current);
     if (this.view === "device" && def.placement === "replicated") {
       throw new EmbeddedUnsupportedError(
         `Local functions cannot replace replicated table ${table}.`,
@@ -475,6 +477,7 @@ export class Writer<DM extends GenericDataModel>
       throw new EmbeddedInvalidArgumentError(`delete: id does not belong to table ${table}`);
     const current = await this.read(table, id, false, true);
     if (!current) throw new EmbeddedInvalidArgumentError(`Delete on nonexistent document ID ${id}`);
+    writes.base(def.name, id, current);
     this.meter?.write(def, undefined);
     const existingMapping =
       view === "replicated" ? await this.store.id.read(def.name, id) : undefined;

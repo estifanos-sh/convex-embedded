@@ -18,6 +18,9 @@ export class Overlay {
   private readonly rows = new Map<string, StoredDoc | DocWrite>();
   private readonly inserted = new Set<string>();
   private readonly orders = new Map<string, Ordered<StoredDoc>>();
+  /** The stored row each staged write or delete stands in for, as the store holds it. */
+  private readonly bases = new Map<string, StoredDoc>();
+  private readonly baseOrders = new Map<string, Ordered<StoredDoc>>();
 
   get empty(): boolean {
     return this.rows.size === 0 && this.deleted.size === 0;
@@ -40,11 +43,32 @@ export class Overlay {
     return row;
   }
 
-  /** The ids of the stored rows a staged row or delete stands in for. */
-  hidden(): string[] {
-    return [...new Set([...this.rows.keys(), ...this.deleted])].filter(
-      (id) => !this.inserted.has(id),
-    );
+  /** Records `row` as the stored row a write of `id` stands in for, or forgets it. */
+  base(id: string, row: StoredDoc | undefined): void {
+    const previous = this.bases.get(id);
+    if (row === undefined) this.bases.delete(id);
+    else this.bases.set(id, row);
+    for (const [key, order] of this.baseOrders) {
+      const next = previous === undefined ? order : order.delete(previous);
+      this.baseOrders.set(key, row === undefined ? next : next.insert(row));
+    }
+  }
+
+  /** Whether a stored row of `id` is recorded as one a write stands in for. */
+  based(id: string): boolean {
+    return this.bases.has(id);
+  }
+
+  /** The stored rows the staged rows and deletes stand in for, ascending by `fields`. */
+  shadowed(fields: readonly string[]): Ordered<StoredDoc> {
+    const key = fields.join("\0");
+    let order = this.baseOrders.get(key);
+    if (order === undefined) {
+      order = Overlay.order(fields);
+      for (const row of this.bases.values()) order = order.insert(row);
+      this.baseOrders.set(key, order);
+    }
+    return order;
   }
 
   /** The staged rows ascending by `fields`, which end in `_id`; the handle never changes after. */
@@ -52,13 +76,7 @@ export class Overlay {
     const key = fields.join("\0");
     let order = this.orders.get(key);
     if (order === undefined) {
-      order = new Ordered<StoredDoc>((left, right) => {
-        for (const field of fields) {
-          const order = Value.compare(fieldValue(left, field), fieldValue(right, field));
-          if (order !== 0) return order;
-        }
-        return 0;
-      });
+      order = Overlay.order(fields);
       for (const id of this.rows.keys()) {
         const row = this.row(id);
         if (row !== undefined) order = order.insert(row);
@@ -97,6 +115,16 @@ export class Overlay {
     if (inserted) this.inserted.add(id);
     else this.inserted.delete(id);
     this.shadows += Number(this.shadowing(id)) - Number(before);
+  }
+
+  private static order(fields: readonly string[]): Ordered<StoredDoc> {
+    return new Ordered<StoredDoc>((left, right) => {
+      for (const field of fields) {
+        const order = Value.compare(fieldValue(left, field), fieldValue(right, field));
+        if (order !== 0) return order;
+      }
+      return 0;
+    });
   }
 
   private shadowing(id: string): boolean {

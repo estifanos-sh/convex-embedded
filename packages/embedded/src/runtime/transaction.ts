@@ -61,7 +61,6 @@ const LISTS = [
 export class Staged {
   readonly docWrites = new Map<string, Map<string, StagedWrite>>();
   readonly overlays = new Map<string, Overlay>();
-  readonly deviceViews = new Map<string, Map<string, StoredDoc>>();
   readonly freshIds: DeleteIn[] = [];
   readonly idMappings: IdMapping[] = [];
   /** Each collaborative field this mutation wrote, with the last value written to it. */
@@ -94,15 +93,12 @@ export class Staged {
     this.refresh(table, id);
   }
 
-  view(table: string, id: string, doc: StoredDoc | undefined): void {
-    let views = this.deviceViews.get(table);
-    if (!views) this.deviceViews.set(table, (views = new Map()));
-    const previous = views.get(id);
-    if (previous === doc) return;
-    if (doc === undefined) views.delete(id);
-    else views.set(id, doc);
-    this.journal.record(() => this.view(table, id, previous));
-    this.refresh(table, id);
+  /** Records `row`, as the store holds it, as the row the first write of `id` stands in for. */
+  base(table: string, id: string, row: StoredDoc): void {
+    const overlay = this.overlay(table);
+    if (overlay.based(id) || overlay.fresh(id)) return;
+    overlay.base(id, row);
+    this.journal.record(() => overlay.base(id, undefined));
   }
 
   remove(table: string, id: string, deleted: boolean): void {
@@ -165,14 +161,11 @@ export class Staged {
     );
   }
 
-  /** The row a query sees: the device view laid over the staged write, absent once deleted. */
+  /** The row a query sees: the staged write, absent once deleted. */
   private refresh(table: string, id: string): void {
     const overlay = this.overlay(table);
     const write = this.docWrites.get(table)?.get(id);
-    overlay.write(
-      id,
-      overlay.deleted.has(id) ? undefined : (this.deviceViews.get(table)?.get(id) ?? write?.shown),
-    );
+    overlay.write(id, overlay.deleted.has(id) ? undefined : write?.shown);
   }
 
   batch(): WriteBatch {

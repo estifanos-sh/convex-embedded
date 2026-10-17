@@ -136,9 +136,9 @@ export interface QueryOverlay {
   readonly shadows: number;
   readonly empty: boolean;
   has(id: string): boolean;
-  /** The ids of the stored rows a staged row or delete stands in for. */
-  hidden(): string[];
   ordered(fields: readonly string[]): Ordered<StoredDoc>;
+  /** The stored rows the staged rows and deletes stand in for, ascending by `fields`. */
+  shadowed(fields: readonly string[]): Ordered<StoredDoc>;
 }
 
 type TableInfo<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> = NamedTableInfo<
@@ -557,9 +557,14 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
   ): Promise<PageWalk> {
     this.track();
     if (this.limitCount === 0) return { page: [], exhausted: true, status: null };
+    const overlay = this.activeOverlay();
     const { docs, read } = await this.execute(plan, {
       after,
       staged: this.stagedRows(after),
+      shadowed:
+        overlay === undefined
+          ? []
+          : [...this.shadowing(overlay, orderFields, after)].map((doc) => doc._id),
       take: Math.min(end === undefined ? options.numItems : Infinity, this.limitCount ?? Infinity),
       metered: true,
       page: {
@@ -709,7 +714,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const byOrder = (a: StoredDoc, b: StoredDoc): number =>
       this.compareKeys(this.key(a, orderFields), this.key(b, orderFields));
     const overlay = this.activeOverlay();
-    const staged = overlay ? this.staged(overlay, orderFields, after) : undefined;
+    const staged = overlay
+      ? this.within(overlay.ordered(orderFields), orderFields, after)
+      : undefined;
     let next = staged?.next().value;
     const slack = overlay?.shadows ?? 0;
     // A read takes what it will consume: its limit, or everything for a collect; an iteration
@@ -822,8 +829,10 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
 
   /**
    * The rows the store's executor hands on, a chunk at a time: each call walks on past where the
-   * last stood, with the staged rows it has not read yet, and an iteration asking past a chunk
-   * takes twice as many the next time.
+   * last stood, and an iteration asking past a chunk takes twice as many the next time. A call is
+   * handed as many of the staged rows ahead of it as it takes, and as many of the stored rows they
+   * stand in for, and ends where the first of those it was not handed would stand: a query costs
+   * what it reads, never every row the mutation staged.
    */
   private async *planned(
     plan: NonNullable<QueryStore["doc"]["plan"]>,
@@ -832,7 +841,13 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     metered: boolean,
   ): AsyncGenerator<readonly StoredDoc[], void, undefined> {
     const limit = this.limitCount ?? Infinity;
-    let staged = this.stagedRows(after);
+    const overlay = this.activeOverlay();
+    const orderFields = this.orderFields();
+    const ahead =
+      overlay === undefined
+        ? undefined
+        : this.within(overlay.ordered(orderFields), orderFields, after);
+    const staged: { doc: StoredDoc; key: KeyTuple }[] = [];
     let position: KeyTuple | undefined = after;
     let hint = Math.min(limitHint ?? 1, limit);
     let emitted = 0;
@@ -840,18 +855,46 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     let exhausted = false;
     try {
       for (;;) {
+        const take = Math.min(hint, limit - emitted);
+        while (ahead !== undefined && staged.length <= take) {
+          const next = ahead.next();
+          if (next.done === true) break;
+          staged.push({ doc: next.value, key: this.key(next.value, orderFields) });
+        }
+        let end = staged.length > take ? staged[take - 1]?.key : undefined;
+        const shadowed: string[] = [];
+        let reached: KeyTuple | undefined;
+        if (overlay !== undefined)
+          for (const doc of this.shadowing(overlay, orderFields, position)) {
+            const key = this.key(doc, orderFields);
+            if (end !== undefined && this.compareKeys(key, end) > 0) break;
+            if (shadowed.length === take) {
+              end = reached;
+              break;
+            }
+            shadowed.push(doc._id);
+            reached = key;
+          }
+        const handed = staged.filter(
+          ({ key }) => end === undefined || this.compareKeys(key, end) <= 0,
+        );
         const { docs, read } = await this.execute(plan, {
           after: position,
-          staged,
-          take: Math.min(hint, limit - emitted),
+          staged: handed.map(({ doc, key }) => ({
+            doc,
+            key: key.map((value) => column(value, "index key")),
+          })),
+          shadowed,
+          take,
           metered,
+          ...(end === undefined ? {} : { end }),
         });
         last = read.last ?? last;
         emitted += docs.length;
-        staged = staged.slice(read.staged);
+        staged.splice(0, read.staged);
         position = read.after ?? position;
         if (docs.length > 0) yield docs;
-        if (read.exhausted) {
+        if (read.exhausted && end === undefined) {
           exhausted = true;
           return;
         }
@@ -875,6 +918,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     options: {
       after: KeyTuple | undefined;
       staged: PlanSpec["staged"];
+      shadowed: string[];
       take: number;
       metered: boolean;
       page?: PlanSpec["page"];
@@ -899,7 +943,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       filters: this.filters,
       declared: watch ? (def.mergeFields ?? []).map(({ field }) => field) : [],
       staged: options.staged,
-      shadowed: this.activeOverlay()?.hidden() ?? [],
+      shadowed: options.shadowed,
       take: options.take,
       ...(options.page === undefined ? {} : { page: options.page }),
       ...(end === undefined ? {} : { end }),
@@ -930,7 +974,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const overlay = this.activeOverlay();
     if (overlay === undefined) return [];
     const orderFields = this.orderFields();
-    return [...this.staged(overlay, orderFields, after)].map((doc) => ({
+    return [...this.within(overlay.ordered(orderFields), orderFields, after)].map((doc) => ({
       doc,
       key: this.key(doc, orderFields).map((value) => column(value, "index key")),
     }));
@@ -1158,13 +1202,23 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     }
   }
 
+  /** The stored rows a staged row or delete stands in for, inside the range and past `after`. */
+  private *shadowing(
+    overlay: QueryOverlay,
+    orderFields: readonly string[],
+    after: KeyTuple | undefined,
+  ): Generator<StoredDoc, void, undefined> {
+    for (const doc of this.within(overlay.shadowed(orderFields), orderFields, after))
+      if (overlay.has(doc._id) || overlay.deleted.has(doc._id)) yield doc;
+  }
+
   /**
-   * The staged rows inside the query's bounds, in its order and past `after`. The rows matching
+   * The rows of `order` inside the query's bounds, in its order and past `after`. The rows matching
    * an index range are contiguous in that index's order, so the walk seeks to the first and stops
    * at the first row past the range.
    */
-  private *staged(
-    overlay: QueryOverlay,
+  private *within(
+    order: Ordered<StoredDoc>,
     orderFields: readonly string[],
     after: KeyTuple | undefined,
   ): Generator<StoredDoc, void, undefined> {
@@ -1193,7 +1247,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const start = (doc: StoredDoc): boolean =>
       reached(doc) &&
       (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0);
-    for (const doc of overlay.ordered(orderFields).walk(start, descending)) {
+    for (const doc of order.walk(start, descending)) {
       if (!this.matchesBounds(doc)) return;
       yield doc;
     }
