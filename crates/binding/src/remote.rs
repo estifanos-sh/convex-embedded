@@ -144,6 +144,8 @@ impl From<remote::TickEvent> for TickEvent {
                 refusal: QueryRefusal {
                     result_cache_key: refusal.result_cache_key,
                     message: refusal.message,
+                    code: refusal.code,
+                    refusal: refusal.refusal,
                 },
             },
             remote::TickEvent::Revision(revision) => Self::Revision {

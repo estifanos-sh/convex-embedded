@@ -26,4 +26,10 @@ ends (`Meter.within`, convex-backend `TransactionLimits::from_budget`). A mutati
 writes it staged, on a meter of its own whose reads are never charged to the mutation
 (`Meter.stale`); a device holds one store state, so its stale snapshot is the current one, and a
 query refuses the option as Convex's does. On the deployment, a replicated function's nested calls
-forward both to Convex's own.
+forward both to Convex's own, and each starts only while its transaction holds back what a call
+reads before its handler runs (`Meter.CALL`, `Meter.guard`), queries and mutations alike: one that
+cannot is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text for the limit it would
+cross, catchable, since Convex upgrades a nested call that crosses a limit while it loads to a
+system error no caller can catch (convex-backend `isolate/src/environment/udf/async_syscall.rs`
+`run_udf`), which a subscription's sync worker retries without end, holding back every other
+query of its session.

@@ -1791,12 +1791,20 @@ impl Scope {
 pub struct QueryRefusal {
     pub result_cache_key: String,
     pub message: Option<String>,
+    pub code: Option<String>,
+    pub refusal: Option<String>,
 }
 
 impl QueryRefusal {
     pub fn encode(&self, out: &mut Writer) {
         out.str(&self.result_cache_key);
         out.option(self.message.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.code.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.refusal.as_ref(), &mut |out, v0| {
             out.str(v0);
         });
     }

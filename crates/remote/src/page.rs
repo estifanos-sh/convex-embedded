@@ -329,7 +329,13 @@ pub enum PageAnswer {
     /// The replica no longer holds the page.
     Closed { page_id: String },
     /// The handler threw: the page holds no rows, and stays held so a later grant re-runs it.
-    Refused { page_id: String, refused: String },
+    Refused {
+        page_id: String,
+        refused: String,
+        /// The Embedded code the run was refused with, and its `refusal`, when it was typed.
+        code: Option<String>,
+        refusal: Option<String>,
+    },
 }
 
 impl PageAnswer {
@@ -387,8 +393,15 @@ impl PageAnswer {
             let Value::String(refused) = refused else {
                 return Err(RemoteError::protocol("embedded:page refusal must be text"));
             };
+            let code = fields.optional_string("code")?;
+            let refusal = fields.optional_string("refusal")?;
             fields.only(&[])?;
-            return Ok(Self::Refused { page_id, refused });
+            return Ok(Self::Refused {
+                page_id,
+                refused,
+                code,
+                refusal,
+            });
         }
         fields.present("continueCursor");
         let page = PullPage::fields(fields)?;

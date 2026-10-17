@@ -29,6 +29,7 @@ import {
   type Boundary,
   type Measured,
   type QueryRow,
+  type Refused,
   type Start,
 } from "./query";
 import type { Read } from "./reads";
@@ -124,8 +125,17 @@ export const pageResultValidator = v.union(
     continueCursor: v.union(v.string(), v.null()),
   }),
   v.object({ pageId: v.string(), closed: v.literal(true) }),
-  /** The handler threw: the page holds no rows, and what it read before the throw stays held. */
-  v.object({ pageId: v.string(), refused: v.string(), removed: v.array(rowValidator) }),
+  /**
+   * The handler threw: the page holds no rows, and what it read before the throw stays held. An
+   * Embedded error keeps its `code` and `refusal`, and `refused` its text.
+   */
+  v.object({
+    pageId: v.string(),
+    refused: v.string(),
+    code: v.optional(v.string()),
+    refusal: v.optional(v.string()),
+    removed: v.array(rowValidator),
+  }),
 );
 
 /** A replica's watch of one page it holds, which Convex keeps current as a subscription. */
@@ -207,7 +217,7 @@ interface Run {
   continueCursor: string | null;
   isDone: boolean;
   /** The handler's error, when it threw. */
-  refused?: string;
+  refused?: Refused;
   /** Where the span's boundary resolved to, when the run resolved one. */
   start?: Start;
   /** Its rows up to the boundary it measured, when it measured one. */
@@ -374,7 +384,7 @@ export class Page {
         run === undefined
           ? { pageId, pending: true }
           : run.refused !== undefined
-            ? { pageId, refused: run.refused, removed: left }
+            ? { pageId, ...Page.refused(run.refused), removed: left }
             : await this.answer(ctx, runtime, pageId, run, input.members, prior, left),
       );
     }
@@ -712,7 +722,7 @@ export class Page {
     const [only] = pieces;
     if (pieces.length !== 1 || only?.run === undefined) return { pageId, split: true };
     const { input, run } = only;
-    if (run.refused !== undefined) return { pageId, refused: run.refused, removed };
+    if (run.refused !== undefined) return { pageId, ...Page.refused(run.refused), removed };
     if (run.continueCursor !== page.endCursor && page.endCursor !== null) {
       return { pageId, split: true };
     }
@@ -757,6 +767,11 @@ export class Page {
       .filter((member) => !kept.has(memberKey(member.table, member.id)))
       .map((member) => ({ table: member.table, rowId: member.id }));
     return { pieces, prior, removed };
+  }
+
+  /** A refused page's answer fields. */
+  private static refused({ message, ...typed }: Refused) {
+    return { refused: message, ...typed };
   }
 
   /** A page as it is written: a watched one registers no holder, so no write fans to it. */
@@ -852,7 +867,7 @@ export class Page {
         count,
         continueCursor,
         isDone,
-        refused: oversize,
+        refused: { message: oversize, code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded" },
       };
     }
     return {

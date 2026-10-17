@@ -1,4 +1,10 @@
-import { EmbeddedDefinitionError, hostedError, RedactedError, redacted } from "../lib/error";
+import {
+  EMBEDDED_ERROR_CODES,
+  EmbeddedDefinitionError,
+  hostedError,
+  RedactedError,
+  redacted,
+} from "../lib/error";
 import { record } from "../lib/record";
 import type { Lineages } from "./lineage";
 import type { ComponentApi } from "../component/_generated/component";
@@ -209,12 +215,13 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
             returns: v.union(asObjectValidator(definition.returns), transportResultValidator),
           }),
       handler: async (
-        ctx: GenericQueryCtx<GenericDataModel>,
+        called: GenericQueryCtx<GenericDataModel>,
         {
           [TRANSPORT_FIELD]: transport,
           ...authoredArgs
         }: Record<string, unknown> & { [TRANSPORT_FIELD]?: QueryTransport },
       ) => {
+        const ctx = Meter.guard(called);
         // A call without a transport is the application's own: it reads through the same
         // projection and returns its handler's bare result, as does any query it runs.
         let stack: string[] = [];
@@ -365,7 +372,7 @@ export async function invokeQueryCapture(
   result: unknown;
   rows: QueryRow[];
   reads: Read[];
-  refused?: string;
+  refused?: Refused;
   start?: Start;
   measured?: Measured;
 }> {
@@ -393,7 +400,12 @@ export async function invokeQueryCapture(
     throw ineligibleQuery(`EMBEDDED_QUERY_INELIGIBLE: ${result.reason}.`);
   }
   if (result.embeddedResult === "refused") {
-    return { result: null, rows: [], reads: result.reads, refused: result.message };
+    return {
+      result: null,
+      rows: [],
+      reads: result.reads,
+      refused: decodeRefused(result.message, result.data),
+    };
   }
   return {
     result: result.result,
@@ -401,6 +413,29 @@ export async function invokeQueryCapture(
     reads: result.reads,
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
+  };
+}
+
+/**
+ * Why a page's run was refused, as its device reports it: an Embedded error the run threw keeps
+ * its code, refusal and text (a run past Convex's limits `EMBEDDED_INADMISSIBLE` `limitExceeded`
+ * with Convex's text); any other error reads as Convex's redaction gives it (`redacted`).
+ */
+export interface Refused {
+  message: string;
+  code?: string;
+  refusal?: string;
+}
+
+/** The refusal of a run whose redacted error reads `message`, with the `data` it kept. */
+function decodeRefused(message: string, data: unknown): Refused {
+  const fields = record(data);
+  const code = fields?.code;
+  if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code)) return { message };
+  return {
+    message: typeof fields?.message === "string" ? fields.message : message,
+    code,
+    ...(typeof fields?.refusal === "string" ? { refusal: fields.refusal } : {}),
   };
 }
 

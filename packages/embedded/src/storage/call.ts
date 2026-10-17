@@ -452,6 +452,8 @@ export interface Scope {
 export interface QueryRefusal {
   resultCacheKey: string;
   message?: string;
+  code?: string;
+  refusal?: string;
 }
 export interface Cause {
   code?: string;
@@ -1740,8 +1742,12 @@ function writeScope(out: Writer, value: Scope): void {
 function readQueryRefusal(input: Reader): QueryRefusal {
   const $resultCacheKey = input.str();
   const $message = input.bool() ? input.str() : undefined;
+  const $code = input.bool() ? input.str() : undefined;
+  const $refusal = input.bool() ? input.str() : undefined;
   const result: QueryRefusal = { resultCacheKey: $resultCacheKey };
   if ($message !== undefined) result.message = $message;
+  if ($code !== undefined) result.code = $code;
+  if ($refusal !== undefined) result.refusal = $refusal;
   return result;
 }
 function readCause(input: Reader): Cause {

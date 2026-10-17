@@ -768,6 +768,9 @@ export interface RemotePending {
 export interface RemoteQueryRefusal {
   resultCacheKey: string;
   message?: string;
+  /** The Embedded code and refusal the deployment refused the query's page with, when typed. */
+  code?: string;
+  refusal?: string;
 }
 
 export interface RemoteReroot {

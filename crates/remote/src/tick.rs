@@ -116,6 +116,9 @@ pub struct QueryRefusal {
     pub result_cache_key: String,
     /// Why it is refused, or `None` once it answers again.
     pub message: Option<String>,
+    /// The Embedded code and refusal the deployment refused it with, when it typed the refusal.
+    pub code: Option<String>,
+    pub refusal: Option<String>,
 }
 
 /// A row one turn changed: the whole row when `fields` is empty, else only those collaborative

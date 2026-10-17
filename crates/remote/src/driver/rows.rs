@@ -44,6 +44,24 @@ const FIRST: &str = "0000";
 /// Retired replicas one store read takes up.
 const RETIRED_BATCH: usize = 8;
 
+/// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
+/// typed the refusal with, when it did.
+struct Refused {
+    message: String,
+    code: Option<String>,
+    refusal: Option<String>,
+}
+
+impl From<String> for Refused {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            code: None,
+            refusal: None,
+        }
+    }
+}
+
 /// A held page's watch subscription, and the answer the lane last took up from it.
 struct PageWatch {
     subscriber_id: SubscriberId,
@@ -306,7 +324,7 @@ pub(crate) struct RowsLane {
     /// query and drops it again.
     subscribed: BTreeSet<String>,
     /// Refusals begun (with why) or ended (`None`) since the turn last reported them, by entry.
-    refusals: BTreeMap<String, Option<String>>,
+    refusals: BTreeMap<String, Option<Refused>>,
     /// Each held page a later page can open after, by `function \0 continue cursor`.
     ends: BTreeSet<(String, String)>,
     /// The same pages by `function \0 row id` of their last item, for a later page named by the
@@ -589,7 +607,8 @@ impl RowsLane {
                             "a replicated query's page size is not a whole number of at least 1"
                                 .to_owned(),
                         )
-                        .describe(),
+                        .describe()
+                        .into(),
                     ),
                 );
             } else if self.entry_pages(key).next().is_none() {
@@ -841,7 +860,8 @@ impl RowsLane {
             self.discard(session, pulls, &page_id)?;
         }
         if self.mark(&scope, Mark::Failed, true) {
-            self.refusals.insert(scope.clone(), Some(error.describe()));
+            self.refusals
+                .insert(scope.clone(), Some(error.describe().into()));
         }
         self.retry(Due::Entry(scope), session.clock.monotonic_ms());
         Ok(())
@@ -1189,10 +1209,25 @@ impl RowsLane {
     fn reported(&mut self, pulls: &PullLane) -> Vec<QueryRefusal> {
         std::mem::take(&mut self.refusals)
             .into_iter()
-            .filter_map(|(key, message)| {
-                Some(QueryRefusal {
-                    result_cache_key: pulls.scope.get(&key)?.result_cache_key.clone(),
-                    message,
+            .filter_map(|(key, why)| {
+                let result_cache_key = pulls.scope.get(&key)?.result_cache_key.clone();
+                Some(match why {
+                    None => QueryRefusal {
+                        result_cache_key,
+                        message: None,
+                        code: None,
+                        refusal: None,
+                    },
+                    Some(Refused {
+                        message,
+                        code,
+                        refusal,
+                    }) => QueryRefusal {
+                        result_cache_key,
+                        message: Some(message),
+                        code,
+                        refusal,
+                    },
                 })
             })
             .collect()
@@ -1677,7 +1712,8 @@ impl RowsLane {
                     RemoteError::Protocol(
                         "a later page's cursor names no row or page it continues".to_owned(),
                     )
-                    .describe(),
+                    .describe()
+                    .into(),
                 ),
             );
         }
@@ -2067,19 +2103,26 @@ impl RowsLane {
                     Some((page_id, page, false))
                 }
                 PageAnswer::Refused {
-                    page_id, refused, ..
+                    page_id,
+                    refused,
+                    code,
+                    refusal,
                 } => {
                     self.retry(Due::Page(page_id.clone()), session.clock.monotonic_ms());
                     if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
-                        self.refusals.insert(
-                            held.scope.clone(),
-                            Some(
-                                RemoteError::Protocol(format!(
-                                    "{PAGE_ENDPOINT} refused: {refused}"
-                                ))
-                                .describe(),
-                            ),
-                        );
+                        let why = match code {
+                            Some(code) => Refused {
+                                message: crate::tick::bounded_cause(&refused),
+                                code: Some(code),
+                                refusal,
+                            },
+                            None => {
+                                RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
+                                    .describe()
+                                    .into()
+                            }
+                        };
+                        self.refusals.insert(held.scope.clone(), Some(why));
                     }
                     // The page stays held and is asked again: its part holds no page, so its
                     // query loads, while the rows, files and fields it held stay in the store.

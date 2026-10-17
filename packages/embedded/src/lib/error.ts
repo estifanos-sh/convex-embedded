@@ -166,6 +166,24 @@ export function storageError(error: unknown): Error {
   return error instanceof Error ? error : new EmbeddedError("EMBEDDED_STORAGE", message);
 }
 
+/**
+ * The error a query's page reads as on its watch when the deployment typed its refusal: its code,
+ * the refusal it names and its text (a run past Convex's limits, `EMBEDDED_INADMISSIBLE`
+ * `limitExceeded` in Convex's words); `undefined` for a code this package does not know.
+ *
+ * @internal
+ */
+export function decodeRefusal(
+  code: string | undefined,
+  message: string,
+  refusal: string | undefined,
+): EmbeddedError | undefined {
+  const typed = embeddedErrorCode(code);
+  if (typed === undefined) return undefined;
+  const named = [...ADMISSION_CODES, ...CAPABILITY_CODES].find((known) => known === refusal);
+  return new EmbeddedError(typed, message, named === undefined ? undefined : { refusal: named });
+}
+
 /** @internal */
 export class IndeterminateMutationError extends EmbeddedError {
   constructor(

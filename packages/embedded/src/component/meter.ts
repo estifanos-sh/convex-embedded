@@ -7,6 +7,7 @@ import type {
   FunctionReturnType,
   GenericDataModel,
   GenericMutationCtx,
+  GenericQueryCtx,
   QueryMeta,
   TransactionLimits,
   TransactionMetrics,
@@ -16,6 +17,7 @@ import { Limit, type Metric, type Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
 
 type Ctx = GenericMutationCtx<GenericDataModel>;
+type Reader = GenericQueryCtx<GenericDataModel>;
 
 /**
  * How convex-backend words a nested run past the `transactionLimits` its caller set, which carries
@@ -153,7 +155,9 @@ export class Meter {
    * `ctx` whose nested calls each start only while the transaction holds {@link CALL} back, and
    * are refused `limitExceeded` otherwise, typed and catchable, naming the limit they would cross.
    */
-  static guard(this: void, ctx: Ctx): Ctx {
+  static guard(this: void, ctx: Ctx): Ctx;
+  static guard(this: void, ctx: Reader): Reader;
+  static guard(this: void, ctx: Ctx | Reader): Ctx | Reader {
     const meter = new Meter(ctx);
     const runQuery = async <
       Query extends
@@ -166,6 +170,7 @@ export class Meter {
       await meter.#call();
       return await ctx.runQuery(query, ...args);
     };
+    if (!("runMutation" in ctx)) return { ...ctx, runQuery };
     const runMutation = async <
       Mutation extends
         | FunctionReference<"mutation", "public" | "internal">
