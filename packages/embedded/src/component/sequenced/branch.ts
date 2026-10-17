@@ -83,6 +83,8 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     readonly field: string,
     /** The fold space its nodes are written to, over the shared tree, when a cursor is written. */
     private readonly space?: string,
+    private readonly tops = new Tops(db, field),
+    private readonly ancestry = new Ancestry(db),
   ) {}
 
   /**
@@ -229,14 +231,14 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     seq: number,
     space?: string,
   ): Promise<{ descent: Descent<D>; ancestors: readonly Writer[] }> {
-    const version = await new Tops(this.db, this.field).at(seq);
+    const version = await this.tops.at(seq);
     const store =
       space === undefined
         ? new Store(this.db, this.field, "", version.seq)
         : new Store(this.db, this.field, space, version.seq, "");
     const ids = new Ids(this.db, this.field, version.seq);
     const descent = await Branch.open(store, version.roots, version.held, version.rich, ids);
-    const ancestors = await new Ancestry(this.db).of(writer);
+    const ancestors = await this.ancestry.of(writer);
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
       await descent.run((text) => Branch.step(text, writer, row, ancestors));
     return { descent, ancestors };

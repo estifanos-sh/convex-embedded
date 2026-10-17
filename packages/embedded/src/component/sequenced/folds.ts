@@ -43,6 +43,8 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   constructor(
     private readonly db: D,
     private readonly field: string,
+    private readonly tops = new Tops(db, field),
+    private readonly ancestry = new Ancestry(db),
   ) {}
 
   /**
@@ -104,14 +106,14 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       cursor?.pin ?? base,
       ...(await this.#ends(writer, start, span.counter, mates)),
     );
-    let stand = await this.version(bound);
+    let stand = await this.tops.seq(bound);
     if (stand <= bound) {
       const folds = await this.#folds(writer, start, span.counter, mates);
       const pin = Math.min(bound, ...folds.map((folded) => folded.pin));
-      stand = await this.version(pin);
+      stand = await this.tops.seq(pin);
       if (stand <= pin)
         return {
-          cursor: cursor === undefined ? undefined : this.#cursor(writer, cursor),
+          cursor: cursor === undefined ? undefined : this.#cursor(cursor),
           folds,
           pin,
         };
@@ -131,7 +133,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     );
     const rest = await this.#folds(writer, from, span.counter, mates);
     return {
-      cursor: held === undefined ? undefined : this.#cursor(writer, held),
+      cursor: held === undefined ? undefined : this.#cursor(held),
       folds: rest.map((folded) => ({
         ...folded,
         base: Math.max(folded.base, stand),
@@ -140,21 +142,6 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       pin: stand,
       stand,
     };
-  }
-
-  /** The versions read, by the seq asked for. */
-  readonly #versions = new Map<number, number>();
-
-  /**
-   * The seq of the newest version at or below `seq`, or of the oldest held when none is: the
-   * floor's, for a seq below it. Read once a seq.
-   */
-  async version(seq: number): Promise<number> {
-    const held = this.#versions.get(seq);
-    if (held !== undefined) return held;
-    const read = await new Tops(this.db, this.field).seq(seq);
-    this.#versions.set(seq, read);
-    return read;
   }
 
   /**
@@ -204,7 +191,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * cursor.
    */
   async #succeeded(writer: Writer, base: number): Promise<Folded[] | undefined> {
-    const ancestors = await new Ancestry(this.db).of(writer);
+    const ancestors = await this.ancestry.of(writer);
     if (ancestors.length === 0) return undefined;
     const seqs: number[] = [];
     for (const ancestor of ancestors)
@@ -291,7 +278,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
 
   /** Read the writer's record rows of `from..to` that no earlier read covered. */
   async #cover(writer: Writer, from: number, to: number): Promise<void> {
-    const branch = new Branch(this.db, this.field);
+    const branch = new Branch(this.db, this.field, undefined, this.tops, this.ancestry);
     const covered = this.#covered;
     if (covered === undefined) {
       this.#rows = await branch.folds(writer, from, to);
@@ -321,13 +308,13 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return low;
   }
 
-  #cursor(writer: Writer, row: Doc<"folds">): Cursor<D> {
+  #cursor(row: Doc<"folds">): Cursor<D> {
     return {
       key: `${row.base}:${row.since}:${row.through}`,
       folded: row.folded,
       open: async () => {
         const store = new Store(this.db, this.field, row.space, FOLD + row.through, "");
-        const version = await new Tops(this.db, this.field).at(row.base);
+        const version = await this.tops.at(row.base);
         return await Branch.open(
           store,
           decodeRoots(Bytes.of(row.roots)),
@@ -355,9 +342,11 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     since: number,
     through: number,
   ): Promise<void> {
-    if (through < since || (await new Ancestry(ctx.db).of(writer)).length > 0) return;
     const db = ctx.db;
-    const fold = new Folds(db, field);
+    const tops = new Tops(db, field);
+    const ancestry = new Ancestry(db);
+    if (through < since || (await ancestry.of(writer)).length > 0) return;
+    const fold = new Folds(db, field, tops, ancestry);
     const old = await fold.#row(writer);
     const { cursor, folds, pin, stand } = await fold.resume(
       writer,
@@ -387,7 +376,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
         tracks: empty,
       }));
     const space = kept?.space ?? `fold:${id}`;
-    const branch = new Branch(db, field, space);
+    const branch = new Branch(db, field, space, tops, ancestry);
     const { descent } = await branch.branch(writer, base, folds, cursor, stand);
     const store = descent.store;
     store.stamp(FOLD + through);

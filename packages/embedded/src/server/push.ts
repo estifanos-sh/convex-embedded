@@ -205,7 +205,7 @@ export class Push {
       if (due) {
         const short = await meter.shortfall(Meter.plus(need, Meter.plus(Meter.CALL, Meter.CALL)));
         if (short !== undefined) {
-          if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, short));
+          if (at === 0) answers.push(await this.#refuse(ctx, request, writer, pushed, push, short));
           break;
         }
         if (at > folded)
@@ -223,7 +223,7 @@ export class Push {
       }
       if (prepared.crossed !== undefined) {
         if (at === 0)
-          answers.push(await this.#refuse(ctx, writer, pushed, push, acked, prepared.crossed));
+          answers.push(await this.#refuse(ctx, request, writer, pushed, push, prepared.crossed));
         break;
       }
       const answered = prepared.answers[at - prepared.from];
@@ -250,7 +250,7 @@ export class Push {
         Meter.SETTLE,
       );
       if (typeof limits === "string") {
-        if (at === 0) answers.push(await this.#refuse(ctx, writer, pushed, push, acked, limits));
+        if (at === 0) answers.push(await this.#refuse(ctx, request, writer, pushed, push, limits));
         break;
       }
       if (pushed.oversize !== undefined) {
@@ -258,6 +258,7 @@ export class Push {
         const refused = await ctx.runMutation(component.sequencer.refuse, {
           writer,
           record: pushed.record,
+          root: replicaRoot,
           push,
           acked,
           outcome: "limitExceeded",
@@ -313,6 +314,7 @@ export class Push {
         const refused = await ctx.runMutation(component.sequencer.refuse, {
           writer,
           record: pushed.record,
+          root: replicaRoot,
           push,
           acked,
           outcome: limit === undefined ? "rejected" : "limitExceeded",
@@ -376,17 +378,18 @@ export class Push {
    */
   async #refuse(
     ctx: Ctx,
+    request: Batch,
     writer: ArrayBuffer,
     pushed: Batch["records"][number],
     push: ReturnType<typeof Envelopes.of>,
-    acked: number,
     reason: string,
   ): Promise<RecordAnswer> {
     const refused = await ctx.runMutation(this.installation.component.sequencer.refuse, {
       writer,
       record: pushed.record,
+      root: request.replicaRoot,
       push,
-      acked,
+      acked: request.acked,
       outcome: "limitExceeded",
       error: {
         code: "EMBEDDED_INADMISSIBLE",

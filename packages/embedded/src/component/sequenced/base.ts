@@ -14,6 +14,8 @@ import { Frame } from "./frame";
 import { Texts } from "./texts";
 import { Bytes } from "./bytes";
 import { Secret } from "./secret";
+import { Ancestry } from "./ancestry";
+import { Tops } from "./tops";
 
 /**
  * The batch's records whose `B` were read, by field: each one's write of the field as it merges
@@ -43,12 +45,30 @@ export class Base {
   readonly #cursors = new Map<string, Folds>();
   /** Each field of another kind's `B`, which a later batch-mate's read of the field folds on from. */
   readonly #composites = new Map<string, Composite>();
+  /** Each field's versions and every writer's ancestry, each row read once a `Base`. */
+  readonly #tops = new Map<string, Tops>();
+  readonly #ancestry: Ancestry;
 
   constructor(
     private readonly db: QueryCtx["db"],
     /** None before any field exists: no head stands to seal a `B` of. */
     private readonly secret: Uint8Array | undefined,
-  ) {}
+  ) {
+    this.#ancestry = new Ancestry(db);
+  }
+
+  /** `field`'s versions as this base reads them. */
+  tops(field: string): Tops {
+    const held = this.#tops.get(field) ?? new Tops(this.db, field);
+    this.#tops.set(field, held);
+    return held;
+  }
+
+  #folds(field: string): Folds {
+    const held = this.#cursors.get(field) ?? new Folds(this.db, field, this.tops(field), this.#ancestry);
+    this.#cursors.set(field, held);
+    return held;
+  }
 
   static async open(this: void, db: QueryCtx["db"]): Promise<Base> {
     return new Base(db, await Secret.find(db));
@@ -135,11 +155,12 @@ export class Base {
     whole: boolean,
   ): Promise<Omit<Based, "token">> {
     const author = new Writer(writer);
-    const composite = this.#composites.get(field) ?? new Composite(this.db, field, kind);
+    const composite =
+      this.#composites.get(field) ??
+      new Composite(this.db, field, kind, this.tops(field), this.#ancestry);
     this.#composites.set(field, composite);
-    const cursors = this.#cursors.get(field) ?? new Folds(this.db, field);
-    this.#cursors.set(field, cursors);
-    const standing = Math.max(base, await cursors.version(base));
+    const cursors = this.#folds(field);
+    const standing = Math.max(base, await this.tops(field).seq(base));
     const { cursor, folds, pin, stand } = await cursors.resume(
       author,
       standing,
@@ -173,13 +194,14 @@ export class Base {
     batch: Batched,
   ): Promise<Omit<Based, "token">> {
     const author = new Writer(writer);
-    const branch = this.#branches.get(field) ?? new Branch(this.db, field);
+    const branch =
+      this.#branches.get(field) ??
+      new Branch(this.db, field, undefined, this.tops(field), this.#ancestry);
     this.#branches.set(field, branch);
-    const cursors = this.#cursors.get(field) ?? new Folds(this.db, field);
-    this.#cursors.set(field, cursors);
+    const cursors = this.#folds(field);
     // A record below the floor stands on the floor's state (§8.3): the oldest version held, which
     // its compile and placement read from too (`Folds.resume` stands its folds and pin there).
-    const standing = Math.max(base, await cursors.version(base));
+    const standing = Math.max(base, await this.tops(field).seq(base));
     const { cursor, folds, pin, stand } = await cursors.resume(
       author,
       standing,

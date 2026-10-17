@@ -5,7 +5,7 @@ import { Field } from "../../sequence/v2/field";
 import type { Key } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { Hashes } from "../../sequence/v2/view";
-import type { MutationCtx, QueryCtx } from "../server";
+import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Head } from "./fields";
 import { Store } from "./store";
@@ -40,22 +40,10 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     return { seq: doc.seq, tops: Bytes.of(doc.tops), pages: doc.pages ?? 0 };
   }
 
-  /** The newest version at or below `seq`, or the oldest kept below the floor. */
-  async version(seq: number): Promise<Version> {
-    const row =
-      (await this.db
-        .query("versions")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
-        .order("desc")
-        .first()) ??
-      (await this.db
-        .query("versions")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
-        .first());
-    if (row === null)
-      throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
+  /** The version a `versions` row of a field of any kind but text names. */
+  static version(this: void, row: Doc<"versions">): Version {
     if (row.tops === undefined)
-      throw new EmbeddedInvariantError(`sequencer: ${this.field}'s version is a text's`);
+      throw new EmbeddedInvariantError(`sequencer: ${row.field}'s version is a text's`);
     return { seq: row.seq, tops: Bytes.of(row.tops), pages: row.pages };
   }
 

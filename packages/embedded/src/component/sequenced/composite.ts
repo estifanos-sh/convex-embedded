@@ -31,6 +31,7 @@ import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
 import { Splices } from "./splices";
 import { Store } from "./store";
+import { Tops } from "./tops";
 
 /** A record a batch places, and the queue entry it leaves: none for a hosted write's. */
 interface Waiting {
@@ -69,6 +70,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     private readonly db: D,
     private readonly name: string,
     private readonly kind: Kind,
+    private readonly tops = new Tops(db, name),
+    private readonly ancestry = new Ancestry(db),
   ) {}
 
   /**
@@ -93,9 +96,9 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       held.folded > folds.length
     ) {
       const kinds = new Kinds(this.db, this.name, this.kind);
-      const version = await kinds.version(standing);
+      const version = Kinds.version(await this.tops.row(standing));
       const { field, store } = await kinds.open(version);
-      const ancestors = await new Ancestry(this.db).of(writer);
+      const ancestors = await this.ancestry.of(writer);
       for (const row of await new Log(this.db, this.name).rows(version.seq, standing))
         Composite.step(field, writer, row, ancestors);
       if (stand !== undefined) Composite.expire(field, stand);

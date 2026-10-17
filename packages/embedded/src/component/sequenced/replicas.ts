@@ -4,6 +4,7 @@ import { Writer } from "../../sequence/id";
 import { decodeRecord, type Record, recordMinted } from "../../sequence/op";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import type { Answered, Effects, Receipt, Refused, Settled } from "./answers";
+import { Ancestry } from "./ancestry";
 import { Bytes } from "./bytes";
 import { Capabilities } from "./capabilities";
 import { Claim, type Envelope } from "./claim";
@@ -35,7 +36,8 @@ export class Replicas {
   private constructor(
     private readonly db: MutationCtx["db"],
     private readonly row: Doc<"admissions"> | null,
-    private readonly hex: string,
+    private readonly writer: Writer,
+    private readonly root: string,
     private readonly claimed: Claimed,
     private readonly acked: number,
     private readonly handle: (counter: number) => string,
@@ -97,14 +99,14 @@ export class Replicas {
   static async open(
     db: MutationCtx["db"],
     secret: Promise<Uint8Array>,
-    push: Pushed & { readonly writer: ArrayBuffer; readonly acked: number },
+    push: Pushed & { readonly writer: ArrayBuffer; readonly root: string; readonly acked: number },
   ): Promise<Replicas> {
     const claimed = Replicas.claim(push.writer, push);
-    const hex = new Writer(Bytes.of(push.writer)).hex;
-    const [key, row] = await Promise.all([secret, Replicas.row(db, hex)]);
+    const writer = new Writer(Bytes.of(push.writer));
+    const [key, row] = await Promise.all([secret, Replicas.row(db, writer.hex)]);
     const capabilities = new Capabilities(key);
     const handle = (counter: number) => capabilities.handle(push.push.replicaId, counter);
-    return new Replicas(db, row, hex, claimed, push.acked, handle);
+    return new Replicas(db, row, writer, push.root, claimed, push.acked, handle);
   }
 
   /**
@@ -195,7 +197,10 @@ export class Replicas {
     return true;
   }
 
-  /** Settle the admitted record: its receipt joins those in flight, and its counter is ready. */
+  /**
+   * Settle the admitted record: its receipt joins those in flight, and its counter is ready. The
+   * writer's first settles its admission row and files it under its root (`Ancestry`).
+   */
   async settle(outcome: Settled, effects?: Effects, error?: Refused): Promise<Answered> {
     const { record, claim } = this.claimed;
     const receipt: Receipt = {
@@ -215,8 +220,10 @@ export class Replicas {
       ],
       ...(this.#released === undefined ? {} : { released: this.#released }),
     };
-    if (this.row === null) await this.db.insert("admissions", { writer: this.hex, ...fields });
-    else await this.db.patch(this.row._id, fields);
+    if (this.row === null) {
+      await this.db.insert("admissions", { writer: this.writer.hex, ...fields });
+      await Ancestry.file(this.db, this.root, this.writer);
+    } else await this.db.patch(this.row._id, fields);
     return Replicas.#receipted(receipt, record.counter, this.handle(record.counter));
   }
 }

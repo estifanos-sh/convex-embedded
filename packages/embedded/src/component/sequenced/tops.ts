@@ -15,8 +15,14 @@ import { type Held, Tracks } from "./tracks";
  */
 export const stoodValidator = v.array(v.object({ field: v.string(), needs: v.number() }));
 
-/** A text's version roots (architecture v2 §3.3, `versions`): one a batch, by seq. */
+/**
+ * A field's versions (architecture v2 §3.3, `versions`): one a batch, by seq. A version is
+ * immutable, so each row is read once a `Tops`, found again by the seq asked for or its own.
+ */
 export class Tops {
+  readonly #newest = new Map<number, Promise<Doc<"versions"> | null>>();
+  #oldest: Promise<Doc<"versions"> | null> | undefined;
+
   constructor(
     private readonly db: QueryCtx["db"],
     private readonly field: string,
@@ -29,11 +35,7 @@ export class Tops {
    * and its `ids` lookup (one range a level). Any other kind's version is read whole: its pages.
    */
   async reserve(seq: number, commands: number): Promise<number> {
-    const row = await this.db
-      .query("versions")
-      .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
-      .order("desc")
-      .first();
+    const row = await this.#below(seq);
     if (row === null) return 0;
     if (row.roots === undefined) return row.pages;
     const top = decodeRoots(Bytes.of(row.roots)).order;
@@ -57,23 +59,38 @@ export class Tops {
    * floor's, for a seq below it), of a field of any kind: its tops are not read.
    */
   async seq(seq: number): Promise<number> {
-    return (await this.#row(seq)).seq;
+    return (await this.row(seq)).seq;
   }
 
-  async #row(seq: number): Promise<Doc<"versions">> {
-    const row =
-      (await this.db
-        .query("versions")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
-        .order("desc")
-        .first()) ??
-      (await this.db
-        .query("versions")
-        .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
-        .first());
+  /** The newest version at or below `seq`, or the oldest held when none is. */
+  async row(seq: number): Promise<Doc<"versions">> {
+    const below = await this.#below(seq);
+    if (below !== null) return below;
+    this.#oldest ??= this.db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", this.field))
+      .first();
+    const row = await this.#oldest;
+    if (row !== null && !this.#newest.has(row.seq)) this.#newest.set(row.seq, this.#oldest);
     if (row === null)
       throw new EmbeddedInvariantError(`sequencer: no version of ${this.field} at or below ${seq}`);
     return row;
+  }
+
+  #below(seq: number): Promise<Doc<"versions"> | null> {
+    const held = this.#newest.get(seq);
+    if (held !== undefined) return held;
+    const read = this.db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", this.field).lte("seq", seq))
+      .order("desc")
+      .first()
+      .then((row) => {
+        if (row !== null && !this.#newest.has(row.seq)) this.#newest.set(row.seq, read);
+        return row;
+      });
+    this.#newest.set(seq, read);
+    return read;
   }
 
   /** A text's newest version at or below `seq`: its seq and tops. */
@@ -85,7 +102,7 @@ export class Tops {
   }> {
     // A seq below the floor (a record whose device's pin never landed) is read at the oldest
     // version kept, where it resolves to what the field still holds (§8.3).
-    const row = await this.#row(seq);
+    const row = await this.row(seq);
     if (row.roots === undefined)
       throw new EmbeddedInvariantError(`sequencer: ${this.field}'s version is no text's`);
     return {

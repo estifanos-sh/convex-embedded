@@ -16,7 +16,6 @@ import {
   effectsValidator,
   errorValidator,
 } from "./sequenced/answers";
-import { Ancestry } from "./sequenced/ancestry";
 import { Base } from "./sequenced/base";
 import type { Folded } from "./sequenced/branch";
 import { Batch } from "./sequenced/batch";
@@ -158,7 +157,7 @@ export const prepare = query({
       const record = claimed[at]?.record;
       const commands = record === undefined ? 0 : recordCommands(record);
       let sum = 0;
-      for (const { ref, base } of bases) sum += await new Tops(ctx.db, ref).reserve(base, commands);
+      for (const { ref, base: seq } of bases) sum += await base.tops(ref).reserve(seq, commands);
       pages.push(sum);
     }
     return { answers, reads, pages };
@@ -252,7 +251,6 @@ export const enqueue = mutation({
     if (answered !== undefined) return await follow(answered);
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
-    await Ancestry.file(ctx.db, args.root, new Writer(writer));
     const insertions = new Insertions(ctx.db);
     for (const { table, id, ordinal, lineage } of args.inserted)
       await insertions.insert({ table, id, ordinal }, replicas.record.counter, args.root, lineage);
@@ -316,6 +314,8 @@ export const refuse = mutation({
   args: {
     writer: v.bytes(),
     record: v.bytes(),
+    /** The root the replica was first minted as, under which its first settle files its writer. */
+    root: v.string(),
     push: envelopeValidator,
     acked: v.number(),
     outcome: v.union(v.literal("rejected"), v.literal("limitExceeded")),
