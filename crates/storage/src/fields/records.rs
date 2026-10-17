@@ -1,5 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
+
+use sequence::{Entry, Writer};
 
 use super::meta::Pending;
 use super::prefix::Prefix;
@@ -27,6 +29,8 @@ pub(crate) struct Records {
     /// The pending records' pins, each with how many hold it, so the lowest is read without a
     /// scan of the records.
     pins: BTreeMap<u64, u32>,
+    /// The pending records without a kept after-image, which a replay renders.
+    unimaged: BTreeSet<u64>,
 }
 
 impl Records {
@@ -45,7 +49,7 @@ impl Records {
                     .map(u64::from_be_bytes);
                 match (counter, Pending::decode(bytes)) {
                     (Some(counter), Ok(record)) => {
-                        records.hold(&record, true);
+                        records.hold(counter, &record, true);
                         records.held.insert(counter, record);
                     }
                     (None, _) => failed = Some(corrupt("a record's key".to_owned())),
@@ -71,9 +75,16 @@ impl Records {
         self.pins.first_key_value().map(|(pin, _)| *pin)
     }
 
-    fn hold(&mut self, record: &Pending, add: bool) {
+    fn hold(&mut self, counter: u64, record: &Pending, add: bool) {
         if !record.pending() {
             return;
+        }
+        if record.image.is_none() {
+            if add {
+                self.unimaged.insert(counter);
+            } else {
+                self.unimaged.remove(&counter);
+            }
         }
         if add {
             self.pending += 1;
@@ -94,6 +105,65 @@ impl Records {
         self.held.iter().map(|(counter, record)| (*counter, record))
     }
 
+    /// The records held from counter `from` through `through`, oldest first.
+    pub(crate) fn range(&self, from: u64, through: u64) -> impl Iterator<Item = (u64, &Pending)> {
+        self.held
+            .range(from..=through)
+            .map(|(counter, record)| (*counter, record))
+    }
+
+    /// The newest record's counter.
+    pub(crate) fn last(&self) -> Option<u64> {
+        self.held.last_key_value().map(|(counter, _)| *counter)
+    }
+
+    /// Refuses pending record `counter`: it folds onto the overlay no more, and is kept while the
+    /// after-image of a record pending beside it, within the newest counter held now, replays it.
+    /// Answers whether it was pending.
+    pub(crate) fn refuse(&mut self, prefix: &Prefix, staged: &mut Writes, counter: u64) -> bool {
+        if self.pending(counter).is_none() {
+            return false;
+        }
+        let bound = self.last().unwrap_or(counter);
+        self.update(prefix, staged, counter, &mut |held| {
+            held.refused = Some(bound);
+            held.image = None;
+        })
+    }
+
+    /// Drops the oldest records while no pending record's after-image replays them: one placed
+    /// at or before the version the next pending record without a kept image was authored on
+    /// (the versions records were authored on only rise with their counters), and one refused
+    /// with no such record from it through its bound. It stops at the first that stays, so a
+    /// prune costs what it drops: a record past one that stays goes once that one has.
+    pub(crate) fn prune(&mut self, prefix: &Prefix, staged: &mut Writes) {
+        while let Some((&counter, held)) = self.held.first_key_value() {
+            let next = self.unimaged.range(counter + 1..).next().copied();
+            let gone = match (held.settled, held.refused) {
+                (_, Some(bound)) => next.is_none_or(|next| next > bound),
+                (Some(settled), None) => next
+                    .and_then(|next| self.held.get(&next))
+                    .is_none_or(|next| settled <= next.authored),
+                (None, None) => false,
+            };
+            if !gone {
+                return;
+            }
+            self.remove(prefix, staged, counter);
+        }
+    }
+
+    /// Whether every entry of `entries` past `seq` is one of `writer`'s records pending here:
+    /// a page that may leave what the overlay renders as it stands.
+    pub(crate) fn echoes(&self, writer: Option<Writer>, entries: &[Entry], seq: u64) -> bool {
+        writer.is_some_and(|writer| {
+            entries
+                .iter()
+                .filter(|entry| entry.seq > seq)
+                .all(|entry| entry.writer == writer && self.pending(entry.counter).is_some())
+        })
+    }
+
     /// The counters of the pending records, oldest first.
     pub(crate) fn counters(&self) -> Vec<u64> {
         self.held
@@ -112,10 +182,11 @@ impl Records {
         record: Pending,
     ) {
         staged.put(Prefix::at(&prefix.pending, counter), record.encode());
-        self.hold(&record, true);
-        if let Some(old) = self.held.insert(counter, record) {
-            self.hold(&old, false);
+        if let Some(old) = self.held.remove(&counter) {
+            self.hold(counter, &old, false);
         }
+        self.hold(counter, &record, true);
+        self.held.insert(counter, record);
     }
 
     /// Changes record `counter` by `change`, staging its write: whether it was held.
@@ -129,9 +200,9 @@ impl Records {
         let Some(mut record) = self.held.remove(&counter) else {
             return false;
         };
-        self.hold(&record, false);
+        self.hold(counter, &record, false);
         change(&mut record);
-        self.hold(&record, true);
+        self.hold(counter, &record, true);
         staged.put(Prefix::at(&prefix.pending, counter), record.encode());
         self.held.insert(counter, record);
         true
@@ -144,7 +215,7 @@ impl Records {
         counter: u64,
     ) -> Option<Pending> {
         let record = self.held.remove(&counter)?;
-        self.hold(&record, false);
+        self.hold(counter, &record, false);
         staged.delete(Prefix::at(&prefix.pending, counter));
         Some(record)
     }

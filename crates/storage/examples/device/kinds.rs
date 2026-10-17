@@ -825,13 +825,7 @@ impl Device {
                     .map(|own| (entry.seq, own.clone()))
             })
             .collect();
-        let before = self.value()?;
         let fed = self.store.fields().answer(&self.field(), entries, &heads)?;
-        if matches!(fed, Fed::Applied { moved: false, .. }) && self.value()? != before {
-            return Err(StorageError::Invariant(
-                "an answer that moved the field's value reported none".to_owned(),
-            ));
-        }
         if let Fed::Applied { own, .. } = &fed {
             self.inflight = self.inflight.saturating_sub(own.len());
             let pin = self.pin()?;

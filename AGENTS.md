@@ -865,14 +865,16 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   through the application's generated mutation, so Convex's own index covers the sequenced
   text ("App tables and the component"). A device search and a hosted search over the same
   titles agree once the device holds what the deployment does (`tool bench --venue backend
---workloads search`). A plain text's edit is indexed by what it changed: each insertion or
-  removal the overlay takes records its window, the text before and after it widened on either
-  side to the nearest character that is not alphanumeric (`window`, `fields/shared.rs`), and only
-  the terms whose count those windows moved, the row's length and the totals are read and
-  written. So indexing an edit reads and writes keys bounded by the words it changed, never by
-  the text's length or its terms; a text built whole (a snapshot, a repair that replaced a
-  prediction) and a text with marks, held whole, are tokenized whole, and only the terms whose
-  frequency changed move.
+--workloads search`). A plain text's edit is indexed by what it changed: the overlay's text
+  before the operation and after it, two versions of one rope sharing every subtree the
+  operation left, are told apart by walking both from either end a shared subtree at a time,
+  and the window between widened on either side to the nearest character that is not
+  alphanumeric (`Rope::window`, `crates/sequence/src/v2/rope.rs`); only the terms whose count
+  that window moved, the row's length and the totals are read and written. So indexing an edit
+  reads and writes keys, and reads text, bounded by the words it changed and the paths to them,
+  never by the text's length or its terms; a text built whole (a snapshot, a repair that replaced
+  a prediction) shares nothing with the text before it and is compared whole, and only the terms
+  whose frequency changed move.
 
 The same rows and queries give the same rows in the same order on the device and on the
 deployment. Where they can part, precisely:

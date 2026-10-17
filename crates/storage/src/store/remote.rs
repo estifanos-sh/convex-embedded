@@ -1653,15 +1653,14 @@ impl Txn<'_> {
             (None, Some(proposed)) => proposed.to_owned(),
             (None, None) => generated_local_id.clone(),
         };
+        // No row is filed under a hosted id, so only a local id the row was known by before is
+        // stale.
         let mut stale_document_ids = FxHashSet::default();
-        if server_document_id != local_id {
-            stale_document_ids.insert(server_document_id.to_owned());
-        }
         for candidate in [mapped_local_id.as_deref(), proposed_local_document_id]
             .into_iter()
             .flatten()
         {
-            if candidate != local_id {
+            if candidate != local_id && candidate != server_document_id {
                 stale_document_ids.insert(candidate.to_owned());
             }
         }

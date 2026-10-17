@@ -55,19 +55,18 @@ impl FunctionResult {
     }
 }
 
-/// A query's latest result: whole, or, once its one reader has taken it up, only its digest,
-/// which still tells an unchanged answer from a new one.
+/// A query's latest result with its digest, taken once as it arrives, or, once its one reader
+/// has taken it up, only the digest, which still tells an unchanged answer from a new one.
 #[derive(Debug)]
 enum Held {
-    Whole(FunctionResult),
+    Whole(FunctionResult, [u8; 32]),
     Taken([u8; 32]),
 }
 
 impl Held {
-    fn holds(&self, result: &FunctionResult) -> bool {
+    const fn digest(&self) -> &[u8; 32] {
         match self {
-            Self::Whole(held) => held == result,
-            Self::Taken(digest) => *digest == result.digest(),
+            Self::Whole(_, digest) | Self::Taken(digest) => digest,
         }
     }
 }
@@ -87,7 +86,7 @@ impl QueryResults {
     #[must_use]
     pub fn get(&self, subscriber: &SubscriberId) -> Option<&FunctionResult> {
         match self.held(subscriber)? {
-            (_, Held::Whole(result)) => Some(result),
+            (_, Held::Whole(result, _)) => Some(result),
             (_, Held::Taken(_)) => None,
         }
     }
@@ -123,10 +122,11 @@ impl QueryResults {
     /// new connection's query set is answered again from scratch, and an unchanged answer is no
     /// new result.
     pub(crate) fn write(&mut self, query: QueryId, result: FunctionResult) {
+        let digest = result.digest();
         if self
             .results
             .get(&query)
-            .is_some_and(|(_, held)| held.holds(&result))
+            .is_some_and(|(_, held)| *held.digest() == digest)
         {
             return;
         }
@@ -134,7 +134,7 @@ impl QueryResults {
         self.stamped.insert(self.stamps, query);
         if let Some((before, _)) = self
             .results
-            .insert(query, (self.stamps, Held::Whole(result)))
+            .insert(query, (self.stamps, Held::Whole(result, digest)))
         {
             self.stamped.remove(&before);
         }
@@ -144,9 +144,7 @@ impl QueryResults {
     /// and the result is no longer read.
     pub(crate) fn settle(&mut self, query: QueryId) {
         if let Some((_, held)) = self.results.get_mut(&query) {
-            if let Held::Whole(result) = held {
-                *held = Held::Taken(result.digest());
-            }
+            *held = Held::Taken(*held.digest());
         }
     }
 
@@ -155,7 +153,7 @@ impl QueryResults {
         let (stamp, held) = self.results.remove(&query)?;
         self.stamped.remove(&stamp);
         match held {
-            Held::Whole(result) => Some(result),
+            Held::Whole(result, _) => Some(result),
             Held::Taken(_) => None,
         }
     }

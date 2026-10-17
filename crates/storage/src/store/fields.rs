@@ -41,8 +41,8 @@ pub(crate) struct Residents {
 }
 
 impl Residents {
-    pub(crate) fn get(&self, key: &Resident) -> Option<&Held> {
-        self.held.get(key).map(|(_, field)| field)
+    pub(crate) fn get(&mut self, key: &Resident) -> Option<&mut Held> {
+        self.held.get_mut(key).map(|(_, field)| field)
     }
 
     /// Takes the field at `key` out for an operation, its charge kept.
@@ -244,7 +244,7 @@ impl Txn<'_> {
     /// operation's `index` compares against.
     fn searched(
         &self,
-        held: &Held,
+        held: &mut Held,
         table: &str,
         field: &str,
     ) -> Result<(bool, Option<Rope>), StorageError> {
@@ -258,7 +258,7 @@ impl Txn<'_> {
             .search
             .iter()
             .any(|index| index.merged && index.field == field);
-        Ok((searched, if searched { held.text() } else { None }))
+        Ok((searched, if searched { held.text()? } else { None }))
     }
 
     /// Indexes, in the transaction that moved it, what the field at `place` did to its rendered
@@ -271,7 +271,7 @@ impl Txn<'_> {
         held: &mut Held,
         searched: &(bool, Option<Rope>),
     ) -> Result<(), StorageError> {
-        let Some(moved) = held.moved(searched.0, searched.1.as_ref()) else {
+        let Some(moved) = held.moved(searched.0, searched.1.as_ref())? else {
             return Ok(());
         };
         let runtime = self.store().runtime(place.0)?;
@@ -1167,7 +1167,7 @@ impl Txn<'_> {
                             txn.take(keys, touched, &identity, Self::borrowed(place), &prefix)?
                         {
                             let searched = txn.searched(held, &place.0, &place.2)?;
-                            held.refuse((keys, &prefix, &mut staged), writer, counter)?;
+                            held.refuse(&prefix, &mut staged, writer, counter);
                             held.finish(&prefix, &mut staged);
                             txn.index(keys, &identity, Self::borrowed(place), held, &searched)?;
                         }

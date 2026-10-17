@@ -93,6 +93,14 @@ pub enum Fed {
     Mismatch(String),
 }
 
+/// Whether a field's overlay stands as its records fold, or waits to be folded again, for the
+/// writer named, by the next operation that reads it.
+#[derive(Clone, Copy)]
+enum Folding {
+    Folded,
+    Due(Option<Writer>),
+}
+
 /// A field the store holds under a capability a page disclosed: where it is filed, its name on
 /// the wire and its kind, the seq it holds, and the capability of `due`, the newest seq a page
 /// disclosed, which its feed reads under.

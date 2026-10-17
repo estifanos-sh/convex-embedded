@@ -86,7 +86,7 @@ impl Held {
     }
 
     /// The overlay as a handler reads it.
-    pub(crate) fn overlay(&self) -> Result<Value, StorageError> {
+    pub(crate) fn overlay(&mut self) -> Result<Value, StorageError> {
         match self {
             Self::Text(text) => text.overlay(),
             Self::Composite(field) => field.overlay(),
@@ -164,13 +164,14 @@ impl Held {
     /// was pending here.
     pub(crate) fn refuse(
         &mut self,
-        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
+        prefix: &Prefix,
+        staged: &mut Writes,
         writer: Option<Writer>,
         counter: u64,
-    ) -> Result<bool, StorageError> {
+    ) -> bool {
         match self {
-            Self::Text(text) => text.refuse((keys, prefix, staged), writer, counter),
-            Self::Composite(field) => field.refuse((keys, prefix, staged), writer, counter),
+            Self::Text(text) => text.refuse(prefix, staged, writer, counter),
+            Self::Composite(field) => field.refuse(prefix, staged, writer, counter),
         }
     }
 
@@ -217,22 +218,23 @@ impl Held {
 
     /// The rendered text of a plain text or a text with marks, which a search index over it
     /// reads.
-    pub(crate) fn text(&self) -> Option<Rope> {
+    pub(crate) fn text(&mut self) -> Result<Option<Rope>, StorageError> {
         match self {
-            Self::Text(text) => Some(text.rendered()),
-            Self::Composite(_) => None,
+            Self::Text(text) => text.rendered().map(Some),
+            Self::Composite(_) => Ok(None),
         }
     }
 
     /// What the rendered text did since `before`, for the search indexes over it when
     /// `searched`: the window the edit changed.
-    pub(crate) fn moved(&mut self, searched: bool, before: Option<&Rope>) -> Option<Moved> {
-        if !searched {
-            return None;
-        }
+    pub(crate) fn moved(
+        &mut self,
+        searched: bool,
+        before: Option<&Rope>,
+    ) -> Result<Option<Moved>, StorageError> {
         match self {
-            Self::Text(text) => text.moved(before),
-            Self::Composite(_) => None,
+            Self::Text(text) if searched => text.moved(before),
+            _ => Ok(None),
         }
     }
 }

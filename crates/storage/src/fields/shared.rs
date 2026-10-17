@@ -23,7 +23,7 @@ use super::records::Records;
 use super::renames::Renames;
 use super::steps::{Item, Step};
 use super::writes::Writes;
-use super::Fed;
+use super::{Fed, Folding};
 use crate::error::StorageError;
 use crate::keyspace::search::Moved;
 use crate::keyspace::Keys;
@@ -52,6 +52,15 @@ struct Stage {
     version: u64,
 }
 
+/// Where `showed` last stopped: the version it replays on, the newest record it placed, the
+/// lowest bound of a refused record it placed, and the text it reached.
+struct Replay {
+    on: u64,
+    through: Option<u64>,
+    bound: u64,
+    text: Text,
+}
+
 pub(crate) struct Shared {
     pub(crate) meta: Meta,
     pub(crate) records: Records,
@@ -68,6 +77,10 @@ pub(crate) struct Shared {
     /// The newest pending record when the overlay holds it as authored, on the canonical version
     /// it was authored on: the overlay is its after-image.
     tip: Option<u64>,
+    /// The writer whose pending records the overlay folds once it is read again, when a step
+    /// left it to fold.
+    folding: Folding,
+    replay: Option<Replay>,
 }
 
 /// The overrides and own-authored-delete marks a text's order holds, which its container index
@@ -106,8 +119,10 @@ impl Shared {
             saved,
             shown: BTreeMap::new(),
             tip: None,
+            folding: Folding::Folded,
+            replay: None,
         };
-        field.fold(writer)?;
+        field.fold(writer);
         Ok(field)
     }
 
@@ -157,11 +172,26 @@ impl Shared {
         Self::purge(text, step.pin)
     }
 
+    /// The overlay again, once an operation reads it ([`Self::ready`]): what changes it between
+    /// reads, a run of refusals or answer pages, folds it once.
+    fn fold(&mut self, writer: Option<Writer>) {
+        self.folding = Folding::Due(writer);
+        self.tip = None;
+    }
+
+    /// Folds the overlay a step left to fold.
+    fn ready(&mut self) -> Result<(), StorageError> {
+        match std::mem::replace(&mut self.folding, Folding::Folded) {
+            Folding::Due(writer) => self.refold(writer),
+            Folding::Folded => Ok(()),
+        }
+    }
+
     /// The overlay again: the canonical version with every pending record folded on in counter
     /// order, each on its writer's branch at its own base, as the deployment folds them for a
     /// later record's `B`. A record whose edits name an id the overlay does not hold stood on a
     /// record that left; it stays out.
-    fn fold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
+    fn refold(&mut self, writer: Option<Writer>) -> Result<(), StorageError> {
         self.overlay = self.canonical.clone();
         self.tip = None;
         let Some(writer) = writer else {
@@ -226,68 +256,79 @@ impl Shared {
 
     /// What the device showed once it authored each pending record of `counters`, oldest first:
     /// the canonical version it was authored on, read from its pages when the field has moved
-    /// past it, with every record pending then folded on through it. A record placed since was
-    /// pending then; one placed at or before that version is in it. None when its own fold no
-    /// longer holds. The records authored on one version share one replay, so a record is
-    /// folded once a version, never once for each record after it.
+    /// past it, with every record pending then folded on through it, a refused one among them
+    /// while the record is within its bound. A record placed since was pending then; one placed
+    /// at or before that version is in it. None when its own fold no longer holds. A replay
+    /// carries on from where the last one stopped while it stands on the same version and
+    /// places the same refused records, so a record is folded once a version, never once for
+    /// each record after it.
     fn showed(
-        &self,
+        &mut self,
         (keys, prefix): (&Keys<'_>, &Prefix),
         writer: Writer,
         counters: &[u64],
     ) -> Result<Vec<Option<Value>>, StorageError> {
         let mut out = Vec::with_capacity(counters.len());
-        let mut from = 0;
-        while from < counters.len() {
-            let Some(first) = self.records.pending(counters[from]) else {
+        for &wanted in counters {
+            let Some(first) = self.records.pending(wanted) else {
                 out.push(None);
-                from += 1;
                 continue;
             };
             let on = first.authored;
-            let mut to = from + 1;
-            while counters.get(to).is_some_and(|counter| {
-                self.records
-                    .pending(*counter)
-                    .is_some_and(|held| held.authored == on)
-            }) {
-                to += 1;
-            }
-            let mut text = if on == self.meta.version {
-                self.canonical.clone()
-            } else {
-                Self::version((keys, prefix), &self.meta, &first.tops, first.from, on)?
+            let mut replay = match self.replay.take() {
+                Some(replay)
+                    if replay.on == on
+                        && replay.through.is_some_and(|through| through < wanted)
+                        && wanted <= replay.bound =>
+                {
+                    replay
+                }
+                _ => {
+                    let text = if on == self.meta.version {
+                        self.canonical.clone()
+                    } else {
+                        let (tops, from) = (first.tops.clone(), first.from);
+                        Self::version((keys, prefix), &self.meta, &tops, from, on)?
+                    };
+                    Replay {
+                        on,
+                        through: None,
+                        bound: u64::MAX,
+                        text,
+                    }
+                }
             };
-            let mut wanted = counters[from..to].iter().peekable();
-            for (at, held) in self.records.all() {
-                let Some(next) = wanted.peek() else {
-                    break;
-                };
+            let mut image = None;
+            let start = replay.through.map_or(0, |through| through + 1);
+            for (at, held) in self.records.range(start, wanted) {
                 if held.settled.is_some_and(|settled| settled <= on) {
                     continue;
                 }
-                let shown = at == **next;
-                let mut placed = text.clone();
+                if let Some(bound) = held.refused {
+                    if bound < wanted {
+                        continue;
+                    }
+                    replay.bound = replay.bound.min(bound);
+                }
+                let mut placed = replay.text.clone();
                 match Self::place(
                     &mut placed,
                     &held.resolved,
                     &Self::placing(writer, at, held),
                 ) {
                     Ok(_) => {
-                        text = placed;
-                        if shown {
-                            out.push(Some(text.value().map_err(engine)?));
+                        replay.text = placed;
+                        if at == wanted {
+                            image = Some(replay.text.value().map_err(engine)?);
                         }
                     }
-                    Err(sequence::Error::Mismatch(_)) if shown => out.push(None),
                     Err(sequence::Error::Mismatch(_)) => {}
                     Err(error) => return Err(engine(error)),
                 }
-                if shown {
-                    wanted.next();
-                }
             }
-            from = to;
+            replay.through = Some(wanted);
+            out.push(image);
+            self.replay = Some(replay);
         }
         Ok(out)
     }
@@ -331,21 +372,9 @@ impl Shared {
             .min()
     }
 
-    /// Drop every placed record no pending record's after-image folds: one placed at or before
-    /// the version every later pending record without a kept image was authored on.
+    /// Drop every record no pending record's after-image replays (`Records::prune`).
     fn prune(&mut self, prefix: &Prefix, staged: &mut Writes) {
-        let mut lowest = u64::MAX;
-        let mut gone = Vec::new();
-        for (counter, held) in self.records.all().rev() {
-            match held.settled {
-                None if held.image.is_none() => lowest = lowest.min(held.authored),
-                Some(settled) if settled <= lowest => gone.push(counter),
-                _ => {}
-            }
-        }
-        for counter in gone {
-            self.records.remove(prefix, staged, counter);
-        }
+        self.records.prune(prefix, staged);
         let records = &self.records;
         self.shown.retain(|counter, _| {
             records
@@ -388,7 +417,8 @@ impl Shared {
     }
 
     /// The overlay: what a handler reads.
-    pub(crate) fn overlay(&self) -> Result<Value, StorageError> {
+    pub(crate) fn overlay(&mut self) -> Result<Value, StorageError> {
+        self.ready()?;
         self.overlay.value().map_err(engine)
     }
 
@@ -398,19 +428,23 @@ impl Shared {
 
     /// The text the overlay renders, as a version a clone shares: what a search index compares
     /// the text an operation leaves against.
-    pub(crate) fn rendered(&self) -> Rope {
-        self.overlay.content().clone()
+    pub(crate) fn rendered(&mut self) -> Result<Rope, StorageError> {
+        self.ready()?;
+        Ok(self.overlay.content().clone())
     }
 
     /// What the rendered text did since `before`, for a search index over it: the window that
     /// tells them apart, widened over the alphanumeric scalars beside it, so its tokens are the
     /// same whatever lies outside it.
-    pub(crate) fn moved(&self, before: Option<&Rope>) -> Option<Moved> {
-        let window = self
-            .overlay
-            .content()
-            .window(before?, &|scalar| scalar.is_alphanumeric())?;
-        Some(Moved::Edits(vec![window]))
+    pub(crate) fn moved(&mut self, before: Option<&Rope>) -> Result<Option<Moved>, StorageError> {
+        self.ready()?;
+        Ok(before
+            .and_then(|before| {
+                self.overlay
+                    .content()
+                    .window(before, &|scalar| scalar.is_alphanumeric())
+            })
+            .map(|window| Moved::Edits(vec![window])))
     }
 
     /// The writes an operation leaves once it succeeds: its meta, when it changed.
@@ -435,6 +469,7 @@ impl Shared {
         writer: Writer,
         clock: u64,
     ) -> Result<Option<Vec<v2::Edit>>, StorageError> {
+        self.ready()?;
         let changes = match written {
             _ if self.rich => {
                 let marks = self.overlay.marks().map_err(engine)?;
@@ -558,21 +593,21 @@ impl Shared {
     }
 
     /// A record that settled without merging leaves the overlay, and the records that named its
-    /// ids with it. Answers whether it was pending here.
+    /// ids with it, kept while an after-image replays it (`Records::refuse`). Answers whether it
+    /// was pending here.
     pub(crate) fn refuse(
         &mut self,
-        (keys, prefix, staged): (&Keys<'_>, &Prefix, &mut Writes),
+        prefix: &Prefix,
+        staged: &mut Writes,
         writer: Option<Writer>,
         counter: u64,
-    ) -> Result<bool, StorageError> {
-        if self.records.pending(counter).is_none() {
-            return Ok(false);
+    ) -> bool {
+        if !self.records.refuse(prefix, staged, counter) {
+            return false;
         }
-        self.keep((keys, prefix, staged), writer, &|held| held == counter)?;
-        self.records.remove(prefix, staged, counter);
         self.prune(prefix, staged);
-        self.fold(writer)?;
-        Ok(true)
+        self.fold(writer);
+        true
     }
 
     /// Records `moved` mint from new clocks (each counter with its first clock), and every id
@@ -588,9 +623,13 @@ impl Shared {
         moved: &[(u64, u64)],
         renames: &Renames,
     ) -> Result<(), StorageError> {
-        // What each record showed, kept before its ids are renamed and its frame reclaimed.
-        let showed = renames.writers().map_or(writer, |(from, _)| Some(from));
-        self.keep((keys, prefix, staged), showed, &|_| false)?;
+        // A text renders no id, so a record's after-image stands across its ids' renames; only
+        // a reclaimed frame, which the canonical versions before it do not hold, needs each kept
+        // first.
+        if let Some((from, _)) = renames.writers() {
+            self.keep((keys, prefix, staged), Some(from), &|_| false)?;
+        }
+        self.replay = None;
         self.prune(prefix, staged);
         let clocks: BTreeMap<u64, u64> = moved.iter().copied().collect();
         for counter in self.records.counters() {
@@ -605,7 +644,8 @@ impl Shared {
             self.canonical.reclaim(from, to);
             self.persist(keys, prefix, staged)?;
         }
-        self.fold(writer)
+        self.fold(writer);
+        Ok(())
     }
 
     /// The floor a record authored now takes: the seq the device holds, which its own base is, or
@@ -684,7 +724,14 @@ impl Shared {
     ) -> Result<Fed, StorageError> {
         let mut own = Vec::new();
         let mut root = None;
-        let shown = self.overlay.root(&mut Hashes::default()).map_err(engine)?;
+        // Another writer's entry moves what the overlay renders; only a page of the replica's
+        // own records is compared, root against root, before and after it.
+        let shown = if self.records.echoes(author, entries, self.meta.seq) {
+            self.ready()?;
+            Some(self.overlay.root(&mut Hashes::default()).map_err(engine)?)
+        } else {
+            None
+        };
         let mut step = Step {
             author,
             ..Step::default()
@@ -745,8 +792,14 @@ impl Shared {
         step.pin = pin;
         self.step(keys, prefix, staged, &step)?;
         self.prune(prefix, staged);
-        self.fold(author)?;
-        let moved = self.overlay.root(&mut Hashes::default()).map_err(engine)? != shown;
+        self.fold(author);
+        let moved = match shown {
+            Some(shown) => {
+                self.ready()?;
+                self.overlay.root(&mut Hashes::default()).map_err(engine)? != shown
+            }
+            None => true,
+        };
         Ok(Fed::Applied {
             seq,
             own,
@@ -944,6 +997,7 @@ impl Shared {
         self.keep((keys, prefix, staged), writer, &|counter| {
             held.contains(&counter)
         })?;
+        self.replay = None;
         let old = self.meta.generation;
         self.meta.generation = next;
         self.meta.seq = seq;
@@ -965,7 +1019,7 @@ impl Shared {
             }
         }
         self.prune(prefix, staged);
-        self.fold(writer)?;
+        self.fold(writer);
         Ok(Ok(Some(out)))
     }
 }
