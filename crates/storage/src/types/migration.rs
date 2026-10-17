@@ -2,54 +2,34 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::keyspace::record::{Record, Values};
 
-/// Permanent numeric identities for originated semantic records.
+/// Permanent numeric identities for originated records: what the device alone holds that no
+/// generation's tables keep, so a migration carries it from the origin log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i64)]
 pub(crate) enum OriginKind {
-    Identity = 1,
+    /// A queued push's envelope, which the push queue names and only this record holds.
     PushEnvelope = 5,
-    Schedule = 7,
-    Upload = 8,
-    Blob = 9,
-    IdMapping = 12,
     /// Temporary, candidate-only queue-policy indexes. These are deleted before materialization
     /// and never become part of an active generation.
     CandidatePolicy = 13,
-    /// Exact clean server projection metadata and row content. This is independent from the
-    /// optimistic document/revision state and is restored before ownership edges.
+    /// The row the deployment last accepted for a synced row a pending local write stands on,
+    /// with its head: the documents hold the write, so only this record holds what a refusal
+    /// restores. A row no pending write stands on has none.
     RemoteProjection = 14,
-    /// One durable subscription-to-row ownership edge.
-    RemoteMembership = 15,
-    /// One retained authored-result cache entry.
-    RemoteResult = 16,
 }
 
 impl OriginKind {
-    pub(crate) const ALL: [Self; 10] = [
-        Self::Identity,
+    pub(crate) const ALL: [Self; 3] = [
         Self::PushEnvelope,
-        Self::Schedule,
-        Self::Upload,
-        Self::Blob,
-        Self::IdMapping,
         Self::CandidatePolicy,
         Self::RemoteProjection,
-        Self::RemoteMembership,
-        Self::RemoteResult,
     ];
 
     pub(crate) fn decode(value: i64) -> Result<Self, StorageError> {
         match value {
-            1 => Ok(Self::Identity),
             5 => Ok(Self::PushEnvelope),
-            7 => Ok(Self::Schedule),
-            8 => Ok(Self::Upload),
-            9 => Ok(Self::Blob),
-            12 => Ok(Self::IdMapping),
             13 => Ok(Self::CandidatePolicy),
             14 => Ok(Self::RemoteProjection),
-            15 => Ok(Self::RemoteMembership),
-            16 => Ok(Self::RemoteResult),
             _ => Err(StorageError::IncompatibleStore(format!(
                 "unknown originated record kind {value}"
             ))),
@@ -236,16 +216,9 @@ pub struct MigrationStep {
 
 fn origin_structural_encoding(kind: OriginKind) -> &'static str {
     match kind {
-        OriginKind::Identity => "identity-record",
         OriginKind::PushEnvelope => "push-envelope-record",
-        OriginKind::Schedule => "schedule-record",
-        OriginKind::Upload => "upload-record",
-        OriginKind::Blob => "blob-record+payload-sha256",
-        OriginKind::IdMapping => "id-mapping-record",
         OriginKind::CandidatePolicy => "candidate-policy-record",
         OriginKind::RemoteProjection => "remote-projection-record",
-        OriginKind::RemoteMembership => "remote-membership-record",
-        OriginKind::RemoteResult => "remote-result-record",
     }
 }
 

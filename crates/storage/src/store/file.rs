@@ -1,5 +1,5 @@
 use super::{
-    millis, wall_ms, FileMetadata, FxHashSet, HostedFile, IdMapping, IdMappingContent, OriginKind,
+    millis, wall_ms, FileMetadata, FxHashSet, HostedFile, IdMapping, IdMappingContent,
     PendingDownload, RemoteFile, StorageError, Txn,
 };
 
@@ -34,13 +34,7 @@ impl Txn<'_> {
         if !uploading {
             self.file_release_here(storage_id)?;
         }
-        self.id_write(&deleted)?;
-        if uploading {
-            self.origin_blob_retire(storage_id)?;
-        } else {
-            self.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
-        }
-        self.origin_id_mapping_write(&deleted)
+        self.id_write(&deleted)
     }
 
     pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
@@ -167,7 +161,6 @@ impl Txn<'_> {
             })?;
             if held {
                 self.file_release_here(&local)?;
-                self.origin_delete(OriginKind::Blob, local.as_bytes())?;
                 left.push(local);
             }
         }
@@ -194,7 +187,6 @@ impl Txn<'_> {
         drop(identity);
         if held {
             self.file_release_here(local)?;
-            self.origin_delete(OriginKind::Blob, local.as_bytes())?;
         }
         let created_time = self
             .id_read("_storage", local)?
@@ -208,8 +200,7 @@ impl Txn<'_> {
             created_time,
             updated_time: now,
         };
-        self.id_write(&deleted)?;
-        self.origin_id_mapping_write(&deleted)
+        self.id_write(&deleted)
     }
 
     /// Installs a download while it still waits as `download` names it, in one commit: the bytes

@@ -1,15 +1,14 @@
 use crate::keyspace::bootstrap::MaterializeState;
 use crate::keyspace::documents::Stored;
-use crate::keyspace::memberships::Range;
 use crate::keyspace::record::{Record, Values};
 use crate::push::Image;
 use crate::store::{
-    json_decode, millis, origin_disposition_decode, origin_hash, push_decode, DocWrite,
-    FileMetadata, FxHashSet, MigrationStep, OriginCursor, OriginRecord, RowChangeOp, RowHead,
-    RowKey, StorageError, TablePlacement, Txn, IDENTITY_STATE_META, ORIGIN_FLAG_DISCARDED,
-    ORIGIN_FLAG_QUARANTINED, REMOTE_PUSH_ENVELOPE_PREFIX,
+    json_decode, millis, origin_disposition_decode, origin_hash, origin_key, push_decode, DocWrite,
+    FxHashSet, MigrationStep, OriginCursor, OriginKind, OriginRecord, RowChangeOp, RowHead, RowKey,
+    StorageError, TablePlacement, Txn, ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::types::{Origin, RemoteMember};
+use crate::types::Origin;
 use value::Value;
 
 /// A page of a source generation's device documents: its table, identity, rows, and the codec
@@ -32,7 +31,7 @@ impl Txn<'_> {
                     records: 0,
                 })
             }
-            Some(MaterializeState::Devices) => return self.materialize_devices_step(),
+            Some(MaterializeState::Documents) => return self.materialize_documents_step(),
             _ => {}
         }
         let cursor = self
@@ -51,7 +50,7 @@ impl Txn<'_> {
             self.atomic(|| {
                 self.write_bootstrap(
                     crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                    MaterializeState::Devices.bytes(),
+                    MaterializeState::Documents.bytes(),
                 )?;
                 self.bootstrap_delete(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)
             })?;
@@ -142,47 +141,30 @@ impl Txn<'_> {
         origin: Origin,
     ) -> Result<(), StorageError> {
         match origin {
-            Origin::Identity(_) => self.materialize_identity(record),
             Origin::PushEnvelope(envelope) => self.materialize_push_envelope(record, &envelope),
-            Origin::Schedule(job) => self.schedule_write(&job),
-            Origin::Upload(upload) => self.upload_write(&upload),
-            Origin::Blob { metadata, deleted } => self.materialize_blob(record, &metadata, deleted),
-            Origin::IdMapping(mapping) => self.id_write(&mapping),
             Origin::RemoteProjection { head, row } => {
                 self.materialize_remote_projection(&head, row)
             }
-            Origin::RemoteMembership {
-                subscription,
-                member,
-            } => self.materialize_remote_membership(record, &subscription, &member),
-            Origin::RemoteResult(entry) => self.result_write(&entry).map(|_| ()),
             Origin::Threshold(_) | Origin::Marker => Err(StorageError::IncompatibleStore(
                 "candidate queue policy metadata reached materialization".to_owned(),
             )),
         }
     }
 
-    fn materialize_identity(&self, record: &OriginRecord) -> Result<(), StorageError> {
-        let selector =
-            std::str::from_utf8(&record.record_key).map_err(|error| StorageError::Decode {
-                expected: "identity selector key",
-                index: 0,
-                got: error.to_string(),
-            })?;
-        self.write_meta_for_identity(selector, IDENTITY_STATE_META, &record.payload)
-    }
-
-    /// Copies one page of the source generation's device documents into the candidate, table by
-    /// table in name order; answers `done` once every device table is copied. A device row is
-    /// kept once, in its generation's documents, so the source generation is its only copy.
-    fn materialize_devices_step(&self) -> Result<MigrationStep, StorageError> {
-        let source = self.devices_source()?;
+    /// Copies one page of the source generation's documents into the candidate, table by table
+    /// in name order, each row read under its codec and written under the candidate's; answers
+    /// `done` once every table is copied. A row is kept once, in its generation's documents, so
+    /// the source generation is its only copy: a device row's, and a synced row's no pending
+    /// write stands on. A synced row's own origin records rebuilt it otherwise, and a row only a
+    /// pending insert made, which its push carried, is not copied.
+    fn materialize_documents_step(&self) -> Result<MigrationStep, StorageError> {
+        let source = self.documents_source()?;
         let cursor = self
             .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
-            .map(|bytes| DeviceCursor::decode(&bytes))
+            .map(|bytes| DocumentCursor::decode(&bytes))
             .transpose()?;
         let Some((table, identity, rows, data)) =
-            self.devices_page_read(source, cursor.as_ref())?
+            self.documents_page_read(source, cursor.as_ref())?
         else {
             self.atomic(|| {
                 self.write_bootstrap(
@@ -197,7 +179,7 @@ impl Txn<'_> {
             });
         };
         let records = rows.len();
-        let next = DeviceCursor {
+        let next = DocumentCursor {
             after: rows.last().map(|row| row.key.clone()),
             table: table.clone(),
             identity: identity.clone(),
@@ -207,7 +189,7 @@ impl Txn<'_> {
             self.identity_key.write(identity.as_str().into());
             let written = rows
                 .iter()
-                .try_for_each(|row| self.materialize_device_row(&table, &data, row));
+                .try_for_each(|row| self.materialize_document(&table, &data, row));
             self.identity_key.write(previous_identity);
             written?;
             self.write_bootstrap(
@@ -221,8 +203,8 @@ impl Txn<'_> {
         })
     }
 
-    /// The generation whose device documents materialization copies.
-    fn devices_source(&self) -> Result<i64, StorageError> {
+    /// The generation whose documents materialization copies.
+    fn documents_source(&self) -> Result<i64, StorageError> {
         self.bootstrap_i64_read(crate::keyspace::bootstrap::CANDIDATE_SOURCE_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
@@ -231,12 +213,12 @@ impl Txn<'_> {
             })
     }
 
-    /// The next page of the source generation's device documents past `cursor`, with their table
-    /// and identity; `None` once no device table has rows left.
-    fn devices_page_read(
+    /// The next page of the source generation's documents past `cursor`, with their table and
+    /// identity; `None` once no table has rows left.
+    fn documents_page_read(
         &self,
         source: i64,
-        cursor: Option<&DeviceCursor>,
+        cursor: Option<&DocumentCursor>,
     ) -> Result<Option<DevicePage>, StorageError> {
         let bound = self.driver.generation();
         self.driver.generation_write(source);
@@ -250,7 +232,6 @@ impl Txn<'_> {
         let mut tables: Vec<&str> = schema
             .tables
             .iter()
-            .filter(|table| table.placement == TablePlacement::Device)
             .map(|table| table.name.as_str())
             .collect();
         tables.sort_unstable();
@@ -273,18 +254,20 @@ impl Txn<'_> {
         Ok(None)
     }
 
-    /// Copies a source document, read under the codec of the generation that wrote it.
-    fn materialize_device_row(
+    /// Copies a source document, read under the codec of the generation that wrote it, unless
+    /// it is a synced row's whose pending write the candidate rebuilt from its origin records, or
+    /// a row only a pending insert made.
+    fn materialize_document(
         &self,
         table_name: &str,
         source: &crate::data::Data,
         row: &Stored,
     ) -> Result<(), StorageError> {
         let table = self.store().runtime(table_name)?;
-        if table.def.placement != TablePlacement::Device {
-            return Err(StorageError::Unsatisfiable(format!(
-                "a device document targets non-device table {table_name}"
-            )));
+        if table.def.placement == TablePlacement::Replicated
+            && !self.document_carried(table_name, &row.id)?
+        {
+            return Ok(());
         }
         let fields = source.decode(row.doc.data())?;
         let doc = table.layout.data.doc(
@@ -296,6 +279,26 @@ impl Txn<'_> {
         // which skips entries whose keys it leaves unchanged, may not write them.
         self.documents(&table, |documents| documents.index(&row.id, &doc))?;
         self.doc_put(&table, &row.id, doc, false)
+    }
+
+    /// Whether the candidate takes a synced row's document from the source: the row is the
+    /// deployment's (it has a head) and no pending write stands on it, whose envelope or accepted
+    /// row the candidate's origin records hold.
+    fn document_carried(&self, table: &str, id: &str) -> Result<bool, StorageError> {
+        if self.read_dirty_head(table, id)?.is_some() {
+            return Ok(false);
+        }
+        let identity = self.identity_key.read();
+        let accepted = self.driver.keys(&mut |keys| {
+            keys.origin_hash_read(
+                keys.generation,
+                &identity,
+                OriginKind::RemoteProjection as i64,
+                &origin_key(&[table.as_bytes(), id.as_bytes()]),
+            )
+        })?;
+        drop(identity);
+        Ok(accepted.is_none() && self.remote_doc_read(table, id)?.is_some())
     }
 
     fn materialize_push_envelope(
@@ -393,68 +396,17 @@ impl Txn<'_> {
         }
         self.remote_doc_write(head)
     }
-
-    fn materialize_remote_membership(
-        &self,
-        record: &OriginRecord,
-        subscription: &str,
-        member: &RemoteMember,
-    ) -> Result<(), StorageError> {
-        self.store().replicated_def(&member.table)?;
-        if self
-            .remote_doc_id_read(&member.table, &member.server_document_id)?
-            .is_none()
-        {
-            return Err(StorageError::IncompatibleStore(format!(
-                "remote membership {}:{} has no carried projection",
-                member.table, member.server_document_id
-            )));
-        }
-        let range = Range {
-            lower: None,
-            upper: None,
-            order: None,
-        };
-        self.driver.keys(&mut |keys| {
-            keys.membership_write(&record.identity_key, subscription, member, range)?;
-            Ok(())
-        })?;
-        Ok(())
-    }
-
-    /// Rebuilds a stored file in the candidate: its hold (which the origin copy already wrote,
-    /// so this one is kept) and, unless it was deleted with its upload pending, its metadata. No
-    /// byte of it moves: its bytes outlive every generation.
-    fn materialize_blob(
-        &self,
-        record: &OriginRecord,
-        metadata: &FileMetadata,
-        deleted: bool,
-    ) -> Result<(), StorageError> {
-        let sha256 =
-            value::Hex::array::<32>(&metadata.sha256).ok_or_else(|| json_decode("blob digest"))?;
-        self.file_hold(
-            self.driver.generation(),
-            &record.identity_key,
-            &metadata.storage_id,
-            &sha256,
-        )?;
-        if deleted {
-            return Ok(());
-        }
-        self.file_meta_write(metadata)
-    }
 }
 
-/// Where the device copy resumes: the table and identity partition it is in, and the key of the
+/// Where the document copy resumes: the table and identity partition it is in, and the key of the
 /// last document it copied there.
-pub(in crate::store) struct DeviceCursor {
+pub(in crate::store) struct DocumentCursor {
     pub(in crate::store) table: String,
     pub(in crate::store) identity: String,
     pub(in crate::store) after: Option<Vec<u8>>,
 }
 
-impl DeviceCursor {
+impl DocumentCursor {
     pub(in crate::store) fn encode(&self) -> Vec<u8> {
         Record::default()
             .text(&self.table)

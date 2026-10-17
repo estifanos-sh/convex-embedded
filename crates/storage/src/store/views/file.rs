@@ -162,12 +162,9 @@ impl File<'_> {
             txn.atomic(|| {
                 txn.stage_publish(stage)?;
                 txn.file_hold_here(&metadata.storage_id, &sha256)?;
-                txn.origin_blob_write(&metadata)?;
                 txn.file_meta_write(&metadata)?;
                 txn.id_write(&mapping)?;
-                txn.upload_write(&upload)?;
-                txn.origin_id_mapping_write(&mapping)?;
-                txn.origin_upload_write(&upload)
+                txn.upload_write(&upload)
             })?;
             txn.stage_forget(stage);
             Ok(metadata)

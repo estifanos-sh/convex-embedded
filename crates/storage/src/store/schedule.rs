@@ -9,13 +9,7 @@ impl Txn<'_> {
         now_ms: i64,
         error: Option<&str>,
     ) -> Result<Option<ScheduledJob>, StorageError> {
-        self.atomic(|| {
-            let updated = self.schedule_state(job_id, expected, state, now_ms, error)?;
-            if let Some(updated) = &updated {
-                self.origin_schedule_write(updated)?;
-            }
-            Ok(updated)
-        })
+        self.atomic(|| self.schedule_state(job_id, expected, state, now_ms, error))
     }
 
     /// Cancels a job of a device-only function before it runs. A device-only function's scheduler
@@ -189,12 +183,10 @@ impl Txn<'_> {
                     updated_time: now_ms,
                 };
                 self.id_write(&mapping)?;
-                self.origin_id_mapping_write(&mapping)?;
             }
             let job = self.schedule_read(job_id)?.ok_or_else(|| {
                 StorageError::Unsatisfiable("completed remote schedule disappeared".to_owned())
             })?;
-            self.origin_schedule_write(&job)?;
             completed.push(job);
         }
         Ok(completed)
@@ -213,20 +205,15 @@ impl Txn<'_> {
             now_ms,
             Some(error),
         )? {
-            self.origin_schedule_write(&job)?;
             return Ok(Some(job));
         }
-        let job = self.schedule_state(
+        self.schedule_state(
             job_id,
             ScheduledState::PENDING,
             ScheduledState::Failed,
             now_ms,
             Some(error),
-        )?;
-        if let Some(job) = &job {
-            self.origin_schedule_write(job)?;
-        }
-        Ok(job)
+        )
     }
 
     fn schedule_state(

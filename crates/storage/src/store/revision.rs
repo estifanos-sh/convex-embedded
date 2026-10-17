@@ -1,6 +1,6 @@
 use super::{
-    origin_key, AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite, FxHashMap,
-    FxHashSet, OriginKind, RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
+    AuthoritativeRow, CommitOptions, CommitResult, CommitSource, DocWrite, FxHashMap, FxHashSet,
+    RevKey, RevState, RowKey, StorageError, Txn, WriteBatch,
 };
 use crate::data::Fields;
 use crate::push::{Image, Push};
@@ -454,10 +454,7 @@ impl Txn<'_> {
             }
         }
         self.rev_delete_current(&record.table, stale_id)?;
-        self.origin_delete(
-            OriginKind::RemoteProjection,
-            &origin_key(&[record.table.as_bytes(), stale_id.as_bytes()]),
-        )
+        self.origin_base_forget(&record.table, stale_id)
     }
 
     pub(super) fn delete_stale_projection_rows(

@@ -47,6 +47,10 @@ impl QueuePolicyCursor {
 
 pub(crate) const QUEUE_POLICY_PAGE_SIZE: usize = 256;
 
+/// A marker's kinds: a job a rejected mutation scheduled, and a row it inserted.
+const SCHEDULE: &[u8] = b"schedule";
+const LOCAL: &[u8] = b"local";
+
 /// Why a migration set one originated record aside, and whether its payload is discarded.
 #[derive(Clone, Copy)]
 pub(crate) struct Disposition<'a> {
@@ -162,20 +166,30 @@ impl Txn<'_> {
         )
     }
 
-    fn queue_policy_marker_has(
+    /// Takes out of the candidate what a marker names a rejected queue depends on: a scheduled
+    /// job its mutation scheduled, or the id mapping of a row it inserted.
+    fn queue_policy_forget(
         &self,
         generation: i64,
         identity: &str,
-        parts: &[&[u8]],
-    ) -> Result<bool, StorageError> {
-        Ok(self
-            .origin_record_read(
-                generation,
-                identity,
-                OriginKind::CandidatePolicy as i64,
-                &origin_key(parts),
-            )?
-            .is_some())
+        marker: &[u8],
+    ) -> Result<(), StorageError> {
+        let mut reader = value::Reader::new(marker);
+        let mut parts = Vec::new();
+        while !reader.rest().is_empty() {
+            parts.push(reader.text().map_err(crate::data::refused)?);
+        }
+        let bound = self.driver.generation();
+        self.driver.generation_write(generation);
+        let forgot = self.driver.keys(&mut |keys| match parts.as_slice() {
+            [kind, id] if kind.as_bytes() == SCHEDULE => keys.schedule_delete(identity, id),
+            [kind, table, id] if kind.as_bytes() == LOCAL => {
+                keys.id_mapping_delete(identity, table, id)
+            }
+            _ => Ok(()),
+        });
+        self.driver.generation_write(bound);
+        forgot
     }
 
     pub(crate) fn queue_policy_cursor_read(&self) -> Result<QueuePolicyCursor, StorageError> {
@@ -279,10 +293,10 @@ impl Txn<'_> {
                 Ok(())
             };
             for id in &push.local_schedules {
-                write(&[b"schedule", id.as_bytes()])?;
+                write(&[SCHEDULE, id.as_bytes()])?;
             }
             for insert in &push.inserts {
-                write(&[b"local", insert.local_id.as_bytes()])?;
+                write(&[LOCAL, insert.table.as_bytes(), insert.local_id.as_bytes()])?;
             }
             let images = push.after_images.iter().map(|image| match image {
                 Image::Value { table, row_id, .. } | Image::Deleted { table, row_id } => {
@@ -294,9 +308,8 @@ impl Txn<'_> {
                 .iter()
                 .map(|checkpoint| (&checkpoint.table, &checkpoint.row_id));
             for (table, id) in images.chain(checkpoints) {
-                write(&[b"row", table.as_bytes(), id.as_bytes()])?;
                 if id.starts_with("local:") {
-                    write(&[b"local", id.as_bytes()])?;
+                    write(&[LOCAL, table.as_bytes(), id.as_bytes()])?;
                 }
             }
             if offset > ordinal {
@@ -331,23 +344,18 @@ impl Txn<'_> {
                 else {
                     continue;
                 };
-                let local = |id: &str| {
-                    self.queue_policy_marker_has(
-                        generation,
-                        &record.identity_key,
-                        &[b"local", id.as_bytes()],
-                    )
-                };
                 let selected = match Origin::decode(record.kind, &record.payload)? {
                     Origin::PushEnvelope(envelope) => {
                         push_decode(&envelope)?.commit_seq >= threshold
                     }
-                    Origin::Schedule(job) => self.queue_policy_marker_has(
-                        generation,
-                        &record.identity_key,
-                        &[b"schedule", job.job_id.as_bytes()],
-                    )?,
-                    Origin::IdMapping(mapping) => local(&mapping.local_id)?,
+                    Origin::Marker => {
+                        self.queue_policy_forget(
+                            generation,
+                            &record.identity_key,
+                            &record.record_key,
+                        )?;
+                        false
+                    }
                     _ => false,
                 };
                 if selected {

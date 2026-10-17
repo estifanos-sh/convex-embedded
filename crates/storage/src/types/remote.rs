@@ -23,8 +23,9 @@ pub struct RowHead {
     pub projection_hash: Digest,
     /// The last server-adopted projection hash. `None` means this row was never confirmed by the
     /// server (locally-created and not yet round-tripped) — the DIRTY/CLEAN deletion guard key.
-    /// The row the server last accepted is kept once, in the row's origin record
-    /// (`Origin::RemoteProjection`), which a rejection restores from.
+    /// While a pending local write stands on the row, the row the server last accepted is kept
+    /// in the row's origin record (`Origin::RemoteProjection`), which a rejection restores
+    /// from; otherwise the documents hold it.
     pub server_base: Option<String>,
     pub logical_clock: f64,
     pub updated_time: i64,

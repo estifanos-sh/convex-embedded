@@ -168,7 +168,6 @@ impl Txn<'_> {
                 updated_time: now,
             };
             self.id_write(&mapping)?;
-            self.origin_id_mapping_write(&mapping)?;
         }
         Ok(Some(local))
     }

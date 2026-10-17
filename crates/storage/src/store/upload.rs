@@ -30,7 +30,6 @@ impl Txn<'_> {
             keys.upload_write(&identity, &updated)?;
             Ok(())
         })?;
-        self.origin_upload_write(&updated)?;
         Ok(Some(updated))
     }
 
@@ -41,24 +40,20 @@ impl Txn<'_> {
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
         let owner = self.store().owner();
-        let current = self.driver.keys(&mut |keys| {
+        self.driver.keys(&mut |keys| {
             let Some(upload) = keys.upload_read(&identity, local_storage_id)? else {
-                return Ok(None);
+                return Ok(());
             };
             if !upload.lease.held(owner) {
-                return Ok(Some(upload));
+                return Ok(());
             }
             let released = PendingUpload {
                 lease: Lease::Free,
                 updated_time: now_ms,
                 ..upload
             };
-            keys.upload_write(&identity, &released)?;
-            Ok(Some(released))
+            keys.upload_write(&identity, &released)
         })?;
-        if let Some(current) = current {
-            self.origin_upload_write(&current)?;
-        }
         Ok(None)
     }
 
@@ -81,7 +76,6 @@ impl Txn<'_> {
         };
         self.driver
             .keys(&mut |keys| keys.upload_write(&identity, &updated))?;
-        self.origin_upload_write(&updated)?;
         Ok(true)
     }
 

@@ -1,4 +1,6 @@
-//! The origin log, which outlives every generation:
+//! The origin log, which outlives every generation: what the device alone holds that no table
+//! of a generation keeps (a queued push's envelope, the accepted row a pending write stands on),
+//! which a migration carries from its source generation's records.
 //!
 //! - records: `[Origin][generation][identity][kind][record key]` → flags, payload and its hash;
 //!

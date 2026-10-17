@@ -15,7 +15,7 @@ pub(crate) enum Count {
 }
 
 impl Count {
-    const fn name(self) -> &'static str {
+    pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Envelopes => "envelopes",
             Self::Uploads => "uploads",

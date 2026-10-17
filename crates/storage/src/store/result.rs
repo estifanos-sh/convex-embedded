@@ -1,4 +1,4 @@
-use super::{OriginKind, Txn};
+use super::Txn;
 
 use rustc_hash::FxHashSet;
 
@@ -51,7 +51,6 @@ impl Txn<'_> {
                 keys.result_left_delete(&identity, &entry.key, &entry.position)?;
                 Ok(())
             })?;
-            self.origin_remote_result_write(entry)?;
             return Ok(false);
         }
         let stored = match held {
@@ -75,7 +74,6 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        self.origin_remote_result_write(entry)?;
         Ok(true)
     }
 
@@ -120,7 +118,6 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        self.origin_delete(OriginKind::RemoteResult, part.as_bytes())?;
         Ok(true)
     }
 

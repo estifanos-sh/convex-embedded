@@ -1,10 +1,7 @@
 //! The payload of each originated record, in the store's record codec: one fixed column order per
 //! kind. A migration reads them back to rebuild a generation, so a decoder refuses anything but the
 //! exact bytes its encoder writes.
-use super::{
-    FileMetadata, IdMapping, IdMappingContent, Lease, OriginKind, PendingUpload, RemoteMember,
-    ResultEntry, RowHead, ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadReceipt,
-};
+use super::{OriginKind, RowHead};
 use crate::error::StorageError;
 use crate::keyspace::record::{Record, Values};
 
@@ -39,32 +36,18 @@ impl IdentityState {
 /// One originated record's payload, by kind.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Origin {
-    Identity(IdentityState),
     /// A queued push, kept as its binary record.
     PushEnvelope(Vec<u8>),
-    Schedule(ScheduledJob),
-    Upload(PendingUpload),
-    /// A stored file, its bytes held apart under the digest its metadata names. A deleted file's
-    /// record stays while its held upload still needs the bytes.
-    Blob {
-        metadata: FileMetadata,
-        deleted: bool,
-    },
-    IdMapping(IdMapping),
     /// A candidate queue policy's lowest rejected commit for one identity.
     Threshold(i64),
     /// A candidate queue policy's mark on a record its rejected queue depends on.
     Marker,
-    /// A row's head and the row the server last accepted, which only this record keeps.
+    /// A row's head and the row the server last accepted, kept while a pending local write
+    /// stands on the row.
     RemoteProjection {
         head: RowHead,
         row: Option<value::Value>,
     },
-    RemoteMembership {
-        subscription: String,
-        member: RemoteMember,
-    },
-    RemoteResult(ResultEntry),
 }
 
 #[cold]
@@ -80,16 +63,9 @@ fn invalid(what: &'static str) -> StorageError {
 impl Origin {
     pub(crate) const fn kind(&self) -> OriginKind {
         match self {
-            Self::Identity(_) => OriginKind::Identity,
             Self::PushEnvelope(_) => OriginKind::PushEnvelope,
-            Self::Schedule(_) => OriginKind::Schedule,
-            Self::Upload(_) => OriginKind::Upload,
-            Self::Blob { .. } => OriginKind::Blob,
-            Self::IdMapping(_) => OriginKind::IdMapping,
             Self::Threshold(_) | Self::Marker => OriginKind::CandidatePolicy,
             Self::RemoteProjection { .. } => OriginKind::RemoteProjection,
-            Self::RemoteMembership { .. } => OriginKind::RemoteMembership,
-            Self::RemoteResult(_) => OriginKind::RemoteResult,
         }
     }
 
@@ -97,63 +73,12 @@ impl Origin {
     pub(crate) fn encode(&self) -> Vec<u8> {
         let record = Record::default();
         match self {
-            Self::Identity(state) => return state.encode(),
             Self::PushEnvelope(envelope) => record.bytes(envelope),
-            Self::Schedule(job) => record
-                .text(&job.job_id)
-                .text(job.kind.as_str())
-                .text(&job.name)
-                .value(&job.args)
-                .int(job.due_time)
-                .text(job.state.as_str())
-                .opt_bytes(job.state.lease().owner().as_ref().map(<[u8; 16]>::as_slice))
-                .int(job.created_time)
-                .int(job.updated_time)
-                .opt_text(job.error.as_deref()),
-            Self::Upload(upload) => record
-                .text(&upload.local_storage_id)
-                .text(&upload.sha256)
-                .int(upload.size)
-                .opt_text(upload.content_type.as_deref())
-                .opt_bytes(upload.lease.owner().as_ref().map(<[u8; 16]>::as_slice))
-                .opt_bytes(
-                    upload
-                        .receipt
-                        .as_ref()
-                        .map(UploadReceipt::encode)
-                        .as_deref(),
-                )
-                .int(upload.created_time)
-                .int(upload.updated_time),
-            Self::Blob { metadata, deleted } => record
-                .text(&metadata.storage_id)
-                .text(&metadata.sha256)
-                .int(metadata.size)
-                .opt_text(metadata.content_type.as_deref())
-                .opt_text(metadata.source.as_deref())
-                .int(metadata.created_time)
-                .int(metadata.updated_time)
-                .flag(*deleted),
             Self::Threshold(commit_seq) => record.flag(true).int(*commit_seq),
             Self::Marker => record.flag(false),
-            Self::IdMapping(mapping) => record
-                .text(&mapping.table)
-                .text(&mapping.local_id)
-                .text(mapping.mapping.as_str())
-                .opt_packed(mapping.convex_id())
-                .int(mapping.created_time)
-                .int(mapping.updated_time),
             Self::RemoteProjection { head, row } => {
                 return Self::projection_payload(head, row.as_ref());
             }
-            Self::RemoteMembership {
-                subscription,
-                member,
-            } => record
-                .text(subscription)
-                .text(&member.table)
-                .packed(&member.server_document_id),
-            Self::RemoteResult(entry) => return Self::result_payload(entry),
         }
         .into_bytes()
     }
@@ -174,45 +99,11 @@ impl Origin {
             .into_bytes()
     }
 
-    /// The payload of a retained result's record, written from the entry as it is.
-    #[must_use]
-    pub(crate) fn result_payload(entry: &ResultEntry) -> Vec<u8> {
-        entry
-            .record(Record::default().text(&entry.key).text(&entry.position))
-            .into_bytes()
-    }
-
     /// The payload a record of `kind` holds.
     pub(crate) fn decode(kind: i64, bytes: &[u8]) -> Result<Self, StorageError> {
         let mut values = Values::new(bytes);
         let origin = match OriginKind::decode(kind)? {
-            OriginKind::Identity => return IdentityState::decode(bytes).map(Self::Identity),
             OriginKind::PushEnvelope => Self::PushEnvelope(values.bytes()?.to_vec()),
-            OriginKind::Schedule => Self::Schedule(Self::schedule(&mut values)?),
-            OriginKind::Upload => Self::Upload(Self::upload(&mut values)?),
-            OriginKind::Blob => Self::Blob {
-                metadata: FileMetadata {
-                    storage_id: values.text()?,
-                    sha256: values.text()?,
-                    size: values.int()?,
-                    content_type: values.opt_text()?,
-                    source: values.opt_text()?,
-                    created_time: values.int()?,
-                    updated_time: values.int()?,
-                },
-                deleted: values.flag()?,
-            },
-            OriginKind::IdMapping => Self::IdMapping(IdMapping {
-                table: values.text()?,
-                local_id: values.text()?,
-                mapping: {
-                    let state = values.text_ref()?;
-                    IdMappingContent::decode(state, values.opt_packed()?)
-                        .ok_or_else(|| invalid("id mapping state"))?
-                },
-                created_time: values.int()?,
-                updated_time: values.int()?,
-            }),
             OriginKind::CandidatePolicy => {
                 if values.flag()? {
                     Self::Threshold(values.int()?)
@@ -221,52 +112,9 @@ impl Origin {
                 }
             }
             OriginKind::RemoteProjection => Self::projection(&mut values)?,
-            OriginKind::RemoteMembership => Self::RemoteMembership {
-                subscription: values.text()?,
-                member: RemoteMember {
-                    table: values.text()?,
-                    server_document_id: values.packed()?,
-                },
-            },
-            OriginKind::RemoteResult => Self::RemoteResult(Self::result(&mut values)?),
         };
         values.end()?;
         Ok(origin)
-    }
-
-    fn schedule(values: &mut Values<'_>) -> Result<ScheduledJob, StorageError> {
-        Ok(ScheduledJob {
-            job_id: values.text()?,
-            kind: ScheduledFunctionKind::decode(values.text_ref()?)
-                .ok_or_else(|| invalid("scheduled function kind"))?,
-            name: values.text()?,
-            args: values.value()?,
-            due_time: values.int()?,
-            state: {
-                let state = values.text_ref()?;
-                ScheduledState::decode_stored(state, values.opt_bytes()?)
-                    .ok_or_else(|| invalid("scheduled state"))?
-            },
-            created_time: values.int()?,
-            updated_time: values.int()?,
-            error: values.opt_text()?,
-        })
-    }
-
-    fn upload(values: &mut Values<'_>) -> Result<PendingUpload, StorageError> {
-        Ok(PendingUpload {
-            local_storage_id: values.text()?,
-            sha256: values.text()?,
-            size: values.int()?,
-            content_type: values.opt_text()?,
-            lease: Lease::decode(values.opt_bytes()?).ok_or_else(|| invalid("upload lease"))?,
-            receipt: values
-                .opt_bytes()?
-                .map(|bytes| UploadReceipt::decode(bytes).ok_or_else(|| invalid("upload receipt")))
-                .transpose()?,
-            created_time: values.int()?,
-            updated_time: values.int()?,
-        })
     }
 
     fn projection(values: &mut Values<'_>) -> Result<Self, StorageError> {
@@ -293,12 +141,6 @@ impl Origin {
             },
             row,
         })
-    }
-
-    fn result(values: &mut Values<'_>) -> Result<ResultEntry, StorageError> {
-        let key = values.text()?;
-        let position = values.text()?;
-        ResultEntry::decode(key, position, values)
     }
 }
 

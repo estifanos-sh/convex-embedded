@@ -1,12 +1,11 @@
 use super::{
-    origin_key, push_decode, push_encode, AuthoritativeApplyResult, AuthoritativeRow,
-    CommitOptions, CommitResult, CommitSource, DeleteIn, DocWrite, EmbeddedStore, FxHashSet,
-    IdMapping, IdMappingContent, Ident, OriginKind, ProjectionRemoteIdMapping, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
+    push_decode, push_encode, AuthoritativeApplyResult, AuthoritativeRow, CommitOptions,
+    CommitResult, CommitSource, DeleteIn, DocWrite, EmbeddedStore, FxHashSet, IdMapping,
+    IdMappingContent, Ident, OriginKind, ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite,
+    RemotePageWriteResult, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, RowHead, StorageError, TableDef, Txn, WriteBatch,
     REMOTE_PUSH_ENVELOPE_PREFIX,
 };
-use crate::keyspace::hosted::Hosted;
 use crate::keyspace::memberships::Range;
 use crate::keyspace::remote::Watermark;
 use crate::push::{Image, Push};
@@ -706,10 +705,7 @@ impl Txn<'_> {
             self.clear_current_rev(table, local_id)?;
         } else {
             self.rev_delete_current(table, local_id)?;
-            self.origin_delete(
-                OriginKind::RemoteProjection,
-                &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
-            )?;
+            self.origin_base_forget(table, local_id)?;
         }
         self.clear_pending_row(table, local_id)?;
         Ok(restored)
@@ -978,14 +974,6 @@ impl Txn<'_> {
                 keys.membership_delete(&identity, subscription, member)?;
                 Ok(())
             })?;
-            self.origin_delete(
-                OriginKind::RemoteMembership,
-                &origin_key(&[
-                    subscription.as_bytes(),
-                    member.table.as_bytes(),
-                    &Hosted::column(&member.server_document_id),
-                ]),
-            )?;
         }
         self.driver.keys(&mut |keys| {
             for member in &entered {
@@ -993,7 +981,6 @@ impl Txn<'_> {
             }
             Ok(())
         })?;
-        self.origin_remote_memberships_write(subscription, &entered)?;
 
         let mut projection_deleted = 0;
         let mut exited = exited.into_iter().collect::<FxHashSet<_>>();
@@ -1138,10 +1125,7 @@ impl Txn<'_> {
             },
         )?;
         self.rev_delete_current(&member.table, &local_id)?;
-        self.origin_delete(
-            OriginKind::RemoteProjection,
-            &origin_key(&[member.table.as_bytes(), local_id.as_bytes()]),
-        )?;
+        self.origin_base_forget(&member.table, &local_id)?;
         projection.committed.push(commit);
         Ok(true)
     }

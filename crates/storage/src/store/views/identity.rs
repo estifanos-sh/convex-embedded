@@ -1,7 +1,7 @@
 use super::scoped;
 use crate::keyspace::bootstrap::Layout;
 use crate::keyspace::replicas::ReplicaRecord;
-use crate::store::{commit_seq_key, Clock, OriginKind, StorageError, Txn, IDENTITY_STATE_META};
+use crate::store::{commit_seq_key, Clock, StorageError, Txn, IDENTITY_STATE_META};
 use crate::types::IdentityState;
 
 scoped! { Identity }
@@ -50,7 +50,7 @@ impl Identity<'_> {
                 identity: identity.cloned(),
             }
             .encode();
-            let has_origin = txn.store().layout()? == Layout::Bootstrapped;
+            let bootstrapped = txn.store().layout()? == Layout::Bootstrapped;
             // The state the store already holds, as an open finds it, is not written again.
             let held = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
@@ -63,15 +63,7 @@ impl Identity<'_> {
                         &state,
                     )?;
                 }
-                if has_origin {
-                    if !held {
-                        txn.origin_write_for_identity(
-                            identity_key,
-                            OriginKind::Identity,
-                            txn.store().selector_key.as_bytes(),
-                            state.clone(),
-                        )?;
-                    }
+                if bootstrapped {
                     return txn
                         .ensure_replica_for_identity(identity_key)
                         .map(|replica| Some(replica.id));

@@ -564,10 +564,10 @@ impl Txn<'_> {
         generation: i64,
     ) -> Result<(), StorageError> {
         self.driver.keys(&mut |keys| {
-            // The copy wrote the replicas and the field store, whose pending records are unsent
-            // writes no other copy holds.
+            // The copy wrote the replicas and the tables a candidate carries, the field store's
+            // unsent records among them, which no other copy holds.
             let mut kept = vec![Table::Replicas, Table::RemoteRetiredReplicas];
-            kept.extend(Table::FIELDS);
+            kept.extend(Table::CARRIED);
             keys.tables_drop_except(generation, &kept);
             keys.documents_drop_generation(generation);
             Ok(())

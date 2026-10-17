@@ -17,10 +17,7 @@ impl Id<'_> {
         self.store.read(|txn| {
             Ident::decode(&mapping.table)?;
             txn.store().validate_id_mapping_table(&mapping.table)?;
-            txn.atomic(|| {
-                txn.id_write(mapping)?;
-                txn.origin_id_mapping_write(mapping)
-            })
+            txn.atomic(|| txn.id_write(mapping))
         })
     }
 

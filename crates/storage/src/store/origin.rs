@@ -1,8 +1,4 @@
-use super::{
-    origin_hash, origin_key, FileMetadata, IdMapping, OriginKind, PendingUpload, RemoteMember,
-    ResultEntry, RowHead, ScheduledJob, StorageError, Txn, ORIGIN_FLAGS_NONE,
-};
-use crate::keyspace::hosted::Hosted;
+use super::{origin_hash, origin_key, OriginKind, RowHead, StorageError, Txn, ORIGIN_FLAGS_NONE};
 use crate::types::{Origin, OriginRecord};
 
 impl Txn<'_> {
@@ -91,28 +87,81 @@ impl Txn<'_> {
         head: &RowHead,
         row: Option<&value::Value>,
     ) -> Result<(), StorageError> {
-        self.origin_write(
-            OriginKind::RemoteProjection,
-            &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-            Origin::projection_payload(head, row),
-        )
+        self.origin_remote_projection_payload_write(head, Origin::projection_payload(head, row))
     }
 
-    /// Writes a row's origin record from the payload made of it before the row moved.
+    /// Keeps the row the deployment accepted for `head`'s row, made into `payload` before the
+    /// row moved, while a pending local write stands on the row; once none does, the documents
+    /// hold that row and the record goes.
     pub(super) fn origin_remote_projection_payload_write(
         &self,
         head: &RowHead,
         payload: Vec<u8>,
     ) -> Result<(), StorageError> {
+        let key = origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]);
+        if self.row_has_pending_edit(&head.table, &head.local_document_id)? {
+            self.origin_write(OriginKind::RemoteProjection, &key, payload)
+        } else {
+            self.origin_delete(OriginKind::RemoteProjection, &key)
+        }
+    }
+
+    /// Before a local write first stands on synced row `local_id` of `table`, keeps the row the
+    /// documents hold, which is the one the deployment last accepted.
+    pub(super) fn origin_base_capture(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<(), StorageError> {
+        if self.row_has_pending_edit(table, local_id)? {
+            return Ok(());
+        }
+        let Some(head) = self.remote_doc_read(table, local_id)? else {
+            return Ok(());
+        };
+        let row = self.documents_accepted_row(&head)?;
         self.origin_write(
             OriginKind::RemoteProjection,
-            &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
-            payload,
+            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+            Origin::projection_payload(&head, row.as_ref()),
         )
     }
 
-    /// The row the server last accepted for `table`'s row `local_id`, kept only in its origin
-    /// record.
+    /// Forgets the accepted row of `table`'s row `local_id` once no pending write stands on it.
+    pub(super) fn origin_base_forget(
+        &self,
+        table: &str,
+        local_id: &str,
+    ) -> Result<(), StorageError> {
+        self.origin_delete(
+            OriginKind::RemoteProjection,
+            &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
+        )
+    }
+
+    /// The row the documents hold for a synced row no pending write stands on, as the deployment
+    /// delivered it: its plain fields, its creation time and the deployment's id.
+    fn documents_accepted_row(&self, head: &RowHead) -> Result<Option<value::Value>, StorageError> {
+        let table = self.store().runtime(&head.table)?;
+        let Some(doc) =
+            self.documents(&table, |documents| documents.read(&head.local_document_id))?
+        else {
+            return Ok(None);
+        };
+        let mut fields = table.layout.data.decode(doc.data())?;
+        fields.insert(
+            "_id".to_owned(),
+            value::Value::String(head.server_document_id.clone()),
+        );
+        fields.insert(
+            "_creationTime".to_owned(),
+            value::Value::Float64(doc.creation_time()),
+        );
+        Ok(Some(value::Value::Object(fields)))
+    }
+
+    /// The row the server last accepted for `table`'s row `local_id`: the one its origin record
+    /// keeps while a pending write stands on the row, else the one the documents hold.
     pub(super) fn origin_accepted_row(
         &self,
         table: &str,
@@ -127,129 +176,16 @@ impl Txn<'_> {
                 &origin_key(&[table.as_bytes(), local_id.as_bytes()]),
             )
         })?;
-        let Some(record) = record else {
-            return Ok(None);
-        };
-        match Origin::decode(record.kind, &record.payload)? {
-            Origin::RemoteProjection { row, .. } => Ok(row),
-            _ => Ok(None),
+        drop(identity);
+        if let Some(record) = record {
+            return match Origin::decode(record.kind, &record.payload)? {
+                Origin::RemoteProjection { row, .. } => Ok(row),
+                _ => Ok(None),
+            };
         }
-    }
-
-    pub(super) fn origin_remote_memberships_write(
-        &self,
-        subscription: &str,
-        members: &[RemoteMember],
-    ) -> Result<(), StorageError> {
-        let generation = self.driver.generation();
-        let identity_key = self.identity_key.read();
-        let kind = OriginKind::RemoteMembership;
-        let mut records = Vec::with_capacity(members.len());
-        for member in members {
-            let record_key = origin_key(&[
-                subscription.as_bytes(),
-                member.table.as_bytes(),
-                &Hosted::column(&member.server_document_id),
-            ]);
-            let payload = Origin::RemoteMembership {
-                subscription: subscription.to_owned(),
-                member: member.clone(),
-            }
-            .encode();
-            let payload_hash = origin_hash(
-                &identity_key,
-                kind as i64,
-                &record_key,
-                ORIGIN_FLAGS_NONE,
-                &payload,
-            );
-            records.push(OriginRecord {
-                identity_key: identity_key.as_ref().to_owned(),
-                kind: kind as i64,
-                record_key,
-                flags: ORIGIN_FLAGS_NONE,
-                payload,
-                payload_hash,
-            });
+        match self.remote_doc_read(table, local_id)? {
+            Some(head) => self.documents_accepted_row(&head),
+            None => Ok(None),
         }
-        self.driver.keys(&mut |keys| {
-            for record in &records {
-                keys.origin_write(generation, record)?;
-            }
-            Ok(())
-        })
-    }
-
-    /// Writes a retained result's origin record, unless the record already holds exactly it: an
-    /// unchanged re-run writes nothing.
-    pub(super) fn origin_remote_result_write(
-        &self,
-        entry: &ResultEntry,
-    ) -> Result<(), StorageError> {
-        let payload = Origin::result_payload(entry);
-        let identity = self.identity_key.read();
-        let kind = OriginKind::RemoteResult as i64;
-        let part = entry.part();
-        let key = part.as_bytes();
-        let hash = origin_hash(&identity, kind, key, ORIGIN_FLAGS_NONE, &payload);
-        let stored = self
-            .driver
-            .keys(&mut |keys| keys.origin_hash_read(keys.generation, &identity, kind, key))?;
-        if stored.as_deref() == Some(hash.as_slice()) {
-            return Ok(());
-        }
-        self.origin_write(OriginKind::RemoteResult, key, payload)
-    }
-
-    pub(super) fn origin_id_mapping_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
-        self.origin_record_put(
-            &origin_key(&[mapping.table.as_bytes(), mapping.local_id.as_bytes()]),
-            &Origin::IdMapping(mapping.clone()),
-        )
-    }
-
-    pub(super) fn origin_schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
-        self.origin_record_put(job.job_id.as_bytes(), &Origin::Schedule(job.clone()))
-    }
-
-    pub(super) fn origin_upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
-        self.origin_record_put(
-            upload.local_storage_id.as_bytes(),
-            &Origin::Upload(upload.clone()),
-        )
-    }
-
-    /// Records a stored file for a migration to rebuild: its metadata, whose digest names the
-    /// bytes its hold keeps.
-    pub(super) fn origin_blob_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
-        self.origin_record_put(
-            metadata.storage_id.as_bytes(),
-            &Origin::Blob {
-                metadata: metadata.clone(),
-                deleted: false,
-            },
-        )
-    }
-
-    /// Marks the blob record of `storage_id` as a deleted file whose bytes its held upload keeps,
-    /// so a migration replays the bytes and the upload but not the file.
-    pub(super) fn origin_blob_retire(&self, storage_id: &str) -> Result<(), StorageError> {
-        let identity = self.identity_key.read();
-        let record = self.driver.keys(&mut |keys| {
-            keys.origin_read(
-                keys.generation,
-                &identity,
-                OriginKind::Blob as i64,
-                storage_id.as_bytes(),
-            )
-        })?;
-        let Some(record) = record else {
-            return Ok(());
-        };
-        let mut origin = Origin::decode(record.kind, &record.payload)?;
-        if let Origin::Blob { deleted, .. } = &mut origin {
-            *deleted = true;
-        }
-        self.origin_record_put(storage_id.as_bytes(), &origin)
     }
 }

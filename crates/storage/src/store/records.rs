@@ -12,7 +12,7 @@ use std::iter::successors;
 use value::Hex;
 
 use super::migration::copy::ReplicaCursor;
-use super::migration::materialize::DeviceCursor;
+use super::migration::materialize::DocumentCursor;
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::keyspace::bootstrap::{
@@ -308,27 +308,7 @@ fn mapping(n: usize, mapping: IdMappingContent) -> IdMapping {
 /// present and absent.
 fn origin(kind: OriginKind) -> Vec<Origin> {
     match kind {
-        OriginKind::Identity => BRANCHES
-            .map(|full| {
-                Origin::Identity(crate::types::IdentityState {
-                    identity_key: IDENTITY.to_owned(),
-                    identity: full.then(value),
-                })
-            })
-            .to_vec(),
         OriginKind::PushEnvelope => vec![Origin::PushEnvelope(vec![1, 2, 3])],
-        OriginKind::Schedule => jobs().into_iter().map(Origin::Schedule).collect(),
-        OriginKind::Upload => uploads().into_iter().map(Origin::Upload).collect(),
-        OriginKind::Blob => BRANCHES
-            .map(|full| Origin::Blob {
-                metadata: file(full),
-                deleted: full,
-            })
-            .to_vec(),
-        OriginKind::IdMapping => mappings()
-            .enumerate()
-            .map(|(n, content)| Origin::IdMapping(mapping(n, content)))
-            .collect(),
         OriginKind::CandidatePolicy => vec![Origin::Threshold(7), Origin::Marker],
         OriginKind::RemoteProjection => BRANCHES
             .map(|full| Origin::RemoteProjection {
@@ -336,11 +316,6 @@ fn origin(kind: OriginKind) -> Vec<Origin> {
                 row: full.then(value),
             })
             .to_vec(),
-        OriginKind::RemoteMembership => vec![Origin::RemoteMembership {
-            subscription: "subscription".to_owned(),
-            member: member("hosted"),
-        }],
-        OriginKind::RemoteResult => vec![Origin::RemoteResult(result())],
     }
 }
 
@@ -441,7 +416,7 @@ fn migration() -> Vec<(String, Vec<u8>)> {
     };
     records.push((CANDIDATE_COPY_CURSOR_KEY.to_owned(), replica.encode()));
     for full in BRANCHES {
-        let device = DeviceCursor {
+        let device = DocumentCursor {
             table: TABLE.to_owned(),
             identity: IDENTITY.to_owned(),
             after: full.then(|| b"after".to_vec()),

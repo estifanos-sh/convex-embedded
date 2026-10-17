@@ -141,9 +141,13 @@ impl Table {
         Self::Fronts,
     ];
 
-    /// The device's field store (`crate::fields`): every table a collaborative field, its
-    /// partition's writer and its pending records are kept in.
-    pub(crate) const FIELDS: [Self; 9] = [
+    /// What a candidate copies from its source generation entry for entry (its keys name every
+    /// partition, table, row and field by ordinals every generation shares, so only the
+    /// generation in front changes): the field store, the id mappings, scheduled jobs, uploads,
+    /// stored files, page memberships, retained results and synced rows' heads; and of `Counts`
+    /// and `Meta`, only the upload count and the identity state. Nothing else of a generation
+    /// outlives a schema change.
+    pub(crate) const CARRIED: [Self; 30] = [
         Self::FieldMeta,
         Self::FieldOrder,
         Self::FieldView,
@@ -153,6 +157,27 @@ impl Table {
         Self::FieldPending,
         Self::FieldPins,
         Self::FieldSteps,
+        Self::IdMappings,
+        Self::IdMappingsByConvex,
+        Self::IdMappingsDeletedByConvex,
+        Self::Schedules,
+        Self::SchedulesByState,
+        Self::SchedulesLocalByState,
+        Self::SchedulesByCreated,
+        Self::Uploads,
+        Self::UploadsByCreated,
+        Self::Files,
+        Self::FilesByCreated,
+        Self::Memberships,
+        Self::MembershipsByRow,
+        Self::Results,
+        Self::ResultsByMember,
+        Self::ResultsLeft,
+        Self::ResultDigests,
+        Self::Projections,
+        Self::ProjectionsByServer,
+        Self::Counts,
+        Self::Meta,
     ];
 
     /// Each of `tables` by name and tag, and the encodings every table shares.

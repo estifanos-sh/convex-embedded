@@ -685,15 +685,16 @@ impl Txn<'_> {
         }
 
         let rows = BatchRows::new(batch);
+        if options.is_local() {
+            self.origin_bases_capture(batch, &rows)?;
+        }
         self.write_rows(batch, &rows)?;
         for mapping in &batch.id_mappings {
             let mapping = self.id_mapping_kept(mapping)?;
             self.id_write(&mapping)?;
-            self.origin_id_mapping_write(&mapping)?;
         }
         for job in &batch.schedules {
             self.schedule_write(job)?;
-            self.origin_schedule_write(job)?;
         }
         if let Some(completion) = &batch.completes {
             self.schedule_complete_held(completion)?;
@@ -728,6 +729,30 @@ impl Txn<'_> {
             self.write_dirty_heads_for_batch(result.commit_seq, batch, &rows)?;
         }
         Ok(result)
+    }
+
+    /// Keeps, before a local write first stands on a synced row, the row the deployment last
+    /// accepted for it, which the write is about to replace.
+    fn origin_bases_capture(
+        &self,
+        batch: &WriteBatch,
+        rows: &BatchRows<'_>,
+    ) -> Result<(), StorageError> {
+        let written = batch
+            .doc_writes
+            .iter()
+            .filter(|write| !rows.fresh(&write.table, &write.id))
+            .map(|write| (&write.table, &write.id))
+            .chain(
+                batch
+                    .deletes
+                    .iter()
+                    .map(|delete| (&delete.table, &delete.id)),
+            );
+        for (table, id) in written {
+            self.origin_base_capture(table, id)?;
+        }
+        Ok(())
     }
 
     pub(super) fn doc_write(

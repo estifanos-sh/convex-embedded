@@ -2,17 +2,17 @@ use std::ops::Bound;
 
 use crate::fields::Prefix;
 use crate::keyspace::bootstrap::CopyState;
+use crate::keyspace::counts::Count;
+use crate::keyspace::key::Fields;
 use crate::keyspace::record::{Record, Values};
 use crate::keyspace::replicas::ReplicaRecord;
 use crate::keyspace::table::Table;
 use crate::keyspace::Keys;
 use crate::store::{
-    origin_record_check, MigrationStep, OriginCursor, OriginRecord, StorageError, Txn,
-    ORIGIN_FLAG_DISCARDED, ORIGIN_FLAG_QUARANTINED,
+    origin_record_check, MigrationStep, OriginCursor, StorageError, Txn, IDENTITY_STATE_META,
 };
-use crate::types::{Origin, OriginKind};
 
-/// Entries the field copy reads from the engine at once, between checks of its step's bytes.
+/// Entries the table copy reads from the engine at once, between checks of its step's bytes.
 const COPY_PAGE: usize = 64;
 
 /// Where the replica copy resumes: past the identity whose replica it copied last.
@@ -49,8 +49,11 @@ impl Txn<'_> {
     ) -> Result<MigrationStep, StorageError> {
         match self.candidate_copy_state_read()? {
             Some(CopyState::Origins | CopyState::Complete) => {}
-            Some(CopyState::Fields) => {
-                return self.candidate_fields_copy_step(source_generation, candidate_generation)
+            Some(CopyState::Tables) => {
+                return self.candidate_tables_copy_step(source_generation, candidate_generation)
+            }
+            Some(CopyState::Holds) => {
+                return self.candidate_holds_copy_step(source_generation, candidate_generation)
             }
             _ => return self.candidate_replicas_copy_step(source_generation, candidate_generation),
         }
@@ -94,7 +97,6 @@ impl Txn<'_> {
         self.atomic(|| {
             for record in &page {
                 self.origin_record_write(candidate_generation, record)?;
-                self.candidate_blob_hold(candidate_generation, record)?;
             }
             self.write_bootstrap(
                 crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY,
@@ -105,32 +107,6 @@ impl Txn<'_> {
             done: false,
             records,
         })
-    }
-
-    /// Holds the bytes a copied file names for the candidate, in the commit that copies its
-    /// record, so a delete in the source generation before activation never drops them.
-    fn candidate_blob_hold(
-        &self,
-        candidate_generation: i64,
-        record: &OriginRecord,
-    ) -> Result<(), StorageError> {
-        if record.kind != OriginKind::Blob as i64
-            || record.flags & (ORIGIN_FLAG_QUARANTINED | ORIGIN_FLAG_DISCARDED) != 0
-        {
-            return Ok(());
-        }
-        let Origin::Blob { metadata, .. } = Origin::decode(record.kind, &record.payload)? else {
-            return Ok(());
-        };
-        let sha256 = value::Hex::array::<32>(&metadata.sha256).ok_or_else(|| {
-            StorageError::IncompatibleStore("a copied file names no digest".to_owned())
-        })?;
-        self.file_hold(
-            candidate_generation,
-            &record.identity_key,
-            &metadata.storage_id,
-            &sha256,
-        )
     }
 
     fn candidate_copy_phase_advance(
@@ -172,7 +148,7 @@ impl Txn<'_> {
         let cursor = self.candidate_replica_cursor_read()?;
         let page = self.candidate_replicas_read(&cursor.identity_key)?;
         let Some(last) = page.last() else {
-            return self.candidate_copy_phase_advance(CopyState::Fields);
+            return self.candidate_copy_phase_advance(CopyState::Tables);
         };
         let next = ReplicaCursor {
             identity_key: last.identity_key.clone(),
@@ -192,11 +168,10 @@ impl Txn<'_> {
         })
     }
 
-    /// Copies one step of the source generation's field store into the candidate, entry for entry:
-    /// a field's keys name its partition, table, row and field by ordinals every generation shares,
-    /// so only the generation in front changes. The cursor is the table's place in
-    /// [`Table::FIELDS`] and the last key copied.
-    fn candidate_fields_copy_step(
+    /// Copies one step of the tables a candidate carries from the source generation, entry for
+    /// entry ([`Table::CARRIED`]): only the generation in front of a key changes. The cursor is
+    /// the table's place in that list and the last key copied.
+    fn candidate_tables_copy_step(
         &self,
         source_generation: i64,
         candidate_generation: i64,
@@ -211,7 +186,7 @@ impl Txn<'_> {
         let budget = self.driver.step_bytes();
         let mut copied: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut bytes = 0;
-        while let Some(table) = Table::FIELDS.get(at) {
+        while let Some(table) = Table::CARRIED.get(at) {
             let from = Keys::table_at(*table, source_generation).into_bytes();
             let to = Keys::table_at(*table, candidate_generation).into_bytes();
             let end = Prefix::end(&from);
@@ -235,16 +210,20 @@ impl Txn<'_> {
             };
             after = Some(last.clone());
             for (key, value) in page {
+                let rest = key.get(from.len()..).unwrap_or_default();
+                if !carried(*table, rest)? {
+                    continue;
+                }
                 bytes += key.len() + value.len();
                 let mut moved = to.clone();
-                moved.extend_from_slice(key.get(from.len()..).unwrap_or_default());
+                moved.extend_from_slice(rest);
                 copied.push((moved, value));
             }
             if bytes >= budget {
                 break;
             }
         }
-        let Some(table) = u8::try_from(at).ok().filter(|_| at < Table::FIELDS.len()) else {
+        let Some(table) = u8::try_from(at).ok().filter(|_| at < Table::CARRIED.len()) else {
             return self.atomic(|| {
                 self.driver.keys(&mut |keys| {
                     for (key, value) in std::mem::take(&mut copied) {
@@ -252,7 +231,7 @@ impl Txn<'_> {
                     }
                     Ok(())
                 })?;
-                self.candidate_copy_phase_advance(CopyState::Origins)
+                self.candidate_copy_phase_advance(CopyState::Holds)
             });
         };
         let mut next = vec![table];
@@ -270,6 +249,61 @@ impl Txn<'_> {
         Ok(MigrationStep {
             done: false,
             records,
+        })
+    }
+
+    /// Holds for the candidate, a step's bytes of them at a time, the bytes of every file the
+    /// source generation holds: its stored files, and those a deleted file's pending upload
+    /// keeps. The cursor is the last hold's identity and storage id.
+    fn candidate_holds_copy_step(
+        &self,
+        source_generation: i64,
+        candidate_generation: i64,
+    ) -> Result<MigrationStep, StorageError> {
+        let after = self
+            .bootstrap_read(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+            .map(|bytes| -> Result<(String, String), StorageError> {
+                let mut values = Values::new(&bytes);
+                let cursor = (values.text()?, values.text()?);
+                values.end()?;
+                Ok(cursor)
+            })
+            .transpose()?;
+        let budget = self.driver.step_bytes();
+        let page = self.driver.keys(&mut |keys| {
+            let held = keys.holds_page(
+                source_generation,
+                None,
+                after
+                    .as_ref()
+                    .map(|(identity, storage_id)| (identity.as_str(), storage_id.as_str())),
+                budget,
+            )?;
+            let mut page = Vec::with_capacity(held.len());
+            for (identity, storage_id) in held {
+                let sha256 = keys.hold_read(source_generation, &identity, &storage_id)?;
+                page.push((identity, storage_id, sha256));
+            }
+            Ok(page)
+        })?;
+        let Some((identity, storage_id, _)) = page.last() else {
+            return self.candidate_copy_phase_advance(CopyState::Origins);
+        };
+        let next = Record::default()
+            .text(identity)
+            .text(storage_id)
+            .into_bytes();
+        self.atomic(|| {
+            for (identity, storage_id, sha256) in &page {
+                if let Some(sha256) = sha256 {
+                    self.file_hold(candidate_generation, identity, storage_id, sha256)?;
+                }
+            }
+            self.write_bootstrap(crate::keyspace::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &next)
+        })?;
+        Ok(MigrationStep {
+            done: false,
+            records: page.len(),
         })
     }
 
@@ -330,4 +364,21 @@ impl Txn<'_> {
             .transpose()?
             .unwrap_or_default())
     }
+}
+
+/// Whether an entry of `table`, keyed `rest` past the table's prefix, is one a candidate carries:
+/// every entry of a carried table, but of `Counts` only a partition's upload count (its
+/// envelope count comes back with the envelopes its origin records rebuild), and of `Meta` only
+/// the identity state (the candidate writes its own schema).
+fn carried(table: Table, rest: &[u8]) -> Result<bool, StorageError> {
+    let name = |rest: &[u8]| -> Result<String, StorageError> {
+        let mut fields = Fields::new(rest, 0);
+        fields.ordinal()?;
+        fields.text()
+    };
+    Ok(match table {
+        Table::Counts => name(rest)? == Count::Uploads.name(),
+        Table::Meta => name(rest)? == IDENTITY_STATE_META,
+        _ => true,
+    })
 }

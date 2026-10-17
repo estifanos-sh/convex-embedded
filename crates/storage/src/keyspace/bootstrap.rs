@@ -57,23 +57,24 @@ macro_rules! states {
 }
 
 states! {
-    /// Where a candidate's copy stands: its replicas, its collaborative fields, then its origin
-    /// records.
+    /// Where a candidate's copy stands: its replicas, the tables it carries, the holds on the
+    /// files they name, then its origin records.
     CopyState {
         Pending = "pending",
         Replicas = "replicas",
-        Fields = "fields",
+        Tables = "tables",
+        Holds = "holds",
         Origins = "origins",
         Complete = "complete",
     }
 }
 
 states! {
-    /// Where a candidate's materialization stands: its origin records, then its device rows.
+    /// Where a candidate's materialization stands: its origin records, then its documents.
     MaterializeState {
         Pending = "pending",
         Running = "running",
-        Devices = "devices",
+        Documents = "documents",
         Complete = "complete",
     }
 }

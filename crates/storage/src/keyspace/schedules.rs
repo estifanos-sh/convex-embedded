@@ -142,6 +142,20 @@ impl Keys<'_> {
         Ok(())
     }
 
+    pub(crate) fn schedule_delete(
+        &mut self,
+        identity: &str,
+        job_id: &str,
+    ) -> Result<(), StorageError> {
+        let Some(job) = self.schedule_read(identity, job_id)? else {
+            return Ok(());
+        };
+        self.schedule_index(identity, &job, false)?;
+        let key = self.schedule_key(identity, job_id);
+        self.delete(key?);
+        Ok(())
+    }
+
     /// Moves the job from `expected` to `state` at `now_ms`, failed with `error`, answering the job as written, or
     /// `None` when it is not in `expected`.
     pub(crate) fn schedule_transition(

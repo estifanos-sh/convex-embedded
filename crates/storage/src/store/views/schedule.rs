@@ -12,12 +12,8 @@ const TRANSIENT: &str = "Transient error while executing action";
 
 impl Schedule<'_> {
     pub fn write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                txn.schedule_write(job)?;
-                txn.origin_schedule_write(job)
-            })
-        })
+        self.store
+            .read(|txn| txn.atomic(|| txn.schedule_write(job)))
     }
 
     /// When the next lease with `local` takes a job: the earliest due time of a pending job or of
@@ -95,8 +91,7 @@ impl Lease<'_> {
             txn.atomic(|| {
                 let identity = txn.identity_key.read();
                 let owner = txn.store().owner();
-                let (failed, leased) = txn.driver.keys(&mut |keys| {
-                    let mut failed = Vec::new();
+                txn.driver.keys(&mut |keys| {
                     for job in keys.schedule_orphaned(&identity, owner, local)? {
                         if job.kind == ScheduledFunctionKind::Action {
                             let job = ScheduledJob {
@@ -106,13 +101,12 @@ impl Lease<'_> {
                                 ..job
                             };
                             keys.schedule_write(&identity, &job)?;
-                            failed.push(job);
                         }
                     }
                     let Some(candidate) =
                         keys.schedule_leasable(&identity, now_ms, owner, local)?
                     else {
-                        return Ok((failed, None));
+                        return Ok(None);
                     };
                     let updated = ScheduledJob {
                         state: ScheduledState::Running {
@@ -122,12 +116,8 @@ impl Lease<'_> {
                         ..candidate
                     };
                     keys.schedule_write(&identity, &updated)?;
-                    Ok((failed, Some(updated)))
-                })?;
-                for job in failed.iter().chain(&leased) {
-                    txn.origin_schedule_write(job)?;
-                }
-                Ok(leased)
+                    Ok(Some(updated))
+                })
             })
         })
     }

@@ -1,7 +1,6 @@
 use super::{scoped, subviews};
 use crate::store::{
-    IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLeaseWrite,
-    UploadReceipt,
+    IdMapping, IdMappingContent, PendingUpload, StorageError, UploadLeaseWrite, UploadReceipt,
 };
 
 scoped! { Upload, Lease, Receipt }
@@ -85,11 +84,8 @@ impl Upload<'_> {
                         updated_time: now_ms,
                     };
                     txn.id_write(&mapping)?;
-                    txn.origin_id_mapping_write(&mapping)?;
-                    txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())?;
                     if deleted {
                         txn.file_release_here(local_storage_id)?;
-                        txn.origin_delete(OriginKind::Blob, local_storage_id.as_bytes())?;
                     }
                 }
                 Ok(completed)
@@ -108,9 +104,6 @@ impl Upload<'_> {
                 let held = txn
                     .driver
                     .keys(&mut |keys| keys.upload_complete(&identity, local_storage_id, owner))?;
-                if held {
-                    txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())?;
-                }
                 Ok(held)
             })
         })
