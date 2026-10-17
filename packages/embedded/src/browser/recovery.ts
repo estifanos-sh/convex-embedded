@@ -4,9 +4,12 @@ import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
 import type { Worker } from "./runtime";
 
-/** How long a socket under a held lane may stay silent before it is closed and reconnected. */
+/**
+ * How long a socket under a held lane may stay silent before it is closed and reconnected. A
+ * half-open socket raises no event: Convex's client closes one silent for 60 s the same way
+ * (`serverInactivityThreshold`), and the deployment pings an idle socket every 15 s.
+ */
 export const RECOVERY_IDLE_MS = 20_000;
-export const RECOVERY_POLL_MS = 1_000;
 
 export type RecoveryLane = "pull" | "remote-start" | "wal-write";
 
@@ -15,9 +18,9 @@ interface Lane {
   reconnected: boolean;
 }
 
-type Interval = ReturnType<typeof setInterval>;
+type Timeout = ReturnType<typeof setTimeout>;
 
-type RecoveryState = { kind: "idle" } | { kind: "armed"; poll: Interval } | { kind: "closed" };
+type RecoveryState = { kind: "idle" } | { kind: "armed"; silence: Timeout } | { kind: "closed" };
 
 const LANES: readonly RecoveryLane[] = ["pull", "remote-start", "wal-write"];
 
@@ -50,9 +53,10 @@ function trapped(event: unknown): Error | undefined {
 }
 
 /**
- * One store instance's supervisor. `idle` holds no lane; `armed` polls while any lane is held,
- * and closes a socket silent under a hosted lane once, so the actor reconnects: a retry, whose
- * outcome is the same whenever it runs. Elapsed time never ends the instance. Only an event does:
+ * One store instance's supervisor. `idle` holds no lane; `armed` holds one timer, due when the
+ * socket will have been silent for the idle interval, while any lane is held, and closes a
+ * socket silent under a hosted lane once, so the actor reconnects: a retry, whose outcome is the
+ * same whenever it runs, and the one timer it keeps, since a silent socket has no event. Elapsed time never ends the instance. Only an event does:
  * a trap on the worker global, a thread's `error` or `messageerror`, which fail the page's local
  * connection, abandon the instance through `abandon` and close the recovery. A store slow by
  * any amount is waited for, and one that stops with no event (a deadlock) hangs, as a page's own
@@ -119,9 +123,7 @@ export class Recovery {
     if (this.state.kind === "closed" || this.lanes[lane] !== undefined) return () => undefined;
     const held: Lane = { reconnected: false };
     this.lanes[lane] = held;
-    if (this.state.kind === "idle") {
-      this.state = { kind: "armed", poll: setInterval(() => this.check(), RECOVERY_POLL_MS) };
-    }
+    if (this.state.kind === "idle") this.state = { kind: "armed", silence: this.silence() };
     return () => {
       if (this.lanes[lane] !== held) return;
       this.lanes[lane] = undefined;
@@ -167,7 +169,7 @@ export class Recovery {
 
   close(): void {
     if (this.state.kind === "closed") return;
-    if (this.state.kind !== "idle") clearInterval(this.state.poll);
+    if (this.state.kind !== "idle") clearTimeout(this.state.silence);
     this.state = { kind: "closed" };
     for (const lane of LANES) this.lanes[lane] = undefined;
     this.unwatch();
@@ -186,24 +188,34 @@ export class Recovery {
     this.abandon(error);
   }
 
-  /** Stops polling once no lane is held; a suspicion with no lane left has nothing to retry. */
+  /** Disarms once no lane is held; a suspicion with no lane left has nothing to retry. */
   private settle(): void {
     if (this.state.kind === "idle" || this.state.kind === "closed") return;
     if (LANES.some((lane) => this.lanes[lane] !== undefined)) return;
-    clearInterval(this.state.poll);
+    clearTimeout(this.state.silence);
     this.state = { kind: "idle" };
   }
 
-  /** Closes a socket silent for the idle interval under a held hosted lane, once per hold. */
+  /** The timer due once the socket, active last at `lastTransportActivityAt`, is silent too long. */
+  private silence(): Timeout {
+    const silent = getTimerTime() - this.lastTransportActivityAt;
+    return setTimeout(() => this.check(), Math.max(0, RECOVERY_IDLE_MS - silent));
+  }
+
+  /**
+   * Closes a socket silent for the idle interval under a held hosted lane, once per hold, and
+   * arms again for the silence still to come.
+   */
   private check(): void {
     if (this.state.kind !== "armed") return;
-    if (getTimerTime() - this.lastTransportActivityAt < RECOVERY_IDLE_MS) return;
-    for (const lane of LANES) {
-      const held = this.lanes[lane];
-      if (held === undefined || lane === "wal-write" || held.reconnected) continue;
-      this.reconnect(held);
-      return;
+    if (getTimerTime() - this.lastTransportActivityAt >= RECOVERY_IDLE_MS) {
+      const held = LANES.map((lane) => (lane === "wal-write" ? undefined : this.lanes[lane])).find(
+        (lane) => lane !== undefined && !lane.reconnected,
+      );
+      if (held !== undefined) this.reconnect(held);
+      this.active();
     }
+    this.state = { kind: "armed", silence: this.silence() };
   }
 
   /**
