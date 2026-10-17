@@ -239,6 +239,11 @@ export default defineSchema({
     needs: v.number(),
     /** The release point its push moved its replica's to, which the batch placing it collects below. */
     released: v.optional(v.number()),
+    /**
+     * A text record's: the ids its edits name, an insert's origins and a delete range's ends, each
+     * once (`Named`). A tombstone any of them names is never dropped while the record waits.
+     */
+    named: v.optional(v.array(v.object({ writer: v.string(), clock: v.number() }))),
   })
     .index("by_field", ["field"])
     .index("by_field_and_needs", ["field", "needs"])
@@ -342,19 +347,6 @@ export default defineSchema({
   })
     .index("by_writer_and_field", ["writer", "field"])
     .index("by_field_and_seq", ["field", "seq"]),
-  /**
-   * The ids a queued text record names (architecture v2 §8.2 rule 2): an insert's origins and a
-   * delete range's ends, one row each, written when the record is queued and deleted when it is
-   * placed. A tombstone any of them names is never dropped while the record waits.
-   */
-  named: defineTable({
-    field: v.string(),
-    writer: v.string(),
-    clock: v.number(),
-    record: v.id("records"),
-  })
-    .index("by_field_and_writer_and_clock", ["field", "writer", "clock"])
-    .index("by_record", ["record"]),
   /**
    * The writers a replica's root has pushed as, each beside the one it succeeded (`prior`): a
    * reclaim gives the replica a fresh writer under the same root (§P6), which takes every run and

@@ -30,7 +30,6 @@ import { Base } from "../../src/component/sequenced/base";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Folds } from "../../src/component/sequenced/folds";
 import { Ids } from "../../src/component/sequenced/ids";
-import { Named } from "../../src/component/sequenced/named";
 import { Place } from "../../src/component/sequenced/place";
 import { Floors } from "../../src/component/sequenced/floors";
 import { Sweeps } from "../../src/component/sequenced/sweeps";
@@ -427,14 +426,13 @@ export class Simulation {
         changes: Bytes.buffer(write.changes),
         ...(write.pin === undefined ? {} : { pin: write.pin }),
       });
-      if (write.pin !== undefined)
-        await new Named(ctx.db).file(write.field, id, Bytes.buffer(write.changes));
       await ctx.db.insert("queue", {
         field: write.field,
         record: id,
         hex: device.writer.hex,
         counter: rec.counter,
         needs: write.needs,
+        ...(write.named === undefined || write.named.length === 0 ? {} : { named: write.named }),
       });
     }
     this.pushes += 1;

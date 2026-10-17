@@ -34,7 +34,6 @@ import { Hosted } from "./sequenced/hosted";
 import { Insertions, Lineage } from "./sequenced/lineage";
 import { Log } from "./sequenced/log";
 import { Rows } from "./sequenced/rows";
-import { Named } from "./sequenced/named";
 import { Owns } from "./sequenced/owns";
 import { Pins, pinAnswerValidator, pinValidator } from "./sequenced/pins";
 import { placeValidator, Rendered } from "./sequenced/rendered";
@@ -284,8 +283,6 @@ export const enqueue = mutation({
         ...(queued.fixes === undefined ? {} : { fixes: queued.fixes }),
         ...(queued.pin === undefined ? {} : { pin: queued.pin }),
       });
-      if (queued.pin !== undefined)
-        await new Named(ctx.db).file(queued.field, record, Bytes.buffer(queued.changes));
       await ctx.db.insert("queue", {
         field: queued.field,
         record,
@@ -293,6 +290,7 @@ export const enqueue = mutation({
         counter: replicas.record.counter,
         needs: queued.needs,
         ...(at === 0 && released !== undefined ? { released } : {}),
+        ...(queued.named === undefined || queued.named.length === 0 ? {} : { named: queued.named }),
       });
     });
     const jobs =

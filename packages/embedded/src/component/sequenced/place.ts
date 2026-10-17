@@ -56,7 +56,6 @@ export class Place {
       head,
       waiting.map(({ record }) => record.writer),
     );
-    const named = new Named(this.ctx.db);
     const rows: Row[] = [];
     let seq = doc.seq;
     // The batch's log page is one document: a record whose row would carry it past Convex's
@@ -81,7 +80,6 @@ export class Place {
         seq,
       });
       await this.ctx.db.delete(entry);
-      await named.unfile(record._id);
     }
     if (rows.length === 0) return;
     const floors = await new Floors(this.ctx.db).row(doc.field);
@@ -97,7 +95,7 @@ export class Place {
       Drops.expire(text, floor);
       return Drops.due(text, floor);
     });
-    const free = await named.free(doc.field, due);
+    const free = await Named.free(this.ctx.db, doc.field, due);
     // As many of the runs due as the page has room for: the rest drop in a later batch.
     const room = LIMITS.documentBytes - bytes;
     let count = free.length;

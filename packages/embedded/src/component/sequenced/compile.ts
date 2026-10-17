@@ -21,6 +21,7 @@ import type { Based } from "./answers";
 import { Composite } from "./composite";
 import { Frame } from "./frame";
 import { Bytes } from "./bytes";
+import { type Name, Named } from "./named";
 
 /** The run's write of one field, and the `B` it read there. */
 export interface Written {
@@ -44,12 +45,15 @@ export interface Queued {
   /** A text's: its writer's pin when the record was authored (`Based.pin`). */
   readonly pin?: number | undefined;
   readonly needs: number;
+  /** A text's: the ids its edits name, which no drop takes while it is queued (`Named`). */
+  readonly named?: Name[] | undefined;
 }
 
-/** A field's compiled edits as its row holds them, and how many commands they are. */
+/** A field's compiled edits, as its row holds them, and how many commands they are. */
 interface Bytes2 {
   readonly count: number;
   readonly changes: Uint8Array;
+  readonly edits: readonly Edit2[];
 }
 
 /** How a record's run decided it, and the writes the sequencer is to place. */
@@ -133,7 +137,7 @@ export class Compile {
       return {
         outcome: "merge",
         queued: authored.map(({ write, bytes }) =>
-          Compile.#queued(write, carried.get(write.field)?.clock ?? 0, bytes.changes),
+          Compile.#queued(write, carried.get(write.field)?.clock ?? 0, bytes),
         ),
       };
     const head = Writer.head(writer, record.counter);
@@ -144,7 +148,7 @@ export class Compile {
           Compile.#queued(
             write,
             0,
-            bytes.count === 0 ? resolvedBytes([]) : (await compile(write, head, 0)).changes,
+            bytes.count === 0 ? Compile.#text([]) : await compile(write, head, 0),
           ),
         );
     const run = new Set(writes.map((write) => write.field));
@@ -162,7 +166,7 @@ export class Compile {
   }
 
   static #text(this: void, edits: readonly Edit2[]): Bytes2 {
-    return { count: edits.length, changes: resolvedBytes(edits) };
+    return { count: edits.length, changes: resolvedBytes(edits), edits };
   }
 
   /**
@@ -304,12 +308,13 @@ export class Compile {
       });
   }
 
-  static #queued(this: void, write: Written, clock: number, changes: Uint8Array): Queued {
+  static #queued(this: void, write: Written, clock: number, compiled: Bytes2): Queued {
     return {
       field: write.field,
       base: write.base.base,
       clock,
-      changes,
+      changes: compiled.changes,
+      ...(write.base.text === undefined ? {} : { named: Named.of(compiled.edits) }),
       removed: "",
       fixes: write.base.fixes,
       pin: write.base.pin,
