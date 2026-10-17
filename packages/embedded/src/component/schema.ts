@@ -29,6 +29,8 @@ export default defineSchema({
     prior: v.number(),
     /** Log rows collected. */
     dropped: v.number(),
+    /** A text's floor at which its last batch left no tombstone a drop or purge may take. */
+    swept: v.optional(v.number()),
     /**
      * The stored pages a `B` at its head reads whole: a text's view pages, any other kind's every
      * page its tops reach.

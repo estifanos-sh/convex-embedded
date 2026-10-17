@@ -9,9 +9,10 @@ import type { Text } from "../../sequence/v2/text";
  * dropped: an entry of its own takes it out
  * of every view at its seq, and a record standing below reads through it (FIX 2). A dropped run is
  * purged once the floor has passed its drop and its `named` watermark, unless an override carries
- * it or names it (FIX 3): its children take its place, and it leaves. A run the floor has not
- * passed costs a descent each time it is passed over, so the runs retained, which the floor keeps
- * few (§8.2), bound the work.
+ * it or names it (FIX 3): its children take its place, and it leaves. A walk passes over every
+ * run the floor has not passed, so a batch walks only when its floor moved past the one its head
+ * was swept at (`heads.swept`), and the runs retained then, which the floor keeps few (§8.2), bound
+ * the work.
  */
 /**
  * A run a drop may take, and the gap before it a queued insert may read through: from the visible
@@ -102,7 +103,10 @@ export class Drops {
     for (const [first, len] of runs) Collect.drop(text.order, first, len, seq);
   }
 
-  /** Purge the dropped runs the floor has passed that no override holds; answers how many. */
+  /**
+   * Purge the dropped runs the floor has passed that no override holds; answers how many such
+   * runs stay, held by an override or named past the floor.
+   */
   static purge(this: void, text: Text, floor: number): number {
     const order = text.order;
     const held: Id[] = [];
@@ -114,24 +118,28 @@ export class Drops {
     // A writer's frame reaches down to its overrides' floors, below the field's floor for a writer
     // that stood below it (§8.3): a run dropped past the lowest of them may still be read through.
     const reach = Math.min(floor, ...text.overrides.map((override) => override.pin));
-    let purged = 0;
+    let stays = 0;
     let at = 0;
     for (;;) {
       const found = order.find(
         at,
         order.total,
         (summary) => summary.undropped < summary.total,
-        (run) =>
-          run.dropped !== undefined && run.dropped <= reach && run.named <= floor && !holds(run),
+        (run) => run.dropped !== undefined && run.dropped <= floor,
         true,
       );
       if (found === undefined) break;
       const spot = order.seek(found);
       if (spot === undefined) break;
-      Collect.purge(order, spot.id, spot.run.len);
-      purged += 1;
-      at = found;
+      const { run } = spot;
+      if ((run.dropped ?? floor) <= reach && run.named <= floor && !holds(run)) {
+        Collect.purge(order, spot.id, run.len);
+        at = found;
+      } else {
+        stays += 1;
+        at = found + run.len;
+      }
     }
-    return purged;
+    return stays;
   }
 }

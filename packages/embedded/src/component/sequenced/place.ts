@@ -91,9 +91,12 @@ export class Place {
       kept,
       meter,
     );
+    // A field swept at its floor holds nothing a drop or purge may take until the floor moves:
+    // every later delete lands past the floor, and every later drop too.
+    const swept = doc.swept === floor;
     const due = await head.run((text) => {
       Drops.expire(text, floor);
-      return Drops.due(text, floor);
+      return swept ? [] : Drops.due(text, floor);
     });
     const free = await Named.free(this.ctx.db, doc.field, due);
     // As many of the runs due as the page has room for: the rest drop in a later batch.
@@ -109,8 +112,9 @@ export class Place {
       const at = seq;
       rows.push(Rows.dropped(at, [new Op([], { kind: "drop", runs: dropped })]));
     }
-    await head.run((text) => Drops.purge(text, floor));
-    await this.#publish(doc, head, { seq, rows });
+    const held = swept ? 0 : await head.run((text) => Drops.purge(text, floor));
+    const left = dropped.length < due.length || held > 0;
+    await this.#publish(doc, head, { seq, rows }, left ? undefined : floor);
     if (floor > kept) {
       await Floors.move(this.ctx.db, doc.field, floor, floors);
       await Sweeps.wake(this.ctx, doc.field, floor);
@@ -238,7 +242,7 @@ export class Place {
   }
 
   /** Write the version the placements reached: its rows, its root, its log page and the head. */
-  async #publish(doc: Head, head: Descent, { seq, rows }: Placed): Promise<void> {
+  async #publish(doc: Head, head: Descent, { seq, rows }: Placed, swept?: number): Promise<void> {
     if (rows.length === 0) return;
     const db = this.ctx.db;
     const store = head.store;
@@ -261,6 +265,7 @@ export class Place {
       roots: Bytes.buffer(encodeRoots(roots)),
       tracks: Tracks.encode(held),
       pages,
+      ...(swept === undefined ? {} : { swept }),
     });
     if (doc.search !== undefined)
       await new Search(this.ctx).write(doc.search, await head.run((read) => read.render()));
