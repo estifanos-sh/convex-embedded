@@ -841,6 +841,7 @@ impl Composite {
             }
             Err(error) => return Err(engine(error)),
         };
+        field.rehash();
         if field.root(&mut Hashes::default()).map_err(engine)? != root {
             prefix.clear(next, staged);
             return Ok(Err("the snapshot's root".to_owned()));

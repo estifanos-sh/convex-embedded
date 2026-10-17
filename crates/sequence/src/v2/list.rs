@@ -574,6 +574,23 @@ impl List {
         self.stale.insert(*item);
     }
 
+    /// Forgets the digests its pages claimed and every leaf they hold, so the next root rebuilds
+    /// each item's leaf and hashes what the list holds.
+    pub fn rehash(&mut self) {
+        for at in 0..self.lists.len() {
+            self.lists[at].view.rehash();
+        }
+        let mut items = Vec::new();
+        for sibling in self.siblings() {
+            sibling.view.each(&mut |leaf| {
+                if let Some(item) = Id::decode(&leaf.key) {
+                    items.push(item);
+                }
+            });
+        }
+        self.stale.extend(items);
+    }
+
     /// Whether `item`'s newest placement carries a retraction's flag of its own.
     pub fn flagged(&self, item: &Id) -> Result<bool, Error> {
         Ok(self.tail(item)?.1.run.retracted().is_some())

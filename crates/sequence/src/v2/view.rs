@@ -767,6 +767,23 @@ impl View {
         digest
     }
 
+    /// Forgets every digest the view holds, so the next [`Self::digest`] hashes what it holds
+    /// rather than what the pages it was loaded from claimed: an installed snapshot's root is
+    /// checked against its content.
+    pub fn rehash(&mut self) {
+        fn forget(slot: &mut Slot) {
+            slot.digest = None;
+            if let Held::Page(block) = &mut slot.held {
+                for child in &mut Arc::make_mut(block).slots {
+                    forget(child);
+                }
+            }
+        }
+        if let Some(top) = &mut self.top {
+            forget(top);
+        }
+    }
+
     /// The tree digest, `tree(L)` of protocol §2.5, hashing whatever is not yet hashed.
     pub fn digest(&mut self, hashes: &mut Hashes) -> [u8; 32] {
         let Some(top) = &mut self.top else {

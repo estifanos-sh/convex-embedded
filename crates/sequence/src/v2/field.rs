@@ -491,6 +491,30 @@ impl Field {
         self.rooted(0, hashes)
     }
 
+    /// Forgets every digest and root its pages and directory claimed, so [`Self::root`] hashes
+    /// what it holds: an installed snapshot's root is checked against its content.
+    pub fn rehash(&mut self) {
+        for handle in 0..u32::try_from(self.nodes.len()).unwrap_or(u32::MAX) {
+            let node = self.node(handle);
+            node.dirty = true;
+            match &mut node.body {
+                Container::Text(text) => text.rehash(),
+                Container::Map(map) => map.view.rehash(),
+                Container::Set(set) => set.view.rehash(),
+                Container::List(list) => list.rehash(),
+                Container::Count(_) | Container::Cell(_) => {}
+            }
+            let Some((above, link)) = node.parent.clone() else {
+                continue;
+            };
+            match (&mut self.node(above).body, &link) {
+                (Container::Map(map), Link::Key(index)) => map.touch(*index),
+                (Container::List(list), Link::Item(item)) => list.touch(item),
+                _ => {}
+            }
+        }
+    }
+
     /// A slot's bytes for a container: `0x01 ‖ kind ‖ root`.
     fn slot(&mut self, handle: u32, hashes: &mut Hashes) -> Result<Vec<u8>, Error> {
         let root = self.rooted(handle, hashes)?;

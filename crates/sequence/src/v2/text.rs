@@ -371,6 +371,14 @@ impl Text {
         Ok(Value::Object(out))
     }
 
+    /// Forgets the digests its pages claimed, so [`Self::root`] hashes what it holds.
+    pub fn rehash(&mut self) {
+        self.view.rehash();
+        if let Some(rich) = &mut self.rich {
+            rich.view.rehash();
+        }
+    }
+
     /// The text's view root: `H(root, 0x01 ‖ tree(L))`, or a rich text's
     /// `H(root, 0x02 ‖ tree(L) ‖ tree(marks))`.
     pub fn root(&mut self, hashes: &mut Hashes) -> Result<[u8; 32], Error> {
