@@ -146,7 +146,6 @@ export class Place {
     const edits = decodeResolved(Bytes.of(record.changes));
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
     await this.#publish(doc, head, { seq, rows: [row] });
-    await Retention.wake(this.ctx, doc.field);
   }
 
   /**
@@ -190,9 +189,9 @@ export class Place {
     });
     if (placed === undefined) return undefined;
     // A hosted write reads nothing a push or a batch writes but the field's value: its floor
-    // moves by a pass of its own, past the pins its devices raised since the last placement.
+    // moves by its mutation's pass (`sequencer.write`), past the pins its devices raised since the
+    // last placement.
     await this.#publish(doc, head, { seq, rows: [placed.row] });
-    await Retention.wake(this.ctx, doc.field);
     return placed.mints;
   }
 

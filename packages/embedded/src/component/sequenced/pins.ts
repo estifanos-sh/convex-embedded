@@ -85,6 +85,7 @@ export class Pins {
     const meter = new Meter(ctx);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
     const answers: PinAnswer[] = [];
+    const released: string[] = [];
     for (const { field, seq, capability } of pins) {
       if (!(await meter.reserve(Meter.plus(Meter.STEP, PIN)))) break;
       const held = await db
@@ -95,7 +96,7 @@ export class Pins {
         if (held !== null) {
           await db.delete(held._id);
           await new Detached(ctx).wake(field);
-          await Retention.wake(ctx, field);
+          released.push(field);
         }
         answers.push(null);
         continue;
@@ -113,6 +114,7 @@ export class Pins {
       else if (seq > held.seq) await db.patch(held._id, { seq });
       answers.push(null);
     }
+    await Retention.wake(ctx, released);
     return answers;
   }
 
@@ -150,8 +152,11 @@ export class Pins {
       held.map(async (pin) => {
         await ctx.db.delete(pin._id);
         await detached.wake(pin.field);
-        await Retention.wake(ctx, pin.field);
       }),
+    );
+    await Retention.wake(
+      ctx,
+      held.map((pin) => pin.field),
     );
     return room > 0 && held.length === room;
   }

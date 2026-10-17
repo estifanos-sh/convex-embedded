@@ -265,8 +265,8 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
    * Place `waiting` at `doc`'s head, as many as `meter` leaves room for, each merged on its
    * writer's branch or as its Head; then the drops the floor allows as one entry of the
    * deployment's, the purge, one version, one log page and the head row. A hosted write's record
-   * leaves no queue entry, and moves no floor but by a pass of its own (`Retention.wake`); the
-   * pages its compile read (`pages`, by key) are not read again.
+   * leaves no queue entry, and moves no floor but by its mutation's floor pass (`sequencer.write`);
+   * the pages its compile read (`pages`, by key) are not read again.
    */
   static async place(
     this: void,
@@ -376,8 +376,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     const rope = await Rope.open(db, doc.field);
     await rope.apply(Splices.of(before, Rendered.encode(value)));
     await rope.write(seq);
-    if (hosted) await Retention.wake(ctx, doc.field);
-    else if (floor > kept) {
+    if (!hosted && floor > kept) {
       await Floors.move(db, doc.field, floor, floors);
       await Sweeps.wake(ctx, doc.field, floor);
     }

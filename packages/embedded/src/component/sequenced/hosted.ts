@@ -109,9 +109,10 @@ export class Hosted {
 
   /**
    * Place the run's write `written`, compiled against `read`, at the head: nothing when it changes
-   * nothing. A `fresh` field, one this transaction started, has no admission row to read.
+   * nothing. A `fresh` field, one this transaction started, has no admission row to read. Answers
+   * whether it placed a record.
    */
-  async write(ctx: MutationCtx, read: Based, written: Value, fresh: boolean): Promise<void> {
+  async write(ctx: MutationCtx, read: Based, written: Value, fresh: boolean): Promise<boolean> {
     const admission = fresh ? null : await this.#admission(ctx.db);
     const counter = (admission?.readyThrough ?? -1) + 1;
     const clock = admission?.clock ?? 0;
@@ -126,15 +127,16 @@ export class Hosted {
         read,
         written,
       );
-      if (minted !== undefined) await this.#admit(ctx.db, admission, counter, clock + minted);
-      return;
+      if (minted === undefined) return false;
+      await this.#admit(ctx.db, admission, counter, clock + minted);
+      return true;
     }
     const write = { field: this.field, kind: this.kind, base: read, written };
     const mint = new Mint(this.writer, clock);
     // The placement takes the pages the compile opened, every one the head's version holds.
     const { edits, pages } = await Compile.field(ctx.db, write, this.writer, mint);
     Compile.logged(false, edits);
-    if (edits.length === 0) return;
+    if (edits.length === 0) return false;
     await this.#admit(ctx.db, admission, counter, mint.clock);
     await new Batch(ctx).hosted(
       this.field,
@@ -151,5 +153,6 @@ export class Hosted {
       },
       pages,
     );
+    return true;
   }
 }

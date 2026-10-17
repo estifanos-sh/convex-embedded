@@ -68,8 +68,12 @@ interface Listed {
   page: { _id: GenericId<"notes">; length: number }[];
 }
 
-/** Notes one hosted mutation types into: each patch of a collaborative field reads index ranges. */
-const TYPED_NOTES = 25;
+/**
+ * Notes one hosted mutation types into: each patch of a collaborative field reads index ranges and
+ * runs nested component calls, so a batch stays within Convex's 4,096 ranges and its 1 s of
+ * execution even on a machine other work shares.
+ */
+const TYPED_NOTES = 10;
 
 /**
  * A hang guard: a workload that stalls past `EMBEDDED_BENCH_GUARD_MS` (default 20 minutes) fails

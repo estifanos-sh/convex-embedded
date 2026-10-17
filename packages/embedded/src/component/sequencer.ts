@@ -384,17 +384,25 @@ export const fold = mutation({
 });
 
 /**
- * The floor pass of a field of any kind (`Retention.pass`): an event that may let its floor move (a pin
- * released, a hold closed, a hosted write) on a field no queued record will move it for. A pass
- * that finds a record queued, or a floor that would not move, writes nothing to the field.
+ * The floor pass of fields of any kind (`Retention.pass`), one transaction's events that may let
+ * their floors move (pins released, a hold closed, a hosted mutation's writes) on fields no queued
+ * record will move them for. A pass that finds a record queued, or a floor that would not move,
+ * writes nothing to the field; the fields the meter leaves no room for go to a pass of their own.
  */
 export const floor = internalMutation({
-  args: { field: v.string() },
+  args: { fields: v.array(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { field }) => {
-    const doc = await new Fields(ctx.db).row(field);
-    if (doc === null) return null;
-    await new Retention(ctx).pass(doc);
+  handler: async (ctx, { fields }) => {
+    const meter = new Meter(ctx);
+    const retention = new Retention(ctx);
+    for (const [at, field] of fields.entries()) {
+      if (at > 0 && !(await meter.reserve(Meter.STEP))) {
+        await Retention.wake(ctx, fields.slice(at));
+        break;
+      }
+      const doc = await new Fields(ctx.db).row(field);
+      if (doc !== null) await retention.pass(doc);
+    }
     return null;
   },
 });
@@ -494,17 +502,20 @@ export const write = mutation({
   returns: v.null(),
   handler: async (ctx, { writes }) => {
     const fields = new Writes(ctx.db);
+    const placed: string[] = [];
     for (const { field, kind, place, base: read, written, search } of writes) {
       // A field the mutation's insert starts is named by the row's fresh id: no head exists yet.
       if (read === undefined) await fields.start(field, kind, place, search);
       else if (read.token === "") await fields.fresh(field, kind, place, search);
-      await new Hosted(field, kind).write(
+      const wrote = await new Hosted(field, kind).write(
         ctx,
         read ?? Base.empty(kind),
         written,
         read === undefined,
       );
+      if (wrote) placed.push(field);
     }
+    await Retention.wake(ctx, placed);
     return null;
   },
 });
@@ -897,7 +908,7 @@ export const close = mutation({
     if (hold === null) return null;
     await ctx.db.delete(hold._id);
     await new Detached(ctx).wake(hold.field);
-    await Retention.wake(ctx, hold.field);
+    await Retention.wake(ctx, [hold.field]);
     return null;
   },
 });

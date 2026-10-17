@@ -18,12 +18,14 @@ export class Retention {
   constructor(private readonly ctx: MutationCtx) {}
 
   /**
-   * Have `field`'s floor moved past an event that may let it pass (a pin released, a hold closed,
-   * a hosted write) by a pass of its own (`sequencer.floor`): a field only hosted writes reach has
-   * no batch to move it, since a hosted write reads neither pins nor queue.
+   * Have `fields`' floors moved past the events of one transaction that may let them pass (pins
+   * released, a hold closed, a hosted mutation's writes) by one pass of their own
+   * (`sequencer.floor`): a field only hosted writes reach has no batch to move it, since a hosted
+   * write reads neither pins nor queue.
    */
-  static async wake(this: void, ctx: MutationCtx, field: string): Promise<void> {
-    await ctx.scheduler.runAfter(0, internal.sequencer.floor, { field });
+  static async wake(this: void, ctx: MutationCtx, fields: readonly string[]): Promise<void> {
+    if (fields.length === 0) return;
+    await ctx.scheduler.runAfter(0, internal.sequencer.floor, { fields: [...fields] });
   }
 
   /**
