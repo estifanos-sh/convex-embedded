@@ -206,7 +206,10 @@ export class Push {
       if (due) {
         const short = await meter.shortfall(Meter.plus(need, Meter.plus(Meter.CALL, Meter.CALL)));
         if (short !== undefined) {
-          if (at === 0) answers.push(await this.#refuse(ctx, request, writer, pushed, push, short));
+          if (at === 0)
+            answers.push(
+              await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(short)),
+            );
           break;
         }
         if (at > folded) folded = await this.#fold(ctx, writer, records, meter, folded, at);
@@ -223,7 +226,9 @@ export class Push {
       }
       if (prepared.crossed !== undefined) {
         if (at === 0)
-          answers.push(await this.#refuse(ctx, request, writer, pushed, push, prepared.crossed));
+          answers.push(
+            await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(prepared.crossed)),
+          );
         break;
       }
       const answered = prepared.answers[at - prepared.from];
@@ -250,26 +255,16 @@ export class Push {
         Meter.SETTLE,
       );
       if (typeof limits === "string") {
-        if (at === 0) answers.push(await this.#refuse(ctx, request, writer, pushed, push, limits));
+        if (at === 0)
+          answers.push(
+            await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(limits)),
+          );
         break;
       }
       if (pushed.oversize !== undefined) {
         predicted = false;
-        const refused = await ctx.runMutation(component.sequencer.refuse, {
-          writer,
-          record: pushed.record,
-          root: replicaRoot,
-          push,
-          acked,
-          outcome: "limitExceeded",
-          error: {
-            code: "EMBEDDED_INADMISSIBLE",
-            refusal: "limitExceeded",
-            reason: Push.#bounded(Limit.arguments(PUSH, pushed.oversize)),
-          },
-          stood: [],
-        });
-        answers.push({ ...refused, rows: [] });
+        const reason = Limit.arguments(PUSH, pushed.oversize);
+        answers.push(await this.#refuse(ctx, request, writer, pushed, push, Push.#limited(reason)));
         continue;
       }
       const { args, ...rest } = pushed;
@@ -311,17 +306,10 @@ export class Push {
         predicted = false;
         const limit = await Push.#limit(meter, error);
         if (limit !== undefined && at > 0) break;
-        const refused = await ctx.runMutation(component.sequencer.refuse, {
-          writer,
-          record: pushed.record,
-          root: replicaRoot,
-          push,
-          acked,
-          outcome: limit === undefined ? "rejected" : "limitExceeded",
-          error: await Push.#refusal(ctx, error, limit),
-          stood: Reads.stood(ahead),
-        });
-        answers.push({ ...refused, rows: [] });
+        const refusal = await Push.#refusal(ctx, error, limit);
+        answers.push(
+          await this.#refuse(ctx, request, writer, pushed, push, refusal, Reads.stood(ahead)),
+        );
       }
     }
     if (answers.length < request.records.length && answers.length > folded)
@@ -352,13 +340,7 @@ export class Push {
     to: number,
   ): Promise<number> {
     const last = records[to - 1];
-    // It runs under half of what is left, which must still hold a call's load.
-    if (
-      last === undefined ||
-      (await meter.shortfall(Meter.plus(Meter.SETTLE, Meter.plus(Meter.CALL, Meter.CALL)))) !==
-        undefined
-    )
-      return from;
+    if (last === undefined || !(await Push.#halves(meter))) return from;
     const counters = records.slice(from, to).map((record) => record.counter);
     const { since } = last;
     try {
@@ -374,8 +356,9 @@ export class Push {
   }
 
   /**
-   * Refuse a call's first record `limitExceeded` for `reason`, since no fresher call would hold
-   * it; a later record that does not fit ends the call at its boundary and goes in the next.
+   * Settle a record refused with `error`: rejected, its handler having thrown on the `B` it read
+   * (`stood`), or `limitExceeded`. A call's first record past a limit is refused, since no
+   * fresher call would hold it; a later one ends the call at its boundary and goes in the next.
    */
   async #refuse(
     ctx: Ctx,
@@ -383,7 +366,8 @@ export class Push {
     writer: ArrayBuffer,
     pushed: Batch["records"][number],
     push: ReturnType<typeof Envelopes.of>,
-    reason: string,
+    error: Refused,
+    stood: ReturnType<typeof Reads.stood> = [],
   ): Promise<RecordAnswer> {
     const refused = await ctx.runMutation(this.installation.component.sequencer.refuse, {
       writer,
@@ -391,13 +375,8 @@ export class Push {
       root: request.replicaRoot,
       push,
       acked: request.acked,
-      outcome: "limitExceeded",
-      error: {
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "limitExceeded",
-        reason: Push.#bounded(reason),
-      },
-      stood: [],
+      error,
+      stood,
     });
     return { ...refused, rows: [] };
   }
@@ -415,16 +394,18 @@ export class Push {
     meter: Meter,
     caller: { identity?: string },
   ): Promise<PinAnswer[] | undefined> {
-    if (
-      (await meter.shortfall(Meter.plus(Meter.SETTLE, Meter.plus(Meter.CALL, Meter.CALL)))) !==
-      undefined
-    )
-      return undefined;
+    if (!(await Push.#halves(meter))) return undefined;
     return await ctx.runMutation(
       this.installation.component.sequencer.begin,
       { writer, pins: request.pins, ...caller },
       { transactionLimits: Push.#half(await meter.residual(Meter.SETTLE)) },
     );
+  }
+
+  /** Whether half of what the call has left, less a refusal's reserve, holds a call's load. */
+  static async #halves(this: void, meter: Meter): Promise<boolean> {
+    const load = Meter.plus(Meter.SETTLE, Meter.plus(Meter.CALL, Meter.CALL));
+    return (await meter.shortfall(load)) === undefined;
   }
 
   /** Half of each limit `left` names. */
@@ -516,14 +497,18 @@ export class Push {
       : undefined;
   }
 
+  /** A refusal `limitExceeded` for `reason`. */
+  static #limited(this: void, reason: string): Refused {
+    return {
+      code: "EMBEDDED_INADMISSIBLE",
+      refusal: "limitExceeded",
+      reason: Push.#bounded(reason),
+    };
+  }
+
   /** Why a refused record wrote nothing, as its device and a resend read it. */
   static async #refusal(ctx: Ctx, error: unknown, limit: string | undefined): Promise<Refused> {
-    if (limit !== undefined)
-      return {
-        code: "EMBEDDED_INADMISSIBLE",
-        refusal: "limitExceeded",
-        reason: Push.#bounded(limit),
-      };
+    if (limit !== undefined) return Push.#limited(limit);
     const { requestId } = await ctx.meta.getRequestMetadata();
     const disclosed = redacted(error, requestId);
     return {

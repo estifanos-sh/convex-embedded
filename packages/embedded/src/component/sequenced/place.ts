@@ -1,10 +1,10 @@
 import { encodeRoots } from "../../sequence/v2/roots";
 import type { Value } from "convex/values";
-import { decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
+import { decodeResolved, encodeEntry } from "../../sequence/op";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Mint } from "../../sequence/v2/mint";
 import { Edit as Op2Edit } from "../../sequence/v2/ops";
-import { type Id as Ident, Writer } from "../../sequence/id";
+import { Writer } from "../../sequence/id";
 import { Op } from "../../sequence/v2/ops";
 import type { Text } from "../../sequence/v2/text";
 import { Hashes } from "../../sequence/v2/view";
@@ -69,7 +69,7 @@ export class Place {
       // A record whose placement alone crosses a Convex limit is refused (D12): a Head that
       // writes nothing, which its device archives, never placed in part. A later one waits.
       if (row === undefined && at > 0) break;
-      row ??= await head.run((text) => Place.#refuse(text, record, placed));
+      row ??= Rows.refused(record, placed);
       bytes += Log.row(row);
       seq = placed;
       rows.push(row);
@@ -99,14 +99,15 @@ export class Place {
     // As many of the runs due as the page has room for: the rest drop in a later batch.
     const room = LIMITS.documentBytes - bytes;
     let count = free.length;
-    const weigh = (count: number): number => Log.row(Place.#drop(seq + 1, free.slice(0, count)));
+    const weigh = (count: number): number =>
+      Log.row(Rows.dropped(seq + 1, [new Op([], { kind: "drop", runs: free.slice(0, count) })]));
     while (count > 0 && weigh(count) > room) count = Math.floor((count * room) / weigh(count));
     const dropped = free.slice(0, count);
     if (dropped.length > 0) await head.run((text) => Drops.drop(text, dropped, seq + 1));
     if (dropped.length > 0) {
       seq += 1;
       const at = seq;
-      rows.push(Place.#drop(at, dropped));
+      rows.push(Rows.dropped(at, [new Op([], { kind: "drop", runs: dropped })]));
     }
     await head.run((text) => Drops.purge(text, floor));
     await this.#publish(doc, head, { seq, rows });
@@ -133,27 +134,6 @@ export class Place {
     }
   }
 
-  /** A drop's entry: the deployment's, taking `runs` out of every view at `seq` (§8.3). */
-  static #drop(this: void, seq: number, runs: readonly [Ident, number][]): Row {
-    const writer = Writer.deployment();
-    const entry = encodeEntry({
-      seq,
-      writer,
-      counter: 0,
-      headOf: undefined,
-      root: undefined,
-      ops: [],
-      resolved: [new Op([], { kind: "drop", runs: [...runs] })],
-    });
-    return {
-      seq,
-      base: seq - 1,
-      writer: Bytes.buffer(writer.bytes),
-      counter: 0,
-      entry: Bytes.buffer(entry),
-    };
-  }
-
   /** A hosted write's record, placed at the head in its mutation's own transaction. */
   async hosted(doc: Head, record: Placing): Promise<void> {
     const head = Descent.open(this.ctx.db, doc);
@@ -162,34 +142,6 @@ export class Place {
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
     await this.#publish(doc, head, { seq, rows: [row] });
     await Retention.wake(this.ctx, doc.field);
-  }
-
-  /**
-   * `record` refused at `seq` for crossing a Convex limit: a Head entry of its Head writer that
-   * writes nothing, so its writer's branch holds none of it and its device archives its version.
-   */
-  static #refuse(this: void, text: Text, record: Placing, seq: number): Row {
-    const writer = new Writer(Bytes.of(record.writer));
-    const author = Writer.head(writer, record.counter);
-    const entry = encodeEntry({
-      seq,
-      writer: author,
-      counter: 0,
-      headOf: { writer, counter: record.counter },
-      root: undefined,
-      ops: [],
-      resolved: [],
-    });
-    return {
-      seq,
-      base: record.base,
-      writer: Bytes.buffer(author.bytes),
-      counter: 0,
-      head: { writer: Bytes.buffer(writer.bytes), counter: record.counter },
-      changes: Bytes.buffer(resolvedBytes([])),
-      pin: record.pin ?? record.base,
-      entry: Bytes.buffer(entry),
-    };
   }
 
   /**

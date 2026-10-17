@@ -1,8 +1,9 @@
 import { EmbeddedInvariantError } from "../../lib/error";
+import { Writer } from "../../sequence/id";
 import { decodeEntry, decodeResolved, encodeEntry, resolvedBytes } from "../../sequence/op";
-import { Edit } from "../../sequence/v2/ops";
+import { Edit, type Op } from "../../sequence/v2/ops";
 import { Bytes } from "./bytes";
-import type { Row } from "./fields";
+import type { Placing, Row } from "./fields";
 
 /**
  * A text record's edits as its log row keeps them: each insert's text held once, in the entry's
@@ -21,6 +22,57 @@ export class Rows {
         }),
       ),
     );
+  }
+
+  /**
+   * `record` refused at `seq`, for crossing a Convex limit or for a row no log page can hold: a
+   * Head entry of its Head writer that writes nothing, so its writer's branch holds none of it and
+   * its device archives its version.
+   */
+  static refused(this: void, record: Placing, seq: number): Row {
+    const writer = new Writer(Bytes.of(record.writer));
+    const author = Writer.head(writer, record.counter);
+    const headOf = { writer, counter: record.counter };
+    const entry = encodeEntry({
+      seq,
+      writer: author,
+      counter: 0,
+      headOf,
+      root: undefined,
+      ops: [],
+      resolved: [],
+    });
+    return {
+      seq,
+      base: record.base,
+      writer: Bytes.buffer(author.bytes),
+      counter: 0,
+      head: { writer: Bytes.buffer(writer.bytes), counter: record.counter },
+      changes: Bytes.buffer(resolvedBytes([])),
+      pin: record.pin ?? record.base,
+      entry: Bytes.buffer(entry),
+    };
+  }
+
+  /** The deployment's entry at `seq` of `ops`, the drops the floor allows (§8.3). */
+  static dropped(this: void, seq: number, ops: readonly Op[]): Row {
+    const writer = Writer.deployment();
+    const entry = encodeEntry({
+      seq,
+      writer,
+      counter: 0,
+      headOf: undefined,
+      root: undefined,
+      ops: [],
+      resolved: [...ops],
+    });
+    return {
+      seq,
+      base: seq - 1,
+      writer: Bytes.buffer(writer.bytes),
+      counter: 0,
+      entry: Bytes.buffer(entry),
+    };
   }
 
   /** `rows`, a batch's, its last entry carrying the field's root `root` after it. */

@@ -746,13 +746,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           acked: number;
-          error?: {
+          error: {
             code: "EMBEDDED_REJECTED" | "EMBEDDED_INADMISSIBLE";
             data?: any;
             reason?: string;
             refusal?: "limitExceeded";
           };
-          outcome: "rejected" | "limitExceeded";
           push: {
             args: any;
             deployment: string;
@@ -770,6 +769,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             uploads: any;
           };
           record: ArrayBuffer;
+          root: string;
           stood: Array<{ field: string; needs: number }>;
           writer: ArrayBuffer;
         },

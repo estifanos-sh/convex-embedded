@@ -316,15 +316,15 @@ export const refuse = mutation({
     root: v.string(),
     push: envelopeValidator,
     acked: v.number(),
-    outcome: v.union(v.literal("rejected"), v.literal("limitExceeded")),
-    error: v.optional(errorValidator),
+    error: errorValidator,
     stood: stoodValidator,
   },
   returns: answerValidator,
   handler: async (ctx, args) => {
     await Tops.stood(ctx.db, args.stood);
     const replicas = await Replicas.open(ctx.db, Secret.open(ctx.db), args);
-    return replicas.answer() ?? (await replicas.settle(args.outcome, undefined, args.error));
+    const outcome = args.error.code === "EMBEDDED_REJECTED" ? "rejected" : "limitExceeded";
+    return replicas.answer() ?? (await replicas.settle(outcome, undefined, args.error));
   },
 });
 
