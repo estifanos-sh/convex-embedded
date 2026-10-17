@@ -32,11 +32,8 @@ import {
   type LockManagerLike,
   type Message,
   type Term,
-  type Timer,
 } from "./protocol";
 import { Once } from "../../lib/once";
-
-const SEEK_PROBE_MS = 1_000;
 
 export interface WorkerGlobalLike {
   close?: () => void;
@@ -100,12 +97,10 @@ export class Coordinator {
   private leased: Promise<void> | undefined;
   private highest: Term | undefined;
   private answered = false;
-  /** The one `seek` a worker that has heard no term sends on the control channel. */
-  private probe: Timer | undefined;
   private control: Peer | undefined;
   /** This worker's pair with its leader. */
   private inbox: Peer | undefined;
-  /** The door a leader listens on for `seek` and `attach`. */
+  /** The door a leader listens on for `attach`. */
   private door: Peer | undefined;
   private promotion: Promise<void> | undefined;
   private reopening: Promise<void> | undefined;
@@ -484,7 +479,6 @@ export class Coordinator {
     // `accept` failed a newer term already, and drops every term while promoting.
     if (this.state.kind === "leader" || this.state.kind === "promoting") return;
     if (this.state.kind !== "seeking" && sameTerm(this.state.term, term)) return;
-    this.stopSeeking();
     this.leave();
     const attach: Message = {
       identity: this.identity,
@@ -574,20 +568,14 @@ export class Coordinator {
   }
 
   /**
-   * Asks for the scope's leader at the door, which only a leader hears, and then waits: a worker
-   * holds its lock before it seeks, and a leader opens the door before it announces its term on
-   * the control channel this worker already hears, so one of the two reaches it without a
-   * beacon. A worker that has heard no term of its build an attach interval later asks once on
-   * the control channel, where a leader of another build hears it and fails the scope closed.
+   * Asks for the scope's leader once on the control channel and then waits: a worker holds its
+   * lock before it seeks, and a leader announces its term on the control channel this worker
+   * already hears, so the leader's answer on this worker's pair or its `lead` reaches it without
+   * a beacon. A leader of another build hears the same seek and fails the scope closed.
    */
   private seek(): void {
     if (this.closing.started || this.state.kind !== "seeking") return;
-    const seek: Message = { op: "seek", workerId: this.workerId };
-    this.knock(seek);
-    if (this.highest !== undefined || this.probe !== undefined) return;
-    this.probe = setTimeout(() => {
-      if (this.state.kind === "seeking" && this.highest === undefined) this.control?.send(seek);
-    }, SEEK_PROBE_MS);
+    this.control?.send({ op: "seek", workerId: this.workerId });
   }
 
   /** Posts at the door on a handle closed at once, so no later frame is handed to it. */
@@ -602,12 +590,6 @@ export class Coordinator {
     if (this.state.kind === "attaching" || this.state.kind === "follower") {
       this.state = { kind: "seeking" };
     }
-  }
-
-  private stopSeeking(): void {
-    if (this.probe === undefined) return;
-    clearTimeout(this.probe);
-    this.probe = undefined;
   }
 
   /** Stops hearing the door once this worker no longer leads. */
@@ -626,7 +608,6 @@ export class Coordinator {
   }
 
   private async becomeLeader(): Promise<void> {
-    this.stopSeeking();
     this.leave();
     this.state = { kind: "promoting" };
     // The store opens while this worker's own lock is granted; only the announcement below waits
@@ -771,7 +752,6 @@ export class Coordinator {
   }
 
   private async teardown(): Promise<void> {
-    this.stopSeeking();
     this.leave();
     await this.promotion?.catch(() => undefined);
     const leader = this.state.kind === "leader" ? this.state.leader : undefined;
