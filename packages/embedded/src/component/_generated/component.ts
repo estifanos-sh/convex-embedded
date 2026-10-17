@@ -739,8 +739,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       read: FunctionReference<
         "query",
         "internal",
-        { after: number; cap?: string; hold: string; identity?: string },
-        { done: boolean; next: number; pages: Array<ArrayBuffer> },
+        { after: ArrayBuffer; cap?: string; hold: string; identity?: string },
+        { done: boolean; next: ArrayBuffer; pages: Array<ArrayBuffer> },
         Name
       >;
       refuse: FunctionReference<

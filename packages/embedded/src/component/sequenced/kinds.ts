@@ -2,14 +2,14 @@ import { EmbeddedInvariantError } from "../../lib/error";
 import type { Kind } from "../../sequence/schema";
 import { Aliases } from "../../sequence/v2/aliases";
 import { Field } from "../../sequence/v2/field";
-import type { Key, Page } from "../../sequence/v2/store";
+import { type Key, type Page, Pages } from "../../sequence/v2/store";
 import type { Roots } from "../../sequence/v2/text";
 import { Hashes } from "../../sequence/v2/view";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import type { Head } from "./fields";
 import { Store } from "./store";
-import { Texts } from "./texts";
+import { Texts, type Walked } from "./texts";
 import { Tracks } from "./tracks";
 
 /** A version of a field of any kind but text: its seq, its tops, and every page it reaches. */
@@ -90,38 +90,52 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
   }
 
   /**
-   * One answer page of a snapshot of `version` (`Texts.snapshot`): its directory's pages, then
-   * every container's, as a device stages them before it opens the field from the tops `open`
-   * answered.
+   * One answer page of a snapshot of `version` (`Texts.snapshot`): its directory's pages, each
+   * level-0 one followed by the pages of every container its entries name, or the containers' when
+   * its directory is held whole in its tops, as a device stages them before it opens the field
+   * from the tops `open` answered. A container's order pages are read through its own aliases, which
+   * a reclaim gives every sequence container whole.
    */
-  async snapshot(
+  static async snapshot(
+    this: void,
+    db: QueryCtx["db"],
+    field: string,
     version: Version,
     writer: string,
-    after: number,
-  ): Promise<{ pages: Uint8Array[]; next: number; done: boolean }> {
-    const { roots, top } = await this.#directory(version);
-    // A reclaim adds its pair to every sequence container, so each holds the field's aliases.
-    const aliases = roots.reduce(
-      (most, held) => (held.aliases.held.size > most.held.size ? held.aliases : most),
-      Aliases.empty,
-    );
-    return await Texts.snapshot(
-      this.db,
-      this.field,
-      version.seq,
-      [...top, ...roots.flatMap((held) => Store.tops(held))],
-      aliases,
-      writer,
-      after,
+    after: Uint8Array,
+  ): Promise<{ pages: Uint8Array[]; next: Uint8Array; done: boolean }> {
+    const directory = Field.directory(version.tops);
+    const tops =
+      directory === undefined
+        ? Kinds.#walked(Field.roots(new Store(db, field, "", version.seq), version.tops))
+        : [{ key: directory, aliases: Aliases.empty }];
+    return await Texts.snapshot(db, field, version.seq, tops, writer, after, Kinds.#below);
+  }
+
+  /** Below a level-0 page of the directory, the containers its entries name; else its children. */
+  static #below(this: void, above: Walked, page: Page): Walked[] {
+    const { tree, level } = above.key.position;
+    if (tree !== "directory" || level > 0) return Texts.below(above, page);
+    return Kinds.#walked(
+      Pages.view(page).items.flatMap((item) =>
+        item.node.kind === "leaf" ? (Field.named(item.node.leaf.data) ?? []) : [],
+      ),
     );
   }
 
-  /**
-   * The root at `doc`'s head, read off its version: its log below the floor, the head's newest
-   * entry among it, may be collected.
-   */
-  async root(doc: Head): Promise<Uint8Array> {
-    return (await this.open(Kinds.head(doc))).field.root(new Hashes());
+  static #walked(this: void, roots: readonly Roots[]): Walked[] {
+    return roots.flatMap((held) => Store.tops(held).map((key) => ({ key, aliases: held.aliases })));
+  }
+
+  /** The root at `doc`'s head, as the batch that wrote its version took it. */
+  static async root(this: void, db: QueryCtx["db"], doc: Head): Promise<Uint8Array> {
+    const row = await db
+      .query("versions")
+      .withIndex("by_field_and_seq", (q) => q.eq("field", doc.field).eq("seq", doc.seq))
+      .unique();
+    if (row?.root === undefined)
+      throw new EmbeddedInvariantError(`sequencer: no root of ${doc.field} at ${doc.seq}`);
+    return Bytes.of(row.root);
   }
 
   /**
@@ -139,13 +153,15 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     pages: number,
   ): Promise<Version> {
     store.stamp(seq);
-    const tops = field.persist(store, new Hashes());
+    const hashes = new Hashes();
+    const tops = field.persist(store, hashes);
     await store.flush();
     const version = { seq, tops, pages: pages + store.rows };
     await db.insert("versions", {
       field: name,
       seq,
       tops: Bytes.buffer(tops),
+      root: Bytes.buffer(field.root(hashes)),
       tracks: Tracks.encode({ overrides: [], marks: [] }),
       pages: version.pages,
     });

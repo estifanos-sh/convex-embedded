@@ -1,5 +1,7 @@
 import type { Value } from "convex/values";
+import { EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { Reader } from "../../lib/reader";
 import { Writer as Bytes2 } from "../../lib/writer";
 import { ID } from "../../sequence/id";
 import type { Aliases } from "../../sequence/v2/aliases";
@@ -18,6 +20,12 @@ import type { Shown } from "./rendered";
 import { Store } from "./store";
 
 const decoder = new TextDecoder();
+
+/** A page a snapshot walks to, with the aliases its order page is read through. */
+export interface Walked {
+  readonly key: Key;
+  readonly aliases: Aliases;
+}
 
 /**
  * A text's version as a hosted read, a snapshot and the field's counts read it (architecture v2
@@ -119,53 +127,76 @@ export class Texts {
   }
 
   /**
-   * One answer page of a snapshot of the version at `seq` whose trees' tops are `tops`, from its
-   * `after`-th node: its pages in depth-first order, at most `snapshotPages` of them and stopping
-   * past `snapshotBytes`, each `key ‖ page`. An order page keeps only the overrides and FIX 4 marks
-   * the writer `writer` (hex) authored (its own, its Heads', read through the field's `aliases`):
-   * nothing another writer authored is disclosed (§3.5). A text's and any other kind's alike.
+   * One answer page of a snapshot of the version at `seq` whose trees' tops are `tops`, from
+   * `after`: its pages in depth-first order, at most `snapshotPages` of them and stopping past
+   * `snapshotBytes`, each `key ‖ page`, and where the next answer goes on. An order page keeps only
+   * the overrides and FIX 4 marks the writer `writer` (hex) authored (its own, its Heads', read
+   * through its container's aliases): nothing another writer authored is disclosed (§3.5). The
+   * walk's place is the index it stands at in each list of pages on its path down from `tops`,
+   * each list `below` the page before it, so an answer reads the pages it returns and the path
+   * above the first, never the tree again.
    */
   static async snapshot(
     this: void,
     db: QueryCtx["db"],
     field: string,
     seq: number,
-    tops: readonly Key[],
-    aliases: Aliases,
+    tops: readonly Walked[],
     writer: string,
-    after: number,
-  ): Promise<{ pages: Uint8Array[]; next: number; done: boolean }> {
+    after: Uint8Array,
+    below: (above: Walked, page: Page) => Walked[] = Texts.below,
+  ): Promise<{ pages: Uint8Array[]; next: Uint8Array; done: boolean }> {
     const store = new Store(db, field, "", seq);
-    const keys: Key[] = [];
-    const stack = [...tops].reverse();
-    for (;;) {
-      const key = stack.pop();
-      if (key === undefined) break;
-      keys.push(key);
-      if (key.position.level > 0) {
-        const children = Store.children(await store.fetch(key));
-        for (let at = children.length - 1; at >= 0; at--) stack.push(children[at] as Key);
-      }
+    const path: number[] = [];
+    const reader = new Reader(after);
+    while (!reader.done) path.push(reader.u32());
+    if (after.length === 0) path.push(0);
+    const lists: (readonly Walked[])[] = [tops];
+    for (let at = 1; at < path.length; at++) {
+      const above = lists[at - 1]?.[(path[at - 1] ?? 0) - 1];
+      if (above === undefined)
+        throw new EmbeddedInvariantError("sequencer: a snapshot's place past its tree");
+      lists.push(below(above, await store.fetch(above.key)));
     }
     const pages: Uint8Array[] = [];
     let bytes = 0;
-    let next = after;
-    while (
-      next < keys.length &&
-      pages.length < LIMITS.snapshotPages &&
-      bytes < LIMITS.snapshotBytes
-    ) {
-      const key = keys[next] as Key;
-      const page = Texts.#own(await store.fetch(key), writer, aliases);
+    for (;;) {
+      while (path.length > 0 && (path.at(-1) ?? 0) >= (lists.at(-1)?.length ?? 0)) {
+        path.pop();
+        lists.pop();
+      }
+      if (path.length === 0 || pages.length >= LIMITS.snapshotPages) break;
+      if (bytes >= LIMITS.snapshotBytes) break;
+      const at = path.length - 1;
+      const entry = lists[at]?.[path[at] ?? 0];
+      if (entry === undefined) break;
+      path[at] = (path[at] ?? 0) + 1;
+      const page = await store.fetch(entry.key);
+      const own = Texts.#own(page, writer, entry.aliases);
       const encoded = Bytes2.encode((out) => {
-        key.write(out);
-        out.raw(page.encode());
+        entry.key.write(out);
+        out.raw(own.encode());
       });
       pages.push(encoded);
       bytes += encoded.length;
-      next += 1;
+      const children = below(entry, page);
+      if (children.length > 0) {
+        path.push(0);
+        lists.push(children);
+      }
     }
-    return { pages, next, done: next >= keys.length };
+    return {
+      pages,
+      next: Bytes2.encode((out) => {
+        for (const at of path) out.u32(at);
+      }),
+      done: path.length === 0,
+    };
+  }
+
+  /** The pages a page names below it, read through the aliases it is read through. */
+  static below(this: void, above: Walked, page: Page): Walked[] {
+    return Store.children(page).map((key) => ({ key, aliases: above.aliases }));
   }
 
   /**

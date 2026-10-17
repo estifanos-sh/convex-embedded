@@ -54,7 +54,8 @@ const pullRequestValidator = v.union(
     kind: v.literal("snapshot"),
     runtime: runtimeRequestValidator,
     hold: v.string(),
-    after: v.number(),
+    /** Where the last answer page left off; empty for the first. */
+    after: v.bytes(),
     cap: v.optional(v.string()),
   }),
   watchRequestValidator,
@@ -82,7 +83,7 @@ const pullReturnsValidator = v.union(
     capability: capabilityValidator,
     kept: v.number(),
   }),
-  v.object({ pages: v.array(v.bytes()), next: v.number(), done: v.boolean() }),
+  v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
   watchedValidator,
   readValidator,
 );

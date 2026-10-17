@@ -904,22 +904,25 @@ export class Field implements Base {
     const top = Codec.readOption(reader, () => Item.read(reader));
     reader.u32();
     reader.finish();
-    const out: Roots[] = [];
-    for (const entry of opened(0, nodes, top, "directory").all()) {
-      const data = entry.data;
-      if (data === undefined) return invariant("a directory entry with no tops");
-      if (data[0] === CONTAINER && Field.#viewed(data[1])) {
-        if (data[2] === ROWS) out.push(decodeRoots(data.subarray(3)));
-        continue;
-      }
-      let tops: Reader | undefined;
-      if (data[0] === SIBLING_ENTRY) tops = new Reader(data.subarray(1));
-      else if (data[0] === CONTAINER && Field.#text(data[1])) tops = new Reader(data.subarray(2));
-      if (tops === undefined) continue;
-      const roots = readRoots(tops);
-      if (!Inline.holds(tops)) out.push(roots);
-    }
-    return out;
+    return opened(0, nodes, top, "directory")
+      .all()
+      .flatMap((entry) => Field.named(entry.data) ?? []);
+  }
+
+  /**
+   * The roots of the container or sibling list one directory entry names, when its pages are rows
+   * of their own.
+   */
+  static named(this: void, data: Uint8Array | undefined): Roots | undefined {
+    if (data === undefined) return invariant("a directory entry with no tops");
+    if (data[0] === CONTAINER && Field.#viewed(data[1]))
+      return data[2] === ROWS ? decodeRoots(data.subarray(3)) : undefined;
+    let tops: Reader | undefined;
+    if (data[0] === SIBLING_ENTRY) tops = new Reader(data.subarray(1));
+    else if (data[0] === CONTAINER && Field.#text(data[1])) tops = new Reader(data.subarray(2));
+    if (tops === undefined) return undefined;
+    const roots = readRoots(tops);
+    return Inline.holds(tops) ? undefined : roots;
   }
 
   /** Whether a container of kind tag `tag` is a text, whose entry holds its roots and pages. */

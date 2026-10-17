@@ -954,13 +954,13 @@ impl Feeds {
         opened: &Opened,
         place: &Place,
     ) -> RemoteResult<Option<Result<Option<Vec<u64>>, String>>> {
-        let mut after = 0;
+        let mut after = Vec::new();
         loop {
             let (page, read) = session
                 .query(
                     pushes,
                     protocol::pull_function()?,
-                    snapshot.read(&opened.hold, after, &opened.capability.cap),
+                    snapshot.read(&opened.hold, &after, &opened.capability.cap),
                 )
                 .await?;
             tick.merge(read);
@@ -975,7 +975,7 @@ impl Feeds {
                 }
             };
             let SnapshotPage { pages, next, done } = SnapshotPage::decode(page)?;
-            if !done && next <= after {
+            if !done && next == after {
                 return Err(RemoteError::protocol(
                     "a snapshot page that does not move on",
                 ));

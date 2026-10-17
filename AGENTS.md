@@ -1400,7 +1400,9 @@ refusal ends its replication. A field the device never held, or one whose log is
 installs a snapshot instead, as does one it holds at seq 0 and one whose feed answers nothing past
 the seq it holds under a capability past it, since the log keeps every entry from the floor up:
 `embedded:push` `open` pins the head's version under a hold (its seq, root and tops, and which of
-the device's pending records it already holds), `embedded:pull` `snapshot` pages it, each page
+the device's pending records it already holds), `embedded:pull` `snapshot` pages it, one answer
+from where the last left off (its place on the path down the version's trees, so an answer reads
+the pages it returns and the path above the first, never the tree again), each page
 `key ‖ page` in the engine's page codec, an order page carrying only the opener's own writers'
 overrides and marks (a text's order, view and mark view pages; any other kind's directory pages and
 the pages of each container that has rows of its own, the rest travelling in its directory's

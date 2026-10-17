@@ -28,7 +28,7 @@ pub(crate) struct Opened {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SnapshotPage {
     pub pages: Vec<Vec<u8>>,
-    pub next: u64,
+    pub next: Vec<u8>,
     pub done: bool,
 }
 
@@ -86,12 +86,12 @@ impl Snapshot<'_> {
         Value::Array(runs)
     }
 
-    pub(crate) fn read(&self, hold: &str, after: u64, cap: &str) -> ConvexArgs {
+    pub(crate) fn read(&self, hold: &str, after: &[u8], cap: &str) -> ConvexArgs {
         Object::default()
             .text("kind", "snapshot")
             .value("runtime", self.runtime.value())
             .text("hold", hold)
-            .value("after", count(after))
+            .value("after", Value::Bytes(after.to_vec()))
             .text("cap", cap)
             .request()
     }
@@ -164,7 +164,7 @@ impl SnapshotPage {
             .collect::<RemoteResult<_>>()?;
         Ok(Self {
             pages,
-            next: fields.count("next")?,
+            next: fields.bytes("next")?,
             done: fields.boolean("done")?,
         })
     }

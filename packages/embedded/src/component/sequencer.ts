@@ -833,7 +833,7 @@ export const open = mutation({
       seq: doc.seq,
       root: Bytes.buffer(
         roots === undefined
-          ? await new Kinds(ctx.db, field, doc.kind).root(doc)
+          ? await Kinds.root(ctx.db, doc)
           : Texts.root(roots, Texts.of(doc.kind) === "rich"),
       ),
       tops: Bytes.buffer(roots === undefined ? Kinds.head(doc).tops : encodeRoots(roots)),
@@ -848,23 +848,24 @@ export const open = mutation({
  * One answer page of a held snapshot from `after`, and where to go on: the pinned version's pages
  * in depth-first order, a text's trees' or any other kind's directory and the trees it names, at
  * most `snapshotPages` of them and stopping past `snapshotBytes`. A device stages a bounded answer
- * whatever the field's size.
+ * whatever the field's size, and the hold names everything a read needs: no read meets a batch.
  */
 export const read = query({
-  args: { ...holdArgs, after: v.number() },
-  returns: v.object({ pages: v.array(v.bytes()), next: v.number(), done: v.boolean() }),
+  args: { ...holdArgs, after: v.bytes() },
+  returns: v.object({ pages: v.array(v.bytes()), next: v.bytes(), done: v.boolean() }),
   handler: async (ctx, args) => {
     const hold = await new Snapshots(ctx.db).held(args);
     if (hold === null)
       throw new EmbeddedInvariantError("sequencer: a snapshot read after its close");
-    const doc = await new Fields(ctx.db).row(hold.field);
-    if (doc === null) throw new EmbeddedInvariantError("sequencer: a snapshot of no field");
-    let page: { pages: Uint8Array[]; next: number; done: boolean };
+    const after = Bytes.of(args.after);
+    let page: { pages: Uint8Array[]; next: Uint8Array; done: boolean };
     if (hold.tops !== undefined)
-      page = await new Kinds(ctx.db, hold.field, doc.kind).snapshot(
+      page = await Kinds.snapshot(
+        ctx.db,
+        hold.field,
         { seq: hold.seq, tops: Bytes.of(hold.tops), pages: 0 },
         hold.writer,
-        args.after,
+        after,
       );
     else {
       if (hold.roots === undefined)
@@ -874,15 +875,14 @@ export const read = query({
         ctx.db,
         hold.field,
         hold.seq,
-        Store.tops(roots),
-        roots.aliases,
+        Store.tops(roots).map((key) => ({ key, aliases: roots.aliases })),
         hold.writer,
-        args.after,
+        after,
       );
     }
     return {
       pages: page.pages.map((bytes) => Bytes.buffer(bytes)),
-      next: page.next,
+      next: Bytes.buffer(page.next),
       done: page.done,
     };
   },
@@ -970,7 +970,7 @@ export const stats = query({
       dropped: doc.dropped,
       root: Bytes.buffer(
         roots === undefined
-          ? await new Kinds(ctx.db, field, doc.kind).root(doc)
+          ? await Kinds.root(ctx.db, doc)
           : Texts.root(roots, Texts.of(doc.kind) === "rich"),
       ),
     };

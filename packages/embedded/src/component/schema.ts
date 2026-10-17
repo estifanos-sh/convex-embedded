@@ -179,6 +179,8 @@ export default defineSchema({
     roots: v.optional(v.bytes()),
     /** Any other kind's version tops (`Field.persist`), whose pages it reads whole. */
     tops: v.optional(v.bytes()),
+    /** Any other kind's root at `seq`, which a snapshot's open answers reading none of its pages. */
+    root: v.optional(v.bytes()),
     /** Its standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
     tracks: v.bytes(),
     /**
