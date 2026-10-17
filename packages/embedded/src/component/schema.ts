@@ -60,12 +60,16 @@ export default defineSchema({
    * and the component", `sequenced/rendered.ts`): a field's value as a string (a text's own, any
    * other value's Convex JSON) in the nodes of a tree (`sequenced/rope.ts`), each a leaf of its
    * scalars or an interior node naming its children's parts and scalar counts, its root (part 0)
-   * holding the head's seq and the next free part; and, for a row a replica inserted, the lineage
-   * id it minted. A row's documents are one index range.
+   * holding the head's seq and the next free part; for a row a replica inserted, the lineage id it
+   * minted; and, for each field whose head has moved past seq 0, its start (`start`, the field's
+   * name), written once by the transaction that moves it. A row's lineage and starts are one index
+   * range no later placement writes, so a read that builds none of a row's fields meets no batch
+   * but a field's start.
    */
   rendered: defineTable(
     v.union(
       v.object({ table: v.string(), rowId: v.string(), lineage: v.string() }),
+      v.object({ table: v.string(), rowId: v.string(), start: v.string(), ref: v.string() }),
       v.object({
         table: v.string(),
         rowId: v.string(),

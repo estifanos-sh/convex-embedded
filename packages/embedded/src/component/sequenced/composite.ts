@@ -370,6 +370,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
       last: seq,
       rows: Rows.rooted(rows, head.root(new Hashes())),
     });
+    if (doc.seq === 0 && seq > 0) await Rendered.started(db, doc);
     await db.patch(doc._id, { seq, tops: Bytes.buffer(written.tops), pages: written.pages });
     const value = head.value();
     const rope = await Rope.open(db, doc.field);

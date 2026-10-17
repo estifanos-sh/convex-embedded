@@ -4,6 +4,7 @@ import { Writer as Bytes2 } from "../../lib/writer";
 import { ID } from "../../sequence/id";
 import type { Aliases } from "../../sequence/v2/aliases";
 import { OrderPage } from "../../sequence/v2/order";
+import { decodeRoots } from "../../sequence/v2/roots";
 import { Extra } from "../../sequence/v2/run";
 import { Key, type Page, Pages } from "../../sequence/v2/store";
 import { type Roots as Tops, Text } from "../../sequence/v2/text";
@@ -11,7 +12,9 @@ import { Hashes, type Item, type Leaf } from "../../sequence/v2/view";
 import type { Kind } from "../../sequence/schema";
 import type { QueryCtx } from "../server";
 import { Branch } from "./branch";
+import { Bytes } from "./bytes";
 import { Ids } from "./ids";
+import type { Shown } from "./rendered";
 import { Store } from "./store";
 
 const decoder = new TextDecoder();
@@ -33,6 +36,30 @@ export class Texts {
    */
   static root(this: void, roots: Tops, rich: boolean): Uint8Array {
     return Text.open(0, roots, [], [], rich).root(new Hashes());
+  }
+
+  /** The text `name` of a row as a hosted read renders it, at its head; nothing while it has none. */
+  static async shown(
+    this: void,
+    db: QueryCtx["db"],
+    table: string,
+    rowId: string,
+    name: string,
+  ): Promise<Shown | undefined> {
+    const head = await db
+      .query("heads")
+      .withIndex("by_table_and_rowid_and_name", (q) =>
+        q.eq("table", table).eq("rowId", rowId).eq("name", name),
+      )
+      .unique();
+    if (head?.roots === undefined) return undefined;
+    const roots = decodeRoots(Bytes.of(head.roots));
+    const rich = Texts.of(head.kind) === "rich";
+    return {
+      ref: head.field,
+      seq: head.seq,
+      value: await Texts.value(db, head.field, head.seq, roots, rich),
+    };
   }
 
   /** A view leaf's scalars: `0x01 ‖ first ‖ u16be(n) ‖ lp(utf8)`. */

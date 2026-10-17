@@ -189,6 +189,8 @@ interface Span {
   end: { endCursor: string; far: ArrayBuffer; edge: ArrayBuffer | null } | undefined;
   /** A device's boundary the span starts past, while no run has resolved it to `cursor`. */
   boundary?: Boundary;
+  /** The collaborative fields its last run read, which a run builds before its handler reads. */
+  built?: readonly string[];
 }
 
 /** One run of a page's handler, its paginated read resolved against the span it ran over. */
@@ -703,6 +705,7 @@ export class Page {
       args: record(page.args) ?? {},
       cursor: page.cursor,
       ...(page.boundary === undefined ? {} : { boundary: page.boundary }),
+      ...(page.built === undefined ? {} : { built: page.built }),
       order: page.order,
       near: order === "asc" ? page.lo : page.hi,
       end:
@@ -767,6 +770,7 @@ export class Page {
       true,
       span.boundary,
       measure,
+      span.built,
     );
     const answered = record(ran.result);
     const continueCursor =
@@ -850,6 +854,7 @@ export class Page {
           ? this.bounds(span, span.order)
           : {}),
       members: await this.members(run.rows),
+      built: Page.built(run.rows),
       dirty: false,
       holders: run.reads.map(({ topic, table, lo, hi }) => ({ topic, table, lo, hi })),
       shapes: run.reads.flatMap(({ shape }) => (shape === undefined ? [] : [shape])),
@@ -957,6 +962,15 @@ export class Page {
       });
     }
     return files;
+  }
+
+  /** The collaborative fields a run read (`memberKey` of table and field), sorted. */
+  private static built(rows: readonly QueryRow[]): string[] {
+    const read = new Set<string>();
+    for (const row of rows)
+      for (const field of row.disclosedFields ?? row.mergeFields)
+        read.add(memberKey(row.table, field));
+    return [...read].sort();
   }
 
   private async members(rows: readonly QueryRow[]): Promise<Member[]> {

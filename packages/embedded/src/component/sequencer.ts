@@ -1,4 +1,4 @@
-import { type Value, v } from "convex/values";
+import { v } from "convex/values";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { Usage } from "../lib/limit";
 import { LIMITS } from "../lib/limits";
@@ -651,16 +651,18 @@ export const disclose = query({
 
 /**
  * The collaborative fields of `rows` as a hosted read renders them: each row's lineage, and each
- * field's `fieldRef`, its head's seq, the capability for `identity` a page that reads it discloses
- * (§3.6), and its value. A field with no head yet stands at seq 0, its kind's empty value, which
- * renders nothing here, and has a capability once the deployment holds a secret, which the first
- * field to start makes. It reads each row's rendered documents (`Rendered`),
- * one index range a row whatever its fields, which the transaction that moves a field rewrites
- * (its start among them), so a page whose run read a field runs again whenever its sequencer
- * moves it.
+ * field's `fieldRef` with, for each field `built` names, its head's seq, its value and the
+ * capability for `identity` a page that reads it discloses (§3.6). A field it does not build
+ * answers its seq only while it stands at 0, its kind's empty value, which discloses nothing the
+ * schema does not; once it has started it answers its `fieldRef` alone, a manifest. A field with no
+ * head yet stands at seq 0, and has a capability once the deployment holds a secret, which the
+ * first field to start makes. Each row reads its lineage and starts in one index range no batch
+ * writes, and each field it builds in one more, which every placement that moves the field
+ * rewrites: so a page re-runs when a field its run read moves, and for no other field but its
+ * start.
  */
 export const render = query({
-  args: { rows: rowsValidator, identity: v.optional(v.string()) },
+  args: { rows: rowsValidator, built: v.array(v.string()), identity: v.optional(v.string()) },
   returns: v.array(
     v.object({
       lineage: v.string(),
@@ -668,53 +670,46 @@ export const render = query({
         v.object({
           field: v.string(),
           ref: v.string(),
-          seq: v.number(),
+          seq: v.optional(v.number()),
           cap: v.optional(v.string()),
           value: v.optional(v.any()),
         }),
       ),
     }),
   ),
-  handler: async (ctx, { rows, identity }) => {
+  handler: async (ctx, { rows, built, identity }) => {
     const rendered = new Rendered(ctx.db);
     const secret = await Secret.find(ctx.db);
     const capabilities = secret === undefined ? undefined : new Capabilities(secret);
+    const builds = new Set(built);
     return await Promise.all(
       rows.map(async ({ table, rowId, fields }) => {
         const held = await rendered.row(table, rowId);
         const lineage = held.lineage ?? rowId;
-        // A text's value is its head's view, read from the head and its live view rows.
-        const texts = new Map<string, { ref: string; seq: number; value: Value }>();
-        for (const head of await ctx.db
-          .query("heads")
-          .withIndex("by_table_and_rowid_and_name", (q) => q.eq("table", table).eq("rowId", rowId))
-          .collect())
-          if (head.name !== undefined && head.roots !== undefined)
-            texts.set(head.name, {
-              ref: head.field,
-              seq: head.seq,
-              value: await Texts.value(
-                ctx.db,
-                head.field,
-                head.seq,
-                decodeRoots(Bytes.of(head.roots)),
-                Texts.of(head.kind) === "rich",
-              ),
-            });
         return {
           lineage,
-          fields: fields.map(({ field }) => {
-            const shown = held.fields.get(field) ?? texts.get(field);
-            const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
-            const seq = shown?.seq ?? 0;
-            return {
-              field,
-              ref,
-              seq,
-              ...(capabilities === undefined ? {} : { cap: capabilities.cap(identity, ref, seq) }),
-              ...(shown === undefined ? {} : { value: shown.value }),
-            };
-          }),
+          fields: await Promise.all(
+            fields.map(async ({ field, kind }) => {
+              const started = held.started.get(field);
+              if (!builds.has(field) && started !== undefined) return { field, ref: started };
+              const shown = !builds.has(field)
+                ? undefined
+                : Texts.of(kind) === undefined
+                  ? await rendered.shown(table, rowId, field)
+                  : await Texts.shown(ctx.db, table, rowId, field);
+              const ref = shown?.ref ?? Lineage.ref(table, lineage, field);
+              const seq = shown?.seq ?? 0;
+              return {
+                field,
+                ref,
+                seq,
+                ...(capabilities === undefined
+                  ? {}
+                  : { cap: capabilities.cap(identity, ref, seq) }),
+                ...(shown === undefined ? {} : { value: shown.value }),
+              };
+            }),
+          ),
         };
       }),
     );

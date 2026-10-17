@@ -1,3 +1,4 @@
+import { EmbeddedInvariantError } from "../lib/error";
 import { record } from "../lib/record";
 
 /** One collaborative field a table declares, as a row handed to a handler carries it. */
@@ -51,9 +52,11 @@ interface Held {
  * declared. Each row the handler receives carries its collaborative fields as accessors: the
  * first read of one records it as read and builds it, through `rows` unless the run built it
  * already, in every row handed with it, and from then on it is a plain data property. A field
- * the handler never reads is never built, and an edit of it never runs the query again. The
- * handler runs once; a run asks to run again only when a search's store moved under rows it had
- * already handed out (`stale`).
+ * the handler never reads is never built, and an edit of it never runs the query again. On the
+ * device the handler runs once; a run asks to run again only when a search's store moved under
+ * rows it had already handed out (`stale`). The deployment has no store to build from on the
+ * calling thread (`rows`), so a first read of a field its run did not build ends the run, which
+ * goes again with the field built: up to that read it reads what the first run read.
  */
 export class Disclosure {
   readonly #built: ReadonlyMap<string, ReadonlySet<string>>;
@@ -83,8 +86,9 @@ export class Disclosure {
     built: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
     rows?: Rows,
   ): Promise<{ value: unknown; disclosure: Disclosure }> {
+    let building = built;
     for (;;) {
-      const disclosure = new Disclosure(built, rows);
+      const disclosure = new Disclosure(building, rows);
       let value: unknown;
       try {
         const result = await pass(disclosure);
@@ -94,7 +98,19 @@ export class Disclosure {
         continue;
       }
       if (!disclosure.#stale) return { value, disclosure };
+      if (rows === undefined) building = Disclosure.#union(building, disclosure.#read);
     }
+  }
+
+  static #union(
+    this: void,
+    left: ReadonlyMap<string, ReadonlySet<string>>,
+    right: ReadonlyMap<string, ReadonlySet<string>>,
+  ): Map<string, Set<string>> {
+    const out = new Map([...left].map(([table, fields]) => [table, new Set(fields)]));
+    for (const [table, fields] of right)
+      out.set(table, new Set([...(out.get(table) ?? []), ...fields]));
+    return out;
   }
 
   /** The collaborative fields of `table` this run builds, sorted. */
@@ -140,9 +156,12 @@ export class Disclosure {
     const held = this.#holds.get(fields) ?? NONE;
     const pending = new Map<string, readonly string[]>();
     for (const { key, names, optional } of roots) {
+      // The deployment answers every field a row declares, its kind's empty value until written.
       const holds =
+        rows === undefined ||
         Object.hasOwn(fields, key) ||
-        (rows !== undefined && (!optional || names.some((field) => held.has(field))));
+        !optional ||
+        names.some((field) => held.has(field));
       if (holds) pending.set(key, names);
     }
     const row: Record<string, unknown> = {};
@@ -246,9 +265,13 @@ export class Disclosure {
     const carries = (state: Held): boolean =>
       prebuilt &&
       wanted.every((key) => !state.pending.has(key) || Object.hasOwn(state.fields, key));
-    if (rows === undefined || carries(held)) {
+    if (rows === undefined ? prebuilt : carries(held)) {
       for (const key of wanted) this.#give(row, key, held.fields[key]);
       return;
+    }
+    if (rows === undefined) {
+      this.#stale = true;
+      throw new EmbeddedInvariantError(`A run read ${table}.${names.join(", ")}, unbuilt.`);
     }
     const sharing = held.handed.flatMap((other) => {
       const state = this.#held.get(other);

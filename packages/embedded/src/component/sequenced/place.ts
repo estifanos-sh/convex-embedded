@@ -17,6 +17,7 @@ import { Compile } from "./compile";
 import type { Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
 import { Log } from "./log";
+import { Rendered } from "./rendered";
 import { Retention } from "./retention";
 import { Sweeps } from "./sweeps";
 import { Rows } from "./rows";
@@ -259,6 +260,7 @@ export class Place {
       last: seq,
       rows: Rows.rooted(rows, Texts.root(roots, rich)),
     });
+    if (doc.seq === 0) await Rendered.started(db, doc);
     await db.patch(doc._id, {
       seq,
       roots: Bytes.buffer(encodeRoots(roots)),

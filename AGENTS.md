@@ -767,21 +767,25 @@ Nothing is added to an app table's schema.
   between its JSON before and after (content-defined chunks matched by patience diff,
   `sequenced/splices.ts`), each reading the nodes on its path and rewriting those it changes, so a
   batch writes what it changed and a logarithmic path, never the whole value. The insert of a
-  minted row files its lineage. No push reads them, so they meet only the placements of their own
-  field and the hosted reads.
-- A hosted read of replicated rows (a query, a page run) reads every collaborative field of its
-  rows at its head, one call a read batch of rows (`sequencer.render`): each row's lineage and its
-  other kinds' fields in one index range of `rendered`, its texts' heads in one range of `heads`
-  (`by_table_and_rowid_and_name`), and each text's view pages from its head's tops by their exact
-  keys, a level at a time (a rich text's marks also read the order pages its marks' ends stand in):
-  each field's `fieldRef`, seq, value and the capability the page discloses. A mutation's reads answer
+  minted row files its lineage, and the transaction that first moves a field's head past seq 0
+  (a batch's or a hosted write's) files its start, the field's name and `fieldRef`, under its row,
+  of any kind; neither is written again. No push reads them, so they meet only the placements of
+  their own field and the hosted reads.
+- A hosted read of replicated rows (a query, a page run) reads, one call a read batch of rows
+  (`sequencer.render`), each row's lineage and starts in one index range of `rendered`, and at its
+  head only each field the run builds: one of any other kind in one range of `rendered`, a text's head in
+  one range of `heads` (`by_table_and_rowid_and_name`) and its view pages from the head's tops by
+  their exact keys, a level at a time (a rich text's marks also read the order pages its marks'
+  ends stand in, each once). It answers each field's `fieldRef`, and for one it builds its seq, value
+  and the capability the page discloses; a field it does not build answers seq 0 and its capability
+  until its start, and its `fieldRef` alone, a manifest, from then. A mutation's reads answer
   each field's `B` ("Fields"), read ahead for a batch's records in the call that admits them
   (`sequencer.prepare`). A push names the seq of every field its device's run read (every field
   of each row it read, as a mutation builds them all) or wrote blindly, and each is read at that
   seq from immutable documents; a field the deployment's run reads that its device's run did not
   is read at its head, which only a run that reads otherwise than its device's does.
 - A page whose run read a field runs again whenever the field's sequencer moves it, since the
-  rendered value it read is rewritten.
+  rendered value it read is rewritten; a field its run did not read moves it only at its start.
 
 ### Search
 
@@ -905,10 +909,14 @@ once. A run that fails on a field the device has not caught up on still read it,
 read it or the row it returned, so its watch runs again when the field lands. On the device that read builds the field from the store on the calling thread, in one read,
 in every row the store answered with it that holds it unread (a page's rows, a search's), so a
 page whose rows the handler reads costs one read of the store, not one a row; a row gone since the
-run read it reads as the run found it. On the deployment a row carries every field's
-rendered value read from its head (a query's) or its `B` (a mutation's), one call a read batch, so a
-read builds nothing more and a handler may branch on a collaborative value before it paginates. A run goes again only where the store moved under a search's rows it had
-already handed out (`Disclosure.stale`, "Search"). Every page run
+run read it reads as the run found it. On the deployment a mutation's row carries every field's
+`B`, one call a read batch, and a query's row the rendered value at its head of each field its run
+builds: those its page's last run read (`built`, kept on the page), every field it declares for a
+run no page holds. The deployment has no store to read on the calling thread, so a first read of a
+field its run did not build ends the run, which goes again with that field built: up to the read it
+reads what the run before it read, its one paginated read the one that run took, so a handler may
+branch on a collaborative value before it paginates. On the device a run goes again only where the
+store moved under a search's rows it had already handed out (`Disclosure.stale`, "Search"). Every page run
 builds the fields it reads; none counts rows with its fields read as empty. A field no run reads is never built and replicates as a lazy manifest, so its edits never
 re-run the query, and a list page's work does not grow with the fields it never reads. Disclosure is the field's authorization: a page discloses `{seq, cap}` for
 each field its run reads (`cap(I, F, s)`, the deployment's keyed seal of the caller's identity, the
@@ -1376,7 +1384,8 @@ A page answers from its rows and each collaborative field's head ("App tables an
 read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica
 inserted offline, and each field's `fieldRef`, the seq its head stands at and, for a field the run
 read, the capability that discloses it (`{seq, cap}`, protocol §3.6). Those reads are the page run's,
-so its watch runs again when the sequencer moves a field of its rows. A page's answer discloses
+so its watch runs again when the sequencer moves a field its run read, or another field of its rows
+starts. A page's answer discloses
 exactly that: each row's lineage, and each field's kind and `fieldRef` with its `{seq, cap}`, or as a
 lazy manifest (no seq, no capability) for a field no run read. Opening a page reads its rows and
 their page membership whatever their fields hold. A device follows each field a held page discloses

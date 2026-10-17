@@ -65,6 +65,11 @@ const pageFields = {
   /** A device's boundary the page starts past, until a run resolves it to `cursor`. */
   boundary: v.optional(boundaryValidator),
   members: v.array(memberValidator),
+  /**
+   * The collaborative fields its last run read, each its table and name (`memberKey`): what its
+   * next run builds before its handler reads, so a run reads no other field's moves.
+   */
+  built: v.optional(v.array(v.string())),
 };
 
 /** A page as it is stored; its dirty flag is a row of its own (`Flags`). */

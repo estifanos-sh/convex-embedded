@@ -5,7 +5,7 @@ import type { Place } from "./rendered";
 import type { Splice } from "./splices";
 
 /** One field's rendered document. */
-export type Node = Extract<Doc<"rendered">, { ref: string }>;
+export type Node = Extract<Doc<"rendered">, { part: number }>;
 
 /** A node's content: a leaf's scalars, or an interior node's children and their scalar counts. */
 export type Body =
@@ -109,7 +109,7 @@ export class Rope {
       .query("rendered")
       .withIndex("by_ref_and_part", (q) => q.eq("ref", this.ref))
       .collect())
-      if ("ref" in node && !this.#slots.has(node.part) && !this.#gone.has(node.part))
+      if ("part" in node && !this.#slots.has(node.part) && !this.#gone.has(node.part))
         this.#slots.set(node.part, Rope.#stored(node));
     this.#whole = true;
   }
@@ -342,7 +342,7 @@ export class Rope {
       .query("rendered")
       .withIndex("by_ref_and_part", (q) => q.eq("ref", ref).eq("part", part))
       .unique();
-    if (node === null || !("ref" in node)) throw missing();
+    if (node === null || !("part" in node)) throw missing();
     return node;
   }
 

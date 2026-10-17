@@ -13,9 +13,12 @@ export interface Held {
   readonly field: string;
   /** Its `fieldRef`: its table's, its row's lineage id's and its name's lineage key. */
   readonly ref: string;
-  /** What it renders, each id inside it as the field holds it: a row's lineage id. */
-  readonly value: Value;
-  /** What a page that reads it discloses (§3.6): the seq it stands at, and its capability. */
+  /** What it renders, each id inside it as the field holds it: a row's lineage id; a field built. */
+  readonly value?: Value;
+  /**
+   * What a page that reads it discloses (§3.6): the seq it stands at, and its capability; neither
+   * for a field the read did not build once it has started, which a page holds as a manifest.
+   */
   readonly seq?: number;
   readonly cap?: string;
 }
@@ -28,13 +31,21 @@ export interface Row {
 
 /** Where a replicated function's reads of collaborative fields come from. */
 export interface Source {
-  /** Each row of `table` named, its lineage and every collaborative field it declares, by id. */
-  read(table: string, rowIds: readonly string[]): Promise<ReadonlyMap<string, Row>>;
+  /**
+   * Each row of `table` named, its lineage and every collaborative field it declares, by id: the
+   * value of each of `built`, and of a field this source builds whatever it is asked.
+   */
+  read(
+    table: string,
+    rowIds: readonly string[],
+    built: readonly string[],
+  ): Promise<ReadonlyMap<string, Row>>;
 }
 
 /**
  * Hosted reads as a query or a page reads them (protocol §3.6): every collaborative field at its
- * head, with the seq and capability the page discloses to `identity`.
+ * head, the value of each the read builds, with the seq and capability the page discloses to
+ * `identity`.
  */
 export class Heads implements Source {
   constructor(
@@ -43,14 +54,18 @@ export class Heads implements Source {
     private readonly identity: string | undefined,
   ) {}
 
-  async read(table: string, rowIds: readonly string[]): Promise<ReadonlyMap<string, Row>> {
+  async read(
+    table: string,
+    rowIds: readonly string[],
+    built: readonly string[],
+  ): Promise<ReadonlyMap<string, Row>> {
     const out = new Map<string, Row>();
     const rows = Heads.rows(this.installation, table, rowIds);
-    // A row's rendered fields are one range in the component whatever their number, so a read
-    // batch is bounded by its rows alone.
+    const builds = new Set(built);
     for (const batch of Heads.batches(rows, 1)) {
       const answers = await this.ctx.runQuery(this.installation.component.sequencer.render, {
         rows: batch,
+        built: [...built],
         ...(this.identity === undefined ? {} : { identity: this.identity }),
       });
       answers.forEach((answer, at) => {
@@ -61,9 +76,11 @@ export class Heads implements Source {
           fields: answer.fields.map(({ field, ref, seq, cap, value }) => ({
             field,
             ref,
-            seq,
-            cap,
-            value: value ?? Heads.empty(this.installation, table, field),
+            ...(seq === undefined ? {} : { seq }),
+            ...(cap === undefined ? {} : { cap }),
+            ...(builds.has(field)
+              ? { value: value ?? Heads.empty(this.installation, table, field) }
+              : {}),
           })),
         });
       });

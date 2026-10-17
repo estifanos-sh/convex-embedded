@@ -274,14 +274,16 @@ export class Capture implements HostedWriter {
               : [],
           );
     const read =
-      missing.length === 0 ? new Map<string, Row>() : await this.source.read(table, missing);
+      missing.length === 0
+        ? new Map<string, Row>()
+        : await this.source.read(table, missing, this.disclosure?.fields(table) ?? declared);
     for (const rowId of missing) {
       const key = memberKey(table, rowId);
       const synced = read.get(rowId);
       if (synced !== undefined) this.#syncs.set(key, synced);
       const held: Record<string, ConvexValue> = {};
       for (const { field, value } of synced?.fields ?? [])
-        held[field] = await this.lineages.hosted(table, field, value);
+        if (value !== undefined) held[field] = await this.lineages.hosted(table, field, value);
       this.overlays.set(key, held);
     }
     return rows.map((row) => {
@@ -315,13 +317,17 @@ export class Capture implements HostedWriter {
 
   /**
    * A row's sync state as its page carries it: its lineage, and each field's ref, seq and cap, a
-   * field with no head yet at seq 0, with no cap while the deployment holds no secret.
+   * field with no head yet at seq 0, with no cap while the deployment holds no secret, and a field
+   * the run did not build, once it has started, by its ref alone.
    */
   static #sync(read: Row | undefined) {
     if (read === undefined) return {};
-    const fields = read.fields.flatMap(({ field, ref, seq, cap }) =>
-      seq === undefined ? [] : [{ field, ref, seq, ...(cap === undefined ? {} : { cap }) }],
-    );
+    const fields = read.fields.map(({ field, ref, seq, cap }) => ({
+      field,
+      ref,
+      ...(seq === undefined ? {} : { seq }),
+      ...(cap === undefined ? {} : { cap }),
+    }));
     return { sync: { lineage: read.lineage, fields } };
   }
 

@@ -245,6 +245,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               { field: string; value: any } | { field: string; missing: true }
             >;
           };
+          built?: Array<string>;
           cursor: string | null;
           dirty: boolean;
           edge?: ArrayBuffer | null;
@@ -311,6 +312,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 { field: string; value: any } | { field: string; missing: true }
               >;
             };
+            built?: Array<string>;
             cursor: string | null;
             dirty: boolean;
             edge?: ArrayBuffer | null;
@@ -808,6 +810,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
+          built: Array<string>;
           identity?: string;
           rows: Array<{
             fields: Array<{ field: string; kind?: any }>;
@@ -820,7 +823,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             cap?: string;
             field: string;
             ref: string;
-            seq: number;
+            seq?: number;
             value?: any;
           }>;
           lineage: string;

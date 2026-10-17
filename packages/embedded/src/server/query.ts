@@ -87,6 +87,12 @@ const transportValidator = v.object({
   boundary: v.optional(boundaryValidator),
   /** The boundary a page's end is pinned past: the run's paginated read counts its rows up to it. */
   measure: v.optional(boundaryValidator),
+  /**
+   * The collaborative fields the run builds before its handler reads them (`memberKey` of table
+   * and field), what its page's last run read; every one it declares when absent. Any other field
+   * the handler reads, it builds then (`Disclosure`).
+   */
+  built: v.optional(v.array(v.string())),
 });
 
 /** The hosted cursor a boundary resolved to, and the bound its page's coverage starts past. */
@@ -253,6 +259,7 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
                           installation: transport.installation,
                           stack,
                           ...(transport.page === undefined ? {} : { page: transport.page }),
+                          ...(transport.built === undefined ? {} : { built: transport.built }),
                         }),
                         options,
                       ),
@@ -273,10 +280,12 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         };
         let result: unknown;
         try {
-          // A hosted row carries every collaborative field's rendered copy, so building them all
-          // reads nothing more, and the handler runs once: Convex answers one paginated read per
-          // function, which a run asking again from a field it now reads could not repeat.
-          ({ value: result } = await Disclosure.run(pass, declared));
+          // A run that reads a field it did not build goes again with it built: what it read up to
+          // there it reads again the same, so its one paginated read is the one `pages` holds.
+          ({ value: result } = await Disclosure.run(
+            pass,
+            transport?.built === undefined ? declared : built(transport.built),
+          ));
         } catch (thrown) {
           // A run past a Convex limit is refused typed, naming the limit, as a write is.
           const error = (await new Meter(ctx).refuse(thrown)) ?? thrown;
@@ -347,6 +356,7 @@ export async function invokeQueryCapture(
   page = false,
   boundary?: Boundary,
   measure?: Boundary,
+  fields?: readonly string[],
 ): Promise<{
   result: unknown;
   rows: QueryRow[];
@@ -366,6 +376,7 @@ export async function invokeQueryCapture(
         ...(page ? { page } : {}),
         ...(boundary === undefined ? {} : { boundary }),
         ...(measure === undefined ? {} : { measure }),
+        ...(fields === undefined ? {} : { built: [...fields] }),
       }),
       { transactionLimits: limits },
     ),
@@ -386,6 +397,19 @@ export async function invokeQueryCapture(
     ...(result.start === undefined ? {} : { start: result.start }),
     ...(result.measured === undefined ? {} : { measured: result.measured }),
   };
+}
+
+/** The fields `keys` names (`memberKey` of table and field), by table. */
+function built(keys: readonly string[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>();
+  for (const key of keys) {
+    const at = key.indexOf("\u0000");
+    const table = key.slice(0, at);
+    const fields = out.get(table) ?? new Set<string>();
+    fields.add(key.slice(at + 1));
+    out.set(table, fields);
+  }
+  return out;
 }
 
 function withTransport(args: unknown, transport: QueryTransport): Record<string, unknown> {
@@ -664,7 +688,7 @@ function readValues(rows: readonly QueryRow[]): Map<string, ResultField> {
   for (const row of rows) {
     const read = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
     for (const held of row.sync?.fields ?? []) {
-      if (read !== undefined && !read.has(held.field)) continue;
+      if (held.seq === undefined || (read !== undefined && !read.has(held.field))) continue;
       const value: unknown = record(row.fields)?.[held.field];
       if (value === undefined) continue;
       const named = { table: row.table, rowId: row.rowId, field: held.field, seq: held.seq };
@@ -753,7 +777,10 @@ function answerRows(
       const address = { table: row.table, rowId: row.rowId, field, kind, ref: held.ref };
       // A field at seq 0 holds its kind's empty value, which discloses nothing the schema does
       // not: every page holding its row discloses it, so a mutation reading the row builds it.
-      if (held.seq > 0 && disclosed !== undefined && !disclosed.has(field))
+      if (
+        held.seq === undefined ||
+        (held.seq > 0 && disclosed !== undefined && !disclosed.has(field))
+      )
         return [{ ...address, lazy: true as const }];
       return [{ ...address, seq: held.seq, ...(held.cap === undefined ? {} : { cap: held.cap }) }];
     });
