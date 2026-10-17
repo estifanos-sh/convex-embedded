@@ -1,21 +1,13 @@
-import type { Value as ConvexValue } from "convex/values";
-
-import { omitFields } from "../lib/hash";
 import { Value } from "./value";
 import type { Image } from "../storage/push";
-import type { TableDef, WriteBatch } from "../storage/types";
+import type { WriteBatch } from "../storage/types";
 import type { BaseVersion, ReadTracker } from "./query";
 
-function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): ConvexValue {
-  const omitted = (table?.mergeFields ?? []).map(({ field }) => field);
-  return Value.check(omitted.length === 0 ? data : omitFields(data, omitted));
-}
-
 /**
- * Each row the batch writes as the write left it: its plain fields. The store names the
- * collaborative fields its record writes in the commit that authors it.
+ * Each row the batch writes as the write left it: its plain fields, which are all a staged row
+ * holds. The store names the collaborative fields its record writes in the commit that authors it.
  */
-export function afterImages(batch: WriteBatch, tables: ReadonlyMap<string, TableDef>): Image[] {
+export function afterImages(batch: WriteBatch): Image[] {
   const key = (table: string, id: string) => `${table}\u0000${id}`;
   const candidates = new Map<string, Image>();
   for (const docWrite of batch.docWrites) {
@@ -23,7 +15,7 @@ export function afterImages(batch: WriteBatch, tables: ReadonlyMap<string, Table
       content: "value",
       table: docWrite.table,
       rowId: docWrite.id,
-      value: wireAfterImage(tables.get(docWrite.table), docWrite.data),
+      value: Value.check(docWrite.data),
       collaborative: [],
       creationTime: docWrite.creationTime,
     });

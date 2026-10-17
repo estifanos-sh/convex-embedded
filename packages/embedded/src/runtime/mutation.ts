@@ -465,7 +465,7 @@ export class Mutations {
           reads: reads.rows(),
           bases: [],
           uploads: effects.uploads.length,
-          afterImages: afterImages(batchInfo.rootBatch, core.scope.schema),
+          afterImages: afterImages(batchInfo.rootBatch),
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             operation: checkpoint.operation,
             table: checkpoint.table,

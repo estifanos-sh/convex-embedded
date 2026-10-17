@@ -30,7 +30,10 @@ export interface FieldPatch {
 interface StagedWrite {
   mergeOnly: boolean;
   dataOnly: boolean;
+  /** The row as the store keeps it: its plain fields alone. */
   input: DocWrite;
+  /** The row as the mutation's own reads find it, its collaborative fields among the rest. */
+  shown: DocWrite;
 }
 
 interface ScopedMutationBatch {
@@ -168,7 +171,7 @@ export class Staged {
     const write = this.docWrites.get(table)?.get(id);
     overlay.write(
       id,
-      overlay.deleted.has(id) ? undefined : (this.deviceViews.get(table)?.get(id) ?? write?.input),
+      overlay.deleted.has(id) ? undefined : (this.deviceViews.get(table)?.get(id) ?? write?.shown),
     );
   }
 

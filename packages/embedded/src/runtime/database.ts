@@ -11,7 +11,7 @@ import type {
   WithoutSystemFields,
 } from "convex/server";
 import type { GenericId as Id, ValidatorJSON, Value as ConvexValue } from "convex/values";
-import type { StoreSchema, StoredDoc, TableDef } from "../storage/types";
+import type { DocWrite, StoreSchema, StoredDoc, TableDef } from "../storage/types";
 import { record } from "../lib/record";
 import { root, type Disclosure } from "../schema/disclosure";
 import { fieldValue } from "../schema/field";
@@ -515,17 +515,21 @@ export class Writer<DM extends GenericDataModel>
     const previous = writes.docWrites.get(def.name)?.get(id);
     // A data-only write is replication metadata, which a device commit refuses.
     const dataOnly = options.dataOnly === true && def.placement !== "device";
+    const shown: DocWrite = {
+      table: def.name,
+      id,
+      data,
+      creationTime,
+      ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
+      ...(writes.fresh(def.name, id) ? { insert: true } : {}),
+    };
+    const plain = plainData(def, data);
     writes.write(def.name, id, {
       mergeOnly: options.mergeOnly === true && previous?.mergeOnly !== false,
       dataOnly,
-      input: {
-        table: def.name,
-        id,
-        data,
-        creationTime,
-        ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
-        ...(writes.fresh(def.name, id) ? { insert: true } : {}),
-      },
+      // The store keeps no collaborative field in a row: each travels as its field write.
+      input: plain === data ? shown : { ...shown, data: plain },
+      shown,
     });
   }
 
@@ -553,7 +557,7 @@ export class Writer<DM extends GenericDataModel>
       for (const [id, write] of rows) {
         if (!writes.fresh(table, id)) continue;
         for (const { field } of def.mergeFields) {
-          const value = fieldValue(write.input.data, field);
+          const value = fieldValue(write.shown.data, field);
           if (value !== undefined) await stage(def, id, field, checked(value));
         }
       }
@@ -722,6 +726,16 @@ function optionalAtPath(validator: ValidatorJSON, [head, ...tail]: string[]): Va
           : { ...entry, fieldType: optionalAtPath(entry.fieldType, tail) },
     },
   };
+}
+
+/** `data` without the collaborative fields `def` declares, copied only when it holds one. */
+function plainData(def: TableDef, data: Record<string, unknown>): Record<string, unknown> {
+  const fields = def.mergeFields ?? [];
+  if (!fields.some(({ field }) => Object.hasOwn(data, field))) return data;
+  const kept: Record<string, unknown> = {};
+  for (const key of Object.keys(data))
+    if (!fields.some(({ field }) => field === key)) Value.put(kept, key, data[key]);
+  return kept;
 }
 
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {

@@ -404,21 +404,10 @@ export function encodeBatch(batch: WriteBatch): {
   pendingCommitTs: boolean;
 } {
   let pending = batch.pendingCommitTs === true;
-  // A collaborative field a mutation writes travels as its field write; the store keeps none in
-  // a row.
-  const written = new Map<string, Map<string, string[]>>();
-  for (const write of batch.fieldWrites ?? []) {
-    let rows = written.get(write.table);
-    if (rows === undefined) written.set(write.table, (rows = new Map()));
-    const fields = rows.get(write.id);
-    if (fields === undefined) rows.set(write.id, [write.field]);
-    else fields.push(write.field);
-  }
   const shape: Call.WriteBatch = {
     docWrites: batch.docWrites.map((write) => {
       pending ||= write.pendingCommitTs === true;
-      const fields = written.get(write.table)?.get(write.id);
-      return staged(fields === undefined ? write : { ...write, data: without(write.data, fields) });
+      return staged(write);
     }),
     deletes: batch.deletes,
     fieldWrites: batch.fieldWrites ?? [],
@@ -431,18 +420,6 @@ export function encodeBatch(batch: WriteBatch): {
     ...(batch.completes === undefined ? {} : { completes: batch.completes }),
   };
   return { shape, pendingCommitTs: pending };
-}
-
-/** `data` without the top-level `fields`, copied only when it holds one. */
-function without(
-  data: Record<string, unknown>,
-  fields: readonly string[],
-): Record<string, unknown> {
-  if (!fields.some((field) => Object.hasOwn(data, field))) return data;
-  const kept: Record<string, unknown> = {};
-  for (const key of Object.keys(data))
-    if (!fields.includes(key)) RuntimeValue.put(kept, key, data[key]);
-  return kept;
 }
 
 /** The mutation metadata a local or device commit carries, as the table declares it. */
