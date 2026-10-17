@@ -681,14 +681,22 @@ type ResultField = Omit<ResultRow, "path"> & { field: string; seq: number; at: s
 
 /**
  * Each collaborative value a run read, and each member of one, by what it holds: a string by its
- * text, any other value by the digest of its one encoding. A result holding an equal value names
- * it instead of carrying its bytes, which the device reads from its own field store at the seq.
+ * text, any other value by its identity, the object the handler was handed, and, for a result
+ * object no identity names, by the digest of its one encoding, taken once a result asks. A result
+ * holding an equal value names it instead of carrying its bytes, which the device reads from its
+ * own field store at the seq.
  */
-function readValues(rows: readonly QueryRow[]): Map<string, ResultField> {
-  const values = new Map<string, ResultField>();
+function readValues(rows: readonly QueryRow[]): (value: unknown) => ResultField | undefined {
+  const strings = new Map<string, ResultField>();
+  const objects = new Map<unknown, ResultField>();
+  const values: (readonly [unknown, ResultField])[] = [];
   const file = (value: unknown, named: ResultField) => {
-    const key = typeof value === "string" ? `s${value}` : `v${hashValue(Domain.PLAIN, value)}`;
-    if (!values.has(key)) values.set(key, named);
+    if (typeof value === "string") {
+      if (!strings.has(value)) strings.set(value, named);
+      return;
+    }
+    if (!objects.has(value)) objects.set(value, named);
+    values.push([value, named]);
   };
   for (const row of rows) {
     const read = row.disclosedFields === undefined ? undefined : new Set(row.disclosedFields);
@@ -705,7 +713,20 @@ function readValues(rows: readonly QueryRow[]): Map<string, ResultField> {
             file(member, { ...named, at: `/${pointerPart(key)}` });
     }
   }
-  return values;
+  let digests: Map<string, ResultField> | undefined;
+  return (value) => {
+    if (typeof value === "string") return strings.get(value);
+    const same = objects.get(value);
+    if (same !== undefined || values.length === 0) return same;
+    if (digests === undefined) {
+      digests = new Map();
+      for (const [held, named] of values) {
+        const digest = hashValue(Domain.PLAIN, held);
+        if (!digests.has(digest)) digests.set(digest, named);
+      }
+    }
+    return digests.get(hashValue(Domain.PLAIN, value));
+  };
 }
 
 function matchResult(
@@ -718,11 +739,9 @@ function matchResult(
   }
   const resultRows: ResultRow[] = [];
   const resultFields: (ResultField & { path: string })[] = [];
-  const values = readValues(rows);
+  const find = readValues(rows);
   const named = (value: unknown, path: string): boolean => {
-    if (values.size === 0) return false;
-    const key = typeof value === "string" ? `s${value}` : `v${hashValue(Domain.PLAIN, value)}`;
-    const field = values.get(key);
+    const field = find(value);
     if (field !== undefined) resultFields.push({ path, ...field });
     return field !== undefined;
   };

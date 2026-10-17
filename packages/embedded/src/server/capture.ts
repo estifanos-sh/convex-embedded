@@ -359,8 +359,7 @@ export class Capture implements HostedWriter {
         ...(other === undefined ? [] : (other.disclosedFields ?? other.mergeFields)),
       ]);
       const narrower = row.mergeFields.some((field) => !disclosed.has(field));
-      // A dotted field is removed from inside an object the handler may have returned.
-      const fields = narrower ? Value.clone(record(row.fields) ?? {}) : record(row.fields);
+      const fields = narrower ? { ...record(row.fields) } : record(row.fields);
       for (const field of row.mergeFields) {
         if (fields !== undefined && !disclosed.has(field))
           assignFieldPath(fields, field, DELETE_FIELD);
@@ -628,17 +627,14 @@ function assignFieldPath(value: Record<string, unknown>, path: string, written: 
       enumerable: true,
       configurable: true,
     });
+  // Each object on the path is copied before it changes: the handler may hold the one it read.
   let current: Record<string, unknown> = value;
   for (const part of parts) {
     const child = Object.hasOwn(current, part) ? record(current[part]) : undefined;
-    if (written === DELETE_FIELD) {
-      if (child === undefined) return;
-      current = child;
-    } else {
-      const next = { ...child };
-      own(current, part, next);
-      current = next;
-    }
+    if (written === DELETE_FIELD && child === undefined) return;
+    const next = { ...child };
+    own(current, part, next);
+    current = next;
   }
   if (written === DELETE_FIELD) delete current[last];
   else own(current, last, written);
