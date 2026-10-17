@@ -157,7 +157,7 @@ the engine's work lock, never the store's: a step slices its fold or merge holdi
 and takes the state lock commits take only to read what it slices and to publish (a freeze of a log
 past its backlog, or a finished segment named by a synced manifest, and the version readers pin),
 LevelDB's and RocksDB's compaction discipline, so a commit or a wake waits on a publish at most and
-a read on nothing. A commit pays its share at once only as backpressure, while its log is past its
+a read on neither lock. A commit pays its share at once only as backpressure, while its log is past its
 backlog and that log's fold is under way or the step that freezes it has not run, so the logs an
 open replays stay within three backlogs. No commit or step folds a whole log or runs a merge to its
 end: every job occupies a bounded step of work units (bytes read and written, and each sync at its
@@ -195,7 +195,10 @@ must be durable before the records it let go of are. So cleaning never copies mo
 the arenas hold at most about twice their live bytes, and nothing is timed: a release, a discard
 or a deduped publish is what calls for a look. A read pins the engine's version (the
 live memtable up to its last commit, the frozen one and the segments), swapped whole by each
-commit, fold and merge, and takes no engine lock: the memtable has one writer and readers on any
+commit, fold and merge. It takes neither the state nor the work lock: the pin holds the version's
+mutex only to clone its `Arc`, and a publish holds it only to swap the `Arc`, dropping the version
+it replaced after letting go (`Engine::publish`); a block is found or admitted under the block
+cache's mutex, which no IO is done under. The memtable has one writer and readers on any
 thread (LevelDB's contract), and holds its values, about twice the backlog at most, so no read
 touches the log; a segment a merge replaces is deleted once no pinned version reads it. Each appended byte is written about once
 per level of the store; a merge orders its sources by a heap, a logarithm of them in comparisons per

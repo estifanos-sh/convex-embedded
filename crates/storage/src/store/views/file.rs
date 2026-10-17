@@ -23,7 +23,7 @@ pub const CHUNK_ROOM: usize = crate::arena::SUM;
 
 impl File<'_> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
-        self.store.read(|txn| {
+        self.store.snapshot(|txn| {
             let identity = txn.identity_key.read();
             txn.driver
                 .keys(&mut |keys| keys.file_read(&identity, storage_id))

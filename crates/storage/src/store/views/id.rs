@@ -107,7 +107,7 @@ impl Hosted<'_> {
     /// A hosted id of `table` some mapping names, live or deleted: every id of one deployment
     /// table carries the same table number.
     pub fn any(&self, table: &str) -> Result<Option<String>, StorageError> {
-        self.store.read(|txn| {
+        self.store.snapshot(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             let identity = txn.identity_key.read();
@@ -128,7 +128,7 @@ impl Hosted<'_> {
     /// The mapping hosted id `convex_id` of `table` resolves to: its live mapping, else the
     /// deleted one created last.
     pub fn read(&self, table: &str, convex_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        self.store.read(|txn| {
+        self.store.snapshot(|txn| {
             Ident::decode(table)?;
             txn.store().validate_id_mapping_table(table)?;
             txn.id_hosted(table, convex_id)

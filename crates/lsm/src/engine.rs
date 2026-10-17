@@ -128,7 +128,7 @@ pub struct Engine {
     /// before `state`.
     work: Mutex<Work>,
     /// The version readers pin: the lock is held only to clone or swap the `Arc`, never across
-    /// a read, a commit or a maintenance step.
+    /// a read, a commit, a maintenance step or the drop of the version a swap replaced.
     current: Mutex<Arc<Version>>,
     /// Whether durability became unknown and the engine answers nothing more.
     ended: AtomicBool,
@@ -350,7 +350,13 @@ impl Engine {
     /// version still reads.
     fn publish(&self, state: &mut State) {
         let version = Arc::new(Self::captured(state));
-        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = version;
+        // The replaced version may hold the last reference to a folded memtable: it is dropped
+        // after the pin's lock is released, and before the sweep counts the segments it held.
+        let replaced = std::mem::replace(
+            &mut *self.current.lock().unwrap_or_else(PoisonError::into_inner),
+            version,
+        );
+        drop(replaced);
         self.sweep(state);
     }
 
