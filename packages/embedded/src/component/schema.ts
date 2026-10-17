@@ -134,6 +134,37 @@ export default defineSchema({
    * in the metered slices that collect the field (`Sweeps`), never in the call replacing it.
    */
   foldSpaces: defineTable({ field: v.string(), space: v.string() }).index("by_field", ["field"]),
+  /**
+   * A text's standing overrides and FIX 4 marks (architecture v2 §3.5, `sequenced/standing.ts`),
+   * a row each: written by the placement that places it, deleted by the one whose floor expires
+   * it or renamed by a reclaim, so a batch writes the entries it changes. A placement reads the
+   * writers it places and those the floor expires (`by_field_and_writer_and_seq`,
+   * `by_field_and_seq`), the least floor across writers from `by_field_and_kind_and_pin`, and a
+   * purge whether any entry names a dropped run's ids from the two indexes on the ids an override
+   * names, which hold exactly what the index of named ids (`Held.names`) counts. A `B` at a version
+   * reads its writer's placed at or below it.
+   */
+  tracks: defineTable({
+    field: v.string(),
+    writer: v.string(),
+    kind: v.union(v.literal("override"), v.literal("mark")),
+    /** The seq it was placed at. */
+    seq: v.number(),
+    /** The floor of the record that placed it. */
+    pin: v.number(),
+    /** The entry (`Standing.encode`). */
+    entry: v.bytes(),
+    /** An override's run's first item and its placement, each as its writer and clock. */
+    first: v.optional(v.string()),
+    firstClock: v.optional(v.number()),
+    under: v.optional(v.string()),
+    underClock: v.optional(v.number()),
+  })
+    .index("by_field_and_writer_and_seq", ["field", "writer", "seq"])
+    .index("by_field_and_seq", ["field", "seq"])
+    .index("by_field_and_kind_and_pin", ["field", "kind", "pin"])
+    .index("by_field_and_first", ["field", "first", "firstClock"])
+    .index("by_field_and_under", ["field", "under", "underClock"]),
   /** A text's version root at every batch boundary (§3.3): its order and view tops at `seq`. */
   versions: defineTable({
     field: v.string(),
@@ -144,8 +175,6 @@ export default defineSchema({
     tops: v.optional(v.bytes()),
     /** Any other kind's root at `seq`, which a snapshot's open answers reading none of its pages. */
     root: v.optional(v.bytes()),
-    /** Its standing overrides and FIX 4 marks (`sequenced/tracks.ts`). */
-    tracks: v.bytes(),
     /**
      * The stored pages a `B` at it reads whole, a read each: a text's view pages, any other kind's
      * every page its tops reach.

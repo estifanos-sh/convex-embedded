@@ -14,6 +14,7 @@ import { Sweeps } from "./sweeps";
 import { Ids } from "./ids";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
+import { Standing } from "./standing";
 
 /** A record's place among its writer's: the oldest it may fold (`since`) and its own counter. */
 export interface Span {
@@ -336,6 +337,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
           Tracks.decode(row.tracks),
           row.rich === true,
           new Ids(this.db, this.field, version.seq),
+          new Standing(this.db, this.field, version.seq),
         );
       },
     };
@@ -408,7 +410,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       folded: (cursor?.folded ?? 0) + folds.length,
       pin,
       roots: Bytes.buffer(encodeRoots(roots)),
-      tracks: Tracks.encode({ overrides: text.overrides, marks: text.marks }),
+      tracks: Tracks.encode({ overrides: text.overrides.of(writer), marks: text.marks.of(writer) }),
       ...(text.rich === undefined ? {} : { rich: true }),
     });
   }

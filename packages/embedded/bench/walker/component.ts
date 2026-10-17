@@ -16,6 +16,7 @@ import type { Kind } from "../../src/sequence/schema";
 import { Diff } from "../../src/sequence/diff";
 import type { Change, Record as Pushed } from "../../src/sequence/op";
 import { Collect } from "../../src/sequence/v2/collect";
+import { Lane } from "../../src/sequence/v2/lane";
 import { FOLD } from "../../src/sequence/v2/integrate";
 import { Mint } from "../../src/sequence/v2/mint";
 import { Edit } from "../../src/sequence/v2/ops";
@@ -24,7 +25,7 @@ import { type TextEdit, Text } from "../../src/sequence/v2/text";
 import { Hashes } from "../../src/sequence/v2/view";
 import type { Id, MutationCtx } from "../../src/component/server";
 import { Branch } from "../../src/component/sequenced/branch";
-import { Tops } from "../../src/component/sequenced/tops";
+import { Standing } from "../../src/component/sequenced/standing";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { Ancestry } from "../../src/component/sequenced/ancestry";
 import { Base } from "../../src/component/sequenced/base";
@@ -39,7 +40,6 @@ import type { Row } from "../../src/component/sequenced/fields";
 import { Meter } from "../../src/component/meter";
 import { Store } from "../../src/component/sequenced/store";
 import { Texts } from "../../src/component/sequenced/texts";
-import { Tracks } from "../../src/component/sequenced/tracks";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Deployment, Spent } from "./deployment";
 
@@ -461,9 +461,85 @@ export class Simulation {
       this.batches += 1;
       this.batch.add(placed.spent);
       await this.collect();
+      if (Simulation.AUDIT) await this.#audit();
     }
     this.learn(w);
     await this.pins();
+  }
+
+  /** `EMBEDDED_NAMED_AUDIT=1`: check the head's tracks rows after every batch (`#audit`). */
+  static readonly AUDIT = process.env.EMBEDDED_NAMED_AUDIT === "1";
+  /** What the audit checked: dropped runs, those an entry names, and answers that parted. */
+  readonly audited = { batches: 0, dropped: 0, named: 0, outside: 0, parted: 0, least: 0 };
+
+  /**
+   * FIX 3 against the rows: for every dropped run of the head, whether any standing override
+   * names its ids, as the index of every writer's rows answers it, as the rows of writers not
+   * loaded answer it (`Standing`, nothing loaded), and as the head's order carries it
+   * (`Lane.indexed`); and the least floor each answers. Any that part is counted.
+   */
+  async #audit(): Promise<void> {
+    await this.deployment.run("audit", async (ctx: MutationCtx) => {
+      const doc = await ctx.db
+        .query("heads")
+        .withIndex("by_field", (q) => q.eq("field", FIELD))
+        .unique();
+      if (doc?.roots === undefined) throw new Error("no head");
+      const roots = decodeRoots(Bytes.of(doc.roots));
+      const rich = Texts.of(doc.kind) === "rich";
+      const open = async (standing: Standing) => {
+        const store = new Store(ctx.db, FIELD, "", doc.seq);
+        const descent = await Branch.open(
+          store,
+          roots,
+          { overrides: [], marks: [] },
+          rich,
+          new Ids(ctx.db, FIELD, doc.seq),
+          standing,
+        );
+        const stack = Store.tops(roots).filter((key) => key.position.tree === "order");
+        for (;;) {
+          const key = stack.pop();
+          if (key === undefined) break;
+          const page = await store.fetch(key);
+          descent.text.load(page, key);
+          stack.push(...Store.children(page));
+        }
+        return descent.text;
+      };
+      const writers = new Map<string, Writer>();
+      for (const row of await ctx.db
+        .query("tracks")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", FIELD))
+        .collect())
+        writers.set(row.writer, new Writer(Uint8Array.from(Buffer.from(row.writer, "hex"))));
+      const every = new Standing(ctx.db, FIELD, doc.seq);
+      const all = await open(every);
+      await every.load(all, writers.values());
+      const none = new Standing(ctx.db, FIELD, doc.seq);
+      const ask = async <T>(question: () => T): Promise<T> => {
+        for (;;)
+          try {
+            return question();
+          } catch (error) {
+            if (!(await none.fetch(error))) throw error;
+          }
+      };
+      const [carried] = Lane.indexed(all.order);
+      this.audited.batches += 1;
+      for (const run of all.order.runs()) {
+        if (run.dropped === undefined) continue;
+        this.audited.dropped += 1;
+        const loaded = all.overrides.names(run.first, run.len);
+        const outside = await ask(() => none.names(run.first, run.len));
+        const order = carried.names(run.first, run.len);
+        if (loaded) this.audited.named += 1;
+        if (outside) this.audited.outside += 1;
+        if (loaded !== outside || loaded !== order) this.audited.parted += 1;
+      }
+      const least = await ask(() => none.least());
+      if (least !== all.overrides.least() || least !== carried.least()) this.audited.least += 1;
+    });
   }
 
   /** The collection slices a batch that moved the floor schedules, run until none remains. */
@@ -556,12 +632,18 @@ export class Simulation {
       // The check reads the head whole: every order page too, top down.
       const store = new Store(ctx.db, FIELD, "", doc.seq);
       const roots = decodeRoots(Bytes.of(doc.roots));
+      const standing = new Standing(ctx.db, FIELD, doc.seq);
       const { text } = await Branch.open(
         store,
         roots,
-        Tracks.decode((await new Tops(ctx.db, FIELD).row(doc.seq)).tracks),
+        { overrides: [], marks: [] },
         Texts.of(doc.kind) === "rich",
         new Ids(ctx.db, FIELD, doc.seq),
+        standing,
+      );
+      await standing.load(
+        text,
+        this.devices.map((device) => device.writer),
       );
       const stack = Store.tops(roots).filter((key) => key.position.tree === "order");
       for (;;) {
@@ -1085,8 +1167,9 @@ export class Simulation {
   /**
    * A batch against `standing` overrides and marks: `standing` devices each delete the same
    * character from one base and hold their pins there, so each keeps an own-authored-delete mark
-   * the floor never passes; then one record of another writer is placed, and its batch counted.
-   * A batch costs what it places, whatever stands.
+   * the floor never passes; then one record of another writer is pushed and placed, and what its
+   * push and batch read of the tracks, the head and the versions counted, and the documents the
+   * batch wrote. Each costs what it places, whatever stands.
    */
   static async tracks(standing: number): Promise<Record<string, unknown>> {
     const simulation = new Simulation(standing + 1, standing + 1);
@@ -1103,27 +1186,34 @@ export class Simulation {
         .withIndex("by_field", (q) => q.eq("field", FIELD))
         .unique();
       if (doc === null) throw new Error("no head");
-      const version = await new Tops(ctx.db, FIELD).row(doc.seq);
-      return { head: JSON.stringify(convexToJson(doc)).length, tracks: version.tracks.byteLength };
+      const rows = await ctx.db
+        .query("tracks")
+        .withIndex("by_field_and_seq", (q) => q.eq("field", FIELD))
+        .collect();
+      return {
+        head: JSON.stringify(convexToJson(doc)).length,
+        tracks: rows.reduce((sum, row) => sum + row.entry.byteLength, 0),
+      };
     });
-    const before = { ...simulation.batch };
+    const tracked = (spent: Spent) =>
+      ["tracks", "heads", "versions"].reduce(
+        (sum, table) => sum + (spent.tables.get(table)?.bytes ?? 0),
+        0,
+      );
+    const batch = { bytes: tracked(simulation.batch), written: simulation.batch.documentsWritten };
     const frame = simulation.frame;
-    const push = { ...simulation.push };
+    const push = tracked(simulation.push);
     await simulation.author(0, [[4, 0, "x"]]);
-    const pushed = simulation.push;
+    const pushed = tracked(simulation.push);
     await simulation.sequence(0);
-    const after = simulation.batch;
     return {
       standing,
       tracks: held.tracks,
       head: held.head,
       frame: simulation.frame - frame,
-      pushRead: pushed.bytesRead - push.bytesRead,
-      read: after.documentsRead - before.documentsRead,
-      bytesRead: after.bytesRead - before.bytesRead,
-      written: after.documentsWritten - before.documentsWritten,
-      bytesWritten: after.bytesWritten - before.bytesWritten,
-      queries: after.databaseQueries - before.databaseQueries,
+      pushTracked: pushed - push,
+      batchTracked: tracked(simulation.batch) - batch.bytes,
+      batchWritten: simulation.batch.documentsWritten - batch.written,
     };
   }
 
@@ -1267,6 +1357,7 @@ export class Simulation {
     };
     return {
       trace: path,
+      ...(Simulation.AUDIT ? { audited: simulation.audited } : {}),
       writers,
       k,
       ...simulation.outcomes,

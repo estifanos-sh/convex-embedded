@@ -7,7 +7,6 @@ import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../server";
 import { Bytes } from "./bytes";
 import { Segments } from "./segments";
-import { type Held, Tracks } from "./tracks";
 
 /**
  * Each field a record's read-ahead read on the push's snapshot (`sequencer.prepare`), with the
@@ -97,7 +96,6 @@ export class Tops {
   async at(seq: number): Promise<{
     readonly seq: number;
     readonly roots: Tops2;
-    readonly held: Held;
     readonly rich: boolean;
   }> {
     // A seq below the floor (a record whose device's pin never landed) is read at the oldest
@@ -108,21 +106,20 @@ export class Tops {
     return {
       seq: row.seq,
       roots: decodeRoots(Bytes.of(row.roots)),
-      held: Tracks.decode(row.tracks),
       rich: row.rich === true,
     };
   }
 
-  /** Write the version at `seq`: its tops and tracks as the head row takes them too. */
+  /** Write the version at `seq`: its tops as the head row takes them too. */
   static async write(
     this: void,
     db: MutationCtx["db"],
     field: string,
     seq: number,
-    { roots, tracks }: { readonly roots: ArrayBuffer; readonly tracks: ArrayBuffer },
+    roots: ArrayBuffer,
     pages: number,
     rich: boolean,
   ): Promise<void> {
-    await db.insert("versions", { field, seq, roots, tracks, pages, ...(rich ? { rich } : {}) });
+    await db.insert("versions", { field, seq, roots, pages, ...(rich ? { rich } : {}) });
   }
 }

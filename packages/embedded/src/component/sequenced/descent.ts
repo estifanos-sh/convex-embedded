@@ -1,6 +1,7 @@
 import { decodeRoots } from "../../sequence/v2/roots";
 import { EmbeddedInvariantError } from "../../lib/error";
 import { type Key, Need, Pages, type Page, type Position } from "../../sequence/v2/store";
+import type { Writer } from "../../sequence/id";
 import { Text } from "../../sequence/v2/text";
 import type { Meter } from "../meter";
 import type { MutationCtx, QueryCtx } from "../server";
@@ -8,9 +9,8 @@ import { Bytes } from "./bytes";
 import type { Head } from "./fields";
 import { Ids, Lookup } from "./ids";
 import { Store } from "./store";
+import { Standing } from "./standing";
 import { Texts } from "./texts";
-import { Tops } from "./tops";
-import { Tracks } from "./tracks";
 
 /**
  * A text's version as a placement or a read descends into it (architecture v2 §5.2, D13): opened
@@ -28,30 +28,36 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
     readonly store: Store<D>,
     readonly ids: Ids,
     public text: Text,
+    /** Its standing overrides and marks, the writers it loaded and the rest as they are asked. */
+    readonly standing: Standing,
   ) {}
 
   /**
-   * The head of `doc`, its order unloaded, with the overrides and marks its version row holds: no
-   * read of the head row carries them, since only a placement reads them.
+   * The head of `doc`, its order unloaded, with `writers`' standing overrides and marks loaded and
+   * every other writer's read only as a step asks (`Standing`).
    */
-  static async open(this: void, db: MutationCtx["db"], doc: Head): Promise<Descent> {
+  static async open(
+    this: void,
+    db: MutationCtx["db"],
+    doc: Head,
+    writers: readonly Writer[],
+  ): Promise<Descent> {
     if (doc.roots === undefined)
       throw new EmbeddedInvariantError("sequencer: a text with no roots");
     const store = new Store(db, doc.field, "", doc.seq);
     const ids = new Ids(db, doc.field, doc.seq);
-    const version = await new Tops(db, doc.field).row(doc.seq);
-    if (version.seq !== doc.seq)
-      throw new EmbeddedInvariantError("sequencer: a head with no version at its seq");
-    const held = Tracks.decode(version.tracks);
     const text = Text.open(
       0,
       decodeRoots(Bytes.of(doc.roots)),
-      [...held.overrides],
-      [...held.marks],
+      [],
+      [],
       Texts.of(doc.kind) === "rich",
       ids,
     );
-    return new Descent(store, ids, text);
+    const standing = new Standing(db, doc.field, doc.seq);
+    text.overrides.reach(standing);
+    await standing.load(text, writers);
+    return new Descent(store, ids, text, standing);
   }
 
   /**
@@ -124,7 +130,7 @@ export class Descent<D extends QueryCtx["db"] = MutationCtx["db"]> {
         : need === undefined
           ? undefined
           : `${need.kind} ${need.key?.key ?? need.position.key}`;
-    if (named === undefined) return false;
+    if (named === undefined) return await this.standing.fetch(error);
     if (named === this.#last)
       throw new EmbeddedInvariantError(`sequencer: ${named} asked for again`);
     this.#last = named;

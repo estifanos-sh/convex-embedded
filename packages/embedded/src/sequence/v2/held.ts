@@ -8,7 +8,8 @@
  * past it (`floor`). Beside the entries it keeps each writer's suffix minima: the entries whose
  * floor is below every later one's, so the least floor past any seq is the first of them past it,
  * and each step of the fixpoint is one search, whatever the writer holds above the floor.
- * `crates/sequence/src/v2/held.rs` is the same.
+ * `crates/sequence/src/v2/held.rs` is the same, but for `Outside`, which only a deployment's head
+ * reads through.
  */
 import type { Id, Writer } from "../id";
 import { Starts } from "../starts";
@@ -29,6 +30,18 @@ export interface Track<T> {
 
 /** A list of entries a caller reads whole: an array, or a container's index. */
 export type Listed<T> = Iterable<T> & { readonly length: number };
+
+/**
+ * What an index holds of the writers it has not loaded: a deployment's head loads only the
+ * writers its batch places or expires (`Standing`), and of the rest only `names` and `least`, which
+ * read across every writer, ask. The device holds every writer, so it has none.
+ */
+export interface Outside {
+  /** Whether an entry of a writer not loaded carries or names any of `first..first + len`. */
+  names(first: Id, len: number): boolean;
+  /** The least floor an entry of a writer not loaded was placed on; `Infinity` when none. */
+  least(): number;
+}
 
 class Overrides implements Track<Override> {
   writer(held: Override): Writer {
@@ -94,6 +107,7 @@ export class Held<T> implements Iterable<T> {
   #length = 0;
   /** The ids the entries carry or name, by writer: each clock with how many do. */
   #named = new Map<string, Starts>();
+  #outside: Outside | undefined;
 
   constructor(
     private readonly track: Track<T>,
@@ -119,6 +133,7 @@ export class Held<T> implements Iterable<T> {
     out.#lists = new Map(this.#lists);
     out.#length = this.#length;
     out.#named = new Map(Array.from(this.#named, ([writer, starts]) => [writer, starts.clone()]));
+    out.#outside = this.#outside;
     this.#owner = {};
     return out;
   }
@@ -127,7 +142,12 @@ export class Held<T> implements Iterable<T> {
     for (const list of this.#lists.values()) yield* list.entries;
   }
 
-  /** The writers holding any. */
+  /** Read the writers this index has not loaded through `outside`. */
+  reach(outside: Outside): void {
+    this.#outside = outside;
+  }
+
+  /** The writers holding any, of those loaded. */
   writers(): Writer[] {
     return Array.from(this.#lists.values(), (list) => list.writer);
   }
@@ -206,7 +226,7 @@ export class Held<T> implements Iterable<T> {
 
   /** The least floor any entry was placed on; `Infinity` when none stands. */
   least(): number {
-    let out = Number.POSITIVE_INFINITY;
+    let out = this.#outside?.least() ?? Number.POSITIVE_INFINITY;
     for (const list of this.#lists.values()) {
       const first = list.minima[0];
       if (first !== undefined) out = Math.min(out, this.track.pin(first));
@@ -216,8 +236,10 @@ export class Held<T> implements Iterable<T> {
 
   /** Whether an entry carries or names any of the ids `first..first + len`. */
   names(first: Id, len: number): boolean {
+    if (len <= 0) return false;
     const below = this.#named.get(first.writer.hex)?.below(first.clock + len - 1);
-    return len > 0 && below !== undefined && below >= first.clock;
+    if (below !== undefined && below >= first.clock) return true;
+    return this.#outside?.names(first, len) ?? false;
   }
 
   /** Count `held`'s names `by` more (`1`) or fewer (`-1`). */

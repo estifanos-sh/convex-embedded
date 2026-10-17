@@ -18,6 +18,7 @@ import { Bytes as Buffers } from "./bytes";
 import { Log } from "./log";
 import { Rows } from "./rows";
 import { Store } from "./store";
+import { Standing } from "./standing";
 import { Tops } from "./tops";
 import type { Held } from "./tracks";
 
@@ -211,6 +212,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
     held: Held,
     rich: boolean,
     ids: Ids,
+    standing: Standing,
   ): Promise<Descent<D>> {
     const text = Text.open(0, roots, [...held.overrides], [...held.marks], rich, ids);
     let level = Store.tops(roots).filter(
@@ -223,7 +225,7 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         .flatMap(Store.children)
         .filter((key) => key.position.tree !== "order" || key.version > ids.version);
     }
-    return new Descent(store, ids, text);
+    return new Descent(store, ids, text, standing);
   }
 
   /**
@@ -242,8 +244,11 @@ export class Branch<D extends QueryCtx["db"] = QueryCtx["db"]> {
         ? new Store(this.db, this.field, "", version.seq)
         : new Store(this.db, this.field, space, version.seq, "");
     const ids = new Ids(this.db, this.field, version.seq);
-    const descent = await Branch.open(store, version.roots, version.held, version.rich, ids);
+    const standing = new Standing(this.db, this.field, version.seq);
+    const empty = { overrides: [], marks: [] };
+    const descent = await Branch.open(store, version.roots, empty, version.rich, ids, standing);
     const ancestors = await this.ancestry.of(writer);
+    await standing.load(descent.text, [writer, ...ancestors]);
     for (const row of await new Log(this.db, this.field).rows(version.seq, seq))
       await descent.run((text) => Branch.step(text, writer, row, ancestors));
     return { descent, ancestors };

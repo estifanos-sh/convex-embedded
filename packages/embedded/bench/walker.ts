@@ -13,7 +13,10 @@
  * - `v2 marks` counts the pages one rich text batch loads from a head reopened with every page
  *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
  * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the component's text path
- *   over an in-memory deployment that counts every transaction (`walker/component.ts`);
+ *   over an in-memory deployment that counts every transaction (`walker/component.ts`); with
+ *   `EMBEDDED_NAMED_AUDIT=1` every batch is followed by FIX 3's audit of the `tracks` rows, each
+ *   dropped run's purge question answered from every writer's rows, from the rows of writers not
+ *   loaded and from the order, which must never part (`audited`);
  * - `v2 lazyb <size> <edits> <sequential|random|multi|tombstones>...` reads a push's `B` over a text
  *   of each shape at `size` characters while `edits` versions land, and the `ids` rows each lookup
  *   reads (`walker/lazyb.ts`);

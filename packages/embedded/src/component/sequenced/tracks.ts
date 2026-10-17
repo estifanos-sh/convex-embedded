@@ -14,9 +14,10 @@ export interface Held {
 }
 
 /**
- * A text version's overrides and FIX 4 marks (architecture v2 §3.5), as its version and head rows
- * keep them beside its tops: a writer's branch is the shared tree with its own overrides applied,
- * so a placement and a `B` find them here, never by walking the order.
+ * Overrides and FIX 4 marks (architecture v2 §3.5) as one writer's fold cursor and a `B`'s frame
+ * keep them, and each entry as its `tracks` row holds it (`Standing`): a writer's branch is the
+ * shared tree with its own overrides applied, so a placement and a `B` find them here, never by
+ * walking the order.
  * `count (writer first under tag u64(pin))* count (writer u64(seq) first last)*`,
  * `under := 0x00 | 0x01 id`.
  */
@@ -24,24 +25,9 @@ export class Tracks {
   static encode(this: void, held: Held): ArrayBuffer {
     const bytes = Bytes.encode((out) => {
       out.count(held.overrides.length);
-      for (const override of held.overrides) {
-        out.raw(override.writer.bytes);
-        Codec.id(out, override.first);
-        if (override.under.kind === "start") out.byte(0);
-        else {
-          out.byte(1);
-          Codec.id(out, override.under.id);
-        }
-        override.placed.write(out);
-        out.count(override.pin);
-      }
+      for (const override of held.overrides) Tracks.writeOverride(out, override);
       out.count(held.marks.length);
-      for (const mark of held.marks) {
-        out.raw(mark.writer.bytes);
-        out.count(mark.seq);
-        Codec.id(out, mark.first);
-        Codec.id(out, mark.last);
-      }
+      for (const mark of held.marks) Tracks.writeMark(out, mark);
     }, 16);
     return bytes.slice().buffer;
   }
@@ -50,35 +36,46 @@ export class Tracks {
     if (buffer === undefined) return { overrides: [], marks: [] };
     const reader = new Reader(new Uint8Array(buffer));
     const overrides: Override[] = [];
-    for (let count = reader.count(); count > 0; count--) {
-      const writer = new Writer(reader.take(WRITER).slice());
-      const first = Codec.readId(reader);
-      const under: Under =
-        reader.tag(2) === 0 ? { kind: "start" } : { kind: "after", id: Codec.readId(reader) };
-      const placed = Tag.read(reader);
-      overrides.push({
-        writer,
-        first,
-        under,
-        placed,
-        pin: Codec.number(reader, "an override's floor"),
-      });
-    }
+    for (let count = reader.count(); count > 0; count--)
+      overrides.push(Tracks.readOverride(reader));
     const marks: Mark[] = [];
-    for (let count = reader.count(); count > 0; count--) {
-      const writer = new Writer(reader.take(WRITER).slice());
-      const seq = Codec.number(reader, "a mark's seq");
-      const first = Codec.readId(reader);
-      marks.push({ writer, seq, first, last: Codec.readId(reader) });
-    }
+    for (let count = reader.count(); count > 0; count--) marks.push(Tracks.readMark(reader));
     reader.finish();
     return { overrides, marks };
   }
 
-  /** The writers whose overrides or marks stand. */
-  static writers(this: void, held: Held): Writer[] {
-    const out = new Map<string, Writer>();
-    for (const { writer } of [...held.overrides, ...held.marks]) out.set(writer.hex, writer);
-    return [...out.values()];
+  static writeOverride(this: void, out: Bytes, override: Override): void {
+    out.raw(override.writer.bytes);
+    Codec.id(out, override.first);
+    if (override.under.kind === "start") out.byte(0);
+    else {
+      out.byte(1);
+      Codec.id(out, override.under.id);
+    }
+    override.placed.write(out);
+    out.count(override.pin);
+  }
+
+  static readOverride(this: void, reader: Reader): Override {
+    const writer = new Writer(reader.take(WRITER).slice());
+    const first = Codec.readId(reader);
+    const under: Under =
+      reader.tag(2) === 0 ? { kind: "start" } : { kind: "after", id: Codec.readId(reader) };
+    const placed = Tag.read(reader);
+    return { writer, first, under, placed, pin: Codec.number(reader, "an override's floor") };
+  }
+
+  static writeMark(this: void, out: Bytes, mark: Mark): void {
+    out.raw(mark.writer.bytes);
+    out.count(mark.seq);
+    Codec.id(out, mark.first);
+    Codec.id(out, mark.last);
+  }
+
+  static readMark(this: void, reader: Reader): Mark {
+    const writer = new Writer(reader.take(WRITER).slice());
+    const seq = Codec.number(reader, "a mark's seq");
+    const first = Codec.readId(reader);
+    return { writer, seq, first, last: Codec.readId(reader) };
   }
 }

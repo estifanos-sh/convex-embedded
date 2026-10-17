@@ -18,6 +18,7 @@ import { Bytes } from "./bytes";
 import { Ids } from "./ids";
 import type { Shown } from "./rendered";
 import { Store } from "./store";
+import { Standing } from "./standing";
 
 const decoder = new TextDecoder();
 
@@ -97,6 +98,7 @@ export class Texts {
         { overrides: [], marks: [] },
         true,
         new Ids(db, field, seq),
+        new Standing(db, field, seq),
       );
       for (const id of descent.text.rich?.ends() ?? [])
         await descent.read((text) => text.order.locate(id));

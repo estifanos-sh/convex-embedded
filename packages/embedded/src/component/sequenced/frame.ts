@@ -13,6 +13,7 @@ import { Descent } from "./descent";
 import { Ids } from "./ids";
 import { FRAME } from "./overlay";
 import { Store } from "./store";
+import { Standing } from "./standing";
 import { type Held, Tracks } from "./tracks";
 
 /**
@@ -97,6 +98,6 @@ export class Frame {
       text.load(page, key);
       stack.push(...Store.children(page));
     }
-    return new Descent(store, ids, text);
+    return new Descent(store, ids, text, new Standing(db, field, this.version));
   }
 }

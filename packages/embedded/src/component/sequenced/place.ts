@@ -28,7 +28,6 @@ import { Search } from "./search";
 import { Ancestry } from "./ancestry";
 import { Descent } from "./descent";
 import { Tops } from "./tops";
-import { Tracks } from "./tracks";
 
 /** What the placements of one transaction left: the seq reached and the entries logged. */
 interface Placed {
@@ -51,12 +50,15 @@ export class Place {
     doc: Head,
     waiting: readonly { readonly record: Doc<"records">; readonly entry: Id<"queue"> }[],
   ): Promise<void> {
-    const head = await Descent.open(this.ctx.db, doc);
-    const meter = new Meter(this.ctx);
-    await this.#reclaim(
-      head,
-      waiting.map(({ record }) => record.writer),
+    const reclaims = await this.#ancestry(waiting.map(({ record }) => record.writer));
+    const head = await Descent.open(
+      this.ctx.db,
+      doc,
+      reclaims.flatMap(([writer, ancestors]) => [writer, ...ancestors]),
     );
+    const meter = new Meter(this.ctx);
+    for (const [writer, ancestors] of reclaims)
+      for (const ancestor of ancestors) await head.run((text) => text.reclaim(ancestor, writer));
     const rows: Row[] = [];
     let seq = doc.seq;
     // The batch's log page is one document: a record whose row would carry it past Convex's
@@ -95,6 +97,7 @@ export class Place {
     // A field swept at its floor holds nothing a drop or purge may take until the floor moves:
     // every later delete lands past the floor, and every later drop too.
     const swept = doc.swept === floor;
+    await head.standing.expiring(head.text, floor);
     const due = await head.run((text) => {
       Drops.expire(text, floor);
       return swept ? [] : Drops.due(text, floor);
@@ -123,25 +126,25 @@ export class Place {
   }
 
   /**
-   * Give each of `writers` the frame of every writer its root pushed as before a reclaim (§3.5,
-   * `Text.reclaim`): its records are placed on its whole branch. The head's aliases hold each
-   * reclaim once taken, so a later batch finds it there and takes nothing again.
+   * Each of `writers` with every writer its root pushed as before a reclaim (§3.5,
+   * `Text.reclaim`), whose frame it takes: its records are placed on its whole branch. The head's
+   * aliases hold each reclaim once taken, so a later batch finds it there and takes nothing again.
    */
-  async #reclaim(head: Descent, writers: readonly ArrayBuffer[]): Promise<void> {
+  async #ancestry(
+    writers: readonly ArrayBuffer[],
+  ): Promise<(readonly [Writer, readonly Writer[]])[]> {
     const ancestry = new Ancestry(this.ctx.db);
-    const seen = new Set<string>();
+    const out = new Map<string, readonly [Writer, readonly Writer[]]>();
     for (const bytes of writers) {
       const writer = new Writer(Bytes.of(bytes));
-      if (seen.has(writer.hex)) continue;
-      seen.add(writer.hex);
-      for (const ancestor of await ancestry.of(writer))
-        await head.run((text) => text.reclaim(ancestor, writer));
+      if (!out.has(writer.hex)) out.set(writer.hex, [writer, await ancestry.of(writer)]);
     }
+    return [...out.values()];
   }
 
   /** A hosted write's record, placed at the head in its mutation's own transaction. */
   async hosted(doc: Head, record: Placing): Promise<void> {
-    const head = await Descent.open(this.ctx.db, doc);
+    const head = await Descent.open(this.ctx.db, doc, [new Writer(Bytes.of(record.writer))]);
     const seq = doc.seq + 1;
     const edits = decodeResolved(Bytes.of(record.changes));
     const row = await head.run((text) => Place.#place(text, record, edits, seq));
@@ -164,7 +167,7 @@ export class Place {
   ): Promise<number | undefined> {
     const changes = Compile.changes(doc.field, read.text ?? "", read.marks, written);
     if (changes.length === 0) return undefined;
-    const head = await Descent.open(this.ctx.db, doc);
+    const head = await Descent.open(this.ctx.db, doc, [writer]);
     const seq = doc.seq + 1;
     const placed = await head.run((text) => {
       const resolving = { writer, base: doc.seq, pin: doc.seq, seq: FOLD, own: true, names: false };
@@ -249,13 +252,11 @@ export class Place {
     const roots = await head.run((text) => text.persist(store, new Hashes()));
     await store.flush();
     const text = head.text;
-    const version = {
-      roots: Bytes.buffer(encodeRoots(roots)),
-      tracks: Tracks.encode({ overrides: text.overrides, marks: text.marks }),
-    };
+    const encoded = Bytes.buffer(encodeRoots(roots));
     const pages = (doc.pages ?? 0) + store.pages;
     const rich = text.rich !== undefined;
-    await Tops.write(db, doc.field, seq, version, pages, rich);
+    await Tops.write(db, doc.field, seq, encoded, pages, rich);
+    await head.standing.persist(db, text);
     await db.insert("logPages", {
       field: doc.field,
       first: doc.seq + 1,
@@ -265,7 +266,7 @@ export class Place {
     if (doc.seq === 0) await Rendered.started(db, doc);
     await db.patch(doc._id, {
       seq,
-      roots: version.roots,
+      roots: encoded,
       pages,
       ...(swept === undefined ? {} : { swept }),
     });

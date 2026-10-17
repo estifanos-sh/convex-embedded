@@ -10,7 +10,6 @@ import { Bytes } from "./bytes";
 import type { Head } from "./fields";
 import { Store } from "./store";
 import { Texts, type Walked } from "./texts";
-import { Tracks } from "./tracks";
 
 /** A version of a field of any kind but text: its seq, its tops, and every page it reaches. */
 export interface Version {
@@ -162,7 +161,6 @@ export class Kinds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       seq,
       tops: Bytes.buffer(tops),
       root: Bytes.buffer(field.root(hashes)),
-      tracks: Tracks.encode({ overrides: [], marks: [] }),
       pages: version.pages,
     });
     return version;

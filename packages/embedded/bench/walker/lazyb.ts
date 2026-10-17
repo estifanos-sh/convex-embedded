@@ -20,7 +20,7 @@ import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Secret } from "../../src/component/sequenced/secret";
 import { Store } from "../../src/component/sequenced/store";
 import { Tops } from "../../src/component/sequenced/tops";
-import { Tracks } from "../../src/component/sequenced/tracks";
+import { Standing } from "../../src/component/sequenced/standing";
 import { Bytes } from "../../src/component/sequenced/bytes";
 import { encodeRoots } from "../../src/sequence/v2/roots";
 import { Meter } from "../../src/component/meter";
@@ -168,11 +168,8 @@ export class LazyB {
         const roots = shape.text.persist(store, new Hashes());
         await store.flush();
         pages += store.pages;
-        const version = {
-          roots: Bytes.buffer(encodeRoots(roots)),
-          tracks: Tracks.encode({ overrides: shape.text.overrides, marks: shape.text.marks }),
-        };
-        await Tops.write(ctx.db, FIELD, seq, version, pages, false);
+        await Tops.write(ctx.db, FIELD, seq, Bytes.buffer(encodeRoots(roots)), pages, false);
+        await new Standing(ctx.db, FIELD, seq).persist(ctx.db, shape.text);
       });
     };
     await persist();

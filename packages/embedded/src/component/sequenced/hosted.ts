@@ -18,6 +18,7 @@ import { Branch } from "./branch";
 import { Fields, type Head } from "./fields";
 import { Ids } from "./ids";
 import { Store } from "./store";
+import { Standing } from "./standing";
 import { Texts } from "./texts";
 
 /**
@@ -82,6 +83,7 @@ export class Hosted {
         { overrides: [], marks: [] },
         true,
         new Ids(db, this.field, doc.seq),
+        new Standing(db, this.field, doc.seq),
       );
       const marks = (await descent.run((text) => Branch.marks(text))) ?? [];
       return { ...held, text: descent.text.render(), marks };

@@ -622,9 +622,16 @@ Nothing is added to an app table's schema.
 
 - A collaborative field's head lives in the component (`heads`, `component/sequenced/fields.ts`):
   its kind and seq, the row and name it renders under, and its version's tops: a text's `roots`
-  (the order's, the view's, a rich text's mark view's, and the field's aliases), its standing
-  overrides and marks (`tracks`) and the view pages its tops reach; any other kind's `tops`
-  (`Field.persist`: its directory's top and the next page container) and every page they reach.
+  (the order's, the view's, a rich text's mark view's, and the field's aliases) and the view pages
+  its tops reach; any other kind's `tops` (`Field.persist`: its directory's top and the next page
+  container) and every page they reach. A text's standing overrides and FIX 4 marks are rows of
+  their own (`tracks`, `component/sequenced/standing.ts`), one an entry with the seq it was placed
+  at, its floor and the ids an override names: the placement that places an entry writes its row,
+  and the one whose floor expires it, or a reclaim that renames it, deletes or rewrites it. A
+  placement reads the writers it places and those its new floor may expire, and of every other
+  writer only whether an entry names a dropped run's ids and the least floor, each one index range
+  (`Held`'s `Outside`); a `B` reads its own writer's placed at or below its version. So a batch
+  costs the entries it changes, never every writer's, and no head read carries them.
   Everything else is documents of its own, written once and never changed: each version
   (`versions`, one a batch: a text's `roots`, any other kind's `tops`); its order and view pages
   (`orderPages`, `viewPages`), each version of a
@@ -1443,7 +1450,7 @@ no result.
 A deleted row's fields are collected whole (`detached`, `component/sequenced/detached.ts`): each
 field its row's deletion detached is deleted by a pass of its own, its head first, so every path
 that finds a field by its head reads it as gone from the first slice, then its floor, log,
-versions, fold cursors, id index, pages and retirement entries, the ids its queued records named,
+versions, standing tracks, fold cursors, id index, pages and retirement entries, the ids its queued records named,
 rendered rope, and its hosted writer's admission row. Each
 slice is one mutation, bounded by its meter, that schedules the next with `ctx.scheduler`; nothing
 collects them from a caller. The pass never runs while a pin or a snapshot hold of the field
