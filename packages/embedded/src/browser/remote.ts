@@ -110,7 +110,6 @@ export class WorkerRemote {
   private held = false;
   private closing?: Promise<void>;
   private key?: string;
-  private connectTimeoutMs = 30_000;
   private localStop?: () => void;
   private partitionStop?: () => void;
   private pullDisarm?: () => void;
@@ -339,7 +338,6 @@ export class WorkerRemote {
           })
       : undefined;
     this.ingress = ingress;
-    this.connectTimeoutMs = init.operationTimeoutMs ?? 30_000;
     this.pullDiagnostic = undefined;
     await remote.start({
       auth,
@@ -576,21 +574,11 @@ export class WorkerRemote {
       const socket = new WebSocket(url);
       let settled = false;
       const live = () => this.socket.kind !== "idle" && this.socket.socket === socket;
-      const timer = setTimeout(() => {
-        if (!live()) return;
-        this.gone(
-          socket,
-          new EmbeddedError(
-            "EMBEDDED_REPLICATION",
-            `websocket connect timed out after ${this.connectTimeoutMs}ms`,
-          ),
-        );
-        this.discard(socket);
-      }, this.connectTimeoutMs);
+      // The handshake ends by the socket's own `open`, `error` or `close`, never by how long it
+      // takes, as Convex's client waits on its `WebSocket`.
       const settle = (error?: Error) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
         if (error === undefined) resolve();
         else reject(error);
       };

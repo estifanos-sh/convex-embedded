@@ -328,9 +328,6 @@ export class NativeStore implements StoreBinding {
                   closed: async (reason) => held.deref()?.closed(reason),
                   wake: async () => held.deref()?.wake(),
                 },
-                options.operationTimeoutMs === undefined
-                  ? {}
-                  : { operationTimeoutMs: options.operationTimeoutMs },
                 this.file,
                 this.transfer,
                 this.dialer,

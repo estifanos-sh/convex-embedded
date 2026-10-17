@@ -1,7 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { Incoming, Outgoing, Transfer } from "./transfer";
-import type { FileSurface, RemoteStartOptions, RemoteTransportHost } from "./types";
+import type { FileSurface, RemoteTransportHost } from "./types";
 
 /** The actor reading this socket's frames has ended, so nothing reads them any more. */
 const ACTOR_ENDED = "the replication actor ended";
@@ -42,7 +42,9 @@ export interface Dialer {
  * store's host calls. A frame is queued as `frame` is called, so frames land in the order they
  * arrived; a close and a wake return through the ingress in the order they happened, each waiting
  * for the one before it since a bridge may answer calls concurrently, and a connect waits for
- * them, so nothing a superseded socket said lands after the client resets its channel.
+ * them, so nothing a superseded socket said lands after the client resets its channel. A connect
+ * ends when its socket opens or goes, never by how long the handshake takes, as Convex's client
+ * waits on its `WebSocket`.
  */
 export class SocketTransport implements RemoteTransportHost {
   private socket?: Line;
@@ -58,15 +60,10 @@ export class SocketTransport implements RemoteTransportHost {
 
   constructor(
     private readonly ingress: SocketIngress,
-    private readonly options: Pick<RemoteStartOptions, "operationTimeoutMs">,
     private readonly file: Pick<FileSurface, "append" | "chunk">,
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
   ) {}
-
-  private get timeoutMs(): number {
-    return this.options.operationTimeoutMs ?? 30_000;
-  }
 
   async connect({
     url,
@@ -79,16 +76,7 @@ export class SocketTransport implements RemoteTransportHost {
     await this.tail;
     await new Promise<void>((resolve, reject) => {
       let socket: Line | undefined;
-      const timer = setTimeout(() => {
-        this.drop(
-          new EmbeddedError(
-            "EMBEDDED_REPLICATION",
-            `websocket connect timed out after ${this.timeoutMs}ms`,
-          ),
-        );
-      }, this.timeoutMs);
       this.pending = (error) => {
-        clearTimeout(timer);
         this.pending = undefined;
         reject(error);
       };
@@ -98,7 +86,6 @@ export class SocketTransport implements RemoteTransportHost {
         {
           open: () => {
             if (this.socket !== socket) return;
-            clearTimeout(timer);
             this.pending = undefined;
             resolve();
           },
