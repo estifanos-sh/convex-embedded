@@ -3,13 +3,14 @@ import { Writer as Bytes } from "../../lib/writer";
 import { WRITER, Writer } from "../../sequence/id";
 import { Codec } from "../../sequence/v2/codec";
 import type { Override } from "../../sequence/v2/frame";
+import type { Listed } from "../../sequence/v2/held";
 import { Tag, type Under } from "../../sequence/v2/tag";
 import type { Mark } from "../../sequence/v2/text";
 
 /** A text's standing overrides and FIX 4 marks: the index of what its order's runs carry. */
 export interface Held {
-  readonly overrides: Override[];
-  readonly marks: Mark[];
+  readonly overrides: Listed<Override>;
+  readonly marks: Listed<Mark>;
 }
 
 /**

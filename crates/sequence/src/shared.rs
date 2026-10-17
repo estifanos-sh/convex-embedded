@@ -176,6 +176,26 @@ impl<K: Ord + Copy, V: Copy> Sorted<K, V> {
             .partition_point(|chunk| chunk.first().is_some_and(|entry| entry.0 <= *key))
             .saturating_sub(1)
     }
+
+    /// The entries with a key in `low..=high`, in key order: the chunks they lie in, each sliced
+    /// by a binary search.
+    pub fn range(&self, low: K, high: K) -> impl DoubleEndedIterator<Item = &(K, V)> + '_ {
+        let (first, last) = (self.chunk(&low), self.chunk(&high));
+        self.chunks
+            .get(first..=last)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(move |chunk| {
+                let from = chunk.partition_point(|entry| entry.0 < low);
+                let to = chunk.partition_point(|entry| entry.0 <= high);
+                chunk.get(from..to).unwrap_or_default()
+            })
+    }
+
+    /// Every entry, in key order.
+    pub fn all(&self) -> impl DoubleEndedIterator<Item = &(K, V)> + '_ {
+        self.chunks.iter().flat_map(|chunk| chunk.iter())
+    }
 }
 
 impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {

@@ -93,8 +93,8 @@ export class Drops {
    */
   static expire(this: void, text: Text, floor: number): void {
     const writers = new Map<string, Writer>();
-    for (const held of [...text.overrides, ...text.marks])
-      writers.set(held.writer.hex, held.writer);
+    for (const writer of [...text.overrides.writers(), ...text.marks.writers()])
+      writers.set(writer.hex, writer);
     for (const writer of writers.values()) Collect.expire(text, writer, floor);
   }
 
@@ -117,7 +117,7 @@ export class Drops {
     const holds = (run: Run) => held.some((id) => run.offset(id) !== undefined);
     // A writer's frame reaches down to its overrides' floors, below the field's floor for a writer
     // that stood below it (§8.3): a run dropped past the lowest of them may still be read through.
-    const reach = Math.min(floor, ...text.overrides.map((override) => override.pin));
+    const reach = Math.min(floor, ...Array.from(text.overrides, (override) => override.pin));
     let stays = 0;
     let at = 0;
     for (;;) {

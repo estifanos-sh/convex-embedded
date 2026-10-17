@@ -16,6 +16,7 @@
 use crate::error::Error;
 use crate::id::{Id, Writer};
 
+use super::held::{Held, Track};
 use super::integrate::absent;
 use super::order::{Order, Spot};
 use super::tag::{Tag, Under};
@@ -34,23 +35,30 @@ pub struct Override {
     pub pin: u64,
 }
 
+impl Track for Override {
+    fn writer(&self) -> Writer {
+        self.writer
+    }
+
+    fn seq(&self) -> u64 {
+        self.placed.seq
+    }
+
+    fn pin(&self) -> u64 {
+        self.pin
+    }
+
+    fn with(self, writer: Writer) -> Self {
+        Self { writer, ..self }
+    }
+}
+
 impl Override {
     /// The floor `writer`'s branch stands on for a record of floor `pin`: lowered to the floor of
     /// every override it holds, until it holds none placed on a lower one (§3.5).
     #[must_use]
-    pub fn floor(overrides: &[Self], writer: Writer, pin: u64) -> u64 {
-        let mut floor = pin;
-        loop {
-            let lower = overrides
-                .iter()
-                .filter(|held| held.writer == writer && held.placed.seq > floor)
-                .map(|held| held.pin)
-                .fold(floor, u64::min);
-            if lower == floor {
-                return floor;
-            }
-            floor = lower;
-        }
+    pub fn floor(overrides: &Held<Self>, writer: Writer, pin: u64) -> u64 {
+        overrides.floor(writer, pin)
     }
 }
 
@@ -87,6 +95,9 @@ pub struct Frame {
     /// Indexes into `segments`, by shared position; empty with them.
     shared: Vec<usize>,
     whole: [Segment; 1],
+    /// The visible items before each segment, in branch order: counted once, the first time a
+    /// rank is read on the branch.
+    visible: std::cell::OnceCell<Vec<u64>>,
 }
 
 /// The shared order's one segment, by shared position.
@@ -94,7 +105,7 @@ const WHOLE: [usize; 1] = [0];
 
 impl Frame {
     /// `writer`'s branch of `order`, from the container's overrides.
-    pub fn new(order: &Order, writer: Writer, overrides: &[Override]) -> Result<Self, Error> {
+    pub fn new(order: &Order, writer: Writer, overrides: &Held<Override>) -> Result<Self, Error> {
         Self::standing(order, writer, overrides, 0)
     }
 
@@ -103,17 +114,14 @@ impl Frame {
     pub fn standing(
         order: &Order,
         writer: Writer,
-        overrides: &[Override],
+        overrides: &Held<Override>,
         pin: u64,
     ) -> Result<Self, Error> {
         let total = order.total();
         let pin = Override::floor(overrides, writer, pin);
         let mut blocks = Vec::new();
         let mut unders: Vec<(i64, i64, usize)> = Vec::new();
-        for held in overrides
-            .iter()
-            .filter(|held| held.writer == writer && held.placed.seq > pin)
-        {
+        for held in overrides.after(writer, pin) {
             let spot = order
                 .locate(&held.first)?
                 .ok_or_else(|| Error::mismatch("an override of a run the order does not hold"))?;
@@ -173,6 +181,7 @@ impl Frame {
             segments,
             shared,
             whole: [Self::all_of(total)],
+            visible: std::cell::OnceCell::new(),
         })
     }
 
@@ -185,6 +194,7 @@ impl Frame {
             segments: Vec::new(),
             shared: Vec::new(),
             whole: [Self::all_of(total)],
+            visible: std::cell::OnceCell::new(),
         }
     }
 
@@ -422,21 +432,35 @@ impl Frame {
     /// it. An override moves its run's items, visible ones included, so a branch's count can
     /// part from the shared order's.
     pub fn visible_before(&self, order: &Order, position: u64) -> Result<u64, Error> {
-        let mut out = 0u64;
-        for segment in self.all() {
-            let len = segment.to - segment.from;
-            if segment.at >= position {
-                break;
+        let segments = self.all();
+        let index = segments.partition_point(|segment| segment.at < position);
+        let Some(last) = index.checked_sub(1) else {
+            return Ok(0);
+        };
+        let before = if let Some(visible) = self.visible.get() {
+            visible[last]
+        } else {
+            let mut visible = Vec::with_capacity(segments.len());
+            let mut out = 0u64;
+            for segment in segments {
+                visible.push(out);
+                out += Self::counted(order, segment, segment.to)?;
             }
-            let to = segment.from + (position - segment.at).min(len);
-            let from = if segment.from == 0 {
-                0
-            } else {
-                order.visible_before(segment.from)?
-            };
-            out += order.visible_before(to)? - from;
-        }
-        Ok(out)
+            self.visible.get_or_init(|| visible)[last]
+        };
+        let segment = &segments[last];
+        let to = segment.from + (position - segment.at).min(segment.to - segment.from);
+        Ok(before + Self::counted(order, segment, to)?)
+    }
+
+    /// The visible items of `segment` before shared position `to`.
+    fn counted(order: &Order, segment: &Segment, to: u64) -> Result<u64, Error> {
+        let from = if segment.from == 0 {
+            0
+        } else {
+            order.visible_before(segment.from)?
+        };
+        Ok(order.visible_before(to)? - from)
     }
 }
 

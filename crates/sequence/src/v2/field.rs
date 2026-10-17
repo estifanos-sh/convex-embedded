@@ -19,6 +19,7 @@ use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 use crate::values::Values;
 
 use super::aliases::Aliases;
+use super::held::Held;
 use super::inline::Inline;
 use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
@@ -688,12 +689,14 @@ impl Field {
             let held = match &self.nodes[handle].body {
                 Container::Text(text) => {
                     text.overrides
-                        .iter()
-                        .any(|held| held.writer == writer && held.placed.seq <= pin)
+                        .of(writer)
+                        .next()
+                        .is_some_and(|held| held.placed.seq <= pin)
                         || text
                             .marks
-                            .iter()
-                            .any(|mark| mark.writer == writer && mark.seq <= pin)
+                            .of(writer)
+                            .next()
+                            .is_some_and(|mark| mark.seq <= pin)
                 }
                 Container::List(_) => true,
                 _ => false,
@@ -1025,7 +1028,7 @@ impl Field {
                     container,
                     nodes,
                     &roots,
-                    (Vec::new(), Vec::new()),
+                    (Held::default(), Held::default()),
                     matches!(kind, Kind::Rich),
                 )?;
                 let (overrides, marks) = super::lane::Lane::indexed(&text.order)?;

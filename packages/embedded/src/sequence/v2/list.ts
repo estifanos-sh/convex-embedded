@@ -27,7 +27,7 @@ import type { Change } from "../op";
 import { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Collect } from "./collect";
-import type { Override } from "./frame";
+import { Held, MARK, OVERRIDE } from "./held";
 import { FOLD } from "./integrate";
 import { Lane } from "./lane";
 import type { Mint } from "./mint";
@@ -39,7 +39,7 @@ import { Slots } from "./slots";
 import { Pages, type Nodes } from "./store";
 import { Lazy } from "./summary";
 import { Tag } from "./tag";
-import type { Mark, Placed, Placing, Roots } from "./text";
+import type { Placed, Placing, Roots } from "./text";
 import { type Hashes, type Leaf, Row, View } from "./view";
 
 export const PLACE = 0x04;
@@ -147,8 +147,8 @@ interface Keyed {
  * view tree of the items they render.
  */
 export class Sibling {
-  overrides: Override[] = [];
-  marks: Mark[] = [];
+  overrides = new Held(OVERRIDE);
+  marks = new Held(MARK);
 
   /** Whether its directory entry holds its pages (`Inline`). */
   inline = false;
@@ -165,8 +165,8 @@ export class Sibling {
   /** A copy `owner` may change, sharing the trees until either changes them. */
   copy(owner: object): Sibling {
     const out = new Sibling(this.parent, this.order.clone(), this.view.clone(), owner);
-    out.overrides = [...this.overrides];
-    out.marks = [...this.marks];
+    out.overrides = this.overrides.clone();
+    out.marks = this.marks.clone();
     out.inline = this.inline;
     return out;
   }
@@ -1085,9 +1085,8 @@ export class List {
     for (let slot = 0; slot < this.#lists.length; slot++) {
       const held = this.#lists.get(slot);
       const reached =
-        held.overrides.some(
-          (override) => override.writer.equals(writer) && override.placed.seq <= pin,
-        ) || held.marks.some((mark) => mark.writer.equals(writer) && mark.seq <= pin);
+        (held.overrides.of(writer)[0]?.placed.seq ?? Number.POSITIVE_INFINITY) <= pin ||
+        (held.marks.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin;
       if (reached) {
         gone += this.#own(slot).lane().expire(writer, pin);
         this.#unsave(held.parent);

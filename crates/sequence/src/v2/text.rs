@@ -28,6 +28,7 @@ use crate::op::Change;
 use super::aliases::Aliases;
 use super::codec;
 use super::frame::{Frame, Override};
+use super::held::{Held, Track};
 use super::lane::Lane;
 use super::marks::{MarkEdit, MarkOp, Marks};
 use super::mint::Mint;
@@ -109,6 +110,24 @@ pub struct Mark {
     pub last: Id,
 }
 
+impl Track for Mark {
+    fn writer(&self) -> Writer {
+        self.writer
+    }
+
+    fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    fn pin(&self) -> u64 {
+        self.seq
+    }
+
+    fn with(self, writer: Writer) -> Self {
+        Self { writer, ..self }
+    }
+}
+
 /// A stretch of visible text the order changed since the view was last projected: ranks
 /// `lo..hi` now, which held `hi - lo - delta` scalars in the view.
 #[derive(Clone, Copy, Debug)]
@@ -179,8 +198,8 @@ impl Roots {
 pub struct Text {
     pub order: Order,
     pub view: View,
-    pub overrides: Vec<Override>,
-    pub marks: Vec<Mark>,
+    pub overrides: Held<Override>,
+    pub marks: Held<Mark>,
     /// A rich text's marks (§4.2); none for a plain text.
     pub rich: Option<Marks>,
     /// The visible text, by visible rank.
@@ -283,8 +302,8 @@ impl Text {
         Self {
             order: Order::new(container),
             view: View::new(container),
-            overrides: Vec::new(),
-            marks: Vec::new(),
+            overrides: Held::default(),
+            marks: Held::default(),
             rich: None,
             content: Rope::default(),
             stretches: Vec::new(),
@@ -552,7 +571,7 @@ impl Text {
         container: u32,
         nodes: &dyn Nodes,
         roots: &Roots,
-        (overrides, marks): (Vec<Override>, Vec<Mark>),
+        (overrides, marks): (Held<Override>, Held<Mark>),
         rich: bool,
     ) -> Result<Self, Error> {
         let mut order = Order::open(container, nodes, roots.order.as_ref())?;

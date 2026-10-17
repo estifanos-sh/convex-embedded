@@ -91,49 +91,36 @@ impl Lane<'_> {
     /// at or below the floor its branch stands on for that pin (`Override::floor`). Answers how
     /// many it cleared.
     pub fn expire(&mut self, writer: Writer, pin: u64) -> Result<usize, Error> {
-        let mut gone = 0;
-        let mut kept = Vec::with_capacity(self.overrides.len());
         let floor = Override::floor(self.overrides, writer, pin);
-        for held in std::mem::take(self.overrides) {
-            if held.writer == writer && held.placed.seq <= floor {
-                if let Some(spot) = self.order.locate(&held.first)? {
-                    self.order.update(spot.total, spot.total + 1, &mut |run| {
-                        if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                            extra.under = None;
-                            extra.pin = 0;
-                        }
-                        run.settle();
-                    })?;
-                }
-                gone += 1;
-            } else {
-                kept.push(held);
+        let overrides = self.overrides.take(writer, floor);
+        for held in &overrides {
+            if let Some(spot) = self.order.locate(&held.first)? {
+                self.order.update(spot.total, spot.total + 1, &mut |run| {
+                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
+                        extra.under = None;
+                        extra.pin = 0;
+                    }
+                    run.settle();
+                })?;
             }
         }
-        *self.overrides = kept;
-        let mut marks = Vec::with_capacity(self.marks.len());
-        for mark in std::mem::take(self.marks) {
-            if mark.writer == writer && mark.seq <= pin {
-                let low = self.order.locate(&mark.first)?;
-                let high = self.order.locate(&mark.last)?;
-                if let (Some(low), Some(high)) = (low, high) {
-                    let aliases = self.order.aliases.clone();
-                    self.order.update(low.total, high.total + 1, &mut |run| {
-                        if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
-                            extra.authored.retain(|(author, seq)| {
-                                aliases.of(*author) != mark.writer || *seq != mark.seq
-                            });
-                        }
-                        run.settle();
-                    })?;
-                }
-                gone += 1;
-            } else {
-                marks.push(mark);
+        let marks = self.marks.take(writer, pin);
+        for mark in &marks {
+            let low = self.order.locate(&mark.first)?;
+            let high = self.order.locate(&mark.last)?;
+            if let (Some(low), Some(high)) = (low, high) {
+                let aliases = self.order.aliases.clone();
+                self.order.update(low.total, high.total + 1, &mut |run| {
+                    if let Some(extra) = run.extra.as_mut().map(Arc::make_mut) {
+                        extra.authored.retain(|(author, seq)| {
+                            aliases.of(*author) != mark.writer || *seq != mark.seq
+                        });
+                    }
+                    run.settle();
+                })?;
             }
         }
-        *self.marks = marks;
-        Ok(gone)
+        Ok(overrides.len() + marks.len())
     }
 }
 
@@ -158,16 +145,8 @@ impl Lane<'_> {
         if self.order.aliases.of(from) == to {
             return;
         }
-        for held in self.overrides.iter_mut() {
-            if held.writer == from {
-                held.writer = to;
-            }
-        }
-        for mark in self.marks.iter_mut() {
-            if mark.writer == from {
-                mark.writer = to;
-            }
-        }
+        self.overrides.rename(from, to);
+        self.marks.rename(from, to);
         self.order.aliases = self.order.aliases.add(from, to);
     }
 }
@@ -241,7 +220,9 @@ impl Order {
 impl Lane<'_> {
     /// What the writers' overrides carry or name: no purge takes it (FIX 3).
     #[must_use]
-    pub fn overridden(overrides: &[super::frame::Override]) -> std::collections::HashSet<Id> {
+    pub fn overridden(
+        overrides: &super::held::Held<super::frame::Override>,
+    ) -> std::collections::HashSet<Id> {
         let mut out = std::collections::HashSet::new();
         for held in overrides {
             out.insert(held.first);

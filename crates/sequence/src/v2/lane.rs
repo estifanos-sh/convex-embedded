@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::id::Id;
 
 use super::frame::{Frame, Override};
+use super::held::Held;
 use super::integrate::{Integrate, Placement};
 use super::order::{Order, Spot};
 use super::resolve::{Interval, Range, Resolve};
@@ -18,8 +19,8 @@ use super::text::{Mark, Placing};
 /// A sequence's order and what its writers keep beside it, borrowed from its container.
 pub struct Lane<'a> {
     pub order: &'a mut Order,
-    pub overrides: &'a mut Vec<Override>,
-    pub marks: &'a mut Vec<Mark>,
+    pub overrides: &'a mut Held<Override>,
+    pub marks: &'a mut Held<Mark>,
 }
 
 /// A selection's head intervals, and the shared positions of what it named that another entry
@@ -38,7 +39,7 @@ pub struct Landed {
 impl Lane<'_> {
     /// The overrides and own-authored-delete marks an order's runs carry, which a container
     /// opened from its pages indexes for its frames and its expiry.
-    pub fn indexed(order: &Order) -> Result<(Vec<Override>, Vec<Mark>), Error> {
+    pub fn indexed(order: &Order) -> Result<(Held<Override>, Held<Mark>), Error> {
         let mut overrides = Vec::new();
         let mut marks = Vec::new();
         for run in order.runs()? {
@@ -60,7 +61,7 @@ impl Lane<'_> {
                 });
             }
         }
-        Ok((overrides, marks))
+        Ok((overrides.into_iter().collect(), marks.into_iter().collect()))
     }
 
     /// `placing.writer`'s branch as the record reads it.

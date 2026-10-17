@@ -27,6 +27,7 @@ use crate::shared::{Map as _, Slab as _, Slots, Sorted};
 use super::aliases::Aliases;
 use super::codec;
 use super::frame::Override;
+use super::held::Held;
 use super::inline::Inline;
 use super::integrate::FOLD;
 use super::lane::Lane;
@@ -266,8 +267,8 @@ pub struct Sibling {
     pub parent: Option<Id>,
     pub order: Order,
     pub view: View,
-    pub overrides: Vec<Override>,
-    pub marks: Vec<Mark>,
+    pub overrides: Held<Override>,
+    pub marks: Held<Mark>,
     /// Whether its directory entry holds its pages (`Inline`).
     pub inline: bool,
 }
@@ -297,8 +298,8 @@ impl Sibling {
             parent,
             order: Order::new(container),
             view: View::new(container),
-            overrides: Vec::new(),
-            marks: Vec::new(),
+            overrides: Held::default(),
+            marks: Held::default(),
             inline: false,
         }
     }
@@ -1465,12 +1466,14 @@ impl List {
             let held = &self.lists[slot];
             let reached = held
                 .overrides
-                .iter()
-                .any(|held| held.writer == writer && held.placed.seq <= pin)
+                .of(writer)
+                .next()
+                .is_some_and(|held| held.placed.seq <= pin)
                 || held
                     .marks
-                    .iter()
-                    .any(|mark| mark.writer == writer && mark.seq <= pin);
+                    .of(writer)
+                    .next()
+                    .is_some_and(|mark| mark.seq <= pin);
             if reached {
                 gone += self.lists[slot].lane().expire(writer, pin)?;
                 self.unsaved.insert(self.lists[slot].parent);

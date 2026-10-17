@@ -33,6 +33,7 @@ import type { Aliases } from "./aliases";
 import { Codec } from "./codec";
 import { Collect } from "./collect";
 import { Frame, type Override } from "./frame";
+import { Held, MARK, OVERRIDE } from "./held";
 import { Lane } from "./lane";
 import { MarkEdit, MarkOp, Marks } from "./marks";
 import type { Mint } from "./mint";
@@ -323,8 +324,8 @@ export class Text {
   order: Order;
   #view: View;
   #window: Window | undefined;
-  overrides: Override[] = [];
-  marks: Mark[] = [];
+  overrides = new Held(OVERRIDE);
+  marks = new Held(MARK);
   /** A rich text's marks (§4.2); none for a plain text. */
   rich: Marks | undefined;
 
@@ -356,8 +357,8 @@ export class Text {
     out.order = this.order.clone();
     out.#view = this.#view.clone();
     out.#window = this.#window;
-    out.overrides = [...this.overrides];
-    out.marks = [...this.marks];
+    out.overrides = this.overrides.clone();
+    out.marks = this.marks.clone();
     out.rich = this.rich?.clone();
     return out;
   }
@@ -548,8 +549,8 @@ export class Text {
   static open(
     container: number,
     roots: Roots,
-    overrides: Override[],
-    marks: Mark[],
+    overrides: Iterable<Override>,
+    marks: Iterable<Mark>,
     rich: boolean,
     locator?: Locator,
   ): Text {
@@ -557,8 +558,8 @@ export class Text {
     text.order = Order.open(container, roots.order, locator);
     text.order.aliases = roots.aliases;
     text.view = View.open(container, roots.view);
-    text.overrides = overrides;
-    text.marks = marks;
+    text.overrides = new Held(OVERRIDE, overrides);
+    text.marks = new Held(MARK, marks);
     if (rich) text.rich = Marks.open(View.open(container, roots.marks, "marks"));
     return text;
   }

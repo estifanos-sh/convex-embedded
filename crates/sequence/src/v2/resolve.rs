@@ -184,11 +184,14 @@ impl Resolve<'_> {
         let base = self.base;
         let writer = self.writer;
         let mut out = Vec::new();
-        for segment in frame.segments() {
+        let segments = frame.segments();
+        let first =
+            segments.partition_point(|segment| segment.at + (segment.to - segment.from) <= low);
+        for segment in &segments[first..] {
             let len = segment.to - segment.from;
             let (seg_low, seg_high) = (segment.at, segment.at + len);
-            if seg_high <= low || seg_low > high {
-                continue;
+            if seg_low > high {
+                break;
             }
             let mut at = segment.from + low.max(seg_low) - seg_low;
             let end = segment.from + (high + 1).min(seg_high) - seg_low;

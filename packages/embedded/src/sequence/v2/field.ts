@@ -664,9 +664,8 @@ export class Field implements Base {
       let held = false;
       if (body.kind === "text")
         held =
-          body.text.overrides.some(
-            (override) => override.writer.equals(writer) && override.placed.seq <= pin,
-          ) || body.text.marks.some((mark) => mark.writer.equals(writer) && mark.seq <= pin);
+          (body.text.overrides.of(writer)[0]?.placed.seq ?? Number.POSITIVE_INFINITY) <= pin ||
+          (body.text.marks.of(writer)[0]?.seq ?? Number.POSITIVE_INFINITY) <= pin;
       else held = body.kind === "list";
       if (!held) continue;
       const node = this.#node(handle);

@@ -8,6 +8,7 @@
 import { EmbeddedInvariantError } from "../../lib/error";
 import type { Id, Writer } from "../id";
 import { Frame, type Override } from "./frame";
+import { Held, MARK, OVERRIDE } from "./held";
 import { Integrate, type Placement } from "./integrate";
 import type { Order, Spot } from "./order";
 import { type Interval, type Range, Resolve } from "./resolve";
@@ -19,8 +20,8 @@ import type { Mark, Placing } from "./text";
 /** What a lane works on: a sequence's order, and its writers' overrides and FIX 4 marks. */
 export interface Laned {
   order: Order;
-  overrides: Override[];
-  marks: Mark[];
+  overrides: Held<Override>;
+  marks: Held<Mark>;
 }
 
 /**
@@ -44,7 +45,7 @@ export class Lane {
    * The overrides and own-authored-delete marks an order's runs carry, which a container opened
    * from its pages indexes for its frames and its expiry.
    */
-  static indexed(this: void, order: Order): readonly [Override[], Mark[]] {
+  static indexed(this: void, order: Order): readonly [Held<Override>, Held<Mark>] {
     const overrides: Override[] = [];
     const marks: Mark[] = [];
     for (const run of order.runs()) {
@@ -60,11 +61,11 @@ export class Lane {
       for (const [writer, seq] of run.authored)
         marks.push({ writer: order.aliases.of(writer), seq, first: run.first, last: run.last });
     }
-    return [overrides, marks];
+    return [new Held(OVERRIDE, overrides), new Held(MARK, marks)];
   }
 
   /** What the writers' overrides carry or name, by id key: no purge takes it (FIX 3). */
-  static overridden(this: void, overrides: readonly Override[]): Set<string> {
+  static overridden(this: void, overrides: Iterable<Override>): Set<string> {
     const out = new Set<string>();
     for (const held of overrides) {
       out.add(held.first.key);
@@ -206,46 +207,37 @@ export class Lane {
    */
   expire(writer: Writer, pin: number): number {
     const held = this.held;
-    let gone = 0;
-    const kept: Override[] = [];
     const floor = Frame.floor(held.overrides, writer, pin);
-    for (const override of held.overrides) {
-      if (override.writer.equals(writer) && override.placed.seq <= floor) {
-        const spot = held.order.locate(override.first);
-        if (spot !== undefined)
-          held.order.update(spot.total, spot.total + 1, (run) => {
-            if (run.extra !== undefined) {
-              const extra = run.held();
-              extra.under = undefined;
-              extra.pin = 0;
-            }
-            run.settle();
-          });
-        gone += 1;
-      } else kept.push(override);
+    const overrides = held.overrides.take(writer, floor);
+    for (const override of overrides) {
+      const spot = held.order.locate(override.first);
+      if (spot !== undefined)
+        held.order.update(spot.total, spot.total + 1, (run) => {
+          if (run.extra !== undefined) {
+            const extra = run.held();
+            extra.under = undefined;
+            extra.pin = 0;
+          }
+          run.settle();
+        });
     }
-    held.overrides = kept;
-    const marks: Mark[] = [];
-    for (const mark of held.marks) {
-      if (mark.writer.equals(writer) && mark.seq <= pin) {
-        const low = held.order.locate(mark.first);
-        const high = held.order.locate(mark.last);
-        if (low !== undefined && high !== undefined)
-          held.order.update(low.total, high.total + 1, (run) => {
-            if (run.extra !== undefined) {
-              const extra = run.held();
-              extra.authored = extra.authored.filter(
-                ([author, seq]) =>
-                  !(held.order.aliases.of(author).equals(mark.writer) && seq === mark.seq),
-              );
-            }
-            run.settle();
-          });
-        gone += 1;
-      } else marks.push(mark);
+    const marks = held.marks.take(writer, pin);
+    for (const mark of marks) {
+      const low = held.order.locate(mark.first);
+      const high = held.order.locate(mark.last);
+      if (low !== undefined && high !== undefined)
+        held.order.update(low.total, high.total + 1, (run) => {
+          if (run.extra !== undefined) {
+            const extra = run.held();
+            extra.authored = extra.authored.filter(
+              ([author, seq]) =>
+                !(held.order.aliases.of(author).equals(mark.writer) && seq === mark.seq),
+            );
+          }
+          run.settle();
+        });
     }
-    held.marks = marks;
-    return gone;
+    return overrides.length + marks.length;
   }
 
   /**
@@ -257,12 +249,8 @@ export class Lane {
   reclaim(from: Writer, to: Writer): void {
     const held = this.held;
     if (held.order.aliases.of(from).equals(to)) return;
-    held.overrides = held.overrides.map((override) =>
-      override.writer.equals(from) ? { ...override, writer: to } : override,
-    );
-    held.marks = held.marks.map((mark) =>
-      mark.writer.equals(from) ? { ...mark, writer: to } : mark,
-    );
+    held.overrides.rename(from, to);
+    held.marks.rename(from, to);
     held.order.aliases = held.order.aliases.add(from, to);
   }
 }

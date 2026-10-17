@@ -169,8 +169,8 @@ impl Shared {
         };
         let paged = Paged::new(keys, prefix, meta.generation);
         let rich = matches!(meta.kind, Kind::Rich);
-        let mut text = Text::open(CONTAINER, &paged, &roots, (Vec::new(), Vec::new()), rich)
-            .map_err(engine)?;
+        let mut text =
+            Text::open(CONTAINER, &paged, &roots, Default::default(), rich).map_err(engine)?;
         index(&mut text)?;
         for step in Step::read(keys, prefix, from, to)? {
             Self::replay(&mut text, &step)?;
@@ -989,13 +989,7 @@ impl Shared {
         };
         let stage = self.stage.take().ok_or_else(|| broken("a stage"))?;
         let roots = Roots::decode(tops).map_err(|refusal| refused(&refusal))?;
-        let opened = Text::open(
-            CONTAINER,
-            &staging,
-            &roots,
-            (Vec::new(), Vec::new()),
-            self.rich,
-        );
+        let opened = Text::open(CONTAINER, &staging, &roots, Default::default(), self.rich);
         let mut text = match opened {
             Ok(text) => text,
             Err(sequence::Error::Mismatch(what) | sequence::Error::Store(what)) => {

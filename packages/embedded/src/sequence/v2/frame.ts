@@ -21,6 +21,7 @@ import type { Order, Spot } from "./order";
 import type { Run } from "./run";
 import type { Summary } from "./summary";
 import { DEEPEST } from "./summary";
+import type { Held } from "./held";
 import { Tag, type Under } from "./tag";
 
 /**
@@ -76,6 +77,9 @@ function partition<T>(list: readonly T[], before: (held: T) => boolean): number 
 const FIRST: readonly number[] = [0];
 
 export class Frame {
+  /** The visible items before each segment, in branch order: counted the first time a rank is read. */
+  #visible: number[] | undefined;
+
   private constructor(
     readonly writer: Writer,
     readonly total: number,
@@ -86,46 +90,35 @@ export class Frame {
   ) {}
 
   /** `writer`'s branch of `order`, from the container's overrides. */
-  static of(order: Order, writer: Writer, overrides: readonly Override[]): Frame {
+  static of(order: Order, writer: Writer, overrides: Held<Override>): Frame {
     return Frame.standing(order, writer, overrides, 0);
+  }
+
+  /**
+   * The floor `writer`'s branch stands on for a record of floor `pin`: lowered to the floor of
+   * every override it holds, until it holds none placed on a lower one (§3.5).
+   */
+  static floor(this: void, overrides: Held<Override>, writer: Writer, pin: number): number {
+    return overrides.floor(writer, pin);
   }
 
   /**
    * `writer`'s branch as a record of floor `pin` reads it: with the writer's overrides placed past
    * the floor alone (`Placing.pin`).
    */
-  /**
-   * The floor `writer`'s branch stands on for a record of floor `pin`: lowered to the floor of
-   * every override it holds, until it holds none placed on a lower one (§3.5).
-   */
-  static floor(this: void, overrides: readonly Override[], writer: Writer, pin: number): number {
-    let floor = pin;
-    for (;;) {
-      let lower = floor;
-      for (const held of overrides)
-        if (held.writer.equals(writer) && held.placed.seq > floor)
-          lower = Math.min(lower, held.pin);
-      if (lower === floor) return floor;
-      floor = lower;
-    }
-  }
-
   static standing(
     order: Order,
     writer: Writer,
-    overrides: readonly Override[],
+    overrides: Held<Override>,
     standing: number,
   ): Frame {
     const pin = Frame.floor(overrides, writer, standing);
     const total = order.total;
-    let own = false;
-    for (const held of overrides)
-      if (held.writer.equals(writer) && held.placed.seq > pin) own = true;
-    if (!own) return Frame.shared(writer, total);
+    const own = overrides.after(writer, pin);
+    if (own.length === 0) return Frame.shared(writer, total);
     const blocks: Block[] = [];
     const unders: Placement[] = [];
-    for (const held of overrides) {
-      if (!held.writer.equals(writer) || held.placed.seq <= pin) continue;
+    for (const held of own) {
       const spot = order.locate(held.first);
       if (spot === undefined)
         throw new EmbeddedInvariantError("sequence: an override of a run the order does not hold");
@@ -357,15 +350,33 @@ export class Frame {
    * shared order's.
    */
   visibleBefore(order: Order, position: number): number {
-    let out = 0;
-    for (const segment of this.segments) {
-      const len = segment.to - segment.from;
-      if (segment.at >= position) break;
-      const to = segment.from + Math.min(position - segment.at, len);
-      const from = segment.from === 0 ? 0 : order.visibleBefore(segment.from);
-      out += order.visibleBefore(to) - from;
+    const segments = this.segments;
+    let index = 0;
+    let high = segments.length;
+    while (index < high) {
+      const middle = (index + high) >>> 1;
+      if ((segments[middle]?.at ?? 0) < position) index = middle + 1;
+      else high = middle;
     }
-    return out;
+    const segment = segments[index - 1];
+    if (segment === undefined) return 0;
+    if (this.#visible === undefined) {
+      const visible: number[] = [];
+      let out = 0;
+      for (const each of segments) {
+        visible.push(out);
+        out += Frame.#counted(order, each, each.to);
+      }
+      this.#visible = visible;
+    }
+    const to = segment.from + Math.min(position - segment.at, segment.to - segment.from);
+    return (this.#visible[index - 1] ?? 0) + Frame.#counted(order, segment, to);
+  }
+
+  /** The visible items of `segment` before shared position `to`. */
+  static #counted(order: Order, segment: Segment, to: number): number {
+    const from = segment.from === 0 ? 0 : order.visibleBefore(segment.from);
+    return order.visibleBefore(to) - from;
   }
 }
 

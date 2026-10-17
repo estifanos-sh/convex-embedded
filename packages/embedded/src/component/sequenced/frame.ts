@@ -2,6 +2,7 @@ import { Reader } from "../../lib/reader";
 import { Writer as Bytes } from "../../lib/writer";
 import { Aliases } from "../../sequence/v2/aliases";
 import { Codec } from "../../sequence/v2/codec";
+import { Held as Index, MARK, OVERRIDE } from "../../sequence/v2/held";
 import { Child, Order, OrderPage } from "../../sequence/v2/order";
 import { Key } from "../../sequence/v2/store";
 import { Lazy, Summary } from "../../sequence/v2/summary";
@@ -83,8 +84,8 @@ export class Frame {
     const text = rich ? Text.rich(0, ids) : new Text(0, ids);
     text.order = Order.open(0, this.top, ids);
     text.order.aliases = this.aliases;
-    text.overrides = [...this.held.overrides];
-    text.marks = [...this.held.marks];
+    text.overrides = new Index(OVERRIDE, this.held.overrides);
+    text.marks = new Index(MARK, this.held.marks);
     const own = new Map(this.pages.map((page) => [new Key(page.position, FRAME).key, page]));
     const stack = this.top === undefined ? [] : [this.top.key];
     for (;;) {
