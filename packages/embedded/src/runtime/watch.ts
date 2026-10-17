@@ -53,6 +53,8 @@ interface Served {
   value: unknown;
   cache: boolean;
   complete: boolean;
+  /** Whether the run's own value answers whatever the hosted result holds. */
+  local?: boolean;
 }
 
 interface Described {
@@ -80,6 +82,8 @@ class Watcher implements Flight {
   notified = 0;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
   coveredMemo: string | undefined;
+  /** The last answer is the run's own value, whatever the hosted result holds (`Served.local`). */
+  local = false;
   /**
    * The hosted result the last run decoded, under the digest the store held it at: a run that
    * finds the store still holding that digest takes it again without decoding it.
@@ -440,6 +444,7 @@ export class Watch {
             const refusal = key === undefined ? undefined : this.refusals.get(key);
             if (refusal !== undefined) throw refusal;
             const served = this.shown(watcher, await this.serve(watcher, value, reads));
+            watcher.local = served.local === true;
             this.pin(watcher, reads, served);
             this.track(watcher, reads);
             void this.publish();
@@ -466,6 +471,7 @@ export class Watch {
         } while (watcher.dirty && watchers.has(watcher.key));
       } catch (error) {
         if (!watchers.has(watcher.key)) return;
+        watcher.local = false;
         if (reads.tables.size === 0) this.healing.add(watcher);
         this.track(watcher, reads);
         // A field the device holds only as a manifest is loaded by this watch's own page, which
@@ -799,7 +805,7 @@ export class Watch {
     if (authority === undefined)
       return { value, cache: false, complete: !this.scoped.has(watcher) };
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
-      return { value, cache: false, complete: true };
+      return { value, cache: false, complete: true, local: true };
     }
     const identity = await this.identityKey();
     const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
@@ -951,15 +957,17 @@ export class Watch {
         this.refusals.set(resultCacheKey, new EmbeddedError(code, text));
       }
     }
-    const changed = [...keys, ...refusals.map((refusal) => refusal.resultCacheKey)];
-    if (!changed.length || !this.scoped.size) return;
+    const refused = new Set(refusals.map((refusal) => refusal.resultCacheKey));
+    if ((!keys.length && !refused.size) || !this.scoped.size) return;
     // A store that ended under the tick answers the reruns below with its end, each watch's own
     // error, so the end reaches every watch it reaches and none is left unhandled.
     await this.identityKey()
       .then(async (identity) => await this.settle(identity))
       .catch((error: unknown) => this.remoteError(error));
-    for (const key of new Set(changed)) {
+    for (const key of new Set([...keys, ...refused])) {
       for (const watcher of this.scope.holders(key)) {
+        // A watcher answering its own run's value would answer it again: nothing it read moved.
+        if (watcher.local && !refused.has(key)) continue;
         if (this.watchers.has(watcher.key)) this.rerun(watcher);
       }
     }
