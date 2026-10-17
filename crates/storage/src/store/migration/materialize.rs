@@ -366,7 +366,6 @@ impl Txn<'_> {
             &record.identity_key,
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{}", push.mutation_id),
             commit_seq,
-            Some(envelope),
             0,
         )
     }

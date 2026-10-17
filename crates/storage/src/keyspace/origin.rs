@@ -143,6 +143,28 @@ impl Keys<'_> {
         hash.transpose()
     }
 
+    /// The payload of a record whose payload is one byte string (a push envelope's), read from
+    /// its stored bytes with one copy.
+    pub(crate) fn origin_bytes_read(
+        &mut self,
+        identity: &str,
+        kind: i64,
+        record_key: &[u8],
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        let key = self.origin_key(self.generation, identity, kind, record_key);
+        let mut payload = None;
+        self.read_with(key?.as_bytes(), &mut |bytes| {
+            let mut values = Values::new(bytes);
+            payload = Some(
+                values
+                    .int()
+                    .and_then(|_| values.bytes())
+                    .and_then(|payload| Values::new(payload).bytes().map(<[u8]>::to_vec)),
+            );
+        })?;
+        payload.transpose()
+    }
+
     /// Up to `limit` of `generation`'s records strictly after `after`, in key order, ending once
     /// they hold `bytes` (at least one record).
     pub(crate) fn origin_page(

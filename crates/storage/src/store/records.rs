@@ -813,7 +813,7 @@ fn write(keys: &mut Keys<'_>, table: Table) -> Result<(), StorageError> {
                     &format!("watermark:{full}"),
                     &Watermark {
                         commit_seq: 7,
-                        envelope: full.then(|| vec![1, 2, 3]),
+                        queued: full,
                         updated_time: 2,
                     },
                 )?;

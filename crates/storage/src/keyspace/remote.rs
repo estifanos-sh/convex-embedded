@@ -1,7 +1,7 @@
 //! The remote replication state, per identity:
 //!
-//! - watermarks: `[Remote][identity][watermark]` → the commit sequence, the queued push envelope
-//!   and the update time;
+//! - watermarks: `[Remote][identity][watermark]` → the commit sequence, whether it names a queued
+//!   push (whose envelope its origin record holds) and the update time;
 //! - page receipts: `[RemotePageReceipts][identity][subscription]` → the page applied last;
 //! - page attempts: `[RemotePageAttempts][identity][subscription]` → the page staged, the page
 //!   before it, the store instance that opened it, and whether it waits for a repull;
@@ -25,7 +25,7 @@ use crate::types::{RemoteHeldPage, RemotePageAttempt};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Watermark {
     pub(crate) commit_seq: i64,
-    pub(crate) envelope: Option<Vec<u8>>,
+    pub(crate) queued: bool,
     pub(crate) updated_time: i64,
 }
 
@@ -33,7 +33,7 @@ impl Watermark {
     fn encode(&self) -> Vec<u8> {
         Record::default()
             .int(self.commit_seq)
-            .opt_bytes(self.envelope.as_deref())
+            .flag(self.queued)
             .int(self.updated_time)
             .into_bytes()
     }
@@ -42,16 +42,10 @@ impl Watermark {
         let mut values = Values::new(bytes);
         Ok(Self {
             commit_seq: values.int()?,
-            envelope: values.opt_bytes()?.map(<[u8]>::to_vec),
+            queued: values.flag()?,
             updated_time: values.int()?,
         })
     }
-}
-
-#[cold]
-#[inline(never)]
-fn missing_envelope() -> StorageError {
-    StorageError::IncompatibleStore("a queued push envelope index names no envelope".to_owned())
 }
 
 #[cold]
@@ -99,7 +93,7 @@ impl Keys<'_> {
             .transpose()
     }
 
-    /// Writes a watermark; a queued push envelope's is indexed by its commit sequence.
+    /// Writes a watermark; a queued push's is indexed by its commit sequence.
     pub(crate) fn remote_write(
         &mut self,
         identity: &str,
@@ -107,7 +101,7 @@ impl Keys<'_> {
         row: &Watermark,
     ) -> Result<(), StorageError> {
         self.remote_delete(identity, watermark)?;
-        if row.envelope.is_some() {
+        if row.queued {
             let entry = self.envelope_key(identity, row.commit_seq, watermark)?;
             let queue = self.envelopes(identity)?;
             self.queue_write(&queue, entry, Vec::new())?;
@@ -124,7 +118,7 @@ impl Keys<'_> {
         watermark: &str,
     ) -> Result<(), StorageError> {
         if let Some(held) = self.remote_read(identity, watermark)? {
-            if held.envelope.is_some() {
+            if held.queued {
                 let entry = self.envelope_key(identity, held.commit_seq, watermark)?;
                 let queue = self.envelopes(identity)?;
                 self.queue_delete(&queue, entry)?;
@@ -153,14 +147,14 @@ impl Keys<'_> {
             .into_bytes())
     }
 
-    /// The first `limit` queued push envelopes as stored, by commit sequence and then watermark.
-    pub(crate) fn remote_envelopes(
+    /// The watermarks of the first `limit` queued pushes, by commit sequence and then watermark.
+    pub(crate) fn remote_queued(
         &mut self,
         identity: &str,
         limit: usize,
-    ) -> Result<Vec<Vec<u8>>, StorageError> {
+    ) -> Result<Vec<String>, StorageError> {
         let queue = self.envelopes(identity)?;
-        let mut entries = Vec::new();
+        let mut watermarks = Vec::new();
         self.queue_range(
             &queue,
             None,
@@ -168,19 +162,11 @@ impl Keys<'_> {
             limit,
             &mut |mut fields, _| {
                 fields.ordinal()?;
-                entries.push(fields.packed()?);
+                watermarks.push(fields.packed()?);
                 Ok(true)
             },
         )?;
-        let mut out = Vec::with_capacity(entries.len());
-        for watermark in entries {
-            let envelope = self
-                .remote_read(identity, &watermark)?
-                .and_then(|row| row.envelope)
-                .ok_or_else(missing_envelope)?;
-            out.push(envelope);
-        }
-        Ok(out)
+        Ok(watermarks)
     }
 
     /// How many push envelopes are queued.

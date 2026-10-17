@@ -296,7 +296,6 @@ impl Txn<'_> {
         self.watermark_write(
             &format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"),
             result.commit_seq,
-            Some(&encoded),
             now_ms,
         )?;
         self.origin_record_put(
@@ -307,8 +306,15 @@ impl Txn<'_> {
 
     /// The push `mutation_id` queued, as the store holds it.
     pub(super) fn queued_push(&self, mutation_id: &str) -> Result<Option<Push>, StorageError> {
-        self.watermark_read(&format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}"))?
-            .and_then(|row| row.envelope)
+        let identity = self.identity_key.read();
+        self.driver
+            .keys(&mut |keys| {
+                keys.origin_bytes_read(
+                    &identity,
+                    OriginKind::PushEnvelope as i64,
+                    mutation_id.as_bytes(),
+                )
+            })?
             .map(|bytes| push_decode(&bytes))
             .transpose()
     }
@@ -1714,18 +1720,17 @@ pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> Str
 }
 
 impl Txn<'_> {
+    /// Writes a queued push's watermark; its envelope is its origin record's.
     pub(super) fn watermark_write(
         &self,
         watermark: &str,
         commit_seq: i64,
-        envelope: Option<&[u8]>,
         updated_time: i64,
     ) -> Result<(), StorageError> {
         self.watermark_write_for_identity(
             &self.identity_key.read(),
             watermark,
             commit_seq,
-            envelope,
             updated_time,
         )
     }
@@ -1736,12 +1741,11 @@ impl Txn<'_> {
         identity: &str,
         watermark: &str,
         commit_seq: i64,
-        envelope: Option<&[u8]>,
         updated_time: i64,
     ) -> Result<(), StorageError> {
         let row = Watermark {
             commit_seq,
-            envelope: envelope.map(<[u8]>::to_vec),
+            queued: true,
             updated_time,
         };
         self.driver

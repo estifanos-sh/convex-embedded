@@ -7,6 +7,12 @@ use crate::store::{
     RowHead, StorageError, Txn, REMOTE_PUSH_ENVELOPE_PREFIX,
 };
 
+#[cold]
+#[inline(never)]
+fn missing_envelope() -> StorageError {
+    StorageError::IncompatibleStore("a queued push names no envelope".to_owned())
+}
+
 scoped! { Remote, Subscription, Envelope, Replay, Pending, Settlement, RemoteDoc, RemotePage, PageAttempt, HeldPage, Retired, Settled }
 
 subviews!(Remote {
@@ -215,12 +221,16 @@ impl Txn<'_> {
         }
         let identity = self.identity_key.read();
         self.driver
-            .keys(&mut |keys| keys.remote_envelopes(&identity, num_items))?
+            .keys(&mut |keys| keys.remote_queued(&identity, num_items))?
             .into_iter()
-            .map(|envelope| {
-                Ok(crate::types::QueuedPush {
-                    push: crate::store::push_decode(&envelope)?,
-                })
+            .map(|watermark| {
+                watermark
+                    .strip_prefix(REMOTE_PUSH_ENVELOPE_PREFIX)
+                    .map(|mutation_id| self.queued_push(mutation_id))
+                    .transpose()?
+                    .flatten()
+                    .map(|push| crate::types::QueuedPush { push })
+                    .ok_or_else(missing_envelope)
             })
             .collect()
     }
@@ -256,12 +266,11 @@ impl Replay<'_> {
                 "push replay commit sequence {expected_commit_seq} does not match queued sequence {commit_seq}"
             )));
         }
-        let envelope = stored.and_then(|row| row.envelope).ok_or_else(|| {
+        let mut push = txn.queued_push(mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable(format!(
                 "push envelope {mutation_id} has no replay payload"
             ))
         })?;
-        let mut push = super::super::push_decode(&envelope)?;
         if push.mutation_id != mutation_id {
             return Err(StorageError::Unsatisfiable(
                 "rotated replay does not match its logical mutation id".to_owned(),
@@ -275,10 +284,10 @@ impl Replay<'_> {
         replay_id.clone_into(&mut push.replay_id);
         let encoded = super::super::push_encode(&push);
         txn.atomic(|| {
-            txn.watermark_write(&watermark, commit_seq, Some(&encoded), now_ms)?;
+            txn.watermark_write(&watermark, commit_seq, now_ms)?;
             txn.origin_record_put(
                 mutation_id.as_bytes(),
-                &crate::types::Origin::PushEnvelope(encoded.clone()),
+                &crate::types::Origin::PushEnvelope(encoded),
             )
         })
         })
