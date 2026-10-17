@@ -1,5 +1,8 @@
 import { ConvexError } from "convex/values";
 
+import { LIMITS } from "../../lib/limits";
+import { DocumentSize } from "../../lib/size";
+import { Value } from "../../runtime/value";
 import { Writer } from "../../sequence/id";
 import { decodeRecord, type Record, recordMinted } from "../../sequence/op";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
@@ -243,6 +246,7 @@ export class Replicas {
       ...(error === undefined ? {} : { error }),
     };
     const hex = this.writer.hex;
+    const kept = error?.data === undefined ? receipt : await this.#bounded(hex, receipt);
     const retires = this.acked > (this.row?.acked ?? -1);
     const fields = {
       readyThrough: record.counter,
@@ -259,7 +263,37 @@ export class Replicas {
         .query("receipts")
         .withIndex("by_writer_and_counter", (q) => q.eq("writer", hex).lte("counter", this.acked)))
         await this.db.delete(held._id);
-    await this.db.insert("receipts", { writer: hex, ...receipt });
-    return Replicas.#receipted(receipt, record.counter, this.handle(record.counter));
+    await this.db.insert("receipts", { writer: hex, ...kept });
+    return Replicas.#receipted(kept, record.counter, this.handle(record.counter));
+  }
+
+  /**
+   * `receipt`, or, when the data its rejection carries would take it past Convex's document
+   * bounds, a `limitExceeded` refusal with Convex's text and no data (docs/laws/settlement.md), so
+   * its insert never fails the push untyped. The receipt is measured as Convex stores it, with the
+   * `_id` of the table's first row only when the bound depends on its length, as a hosted insert
+   * reads it.
+   */
+  async #bounded(hex: string, receipt: Receipt): Promise<Receipt> {
+    const { bytes, nesting } = Value.measure({ writer: hex, ...receipt });
+    const crossed =
+      Value.nested(nesting) ??
+      DocumentSize.refusal(bytes + DocumentSize.id(await this.#idLength(bytes)));
+    if (crossed === undefined) return receipt;
+    const { error: _, ...rest } = receipt;
+    return {
+      ...rest,
+      outcome: "limitExceeded",
+      error: { code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", reason: crossed },
+    };
+  }
+
+  /** The length of a receipt's `_id` where a document `bytes` long but its `_id` depends on it. */
+  async #idLength(bytes: number): Promise<number> {
+    const shortest = DocumentSize.refusal(bytes + DocumentSize.id(LIMITS.shortestId));
+    const longest = DocumentSize.refusal(bytes + DocumentSize.id(LIMITS.longestId));
+    if (shortest !== undefined || longest === undefined) return LIMITS.shortestId;
+    const first = await this.db.query("receipts").first();
+    return first?._id.length ?? LIMITS.shortestId;
   }
 }
