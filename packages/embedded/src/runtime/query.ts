@@ -1030,6 +1030,9 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const reader = this.store.doc.search;
     if (search === undefined) return;
     this.tracker?.table(this.def.name);
+    // Every row's text ranks the search, so it reads a collaborative search field of every row.
+    if (this.def.mergeFields?.some(({ field }) => field === search.field))
+      this.tracker?.read?.(this.def.name, [search.field]);
     this.tracker?.authority?.readRange(false);
     if (this.limitCount === 0) return;
     const overlay = this.activeOverlay();

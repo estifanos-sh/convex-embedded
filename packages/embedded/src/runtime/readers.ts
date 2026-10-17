@@ -19,6 +19,11 @@ interface Filed<T> {
 export class Readers<T> {
   private readonly tables = new Map<InvalidationKey, Set<T>>();
   private readonly whole = new Map<InvalidationKey, Set<T>>();
+  /**
+   * The readers of each table read wholesale by each collaborative field they disclosed of it: a
+   * change to some of a row's collaborative fields moves no key, so only these see it.
+   */
+  private readonly wholeFields = new Map<InvalidationKey, Map<string, Set<T>>>();
   private readonly rows = new Map<InvalidationKey, Map<string, Set<T>>>();
   /**
    * The readers of each row by each collaborative field they disclosed of its table, so a change
@@ -65,7 +70,14 @@ export class Readers<T> {
 
   add(reader: T, reads: Reads): void {
     for (const table of reads.tables) Readers.enter(this.tables, table, reader);
-    for (const table of reads.whole) Readers.enter(this.whole, table, reader);
+    for (const table of reads.whole) {
+      Readers.enter(this.whole, table, reader);
+      const disclosed = reads.disclosed.get(table);
+      if (disclosed === undefined) continue;
+      let byField = this.wholeFields.get(table);
+      if (byField === undefined) this.wholeFields.set(table, (byField = new Map()));
+      for (const field of disclosed) Readers.enter(byField, field, reader);
+    }
     for (const [table, ids] of reads.docs) {
       let rows = this.rows.get(table);
       if (rows === undefined) this.rows.set(table, (rows = new Map()));
@@ -115,7 +127,13 @@ export class Readers<T> {
 
   delete(reader: T, reads: Reads): void {
     for (const table of reads.tables) Readers.leave(this.tables, table, reader);
-    for (const table of reads.whole) Readers.leave(this.whole, table, reader);
+    for (const table of reads.whole) {
+      Readers.leave(this.whole, table, reader);
+      const byField = this.wholeFields.get(table);
+      if (byField === undefined) continue;
+      for (const field of reads.disclosed.get(table) ?? []) Readers.leave(byField, field, reader);
+      if (byField.size === 0) this.wholeFields.delete(table);
+    }
     for (const [table, ids] of reads.docs) {
       const rows = this.rows.get(table);
       if (rows === undefined) continue;
@@ -173,20 +191,27 @@ export class Readers<T> {
     const stabbed = new Set<Filed<T>>();
     for (const [key, rows] of change.rows) {
       if (change.tables.has(key)) continue;
-      for (const reader of this.whole.get(key) ?? []) into.add(reader);
       const held = this.rows.get(key);
       const byRow = this.fields.get(key);
+      const wholeBy = this.wholeFields.get(key);
       const points = this.points.get(key);
       const windows = this.windows.get(key);
       const narrowed = change.fields.get(key);
+      let keyed = false;
       for (const [id, doc] of rows) {
         const fields = narrowed?.get(id);
         if (fields !== undefined) {
-          // Its keys did not move, so only a reader of the row that read a changed field sees it.
+          // Its keys did not move, so only a reader that read a changed field sees it.
           const byField = byRow?.get(id);
-          for (const field of fields)
+          for (const field of fields) {
             for (const reader of byField?.get(field) ?? []) into.add(reader);
+            for (const reader of wholeBy?.get(field) ?? []) into.add(reader);
+          }
           continue;
+        }
+        if (!keyed) {
+          keyed = true;
+          for (const reader of this.whole.get(key) ?? []) into.add(reader);
         }
         for (const reader of held?.get(id) ?? []) into.add(reader);
         if (doc === undefined) continue;
