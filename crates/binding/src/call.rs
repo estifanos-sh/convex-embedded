@@ -447,7 +447,7 @@ pub struct FieldWrite {
     pub table: String,
     pub id: String,
     pub field: String,
-    pub value: Value,
+    pub value: Vec<u8>,
 }
 
 impl FieldWrite {
@@ -456,7 +456,7 @@ impl FieldWrite {
             table: input.str()?,
             id: input.str()?,
             field: input.str()?,
-            value: Value::read(input)?,
+            value: input.bytes()?,
         })
     }
 }

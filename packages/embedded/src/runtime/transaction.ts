@@ -1,5 +1,4 @@
 import type { GenericDataModel } from "convex/server";
-import type { Value as ConvexValue } from "convex/values";
 import type {
   DeleteIn,
   DocWrite,
@@ -18,13 +17,15 @@ import { Meter } from "./meter";
 import { Overlay } from "./overlay";
 import { Snapshot } from "./snapshot";
 import type { ReadTracker } from "./query";
+import type { Encoded } from "./value";
 import { ROOT_INSTANCE, type RuntimeScope } from "./registry";
 
 export interface FieldPatch {
   readonly table: string;
   readonly id: string;
   readonly field: string;
-  readonly value: ConvexValue;
+  /** The value written, in the one encoding the store reads. */
+  readonly bytes: Uint8Array;
 }
 
 interface StagedWrite {
@@ -34,6 +35,8 @@ interface StagedWrite {
   input: DocWrite;
   /** The row as the mutation's own reads find it, its collaborative fields among the rest. */
   shown: DocWrite;
+  /** Each collaborative field of the row the mutation has written, encoded. */
+  fields: ReadonlyMap<string, Encoded>;
 }
 
 interface ScopedMutationBatch {
@@ -152,10 +155,10 @@ export class Staged {
   }
 
   /** The value a write of one collaborative field leaves: the last one written wins. */
-  patch(table: string, id: string, field: string, value: ConvexValue): void {
+  patch(table: string, id: string, field: string, bytes: Uint8Array): void {
     const key = `${rowKey(table, id)}\u0000${field}`;
     const previous = this.patches.get(key);
-    this.patches.set(key, { table, id, field, value });
+    this.patches.set(key, { table, id, field, bytes });
     this.journal.record(() =>
       previous === undefined ? this.patches.delete(key) : this.patches.set(key, previous),
     );

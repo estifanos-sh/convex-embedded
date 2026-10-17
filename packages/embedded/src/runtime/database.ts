@@ -34,7 +34,9 @@ import { Staged } from "./transaction";
 import { Pointer } from "../lib/pointer";
 import { Walk } from "../schema/id";
 import { commitTsPlaceholder } from "../lib/commit";
-import { Value, type RowData } from "./value";
+import { Value, type Encoded, type RowData } from "./value";
+import { Reader as Input } from "../lib/reader";
+import { Writer as Output } from "../lib/writer";
 import type { Effects } from "./effects";
 import { System } from "./system";
 import type { Creation } from "./creation";
@@ -347,7 +349,10 @@ export class Writer<DM extends GenericDataModel>
     const overlay = this.writes.overlays.get(table);
     if (overlay?.deleted.has(id)) return null;
     const write = plain ? this.writes.docWrites.get(table)?.get(id) : undefined;
-    const row = write === undefined ? overlay?.row(id) : standing(write.shown);
+    const row =
+      write === undefined
+        ? overlay?.row(id)
+        : standing(write.shown, this.fitted(tableDef(this.schema, table, this.view)));
     return row && Value.clone(row);
   }
 
@@ -386,7 +391,7 @@ export class Writer<DM extends GenericDataModel>
     }
     const visible = Value.data(fields, this.fitted(def));
     this.meter?.write(def, visible.bytes);
-    this.stage(def, id, visible, creationTime);
+    this.stage(def, id, visible, creationTime, visible.encoded);
     return id;
   }
 
@@ -415,8 +420,9 @@ export class Writer<DM extends GenericDataModel>
     const written = this.collaborative(def, partial);
     const mergeOnly = written.length > 0 && written.length === Object.keys(partial).length;
     const mergedData = data({ ...current, ...partial }, this.fitted(def));
-    this.written(def, current._id, written, mergedData.value);
-    this.meter?.write(def, mergedData.bytes);
+    const fields = this.carried(def.name, id, written, mergedData.encoded);
+    this.written(def, current._id, written, fields);
+    this.meter?.write(def, mergedData.bytes + carriedSize(fields, mergedData.encoded));
     // A data-only write keeps the index columns the store holds for the row, so it is one only
     // while the store holds the row and nothing staged before it moved them.
     const previous = this.writes.docWrites.get(def.name)?.get(id);
@@ -424,13 +430,16 @@ export class Writer<DM extends GenericDataModel>
       !this.writes.fresh(def.name, id) && (previous === undefined || previous.dataOnly);
     const patched = new Set(Object.keys(partial));
     if (!def.columns.some((column) => patched.has(root(column.field ?? column.name)))) {
-      this.stage(def, id, mergedData, current._creationTime, { dataOnly: stored, mergeOnly });
-      this.lazy(def, id, current._creationTime, written);
+      this.stage(def, id, mergedData, current._creationTime, fields, {
+        dataOnly: stored,
+        mergeOnly,
+      });
+      this.lazy(def, id, current._creationTime);
       return;
     }
     const mergedCols = extractColEntries(def, mergedData.value);
     const currentCols = extractColEntries(def, current);
-    this.stage(def, id, mergedData, current._creationTime, {
+    this.stage(def, id, mergedData, current._creationTime, fields, {
       mergeOnly,
       dataOnly:
         stored &&
@@ -440,7 +449,7 @@ export class Writer<DM extends GenericDataModel>
           return other !== undefined && other[0] === name && Value.equal(other[1], value);
         }),
     });
-    this.lazy(def, id, current._creationTime, written);
+    this.lazy(def, id, current._creationTime);
   }
 
   async replace<T extends TableNamesInDataModel<DM>>(
@@ -468,9 +477,9 @@ export class Writer<DM extends GenericDataModel>
     const replaced = this.replaced(def, value);
     const written = this.collaborative(def, replaced);
     const visible = data(replaced, this.fitted(def));
-    this.written(def, current._id, written, visible.value);
+    this.written(def, current._id, written, visible.encoded);
     this.meter?.write(def, visible.bytes);
-    this.stage(def, id, visible, current._creationTime);
+    this.stage(def, id, visible, current._creationTime, visible.encoded);
   }
 
   async delete(
@@ -514,17 +523,23 @@ export class Writer<DM extends GenericDataModel>
     }
   }
 
+  /**
+   * Stages the row a write leaves: `visible`'s data, with each collaborative field the mutation
+   * has written to it (`fields`) read from its bytes, which the commit carries, on first read.
+   */
   private stage(
     def: Table,
     id: string,
     visible: RowData,
     creationTime: number,
+    fields: ReadonlyMap<string, Encoded>,
     options: { mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void {
     const { value: data, pending: pendingCommitTs } = visible;
     if (def.stored) validateJson(data, def.stored, def.name);
     const oversized = DocumentSize.refusal(
       visible.bytes +
+        carriedSize(fields, visible.encoded) +
         DocumentSize.id(this.meter?.hosted(def) ?? this.store.id.hosted.length(def.name)),
     );
     if (oversized !== undefined) throw new EmbeddedInvalidArgumentError(oversized);
@@ -536,7 +551,7 @@ export class Writer<DM extends GenericDataModel>
     const shown: DocWrite = {
       table: def.name,
       id,
-      data,
+      data: readable(data, fields),
       creationTime,
       ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
       ...(writes.fresh(def.name, id) ? { insert: true } : {}),
@@ -546,9 +561,29 @@ export class Writer<DM extends GenericDataModel>
       mergeOnly: options.mergeOnly === true && previous?.mergeOnly !== false,
       dataOnly,
       // The store keeps no collaborative field in a row: each travels as its field write.
-      input: plain === data ? shown : { ...shown, data: plain },
+      input: plain === shown.data ? shown : { ...shown, data: plain },
       shown,
+      fields,
     });
+  }
+
+  /**
+   * The collaborative fields of row `id` this mutation has written, once a write that wrote
+   * `written` with `encoded` adds them: one it wrote as `undefined` holds nothing.
+   */
+  private carried(
+    table: string,
+    id: string,
+    written: readonly string[],
+    encoded: ReadonlyMap<string, Encoded>,
+  ): ReadonlyMap<string, Encoded> {
+    const out = new Map(this.writes.docWrites.get(table)?.get(id)?.fields);
+    for (const field of written) {
+      const held = encoded.get(field);
+      if (held === undefined) out.delete(field);
+      else out.set(field, held);
+    }
+    return out;
   }
 
   /**
@@ -558,16 +593,16 @@ export class Writer<DM extends GenericDataModel>
    */
   async settle(): Promise<void> {
     const { writes } = this;
-    const stage = async (def: Table, id: string, field: string, value: ConvexValue) =>
+    const stage = async (def: Table, id: string, field: string, bytes: Uint8Array) =>
       writes.push(writes.fieldWrites, {
         table: def.name,
         id,
         field,
-        value: await this.#lineage(def, field, value),
+        value: await this.#lineage(def, field, bytes),
       });
-    for (const { table, id, field, value } of writes.patches.values()) {
+    for (const { table, id, field, bytes } of writes.patches.values()) {
       if (writes.overlays.get(table)?.deleted.has(id) === true) continue;
-      await stage(tableDef(this.schema, table, this.view), id, field, value);
+      await stage(tableDef(this.schema, table, this.view), id, field, bytes);
     }
     for (const [table, rows] of writes.docWrites) {
       const def = this.schema.get(table);
@@ -575,8 +610,20 @@ export class Writer<DM extends GenericDataModel>
       for (const [id, write] of rows) {
         if (!writes.fresh(table, id)) continue;
         for (const { field } of def.mergeFields) {
-          const value = fieldValue(write.shown.data, field);
-          if (value !== undefined) await stage(def, id, field, checked(value));
+          const held = write.fields.get(field);
+          if (held !== undefined) {
+            await stage(def, id, field, held.bytes);
+            continue;
+          }
+          // A collaborative field nested in a plain value travels inside it, copied.
+          const value = fieldValue(standing(write.shown, this.fitted(def)), field);
+          if (value !== undefined)
+            await stage(
+              def,
+              id,
+              field,
+              Output.encode((out) => out.value(value)),
+            );
         }
       }
     }
@@ -587,8 +634,10 @@ export class Writer<DM extends GenericDataModel>
    * declares as the row's lineage id: a row pulled from the deployment under the id a pull gives
    * it is named by its hosted id; any other by the id this replica holds it under.
    */
-  async #lineage<T>(def: Table, field: string, value: T): Promise<T> {
-    const root: Record<string, T> = { [field]: value };
+  async #lineage(def: Table, field: string, bytes: Uint8Array): Promise<Uint8Array> {
+    if (!def.walk.declares(field)) return bytes;
+    const value = new Input(bytes).value();
+    const root: Record<string, ConvexValue> = { [field]: value };
     const hosted: { path: string; id: string }[] = [];
     for (const { path, tables, id } of def.walk.references(root)) {
       const table = owner(id);
@@ -598,11 +647,10 @@ export class Writer<DM extends GenericDataModel>
       if (convexId !== undefined && id === alias(table, convexId))
         hosted.push({ path, id: convexId });
     }
-    // Only a value naming a pulled row is rewritten, so only it is copied.
-    if (hosted.length === 0) return value;
-    const copy: Record<string, T> = { [field]: Value.clone(value) };
-    for (const { path, id } of hosted) Pointer.write(copy, path, id);
-    return copy[field] ?? value;
+    // Only a value naming a pulled row is rewritten, so only it is encoded again.
+    if (hosted.length === 0) return bytes;
+    for (const { path, id } of hosted) Pointer.write(root, path, id);
+    return Output.encode((out) => out.value(root[field]));
   }
 
   /** The table's collaborative fields, whose values `fits` bounds. */
@@ -658,13 +706,18 @@ export class Writer<DM extends GenericDataModel>
    * collaborative field it did not write that the row holds built from the store on first read,
    * so a read of it is refused `EMBEDDED_FIELD_PENDING` as a read of the stored row is.
    */
-  private lazy(def: TableDef, id: string, time: number, written: readonly string[]): void {
+  private lazy(def: TableDef, id: string, time: number): void {
     const write = this.writes.docWrites.get(def.name)?.get(id);
+    if (write === undefined || this.writes.fresh(def.name, id)) return;
     const unwritten = mergeFields(def).filter(
-      (field) => !field.includes(".") && !written.includes(field),
+      (field) => !field.includes(".") && !write.fields.has(field),
     );
-    if (write === undefined || unwritten.length === 0 || this.writes.fresh(def.name, id)) return;
-    const data = { ...write.shown.data };
+    if (unwritten.length === 0) return;
+    // Copied as descriptors: a spread would read every field the mutation wrote.
+    const data: Record<string, unknown> = Object.defineProperties(
+      {},
+      Object.getOwnPropertyDescriptors(write.shown.data),
+    );
     const held = this.store.doc.held(def.name, [id], unwritten);
     unwritten.forEach((field, at) => {
       if (held[at] !== true) return;
@@ -686,11 +739,12 @@ export class Writer<DM extends GenericDataModel>
     def: TableDef,
     id: string,
     fields: readonly string[],
-    row: Record<string, unknown>,
+    encoded: ReadonlyMap<string, Encoded>,
   ): void {
     if (this.writes.fresh(def.name, id)) return;
     for (const field of fields) {
-      this.writes.patch(def.name, id, field, checked(row[field]));
+      const bytes = encoded.get(field)?.bytes ?? Output.encode((out) => out.value(null));
+      this.writes.patch(def.name, id, field, bytes);
     }
   }
 
@@ -708,13 +762,6 @@ export class Writer<DM extends GenericDataModel>
     }
     return value;
   }
-}
-
-// `Value.data` checked every field of the row it answers as a Convex value, and copied what a
-// handler could still change.
-function checked(value: unknown): ConvexValue;
-function checked(value: unknown): unknown {
-  return value ?? null;
 }
 
 function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>): void {
@@ -780,13 +827,47 @@ function optionalAtPath(validator: ValidatorJSON, [head, ...tail]: string[]): Va
 }
 
 /**
- * A staged row as its write stands: every value it holds, but no collaborative field a patch left
- * to build on read.
+ * `data` with each collaborative field in `fields` read from its bytes on its first read, and
+ * held from then on: the bytes are the write, so the value a handler handed in is never copied.
  */
-function standing(write: DocWrite): StoredDoc {
+function readable(
+  data: Record<string, unknown>,
+  fields: ReadonlyMap<string, Encoded>,
+): Record<string, unknown> {
+  if (fields.size === 0) return data;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(data)) if (!fields.has(key)) Value.put(out, key, data[key]);
+  for (const [field, { bytes }] of fields)
+    Object.defineProperty(out, field, {
+      configurable: true,
+      enumerable: true,
+      get(this: object) {
+        const value = new Input(bytes).held().value;
+        Object.defineProperty(this, field, { value, enumerable: true, writable: true });
+        return value;
+      },
+    });
+  return out;
+}
+
+/** What the collaborative fields `fields` holds that `encoded` does not add to a row's size. */
+function carriedSize(
+  fields: ReadonlyMap<string, Encoded>,
+  encoded: ReadonlyMap<string, Encoded>,
+): number {
+  let size = 0;
+  for (const [field, held] of fields) if (!encoded.has(field)) size += held.size;
+  return size;
+}
+
+/**
+ * A staged row's plain fields as its write stands: none of the collaborative fields `merged`
+ * names, which the mutation's writes carry as bytes or a read builds from the store.
+ */
+function standing(write: DocWrite, merged: ReadonlySet<string>): StoredDoc {
   const data: Record<string, unknown> = {};
   for (const [key, held] of Object.entries(Object.getOwnPropertyDescriptors(write.data)))
-    if ("value" in held) data[key] = held.value;
+    if ("value" in held && !merged.has(key)) data[key] = held.value;
   return { ...data, _id: write.id, _creationTime: write.creationTime };
 }
 

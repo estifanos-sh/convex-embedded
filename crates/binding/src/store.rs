@@ -399,12 +399,14 @@ impl<'a> TryFrom<WriteBatch<'a>> for storage::WriteBatch<'a> {
             field_writes: batch
                 .field_writes
                 .into_iter()
-                .map(|write| storage::FieldWrite {
-                    row: row(write.table, write.id),
-                    field: write.field,
-                    value: write.value,
+                .map(|write| {
+                    Ok(storage::FieldWrite {
+                        value: Value::decode(&write.value)?,
+                        row: row(write.table, write.id),
+                        field: write.field,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_, Failure>>()?,
             fresh_ids: batch
                 .fresh_ids
                 .into_iter()

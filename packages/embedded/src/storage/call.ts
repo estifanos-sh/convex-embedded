@@ -133,7 +133,7 @@ export interface FieldWrite {
   table: string;
   id: string;
   field: string;
-  value: ConvexValue;
+  value: Uint8Array;
 }
 export type IdState = "local" | "mapped" | "deleted";
 export interface IdMapping {
@@ -896,7 +896,7 @@ function writeFieldWrite(out: Writer, value: FieldWrite): void {
   out.str(value.table);
   out.str(value.id);
   out.str(value.field);
-  out.value(value.value);
+  out.bytes(value.value);
 }
 function writeIdState(out: Writer, value: IdState): void {
   switch (value) {

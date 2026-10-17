@@ -75,14 +75,15 @@ export interface DeleteIn {
 }
 
 /**
- * The value a mutation left in one collaborative field, its ids named by lineage: the commit diffs
- * it against the field's overlay and authors the mutation's record.
+ * The value a mutation left in one collaborative field, its ids named by lineage, in the one
+ * encoding the store reads: the commit diffs it against the field's overlay and authors the
+ * mutation's record.
  */
 export interface FieldWrite {
   table: string;
   id: string;
   field: string;
-  value: ConvexValue;
+  value: Uint8Array;
 }
 
 export interface WriteBatch {

@@ -117,6 +117,11 @@ export class Walk {
     }
   }
 
+  /** Whether the field `name` of a document this walk compiles may hold an id. */
+  declares(name: string): boolean {
+    return this.#fields.has(name);
+  }
+
   /**
    * Each id `value` holds where this walk types one and `kept` admits, in path order. A path is
    * spelled only for an id kept: a walk that keeps none spells none.

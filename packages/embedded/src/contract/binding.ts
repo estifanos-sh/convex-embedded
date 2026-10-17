@@ -142,7 +142,7 @@ export const BINDING_DECLARATION = {
         insert: "flag",
       },
     },
-    FieldWrite: { fields: { table: "str", id: "str", field: "str", value: "value" } },
+    FieldWrite: { fields: { table: "str", id: "str", field: "str", value: "bytes" } },
     IdState: { values: ["local", "mapped", "deleted"] },
     IdMapping: {
       fields: {

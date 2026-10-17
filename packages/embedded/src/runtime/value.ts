@@ -13,6 +13,7 @@ import { pendingColumn } from "../storage/types";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Stored } from "../lib/stored";
+import { Writer } from "../lib/writer";
 
 // convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`
 // and `crates/common/src/document.rs`; convex-js `src/values/value.ts`.
@@ -32,6 +33,14 @@ export interface RowData {
   readonly value: Record<string, unknown>;
   readonly pending: boolean;
   readonly bytes: number;
+  /** Each collaborative field the data holds, encoded; `value` holds it as it was handed in. */
+  readonly encoded: ReadonlyMap<string, Encoded>;
+}
+
+/** A collaborative value in the one encoding the store reads, and what it adds to its row's size. */
+export interface Encoded {
+  readonly bytes: Uint8Array;
+  readonly size: number;
 }
 
 /**
@@ -141,8 +150,9 @@ export class Value {
    * every value's bounds it holds a document's: its fields with `_id` and `_creationTime` at most
    * 1,024, no other field starting with `_`, and 16 levels of nesting. A collaborative field's
    * value (`merged`) is held to the field bounds its write law measures (`fits`), which refuse it
-   * `limitExceeded`, not to a document's count of array items and object fields. A value the
-   * store's decoder built ({@link Stored}) is shared and measured by its mark, unwalked.
+   * `limitExceeded`, not to a document's count of array items and object fields, and is encoded
+   * rather than copied: its bytes are the write. A value the store's decoder built
+   * ({@link Stored}) is shared and measured by its mark, unwalked.
    */
   static data(fields: Record<string, unknown>, merged?: ReadonlySet<string>): RowData {
     const size = new DocumentSize();
@@ -164,7 +174,13 @@ export class Value {
     if (count > LIMITS.objectFields) Walk.crowded(LIMITS.objectFields + 1);
     const nested = Value.nested(walk.nesting);
     if (nested !== undefined) throw new EmbeddedInvalidArgumentError(nested);
-    return { value, pending: walk.pending, bytes: size.document };
+    const encoded = new Map<string, Encoded>();
+    for (const [key, measured] of walk.fitted)
+      encoded.set(key, {
+        bytes: Writer.encode((out) => out.value(value[key])),
+        size: measured,
+      });
+    return { value, pending: walk.pending, bytes: size.document, encoded };
   }
 
   /**
@@ -371,12 +387,15 @@ class Walk {
   readonly #trail: (string | number)[] = [];
   #root = "";
 
-  /**
-   * Measures every node the walk visits with `size`, when given; a stored document is then walked
-   * too. `copying` says what a copying visit answers; see {@link Copying}.
-   */
   /** How many collaborative values the walk stands inside, whose counts `fits` bounds instead. */
   #fitted = 0;
+  /** Each collaborative value at the walk's root, left uncopied, with its size and its key's. */
+  readonly fitted = new Map<string, number>();
+
+  /**
+   * Measures every node the walk visits with `size`, when given. `copying` says what a copying
+   * visit answers; see {@link Copying}.
+   */
 
   constructor(
     private readonly size?: DocumentSize,
@@ -554,13 +573,17 @@ class Walk {
       const refusal = fieldRefusal(key);
       if (refusal !== undefined)
         throw new EmbeddedInvalidArgumentError(`${this.#path()}: ${refusal}`);
+      const before = this.size?.bytes ?? 0;
       this.size?.key(key);
       const fitted = this.#trail.length === 0 && this.merged?.has(key) === true;
       if (fitted) this.#fitted += 1;
       this.#trail.push(key);
-      const next = this.#visit(entry, depth + 1, copy);
+      const next = this.#visit(entry, depth + 1, copy && !fitted);
       this.#trail.pop();
-      if (fitted) this.#fitted -= 1;
+      if (fitted) {
+        this.#fitted -= 1;
+        this.fitted.set(key, (this.size?.bytes ?? 0) - before);
+      }
       if (out === undefined && next !== entry) out = this.prefix(fields, keys, index);
       if (out !== undefined) Value.put(out, key, next);
     }
