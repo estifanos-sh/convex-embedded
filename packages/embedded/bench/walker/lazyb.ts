@@ -16,7 +16,7 @@ import type { MutationCtx } from "../../src/component/server";
 import { Base } from "../../src/component/sequenced/base";
 import { Compile } from "../../src/component/sequenced/compile";
 import { Ids } from "../../src/component/sequenced/ids";
-import { Retention } from "../../src/component/sequenced/retention";
+import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Secret } from "../../src/component/sequenced/secret";
 import { Store } from "../../src/component/sequenced/store";
 import { Tops } from "../../src/component/sequenced/tops";
@@ -189,7 +189,7 @@ export class LazyB {
       // The floor trails the head by 50 versions, as a slow device's pin holds it.
       const floor = versions[Math.max(0, versions.length - 51)] as number;
       await deployment.run("collect", async (ctx: MutationCtx) => {
-        await new Retention(ctx).collect(FIELD, floor, new Meter(ctx));
+        await new Sweeps(ctx).collect(FIELD, floor, new Meter(ctx));
       });
       if (edit % 10 !== 0) continue;
       const base = versions[Math.max(0, versions.length - 1 - (edit % 40))] as number;

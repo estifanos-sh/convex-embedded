@@ -67,6 +67,7 @@ import type * as sequenced_segments from "../sequenced/segments.js";
 import type * as sequenced_snapshots from "../sequenced/snapshots.js";
 import type * as sequenced_splices from "../sequenced/splices.js";
 import type * as sequenced_store from "../sequenced/store.js";
+import type * as sequenced_sweeps from "../sequenced/sweeps.js";
 import type * as sequenced_texts from "../sequenced/texts.js";
 import type * as sequenced_tops from "../sequenced/tops.js";
 import type * as sequenced_tracks from "../sequenced/tracks.js";
@@ -143,6 +144,7 @@ const fullApi: ApiFromModules<{
   "sequenced/snapshots": typeof sequenced_snapshots;
   "sequenced/splices": typeof sequenced_splices;
   "sequenced/store": typeof sequenced_store;
+  "sequenced/sweeps": typeof sequenced_sweeps;
   "sequenced/texts": typeof sequenced_texts;
   "sequenced/tops": typeof sequenced_tops;
   "sequenced/tracks": typeof sequenced_tracks;

@@ -1484,7 +1484,10 @@ write) and writes nothing while a record of the field is queued, so no hosted wr
 the floor. A batch reads the queue only below where the pins and holds let its floor go, since a
 pinned replica's records need nothing below its pin, so a push of one meets no batch's floor read.
 A field's collection below a floor runs in metered slices of its own (`sequencer.collect`,
-`component/sequenced/retention.ts`), handed the floor and reading no head, pin or queue: the rows
+`component/sequenced/sweeps.ts`), one sweep a field at a time: a floor move starts one unless one
+owns the field (its `sweeps` row, standing from its scheduling through its last slice), and the
+last slice reads the floor again and carries on below one moved since. A slice reads no head, pin
+or queue: the rows
 the retirement entries at or below the floor's version name, then those entries, the versions and
 log pages below it, and the fold cursors standing below the floor. A row a version replaced is read
 by no version from that one on, so collection never takes a row a retained version reads.

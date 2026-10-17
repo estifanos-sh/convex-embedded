@@ -1,9 +1,7 @@
 import { decodeRoots, encodeRoots } from "../../sequence/v2/roots";
-import { internal } from "../_generated/api";
 import { Writer } from "../../sequence/id";
 import { FOLD } from "../../sequence/v2/integrate";
 import { Hashes } from "../../sequence/v2/view";
-import type { Meter } from "../meter";
 import type { Doc, MutationCtx, QueryCtx } from "../server";
 import { Branch, type Cursor, type Folded } from "./branch";
 import { Ancestry } from "./ancestry";
@@ -12,6 +10,7 @@ import { Floors } from "./floors";
 import { Log } from "./log";
 import { Rows } from "./rows";
 import { Store } from "./store";
+import { Sweeps } from "./sweeps";
 import { Ids } from "./ids";
 import { Tops } from "./tops";
 import { Tracks } from "./tracks";
@@ -370,10 +369,7 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
     if (kept === null && old !== null) {
       await db.insert("foldSpaces", { field, space: old.space });
       await db.delete(old._id);
-      await ctx.scheduler.runAfter(0, internal.sequencer.collect, {
-        field,
-        floor: await new Floors(db).of(field),
-      });
+      await Sweeps.wake(ctx, field, await new Floors(db).of(field));
     }
     const empty = new ArrayBuffer(0);
     const id =
@@ -411,47 +407,5 @@ export class Folds<D extends QueryCtx["db"] = QueryCtx["db"]> {
       tracks: Tracks.encode({ overrides: text.overrides, marks: text.marks }),
       ...(text.rich === undefined ? {} : { rich: true }),
     });
-  }
-
-  /**
-   * Delete the spaces replaced cursors left (`foldSpaces`) and the cursors standing below `floor`,
-   * which no record of their writer reads again, as many rows as `meter` leaves room for: a space's
-   * pages first and its row last, so a slice the meter cuts finds it again. Answers whether any
-   * remains, for the next slice.
-   */
-  static async collect(
-    this: void,
-    db: MutationCtx["db"],
-    field: string,
-    floor: number,
-    meter: Meter,
-  ): Promise<boolean> {
-    for (;;) {
-      const row =
-        (await db
-          .query("foldSpaces")
-          .withIndex("by_field", (q) => q.eq("field", field))
-          .first()) ??
-        (await db
-          .query("folds")
-          .withIndex("by_field_and_base", (q) => q.eq("field", field).lt("base", floor))
-          .first());
-      if (row === null) return false;
-      for (const table of ["orderPages", "viewPages"] as const)
-        for (;;) {
-          const room = await meter.room(Number.POSITIVE_INFINITY);
-          if (room === 0) return true;
-          const pages = await db
-            .query(table)
-            .withIndex("by_field_and_space_and_position_and_from", (q) =>
-              q.eq("field", field).eq("space", row.space),
-            )
-            .take(room);
-          for (const page of pages) await db.delete(page._id);
-          if (pages.length < room) break;
-        }
-      if ((await meter.room(1)) === 0) return true;
-      await db.delete(row._id);
-    }
   }
 }

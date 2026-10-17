@@ -1,13 +1,10 @@
 import { internal } from "../_generated/api";
 import { Meter } from "../meter";
-import type { Id, MutationCtx, QueryCtx } from "../server";
+import type { MutationCtx, QueryCtx } from "../server";
 import type { Head } from "./fields";
 import { Floors } from "./floors";
-import { Folds } from "./folds";
 import { Pins } from "./pins";
-import { Tops } from "./tops";
-
-type Swept = "versions" | "logPages" | "placements";
+import { Sweeps } from "./sweeps";
 
 /**
  * What a text keeps (architecture v2 §8.1, §8.4): the newest version at or below its floor, the
@@ -15,7 +12,7 @@ type Swept = "versions" | "logPages" | "placements";
  * fold cursors standing at or past the floor. A row the version at `r` replaced is read by no
  * version past `r`, so the rows retired at or below the version the floor stands on, which their
  * retirement entries name, go without any retained version losing a row. Collection runs in
- * metered slices of its own (`sequencer.collect`), never in a batch, below a floor it is handed.
+ * metered slices of its own (`Sweeps`), never in a batch, below a floor it is handed.
  */
 export class Retention {
   constructor(private readonly ctx: MutationCtx) {}
@@ -29,14 +26,9 @@ export class Retention {
     await ctx.scheduler.runAfter(0, internal.sequencer.floor, { field });
   }
 
-  /** Collect below `floor`, which a batch or the floor pass just moved, in slices of its own. */
-  static async sweep(this: void, ctx: MutationCtx, field: string, floor: number): Promise<void> {
-    await ctx.scheduler.runAfter(0, internal.sequencer.collect, { field, floor });
-  }
-
   /**
    * The floor pass: move `doc`'s floor to where its pins, holds and queued records let it, unless a
-   * record is queued, whose batch moves it, and sweep below it.
+   * record is queued, whose batch moves it, and have it swept below it.
    */
   async pass(doc: Head): Promise<void> {
     const db = this.ctx.db;
@@ -55,7 +47,7 @@ export class Retention {
     );
     if (floor <= kept) return;
     await Floors.move(db, doc.field, floor);
-    await Retention.sweep(this.ctx, doc.field, floor);
+    await new Sweeps(this.ctx).owe(doc.field, floor);
   }
 
   /**
@@ -144,66 +136,5 @@ export class Retention {
       .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", target))
       .first();
     return left === null ? target : Math.max(kept, left.seq);
-  }
-
-  /**
-   * Collect what falls below the version `floor` stands on, as much as `meter` leaves room for:
-   * the page rows retired at or below it, named by their retirement entries, then the versions
-   * and log pages below it, then the fold cursors standing below the floor. Answers whether any
-   * remains, for the next slice.
-   */
-  async collect(field: string, floor: number, meter: Meter): Promise<boolean> {
-    const db = this.ctx.db;
-    const kept = await new Tops(db, field).seq(floor);
-    for (;;) {
-      const room = await meter.room(Number.POSITIVE_INFINITY);
-      if (room < 2) return true;
-      const entry = await db
-        .query("pageRetirements")
-        .withIndex("by_field_and_retiredAt", (q) => q.eq("field", field).lte("retiredAt", kept))
-        .first();
-      if (entry === null) break;
-      const taken = entry.pages.slice(0, room - 1);
-      for (const id of taken) await db.delete(id);
-      if (taken.length < entry.pages.length) {
-        await db.patch(entry._id, { pages: entry.pages.slice(taken.length) });
-        return true;
-      }
-      await db.delete(entry._id);
-    }
-    for (const range of this.#swept(field, kept))
-      for (;;) {
-        const room = await meter.room(Number.POSITIVE_INFINITY);
-        if (room === 0) return true;
-        const rows = await range(room);
-        for (const row of rows) await db.delete(row._id);
-        if (rows.length < room) break;
-      }
-    return Folds.collect(db, field, floor, meter);
-  }
-
-  /** The ranges of versions, log pages and placements below `kept`, the version the floor stands on. */
-  #swept(
-    field: string,
-    kept: number,
-  ): ((take: number) => Promise<readonly { _id: Id<Swept> }[]>)[] {
-    const db = this.ctx.db;
-    return [
-      (take) =>
-        db
-          .query("versions")
-          .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
-          .take(take),
-      (take) =>
-        db
-          .query("logPages")
-          .withIndex("by_field_and_last", (q) => q.eq("field", field).lte("last", kept))
-          .take(take),
-      (take) =>
-        db
-          .query("placements")
-          .withIndex("by_field_and_seq", (q) => q.eq("field", field).lt("seq", kept))
-          .take(take),
-    ];
   }
 }

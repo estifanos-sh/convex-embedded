@@ -46,6 +46,7 @@ import { searchValidator } from "./sequenced/search";
 import { Secret } from "./sequenced/secret";
 import { Snapshots } from "./sequenced/snapshots";
 import { Store } from "./sequenced/store";
+import { Sweeps } from "./sequenced/sweeps";
 import { Texts } from "./sequenced/texts";
 import { stoodValidator, Tops } from "./sequenced/tops";
 import { Writes } from "./sequenced/writes";
@@ -407,18 +408,27 @@ export const floor = internalMutation({
   },
 });
 
-/**
- * One metered slice of collecting a field below `floor`, which a batch or the floor pass moved it
- * to (architecture v2 §8.4): the page rows retired at or below the version the floor stands on,
- * the versions and log pages below it, and the fold cursors past it. It reads no head, pin or
- * queue, so no placement or push meets it, and a slice that leaves any schedules the next.
- */
-export const collect = internalMutation({
+/** Have a field swept below the floor a batch or a fold moved or found it at (`Sweeps.owe`). */
+export const owe = internalMutation({
   args: { field: v.string(), floor: v.number() },
   returns: v.null(),
   handler: async (ctx, { field, floor }) => {
-    if (await new Retention(ctx).collect(field, floor, new Meter(ctx)))
-      await Retention.sweep(ctx, field, floor);
+    await new Sweeps(ctx).owe(field, floor);
+    return null;
+  },
+});
+
+/**
+ * One metered slice of the field's sweep (`Sweeps`, architecture v2 §8.4): the page rows retired
+ * at or below the version its floor stands on, the versions and log pages below it, and the fold
+ * cursors past it. It reads no head, pin or queue, so no placement or push meets it, and a slice
+ * that leaves any schedules the next.
+ */
+export const collect = internalMutation({
+  args: { field: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { field }) => {
+    await new Sweeps(ctx).step(field);
     return null;
   },
 });
@@ -901,13 +911,8 @@ export const close = mutation({
   handler: async (ctx, args) => {
     const hold = await new Snapshots(ctx.db).held(args);
     if (hold === null) return null;
-    const doc = await new Fields(ctx.db).row(hold.field);
-    if (doc === null) {
-      await ctx.db.delete(hold._id);
-      await new Detached(ctx).wake(hold.field);
-      return null;
-    }
-    if ((await Snapshots.close(ctx.db, doc, hold)) === 0) await new Detached(ctx).wake(hold.field);
+    await ctx.db.delete(hold._id);
+    await new Detached(ctx).wake(hold.field);
     await Retention.wake(ctx, hold.field);
     return null;
   },

@@ -27,6 +27,7 @@ import { Rows } from "./rows";
 import { Overlay } from "./overlay";
 import { Rendered } from "./rendered";
 import { Retention } from "./retention";
+import { Sweeps } from "./sweeps";
 import { Rope } from "./rope";
 import { Splices } from "./splices";
 import { Store } from "./store";
@@ -370,7 +371,7 @@ export class Composite<D extends QueryCtx["db"] = QueryCtx["db"]> {
     if (hosted) await Retention.wake(ctx, doc.field);
     else if (floor > kept) {
       await Floors.move(db, doc.field, floor);
-      await Retention.sweep(ctx, doc.field, floor);
+      await Sweeps.wake(ctx, doc.field, floor);
     }
   }
 

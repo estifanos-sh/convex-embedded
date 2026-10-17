@@ -18,6 +18,7 @@ import type { Head, Placing, Row } from "./fields";
 import { Floors } from "./floors";
 import { Log } from "./log";
 import { Retention } from "./retention";
+import { Sweeps } from "./sweeps";
 import { Rows } from "./rows";
 import { Texts } from "./texts";
 import { Drops } from "./drops";
@@ -112,7 +113,7 @@ export class Place {
     await this.#publish(doc, head, { seq, rows });
     if (floor > kept) {
       await Floors.move(this.ctx.db, doc.field, floor);
-      await Retention.sweep(this.ctx, doc.field, floor);
+      await Sweeps.wake(this.ctx, doc.field, floor);
     }
   }
 

@@ -18,7 +18,7 @@ import { Compile } from "../../src/component/sequenced/compile";
 import { Composite } from "../../src/component/sequenced/composite";
 import { Floors } from "../../src/component/sequenced/floors";
 import { Kinds } from "../../src/component/sequenced/kinds";
-import { Retention } from "../../src/component/sequenced/retention";
+import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Writes } from "../../src/component/sequenced/writes";
 import { Meter } from "../../src/component/meter";
 import { Apps } from "./apps";
@@ -298,7 +298,7 @@ export class Kinds3 {
       this.deployment.jobs.length = 0;
       for (;;) {
         const { result, spent } = await this.deployment.run("collect", async (ctx: MutationCtx) =>
-          new Retention(ctx).collect(FIELD, await new Floors(ctx.db).of(FIELD), new Meter(ctx)),
+          new Sweeps(ctx).collect(FIELD, await new Floors(ctx.db).of(FIELD), new Meter(ctx)),
         );
         collects.push(spent);
         if (!result) break;

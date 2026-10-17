@@ -33,7 +33,7 @@ import { Ids } from "../../src/component/sequenced/ids";
 import { Named } from "../../src/component/sequenced/named";
 import { Place } from "../../src/component/sequenced/place";
 import { Floors } from "../../src/component/sequenced/floors";
-import { Retention } from "../../src/component/sequenced/retention";
+import { Sweeps } from "../../src/component/sequenced/sweeps";
 import { Rows } from "../../src/component/sequenced/rows";
 import type { Row } from "../../src/component/sequenced/fields";
 import { Meter } from "../../src/component/meter";
@@ -472,7 +472,7 @@ export class Simulation {
     this.deployment.jobs.length = 0;
     for (;;) {
       const { result } = await this.deployment.run("collect", async (ctx: MutationCtx) =>
-        new Retention(ctx).collect(FIELD, await new Floors(ctx.db).of(FIELD), new Meter(ctx)),
+        new Sweeps(ctx).collect(FIELD, await new Floors(ctx.db).of(FIELD), new Meter(ctx)),
       );
       if (!result) return;
     }

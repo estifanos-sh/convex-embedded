@@ -29,9 +29,6 @@ export default defineSchema({
     prior: v.number(),
     /** Log rows collected. */
     dropped: v.number(),
-    /** Open snapshot holds, and the lowest seq any of them pins. */
-    holds: v.number(),
-    pinned: v.optional(v.number()),
     /**
      * The stored pages a `B` at its head reads whole: a text's view pages, any other kind's every
      * page its tops reach.
@@ -165,7 +162,7 @@ export default defineSchema({
     .index("by_field_and_base", ["field", "base"]),
   /**
    * A fold cursor's space a cursor of another base or `since` replaced (`Folds.write`): its pages go
-   * in the metered slices that collect the field (`Folds.collect`), never in the call replacing it.
+   * in the metered slices that collect the field (`Sweeps`), never in the call replacing it.
    */
   foldSpaces: defineTable({ field: v.string(), space: v.string() }).index("by_field", ["field"]),
   /** A text's version root at every batch boundary (§3.3): its order and view tops at `seq`. */
@@ -257,6 +254,11 @@ export default defineSchema({
    * no held seq. A row of its own, so moving it meets no hosted write or push; absent is 0.
    */
   floors: defineTable({ field: v.string(), floor: v.number() }).index("by_field", ["field"]),
+  /**
+   * A field's sweep (`Sweeps`), present while one is scheduled or running: the floor it collects
+   * below. Only the sweep writes it once it stands, so a floor move meets no slice.
+   */
+  sweeps: defineTable({ field: v.string(), floor: v.number() }).index("by_field", ["field"]),
   detached: defineTable({ field: v.string(), running: v.boolean() }).index("by_field", ["field"]),
   /**
    * A snapshot's pinned tree, read a page range at a time until the device closes it: one a

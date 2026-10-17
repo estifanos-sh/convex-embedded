@@ -58,7 +58,6 @@ export class Writes extends Fields {
       count: 0,
       prior: 0,
       dropped: 0,
-      holds: 0,
     };
     if (kind === undefined || Texts.of(kind) !== undefined) {
       const empty = { order: undefined, view: undefined, marks: undefined, aliases: Aliases.empty };
