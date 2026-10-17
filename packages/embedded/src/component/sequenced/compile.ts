@@ -2,6 +2,7 @@ import { ConvexError, type Value } from "convex/values";
 
 import { EmbeddedError, EmbeddedInadmissibleError, EmbeddedInvariantError } from "../../lib/error";
 import { LIMITS } from "../../lib/limits";
+import { record } from "../../lib/record";
 import { Diff } from "../../sequence/diff";
 import { Fits } from "../../sequence/fits";
 import { Writer } from "../../sequence/id";
@@ -256,6 +257,25 @@ export class Compile {
         });
       throw error;
     }
+  }
+
+  /**
+   * Refuses the rich text an insert starts with any marks, as the device refuses it
+   * (docs/laws/fields.md): a mark lands in a later mutation.
+   */
+  static seed(
+    this: void,
+    kind: Kind | undefined,
+    place: { readonly table: string; readonly field: string },
+    written: Value,
+  ): void {
+    if (kind?.kind !== "rich") return;
+    const marks = record(written)?.["marks"];
+    if (Array.isArray(marks) && marks.length === 0) return;
+    throw new ConvexError({
+      code: "EMBEDDED_INVALID_ARGUMENT",
+      message: `insert: ${place.table}.${place.field} initial rich text carries no marks; mark it in a later mutation`,
+    });
   }
 
   /** The write law's changes: a plain text's hunk, or a rich text's hunk and then its marks. */

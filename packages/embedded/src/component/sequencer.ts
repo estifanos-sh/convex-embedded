@@ -259,8 +259,10 @@ export const enqueue = mutation({
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];
     for (const { field, kind, place, base: read, written, search } of args.writes) {
-      if (read === undefined) await fields.create(field, kind, place, search);
-      else if (read.token === "") await fields.fresh(field, kind, place, search);
+      if (read === undefined) {
+        Compile.seed(kind, place, written);
+        await fields.create(field, kind, place, search);
+      } else if (read.token === "") await fields.fresh(field, kind, place, search);
       else base.verify(writer, field, read);
       writes.push({ field, kind, base: read ?? Base.empty(kind), written });
     }
@@ -510,8 +512,10 @@ export const write = mutation({
     const placed: string[] = [];
     for (const { field, kind, place, base: read, written, search } of writes) {
       // A field the mutation's insert starts is named by the row's fresh id: no head exists yet.
-      if (read === undefined) await fields.start(field, kind, place, search);
-      else if (read.token === "") await fields.fresh(field, kind, place, search);
+      if (read === undefined) {
+        Compile.seed(kind, place, written);
+        await fields.start(field, kind, place, search);
+      } else if (read.token === "") await fields.fresh(field, kind, place, search);
       const wrote = await new Hosted(field, kind).write(
         ctx,
         read ?? Base.empty(kind),
