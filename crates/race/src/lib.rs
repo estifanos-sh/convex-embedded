@@ -1,6 +1,10 @@
 //! An editing trace replayed through the v2 engine (`crates/sequence`) as the deployment sequences
 //! a device's text records: each patch a record resolved at the head and placed there. A patch's
 //! update is the record's resolved edits; a save is the field's text.
+#![expect(
+    clippy::panic,
+    reason = "a bench harness: an engine that refuses a trace ends the race loudly"
+)]
 
 #[cfg(target_arch = "wasm32")]
 mod wasm;

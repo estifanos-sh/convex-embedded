@@ -43,6 +43,17 @@ collection_is_never_read = "deny"
 rc_buffer = "deny"
 mem_forget = "deny"
 large_include_file = "deny"
+# Errors are returned, never panicked (AGENTS.md "Shape"): a panic in a store job ends its store.
+# A harness (an example, `crates/race`) waives the ones it uses at its crate root.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_in_result = "deny"
+panic_in_result_fn = "deny"
+exit = "deny"
 # Pedantic noise we don't care about.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"

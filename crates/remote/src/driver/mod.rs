@@ -1,12 +1,11 @@
 use std::{
     collections::{BTreeSet, VecDeque},
-    future::Future as _,
-    task::Poll,
+    task::{Context, Poll},
     time::Duration,
 };
 
 use futures_channel::oneshot;
-use futures_util::future::{select, Either};
+use futures_util::future::{select, BoxFuture, Either};
 
 use crate::channel::{self, Receiver, Sender};
 
@@ -246,6 +245,36 @@ enum ActorEvent {
     Posted(RemoteResult<RemoteUploadReply>),
     /// The host answered the download lane's read, with its HTTP status.
     Fetched(RemoteResult<u32>),
+}
+
+/// What a page write in flight waits on: the write itself, or the socket.
+enum Ingress {
+    RemoteWrite(Result<storage::RemotePageWriteResult, storage::StorageError>),
+    Transport(RemoteResult<TransportEvent>),
+}
+
+impl Ingress {
+    fn poll(
+        active: Option<&mut subscription::ActiveRemoteWrite>,
+        receive: &mut BoxFuture<'_, RemoteResult<TransportEvent>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Self> {
+        if let Some(active) = active {
+            if let Poll::Ready(applied) = active.future.as_mut().poll(cx) {
+                return Poll::Ready(Self::RemoteWrite(applied));
+            }
+        }
+        receive.as_mut().poll(cx).map(Self::Transport)
+    }
+}
+
+impl From<Ingress> for ActorEvent {
+    fn from(ingress: Ingress) -> Self {
+        match ingress {
+            Ingress::RemoteWrite(applied) => Self::RemoteWrite(applied),
+            Ingress::Transport(received) => Self::Transport(received),
+        }
+    }
 }
 
 #[expect(
@@ -831,7 +860,7 @@ impl RemoteDriver {
             // same channel as everything else.
             self.arm_wake();
 
-            let event = self.wait_for_actor_event(Some(commands)).await;
+            let event = self.wait_for_actor_event(commands).await;
             match event {
                 ActorEvent::Command(Some(command)) if write_active => match command {
                     command @ (RemoteCommand::Close { .. } | RemoteCommand::ScopeWrite { .. }) => {
@@ -1035,42 +1064,33 @@ impl RemoteDriver {
     /// - `receive_wait` is polled ahead of commands so a host wait this turn issued is consumed by
     ///   this turn, and its transport contract makes a dropped poll lose nothing either way;
     /// - `poll_recv` leaves an unconsumed command on the channel when this future is dropped.
-    ///
-    /// `commands` is `None` for the nested remote-write drive, which must not consume commands
-    /// the actor loop owes an ordering to, nor the transfers' answers, which the actor loop takes
-    /// up once the write is done.
-    async fn wait_for_actor_event(
-        &mut self,
-        mut commands: Option<&mut Receiver<RemoteCommand>>,
-    ) -> ActorEvent {
+    async fn wait_for_actor_event(&mut self, commands: &mut Receiver<RemoteCommand>) -> ActorEvent {
         let mut active = self.subscriptions.writes.active.as_mut();
         let uploads = &mut self.uploads;
         let downloads = &mut self.downloads;
-        let receive = self.session.transport.receive_wait();
-        let mut receive = std::pin::pin!(receive);
+        let mut receive = self.session.transport.receive_wait();
         std::future::poll_fn(move |cx| {
-            if let Some(active) = active.as_mut() {
-                if let Poll::Ready(applied) = active.future.as_mut().poll(cx) {
-                    return Poll::Ready(ActorEvent::RemoteWrite(applied));
-                }
+            if let Poll::Ready(ingress) = Ingress::poll(active.as_deref_mut(), &mut receive, cx) {
+                return Poll::Ready(ingress.into());
             }
-            if let Poll::Ready(received) = receive.as_mut().poll(cx) {
-                return Poll::Ready(ActorEvent::Transport(received));
+            if let Poll::Ready(reply) = uploads.poll(cx) {
+                return Poll::Ready(ActorEvent::Posted(reply));
             }
-            if commands.is_some() {
-                if let Poll::Ready(reply) = uploads.poll(cx) {
-                    return Poll::Ready(ActorEvent::Posted(reply));
-                }
-                if let Poll::Ready(status) = downloads.poll(cx) {
-                    return Poll::Ready(ActorEvent::Fetched(status));
-                }
+            if let Poll::Ready(status) = downloads.poll(cx) {
+                return Poll::Ready(ActorEvent::Fetched(status));
             }
-            match commands.as_mut() {
-                Some(commands) => commands.poll_recv(cx).map(ActorEvent::Command),
-                None => Poll::Pending,
-            }
+            commands.poll_recv(cx).map(ActorEvent::Command)
         })
         .await
+    }
+
+    /// The nested remote-write drive's wait: it must not consume commands the actor loop owes an
+    /// ordering to, nor the transfers' answers, which the actor loop takes up once the write is
+    /// done.
+    async fn wait_for_ingress(&mut self) -> Ingress {
+        let mut active = self.subscriptions.writes.active.as_mut();
+        let mut receive = self.session.transport.receive_wait();
+        std::future::poll_fn(move |cx| Ingress::poll(active.as_deref_mut(), &mut receive, cx)).await
     }
 
     /// Whether the observer must see this tick.
@@ -1263,8 +1283,8 @@ impl RemoteDriver {
     async fn drive_remote_write(&mut self, admission: WriteAdmission) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         while self.subscriptions.writes.active.is_some() {
-            match self.wait_for_actor_event(None).await {
-                ActorEvent::Transport(received) => {
+            match self.wait_for_ingress().await {
+                Ingress::Transport(received) => {
                     let started = self.session.clock.monotonic_ms();
                     let received = self.session.receive_event(received).await?;
                     tick.merge(received);
@@ -1272,7 +1292,7 @@ impl RemoteDriver {
                     tick.receive_ms += self.session.clock.monotonic_ms().saturating_sub(started);
                     self.settle_dispatch_plan(&mut tick, admission).await?;
                 }
-                ActorEvent::RemoteWrite(applied) => {
+                Ingress::RemoteWrite(applied) => {
                     tick.page_write_ms += self
                         .session
                         .clock
@@ -1281,9 +1301,6 @@ impl RemoteDriver {
                     tick.merge(self.complete_write(applied)?);
                     tick.merge(self.queue_changed_results(admission).await?);
                     tick.sent += self.session.flush_outbound().await?;
-                }
-                ActorEvent::Command(_) | ActorEvent::Posted(_) | ActorEvent::Fetched(_) => {
-                    unreachable!()
                 }
             }
         }

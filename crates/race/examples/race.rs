@@ -12,6 +12,11 @@
 //! A concurrent trace (Eg-walker's `kind: "concurrent"` format) is not raced: its transactions
 //! stand on branches no record the deployment sequences stands on.
 
+#![expect(
+    clippy::panic,
+    reason = "a bench harness: an engine that refuses a trace ends the race loudly"
+)]
+
 use std::fs;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};

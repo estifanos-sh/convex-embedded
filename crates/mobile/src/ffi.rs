@@ -1,8 +1,7 @@
 use std::{
-    ffi::{c_char, c_void, CStr, CString},
+    ffi::{c_char, c_void, CStr},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr,
-    sync::OnceLock,
 };
 
 use crate::{
@@ -40,33 +39,41 @@ impl CemBuffer {
     }
 }
 
+/// A contract ID NUL-terminated at compile time, so the C ABI hands out a static string and an ID
+/// holding a NUL fails the build.
+const fn terminated<const N: usize>(id: &str) -> [u8; N] {
+    let bytes = id.as_bytes();
+    assert!(bytes.len() + 1 == N);
+    let mut out = [0; N];
+    let mut at = 0;
+    while at < bytes.len() {
+        assert!(bytes[at] != 0);
+        out[at] = bytes[at];
+        at += 1;
+    }
+    out
+}
+
+static MOBILE: [u8; storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID.len() + 1] =
+    terminated(storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID);
+static WIRE: [u8; storage::CURRENT_WIRE_CONTRACT_ID.len() + 1] =
+    terminated(storage::CURRENT_WIRE_CONTRACT_ID);
+static STORAGE: [u8; storage::CURRENT_STORAGE_BINDING_CONTRACT_ID.len() + 1] =
+    terminated(storage::CURRENT_STORAGE_BINDING_CONTRACT_ID);
+
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_bridge_contract_id() -> *const c_char {
-    contract_string(storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID)
+    MOBILE.as_ptr().cast()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_wire_contract_id() -> *const c_char {
-    contract_string(storage::CURRENT_WIRE_CONTRACT_ID)
+    WIRE.as_ptr().cast()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cem_storage_binding_contract_id() -> *const c_char {
-    contract_string(storage::CURRENT_STORAGE_BINDING_CONTRACT_ID)
-}
-
-fn contract_string(value: &str) -> *const c_char {
-    static MOBILE: OnceLock<CString> = OnceLock::new();
-    static STORAGE: OnceLock<CString> = OnceLock::new();
-    static WIRE: OnceLock<CString> = OnceLock::new();
-    let slot = match value {
-        storage::CURRENT_MOBILE_BRIDGE_CONTRACT_ID => &MOBILE,
-        storage::CURRENT_STORAGE_BINDING_CONTRACT_ID => &STORAGE,
-        storage::CURRENT_WIRE_CONTRACT_ID => &WIRE,
-        _ => unreachable!("only generated contract IDs cross the mobile C ABI"),
-    };
-    slot.get_or_init(|| CString::new(value).expect("contract IDs contain no NUL bytes"))
-        .as_ptr()
+    STORAGE.as_ptr().cast()
 }
 
 /// Open a store and return its opaque registry handle.

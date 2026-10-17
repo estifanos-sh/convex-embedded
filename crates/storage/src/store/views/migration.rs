@@ -362,11 +362,9 @@ impl Policy<'_> {
                 ))
             })?,
         };
-        if state == PolicyState::Complete {
-            return Ok(true);
-        }
-        if state == PolicyState::Collecting {
-            return txn.atomic(|| {
+        match state {
+            PolicyState::Complete => Ok(true),
+            PolicyState::Collecting => txn.atomic(|| {
                 for (identity, commit_seq) in &thresholds {
                     txn.queue_policy_threshold_write(generation, identity, *commit_seq)?;
                 }
@@ -389,22 +387,16 @@ impl Policy<'_> {
                     .bytes(),
                 )?;
                 Ok(complete)
-            });
-        }
-        if !thresholds.is_empty() || collection_cursor.is_some() {
-            return Err(StorageError::IncompatibleStore(
-                "candidate queue policy received collection data after collection completed"
-                    .to_owned(),
-            ));
-        }
-
-        match state {
+            }),
+            _ if !thresholds.is_empty() || collection_cursor.is_some() => {
+                Err(StorageError::IncompatibleStore(
+                    "candidate queue policy received collection data after collection completed"
+                        .to_owned(),
+                ))
+            }
             PolicyState::Associate => txn.queue_policy_association_page(generation),
             PolicyState::Apply => txn.queue_policy_apply_page(generation),
             PolicyState::Cleanup => txn.queue_policy_cleanup_page(generation),
-            PolicyState::Collecting | PolicyState::Complete => {
-                unreachable!("collection and completion answered above")
-            }
         }
         })
     }
