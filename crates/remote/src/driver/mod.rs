@@ -45,7 +45,6 @@ use uploads::Uploads;
 /// Settled rows one turn reads to release, so a turn's store job stays bounded.
 const SETTLED_BATCH: usize = 256;
 
-const RECEIVE_DRAIN_LIMIT: usize = 4;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
 const DOWNLOAD_DRAIN_LIMIT: usize = 4;
 
@@ -462,7 +461,9 @@ impl RemoteDriver {
             return Ok(());
         }
 
-        for _ in 0..RECEIVE_DRAIN_LIMIT {
+        // The frames waiting as the drain starts, and at least one receive: a frame that lands
+        // during the drain waits for the next turn, so a turn takes what its start found.
+        for _ in 0..self.session.transport.queued().max(1) {
             let started = self.session.clock.monotonic_ms();
             let received = self
                 .session
@@ -531,7 +532,9 @@ impl RemoteDriver {
         if should_yield() {
             return Ok(());
         }
-        for _ in 0..RECEIVE_DRAIN_LIMIT {
+        // The frames waiting as the drain starts, and at least one receive: a frame that lands
+        // during the drain waits for the next turn, so a turn takes what its start found.
+        for _ in 0..self.session.transport.queued().max(1) {
             if should_yield() {
                 break;
             }

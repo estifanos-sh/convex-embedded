@@ -54,9 +54,9 @@ pub trait RemoteTransport {
     /// later one supersedes.
     fn arm_wake(&mut self, delay: Duration);
     fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>>;
-    /// Whether a frame the host's socket received waits for the actor to take it
-    /// ([`HostIngressReceiver::pending`]).
-    fn pending(&self) -> bool;
+    /// Frames the host's socket received that wait for the actor to take them
+    /// ([`HostIngressReceiver::queued`]).
+    fn queued(&self) -> u64;
 }
 
 /// One item a host puts on a transport's Rust-owned ingress channel.
@@ -278,12 +278,12 @@ impl HostIngressReceiver {
         self.decoder.reset();
     }
 
-    /// Whether a frame the host's socket received waits for the actor to take it: a deadline that
-    /// passes meanwhile has not passed in silence.
+    /// Frames the host's socket received that wait for the actor to take them: a deadline that
+    /// passes while one waits has not passed in silence.
     #[must_use]
-    pub fn pending(&self) -> bool {
+    pub fn queued(&self) -> u64 {
         let credit = self.ledger.lock();
-        credit.offered > credit.taken
+        credit.offered.saturating_sub(credit.taken)
     }
 
     fn decode(&mut self, signal: HostSignal) -> RemoteResult<TransportEvent> {

@@ -1,4 +1,4 @@
-use crate::engine::{Engine, State, Step};
+use crate::engine::{Engine, State, Step, STEP};
 use crate::Error;
 
 /// Where the engine stands in its life: open to commits, closing toward the target its close
@@ -20,8 +20,8 @@ pub enum Pressure {
     None,
     /// Commits owe work under way or called for that steps have not yet done.
     Soft,
-    /// The log passed its backlog: commits accrue twice their pace, and pay it at once while its
-    /// fold is owed, until the fold catches up.
+    /// The log passed its backlog: the work owed is all due, and a commit pays its share of the
+    /// frozen log's fold at once while that fold is owed.
     Hard,
 }
 
@@ -76,11 +76,6 @@ impl<'e> Maintenance<'e> {
         Ok(self.load(&state))
     }
 
-    /// The least step a commit's wake hands out: a quarter of the most.
-    fn least(&self) -> usize {
-        (self.engine.options().step() / 4).max(1)
-    }
-
     fn load(&self, state: &State) -> Load {
         let backlog = self.engine.options().backlog;
         let log = state.log.size();
@@ -111,8 +106,6 @@ impl<'e> Maintenance<'e> {
     pub fn wake(&self, wake: Wake) -> Result<Next, Error> {
         let mut state = self.engine.state()?;
         let load = self.load(&state);
-        let most = self.engine.options().step();
-        let least = self.least();
         let closing = matches!(load.phase, Phase::Closing { .. });
         let due = match wake {
             _ if load.phase == Phase::Closed => false,
@@ -125,10 +118,10 @@ impl<'e> Maintenance<'e> {
         }
         state.stepping = true;
         let budget = match wake {
-            Wake::Idle => most,
+            Wake::Idle => STEP,
             Wake::Commit => usize::try_from(load.debt)
                 .unwrap_or(usize::MAX)
-                .clamp(least, most),
+                .clamp(1, STEP),
         };
         Ok(Next::Step { budget })
     }

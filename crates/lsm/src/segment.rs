@@ -31,7 +31,7 @@ use crate::{Error, File, Io};
 const BLOCK: usize = 4 * 1024;
 /// Bytes of closed blocks a builder writes at once: an OPFS write costs about 4 µs a call beside
 /// its bytes, so 16 KiB writes move 3.5 GB/s in Chromium where 256 KiB writes move 12.
-const WRITE: usize = 256 * 1024;
+pub(crate) const WRITE: usize = 256 * 1024;
 /// Bytes a scan's first read of uncached blocks takes: one block, so a short scan reads about
 /// what it returns. Each later read of the same scan doubles it, up to `READAHEAD_MAX`.
 const READAHEAD: usize = BLOCK;
@@ -274,6 +274,29 @@ impl Builder {
         Ok(())
     }
 
+    /// Work its seal has left, as [`Self::seal`] spends it: folding the filter to the keys
+    /// pushed, then writing the table, which grows with each block closed until the seal starts.
+    pub(crate) fn sealing(&self) -> u64 {
+        let table = self.table(0, self.filter.folded(self.count) * filter::LINE) + FOOTER;
+        let fold = |from: usize, lines: usize| {
+            let gather = self.filter.gather(lines);
+            if gather > 1 {
+                lines.saturating_sub(from) * gather * filter::LINE
+            } else {
+                1
+            }
+        };
+        let left = match &self.tail {
+            None => fold(0, self.filter.folded(self.count)) + table,
+            Some(tail) => match tail.stage {
+                Stage::Fold(from) => fold(from, tail.lines) + table,
+                Stage::Whole => 0,
+                _ => table.saturating_sub(tail.table.len()).max(1),
+            },
+        };
+        left as u64
+    }
+
     /// Writes up to about `budget` bytes of the table and footer that follow the last entry,
     /// syncing the file once all are written; answers the work done and whether the segment is
     /// whole. A large segment's table is built and written across many calls.
@@ -409,6 +432,11 @@ impl Builder {
         (tail.table.len() - start).max(1)
     }
 
+    /// Bytes of the table, with `ranges` bytes of range deletions and `filter` of the filter.
+    fn table(&self, ranges: usize, filter: usize) -> usize {
+        self.blocks.encoded() + self.last.len() + 4 + ranges + 4 + filter + 8
+    }
+
     /// Makes the table at the size it will take, and encodes its head: the block count, the
     /// prefix every first key shares, and the largest key.
     fn head(&self, tail: &mut Tail) {
@@ -417,9 +445,7 @@ impl Builder {
             .iter()
             .map(|(lower, upper)| 8 + lower.len() + upper.len())
             .sum();
-        let size =
-            self.blocks.encoded() + self.last.len() + 4 + ranges + 4 + self.filter.bytes() + 8;
-        tail.table = Vec::with_capacity(size);
+        tail.table = Vec::with_capacity(self.table(ranges, self.filter.bytes()));
         let prefix = self.blocks.prefix();
         tail.table
             .extend_from_slice(&length(self.blocks.len()).to_le_bytes());

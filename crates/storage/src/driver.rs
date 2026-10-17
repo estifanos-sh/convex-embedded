@@ -18,12 +18,13 @@ fn not_run() -> StorageError {
 // recently used first (`Driver::charge`); beside it the engine's memtables, the keys and values of
 // the current log and of one frozen while it folds, with some 45 bytes an entry beside them, at
 // most about twice `BACKLOG` of them.
-// Maintenance scales with the backlog and holds its laws at any size: a step is a sixteenth of
-// it, a store of `S` bytes keeps `log3(S / BACKLOG) + 1` levels and rewrites each byte once a
-// level, and a commit accrues twice the levels in work a byte, so each threefold shrink of the
-// backlog costs one more rewrite of each byte; a 200 MB store keeps 4 levels at 4 MiB, 3 at
-// 8 MiB, and the browser's 48 file handles hold a store of ten levels either way. Every budget is
-// a whole number of pages: 64 KiB in WebAssembly, 16 KiB on iOS, 4 or 16 KiB on Android.
+// Maintenance scales with the backlog and holds its laws at any size: a store of `S` bytes keeps
+// `log3(S / BACKLOG) + 1` levels and rewrites each byte once a level, and a commit accrues the
+// share of the work owed that its bytes take of the room left before the backlog, so each
+// threefold shrink of the backlog costs one more rewrite of each byte; a 200 MB store keeps 4
+// levels at 4 MiB, 3 at 8 MiB, and the browser's 48 file handles hold a store of ten levels either
+// way. Every budget is a whole number of pages: 64 KiB in WebAssembly, 16 KiB on iOS, 4 or 16 KiB
+// on Android.
 //
 // The browser: linear memory only grows (WebAssembly `Memory.grow`, MDN), so every byte the
 // engine ever holds stays the worker's until the page goes, in a renderer the OS reclaims under
@@ -226,11 +227,6 @@ impl Driver {
         self.engine.version().map_err(|error| self.failed(error))
     }
 
-    /// Bytes one bounded step of store work moves: what one maintenance step of the engine does.
-    pub(crate) fn step_bytes(&self) -> usize {
-        self.engine.options().step()
-    }
-
     /// Entries the engine's scans stepped onto so far, deletions included.
     pub(crate) fn steps(&self) -> u64 {
         self.engine.steps()
@@ -263,7 +259,7 @@ impl Driver {
             return Ok(None);
         }
         cleaning.stepping = true;
-        Ok(Some((self.step_bytes() as u64).div_ceil(FRAME).max(1)))
+        Ok(Some((lsm::STEP as u64).div_ceil(FRAME).max(1)))
     }
 
     /// The arenas a file's bytes lie in.

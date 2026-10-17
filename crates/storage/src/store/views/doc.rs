@@ -23,12 +23,6 @@ subviews!(Doc {
 });
 
 impl Doc<'_> {
-    /// Bytes one bounded step of store work moves, which a reader of many rows pages its reads
-    /// by: what one maintenance step of the engine does.
-    pub fn step(&self) -> usize {
-        self.store.driver.step_bytes()
-    }
-
     pub fn commit(
         &self,
         batch: WriteBatch,

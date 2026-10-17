@@ -379,7 +379,7 @@ impl Txn<'_> {
     }
 
     pub(crate) fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
-        let budget = self.driver.step_bytes();
+        let budget = lsm::STEP;
         let deleted = self.atomic(|| {
             self.driver.keys(&mut |keys| {
                 keys.origin_delete_page(

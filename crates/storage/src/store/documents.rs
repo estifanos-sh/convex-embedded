@@ -273,7 +273,7 @@ impl Txn<'_> {
         // A page ends at `page_size` rows or once its rows hold a store step's bytes, whichever
         // comes first, and at least one row: the hit past the last body read only tells whether
         // more follow, so its body is never read.
-        scan.budget = self.driver.step_bytes();
+        scan.budget = lsm::STEP;
         let (fields, reader) = reading(&runtime.def, spec.merge.as_deref());
         let (found, rows) = self.page_rows(&runtime, &fields, reader, &mut |visit| {
             doc_scan_run(

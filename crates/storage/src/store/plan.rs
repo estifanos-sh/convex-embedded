@@ -303,7 +303,7 @@ impl Txn<'_> {
             bounds,
             plan.order == Order::Desc,
         )?;
-        scan.budget = self.driver.step_bytes();
+        scan.budget = lsm::STEP;
         let rendering = Rendering::new(&runtime.def, plan);
         let shadowed: FxHashSet<&str> = plan.shadowed.iter().map(String::as_str).collect();
         let reading = Reading {

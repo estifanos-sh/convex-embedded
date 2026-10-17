@@ -216,7 +216,7 @@ impl Session {
     /// A deadline passes only in silence: while a frame the socket received waits for the actor,
     /// what it carries may be the answer, so the actor reads on.
     pub(crate) fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
-        if self.clock.monotonic_ms() >= deadline && !self.transport.pending() {
+        if self.clock.monotonic_ms() >= deadline && self.transport.queued() == 0 {
             Err(RemoteError::Timeout(operation))
         } else {
             Ok(())
@@ -493,7 +493,7 @@ impl Session {
         let now = self.clock.monotonic_ms();
         let Some(remaining) = deadline.checked_sub(now).filter(|remaining| *remaining > 0) else {
             // A frame the socket received is queued: it is read before the deadline counts.
-            if !self.transport.pending() {
+            if self.transport.queued() == 0 {
                 return Err(RemoteError::Timeout(operation));
             }
             return self.receive_once(pushes, Duration::ZERO).await;

@@ -22,6 +22,9 @@ pub use contract::{
 };
 pub use error::{panic_message, StorageError};
 pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
+/// Bytes one bounded step of store work moves, which a reader of many rows pages its reads by:
+/// what one maintenance step of the engine does.
+pub use lsm::STEP;
 pub use store::views::fields::Fields;
 pub use store::views::file::CHUNK_ROOM;
 pub use store::walk;

@@ -243,7 +243,7 @@ impl Txn<'_> {
         &self,
         generation: i64,
     ) -> Result<(usize, bool), StorageError> {
-        let budget = self.driver.step_bytes();
+        let budget = lsm::STEP;
         let page = self
             .driver
             .keys(&mut |keys| keys.holds_page(generation, None, None, budget))?;
@@ -260,7 +260,7 @@ impl Txn<'_> {
 
     /// Releases every hold `identity` has in every generation: a reset partition keeps no bytes.
     pub(crate) fn holds_release_identity(&self, identity: &str) -> Result<(), StorageError> {
-        let budget = self.driver.step_bytes();
+        let budget = lsm::STEP;
         let generations = self.driver.keys(&mut |keys| keys.hold_generations())?;
         for generation in generations {
             let mut after: Option<String> = None;

@@ -99,7 +99,7 @@ impl Txn<'_> {
     ) -> Result<Vec<OriginRecord>, StorageError> {
         // A page ends at what one maintenance step moves, so a step that carries large payloads
         // (a blob's record, a retained result) costs what any bounded step does.
-        let bytes = self.driver.step_bytes();
+        let bytes = lsm::STEP;
         self.driver.keys(&mut |keys| {
             keys.origin_page(
                 generation,
@@ -235,7 +235,7 @@ impl Txn<'_> {
             .map(|table| table.name.as_str())
             .collect();
         tables.sort_unstable();
-        let budget = self.driver.step_bytes();
+        let budget = lsm::STEP;
         for table in tables {
             let after = match cursor {
                 Some(cursor) if table < cursor.table.as_str() => continue,

@@ -264,7 +264,7 @@ impl DeletePhase<'_> {
                     records: released,
                 });
             }
-            let budget = txn.driver.step_bytes();
+            let budget = lsm::STEP;
             let deleted = txn.atomic(|| {
                 txn.driver
                     .keys(&mut |keys| keys.origin_delete_page(generation, None, budget))

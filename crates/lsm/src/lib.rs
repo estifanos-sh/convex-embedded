@@ -37,7 +37,7 @@ mod version;
 mod wasm;
 
 pub use checksum::of as checksum;
-pub use engine::{Admit, Batch, Engine, Options, Order, Row, Step, Transaction};
+pub use engine::{Admit, Batch, Engine, Options, Order, Row, Step, Transaction, STEP};
 pub use error::Error;
 #[cfg(not(target_arch = "wasm32"))]
 pub use fs::FsIo;

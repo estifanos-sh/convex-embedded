@@ -183,7 +183,7 @@ impl Txn<'_> {
             Some((at, after)) => (usize::from(*at), Some(after.to_vec())),
             None => (0, None),
         };
-        let budget = self.driver.step_bytes();
+        let budget = lsm::STEP;
         let mut copied: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         let mut bytes = 0;
         while let Some(table) = Table::CARRIED.get(at) {
@@ -269,7 +269,7 @@ impl Txn<'_> {
                 Ok(cursor)
             })
             .transpose()?;
-        let budget = self.driver.step_bytes();
+        let budget = lsm::STEP;
         let page = self.driver.keys(&mut |keys| {
             let held = keys.holds_page(
                 source_generation,
@@ -335,7 +335,7 @@ impl Txn<'_> {
         &self,
         identity_key: &str,
     ) -> Result<Vec<CandidateReplica>, StorageError> {
-        let budget = self.driver.step_bytes();
+        let budget = lsm::STEP;
         Ok(self
             .driver
             .keys(&mut |keys| keys.replicas_after(identity_key, budget))?

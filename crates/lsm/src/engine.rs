@@ -9,13 +9,18 @@ use crate::maintenance::{Maintenance, Phase};
 use crate::manifest::{Manifest, Slots};
 use crate::merge::Merge;
 use crate::range::{Layer, Ranges, Shadow};
-use crate::segment::{Builder, Reader, Segment};
+use crate::segment::{self, Builder, Reader, Segment};
 use crate::version::{Mem, Version};
 use crate::{Error, Io};
 
-/// Bytes of fold and merge work a commit accrues for each byte it appends, at least: tiering
-/// rewrites each byte about log3(bytes / fold) times, so a deeper store accrues more.
-const PACE: u64 = 8;
+/// Bytes of work one maintenance step does at most: one write of the segment its fold or merge
+/// builds, so a step's output reaches its file in one write.
+pub const STEP: usize = segment::WRITE;
+
+/// Backlogs the logs an open replays stay within: the frozen log's, the next log's up to its
+/// backlog, and the room past it in which a commit pays its share of the fold the frozen log
+/// still owes.
+const REPLAYED: u64 = 3;
 
 /// How an engine runs; `Options::default()` is what the store runs with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,17 +37,6 @@ pub struct Options {
     pub files: usize,
     /// Files of a fixed pool its owner keeps beside the engine's, which no bound of it counts on.
     pub reserved: usize,
-}
-
-impl Options {
-    /// Bytes of work one maintenance step does at most: a sixteenth of the backlog, so a fold
-    /// spans about sixteen steps.
-    #[must_use]
-    pub fn step(&self) -> usize {
-        usize::try_from(self.backlog / 16)
-            .unwrap_or(usize::MAX)
-            .max(1)
-    }
 }
 
 impl Default for Options {
@@ -161,19 +155,32 @@ struct Job {
     readers: Vec<Reader>,
     builder: Builder,
     after: Option<Vec<u8>>,
+    /// Bytes of work the run's entries stand for.
+    total: u64,
     /// Bytes of the run's entries read so far.
     read: u64,
     /// Whether every entry of the run is written, leaving the segment's table to write.
     exhausted: bool,
 }
 
+impl Job {
+    /// Bytes of work the merge has left: its entries', and its segment's table's.
+    fn left(&self) -> u64 {
+        let entries = if self.exhausted {
+            0
+        } else {
+            self.total.saturating_sub(self.read)
+        };
+        entries + self.builder.sealing()
+    }
+}
+
 /// What a wake reads of a merge under way.
 struct Run {
     /// The run's newest segment.
     first: u64,
-    /// Bytes of work the run's segments stand for, so what remains is `total - read`.
-    total: u64,
-    read: u64,
+    /// Bytes of work the merge has left, as of its last slice.
+    left: u64,
 }
 
 /// A log frozen for a fold under way: commits land in the next log while this one's memtable is
@@ -184,10 +191,8 @@ struct Frozen {
     generation: u64,
     /// The newest segments the fold takes in, which its segment replaces.
     taken: usize,
-    /// Bytes of work the fold stands for, so what remains is `total - read`.
-    total: u64,
-    /// Bytes of the fold's entries written.
-    read: u64,
+    /// Bytes of work the fold has left, as of its last slice.
+    left: u64,
 }
 
 pub(crate) struct State {
@@ -205,10 +210,12 @@ pub(crate) struct State {
     slots: Slots,
     pub(crate) manifest: Manifest,
     pub(crate) ended: bool,
-    /// Log bytes below which a commit pays no maintenance, after its maintenance failed.
-    retry: u64,
-    /// Work commits accrued and maintenance has not yet done: the pace per appended byte,
-    /// less the fold and merge bytes since written.
+    /// Whether maintenance a commit paid failed: no commit pays again until a step has run, which
+    /// surfaces the failure or gets past it.
+    failed: bool,
+    /// Work commits accrued and maintenance has not yet done, never more than the work owed: each
+    /// commit accrues the share of the owed work not yet accrued that its bytes take of the room
+    /// left before its log reaches the backlog.
     pub(crate) debt: u64,
     pub(crate) phase: Phase,
     /// Whether a step the machine asked for has not run yet: at most one is outstanding.
@@ -268,12 +275,11 @@ impl Engine {
                     },
                 )
                 .map(|log| Frozen {
-                    total: mem.memtable.work(),
+                    left: mem.memtable.work(),
                     log,
                     mem,
                     generation,
                     taken: 0,
-                    read: 0,
                 })
             })
             .transpose()?;
@@ -302,7 +308,7 @@ impl Engine {
             slots,
             manifest,
             ended: false,
-            retry: 0,
+            failed: false,
             debt: 0,
             phase: Phase::Open,
             stepping: false,
@@ -480,8 +486,8 @@ impl Engine {
 
     /// Appends the batch as one frame; a durable commit returns only once the frame is synced.
     /// A commit does no maintenance, unless its log is past its backlog while that log's fold or
-    /// the step that freezes it is still owed: then it pays its share of that work at once, so
-    /// the logs an open replays stay within three backlogs.
+    /// the step that freezes it is still owed: then it pays at once its share of that fold against
+    /// the room left before the logs an open replays reach [`REPLAYED`] backlogs.
     pub fn commit(&self, batch: Batch, durable: bool) -> Result<(), Error> {
         let Some(budget) = self.append(batch, durable)? else {
             return Ok(());
@@ -493,16 +499,13 @@ impl Engine {
         };
         // The commit is done once its frame landed: maintenance that fails after it never
         // becomes the commit's error. One that leaves durability unknown ends the engine; any
-        // other is retried once the log grows, and surfaces from a maintenance step.
+        // other is left to the next step, which retries it and surfaces it.
         match paid {
-            Ok(done) => {
-                state.debt = state.debt.saturating_sub(done as u64);
-                state.retry = 0;
-            }
+            Ok(done) => state.debt = state.debt.saturating_sub(done as u64),
             Err(Error::Indeterminate) => self.end(&mut state),
             Err(_) => {
                 self.abandon(&mut work, &mut state);
-                state.retry = state.log.size() + self.options.backlog / 8;
+                state.failed = true;
             }
         }
         self.sweep(&mut state);
@@ -510,7 +513,11 @@ impl Engine {
     }
 
     /// [`Self::commit`] under the state lock: appends the frame, applies it to the memtable and
-    /// accrues the commit's debt. Answers the budget the commit pays at once, if any.
+    /// accrues the commit's quota, the share of the work owed that its bytes take of the room left
+    /// before the log reaches its backlog, recalculated at every commit as
+    /// `tigerbeetle/src/lsm/compaction.zig` paces compaction (values remaining over beats
+    /// remaining), so the work owed is accrued by the time the log reaches its backlog and no
+    /// commit owes the late rest at once. Answers the budget the commit pays at once, if any.
     fn append(&self, batch: Batch, durable: bool) -> Result<Option<usize>, Error> {
         let mut state = self.state()?;
         if state.phase != Phase::Open {
@@ -537,16 +544,30 @@ impl Engine {
         }
         drop(batch);
         let appended = state.log.size().saturating_sub(before);
-        let over = state.log.size() > self.options.backlog;
-        let pace = self.pace(&state);
-        let pressed = state.frozen.is_some() && (over || self.held(&state));
-        let pace = if pressed { 2 * pace } else { pace };
-        let owed = appended.saturating_mul(pace);
-        state.debt = state.debt.saturating_add(owed);
-        let behind =
-            over && (state.frozen.is_some() || state.stepping) && state.log.size() >= state.retry;
+        let owed = Self::owed(&state);
+        let accrued = state.debt.min(owed);
+        let room = self.options.backlog.saturating_sub(before);
+        state.debt = accrued + Self::share(owed - accrued, appended, room);
+        let pay = if state.log.size() <= self.options.backlog || state.failed {
+            None
+        } else if let Some(frozen) = &state.frozen {
+            let room = (REPLAYED * self.options.backlog).saturating_sub(frozen.log.size() + before);
+            Some(Self::share(self.due(&state), appended, room)).filter(|pay| *pay > 0)
+        } else {
+            // The step that freezes the log is queued behind this commit: it freezes it now.
+            state.stepping.then_some(0)
+        };
         self.publish(&mut state);
-        Ok(behind.then(|| usize::try_from(owed).unwrap_or(usize::MAX)))
+        Ok(pay.map(|pay| usize::try_from(pay).unwrap_or(usize::MAX)))
+    }
+
+    /// The share of `work` that `part` bytes take of `room`, rounded down: all of it once they
+    /// fill the room.
+    fn share(work: u64, part: u64, room: u64) -> u64 {
+        if part >= room {
+            return work;
+        }
+        u64::try_from(u128::from(work) * u128::from(part) / u128::from(room)).unwrap_or(work)
     }
 
     /// One bounded step of about `budget` bytes of work, or of the debt when that is more, up to
@@ -560,18 +581,15 @@ impl Engine {
         let (phase, budget, reserved) = {
             let mut state = self.state()?;
             state.stepping = false;
-            let reserved = if self.reserving(&state) {
-                state.log.reserve(self.options.step())?;
-                self.options.step()
+            state.failed = false;
+            let reserved = if Self::reserving(&state) {
+                state.log.reserve(STEP)?;
+                STEP
             } else {
                 0
             };
             let owed = usize::try_from(state.debt).unwrap_or(usize::MAX);
-            (
-                state.phase,
-                budget.max(owed.min(self.options.step())),
-                reserved,
-            )
+            (state.phase, budget.max(owed.min(STEP)), reserved)
         };
         let stepped = match budget.saturating_sub(reserved) {
             0 => Ok(0),
@@ -634,39 +652,61 @@ impl Engine {
     /// Bytes of fold and merge work under way or called for. It reads each merge's own total
     /// and the newest run, so it costs the merges under way and the file bound, never the store.
     pub(crate) fn pending(&self, state: &State) -> u64 {
-        let folding = match &state.frozen {
-            Some(frozen) => frozen.total.saturating_sub(frozen.read).max(1),
-            None if self.called(state) => state.log.size().max(1),
-            None => 0,
-        };
-        let merging = state
-            .merges
-            .iter()
-            .map(|run| run.total.saturating_sub(run.read).max(1))
-            .sum::<u64>();
-        let free = Self::free(state);
-        let planned = Self::planned(free).map_or(0, |end| {
-            free[..end].iter().map(|segment| segment.work).sum()
-        });
-        let reserving = if self.reserving(state) {
-            self.options.step() as u64
+        let called = if state.frozen.is_none() && self.called(state) {
+            state.log.size().max(1)
         } else {
             0
         };
-        folding + merging + planned + reserving
+        let reserving = if Self::reserving(state) {
+            STEP as u64
+        } else {
+            0
+        };
+        called + Self::owed(state) + reserving
     }
 
     /// Whether the live log holds less than a step of zeros past its last frame: the step that
     /// finds it so writes another step of them, so commits land in bytes the file already holds
-    /// between one and two steps ahead.
-    fn reserving(&self, state: &State) -> bool {
-        state.phase == Phase::Open && state.log.ahead() < self.options.step() as u64
+    /// between one and two steps ahead. The zeros are a step's work but no commit's debt.
+    fn reserving(state: &State) -> bool {
+        state.phase == Phase::Open && state.log.ahead() < STEP as u64
+    }
+
+    /// Bytes of work due by the time the log reaches its backlog: the frozen log's fold and the
+    /// merges under way or called for. The fold a log past its backlog calls for is the next
+    /// log's commits' to owe.
+    fn owed(state: &State) -> u64 {
+        Self::folding(state) + Self::merges(state)
+    }
+
+    /// Bytes of work the logs an open replays wait on: the frozen log's fold, and while the file
+    /// bound holds it back, the merges it waits on.
+    fn due(&self, state: &State) -> u64 {
+        if state.frozen.is_some() && self.held(state) {
+            Self::owed(state)
+        } else {
+            Self::folding(state)
+        }
+    }
+
+    /// Bytes of the frozen log's fold left to write.
+    fn folding(state: &State) -> u64 {
+        state.frozen.as_ref().map_or(0, |frozen| frozen.left.max(1))
+    }
+
+    /// Bytes of the merges under way left to write, and of the merge the segments call for.
+    fn merges(state: &State) -> u64 {
+        let merging = state.merges.iter().map(|run| run.left.max(1)).sum::<u64>();
+        let free = Self::free(state);
+        let planned = Self::planned(free).map_or(0, |end| {
+            free[..end].iter().map(|segment| segment.work).sum()
+        });
+        merging + planned
     }
 
     /// Whether the file bound holds a fold back: the segments and merge outputs reach it and a
-    /// merge under way or called for would bring them back under it. Commits accrue twice their
-    /// pace while it does, and the newest merges run first, so the hold ends soon: the bound
-    /// grows with the store's depth.
+    /// merge under way or called for would bring them back under it. The newest merges run
+    /// first, so the hold ends soon: the bound grows with the store's depth.
     fn held(&self, state: &State) -> bool {
         state.segments.len() + state.merges.len() + state.retired.len() >= self.bound(state)
             && Self::merging(state)
@@ -689,12 +729,6 @@ impl Engine {
         let stored: u64 = state.segments.iter().map(|segment| segment.work).sum();
         let folds = (stored / self.options.backlog.max(1)).max(1);
         folds.ilog(3) as usize + 1
-    }
-
-    /// Bytes of fold and merge work a commit accrues per byte it appends: tiering rewrites each
-    /// byte once per level, so the pace keeps twice the levels ahead of it, and `PACE` at least.
-    fn pace(&self, state: &State) -> u64 {
-        PACE.max(2 * self.levels(state) as u64)
     }
 
     pub(crate) fn merging(state: &State) -> bool {
@@ -772,8 +806,7 @@ impl Engine {
             0,
             Run {
                 first: job.members[0].id,
-                total: job.members.iter().map(|segment| segment.work).sum(),
-                read: 0,
+                left: job.left(),
             },
         );
         work.jobs.insert(0, job);
@@ -809,6 +842,8 @@ impl Engine {
         };
         let sources = members.len() + usize::from(mem.is_some());
         let readers = members.iter().map(|_| Reader::new(sources)).collect();
+        let total = mem.as_ref().map_or(0, |mem| mem.memtable.work())
+            + members.iter().map(|segment| segment.work).sum::<u64>();
         Ok(Job {
             mem,
             members,
@@ -817,6 +852,7 @@ impl Engine {
             readers,
             builder,
             after: None,
+            total,
             read: 0,
             exhausted: false,
         })
@@ -830,9 +866,9 @@ impl Engine {
         let id = job.builder.id();
         let finished = match self.slice_job(&mut job, budget) {
             Ok((written, false)) => {
-                let read = job.read;
+                let left = job.left();
                 work.jobs.insert(0, job);
-                self.state()?.merges[0].read = read;
+                self.state()?.merges[0].left = left;
                 return Ok((written, false));
             }
             Ok((written, true)) => job
@@ -1001,12 +1037,11 @@ impl Engine {
         let retired = std::mem::replace(&mut state.manifest, next);
         let mem = std::mem::take(&mut state.live);
         Ok(state.frozen.replace(Frozen {
-            total: mem.memtable.work(),
+            left: mem.memtable.work(),
             log: std::mem::replace(&mut state.log, log),
             mem,
             generation: retired.generation,
             taken: 0,
-            read: 0,
         }))
     }
 
@@ -1060,7 +1095,7 @@ impl Engine {
         let failed = match sliced {
             Ok((done, false)) => {
                 if let (Some(frozen), Some(job)) = (state.frozen.as_mut(), &work.fold) {
-                    frozen.read = job.read;
+                    frozen.left = job.left();
                 }
                 return Ok((done, Progress::Pending));
             }
@@ -1098,34 +1133,24 @@ impl Engine {
             }
         };
         if let Some(frozen) = state.frozen.as_mut() {
-            frozen.read = 0;
             frozen.taken = 0;
-            frozen.total = frozen.mem.memtable.work();
+            frozen.left = frozen.mem.memtable.work();
         }
         Err(failed)
     }
 
     /// Plans the frozen log's fold: it takes in the newest free segments the tier rule merges it
-    /// with, when its work stays within what the commits filling the next log pay at their pace,
-    /// so the fold ends about when that log calls for the next, and no segment is written only to
-    /// be merged at once. Otherwise it takes in none, and the merge follows the fold. Answers its
-    /// memtable, the segments it takes in, whether they reach the oldest, and its segment's id.
+    /// with, so no segment is written only to be merged at once, while its work stays within what
+    /// the store writes of each byte anyway, once by its fold and once a level: the commits
+    /// filling the next log owe no more a byte than that, and a deeper run, which the logs an open
+    /// replays need not wait on, follows as a merge. Answers its memtable, the segments it takes
+    /// in, whether they reach the oldest, and its segment's id.
     fn fold_plan(&self, state: &mut State) -> Option<(Mem, Vec<Arc<Segment>>, bool, u64)> {
-        let pace = self.pace(state);
+        let writes = self.levels(state) as u64 + 1;
         let free = Self::free(state);
         let frozen = state.frozen.as_ref()?;
         let own = frozen.mem.memtable.work();
-        let joined = Self::tier(own, free);
-        let total = own
-            + free[..joined]
-                .iter()
-                .map(|segment| segment.work)
-                .sum::<u64>();
-        let taken = if total <= own.saturating_mul(pace) {
-            joined
-        } else {
-            0
-        };
+        let taken = Self::tier(own, free, own.saturating_mul(writes));
         let members = free[..taken].to_vec();
         let mem = frozen.mem.clone();
         let oldest = taken > 0 && taken == state.segments.len() && state.merges.is_empty();
@@ -1133,7 +1158,7 @@ impl Engine {
         state.next += 1;
         if let Some(frozen) = state.frozen.as_mut() {
             frozen.taken = taken;
-            frozen.total = own + members.iter().map(|segment| segment.work).sum::<u64>();
+            frozen.left = own + members.iter().map(|segment| segment.work).sum::<u64>();
         }
         Some((mem, members, oldest, id))
     }
@@ -1179,18 +1204,19 @@ impl Engine {
     }
 
     /// How many of the `older` segments, newest first, a run whose newest work is `work` takes
-    /// in: each joins while the run before it reaches half its work. A merge of the newest run
-    /// leaves every segment holding more than twice the bytes of all newer ones together, so a
-    /// store keeps at most log3(bytes / fold) + 1 segments whatever the sizes of its folds, and
-    /// rewrites each byte about as often. A run must only reach half: one that had to reach the
-    /// whole would never merge a fold slightly smaller than the one before, and a store of
-    /// shrinking folds would keep one segment per fold.
-    fn tier(work: u64, older: &[Arc<Segment>]) -> usize {
+    /// in: each joins while the run before it reaches half its work and the run stays within
+    /// `most`. A merge of the newest run leaves every segment holding more than twice the bytes of
+    /// all newer ones together, so a store keeps at most log3(bytes / fold) + 1 segments whatever
+    /// the sizes of its folds, and rewrites each byte about as often. A run must only reach half:
+    /// one that had to reach the whole would never merge a fold slightly smaller than the one
+    /// before, and a store of shrinking folds would keep one segment per fold.
+    fn tier(work: u64, older: &[Arc<Segment>], most: u64) -> usize {
         let mut total = work;
         older
             .iter()
             .take_while(|segment| {
-                let joins = total.saturating_mul(2) >= segment.work;
+                let joins = total.saturating_mul(2) >= segment.work
+                    && total.saturating_add(segment.work) <= most;
                 if joins {
                     total += segment.work;
                 }
@@ -1202,7 +1228,7 @@ impl Engine {
     /// The end of the newest run of `free` to merge, when it holds two segments at least.
     fn planned(free: &[Arc<Segment>]) -> Option<usize> {
         let (newest, older) = free.split_first()?;
-        let joined = Self::tier(newest.work, older);
+        let joined = Self::tier(newest.work, older, u64::MAX);
         (joined > 0).then_some(joined + 1)
     }
 
@@ -1213,9 +1239,8 @@ impl Engine {
     pub fn close(&self) -> Result<(), Error> {
         let maintenance = self.maintenance();
         maintenance.close()?;
-        let budget = self.options.step();
         while maintenance.read()?.phase != Phase::Closed {
-            maintenance.step(budget.max(1))?;
+            maintenance.step(STEP)?;
         }
         Ok(())
     }
