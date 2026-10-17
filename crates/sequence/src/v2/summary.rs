@@ -24,6 +24,11 @@ pub struct Summary {
     /// watermark, the later; `u64::MAX` when none is dropped. A purge at a pin descends only
     /// where one is ready.
     pub waits: u64,
+    /// A floor below which no tombstone a drop may take lies: each undropped item taken out
+    /// waits for the seq that took it out and its `named` watermark, the later; `u64::MAX` when
+    /// none is taken out. A pending delete or retraction lowers it to its own seq, so it may be
+    /// below what the items wait for, never above: a drop's walk enters only subtrees it admits.
+    pub due: u64,
 }
 
 /// Tags pending over a whole subtree.
@@ -48,6 +53,7 @@ impl Summary {
         dropped: 0,
         removed: 0,
         waits: u64::MAX,
+        due: u64::MAX,
     };
 
     #[must_use]
@@ -65,6 +71,10 @@ impl Summary {
             waits: run
                 .dropped
                 .map_or(u64::MAX, |dropped| dropped.max(run.named)),
+            due: match (run.dropped, run.taken()) {
+                (None, Some(taken)) if !visible => taken.max(run.named),
+                _ => u64::MAX,
+            },
         }
     }
 
@@ -77,6 +87,7 @@ impl Summary {
         self.dropped = self.dropped.max(other.dropped);
         self.removed = self.removed.max(other.removed);
         self.waits = self.waits.min(other.waits);
+        self.due = self.due.min(other.due);
     }
 
     #[must_use]
@@ -98,6 +109,11 @@ impl Summary {
                 self.removed.min(tag.seq)
             };
         }
+        if self.undropped > 0 {
+            for tag in [lazy.delete, lazy.retract].into_iter().flatten() {
+                self.due = self.due.min(tag.seq);
+            }
+        }
         if lazy.delete.is_some() || lazy.retract.is_some() {
             self.visible = 0;
             self.newest = 0;
@@ -107,6 +123,9 @@ impl Summary {
         }
         if self.waits != u64::MAX {
             self.waits = self.waits.max(lazy.named);
+        }
+        if self.due != u64::MAX {
+            self.due = self.due.max(lazy.named);
         }
         self
     }
@@ -169,6 +188,7 @@ impl Summary {
         } else {
             self.waits
         });
+        out.u64(if self.due == u64::MAX { 0 } else { self.due });
     }
 
     pub fn read(reader: &mut value::Reader<'_>) -> Result<Self, value::Refusal> {
@@ -183,6 +203,10 @@ impl Summary {
             waits: match reader.u64()? {
                 0 => u64::MAX,
                 waits => waits,
+            },
+            due: match reader.u64()? {
+                0 => u64::MAX,
+                due => due,
             },
         })
     }

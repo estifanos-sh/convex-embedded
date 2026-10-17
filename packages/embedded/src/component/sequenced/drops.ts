@@ -41,7 +41,7 @@ export class Drops {
       const found = order.find(
         at,
         order.total,
-        (summary) => summary.undropped > summary.visible,
+        (summary) => summary.due <= floor && summary.undropped > summary.visible,
         (run) =>
           !run.visible &&
           run.retracted === undefined &&

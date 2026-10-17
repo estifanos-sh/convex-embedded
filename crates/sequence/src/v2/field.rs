@@ -25,6 +25,7 @@ use super::keyed::{KeyedEdit, Map, Set};
 use super::list::{List, Settle};
 use super::mint::Mint;
 use super::ops::{Edit, EditForm, Op, OpForm};
+use super::run::Run;
 use super::shapes::{Shapes, NONE};
 use super::store::{Nodes, Tree, BUDGET};
 use super::tag::Tag;
@@ -626,31 +627,28 @@ impl Field {
             };
             let mut runs = Vec::new();
             for order in orders {
-                for run in order.runs()? {
-                    let retracted = run.retracted();
-                    if run.named > floor
-                        || run.dropped.is_some()
-                        || (run.deleted.is_none() && retracted.is_none())
-                    {
-                        continue;
-                    }
-                    let mut start: Option<u32> = None;
-                    for offset in 0..=run.len {
-                        let removed = match (run.deleted_at(offset), retracted) {
-                            (Some(deleted), Some(flag)) => Some(deleted.min(flag)),
-                            (deleted, flag) => deleted.or(flag),
-                        };
-                        let take = offset < run.len
-                            && removed.is_some_and(|tag| tag.seq <= floor && tag.seq <= low);
-                        match (take, start) {
-                            (true, None) => start = Some(offset),
-                            (false, Some(from)) => {
-                                runs.push((run.first.add(from), offset - from));
-                                start = None;
-                            }
-                            _ => {}
+                let mut at = 0;
+                while let Some(found) = order.find(
+                    at,
+                    order.total(),
+                    &|summary| summary.due <= floor,
+                    &|run| {
+                        run.dropped.is_none()
+                            && run.named <= floor
+                            && run.taken().is_some_and(|taken| taken <= floor.min(low))
+                    },
+                    false,
+                )? {
+                    let spot = order
+                        .seek(found)?
+                        .ok_or_else(|| Error::mismatch("a tombstone past the order"))?;
+                    if let Some((from, to)) = Self::taken(&spot.run, floor.min(low)) {
+                        let from = from.max(spot.offset);
+                        if to > from {
+                            runs.push((spot.run.first.add(from), to - from));
                         }
                     }
+                    at = found + u64::from(spot.run.len - spot.offset);
                 }
             }
             if !runs.is_empty() {
@@ -661,6 +659,22 @@ impl Field {
             }
         }
         Ok(out)
+    }
+
+    /// The offsets of `run` taken out at or below `bound`: all of a run retracted by then, else
+    /// those its delete reached by then, which its slope makes a prefix or a suffix.
+    fn taken(run: &Run, bound: u64) -> Option<(u32, u32)> {
+        if run.retracted().is_some_and(|tag| tag.seq <= bound) {
+            return Some((0, run.len));
+        }
+        let deleted = run.deleted?;
+        let reach = |offset: u64| u32::try_from(offset).unwrap_or(u32::MAX).min(run.len);
+        let (from, to) = match run.slope {
+            0 => (0, if deleted.seq <= bound { run.len } else { 0 }),
+            1 => (0, reach((bound + 1).saturating_sub(deleted.seq))),
+            _ => (reach(deleted.seq.saturating_sub(bound)), run.len),
+        };
+        (to > from).then_some((from, to))
     }
 
     /// Every override the sequence containers hold, as its writer and the floor it was placed

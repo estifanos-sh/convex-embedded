@@ -33,6 +33,13 @@ export class Summary {
      * one is ready.
      */
     public waits = Number.POSITIVE_INFINITY,
+    /**
+     * A floor below which no tombstone a drop may take lies: each undropped item taken out waits
+     * for the seq that took it out and its `named` watermark, the later; `Infinity` when none is
+     * taken out. A pending delete or retraction lowers it to its own seq, so it may be below what
+     * the items wait for, never above: a drop's walk enters only subtrees it admits.
+     */
+    public due = Number.POSITIVE_INFINITY,
   ) {}
 
   static of(run: Run): Summary {
@@ -52,6 +59,11 @@ export class Summary {
     this.removed = run.removed;
     this.waits =
       run.dropped === undefined ? Number.POSITIVE_INFINITY : Math.max(run.dropped, run.named);
+    const taken = run.taken;
+    this.due =
+      run.dropped === undefined && !visible && taken !== undefined
+        ? Math.max(taken, run.named)
+        : Number.POSITIVE_INFINITY;
     return this;
   }
 
@@ -65,6 +77,7 @@ export class Summary {
     this.dropped = other.dropped;
     this.removed = other.removed;
     this.waits = other.waits;
+    this.due = other.due;
   }
 
   clone(): Summary {
@@ -77,6 +90,7 @@ export class Summary {
       this.dropped,
       this.removed,
       this.waits,
+      this.due,
     );
   }
 
@@ -89,6 +103,7 @@ export class Summary {
     this.dropped = Math.max(this.dropped, other.dropped);
     this.removed = Math.max(this.removed, other.removed);
     this.waits = Math.min(this.waits, other.waits);
+    this.due = Math.min(this.due, other.due);
   }
 
   write(out: Bytes): void {
@@ -100,6 +115,7 @@ export class Summary {
     out.count(this.dropped);
     out.count(this.removed);
     out.count(this.waits === Number.POSITIVE_INFINITY ? 0 : this.waits);
+    out.count(this.due === Number.POSITIVE_INFINITY ? 0 : this.due);
   }
 
   static read(reader: Reader): Summary {
@@ -112,6 +128,7 @@ export class Summary {
     const dropped = number();
     const removed = number();
     const waits = number();
+    const due = number();
     return new Summary(
       total,
       visible,
@@ -121,6 +138,7 @@ export class Summary {
       dropped,
       removed,
       waits === 0 ? Number.POSITIVE_INFINITY : waits,
+      due === 0 ? Number.POSITIVE_INFINITY : due,
     );
   }
 
@@ -144,12 +162,16 @@ export class Summary {
         this.visible > 0 || (this.removed === 0 && this.total > 0)
           ? lazy.delete.seq
           : Math.min(this.removed, lazy.delete.seq);
+    if (this.undropped > 0)
+      for (const tag of [lazy.delete, lazy.retract])
+        if (tag !== undefined) this.due = Math.min(this.due, tag.seq);
     if (lazy.delete !== undefined || lazy.retract !== undefined) {
       this.visible = 0;
       this.newest = 0;
     }
     if (this.depth !== DEEPEST) this.depth = shifted(this.depth, lazy.shift);
     if (this.waits !== Number.POSITIVE_INFINITY) this.waits = Math.max(this.waits, lazy.named);
+    if (this.due !== Number.POSITIVE_INFINITY) this.due = Math.max(this.due, lazy.named);
   }
 }
 

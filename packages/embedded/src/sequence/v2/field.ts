@@ -31,6 +31,7 @@ import { find, type KeyedEdit, keyOf, Mapping, Members, whole } from "./keyed";
 import { Lane } from "./lane";
 import { List, Settle, UNWRITTEN, written } from "./list";
 import type { Mint } from "./mint";
+import type { Run } from "./run";
 import { Edit, type EditForm, Op } from "./ops";
 import { Ids, type Order } from "./order";
 import { decodeRoots, encodeRoots, readRoots } from "./roots";
@@ -594,36 +595,49 @@ export class Field implements Base {
     for (let handle = 0; handle < this.#nodes.length; handle++) {
       const runs: (readonly [Id, number])[] = [];
       for (const order of this.#orders(handle))
-        for (const run of order.runs()) {
-          const retracted = run.retracted;
-          if (
-            run.named > floor ||
-            run.dropped !== undefined ||
-            (run.deleted === undefined && retracted === undefined)
-          )
-            continue;
-          let start: number | undefined;
-          for (let offset = 0; offset <= run.len; offset++) {
-            const deleted = run.deletedAt(offset);
-            const removed =
-              deleted !== undefined && retracted !== undefined
-                ? Tag.oldest(deleted, retracted)
-                : (deleted ?? retracted);
-            const take =
-              offset < run.len &&
-              removed !== undefined &&
-              removed.seq <= floor &&
-              removed.seq <= low;
-            if (take && start === undefined) start = offset;
-            else if (!take && start !== undefined) {
-              runs.push([run.first.add(start), offset - start]);
-              start = undefined;
-            }
+        for (let at = 0; ;) {
+          const found = order.find(
+            at,
+            order.total,
+            (summary) => summary.due <= floor,
+            (run) =>
+              run.dropped === undefined &&
+              run.named <= floor &&
+              (run.taken ?? Number.POSITIVE_INFINITY) <= Math.min(floor, low),
+            false,
+          );
+          if (found === undefined) break;
+          const spot = order.seek(found);
+          if (spot === undefined)
+            throw new EmbeddedInvariantError("sequence: a tombstone past the order");
+          const taken = Field.#taken(spot.run, Math.min(floor, low));
+          if (taken !== undefined) {
+            const from = Math.max(taken[0], spot.offset);
+            if (taken[1] > from) runs.push([spot.run.first.add(from), taken[1] - from]);
           }
+          at = found + spot.run.len - spot.offset;
         }
       if (runs.length > 0) out.push(new Op(this.#held(handle).path, { kind: "drop", runs }));
     }
     return out;
+  }
+
+  /**
+   * The offsets of `run` taken out at or below `bound`: all of a run retracted by then, else those
+   * its delete reached by then, which its slope makes a prefix or a suffix.
+   */
+  static #taken(this: void, run: Run, bound: number): readonly [number, number] | undefined {
+    if (run.retracted !== undefined && run.retracted.seq <= bound) return [0, run.len];
+    const deleted = run.deleted;
+    if (deleted === undefined) return undefined;
+    const reach = (offset: number): number => Math.min(Math.max(offset, 0), run.len);
+    const [from, to] =
+      run.slope === 0
+        ? [0, deleted.seq <= bound ? run.len : 0]
+        : run.slope > 0
+          ? [0, reach(bound + 1 - deleted.seq)]
+          : [reach(deleted.seq - bound), run.len];
+    return to > from ? [from, to] : undefined;
   }
 
   /**

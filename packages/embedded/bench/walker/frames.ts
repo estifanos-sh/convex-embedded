@@ -536,6 +536,7 @@ export async function frames(): Promise<string[]> {
     out.count(0);
     out.count(0);
     out.count(0);
+    out.count(0);
     out.byte(0);
     out.byte(0);
     out.count(4);

@@ -220,6 +220,19 @@ impl Run {
         })
     }
 
+    /// The oldest seq that took any of its items out, by a delete or a retraction; none when
+    /// none did.
+    #[must_use]
+    pub fn taken(&self) -> Option<u64> {
+        let first = if self.slope > 0 { 0 } else { self.len - 1 };
+        let deleted = self.deleted_at(first).map(|tag| tag.seq);
+        let retracted = self.retracted().map(|tag| tag.seq);
+        match (deleted, retracted) {
+            (Some(deleted), Some(retracted)) => Some(deleted.min(retracted)),
+            (deleted, retracted) => deleted.or(retracted),
+        }
+    }
+
     /// The newest seq that took an item out, 0 when none did.
     #[must_use]
     pub fn removed(&self) -> u64 {

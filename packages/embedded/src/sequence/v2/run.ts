@@ -226,6 +226,14 @@ export class Run {
   }
 
   /** The newest seq that took an item out, 0 when none did. */
+  /** The oldest seq that took any of its items out, by a delete or a retraction; none when none did. */
+  get taken(): number | undefined {
+    const deleted = this.deletedAt(this.slope > 0 ? 0 : this.len - 1)?.seq;
+    const retracted = this.retracted?.seq;
+    if (deleted !== undefined && retracted !== undefined) return Math.min(deleted, retracted);
+    return deleted ?? retracted;
+  }
+
   get removed(): number {
     const tag = this.deleted;
     return tag === undefined
