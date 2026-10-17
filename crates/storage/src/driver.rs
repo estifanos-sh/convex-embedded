@@ -14,8 +14,8 @@ fn not_run() -> StorageError {
 }
 
 // The device's resident memory is one budget, `CACHE` bytes of what it derives from its files and
-// keeps: the engine's blocks as they lie and the fields its field store holds decoded, least
-// recently used first (`Driver::charge`); beside it the engine's memtables, the keys and values of
+// keeps: the engine's blocks as they lie and the fields its field store holds decoded, evicted by
+// CLOCK, one whose reference bit is clear first (`Driver::charge`, `lsm` `Cache`); beside it the engine's memtables, the keys and values of
 // the current log and of one frozen while it folds, with some 45 bytes an entry beside them, at
 // most about twice `BACKLOG` of them.
 // Maintenance scales with the backlog and holds its laws at any size: a store of `S` bytes keeps

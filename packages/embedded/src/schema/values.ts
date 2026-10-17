@@ -164,8 +164,8 @@ function tree<T extends VObject<Record<string, unknown>, PropertyValidators>>(
 }
 
 /**
- * A cell nested in a document: one value, replaced whole by a write, whose concurrent writes
- * are kept as a conflict rather than merged. It marks the validator it is given.
+ * A cell nested in a document: one value, replaced whole by a write, whose concurrent writes are
+ * not merged: it renders the last of them in canonical order. It marks the validator it is given.
  *
  * @param value The value validator.
  */

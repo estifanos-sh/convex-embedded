@@ -75,9 +75,9 @@ impl Domain {
     pub const VISIBLE_VIEW: Self = Self::new(b"convex-embedded/visible/view\0");
     /// The level a key draws in a visible digest tree.
     pub const VISIBLE_LEVEL: Self = Self::new(b"convex-embedded/visible/level\0");
-    /// A ledger record's claim (P6).
+    /// A ledger record's claim.
     pub const RECORD_CLAIM: Self = Self::new(b"convex-embedded/ledger/record-claim\0");
-    /// An author's id (D25).
+    /// An author's id.
     pub const AUTHOR: Self = Self::new(b"convex-embedded/identity/author\0");
 
     /// Every registered domain of this kind, by name: what the fixtures

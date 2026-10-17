@@ -84,9 +84,9 @@ export class Domain {
   static readonly VISIBLE_VIEW = new Domain("convex-embedded/visible/view");
   /** The level a key draws in a visible digest tree. */
   static readonly VISIBLE_LEVEL = new Domain("convex-embedded/visible/level");
-  /** A ledger record's claim (P6). */
+  /** A ledger record's claim. */
   static readonly RECORD_CLAIM = new Domain("convex-embedded/ledger/record-claim");
-  /** An author's id (D25). */
+  /** An author's id. */
   static readonly AUTHOR = new Domain("convex-embedded/identity/author");
 
   /** Every registered domain of this kind, by name: what the fixtures enumerate.

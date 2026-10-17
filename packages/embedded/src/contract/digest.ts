@@ -141,14 +141,14 @@ export const DIGEST_DECLARATION = {
   recordClaim: {
     path: "ledger/record-claim",
     hash: "sha256",
-    about: "A ledger record's claim (P6).",
+    about: "A ledger record's claim.",
   },
   baseToken: {
     path: "ledger/base-token",
     hash: "hmac",
     about: "The sealed base a replay's prepare hands its commit (protocol 4.2).",
   },
-  author: { path: "identity/author", hash: "sha256", about: "An author's id (D25)." },
+  author: { path: "identity/author", hash: "sha256", about: "An author's id." },
   capability: { path: "identity/capability", hash: "hmac", about: "A capability's seal." },
   handle: { path: "identity/handle", hash: "hmac", about: "A handle's seal." },
 } as const;
