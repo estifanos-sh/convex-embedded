@@ -80,6 +80,10 @@ type_repetition_in_bounds = "deny"
 debug_assert_with_mut_call = "deny"
 unused_peekable = "deny"
 path_buf_push_overwrite = "deny"
+# Every unsafe block states why it is sound, and a SAFETY comment stands only over unsafe code.
+undocumented_unsafe_blocks = "deny"
+unnecessary_safety_comment = "deny"
+unnecessary_safety_doc = "deny"
 # Pedantic noise we don't care about.
 module_name_repetitions = "allow"
 missing_errors_doc = "allow"
