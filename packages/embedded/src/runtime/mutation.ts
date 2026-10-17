@@ -71,7 +71,6 @@ export interface RunMutationOptions {
    * receipt, which a replay answers with instead of running the handler again.
    */
   receipt?: string;
-  onAccepted?(this: void, mutationId: string): void;
   /** The client span this mutation runs under, when one is open. */
   parent?: string;
   pushCall?: RunMutationPushCall;
@@ -264,7 +263,6 @@ export class Mutations {
         recorded.owner,
       );
       phase("begin_ms");
-      options.onAccepted?.(recorded.mutationId);
       if (existing.status === "committed") {
         return existing.result ?? null;
       }
@@ -274,8 +272,6 @@ export class Mutations {
       if (existing.status === "rejected") {
         throw new MutationRejectedError(recorded.mutationId, existing.error, existing.data);
       }
-    } else if (!tx && options.mutationId !== undefined) {
-      options.onAccepted?.(options.mutationId);
     }
     phaseAt = getTimerTime();
     let validated: unknown;

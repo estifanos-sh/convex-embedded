@@ -85,8 +85,6 @@ interface Link {
 }
 
 interface PendingRequest {
-  accepted: boolean;
-  onAccepted: ((this: void, mutationId: string) => void) | undefined;
   reject(error: unknown): void;
   link: Link;
   request: WorkerRequest;
@@ -119,7 +117,7 @@ interface Watch {
 
 type Frame = WorkerRequest extends infer R
   ? R extends WorkerRequest
-    ? Omit<R, "id" | "runnerId">
+    ? Omit<R, "id">
     : never
   : never;
 
@@ -256,7 +254,7 @@ export class WorkerRunner implements EmbeddedRunner {
         () => false,
       ));
     if (live) {
-      await this.request(link, { op: "reset" }, {});
+      await this.request(link, { op: "reset" });
       return;
     }
     await this.end();
@@ -266,17 +264,16 @@ export class WorkerRunner implements EmbeddedRunner {
   /**
    * One port call, answered by the leader's runner. The frame around the result crossed the
    * worker boundary typed by this build; the value inside is the port's own. It settles by its
-   * answer or by its worker's end, however long it takes; a mutation the worker accepted settles
-   * indeterminate when the worker ends, since the worker may have run it.
+   * answer or by its worker's end, however long it takes; a mutation posted to the worker settles
+   * indeterminate when the worker ends unanswered, since the worker may have run it.
    */
   async invoke<P extends RunnerPath>(
     path: P,
     args: RunnerCall<P>["args"],
-    onAccepted?: (this: void, mutationId: string) => void,
   ): Promise<RunnerCall<P>["result"]> {
     const link = this.current();
     await link.ready;
-    const result = await this.request(link, { args, op: "call", path }, { onAccepted });
+    const result = await this.request(link, { args, op: "call", path });
     return result as RunnerCall<P>["result"];
   }
 
@@ -327,19 +324,15 @@ export class WorkerRunner implements EmbeddedRunner {
     options: RunMutationOptions = {},
   ): Promise<unknown> {
     const name = functionName(ref);
-    return await this.invoke(
-      "mutation",
-      [
-        name,
-        args,
-        {
-          auth: options.auth,
-          mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
-          ...(options.pushCall === undefined ? {} : { pushCall: options.pushCall }),
-        },
-      ],
-      options.onAccepted,
-    );
+    return await this.invoke("mutation", [
+      name,
+      args,
+      {
+        auth: options.auth,
+        mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
+        ...(options.pushCall === undefined ? {} : { pushCall: options.pushCall }),
+      },
+    ]);
   }
 
   action(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
@@ -496,7 +489,7 @@ export class WorkerRunner implements EmbeddedRunner {
     );
     if (!posted) return;
     try {
-      await this.request(link, { op: "close" }, {});
+      await this.request(link, { op: "close" });
     } catch (error) {
       if (this.link === link) {
         this.link = undefined;
@@ -568,27 +561,24 @@ export class WorkerRunner implements EmbeddedRunner {
     link.ready = link.claim.promise.then(async (storageOwner) => {
       link.owner = storageOwner;
       const compiling = storageOwner ? this.program() : undefined;
-      const answered = this.request(
-        link,
-        {
-          identity,
-          op: "init",
-          remote: init.remote
-            ? {
-                authFetchToken: auth !== undefined,
-                convexClientHeader: init.remote.convexClientHeader,
-                moduleGraphHash: identity.moduleGraphHash,
-                contractId: identity.contractId,
-                schemaHash: identity.schemaHash,
-                url: init.remote.url,
-              }
-            : undefined,
-          storagePath: browserStoragePath(identity.storageId),
-          storageOwner,
-          ...(compiling === undefined ? {} : { compiling: true }),
-        },
-        {},
-      );
+      const answered = this.request(link, {
+        identity,
+        op: "init",
+        runnerId: link.runnerId,
+        remote: init.remote
+          ? {
+              authFetchToken: auth !== undefined,
+              convexClientHeader: init.remote.convexClientHeader,
+              moduleGraphHash: identity.moduleGraphHash,
+              contractId: identity.contractId,
+              schemaHash: identity.schemaHash,
+              url: init.remote.url,
+            }
+          : undefined,
+        storagePath: browserStoragePath(identity.storageId),
+        storageOwner,
+        ...(compiling === undefined ? {} : { compiling: true }),
+      });
       link.posted.resolve();
       if (compiling !== undefined) void compiling.then((program) => this.hand(link, program));
       const localConfigured = await answered;
@@ -697,7 +687,6 @@ export class WorkerRunner implements EmbeddedRunner {
     link.worker.postMessage({
       id: this.nextId++,
       op: "program",
-      runnerId: link.runnerId,
       ...(program === undefined
         ? {}
         : {
@@ -764,17 +753,13 @@ export class WorkerRunner implements EmbeddedRunner {
       .then(async () => {
         if (watch.stopped || this.link !== link) return;
         watch.started = true;
-        await this.request(
-          link,
-          {
-            args: watch.args,
-            auth: watch.options.auth,
-            name: watch.name,
-            op: "watch.open",
-            watchId,
-          },
-          {},
-        );
+        await this.request(link, {
+          args: watch.args,
+          auth: watch.options.auth,
+          name: watch.name,
+          op: "watch.open",
+          watchId,
+        });
         if (watch.stopped && this.link === link) this.closeWatch(link, watchId);
       })
       .catch((error: unknown) => {
@@ -791,27 +776,14 @@ export class WorkerRunner implements EmbeddedRunner {
   }
 
   private send(link: Link, frame: Frame): Promise<unknown> {
-    return this.request(link, frame, {});
+    return this.request(link, frame);
   }
 
-  private request(
-    link: Link,
-    frame: Frame,
-    options: {
-      onAccepted?(this: void, mutationId: string): void;
-    },
-  ): Promise<unknown> {
+  private request(link: Link, frame: Frame): Promise<unknown> {
     if (link.ended) return Promise.reject(link.ended);
     return new Promise((resolve, reject) => {
-      const request: WorkerRequest = { ...frame, id: this.nextId++, runnerId: link.runnerId };
-      const pending: PendingRequest = {
-        accepted: false,
-        link,
-        onAccepted: options.onAccepted,
-        reject,
-        request,
-        resolve,
-      };
+      const request: WorkerRequest = { ...frame, id: this.nextId++ };
+      const pending: PendingRequest = { link, reject, request, resolve };
       this.pending.set(request.id, pending);
       try {
         link.worker.postMessage(request);
@@ -861,9 +833,7 @@ export class WorkerRunner implements EmbeddedRunner {
     link.worker.close?.();
     link.worker.terminate?.();
     for (const pending of this.pending.values()) {
-      pending.reject(
-        mutation(pending.request) && pending.accepted ? new IndeterminateMutationError() : error,
-      );
+      pending.reject(mutation(pending.request) ? new IndeterminateMutationError() : error);
     }
     this.pending.clear();
   }
@@ -873,8 +843,6 @@ export class WorkerRunner implements EmbeddedRunner {
       case "result":
         if (message.at !== undefined) this.write(message.at);
         return this.settle(message.id, message.error, message.result);
-      case "accepted":
-        return this.accept(message.id, message.mutationId);
       case "watch.value":
         if (this.stale(message.watchId, message.at)) return;
         return this.deliver(message.watchId, message.value);
@@ -930,13 +898,6 @@ export class WorkerRunner implements EmbeddedRunner {
     this.pending.delete(id);
     if (error) pending.reject(deserializeError(error));
     else pending.resolve(result);
-  }
-
-  private accept(id: number, mutationId: string): void {
-    const pending = this.pending.get(id);
-    if (!pending || !mutation(pending.request) || pending.accepted) return;
-    pending.accepted = true;
-    pending.onAccepted?.(mutationId);
   }
 
   /**
@@ -1010,7 +971,6 @@ export class WorkerRunner implements EmbeddedRunner {
       link.worker.postMessage({
         ...frame,
         id: this.nextId++,
-        runnerId: link.runnerId,
       } satisfies WorkerRequest);
     const provider = this.auth?.provider ?? 0;
     const replaced = () => (this.auth?.provider ?? 0) !== provider;

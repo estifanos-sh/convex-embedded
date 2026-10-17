@@ -1175,7 +1175,7 @@ access handle, which sets the file's bytes (File System Standard, `write()`; Chr
 `base::File::Write`, WebKit's `FileHandle::write` and Firefox's file stream write them to the
 file, outside the worker), and `flush()` only makes written bytes survive a power cut. So a
 terminated worker's acknowledged commits are in the file, as a crashed tab's are, and a mutation
-it accepted and had not answered settles indeterminate. A store running in memory (`durable: false`) holds
+posted to it and not answered settles indeterminate. A store running in memory (`durable: false`) holds
 its bytes in the worker, so its worker is kept through a suspension.
 
 Field status (lifecycle, draft work, current error) is separate from connection status, one cell

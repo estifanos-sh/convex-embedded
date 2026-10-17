@@ -426,20 +426,16 @@ export class Leader {
     runner.activeMutations += 1;
     try {
       let running = this.mutations.get(mutationId);
-      if (running) {
-        runner.post({ id, mutationId, op: "accepted" });
-      } else {
+      if (running === undefined) {
         let rejectRunning!: (error: unknown) => void;
         const entry: RunningMutation = {
           promise: new Promise<unknown>((resolve, reject) => {
             rejectRunning = reject;
-            const onAccepted = (accepted: string) =>
-              runner.post({ id, mutationId: accepted, op: "accepted" });
             Promise.resolve(
               walk(this.runtime.runner, "mutation", [
                 name,
                 args,
-                { ...record(options), onAccepted, receipt: owner },
+                { ...record(options), receipt: owner },
               ]),
             ).then(resolve, (error: unknown) => {
               this.ended(error);

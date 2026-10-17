@@ -63,7 +63,6 @@ type State =
   | { kind: "closed" };
 
 interface Inflight {
-  accepted: boolean;
   request: WorkerRequest;
   sent: boolean;
 }
@@ -249,7 +248,7 @@ export class Coordinator {
         this.post({ id, op: "result" });
       }
     }
-    this.inflight.set(request.id, { accepted: false, request, sent: false });
+    this.inflight.set(request.id, { request, sent: false });
     if (this.state.kind === "follower" && !this.paused) this.forward(request);
   }
 
@@ -265,7 +264,7 @@ export class Coordinator {
       );
       return;
     }
-    this.inflight.set(request.id, { accepted: false, request, sent: false });
+    this.inflight.set(request.id, { request, sent: false });
     if (this.paused) this.joined.add(request.id);
     else if (this.state.kind === "follower") this.forward(request);
   }
@@ -314,10 +313,6 @@ export class Coordinator {
 
   /** A response for the local runner, from this leader or the followed one. */
   private answer(response: WorkerResponse): void {
-    if (response.op === "accepted") {
-      const entry = this.inflight.get(response.id);
-      if (entry) entry.accepted = true;
-    }
     const answered = response.op === "result" ? this.inflight.get(response.id) : undefined;
     if (response.op === "result") {
       this.inflight.delete(response.id);
@@ -391,7 +386,7 @@ export class Coordinator {
   private rejectAll(error: unknown): void {
     for (const [id, entry] of this.inflight) {
       const mutation = entry.request.op === "call" && entry.request.path === "mutation";
-      const settle = entry.accepted && mutation ? indeterminateMutation() : error;
+      const settle = entry.sent && mutation ? indeterminateMutation() : error;
       this.post({ error: serializeError(settle), id, op: "result" });
     }
     this.inflight.clear();
@@ -917,7 +912,7 @@ function toError(error: unknown): Error {
 
 function indeterminateMutation(): Error {
   return new IndeterminateMutationError(
-    "The mutation was accepted but its result was lost during a runtime ownership change.",
+    "The mutation reached the store's leader but its result was lost during a runtime ownership change.",
   );
 }
 

@@ -84,19 +84,18 @@ export type ProgramImage = Pick<Program, "metadata" | "module">;
  */
 export type WorkerRequest =
   | InitRequest
-  | { args: unknown[]; id: number; op: "call"; path: RunnerPath; runnerId: string }
+  | { args: unknown[]; id: number; op: "call"; path: RunnerPath }
   | {
       args: Record<string, unknown>;
       auth?: UserIdentity | null;
       id: number;
       name: string;
       op: "watch.open";
-      runnerId: string;
       watchId: number;
     }
-  | { id: number; op: "watch.close"; runnerId: string; watchId: number }
-  | { id: number; op: "observe"; runnerId: string; spans: boolean }
-  | { id: number; online: boolean; op: "network"; runnerId: string }
+  | { id: number; op: "watch.close"; watchId: number }
+  | { id: number; op: "observe"; spans: boolean }
+  | { id: number; online: boolean; op: "network" }
   | {
       authRequestId: number;
       error?: SerializedError;
@@ -106,21 +105,19 @@ export type WorkerRequest =
       provider?: number;
       /** Set when the session is bound to a provider the page has since replaced. */
       replaced?: true;
-      runnerId: string;
       token?: string | null;
     }
   /** `compiling`: the page compiles the artifact's module and posts it in a `program` frame. */
-  | { compiling?: true; id: number; op: "owner"; runnerId: string }
+  | { compiling?: true; id: number; op: "owner" }
   /** Unanswered; without `program` the page's compile failed and the worker compiles its own. */
-  | { id: number; op: "program"; program?: ProgramImage; runnerId: string }
-  | { id: number; op: "close"; runnerId: string }
+  | { id: number; op: "program"; program?: ProgramImage }
+  | { id: number; op: "close" }
   /** Deletes the scope's store and reopens it; answered once this worker reaches the fresh one. */
-  | { id: number; op: "reset"; runnerId: string };
+  | { id: number; op: "reset" };
 
 export type WorkerResponse =
   /** `at`: a mutation's commit; no watch answer read before it follows the result. */
   | { at?: Committed; error?: SerializedError; id: number; op: "result"; result?: unknown }
-  | { id: number; mutationId: string; op: "accepted" }
   /** `at`: the commit the answer was read at. */
   | { at?: Committed; op: "watch.value"; value: unknown; watchId: number }
   | { at?: Committed; op: "watch.patch"; patch: WatchPatch; watchId: number }
