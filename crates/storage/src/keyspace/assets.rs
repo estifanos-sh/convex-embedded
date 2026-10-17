@@ -12,7 +12,7 @@ use super::Keys;
 use crate::error::StorageError;
 use crate::types::Walk;
 use crate::types::{
-    FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload, UploadReceipt,
+    FileMetadata, HostedFile, Lease, PendingDownload, PendingUpload, UploadPlace, UploadReceipt,
 };
 
 fn file_encode(file: &FileMetadata) -> Vec<u8> {
@@ -287,15 +287,25 @@ impl Keys<'_> {
         Ok(())
     }
 
-    /// Hands `identity`'s uploads to `visit` in claim order (those holding a receipt first, then
-    /// by creation time and id) until it answers `false`.
+    /// Hands `identity`'s uploads past `after` to `visit` in claim order (those holding a receipt
+    /// first, then by creation time and id) until it answers `false`.
     fn uploads_ordered(
         &mut self,
         identity: &str,
+        after: Option<&UploadPlace>,
         visit: &mut dyn FnMut(PendingUpload) -> bool,
     ) -> Result<(), StorageError> {
         let queue = self.uploads_by_claim(identity)?;
-        let mut after: Option<Vec<u8>> = None;
+        let mut after = after
+            .map(|place| {
+                self.upload_order_key(
+                    identity,
+                    place.unposted,
+                    place.created_time,
+                    &place.local_storage_id,
+                )
+            })
+            .transpose()?;
         loop {
             let mut ids = Vec::new();
             let mut last = None;
@@ -361,14 +371,15 @@ impl Keys<'_> {
         Ok(uploads)
     }
 
-    /// The first upload of `identity` in claim order that `select` admits.
+    /// The first upload of `identity` past `after` in claim order that `select` admits.
     pub(crate) fn upload_first(
         &mut self,
         identity: &str,
+        after: Option<&UploadPlace>,
         select: &dyn Fn(&PendingUpload) -> bool,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let mut found = None;
-        self.uploads_ordered(identity, &mut |upload| {
+        self.uploads_ordered(identity, after, &mut |upload| {
             if select(&upload) {
                 found = Some(upload);
                 return false;

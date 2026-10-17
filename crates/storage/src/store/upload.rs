@@ -1,4 +1,4 @@
-use super::{Lease, PendingUpload, StorageError, Txn, UploadReceipt};
+use super::{Lease, PendingUpload, StorageError, Txn, UploadPlace, UploadReceipt};
 
 impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
@@ -7,17 +7,23 @@ impl Txn<'_> {
             .keys(&mut |keys| keys.upload_create(&identity, upload))
     }
 
-    /// Claims the next upload for this stay: a pending one, or one an ended stay claimed and
-    /// never settled.
+    /// Claims the next upload for this stay past `after`: a pending one, or one an ended stay
+    /// claimed and never settled. With none past `after`, the first before it, which was stored
+    /// behind a walk of the queue that had passed its place.
     pub(super) fn upload_lease_claim_next(
         &self,
         now_ms: i64,
+        after: Option<&UploadPlace>,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
         let owner = self.store().owner();
-        let candidate = self
-            .driver
-            .keys(&mut |keys| keys.upload_first(&identity, &|upload| !upload.lease.held(owner)))?;
+        let claimable = |upload: &PendingUpload| !upload.lease.held(owner);
+        let candidate = self.driver.keys(&mut |keys| match keys
+            .upload_first(&identity, after, &claimable)?
+        {
+            None if after.is_some() => keys.upload_first(&identity, None, &claimable),
+            found => Ok(found),
+        })?;
         let Some(candidate) = candidate else {
             return Ok(None);
         };

@@ -114,7 +114,9 @@ impl Lease<'_> {
     pub fn write(&self, args: UploadLeaseWrite) -> Result<Option<PendingUpload>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| match args {
-                UploadLeaseWrite::Claimed { now_ms } => txn.upload_lease_claim_next(now_ms),
+                UploadLeaseWrite::Claimed { now_ms, after } => {
+                    txn.upload_lease_claim_next(now_ms, after.as_ref())
+                }
                 UploadLeaseWrite::Pending {
                     local_storage_id,
                     now_ms,

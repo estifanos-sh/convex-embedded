@@ -46,7 +46,7 @@ pub use types::{
     RemoteSettlementWriteResult, ResultEntry, ResultField, ResultRow, ResultSince,
     RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey, ScheduledFunctionKind,
     ScheduledJob, ScheduledState, SearchKey, SearchRanked, SearchRow, SearchSpec, StagedRow,
-    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite, UploadReceipt, Walk,
-    WriteBatch,
+    StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite, UploadPlace,
+    UploadReceipt, Walk, WriteBatch,
 };
 pub use value::Value;

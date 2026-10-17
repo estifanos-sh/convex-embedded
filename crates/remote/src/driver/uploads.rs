@@ -3,14 +3,14 @@
 use std::task::{Context, Poll};
 
 use storage::{
-    IdMappingContent, PendingUpload, UploadLeaseWrite, UploadReceipt, WIRE_ENDPOINT_PUSH,
+    IdMappingContent, PendingUpload, UploadLeaseWrite, UploadPlace, UploadReceipt,
+    WIRE_ENDPOINT_PUSH,
 };
 
 use super::{
     dispatch::PushLane,
     retry::Retry,
     session::{function_result_error, Session},
-    UPLOAD_DRAIN_LIMIT,
 };
 use crate::{
     protocol,
@@ -39,10 +39,22 @@ pub(super) struct Uploads {
     /// Every upload the lane holds claimed, which [`Self::abandon`] lets go of however the actor
     /// ends: a claim of this stay passes by an upload this stay holds.
     claimed: Vec<String>,
-    /// Paces the drains after one that released an upload it could not move.
+    walk: Walk,
+    /// Paces the walks after one that released an upload it could not move.
     retry: Retry,
-    /// When the lane next owes a drain: after one that released an upload, twice the last wait.
+    /// When the lane next owes a drain: after a walk that released an upload, twice the last wait.
     due: Option<u64>,
+}
+
+/// The lane's walk of the upload queue, from its front to its end, once: a POST pauses it and the
+/// POST's answer carries it on. Each claim passes the place of the one before, so an upload the
+/// deployment refused never stands in front of those behind it. The uploads it could not move
+/// stay claimed until it ends, so no claim of the walk meets them again, and are then released
+/// for the next walk.
+#[derive(Default)]
+struct Walk {
+    after: Option<UploadPlace>,
+    failed: Vec<String>,
 }
 
 /// A file whose bytes the host is posting: the upload this stay holds claimed, the replica its
@@ -53,10 +65,18 @@ struct Post {
     transfer: RemoteUploadFuture<'static>,
 }
 
-/// What binding a stored file answered: the file bound, or the deployment's refusal of it, which
-/// binding it again would only repeat.
-enum Binding {
+/// What the deployment answered a reservation or a binding: its value, or its refusal of the
+/// upload, `EMBEDDED_INVALID_ARGUMENT`, which asking again would only repeat.
+enum Answer {
+    Value(Value),
+    Refused(RemoteError),
+}
+
+/// What reserving an upload came to: the file an earlier attempt bound to it, a POST of its bytes
+/// under way, or the deployment's refusal of it.
+enum Reserved {
     Bound(String),
+    Posting,
     Refused(RemoteError),
 }
 
@@ -67,6 +87,7 @@ impl Uploads {
             uploader,
             post: None,
             claimed: Vec::new(),
+            walk: Walk::default(),
             retry: Retry::default(),
             due: None,
         }
@@ -85,14 +106,14 @@ impl Uploads {
         self.due().is_some_and(|due| due <= now)
     }
 
-    /// Moves up to [`UPLOAD_DRAIN_LIMIT`] uploads, until a reservation starts a POST, and none
-    /// while a POST is in flight. One upload's failure never fails its siblings': an upload whose
-    /// bytes the store does not hold as it names them is dropped, so replays naming its file
-    /// settle refused, and one the deployment refused stays claimed through the drain, so the
-    /// claims after it pass it by, and is released at its end for a later drain, which the lane
-    /// then owes once its wait ends. A failure of the session or the store ends the drain, as
-    /// does a binding of a receipt that fails: its reservation is the replica's open one, which
-    /// the next reservation would retire.
+    /// Carries the lane's walk on until a reservation starts a POST or the walk ends, and moves
+    /// nothing while a POST is in flight. One upload's failure never fails its siblings': an
+    /// upload whose bytes the store does not hold as it names them, or whose reservation the
+    /// deployment refused, is dropped, so replays naming its file settle refused, and one that
+    /// failed otherwise stays claimed through the walk and is released at its end for the next,
+    /// which the lane then owes once its wait ends. A failure of the session or the store ends the
+    /// walk, as does a binding of a receipt that fails: its reservation is the replica's open one,
+    /// which the next reservation would retire.
     pub(super) async fn drain(
         &mut self,
         session: &mut Session,
@@ -106,12 +127,14 @@ impl Uploads {
         {
             return Ok(tick);
         }
-        let mut failed = Vec::new();
-        let drained = self.send(session, pushes, &mut tick, &mut failed).await;
-        self.pace(session, !failed.is_empty());
-        let released = self.release(session, failed);
+        let drained = self.send(session, pushes, &mut tick).await;
+        let ended = if drained.is_ok() && self.post.is_some() {
+            Ok(())
+        } else {
+            self.end(session)
+        };
         drained?;
-        released?;
+        ended?;
         Ok(tick)
     }
 
@@ -141,9 +164,10 @@ impl Uploads {
     }
 
     /// Keeps the file the POST in flight stored as its upload's receipt and binds it, then, when
-    /// `next`, moves the uploads behind it. A failed transfer or binding releases its upload for
-    /// the drain the lane then owes, with its receipt when the POST stored one, and is reported as
-    /// a diagnostic, as is a lost session: only a failure of the store ends the actor.
+    /// `next`, carries the walk on. A failed transfer or binding ends the walk, releasing its
+    /// upload for the next, which the lane then owes, with its receipt when the POST stored one,
+    /// and is reported as a diagnostic, as is a lost session: only a failure of the store ends the
+    /// actor.
     pub(super) async fn posted(
         &mut self,
         session: &mut Session,
@@ -169,8 +193,8 @@ impl Uploads {
                 self.pace(session, false);
             }
             Err(error) => {
-                self.pace(session, true);
-                self.release(session, vec![upload.local_storage_id])?;
+                self.walk.failed.push(upload.local_storage_id);
+                self.end(session)?;
                 Self::survive(&mut tick, error)?;
                 return Ok(tick);
             }
@@ -186,12 +210,20 @@ impl Uploads {
     /// upload.
     pub(super) fn abandon(&mut self, session: &Session) -> RemoteResult<()> {
         self.post = None;
+        self.walk = Walk::default();
         let claimed = std::mem::take(&mut self.claimed);
         self.release(session, claimed)
     }
 
-    /// When the lane next owes a drain: once its wait ends after one that `failed`, else when a
-    /// pull or a file asks.
+    /// Ends the walk, releasing what it could not move.
+    fn end(&mut self, session: &Session) -> RemoteResult<()> {
+        let walk = std::mem::take(&mut self.walk);
+        self.pace(session, !walk.failed.is_empty());
+        self.release(session, walk.failed)
+    }
+
+    /// When the lane next owes a drain: once its wait ends after a walk that `failed`, else when
+    /// a pull or a file asks.
     fn pace(&mut self, session: &Session, failed: bool) {
         self.due = failed.then(|| {
             session
@@ -234,12 +266,8 @@ impl Uploads {
         session: &mut Session,
         pushes: &mut PushLane,
         tick: &mut RemoteTick,
-        failed: &mut Vec<String>,
     ) -> RemoteResult<()> {
-        for _ in 0..UPLOAD_DRAIN_LIMIT {
-            let Some(claimed) = self.claim(session)? else {
-                break;
-            };
+        while let Some(claimed) = self.claim(session)? {
             let (upload, content) = match claimed {
                 Claimed::Mapped(upload, storage_id) => {
                     self.complete(session, &upload, storage_id, "mapped")?;
@@ -253,7 +281,7 @@ impl Uploads {
                     match self.bound(session, pushes, &upload, &receipt).await {
                         Ok(bound) => tick.merge(bound),
                         Err(error) => {
-                            failed.push(upload.local_storage_id);
+                            self.walk.failed.push(upload.local_storage_id);
                             if !matches!(error, RemoteError::Protocol(_)) {
                                 return Err(error);
                             }
@@ -266,16 +294,21 @@ impl Uploads {
                 Claimed::Unsent(upload, content) => (upload, content),
             };
             match self.reserve(session, pushes, &upload, content).await {
-                Ok((Some(storage_id), reserved)) => {
+                Ok((Reserved::Bound(storage_id), reserved)) => {
                     tick.merge(reserved);
                     self.complete(session, &upload, storage_id, "reserved")?;
                 }
-                Ok((None, reserved)) => {
+                Ok((Reserved::Posting, reserved)) => {
                     tick.merge(reserved);
                     return Ok(());
                 }
+                Ok((Reserved::Refused(error), reserved)) => {
+                    tick.merge(reserved);
+                    self.delete(session, &upload)?;
+                    tick.diagnostic(error.describe());
+                }
                 Err(error) => {
-                    failed.push(upload.local_storage_id);
+                    self.walk.failed.push(upload.local_storage_id);
                     if !matches!(error, RemoteError::Protocol(_)) {
                         return Err(error);
                     }
@@ -286,13 +319,14 @@ impl Uploads {
         Ok(())
     }
 
-    /// Claim the next pending upload, with what completing it needs: the hosted storage id an
-    /// earlier attempt already mapped, the receipt of a POST that stored its file, or the content
-    /// that holds the bytes to send. An upload whose bytes the store does not hold as it names
-    /// them is dropped instead: they can never be sent, and the deployment binds only bytes its
-    /// digest names.
+    /// Claim the walk's next pending upload, with what completing it needs: the hosted storage id
+    /// an earlier attempt already mapped, the receipt of a POST that stored its file, or the
+    /// content that holds the bytes to send. An upload whose bytes the store does not hold as it
+    /// names them is dropped instead: they can never be sent, and the deployment binds only bytes
+    /// its digest names.
     fn claim(&mut self, session: &Session) -> RemoteResult<Option<Claimed>> {
-        let claimed = Self::next(session)?;
+        let (claimed, place) = Self::next(session, self.walk.after.take())?;
+        self.walk.after = place;
         if let Some(
             Claimed::Mapped(upload, _) | Claimed::Posted(upload, _) | Claimed::Unsent(upload, _),
         ) = &claimed
@@ -302,16 +336,21 @@ impl Uploads {
         Ok(claimed)
     }
 
-    fn next(session: &Session) -> RemoteResult<Option<Claimed>> {
+    /// The upload claimed past `after`, and its place, which the walk's next claim passes.
+    fn next(
+        session: &Session,
+        after: Option<UploadPlace>,
+    ) -> RemoteResult<(Option<Claimed>, Option<UploadPlace>)> {
         let now_ms = session.clock.now_ms()?;
         session.store.write(move |store| {
             let Some(upload) = store
                 .upload()
                 .lease()
-                .write(UploadLeaseWrite::Claimed { now_ms })?
+                .write(UploadLeaseWrite::Claimed { now_ms, after })?
             else {
-                return Ok(None);
+                return Ok((None, None));
             };
+            let place = Some(upload.place());
             let mapped = store
                 .id()
                 .read("_storage", &upload.local_storage_id)?
@@ -320,10 +359,10 @@ impl Uploads {
                     IdMappingContent::Local | IdMappingContent::Deleted { .. } => None,
                 });
             if let Some(storage_id) = mapped {
-                return Ok(Some(Claimed::Mapped(upload, storage_id)));
+                return Ok((Some(Claimed::Mapped(upload, storage_id)), place));
             }
             if let Some(receipt) = upload.receipt.clone() {
-                return Ok(Some(Claimed::Posted(upload, receipt)));
+                return Ok((Some(Claimed::Posted(upload, receipt)), place));
             }
             let unsendable = match store.file().body(&upload.sha256)? {
                 None => format!(
@@ -334,10 +373,10 @@ impl Uploads {
                     "pending upload {} size mismatch: queue={}, blob={}",
                     upload.local_storage_id, upload.size, body.size
                 ),
-                Some(body) => return Ok(Some(Claimed::Unsent(upload, body.content))),
+                Some(body) => return Ok((Some(Claimed::Unsent(upload, body.content)), place)),
             };
             store.upload().delete(&upload.local_storage_id)?;
-            Ok(Some(Claimed::Unsendable(unsendable)))
+            Ok((Some(Claimed::Unsendable(unsendable)), place))
         })
     }
 
@@ -366,15 +405,15 @@ impl Uploads {
         }
     }
 
-    /// Reserves the upload: answers the file an earlier attempt bound to it, or `None` once the
-    /// host's POST of its bytes is under way as the lane's [`Post`].
+    /// Reserves the upload: answers the file an earlier attempt bound to it, or the POST of its
+    /// bytes under way as the lane's [`Post`].
     async fn reserve(
         &mut self,
         session: &mut Session,
         pushes: &mut PushLane,
         upload: &PendingUpload,
         content: u64,
-    ) -> RemoteResult<(Option<String>, RemoteTick)> {
+    ) -> RemoteResult<(Reserved, RemoteTick)> {
         let replica = session.store.read(|store| Ok(store.replica().id()?))?;
         let request = Upload {
             replica: &Self::replica(replica)?,
@@ -383,8 +422,12 @@ impl Uploads {
         }
         .reserve()?;
         let (reserved, tick) = Self::push(session, pushes, request).await?;
+        let reserved = match reserved {
+            Answer::Value(reserved) => reserved,
+            Answer::Refused(error) => return Ok((Reserved::Refused(error), tick)),
+        };
         let upload_url = match Reservation::decode(reserved)? {
-            Reservation::Bound(storage_id) => return Ok((Some(storage_id), tick)),
+            Reservation::Bound(storage_id) => return Ok((Reserved::Bound(storage_id), tick)),
             Reservation::Url(upload_url) => upload_url,
         };
         Self::held(session, upload)?;
@@ -399,7 +442,18 @@ impl Uploads {
             replica,
             transfer,
         });
-        Ok((None, tick))
+        Ok((Reserved::Posting, tick))
+    }
+
+    /// Drops an upload the deployment refused to reserve, as one whose bytes the store does not
+    /// hold: no upload will map its file, so replays naming it settle refused.
+    fn delete(&mut self, session: &Session, upload: &PendingUpload) -> RemoteResult<()> {
+        self.claimed.retain(|held| *held != upload.local_storage_id);
+        let local_storage_id = upload.local_storage_id.clone();
+        session.store.write(move |store| {
+            store.upload().delete(&local_storage_id)?;
+            Ok(())
+        })
     }
 
     /// Keeps the file the host's POST stored as the upload's receipt, before anything binds it,
@@ -441,11 +495,11 @@ impl Uploads {
     ) -> RemoteResult<RemoteTick> {
         let (binding, tick) = Self::bind(session, pushes, upload, receipt).await?;
         match binding {
-            Binding::Bound(storage_id) => {
-                self.complete(session, upload, storage_id, "posted")?;
+            Answer::Value(bound) => {
+                self.complete(session, upload, Reservation::bound(bound)?, "posted")?;
                 Ok(tick)
             }
-            Binding::Refused(error) => {
+            Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();
                 let now_ms = session.clock.now_ms()?;
                 session.store.write(move |store| {
@@ -460,37 +514,20 @@ impl Uploads {
         }
     }
 
-    /// Binds the file `receipt` names to the reservation of the replica it was posted under. The
-    /// deployment refuses a binding only as `EMBEDDED_INVALID_ARGUMENT`; any other failure may
-    /// not recur.
+    /// Binds the file `receipt` names to the reservation of the replica it was posted under.
     async fn bind(
         session: &mut Session,
         pushes: &mut PushLane,
         upload: &PendingUpload,
         receipt: &UploadReceipt,
-    ) -> RemoteResult<(Binding, RemoteTick)> {
+    ) -> RemoteResult<(Answer, RemoteTick)> {
         let request = Upload {
             replica: &Self::replica(receipt.replica)?,
             pending: upload,
             runtime: &session.config.runtime,
         }
         .bind(&receipt.storage_id);
-        let (result, tick) = session
-            .mutation(pushes, protocol::push_function()?, request)
-            .await?;
-        let refused = matches!(
-            &result,
-            FunctionResult::ConvexError(error) if Self::code(&error.data) == Some("EMBEDDED_INVALID_ARGUMENT")
-        );
-        let FunctionResult::Value(bound) = result else {
-            let error = function_result_error(WIRE_ENDPOINT_PUSH, &result);
-            return if refused {
-                Ok((Binding::Refused(error), tick))
-            } else {
-                Err(error)
-            };
-        };
-        Ok((Binding::Bound(Reservation::bound(bound)?), tick))
+        Self::push(session, pushes, request).await
     }
 
     fn code(data: &Value) -> Option<&str> {
@@ -508,18 +545,29 @@ impl Uploads {
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
+    /// Pushes a reservation or a binding. The deployment refuses an upload only as
+    /// `EMBEDDED_INVALID_ARGUMENT`; any other failure may not recur.
     async fn push(
         session: &mut Session,
         pushes: &mut PushLane,
         args: ConvexArgs,
-    ) -> RemoteResult<(Value, RemoteTick)> {
+    ) -> RemoteResult<(Answer, RemoteTick)> {
         let (result, tick) = session
             .mutation(pushes, protocol::push_function()?, args)
             .await?;
+        let refused = matches!(
+            &result,
+            FunctionResult::ConvexError(error) if Self::code(&error.data) == Some("EMBEDDED_INVALID_ARGUMENT")
+        );
         let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
+            let error = function_result_error(WIRE_ENDPOINT_PUSH, &result);
+            return if refused {
+                Ok((Answer::Refused(error), tick))
+            } else {
+                Err(error)
+            };
         };
-        Ok((value, tick))
+        Ok((Answer::Value(value), tick))
     }
 
     /// Fails unless this stay still holds the upload claimed.

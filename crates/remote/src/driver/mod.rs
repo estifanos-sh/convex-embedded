@@ -45,7 +45,6 @@ use uploads::Uploads;
 /// Settled rows one turn reads to release, so a turn's store job stays bounded.
 const SETTLED_BATCH: usize = 256;
 
-const UPLOAD_DRAIN_LIMIT: usize = 4;
 const DOWNLOAD_DRAIN_LIMIT: usize = 4;
 
 /// The pull subscription a client publishes: the query `fn(args)` the server re-runs to

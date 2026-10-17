@@ -14,11 +14,13 @@
 //!   within its command bound), a field's share.
 //! - `queue` (7): one scheduled job leased and completed after `n` were, counted in the entries the
 //!   engine's scans step onto.
+//! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
+//!   as a drain holds those the deployment refused, counted in the entries stepped onto.
 
 use std::path::Path;
 
-use storage::{EmbeddedStore, Field, FieldAt, StorageError, Value};
-use storage::{ScheduledFunctionKind, ScheduledJob, ScheduledState};
+use storage::{EmbeddedStore, Field, FieldAt, FileStoreInput, StorageError, Value};
+use storage::{ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace};
 
 use super::deployment::{Deployment, Intent};
 use super::device::{schema, Device};
@@ -187,6 +189,58 @@ fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
     Ok(store.maintenance().steps() - before)
 }
 
+fn upload(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
+    let stage = store.stage().open()?;
+    store
+        .stage()
+        .append(stage.stage, format!("file {at}").as_bytes())?;
+    let time = i64::try_from(at).unwrap_or(i64::MAX);
+    store.file().write(
+        stage.stage,
+        FileStoreInput {
+            storage_id: format!("_storage|{at:032x}"),
+            content_type: None,
+            source: None,
+            sha256: None,
+            created_time: time,
+            updated_time: time,
+        },
+    )?;
+    Ok(())
+}
+
+fn claim(
+    store: &EmbeddedStore,
+    after: Option<UploadPlace>,
+) -> Result<Option<UploadPlace>, StorageError> {
+    Ok(store
+        .upload()
+        .lease()
+        .write(UploadLeaseWrite::Claimed { now_ms: 1, after })?
+        .map(|upload| upload.place()))
+}
+
+/// The entries the engine's scans step onto to claim the next upload after a walk claimed and
+/// holds the `n` before it.
+fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let store = EmbeddedStore::open(
+        &fresh(dir, &format!("scale-uploads-{n}")),
+        "selector",
+        "identity",
+    )?;
+    store.setup(&schema())?;
+    for at in 0..=n {
+        upload(&store, at)?;
+    }
+    let mut after = None;
+    for _ in 0..n {
+        after = claim(&store, after)?;
+    }
+    let before = store.maintenance().steps();
+    claim(&store, after)?;
+    Ok(store.maintenance().steps() - before)
+}
+
 /// One gate: its count at `n` and `10n` and whether it is flat, as the line `run.ts --race scale`
 /// reads (`gate` and its JSON).
 fn report(item: u8, name: &str, unit: &str, n: usize, small: u64, large: u64) -> bool {
@@ -249,6 +303,14 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         2_000,
         queue(dir, 2_000)?,
         queue(dir, 20_000)?,
+    );
+    flat &= report(
+        7,
+        "uploads",
+        "entries stepped",
+        2_000,
+        uploads(dir, 2_000)?,
+        uploads(dir, 20_000)?,
     );
     if flat {
         Ok(())

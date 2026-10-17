@@ -67,11 +67,35 @@ impl UploadReceipt {
     }
 }
 
+impl PendingUpload {
+    /// Where the upload stands in claim order.
+    #[must_use]
+    pub fn place(&self) -> UploadPlace {
+        UploadPlace {
+            unposted: self.receipt.is_none(),
+            created_time: self.created_time,
+            local_storage_id: self.local_storage_id.clone(),
+        }
+    }
+}
+
+/// An upload's place in claim order (one holding a receipt first, then by creation time and id),
+/// which a walk of the queue claims past.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadPlace {
+    pub(crate) unposted: bool,
+    pub(crate) created_time: i64,
+    pub(crate) local_storage_id: String,
+}
+
 /// Exact target states for an upload-lease lifecycle write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadLeaseWrite {
-    /// Claims the next pending upload, or one an ended stay claimed.
-    Claimed { now_ms: i64 },
+    /// Claims the next pending upload past `after`, or one an ended stay claimed.
+    Claimed {
+        now_ms: i64,
+        after: Option<UploadPlace>,
+    },
     Pending {
         local_storage_id: String,
         now_ms: i64,
