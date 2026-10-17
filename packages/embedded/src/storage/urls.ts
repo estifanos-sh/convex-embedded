@@ -1,4 +1,4 @@
-import type { BlobSurface, BlobUrlSurface } from "./types";
+import type { BlobSurface, BlobUrlSurface, FileMetadata } from "./types";
 
 /**
  * A file's local URL where the platform has object URLs (the browser, Node, Bun): a `blob:` URL
@@ -8,9 +8,9 @@ import type { BlobSurface, BlobUrlSurface } from "./types";
 export class ObjectUrls implements BlobUrlSurface {
   constructor(private readonly blobs: Pick<BlobSurface, "read">) {}
 
-  async write(key: string, contentType: string | undefined): Promise<string | undefined> {
+  async write(file: FileMetadata): Promise<string | undefined> {
     if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return undefined;
-    const blob = await this.blobs.read(key, contentType);
+    const blob = await this.blobs.read(file);
     return blob === undefined ? undefined : URL.createObjectURL(blob);
   }
 

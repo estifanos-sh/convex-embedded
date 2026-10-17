@@ -47,7 +47,7 @@ export interface Addon {
    * The call's reply: its bytes when answered on the calling thread, a promise of them, or the
    * ticket of the reply `settle`'s handler is handed once it settles.
    */
-  call(request: Uint8Array): Promise<Uint8Array> | Uint8Array | number;
+  call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> | Uint8Array | number;
   close(): Promise<void> | void;
   host(handler: (request: Uint8Array) => Promise<Uint8Array>): void;
   /** Installs the one function every reply answered by ticket reaches. */
@@ -93,14 +93,14 @@ export class AddonTransport {
     return new CallBinding(new AddonTransport(addon, calls, waiting));
   }
 
-  async call(request: Uint8Array): Promise<Uint8Array> {
-    const reply = this.addon.call(request);
+  async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
+    const reply = this.addon.call(request, tail);
     if (typeof reply !== "number") return reply;
     return new Promise((resolve) => this.waiting.set(reply, resolve));
   }
 
-  callSync(request: Uint8Array): Uint8Array {
-    const reply = this.addon.call(request);
+  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
+    const reply = this.addon.call(request, tail);
     if (typeof reply === "number" || reply instanceof Promise)
       throw new EmbeddedInvariantError("a synchronous store call was answered later");
     return reply;

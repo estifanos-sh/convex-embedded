@@ -42,6 +42,15 @@ export class Writer {
     return out.finish();
   }
 
+  /** `request` with `tail` after it, for a transport that carries a call as one buffer. */
+  static join(request: Uint8Array, tail: Uint8Array | undefined): Uint8Array {
+    if (tail === undefined) return request;
+    const joined = new Uint8Array(request.length + tail.length);
+    joined.set(request);
+    joined.set(tail, request.length);
+    return joined;
+  }
+
   /** An answer with nothing in it. */
   static done(): Uint8Array {
     return Uint8Array.of(0);

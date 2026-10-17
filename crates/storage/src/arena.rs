@@ -22,7 +22,8 @@ use crate::guarded::Guarded;
 /// less than half the time it took at 256 KiB, and a cleaning step copies at least one.
 pub(crate) const CHUNK: usize = 1024 * 1024;
 /// A record's checksum, before its payload.
-const HEADER: u64 = 4;
+const SUM: usize = 4;
+const HEADER: u64 = SUM as u64;
 /// The bytes a whole chunk's record spans.
 const STRIDE: u64 = HEADER + CHUNK as u64;
 
@@ -178,16 +179,62 @@ impl Arenas {
         })?;
         scratch.resize(len, 0);
         let read = self.files[usize::from(arena)].read(at, &mut scratch)?;
-        let (sum, payload) = scratch.split_at(4);
-        let held = <[u8; 4]>::try_from(sum).map(u32::from_le_bytes).ok();
-        if read != len || held != Some(lsm::checksum(payload)) {
-            return Err(lsm::Error::Corrupt {
-                what: "a file record",
-                detail: format!("its checksum at {at} does not hold"),
+        if !Self::holds(&scratch, read) {
+            return Err(Self::corrupt(at));
+        }
+        visit(&scratch[SUM..]);
+        Ok(())
+    }
+
+    /// Appends the `len` bytes of the record at `at` of `arena` to `out`, once its checksum
+    /// holds, read in place: the checksum lands in the four bytes `out` ends with, which are held
+    /// aside meanwhile, so the payload is never copied. An `out` shorter than that is read
+    /// through the scratch buffer.
+    pub(crate) fn read_into(
+        &self,
+        arena: u8,
+        at: u64,
+        len: u64,
+        out: &mut Vec<u8>,
+    ) -> Result<(), lsm::Error> {
+        let start = out.len();
+        if start < SUM {
+            return self.read(arena, at, len, &mut |payload| {
+                out.extend_from_slice(payload);
             });
         }
-        visit(payload);
+        let len = usize::try_from(len).map_err(|_| lsm::Error::Corrupt {
+            what: "a file record",
+            detail: "it is longer than memory".to_owned(),
+        })?;
+        let mut held = [0; SUM];
+        held.copy_from_slice(&out[start - SUM..start]);
+        out.resize(start + len, 0);
+        let record = &mut out[start - SUM..];
+        let read = self.files[usize::from(arena)].read(at, record)?;
+        let holds = Self::holds(record, read);
+        record[..SUM].copy_from_slice(&held);
+        if !holds {
+            out.truncate(start);
+            return Err(Self::corrupt(at));
+        }
         Ok(())
+    }
+
+    /// Whether `record`, `read` bytes of which the file gave, is whole and its checksum holds.
+    fn holds(record: &[u8], read: usize) -> bool {
+        let (sum, payload) = record.split_at(SUM);
+        let held = <[u8; 4]>::try_from(sum).map(u32::from_le_bytes).ok();
+        read == record.len() && held == Some(lsm::checksum(payload))
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn corrupt(at: u64) -> lsm::Error {
+        lsm::Error::Corrupt {
+            what: "a file record",
+            detail: format!("its checksum at {at} does not hold"),
+        }
     }
 
     /// Orders every record appended to `arena` before every later write, on any file: a commit

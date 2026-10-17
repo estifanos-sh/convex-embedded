@@ -1,4 +1,4 @@
-import type { BlobUrlSurface } from "../storage/types";
+import type { BlobUrlSurface, FileMetadata } from "../storage/types";
 
 /**
  * The local URLs `getUrl` handed out, by the local file each names. A URL keeps a whole copy of
@@ -22,22 +22,19 @@ export class Objects {
   }
 
   /**
-   * The URL of `local`, minted once however many callers ask at once, held by `lease` before it
-   * is returned, or kept for good when there is none. `undefined` when the store holds no bytes
-   * or the host has no local URL to give.
+   * The URL of the stored `file`, minted once however many callers ask at once, held by `lease`
+   * before it is returned, or kept for good when there is none. `undefined` when the store holds
+   * no bytes or the host has no local URL to give.
    */
-  async open(
-    local: string,
-    contentType: string | undefined,
-    lease: Lease | undefined,
-  ): Promise<string | undefined> {
+  async open(file: FileMetadata, lease: Lease | undefined): Promise<string | undefined> {
+    const local = file.storageId;
     if (lease === undefined) this.pinned.add(local);
     else lease.take(local);
     const held = this.urls.get(local);
     if (held !== undefined) return held;
     let minting = this.minting.get(local);
     if (minting === undefined) {
-      minting = this.minted.write(local, contentType).then((url) => {
+      minting = this.minted.write(file).then((url) => {
         this.minting.delete(local);
         if (url === undefined) return undefined;
         // Every holder let go, or the file went, while it was minted: no one would give it up.

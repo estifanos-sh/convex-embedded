@@ -44,16 +44,25 @@ impl Store {
     /// One call of the table, answered by its encoded reply when it settles on this thread, else
     /// by the ticket its reply reaches the function `settle` installed under: a store job on the
     /// storage lane, or the replication client's call once it settles.
-    #[napi(ts_return_type = "Uint8Array | number")]
-    pub fn call(&self, request: Uint8Array) -> napi::Result<Answer> {
-        match binding::route(&request) {
-            Some(Mode::Lane) => Ok(Either::B(self.lane.run(request.to_vec())?)),
-            Some(Mode::Sync) => Ok(reply(binding::run(&*self.lane.store()?, &request))),
-            Some(Mode::Behind) => Ok(match self.lane.behind(&request)? {
+    ///
+    /// A call whose last argument is bytes hands them apart as `tail`, which follows `request`.
+    #[napi(
+        ts_args_type = "request: Uint8Array, tail?: Uint8Array",
+        ts_return_type = "Uint8Array | number"
+    )]
+    pub fn call(&self, request: Uint8Array, tail: Option<Uint8Array>) -> napi::Result<Answer> {
+        let joined = tail.map(|tail| [&*request, &*tail].concat());
+        let bytes = joined.as_deref().unwrap_or(&request);
+        match binding::route(bytes) {
+            Some(Mode::Lane) => Ok(Either::B(
+                self.lane.run(joined.unwrap_or_else(|| request.to_vec()))?,
+            )),
+            Some(Mode::Sync) => Ok(reply(binding::run(&*self.lane.store()?, bytes))),
+            Some(Mode::Behind) => Ok(match self.lane.behind(bytes)? {
                 Either::A(answered) => Either::A(Uint8Array::from(answered)),
                 Either::B(ticket) => Either::B(ticket),
             }),
-            Some(Mode::Remote) => self.remote_call(&request),
+            Some(Mode::Remote) => self.remote_call(bytes),
             None => Ok(reply(Reply::refused(binding::Refusal::operation()))),
         }
     }

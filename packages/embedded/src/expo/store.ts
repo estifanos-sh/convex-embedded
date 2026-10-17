@@ -9,6 +9,7 @@ import {
   type Transport,
 } from "../storage/call";
 import type { Host } from "../storage/host";
+import { Writer } from "../lib/writer";
 import type { NativeReply, NativeStoreObject } from "./runtime";
 
 /** The mobile bridge as a call transport: one encoded call in, its encoded reply out. */
@@ -17,14 +18,14 @@ class ExpoTransport implements Transport {
 
   constructor(private readonly native: NativeStoreObject) {}
 
-  call(request: Uint8Array): Promise<Uint8Array> {
+  call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
     this.open();
-    return this.native.call(request).then(reply);
+    return this.native.call(Writer.join(request, tail)).then(reply);
   }
 
-  callSync(request: Uint8Array): Uint8Array {
+  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
     this.open();
-    return reply(this.native.callSync(request));
+    return reply(this.native.callSync(Writer.join(request, tail)));
   }
 
   async close(): Promise<void> {

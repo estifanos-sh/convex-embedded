@@ -4,10 +4,15 @@ import type { Value as ConvexValue } from "convex/values";
 import { Reader } from "../lib/reader";
 import { Writer } from "../lib/writer";
 
-/** How a call reaches an artifact: its encoded request, answered by its encoded reply. */
+/**
+ * How a call reaches an artifact: its encoded request, answered by its encoded reply. A call
+ * whose last argument is bytes ends its request at their length and hands them apart as `tail`,
+ * which follows the request on the wire: the transport moves them once, into wherever the
+ * artifact reads the call, rather than into the request first.
+ */
 export interface Transport {
-  call(request: Uint8Array): Promise<Uint8Array>;
-  callSync(request: Uint8Array): Uint8Array;
+  call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array>;
+  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array;
   close(): Promise<void>;
 }
 
@@ -2316,7 +2321,7 @@ function requestFileStage(out: Writer): void {
 function requestFileAppend(out: Writer, stage: number, piece: Uint8Array): void {
   out.u32(58);
   out.i64(stage);
-  out.bytes(piece);
+  out.count(piece.length);
 }
 function requestFileDiscard(out: Writer, stage: number): void {
   out.u32(59);
@@ -2430,7 +2435,7 @@ function requestRemoteNext(out: Writer): void {
 function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
   out.u32(83);
   out.u32(id);
-  out.bytes(reply);
+  out.count(reply.length);
 }
 function requestRemoteFrame(out: Writer, message: string): void {
   out.u32(84);
@@ -2982,7 +2987,7 @@ class FileCalls implements NativeFile {
   async append(stage: number, piece: Uint8Array): Promise<void> {
     const out = new Writer();
     requestFileAppend(out, stage, piece);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
+    return Reader.reply(await this.transport.call(out.finish(), piece), () => undefined);
   }
   async discard(stage: number): Promise<void> {
     const out = new Writer();
@@ -3185,7 +3190,7 @@ class RemoteCalls implements NativeRemote {
   async answer(id: number, reply: Uint8Array): Promise<void> {
     const out = new Writer();
     requestRemoteAnswer(out, id, reply);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
+    return Reader.reply(await this.transport.call(out.finish(), reply), () => undefined);
   }
   async frame(message: string): Promise<boolean> {
     const out = new Writer();

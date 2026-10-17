@@ -134,10 +134,16 @@ export class WasmInstance {
     );
   }
 
-  /** A block in linear memory holding `bytes`, handed to the call that takes it. */
-  put(bytes: Uint8Array): number {
-    const block = this.exports.binding_alloc(bytes.length);
-    this.view(block + bytes.length).set(bytes, block);
+  /**
+   * A block in linear memory holding `bytes` and then `tail`, handed to the call that takes it.
+   * Every byte of the block is written here: the module hands it out uninitialized.
+   */
+  put(bytes: Uint8Array, tail?: Uint8Array): number {
+    const length = bytes.length + (tail?.length ?? 0);
+    const block = this.exports.binding_alloc(length);
+    const heap = this.view(block + length);
+    heap.set(bytes, block);
+    if (tail !== undefined) heap.set(tail, block + bytes.length);
     return block;
   }
 

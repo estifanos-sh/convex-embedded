@@ -1,5 +1,5 @@
 import { owned } from "./file";
-import type { BlobSurface, BlobUrlSurface, FileStage, FileSurface } from "./types";
+import type { BlobSurface, BlobUrlSurface, FileMetadata, FileStage, FileSurface } from "./types";
 import { ObjectUrls } from "./urls";
 
 /**
@@ -33,10 +33,7 @@ export class WebBlobs implements BlobSurface {
     }
   }
 
-  async read(key: string, contentType: string | undefined): Promise<Blob | undefined> {
-    const metadata = await this.file.read(key);
-    if (metadata === undefined) return undefined;
-    const { sha256 } = metadata;
+  async read({ sha256, contentType }: FileMetadata): Promise<Blob | undefined> {
     let blob = this.shared.get(sha256)?.deref();
     if (blob === undefined) {
       let reading = this.reading.get(sha256);

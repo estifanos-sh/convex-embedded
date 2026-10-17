@@ -34,10 +34,11 @@ export class WasmAddon implements Addon {
     return new WasmAddon(instance, handle);
   }
 
-  call(request: Uint8Array): Promise<Uint8Array> | Uint8Array {
+  call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> | Uint8Array {
     const { instance } = this;
+    const length = request.length + (tail?.length ?? 0);
     return instance.reply(
-      instance.exports.store_call(this.handle, instance.put(request), request.length),
+      instance.exports.store_call(this.handle, instance.put(request, tail), length),
     );
   }
 

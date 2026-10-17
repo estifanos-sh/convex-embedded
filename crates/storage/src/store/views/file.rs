@@ -74,18 +74,53 @@ impl File<'_> {
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, StorageError> {
         self.store.read(|txn| {
-            let Some(body) = txn.driver.keys(&mut |keys| keys.body_read(content))? else {
-                return Ok(false);
-            };
-            let Some(at) = body.runs.at(index) else {
+            let Some((arena, at, len)) = Self::record(txn, content, index)? else {
                 return Ok(false);
             };
             txn.driver
                 .arenas()
-                .read(body.arena, at, Arenas::chunk(body.size, index), visit)
+                .read(arena, at, len, visit)
                 .map_err(|error| txn.driver.failed(error))?;
             Ok(true)
         })
+    }
+
+    /// Appends chunk `index` of `content` to `out`, read in place once its record's checksum
+    /// holds, after `head` has written what goes before it for its length; `false` once the
+    /// bytes are gone, as [`Self::chunk`] answers.
+    pub fn read_chunk(
+        &self,
+        content: u64,
+        index: u32,
+        out: &mut Vec<u8>,
+        head: &mut dyn FnMut(&mut Vec<u8>, usize),
+    ) -> Result<bool, StorageError> {
+        self.store.read(|txn| {
+            let Some((arena, at, len)) = Self::record(txn, content, index)? else {
+                return Ok(false);
+            };
+            head(out, usize::try_from(len).unwrap_or(usize::MAX));
+            txn.driver
+                .arenas()
+                .read_into(arena, at, len, out)
+                .map_err(|error| txn.driver.failed(error))?;
+            Ok(true)
+        })
+    }
+
+    /// Where chunk `index` of `content` lies: its arena, its record's offset and its length.
+    fn record(
+        txn: &crate::store::Txn<'_>,
+        content: u64,
+        index: u32,
+    ) -> Result<Option<(u8, u64, u64)>, StorageError> {
+        let Some(body) = txn.driver.keys(&mut |keys| keys.body_read(content))? else {
+            return Ok(None);
+        };
+        Ok(body
+            .runs
+            .at(index)
+            .map(|at| (body.arena, at, Arenas::chunk(body.size, index))))
     }
 
     /// Stores the file whose bytes `stage` holds: one commit publishes them with the file's

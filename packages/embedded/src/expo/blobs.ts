@@ -3,7 +3,7 @@ import { has } from "react-native/Libraries/Blob/BlobRegistry";
 import { EmbeddedInadmissibleError, EmbeddedInvalidArgumentError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 import { getWallTime } from "../lib/time";
-import type { BlobSurface, FileStage } from "../storage/types";
+import type { BlobSurface, FileMetadata, FileStage } from "../storage/types";
 import type { NativeStoreObject } from "./runtime";
 import { ExpoUrls } from "./urls";
 
@@ -61,7 +61,7 @@ export class ExpoBlobs implements BlobSurface {
       throw new EmbeddedInadmissibleError("limitExceeded", { message: refused });
   }
 
-  async read(key: string, contentType: string | undefined): Promise<Blob | undefined> {
+  async read({ storageId: key, contentType }: FileMetadata): Promise<Blob | undefined> {
     const type = contentType ?? "";
     const shared = this.share(key, type);
     if (shared !== undefined) return shared;

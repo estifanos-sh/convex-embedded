@@ -61,10 +61,15 @@ class TypeScript:
         "records": "input.bytes()",
     }
     TRANSPORT: ClassVar[str] = """
-/** How a call reaches an artifact: its encoded request, answered by its encoded reply. */
+/**
+ * How a call reaches an artifact: its encoded request, answered by its encoded reply. A call
+ * whose last argument is bytes ends its request at their length and hands them apart as `tail`,
+ * which follows the request on the wire: the transport moves them once, into wherever the
+ * artifact reads the call, rather than into the request first.
+ */
 export interface Transport {
-  call(request: Uint8Array): Promise<Uint8Array>;
-  callSync(request: Uint8Array): Uint8Array;
+  call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array>;
+  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array;
   close(): Promise<void>;
 }
 """
@@ -278,13 +283,27 @@ export class HostCalls {
         value = "void" if operation.returns is None else self.type(operation.returns)
         return value if operation.mode == "sync" else f"Promise<{value}>"
 
+    @staticmethod
+    def tail(operation: Operation) -> str | None:
+        """Return the last argument when it is bytes, which the call hands its transport apart."""
+        if not operation.args:
+            return None
+        name, expression = operation.args[-1]
+        return name if expression.kind == "scalar" and expression.name == "bytes" else None
+
     def requests(self) -> str:
-        """Return one function per operation writing its number and its arguments."""
+        """Return one function per operation writing its number and its arguments.
+
+        A tail is written as its length alone: its bytes follow the request on the wire.
+        """
         return "".join(
             f"function request{self.pascal(op.path)}"
             f"({', '.join(['out: Writer', *self.parameters(op.args)])}): void {{\n"
             f"out.u32({number});\n"
-            + "\n".join(self.write(e, name) for name, e in op.args)
+            + "\n".join(
+                f"out.count({name}.length);" if name == self.tail(op) else self.write(e, name)
+                for name, e in op.args
+            )
             + "\n}\n"
             for number, op in enumerate(self.binding.operations)
         )
@@ -298,10 +317,12 @@ export class HostCalls {
         )
         sync = operation.mode == "sync"
         reply = "this.transport.callSync" if sync else "await this.transport.call"
+        tail = self.tail(operation)
+        request = "out.finish()" if tail is None else f"out.finish(), {tail}"
         return (
             f"{'' if sync else 'async '}{self.signature(operation)}: {self.returns(operation)} {{\n"
             f"const out = new Writer();\nrequest{self.pascal(operation.path)}({names});\n"
-            f"return Reader.reply({reply}(out.finish()), {read});\n}}\n"
+            f"return Reader.reply({reply}({request}), {read});\n}}\n"
         )
 
     def receivers(self) -> dict[str, list[Operation]]:

@@ -7,10 +7,11 @@
 
 use binding::Message;
 
-/// A block of `len` bytes for the host to write a request into.
+/// A block of `len` bytes for the host to write a request into, left unfilled: the host writes
+/// every byte of it before it hands it to a call ([`request`]).
 #[unsafe(no_mangle)]
 pub extern "C" fn binding_alloc(len: usize) -> *mut u8 {
-    Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>()
+    Box::into_raw(Box::<[u8]>::new_uninit_slice(len)).cast::<u8>()
 }
 
 /// Releases a reply.
@@ -39,12 +40,14 @@ pub unsafe extern "C" fn binding_release(reply: *mut u8) {
 ///
 /// # Safety
 ///
-/// `request` and `len` must name a block `binding_alloc` returned, handed over once.
+/// `request` and `len` must name a block `binding_alloc` returned, every byte of it written by the
+/// host, handed over once.
 pub(crate) unsafe fn request(request: *mut u8, len: usize) -> Box<[u8]> {
     if request.is_null() {
         return Box::default();
     }
-    // SAFETY: the block was leaked by `binding_alloc` at exactly this length.
+    // SAFETY: the block was leaked by `binding_alloc` at exactly this length, and the host wrote
+    // every byte of it, so it is a whole initialized `[u8]`.
     unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(request, len)) }
 }
 

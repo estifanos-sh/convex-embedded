@@ -9,9 +9,9 @@ use crate::{
     Failure, FieldPlace, FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler,
     IdMapping, IdentityState, MaintenanceStep, MaintenanceWake, MigrationCandidate, MigrationStep,
     MutationCall, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
-    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultField, ResultMember,
-    ResultRow, ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
-    WriteBatch,
+    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, Reply, ResultEntry, ResultField,
+    ResultMember, ResultRow, ResultSince, Row, Scalar, ScheduledJob, Schema, SearchRanked,
+    SearchSpec, Walk, WriteBatch,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -1318,10 +1318,11 @@ impl Handler for EmbeddedStore {
         &self,
         content_id: i64,
         index: u32,
-        bytes: &mut dyn FnMut(&[u8]),
-    ) -> Result<(), Failure> {
-        self.file().chunk(content(content_id)?, index, bytes)?;
-        Ok(())
+        reply: &mut Vec<u8>,
+    ) -> Result<bool, Failure> {
+        Ok(self
+            .file()
+            .read_chunk(content(content_id)?, index, reply, &mut Reply::head)?)
     }
 
     fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure> {

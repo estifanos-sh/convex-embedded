@@ -142,13 +142,13 @@ impl Reply {
         out
     }
 
-    /// The reply that answers `bytes`, written once.
-    #[must_use]
-    pub fn some(bytes: &[u8]) -> Vec<u8> {
-        let mut out = Self::ok(1 + Writer::width(bytes.len() as u64) + bytes.len());
-        out.byte(1);
-        out.bytes(bytes);
-        out.finish()
+    /// Writes into `out` the head of the reply that answers `len` bytes, keeping room for them:
+    /// its caller reads them in after it, where they stay.
+    pub fn head(out: &mut Vec<u8>, len: usize) {
+        let mut head = Self::ok(1 + Writer::width(len as u64) + len);
+        head.byte(1);
+        head.count(len);
+        *out = head.finish();
     }
 
     /// The reply that answers no bytes.

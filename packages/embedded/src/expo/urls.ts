@@ -1,4 +1,4 @@
-import type { BlobUrlSurface } from "../storage/types";
+import type { BlobUrlSurface, FileMetadata } from "../storage/types";
 import type { NativeStoreObject } from "./runtime";
 
 /**
@@ -10,8 +10,8 @@ import type { NativeStoreObject } from "./runtime";
 export class ExpoUrls implements BlobUrlSurface {
   constructor(private readonly native: NativeStoreObject) {}
 
-  async write(key: string, contentType: string | undefined): Promise<string | undefined> {
-    return (await this.native.exportFile(key, contentType ?? null)) ?? undefined;
+  async write({ storageId, contentType }: FileMetadata): Promise<string | undefined> {
+    return (await this.native.exportFile(storageId, contentType ?? null)) ?? undefined;
   }
 
   delete(url: string): void {

@@ -357,8 +357,9 @@ class Rust:
     def streamed(operation: Operation) -> bool:
         """Whether a store operation answers bytes or nothing.
 
-        Its handler hands them to a sink that writes them straight into the reply, so they are
-        copied once, from where the store reads them.
+        Its handler writes its whole reply into the buffer it is handed, the head
+        (`Reply::head`) and then the bytes, read in place where they land, so they are never
+        copied; it answers whether there were any.
         """
         returns = operation.returns
         return (
@@ -376,8 +377,8 @@ class Rust:
         )
         if not awaited and self.streamed(operation):
             return (
-                f"fn {self.snake(operation.path)}(&self{args}, bytes: &mut dyn FnMut(&[u8])) "
-                "-> Result<(), Failure>"
+                f"fn {self.snake(operation.path)}(&self{args}, reply: &mut Vec<u8>) "
+                "-> Result<bool, Failure>"
             )
         returns = "()" if operation.returns is None else self.type(operation.returns)
         result = f"Result<{returns}, Failure>"
@@ -415,12 +416,12 @@ class Rust:
             f"{reads}    input.finish()?;\n"
         )
         if self.streamed(operation):
-            sink = "&mut |bytes| {\n        reply = Some(Reply::some(bytes));\n    }"
             return (
-                f"{head}    let mut reply = None;\n"
-                f"    let answered = handler.{self.snake(operation.path)}({names}, {sink});\n"
+                f"{head}    let mut reply = Vec::new();\n"
+                f"    let answered = handler.{self.snake(operation.path)}({names}, &mut reply);\n"
                 "    Ok(match answered {\n"
-                "        Ok(()) => reply.unwrap_or_else(Reply::none).into(),\n"
+                "        Ok(true) => reply.into(),\n"
+                "        Ok(false) => Reply::none().into(),\n"
                 "        Err(failure) => Reply::failed(failure).into(),\n    })\n}\n\n"
             )
         call = f"handler.{self.snake(operation.path)}({names})"

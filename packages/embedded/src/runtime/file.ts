@@ -45,7 +45,7 @@ export class FileReader {
       this.core.objects.delete(local);
       return null;
     }
-    const url = await this.core.objects.open(local, metadata.contentType, this.tracker?.lease);
+    const url = await this.core.objects.open(metadata, this.tracker?.lease);
     return url ?? null;
   }
 
@@ -75,7 +75,7 @@ export class FileReader {
     const local = await this.local(storageId);
     const metadata = await this.metadata(local);
     if (metadata === undefined) return null;
-    return (await this.service.blob.read(local, metadata.contentType)) ?? null;
+    return (await this.service.blob.read(metadata)) ?? null;
   }
 
   /**
