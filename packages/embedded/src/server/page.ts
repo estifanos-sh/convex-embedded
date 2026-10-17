@@ -486,7 +486,9 @@ export class Page {
    * before the span) bounds nothing: the span is held by its count. A span longer than `budget`
    * pieces holds `budget` of them and leaves the rest as one pending page, owing what is left of
    * the count. Each row is read at most twice, but for the run read again to the pin's row, and
-   * no run starts before the span does, so a tiling costs what it covers.
+   * no run starts before the span does, so a tiling costs what it covers. A span whose end is
+   * pinned is run once to its end, as Convex runs a page with its `endCursor` again, and tiled only
+   * when that run holds more rows than one piece does.
    */
   private async tile(
     ctx: Reader,
@@ -512,6 +514,11 @@ export class Page {
     budget: number,
     pin: Boundary | undefined,
   ): Promise<Array<Tiled | { input: PageInput }>> {
+    if (span.end !== undefined && rows === undefined && pin === undefined) {
+      const run = await this.run(ctx, span, undefined);
+      if (run.refused === undefined && run.count <= 2 * PAGE_ROWS)
+        return [{ span, run, endCursor: span.end.endCursor }];
+    }
     const runs: Array<{ span: Span; run: Run }> = [];
     let at: Span = { ...span, end: undefined };
     let left = rows;
