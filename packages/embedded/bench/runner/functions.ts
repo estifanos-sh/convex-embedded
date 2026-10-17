@@ -12,6 +12,8 @@ export interface Window {
 
 interface Stats {
   count: number;
+  /** The completions Convex answered from its query cache, which ran nothing. */
+  cached: number;
   occ: number;
   occExhausted: number;
   totalMs: number;
@@ -143,6 +145,7 @@ export class Functions {
       round(usage.reduce((sum, each) => sum + Number(each[key] ?? 0), 0) / events.length);
     return {
       count: events.length,
+      cached: events.filter((event) => event.cachedResult === true).length,
       occ: events.filter((event) => event.occInfo).length,
       occExhausted: events.filter((event) => event.occInfo && !event.willRetry).length,
       totalMs: round(times.reduce((sum, time) => sum + time, 0)),
@@ -230,6 +233,7 @@ export class Functions {
         window.name,
         name,
         String(stat.count),
+        String(stat.cached),
         Table.number(stat.totalMs),
         stat.p50Ms.toFixed(1),
         stat.userP50Ms.toFixed(1),
@@ -238,10 +242,21 @@ export class Functions {
       ]),
     );
     return new Table(
-      ["workload", "function", "runs", "total ms", "p50 ms", "own p50", "reads", "writes"],
+      [
+        "workload",
+        "function",
+        "runs",
+        "cached",
+        "total ms",
+        "p50 ms",
+        "own p50",
+        "reads",
+        "writes",
+      ],
       rows,
-      "Backend executions over each timed part (reads and writes: documents per run)",
-      [2, 3, 4, 5, 6, 7],
+      "Backend executions over each timed part (cached: of the runs, answered from Convex's " +
+        "query cache; reads and writes: documents per run)",
+      [2, 3, 4, 5, 6, 7, 8],
     );
   }
 
@@ -350,13 +365,15 @@ export class Verdicts {
       const window = this.window(name);
       const keystrokes = Number(records(report.rows)[0]?.ops ?? 0);
       let calls = 0;
+      let cached = 0;
       let documents = 0;
       let conflicts = "-";
       let nearest = "-";
       if (window !== undefined) {
         for (const [fn, stat] of this.functions.functions(window)) {
           if (fn.includes("/")) continue;
-          calls += stat.count;
+          calls += stat.count - stat.cached;
+          cached += stat.cached;
           documents += stat.count * (stat.databaseReadDocuments + stat.databaseWriteDocuments);
         }
         const pairs = this.functions.conflicts(window);
@@ -372,6 +389,7 @@ export class Verdicts {
         ms(visible.p50),
         ms(visible.p99),
         (keystrokes ? calls / keystrokes : 0).toFixed(1),
+        (keystrokes ? cached / keystrokes : 0).toFixed(1),
         (keystrokes ? documents / keystrokes : 0).toFixed(1),
         conflicts,
         nearest,
@@ -383,7 +401,7 @@ export class Verdicts {
         String(devices.filter((device) => !device.idle).length),
       ];
     });
-    for (const name of this.silent) rows.push([name, "red", ...Array<string>(12).fill("-")]);
+    for (const name of this.silent) rows.push([name, "red", ...Array<string>(13).fill("-")]);
     return new Table(
       [
         "check",
@@ -391,6 +409,7 @@ export class Verdicts {
         "visible p50",
         "p99",
         "calls/key",
+        "cached/key",
         "docs/key",
         "occ",
         "limit",
@@ -402,10 +421,11 @@ export class Verdicts {
         "busy",
       ],
       rows,
-      "Product checks (occ: write conflicts/mutations failed after their retries; limit: the " +
+      "Product checks (calls/key: calls that ran, cached/key: query results Convex's cache " +
+        "answered; occ: write conflicts/mutations failed after their retries; limit: the " +
         "nearest a transaction came to one; heads and rejected: happened/intended; cascade: " +
         "unintended Heads and rejections, and their share of records; parted and busy: devices)",
-      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+      [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
     );
   }
 }

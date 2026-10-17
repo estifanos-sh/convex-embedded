@@ -249,7 +249,7 @@ after-image it showed, the Heads and rejections are exactly the intended ones, n
 and every device went idle; the field's root is not one the product exposes. Every wait on the
 product is bounded by `EMBEDDED_CHECKS_SETTLE_MS` (60 s) and the run by `EMBEDDED_BENCH_GUARD_MS`,
 so a red check is a counted result: the rest still run, a table shows each verdict with the calls
-and documents per keystroke from the backend's completions, its write conflicts and the nearest it
-came to a limit, and `run.ts` fails naming the red ones. The bench lives in
+that ran and documents per keystroke from the backend's completions (beside them the query results
+Convex's cache answered, which run nothing), its write conflicts and the nearest it came to a limit, and `run.ts` fails naming the red ones. The bench lives in
 `packages/embedded/bench` with its own `bench/vite.config.ts`; vitest and Playwright remain in the
 workspace for it alone.
