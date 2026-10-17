@@ -1,7 +1,5 @@
 import { EmbeddedError, EmbeddedInvariantError, StorageUnavailableError } from "../lib/error";
-import { Retry } from "../lib/retry";
 import { record } from "../lib/record";
-import { getTimerTime } from "../lib/time";
 import type { Attributes } from "../runtime/trace";
 
 interface SyncAccessHandle {
@@ -50,7 +48,8 @@ const STORE_SUFFIXES = [
 export type OpfsDebug = (phase: string, attributes?: Attributes) => void;
 export type OpfsRoot = () => Promise<DirectoryHandle>;
 
-const RETRYABLE_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
+/** The refusals of a file another context holds, which no other mode of asking avoids. */
+const HELD_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
   "InvalidStateError",
   "NoModificationAllowedError",
   "UnknownError",
@@ -113,7 +112,7 @@ export class Opfs {
     const paths = suffixes.map((suffix) => `${path}${suffix}`).filter((at) => !this.byPath.has(at));
     const root = await this.root();
     const acquired = await Promise.allSettled(
-      paths.map(async (at) => ({ path: at, sync: await this.acquire(root, at) })),
+      paths.map(async (at) => ({ path: at, sync: await exclusive(await fileHandle(root, at)) })),
     );
     const failure = acquired.find((result) => result.status === "rejected");
     if (failure !== undefined) {
@@ -213,40 +212,6 @@ export class Opfs {
     if (sync === undefined) throw new EmbeddedInvariantError(`unknown OPFS file handle: ${handle}`);
     return sync;
   }
-
-  /**
-   * Takes the file's exclusive handle, retrying a refusal another context's hold or a reclaim
-   * explains, each wait twice the last up to a cap, until it is granted. The storage lock that
-   * fenced the last holder is already granted here; what is left is a dying worker's handles,
-   * which the browser closes after releasing its locks and with no event, so this is a retry
-   * whose outcome never depends on how long it waited.
-   */
-  private async acquire(root: DirectoryHandle, path: string): Promise<SyncAccessHandle> {
-    const startedAt = getTimerTime();
-    const retry = new Retry(10, 250);
-    for (let attempt = 0; ; attempt += 1) {
-      try {
-        const sync = await exclusive(await fileHandle(root, path));
-        if (attempt > 0) {
-          this.debug?.("degraded", {
-            kind: "opfs-acquire-reclaimed",
-            attempt,
-            waited_ms: getTimerTime() - startedAt,
-          });
-        }
-        return sync;
-      } catch (error) {
-        if (!RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
-        const delay = retry.fail();
-        this.debug?.("degraded", {
-          kind: "opfs-acquire-retry",
-          attempt,
-          waited_ms: getTimerTime() - startedAt,
-        });
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    }
-  }
 }
 
 async function navigatorRoot(): Promise<DirectoryHandle> {
@@ -284,7 +249,7 @@ async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
   try {
     return await file.createSyncAccessHandle({ mode: "readwrite" });
   } catch (error) {
-    if (RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
+    if (HELD_ACCESS_HANDLE.has(errorName(error))) throw error;
     return file.createSyncAccessHandle();
   }
 }

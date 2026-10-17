@@ -74,9 +74,10 @@ existing one fits, a paid service or credential, or shared infrastructure goes t
    state, and every wait ends when its event arrives: a reply, a socket's close or error, an
    `online`, `offline` or visibility change, a lock grant or release, a worker or port message, a
    store completion. No timeouts, polls, probes, grace periods or zero-delay yields; Convex's own
-   client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on. A
-   timer is kept only where no event exists (a job's own scheduled time, a silent socket, a
-   restart while the deployment is down), and says so.
+   client (`BaseConvexClient`, `WebSocketManager`) is the reference for what a wait ends on.
+   Exactly three clocks remain, each Convex's own and on its constants: the reconnect backoff
+   while the network is up and the deployment unreachable, a wake at a scheduled job's own time,
+   and the 60 s inactivity close of a silent socket.
 4. **Reads are deterministic.** Online, an answer is the deployment's copy, loading (`undefined`)
    until it lands; offline, the store is the device's whole truth. A page appears whole, a list is
    the in-order prefix of loaded pages, and nothing renders a stand-in that later swaps. A field
