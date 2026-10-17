@@ -585,9 +585,7 @@ export const queued = internalQuery({
   handler: async (ctx, { limit, after }) => {
     const placing = new Set<string>(after);
     const fields = new Map<string, Id<"queue">[]>();
-    let read = 0;
-    for await (const entry of ctx.db.query("queue")) {
-      if (++read > LIMITS.sequencerListing) break;
+    for (const entry of await ctx.db.query("queue").take(LIMITS.sequencerListing)) {
       if (placing.has(entry._id)) continue;
       const ids = fields.get(entry.field) ?? [];
       fields.set(entry.field, ids);

@@ -197,7 +197,9 @@ export class Meter {
   /**
    * How many documents the next range may take, up to `want`, past {@link STEP}; 0 once spent. A
    * component cannot bound a read by bytes (`paginate`, the one read that takes
-   * `maximumBytesRead`, is refused outside the app as `PaginationUnsupportedInComponents`), so a
+   * `maximumBytesRead`, is refused outside the app as `PaginationUnsupportedInComponents` by every
+   * released backend through `precompiled-2026-10-10-72ce13c`; convex-backend lifts that, and a
+   * mutation's one-`paginate` rule, in `d7402d6a5` and `8449d41da`), so a
    * range takes only as many documents as fit what is left were each as large as a document may
    * be, read and then written; the range itself costs one index range.
    */
