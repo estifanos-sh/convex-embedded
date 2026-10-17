@@ -6,7 +6,7 @@ import { linearSizes } from "../../../packages/embedded/bench/linear/sizes";
 import { Reconnect } from "./reconnect";
 import { DeviceSubject } from "./subject";
 
-/** The prefix of every line the run logs, which `tool demo diagnose` reads off the device's log. */
+/** The prefix of every line the run logs, which `diagnose.ts` reads off the device's log. */
 export const MARK = "convex-embedded-diagnostics";
 
 const SEED = 20260924;
@@ -42,7 +42,7 @@ export async function run(): Promise<void> {
       usage: () => Promise.resolve(0),
     },
     500,
-    // The build inlines these from the `EMBEDDED_LINEAR_*` sizes `tool demo diagnose` was given.
+    // The build inlines these from the `EMBEDDED_LINEAR_*` sizes `diagnose.ts` was given.
     linearSizes({
       EMBEDDED_LINEAR_KEYSTROKES: process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_KEYSTROKES,
       EMBEDDED_LINEAR_ITEMS: process.env.EXPO_PUBLIC_EMBEDDED_LINEAR_ITEMS,

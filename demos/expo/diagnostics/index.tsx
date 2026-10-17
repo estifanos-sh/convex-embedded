@@ -6,7 +6,8 @@ import { run } from "./run";
 
 /**
  * The memory diagnostics' app: the demo's native app with this entry instead of the demo's
- * (`uv run tool demo diagnose`), which runs the bench's field and file workloads once on launch.
+ * (`node demos/expo/diagnostics/diagnose.ts`), which runs the bench's field and file workloads
+ * once on launch.
  */
 function Diagnostics() {
   const [state, setState] = React.useState("running");

@@ -8,8 +8,9 @@ import demoSchema from "../app/convex/schema";
 
 const projectRoot = __dirname;
 const workspaceRoot = path.resolve(projectRoot, "../..");
-// The memory diagnostics' build (`uv run tool demo diagnose`) bundles the bench's application
-// under its own entry (`diagnostics/index.tsx`), so the device runs the bench's workloads.
+// The memory diagnostics' build (`node demos/expo/diagnostics/diagnose.ts`) bundles the bench's
+// application under its own entry (`diagnostics/index.tsx`), so the device runs the bench's
+// workloads.
 const diagnostics = process.env.CONVEX_EMBEDDED_DIAGNOSTICS === "1";
 const appDir = diagnostics
   ? path.resolve(workspaceRoot, "packages/embedded/bench/linear")
