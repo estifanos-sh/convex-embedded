@@ -1,0 +1,343 @@
+// Runs the bench's field and file workloads (`text`, `items`, `page`, `files`) in a Release build of
+// the notes demo's native app, bundled over the bench's application (`index.tsx` here, with
+// CONVEX_EMBEDDED_DIAGNOSTICS=1) so it runs without Metro, on this checkout's own iOS simulator or
+// an Android emulator, and writes each row with the app's memory to `target/bench/linear.<os>.json`.
+// `--reconnect` instead runs the reconnect check (`reconnect.ts`) against a private local backend
+// the bench's application is deployed to, and writes its steps to `target/bench/reconnect.<os>.json`.
+//
+//   node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect]
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, join, relative, resolve, sep } from "node:path";
+
+import { Backend } from "../../../../scripts/backend.ts";
+import { Emulator } from "./emulator.ts";
+import { Lock } from "./lock.ts";
+import type { Logged } from "./log.ts";
+import { Simulator } from "./simulator.ts";
+
+const BUNDLE = "dev.convex.embedded.demo";
+const NDK = "28.1.13356709";
+const JDK = 17;
+const SIZES = [
+  "EMBEDDED_LINEAR_KEYSTROKES",
+  "EMBEDDED_LINEAR_ITEMS",
+  "EMBEDDED_LINEAR_FILE_BYTES",
+  "EMBEDDED_LINEAR_FILE_READS",
+  "EMBEDDED_LINEAR_PAGES",
+];
+
+const [platform, ...flags] = process.argv.slice(2);
+if (
+  (platform !== "ios" && platform !== "android") ||
+  flags.some((flag) => flag !== "--reconnect")
+) {
+  throw new Error(
+    "usage: node packages/embedded/bench/native/diagnose.ts <ios|android> [--reconnect]",
+  );
+}
+const reconnect = flags.includes("--reconnect");
+const root = resolve(import.meta.dirname, "../../../..");
+const expo = join(root, "demos/notes/native");
+const entry = join(import.meta.dirname, "index.tsx");
+// Names this checkout among the lanes sharing the machine, as the simulator and its lock do.
+const key = createHash("sha256").update(`${root}${sep}`).digest("hex").slice(0, 16);
+const outside = join(tmpdir(), "convex-embedded", key);
+
+const dotenv = (() => {
+  const values: Record<string, string> = {};
+  const path = join(root, ".env.local");
+  if (!existsSync(path)) return values;
+  for (const raw of readFileSync(path, "utf8").split("\n")) {
+    const line = raw.trim().replace(/^export /, "");
+    const at = line.indexOf("=");
+    if (line === "" || line.startsWith("#") || at < 0) continue;
+    const value = line.slice(at + 1).trim();
+    values[line.slice(0, at).trim()] = /^["']/.test(value)
+      ? value.slice(1, value.lastIndexOf(value[0] ?? ""))
+      : (value.split(" #")[0] ?? "").trim();
+  }
+  return values;
+})();
+const value = (name: string): string | undefined =>
+  process.env[name]?.trim() || dotenv[name]?.trim() || undefined;
+
+const run = (
+  command: string,
+  args: string[],
+  options: { cwd?: string; env?: Record<string, string> } = {},
+): void => {
+  execFileSync(command, args, {
+    stdio: "inherit",
+    cwd: options.cwd,
+    env: { ...process.env, ...options.env },
+  });
+};
+const vp = join(root, "node_modules/.bin/vp");
+
+// Expo's deployment, unless the environment already sets it: the checkout's `.env.local` URL.
+const deployment: Record<string, string> = process.env.EXPO_PUBLIC_CONVEX_URL?.trim()
+  ? {}
+  : Object.fromEntries(
+      [value("VITE_CONVEX_URL") ?? value("CONVEX_URL")]
+        .filter((url) => url !== undefined)
+        .map((url) => ["EXPO_PUBLIC_CONVEX_URL", url]),
+    );
+// The bench's workload sizes, as the public variables the bundle inlines.
+const sizes = Object.fromEntries(
+  SIZES.flatMap((name) => {
+    const size = process.env[name]?.trim();
+    return size ? [[`EXPO_PUBLIC_${name}`, size]] : [];
+  }),
+);
+
+const prepare = (): void => {
+  run(vp, ["run", "build:ts"], { cwd: join(root, "packages/embedded") });
+  run("node", [join(root, "scripts/build.ts"), "mobile", platform, "--prepare"], { cwd: root });
+  run(vp, ["exec", "expo", "prebuild", "--platform", platform, "--no-install"], {
+    cwd: expo,
+    env: deployment,
+  });
+};
+
+const ios = (bench: Record<string, string>): string => {
+  prepare();
+  const project = join(expo, "ios");
+  const diagnostics = { CONVEX_EMBEDDED_DIAGNOSTICS: "1" };
+  run("pod", ["install"], { cwd: project, env: diagnostics });
+  const workspace = readdirSync(project).find((name) => name.endsWith(".xcworkspace"));
+  if (workspace === undefined) throw new Error(`expo prebuild left no workspace in ${project}`);
+  const scheme = basename(workspace, ".xcworkspace");
+  const derived = join(outside, "expo/ios-diagnostics");
+  run(
+    "xcodebuild",
+    [
+      "-workspace",
+      workspace,
+      "-scheme",
+      scheme,
+      "-configuration",
+      "Release",
+      "-sdk",
+      "iphonesimulator",
+      "-destination",
+      "generic/platform=iOS Simulator",
+      "-derivedDataPath",
+      derived,
+      "CODE_SIGNING_ALLOWED=NO",
+      "build",
+    ],
+    {
+      cwd: project,
+      env: {
+        ...diagnostics,
+        ENTRY_FILE: entry,
+        ...sizes,
+        ...bench,
+      },
+    },
+  );
+  return join(derived, "Build/Products/Release-iphonesimulator", `${scheme}.app`);
+};
+
+/** The SDK holding the pinned NDK, else one with command-line tools, else any. */
+const sdk = (): string => {
+  const configured = value("ANDROID_HOME") ?? value("ANDROID_SDK_ROOT");
+  const candidates = [
+    ...(configured ? [configured] : []),
+    join(homedir(), "Library/Android/sdk"),
+    join(homedir(), "Android/Sdk"),
+    "/opt/homebrew/share/android-commandlinetools",
+    "/usr/local/share/android-commandlinetools",
+  ];
+  const found =
+    candidates.find((path) => existsSync(join(path, "ndk", NDK, "source.properties"))) ??
+    candidates.find((path) => existsSync(join(path, "cmdline-tools"))) ??
+    candidates.find((path) => existsSync(path));
+  if (found === undefined) throw new Error("no Android SDK; set ANDROID_HOME");
+  return found;
+};
+
+/** `JAVA_HOME` of a JDK `JDK`: Gradle refuses a JDK newer than it knows. */
+const java = (): Record<string, string> => {
+  const candidates = [
+    ...(process.env.JAVA_HOME ? [process.env.JAVA_HOME] : []),
+    ...(process.platform === "darwin"
+      ? [
+          (() => {
+            try {
+              return execFileSync("/usr/libexec/java_home", ["-v", String(JDK)], {
+                encoding: "utf8",
+              }).trim();
+            } catch {
+              return "";
+            }
+          })(),
+        ]
+      : []),
+    "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+    "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+  ];
+  const home = candidates.find((path) => {
+    try {
+      const release = readFileSync(join(path, "release"), "utf8");
+      return Number(/^JAVA_VERSION="(?:1\.)?(\d+)/m.exec(release)?.[1]) === JDK;
+    } catch {
+      return false;
+    }
+  });
+  return home === undefined
+    ? {}
+    : { JAVA_HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH ?? ""}` };
+};
+
+/** React Native's Gradle plugin bundles `ENTRY_FILE`, relative to the app; one ABI is built. */
+const android = (android: string, bench: Record<string, string>): string => {
+  prepare();
+  const project = join(expo, "android");
+  // A Release build refuses cleartext traffic, and the reconnect check's private backend is
+  // `http://127.0.0.1` through `adb reverse`; only that build may speak it.
+  const manifest = join(project, "app/src/main/AndroidManifest.xml");
+  const cleartext = ' android:usesCleartextTraffic="true"';
+  const declared = readFileSync(manifest, "utf8").replace(cleartext, "");
+  writeFileSync(
+    manifest,
+    reconnect ? declared.replace("<application", `<application${cleartext}`) : declared,
+  );
+  run(
+    join(project, "gradlew"),
+    ["assembleRelease", "--no-daemon", "-PreactNativeArchitectures=arm64-v8a"],
+    {
+      cwd: project,
+      env: {
+        ...java(),
+        ...deployment,
+        ANDROID_HOME: android,
+        CONVEX_EMBEDDED_DIAGNOSTICS: "1",
+        ENTRY_FILE: relative(expo, entry),
+        ...sizes,
+        ...bench,
+      },
+    },
+  );
+  return join(project, "app/build/outputs/apk/release/app-release.apk");
+};
+
+/**
+ * Deploy the bench's application to `backend` from a throwaway project in the package's build
+ * cache, whose `convex.json` names the bench's functions.
+ */
+const deploy = (backend: Backend): void => {
+  const package_ = join(root, "packages/embedded");
+  const project = join(package_, "node_modules/.cache/expo-reconnect-app");
+  rmSync(project, { recursive: true, force: true });
+  mkdirSync(project, { recursive: true });
+  writeFileSync(
+    join(project, "package.json"),
+    JSON.stringify({ private: true, dependencies: { convex: "*" } }),
+  );
+  writeFileSync(
+    join(project, "convex.json"),
+    JSON.stringify({ functions: relative(project, join(package_, "bench/linear/convex")) }),
+  );
+  try {
+    run(
+      join(package_, "node_modules/.bin/convex"),
+      ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"],
+      { cwd: project, env: backend.env },
+    );
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+  }
+};
+
+const device = async (bench: Record<string, string>, port?: number): Promise<Logged> => {
+  mkdirSync(outside, { recursive: true });
+  if (platform === "android") {
+    const home = sdk();
+    const apk = android(home, bench);
+    // Every checkout shares the machine's one emulator and installs the same bundle on it.
+    const lock = await Lock.hold("emulator", "emulator", "diagnose");
+    try {
+      const emulator = Emulator.open(home, join(outside, "emulator.log"));
+      try {
+        if (port !== undefined) emulator.reverse(port);
+        return await emulator.diagnose(apk, BUNDLE);
+      } finally {
+        emulator.close();
+      }
+    } finally {
+      lock.release();
+    }
+  }
+  const app = ios(bench);
+  const simulator = await Simulator.open(
+    `convex-embedded ${basename(root)} ${key.slice(0, 8)}`,
+    key,
+    "diagnose",
+  );
+  try {
+    return await simulator.diagnose(app, BUNDLE);
+  } finally {
+    simulator.close();
+  }
+};
+
+const mib = (bytes: unknown): string =>
+  typeof bytes === "number" ? `${(bytes / 2 ** 20).toFixed(1)} MiB` : "?";
+
+const measure = async (): Promise<Logged> => {
+  if (!reconnect) return device({});
+  const backend = await Backend.open(
+    `expo-reconnect-${process.pid}`,
+    join(root, "packages/embedded/node_modules/.bin/convex"),
+    join(root, "packages/embedded"),
+  );
+  // The backend is a process of its own, which a signal ending this one would leave running.
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => void backend.close().finally(() => process.exit(130)));
+  }
+  try {
+    deploy(backend);
+    // A simulator reaches the host's loopback; an emulator's is its own, so its port is reversed.
+    return await device(
+      { EXPO_PUBLIC_EMBEDDED_BENCH_URL: backend.url },
+      Number(new URL(backend.url).port),
+    );
+  } finally {
+    await backend.close();
+  }
+};
+
+const { rows, errors, steps } = await measure();
+if (reconnect) {
+  const report = join(root, `target/bench/reconnect.${platform}.json`);
+  mkdirSync(join(root, "target/bench"), { recursive: true });
+  writeFileSync(report, JSON.stringify({ platform, steps, errors }, null, 2));
+  console.log(report);
+  if (errors.length > 0) throw new Error(`the reconnect check failed:\n${errors.join("\n")}`);
+} else {
+  const report = join(root, `target/bench/linear.${platform}.json`);
+  mkdirSync(join(root, "target/bench"), { recursive: true });
+  writeFileSync(report, JSON.stringify({ browser: platform, rows }, null, 2));
+  console.table(
+    rows.map((row) => {
+      const per = row.perOp as { median?: number } | undefined;
+      const memory = (row.memory as { device?: { current?: number; peak?: number } } | undefined)
+        ?.device;
+      return {
+        scale: row.scale,
+        workload: row.workload,
+        phase: row.phase,
+        ms: Number(row.ms).toFixed(1),
+        "µs/op": per?.median === undefined ? "" : per.median.toFixed(0),
+        memory: memory === undefined ? "" : `${mib(memory.current)} / peak ${mib(memory.peak)}`,
+      };
+    }),
+  );
+  console.log(report);
+  if (rows.length === 0) throw new Error("the diagnostics run logged no rows");
+  if (errors.length > 0) throw new Error(`the diagnostics run failed:\n${errors.join("\n")}`);
+}

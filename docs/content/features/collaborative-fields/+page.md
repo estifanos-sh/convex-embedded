@@ -62,7 +62,7 @@ caller last saw. A long-lived editor that sends its whole text, computed from a 
 the field, writes that old view back and removes what other writers added since. Send the edit
 instead (the text the editor started from and the text it shows now, rebased in the mutation onto
 the field as it stands), or apply incoming changes before writing. The demo's `editTitle`
-mutation (`demos/app/convex/documents.ts`) does the rebase.
+mutation (`demos/notes/convex/documents.ts`) does the rebase.
 
 ## Limits
 

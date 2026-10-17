@@ -219,6 +219,7 @@
     "@rspack/core": "catalog:",
     "@tursodatabase/database-wasm": "catalog:",
     "@types/node": "catalog:",
+    "@types/react": "catalog:",
     "@types/ws": "catalog:",
     "@vitest/browser-playwright": "catalog:",
     "binaryen": "catalog:",

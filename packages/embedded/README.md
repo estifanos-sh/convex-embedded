@@ -28,9 +28,11 @@ adapter from `/vite`, `/metro` or `/unplugin`.
 
 ## Quickstart
 
-This builds a small notes app with Vite. The finished app is
-[`demos/quickstart`](../../demos/quickstart) in the repository, and every sample below is checked
-against it.
+This walks through a Vite app step by step. Every sample below comes from the notes demo,
+[`demos/notes`](../../demos/notes) in the repository, and is checked against it: its Convex
+functions are in [`convex/`](../../demos/notes/convex), its device-only functions in
+[`local/`](../../demos/notes/local), the browser app in [`web/`](../../demos/notes/web) and the
+Expo app in [`native/`](../../demos/notes/native).
 
 **1. Create a deployment.** In an empty project, let Convex create its `convex/` directory and a
 deployment (choose a local deployment, or log in for a cloud one):
@@ -43,59 +45,71 @@ npx convex dev --once
 This writes `.env.local` with `VITE_CONVEX_URL` and generates `convex/_generated`, which the
 Embedded bundler reads in step 9.
 
-**2. Install the component** in `convex/convex.config.ts`:
+**2. Install the component** in `convex/convex.config.ts` (the demo also installs Convex's static
+hosting, which serves its web build):
 
-<!-- sample: demos/quickstart/convex/convex.config.ts -->
+<!-- sample: demos/notes/convex/convex.config.ts -->
 
 ```ts
-import embedded from "@estifanos-sh/convex-embedded/convex.config";
 import { defineApp } from "convex/server";
+import embedded from "@estifanos-sh/convex-embedded/convex.config";
+import staticHosting from "@convex-dev/static-hosting/convex.config";
 
 const app = defineApp();
 app.use(embedded);
+app.use(staticHosting, { name: "staticHosting" });
+
 export default app;
 ```
 
-**3. Define the schema** in `convex/schema.ts`. Each table says where its rows live:
+**3. Define the schema** in `convex/schema.ts`, with `defineEmbeddedSchema` from
+`@estifanos-sh/convex-embedded/schema`. Each table says where its rows live. The demo's documents
+replicate, each with its likes and tags beside it:
 
-<!-- sample: demos/quickstart/convex/schema.ts -->
+<!-- sample: demos/notes/convex/schema.ts -->
 
 ```ts
-import {
-  defineEmbeddedSchema,
-  localTable,
-  replicatedTable,
-} from "@estifanos-sh/convex-embedded/schema";
-import { e } from "@estifanos-sh/convex-embedded/values";
-import { defineTable } from "convex/server";
-import { v } from "convex/values";
-
-export default defineEmbeddedSchema({
-  notes: replicatedTable({
-    title: v.string(),
-    body: e.text(),
-    likes: e.count(),
-    tags: e.set(v.string()),
-    photo: v.optional(v.id("_storage")),
+  documents: replicatedTable({
+    body: order(),
+    // A plain field: the deployment's run of each write decides it, and a write the app's own
+    // rule refuses there (a published document is final) is kept as a revision of the document.
+    status: v.optional(v.union(v.literal("draft"), v.literal("review"), v.literal("published"))),
+    reviewer: v.optional(v.string()),
+    slug: v.string(),
+    title: e.text(),
     updatedAt: v.number(),
   })
+    .index("by_slug", ["slug"])
     .index("by_updatedAt", ["updatedAt"])
-    .searchIndex("search_body", { searchField: "body" }),
-  drafts: localTable({ noteId: v.id("notes"), text: v.string() }).index("by_noteId", ["noteId"]),
-  events: defineTable({ kind: v.string(), at: v.number() }),
-});
+    .searchIndex("search_title", { searchField: "title" }),
+  // A document's likes and tags, beside it so the document list never materializes them.
+  meta: replicatedTable({
+    documentId: v.id("documents"),
+    likes: e.count(),
+    tags: e.set(v.string()),
+  }).index("by_documentId", ["documentId"]),
+```
+
+and the documents a device pins stay on it:
+
+<!-- sample: demos/notes/convex/schema.ts -->
+
+```ts
+  pins: localTable({
+    documentId: v.id("documents"),
+  }).index("by_documentId", ["documentId"]),
 ```
 
 - `replicatedTable` rows live on the deployment and on every device that reads them.
 - `localTable` rows never leave the device.
 - `defineTable` rows stay on the deployment, as in any Convex app.
 
-`e.text()`, `e.count()` and `e.set()` declare collaborative fields (see
-[Collaborative fields](#collaborative-fields)).
+`e.text()`, `e.count()` and `e.set()` declare collaborative fields, and `e.doc()` with a nested
+`e.list()` the demo's block order (see [Collaborative fields](#collaborative-fields)).
 
 **4. Wire Embedded into the deployment** in `convex/embedded.ts`:
 
-<!-- sample: demos/quickstart/convex/embedded.ts -->
+<!-- sample: demos/notes/convex/embedded.ts -->
 
 ```ts
 import { defineEmbedded } from "@estifanos-sh/convex-embedded/server";
@@ -110,7 +124,8 @@ const embedded = defineEmbedded({
   schema,
 });
 
-export const { page, pull, push } = embedded;
+export const { page, push, pull } = embedded;
+
 export const { replicated, revisions } = embedded;
 ```
 
@@ -120,141 +135,186 @@ step 9. Commit it, and never edit it by hand.
 
 **5. Write functions.** `replicated.query` and `replicated.mutation` take a Convex definition and
 run on the device, against its store, as well as on the deployment, which replays a device's
-mutation when it syncs. In `convex/notes.ts` (importing `paginationOptsValidator` from
-`convex/server`, `v` from `convex/values` and `replicated` from `./embedded`):
+mutation when it syncs. In `convex/documents.ts` (importing `paginationOptsValidator` and
+`paginationResultValidator` from `convex/server`, `v` from `convex/values` and `replicated` from
+`./embedded`):
 
-<!-- sample: demos/quickstart/convex/notes.ts -->
+<!-- sample: demos/notes/convex/documents.ts -->
 
 ```ts
+/** Every document, most recently updated first, a page at a time. */
 export const list = replicated.query({
   args: { paginationOpts: paginationOptsValidator },
-  handler: async (ctx, { paginationOpts }) =>
-    await ctx.db.query("notes").withIndex("by_updatedAt").order("desc").paginate(paginationOpts),
+  returns: paginationResultValidator(summaryValidator),
+  handler: async (ctx, args) => {
+    const result = await ctx.db
+      .query("documents")
+      .withIndex("by_updatedAt")
+      .order("desc")
+      .paginate(pageOptions(args.paginationOpts));
+    return { ...result, page: result.page.map(summary) };
+  },
 });
 ```
 
-<!-- sample: demos/quickstart/convex/notes.ts -->
+A collaborative field is written as a plain value. In `convex/meta.ts`:
+
+<!-- sample: demos/notes/convex/meta.ts -->
 
 ```ts
-export const create = replicated.mutation({
-  args: { title: v.string() },
-  handler: async (ctx, { title }) =>
-    await ctx.db.insert("notes", {
-      title,
-      body: "",
-      likes: 0,
-      tags: [],
-      updatedAt: Date.now(),
-    }),
-});
-
-export const write = replicated.mutation({
-  args: { id: v.id("notes"), body: v.string() },
-  handler: async (ctx, { id, body }) => {
-    await ctx.db.patch(id, { body, updatedAt: Date.now() });
+/**
+ * Adds `delta` to a document's likes. The count is written as a plain value; the engine authors
+ * the difference, so likes from every device add up rather than overwrite.
+ */
+export const updateLikes = replicated.mutation({
+  args: { id: v.id("documents"), delta: v.union(v.literal(1), v.literal(-1)) },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const meta = await ctx.db
+      .query("meta")
+      .withIndex("by_documentId", (q) => q.eq("documentId", args.id))
+      .first();
+    if (meta === null) throw new Error("Document not found.");
+    await ctx.db.patch(meta._id, { likes: meta.likes + args.delta });
+    return null;
   },
 });
 ```
 
 A plain Convex function (`query`, `mutation` or `action` from `./_generated/server`) stays
 hosted: the client calls it on the deployment, and it fails `EMBEDDED_OFFLINE` while the device is
-offline. In `convex/events.ts`:
+offline. In `convex/remote.ts`:
 
-<!-- sample: demos/quickstart/convex/events.ts -->
+<!-- sample: demos/notes/convex/remote.ts -->
 
 ```ts
-export const record = mutation({
-  args: { kind: v.string() },
-  handler: async (ctx, { kind }) => {
-    await ctx.db.insert("events", { kind, at: Date.now() });
-  },
+export const hostedUrl = query({
+  args: { token: v.string() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, args) => await attachmentUrl(ctx.db, ctx.storage, args.token),
 });
 ```
 
-**6. Write device-only functions** in a directory outside `convex/`, here `local/drafts.ts`. They
+**6. Write device-only functions** in a directory outside `convex/`, here `local/pins.ts`. They
 read and write `localTable` rows, read replicated ones, and never reach the deployment:
 
-<!-- sample: demos/quickstart/local/drafts.ts -->
+<!-- sample: demos/notes/local/pins.ts -->
 
 ```ts
+import { local } from "../convex/embedded.generated.js";
 import { v } from "convex/values";
 
-import { local } from "../convex/embedded.generated";
-
-export const save = local.mutation({
-  args: { noteId: v.id("notes"), text: v.string() },
-  handler: async (ctx, { noteId, text }) => {
-    const draft = await ctx.db
-      .query("drafts")
-      .withIndex("by_noteId", (q) => q.eq("noteId", noteId))
+export const toggle = local.mutation({
+  args: { documentId: v.id("documents") },
+  returns: v.boolean(),
+  handler: async (ctx, args) => {
+    const pin = await ctx.db
+      .query("pins")
+      .withIndex("by_documentId", (q) => q.eq("documentId", args.documentId))
       .unique();
-    if (draft === null) await ctx.db.insert("drafts", { noteId, text });
-    else await ctx.db.patch(draft._id, { text });
+    if (pin) {
+      await ctx.db.delete(pin._id);
+      return false;
+    }
+    await ctx.db.insert("pins", { documentId: args.documentId });
+    return true;
   },
 });
 ```
 
 **7. Configure Vite** in `vite.config.ts`. The adapter discovers your functions, writes
-`convex/embedded.generated.ts`, and bundles the worker and the WASM engine:
+`convex/embedded.generated.ts`, and bundles the worker and the WASM engine. The demo's web app
+lives beside its functions, so it names their directories (`convexDir` and `local` are paths, and
+`schema` is the default export of `convex/schema.ts`):
 
-<!-- sample: demos/quickstart/vite.config.ts -->
-
-```ts
-import { convexEmbedded } from "@estifanos-sh/convex-embedded/vite";
-import { defineConfig } from "vite";
-
-import schema from "./convex/schema.ts";
-
-export default defineConfig({
-  plugins: [convexEmbedded({ schema, local: "local" })],
-  server: {
-    headers: {
-      "Cross-Origin-Opener-Policy": "same-origin",
-      "Cross-Origin-Embedder-Policy": "require-corp",
-    },
-  },
-});
-```
-
-The engine needs cross-origin isolation, so production responses must send the same two headers.
-`convexDir`, `schemaPath` and `generatedPath` override the conventional paths.
-
-**8. Open a client** in `src/main.ts`, loaded by an `index.html` holding a `<ul id="notes">`
-(`api` comes from `../convex/_generated/api`, and `drafts` is `import * as drafts from
-"../local/drafts"`):
-
-<!-- sample: demos/quickstart/src/main.ts -->
+<!-- sample: demos/notes/web/vite.config.ts -->
 
 ```ts
-const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
-await client.open();
-
-client.connection.subscribe(({ local, replication }) => {
-  document.title = `Notes (${local.status}, ${replication.status})`;
-});
-
-const list = document.querySelector("#notes") ?? document.body;
-const notes = client.watch(api.notes.list, { paginationOpts: { numItems: 20, cursor: null } });
-const render = () => {
-  const page = notes.localQueryResult()?.page ?? [];
-  list.replaceChildren(
-    ...page.map((note) => {
-      const item = document.createElement("li");
-      item.textContent = `${note.title}: ${note.body} (${note.likes} likes)`;
-      return item;
-    }),
-  );
-};
-notes.onUpdate(render);
-render();
-
-const id = await client.mutation(api.notes.create, { title: "First note" });
-await client.mutation(api.notes.write, { id, body: "Written on this device." });
-await client.mutation(api.notes.like, { id });
-await client.mutation(drafts.save, { noteId: id, text: "Not synced anywhere." });
+      convexEmbedded({
+        convexDir,
+        generatedPath,
+        local: localDir,
+        schema,
+      }),
 ```
 
-A device-only function is called by its import, everything else through Convex's `api`.
+`convexDir`, `schemaPath` and `generatedPath` override the conventional paths. The engine needs
+cross-origin isolation: the adapter serves Vite's dev server with
+`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`, and
+production responses must send the same two headers.
+
+**8. Open a client.** The demo opens one for the page in `web/src/lib/client.ts` (its `Session`
+signs the demo's users in):
+
+<!-- sample: demos/notes/web/src/lib/client.ts -->
+
+```ts
+import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/browser";
+
+import { Session } from "./session";
+
+export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
+
+export const session = new Session(client);
+session.open();
+
+export const clientReady = client.open();
+```
+
+A watch answers a query and every change to it, and a mutation commits on the device at once.
+The demo's document details watch a document's likes and tags and write them (`api` comes from
+`convex/_generated/api`, and `useEmbeddedWatch` reads a watch into React):
+
+<!-- sample: demos/notes/web/src/document-meta.tsx -->
+
+```ts
+/**
+ * A document's likes, tags and review status. Likes and tags are collaborative values written as
+ * plain ones, so every device's likes add up and tags merge; the status is a plain field changed
+ * only by a signed-in reviewer.
+ */
+export function DocumentMeta(props: {
+  documentId: Id<"documents">;
+  signedIn: boolean;
+  reportError: (error: unknown) => void;
+}): ReactElement {
+  const { documentId, reportError } = props;
+  const metaWatch = useMemo(() => client.watch(api.meta.get, { id: documentId }), [documentId]);
+  const reviewWatch = useMemo(() => client.watch(api.review.get, { id: documentId }), [documentId]);
+  const meta = useEmbeddedWatch(metaWatch);
+  const review = useEmbeddedWatch(reviewWatch);
+  const [tagDraft, setTagDraft] = useState("");
+  const held = meta.query === "ready" ? meta.value : null;
+  const likes = held?.likes ?? null;
+  const tags = held?.tags ?? [];
+  const current = review.query === "ready" ? review.value : null;
+
+  const run = (write: Promise<unknown>): void => void write.catch(reportError);
+  const addTag = (): void => {
+    const tag = tagDraft.trim();
+    if (tag === "") return;
+    setTagDraft("");
+    run(client.mutation(api.meta.updateTags, { id: documentId, tag, present: true }));
+  };
+```
+
+The page follows the connection's state:
+
+<!-- sample: demos/notes/web/src/app.tsx -->
+
+```ts
+function subscribeToConnectionState(listener: () => void): () => void {
+  return client.connection.subscribe(listener);
+}
+
+function readConnectionState(): EmbeddedConnectionState {
+  return client.connection.get();
+}
+```
+
+A device-only function is called by its import (the demo pins a document with
+`client.mutation(toggle, { documentId })`, `toggle` imported from `local/pins`), everything else
+through Convex's `api`.
 
 **9. Generate, deploy and run**, in this order:
 
@@ -267,9 +327,8 @@ npx vite         # in a second terminal; open the URL it prints
 The bundler reads `convex/_generated` (step 1), and `convex dev` bundles
 `convex/embedded.generated.ts`, so the first `vite build` comes before the first full
 `convex dev`. From then on the running `vite` keeps the generated file current and `convex dev`
-pushes each change. The page lists the note with its like, and its title reads
-`Notes (ready, online)` once replication connects. Stop the deployment and the page keeps
-working: mutations commit locally and replicate when it returns.
+pushes each change. Stop the deployment and the page keeps working: mutations commit locally and
+replicate when it returns.
 
 ## Schema
 
@@ -314,9 +373,8 @@ A local action runs on the device with Convex's action context (`runQuery`, `run
 `fetch` from it, its secrets, its network. As in Convex it is no transaction: each `runQuery` and
 `runMutation` is its own, and a replicated mutation it runs replicates as a client's does. Its
 `ctx.storage.store` and `get` work offline, and a file it stores uploads as any device file does.
-The client calls a public one by its import with `client.action`, as step 8 calls `drafts.save`
-with `client.mutation`; a `local.internalAction` is reached through `ctx.runAction` or the
-scheduler.
+The client calls a public one by its import with `client.action`, as step 8 calls `toggle` with
+`client.mutation`; a `local.internalAction` is reached through `ctx.runAction` or the scheduler.
 
 A local mutation's and a local action's `ctx.scheduler` schedule and cancel local functions only
 (anything else is `EMBEDDED_INVALID_ARGUMENT`), and the device runs them. As in Convex, a
@@ -330,11 +388,10 @@ not bounded by them, as in Convex.
 
 ## Client
 
-<!-- sample: demos/quickstart/src/main.ts -->
+<!-- sample: demos/notes/web/src/lib/client.ts -->
 
 ```ts
-const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
-await client.open();
+export const client = new ConvexEmbeddedClient({ url: import.meta.env.VITE_CONVEX_URL });
 ```
 
 | Member                                            | Does                                                                                           |
@@ -394,19 +451,27 @@ apps, which need none).
 their own: the application calls them from inside its own replicated queries and mutations, after
 checking that the caller may reach the row, as it checks any other read or write.
 
-<!-- sample: demos/quickstart/convex/history.ts -->
+The demo keeps the revisions of its documents (`history` is `revisions("documents")`):
+
+<!-- sample: demos/notes/convex/rev.ts -->
 
 ```ts
-const history = revisions("notes");
-
-// Every note is shared in the quickstart, so a caller may reach the revisions of any note that
-// exists. An application with owners checks them where each handler checks this.
-
-export const restore = replicated.mutation({
-  args: { id: v.id("notes"), revId: v.string() },
+// The demo's access rule: every document is shared, so a caller may reach the revisions of any
+// document that exists. An application with owners checks them where each handler checks this.
+export const get = replicated.query({
+  args: { id: v.id("documents"), revId: v.string() },
+  returns: v.union(revisionResult, v.null()),
   handler: async (ctx, { id, revId }) => {
-    if ((await ctx.db.get(id)) === null) throw new Error("Note not found.");
-    return await history.restore(ctx, id, revId);
+    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    return await history.get(ctx, id, revId);
+  },
+});
+
+export const list = replicated.query({
+  args: { id: v.id("documents"), paginationOpts: paginationOptsValidator },
+  handler: async (ctx, { id, paginationOpts }) => {
+    if ((await ctx.db.get(id)) === null) throw new Error("Document not found.");
+    return await history.list(ctx, id, paginationOpts);
   },
 });
 ```
@@ -437,24 +502,43 @@ revision, or an id of another table. All of them work offline.
 Convex's file storage works on the device, offline included: `ctx.storage.generateUploadUrl`,
 `getUrl`, `delete` and `getMetadata` in replicated functions, and `ctx.db.system.get` and
 `ctx.db.system.query` on `_storage` and `_scheduled_functions`. A file stored offline has its `Id<"_storage">` at once and
-uploads when the device reconnects, before any replay that names it. Upload through
-`UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request:
+uploads when the device reconnects, before any replay that names it. A page uploads through
+`UploadFetch`, a `fetch` that fulfills a device-local upload URL and forwards every other request,
+or stores the bytes in a device-only action, as the demo attaches a file to a document:
 
-<!-- sample: demos/quickstart/src/main.ts -->
+<!-- sample: demos/notes/local/attachments.ts -->
 
 ```ts
-const uploads = new UploadFetch(client);
-
-export async function attach(note: Id<"notes">, file: File): Promise<void> {
-  const url = await client.mutation(api.files.generateUploadUrl, {});
-  const response = await uploads.fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": file.type },
-    body: file,
-  });
-  const { storageId } = (await response.json()) as { storageId: Id<"_storage"> };
-  await client.mutation(api.files.attach, { id: note, photo: storageId });
-}
+/**
+ * Stores a file on this device and attaches it to a document, online or offline: the device
+ * uploads the file before the attachment's replay reaches the deployment.
+ */
+export const attach = local.action({
+  args: {
+    bytes: v.bytes(),
+    contentType: v.string(),
+    documentId: v.id("documents"),
+    name: v.string(),
+    token: v.string(),
+  },
+  returns: v.string(),
+  handler: async (ctx, { bytes, contentType, documentId, name, token }) => {
+    const storageId = await ctx.storage.store(new Blob([bytes], { type: contentType }));
+    const stored = await ctx.storage.get(storageId);
+    if (stored === null || stored.size !== bytes.byteLength) {
+      throw new Error("The stored file does not match the chosen one.");
+    }
+    await ctx.runMutation(api.files.attach, {
+      contentType,
+      documentId,
+      name,
+      size: stored.size,
+      storageId,
+      token,
+    });
+    return token;
+  },
+});
 ```
 
 `getUrl` answers a device-local URL while the device holds the bytes.
@@ -475,16 +559,20 @@ A `searchIndex` on a replicated or local table is kept on the device too, and `w
 ranks rows with Convex's own algorithm over the rows the device holds. Its search field may be a
 collaborative `e.text()`:
 
-<!-- sample: demos/quickstart/convex/notes.ts -->
+<!-- sample: demos/notes/convex/documents.ts -->
 
 ```ts
+/** The documents whose collaborative title matches `query`, most relevant first, a page at a time. */
 export const search = replicated.query({
-  args: { text: v.string() },
-  handler: async (ctx, { text }) =>
-    await ctx.db
-      .query("notes")
-      .withSearchIndex("search_body", (q) => q.search("body", text))
-      .take(10),
+  args: { query: v.string(), paginationOpts: paginationOptsValidator },
+  returns: paginationResultValidator(summaryValidator),
+  handler: async (ctx, args) => {
+    const result = await ctx.db
+      .query("documents")
+      .withSearchIndex("search_title", (q) => q.search("title", args.query))
+      .paginate(pageOptions(args.paginationOpts));
+    return { ...result, page: result.page.map(summary) };
+  },
 });
 ```
 
@@ -501,20 +589,29 @@ of a table matches the same rows as the deployment but can rank them differently
 Every error the package throws is an `EmbeddedError` with a stable `code`; the deployment throws a
 `ConvexError` whose `data.code` is the same code. Branch on the code, never on the message.
 
-<!-- sample: demos/quickstart/src/main.ts -->
+The demo branches on the code of a store that failed to open
+(`connection.local.error.code === "EMBEDDED_STORE_INCOMPATIBLE"`) and offers to reset it:
+
+<!-- sample: demos/notes/web/src/app.tsx -->
 
 ```ts
-export async function write(note: Id<"notes">, body: string): Promise<void> {
-  try {
-    await client.mutation(api.notes.write, { id: note, body });
-  } catch (error) {
-    if (error instanceof EmbeddedError && error.code === "EMBEDDED_INADMISSIBLE") {
-      console.warn(`The write was refused: ${error.refusal}`);
-      return;
+/**
+ * The local store was written by an older release. Its layout cannot be read here, so writes it
+ * never sent cannot be offered to the deployment; resetting discards them for good.
+ */
+function OlderStoreNotice(): ReactElement {
+  const [confirming, setConfirming] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const reset = async () => {
+    setResetting(true);
+    try {
+      await client.reset();
+    } catch (error) {
+      setFailure(errorMessage(error));
+      setResetting(false);
     }
-    throw error;
-  }
-}
+  };
 ```
 
 | Code                                                | Means                                                                                                          |

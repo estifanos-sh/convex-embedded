@@ -8,9 +8,13 @@ note: |
   Write `[...array].sort(compare)`, `[...array].reverse()` or a copy and `splice`.
 files:
   - packages/embedded/src/**/*.ts
-  - demos/app/**/*.ts
-  - demos/expo/**/*.ts
-  - demos/expo/**/*.tsx
+  - demos/notes/convex/**/*.ts
+  - demos/notes/local/**/*.ts
+  - demos/notes/lib/**/*.ts
+  - demos/notes/native/**/*.ts
+  - demos/notes/native/**/*.tsx
+  - packages/embedded/bench/native/**/*.ts
+  - packages/embedded/bench/native/**/*.tsx
 rule:
   kind: call_expression
   has:

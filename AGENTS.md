@@ -12,10 +12,11 @@ reference to the relevant specification. Match the surrounding comment density.
 - temporary artifacts — hand-off docs, notes, design write-ups, patches, logs — never go in the repo
   tree. Write them to a `.rifts/` directory or `/tmp`. Only tracked project documentation belongs in
   the repository.
-- after changing package source, run `node scripts/generate.ts`: it regenerates contracts and the
-  component API, rebuilds `dist`, and touches the component config so a running `convex dev`
-  rebundles (`convex dev` resolves the component through `dist/` and does not rebundle when `dist`
-  changes). Never hand-edit a generated file.
+- after changing package source, run `node scripts/generate.ts`: it regenerates contracts, the
+  component API and the notes demo's API (`convex codegen` against a private backend), rebuilds
+  `dist`, and touches the component config so a running `convex dev` rebundles (`convex dev`
+  resolves the component through `dist/` and does not rebundle when `dist` changes). Never
+  hand-edit a generated file.
 - shipped artifacts build through `node scripts/build.ts`, which verifies the shipped profiles from
   cargo's log; a direct `cargo build` does not
 
@@ -23,7 +24,8 @@ reference to the relevant specification. Match the surrounding comment density.
 
 A task is a plain command. Only what is more than one command is a program, each one TypeScript
 file run by `node`: `scripts/generate.ts`, `scripts/build.ts`, `packages/embedded/bench/run.ts`
-and `demos/expo/diagnostics/diagnose.ts`. Never add a wrapper around a command this table names.
+and `packages/embedded/bench/native/diagnose.ts`. Never add a wrapper around a command this
+table names.
 
 | Task                                                                                    | Command                                                                                                                                                                                                                                                      |
 | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -32,7 +34,7 @@ and `demos/expo/diagnostics/diagnose.ts`. Never add a wrapper around a command t
 | Scale gates (before landing a lane that touches the engine, the store or the component) | `node packages/embedded/bench/run.ts --race scale`: every quadratics audit gate and the G9, G19, G20, G21 cost laws at N and 10N, one table, failing on any red (about a minute)                                                                             |
 | Checks (definition of done; landing runs the same)                                      | `vp check`; `vp run shape`; `vp run dead`; `node scripts/generate.ts --check`; `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`, again with `--all-features`                                                            |
 | Land lanes (integration workspace)                                                      | `jj rebase -b rift/<name> -d main`; on a generated-file conflict, `jj new rift/<name>`, `node scripts/generate.ts`, `jj squash`; run the checks there; `jj bookmark set main -r rift/<name>`; `jj bookmark delete rift/<name>`; `jj workspace forget <name>` |
-| Regenerate contracts, component API, applications' modules                              | `node scripts/generate.ts` (`--check` fails on drift instead)                                                                                                                                                                                                |
+| Regenerate contracts, the component's and the notes demo's API, applications' modules   | `node scripts/generate.ts` (`--check` fails on drift instead)                                                                                                                                                                                                |
 | Format                                                                                  | `cargo fmt`; `vp fmt`                                                                                                                                                                                                                                        |
 | Lint and type check                                                                     | `vp check` (oxfmt, oxlint, tsgolint, TypeScript 7); `cargo clippy -p <crate>`                                                                                                                                                                                |
 | Shape rules and docs citations                                                          | `vp run shape` (ast-grep rules in `.ast-grep/rules`, then `scripts/citations.ts`: every docs link names a file and every `<!-- sample: path -->` block is verbatim in it)                                                                                    |
@@ -93,14 +95,14 @@ checks; reports land under `target/bench/`.
 | Product checks and replication workloads (private local backend)                  | `node packages/embedded/bench/run.ts --host node --venue backend --workloads converge,kinds,drain-text`                                                                                                                                                    |
 | Merge trace race, engine and kinds parity                                         | `node packages/embedded/bench/run.ts --race merge` (`--host node`: native and parity only)                                                                                                                                                                 |
 | Scale gates                                                                       | `node packages/embedded/bench/run.ts --race scale` (the harness modes it runs print one `gate` line each: `device scale`, `kinds scale`, `g9`/`chains`, `g19`, `g20`, `g21`, `parity scale`, the `lsm` `scale` example, walker `v2 scale` and `v2 chains`) |
-| Expo memory diagnostics, headless on the checkout's own simulator or the emulator | `node demos/expo/diagnostics/diagnose.ts <ios\|android>` (`--reconnect` runs the reconnect check against a private backend)                                                                                                                                |
+| Expo memory diagnostics, headless on the checkout's own simulator or the emulator | `node packages/embedded/bench/native/diagnose.ts <ios\|android>` (`--reconnect` runs the reconnect check against a private backend)                                                                                                                        |
 | Setup                                                                             | `cp .env.example .env.local` and set `VITE_CONVEX_URL`; `vp exec convex dev --once --configure` provisions a dev deployment; `vp exec playwright install chromium webkit` in `packages/embedded`                                                           |
 | `convex dev` for the demos' backend                                               | `vp run build:ts` in `packages/embedded`, then `vp exec convex dev` from the root                                                                                                                                                                          |
-| Browser demo                                                                      | `vp run build:ts` in `packages/embedded`, then `vp dev`, `vp build` or `vp preview` in `demos/browser/vite`                                                                                                                                                |
-| Browser demo deploy                                                               | `node scripts/build.ts wasm`, `vp exec convex deploy --cmd "cd demos/browser/vite && vp build" --cmd-url-env-var-name VITE_CONVEX_URL`, then `vp exec static-hosting deploy --skip-build --skip-convex --dist demos/browser/vite/dist`                     |
-| Expo dev                                                                          | `vp exec expo start --dev-client` in `demos/expo` (`EXPO_PUBLIC_CONVEX_URL` in `demos/expo/.env.local`)                                                                                                                                                    |
-| Expo on a device or simulator                                                     | `node scripts/build.ts mobile ios --prepare`, then `vp exec expo run:ios --no-bundler` in `demos/expo` (Release: `--configuration Release`); Android: `run:android` (`--variant release`) with `JAVA_HOME` at JDK 17                                       |
-| Expo export                                                                       | `vp exec expo export --platform <ios\|android> --output-dir dist/<os>` in `demos/expo`                                                                                                                                                                     |
+| Browser demo                                                                      | `vp run build:ts` in `packages/embedded`, then `vp dev`, `vp build` or `vp preview` in `demos/notes/web`                                                                                                                                                   |
+| Browser demo deploy                                                               | `node scripts/build.ts wasm`, `vp exec convex deploy --cmd "cd demos/notes/web && vp build" --cmd-url-env-var-name VITE_CONVEX_URL`, then `vp exec static-hosting deploy --skip-build --skip-convex --dist demos/notes/web/dist`                           |
+| Expo dev                                                                          | `vp exec expo start --dev-client` in `demos/notes/native` (`EXPO_PUBLIC_CONVEX_URL` in `demos/notes/native/.env.local`)                                                                                                                                    |
+| Expo on a device or simulator                                                     | `node scripts/build.ts mobile ios --prepare`, then `vp exec expo run:ios --no-bundler` in `demos/notes/native` (Release: `--configuration Release`); Android: `run:android` (`--variant release`) with `JAVA_HOME` at JDK 17                               |
+| Expo export                                                                       | `vp exec expo export --platform <ios\|android> --output-dir dist/<os>` in `demos/notes/native`                                                                                                                                                             |
 | Wipe the dev deployment                                                           | `vp exec convex import --replace-all --yes <empty.zip>`, again with `--component embedded`                                                                                                                                                                 |
 
 --- project-doc ---
@@ -1761,7 +1763,7 @@ Optimization is deliberate work, never a limit a change must pass.
 This project uses [Convex](https://convex.dev) as its backend.
 
 When working on Convex code, **always read
-`demos/app/convex/_generated/ai/guidelines.md` first** for important guidelines on
+`demos/notes/convex/_generated/ai/guidelines.md` first** for important guidelines on
 how to correctly use Convex APIs and patterns. The file contains rules that
 override what you may have learned about Convex from training data.
 

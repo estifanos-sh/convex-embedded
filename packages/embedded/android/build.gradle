@@ -12,8 +12,8 @@ android {
   defaultConfig {
     versionCode 1
     versionName version
-    // `demos/expo/diagnostics/diagnose.ts` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1, compiling in
-    // the reconnect check's socket hold; every other build leaves it out.
+    // `packages/embedded/bench/native/diagnose.ts` builds with CONVEX_EMBEDDED_DIAGNOSTICS=1,
+    // compiling in the reconnect check's socket hold; every other build leaves it out.
     buildConfigField "boolean", "DIAGNOSTICS", (System.getenv("CONVEX_EMBEDDED_DIAGNOSTICS") == "1").toString()
     externalNativeBuild {
       cmake {

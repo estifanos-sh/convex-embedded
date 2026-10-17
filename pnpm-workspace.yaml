@@ -1,7 +1,7 @@
 packages:
   - packages/*
-  - demos/expo
-  - demos/browser/*
+  - demos/notes/native
+  - demos/notes/web
 
 catalogMode: prefer
 

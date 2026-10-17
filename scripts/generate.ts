@@ -30,18 +30,12 @@ const target = resolve(root, process.env.CARGO_TARGET_DIR ?? "target");
 const vp = process.env.CONVEX_EMBEDDED_VP ?? bin(root, "vp");
 
 // The root application's functions, which the root `convex.json` names.
-const APP_FUNCTIONS = "demos/app/convex";
+const APP_FUNCTIONS = "demos/notes/convex";
 
 // Each application with a checked-in `embedded.generated.ts`, laid out as its build's plugin lays
 // it out: its root, Convex directory, device-only directory and schema module.
 const APPLICATIONS = [
-  ["demos/browser/vite", "demos/app/convex", "demos/app/local", "demos/app/convex/schema.ts"],
-  [
-    "demos/quickstart",
-    "demos/quickstart/convex",
-    "demos/quickstart/local",
-    "demos/quickstart/convex/schema.ts",
-  ],
+  ["demos/notes/web", "demos/notes/convex", "demos/notes/local", "demos/notes/convex/schema.ts"],
   [
     "packages/embedded",
     "packages/embedded/bench/linear/convex",
@@ -171,7 +165,7 @@ try {
     await application();
     // `convex dev` resolves the component through `dist/` and rebundles only when its config
     // changes, so a running one picks the rebuild up from this touch.
-    const config = join(root, "demos/app/convex/convex.config.ts");
+    const config = join(root, "demos/notes/convex/convex.config.ts");
     utimesSync(config, new Date(), new Date());
     process.stdout.write(`rewrote ${shown(rewritten)}\n`);
   } else {

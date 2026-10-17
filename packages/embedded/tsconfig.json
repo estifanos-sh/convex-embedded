@@ -24,5 +24,6 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
   },
-  "include": ["src", "bench"]
+  "include": ["src", "bench"],
+  "exclude": ["bench/native"]
 }

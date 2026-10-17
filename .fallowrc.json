@@ -19,11 +19,7 @@
     "packages/embedded/src/bundler/unplugin.ts",
     "packages/embedded/src/schema/values.ts",
     "packages/embedded/src/bundler/vite.ts",
-    "demos/app/convex/*.ts",
-    "demos/quickstart/convex/*.ts",
-    "demos/quickstart/local/*.ts",
-    "demos/quickstart/src/main.ts",
-    "demos/quickstart/vite.config.ts",
+    "demos/notes/convex/*.ts",
     "packages/embedded/src/expo.ts",
     "packages/embedded/src/local/generated.ts",
     "packages/embedded/src/server/device/index.ts",
@@ -34,8 +30,8 @@
     "packages/embedded/src/contract/digest.ts",
     "scripts/**/*.ts",
     "packages/embedded/bench/run.ts",
-    "demos/expo/diagnostics/diagnose.ts",
-    "demos/expo/diagnostics/index.tsx",
+    "packages/embedded/bench/native/diagnose.ts",
+    "packages/embedded/bench/native/index.tsx",
     "packages/embedded/bench/race.ts",
     "packages/embedded/bench/merge.ts",
     "packages/embedded/bench/walker.ts",
@@ -50,7 +46,7 @@
   ],
   "dynamicallyLoaded": ["packages/embedded/src/browser/worker.ts"],
   "workspaces": {
-    "patterns": ["packages/*", "demos/*", "demos/browser/*"]
+    "patterns": ["packages/*", "demos/notes/*"]
   },
   "ignoreExportsUsedInFile": true,
   "ignoreDependencies": [

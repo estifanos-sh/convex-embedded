@@ -1,5 +1,5 @@
 {
-  "functions": "demos/app/convex/",
+  "functions": "demos/notes/convex/",
   "codegen": {
     "fileType": "ts"
   }

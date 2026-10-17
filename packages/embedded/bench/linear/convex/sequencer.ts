@@ -1,7 +1,7 @@
 import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 
-import { components } from "../../../../../demos/app/convex/_generated/api";
+import { components } from "../../../../../demos/notes/convex/_generated/api";
 
 // The component's sequencer as the product checks read it: a field's counts and floor, the tables
 // still holding its documents, what a page discloses of it, and a replica's pins released. The functions use the generic builders, as the
