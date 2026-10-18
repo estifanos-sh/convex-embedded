@@ -150,7 +150,8 @@ keeps no timer and waits on nothing but the store; every wait in it ends on a na
 trip (a page request, a snapshot request, a push, an upload's reservation or binding, the identity
 read) ends on the frame answering it: the session keeps every query and unanswered mutation
 across connections and sends them again on each new one, as Convex's client does, so such a wait
-always names a live request and nothing holds on a request the deployment no longer has. A connect
+always names a live request and nothing holds on a request the deployment no longer has. An upload's POST ends only on its answer, which outlives the driver that issued it, and a
+driver's close settles once every POST it issued has answered. A connect
 ends on its completion or the socket's close, a token on the provider's answer, and a wait after a
 failure (a lost socket, a push the deployment failed untyped, a refused page or entry, a transfer
 walk that failed) on the host's reconnect clock or the network coming up; a wait for the network,

@@ -505,9 +505,9 @@ export const BINDING_DECLARATION = {
       },
     },
     // A call's `id` is what `remote.answer` names.
-    // The host reads the bytes it POSTs a chunk at a time, `file.chunk` of `content`.
+    // The host reads the bytes it POSTs a chunk at a time, `transfer.chunk` of the effect's `op`.
     Upload: {
-      fields: { content: "i64", size: "i64", contentType: "str?", uploadUrl: "str" },
+      fields: { size: "i64", contentType: "str?", uploadUrl: "str" },
     },
     UploadReply: { fields: { status: "u32", body: "str" } },
     // What the host hands the core on its thread (\`Core::exchange\`): the replication client's
@@ -566,8 +566,9 @@ export const BINDING_DECLARATION = {
         close: { socket: "u32" },
         auth: { op: "u32", provider: "u32", forceRefreshToken: "bool" },
         upload: { op: "u32", upload: "Upload" },
-        // The host appends the response body to \`stage\`, in appends of at most \`chunk\` bytes.
-        download: { op: "u32", url: "str", stage: "i64", chunk: "u32" },
+        // The host appends the response body by \`transfer.append\` of \`op\`, in appends of at
+        // most \`chunk\` bytes.
+        download: { op: "u32", url: "str", chunk: "u32" },
         // A wait on the reconnect clock began: arm it, unless it is armed; it fires as \`retry\`.
         backoff: {},
         // Everything that failed has succeeded since the clock last fired: its failures start over.
@@ -704,6 +705,10 @@ export const BINDING_DECLARATION = {
       args: { jobId: "str", nowMs: "i64", local: "bool" },
       returns: "ScheduledJob?",
     },
+    // A transfer the core issued reads and writes by its operation, which names the content its
+    // POST sends and the stage its read appends to while the operation is outstanding.
+    "transfer.chunk": { mode: "core", args: { op: "u32", index: "u32" }, returns: "bytes?" },
+    "transfer.append": { mode: "core", args: { op: "u32", piece: "bytes" } },
     "core.give": { mode: "core", args: { inputs: "bytes" } },
     "core.next": { mode: "core", returns: "bytes?" },
   },

@@ -579,8 +579,15 @@ export class Rust {
     const binding = this.binding;
     const store = binding.operations.filter((op) => op.mode !== "core");
     const core = binding.operations.filter((op) => op.mode === "core");
-    const native = store.filter((op) =>
-      ["clock.read", "file.read", "file.body", "file.append"].includes(op.path),
+    const native = binding.operations.filter((op) =>
+      [
+        "clock.read",
+        "file.read",
+        "file.body",
+        "file.append",
+        "transfer.chunk",
+        "transfer.append",
+      ].includes(op.path),
     );
     const read = binding.reached([
       ...binding.inputs,

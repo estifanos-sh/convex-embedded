@@ -50,22 +50,22 @@ export interface NativeStoreObject {
    */
   exportBlob(key: string): Promise<{ blobId: string; size: number } | { refused: string } | null>;
   /**
-   * POSTs the `size` bytes the store's `content` holds to `uploadUrl`, read a chunk at a time,
-   * answering the response's status and body.
+   * POSTs the `size` bytes the POST `op` sends to `uploadUrl`, read a chunk at a time, answering
+   * the response's status and body. Nothing but its answer ends it.
    */
   upload(
     uploadUrl: string,
     contentType: string | null,
-    content: number,
+    op: number,
     size: number,
   ): Promise<{ status: number; body: string }>;
   /**
-   * Appends the body `url` answers to the store's `stage` in pieces of exactly `chunk` bytes, the
-   * last one shorter, as it arrives; answers the status.
+   * Appends the body `url` answers to the stage the read `op` fills in pieces of exactly `chunk`
+   * bytes, the last one shorter, as it arrives; answers the status.
    */
-  download(url: string, stage: number, chunk: number): Promise<number>;
-  /** Cancels every upload and download in flight. */
-  abortTransfers(): void;
+  download(url: string, op: number, chunk: number): Promise<number>;
+  /** Cancels every download in flight. */
+  abortDownloads(): void;
   close(): Promise<void>;
   release(): void;
 }

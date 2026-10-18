@@ -2244,7 +2244,6 @@ impl Tick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Upload {
-    pub content: i64,
     pub size: i64,
     pub content_type: Option<String>,
     pub upload_url: String,
@@ -2252,7 +2251,6 @@ pub struct Upload {
 
 impl Upload {
     pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.content);
         out.i64(self.size);
         out.option(self.content_type.as_ref(), &mut |out, v0| {
             out.str(v0);
@@ -2262,7 +2260,6 @@ impl Upload {
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
-            content: input.i64()?,
             size: input.i64()?,
             content_type: input.option(&mut |input| input.str())?,
             upload_url: input.str()?,
@@ -2615,7 +2612,6 @@ pub enum CoreEffect {
     Download {
         op: u32,
         url: String,
-        stage: i64,
         chunk: u32,
     },
     Backoff,
@@ -2674,16 +2670,10 @@ impl CoreEffect {
                 out.u32(*op);
                 upload.encode(out);
             }
-            Self::Download {
-                op,
-                url,
-                stage,
-                chunk,
-            } => {
+            Self::Download { op, url, chunk } => {
                 out.u64(7);
                 out.u32(*op);
                 out.str(url);
-                out.i64(*stage);
                 out.u32(*chunk);
             }
             Self::Backoff => {
@@ -2737,7 +2727,6 @@ impl CoreEffect {
             7 => Self::Download {
                 op: input.u32()?,
                 url: input.str()?,
-                stage: input.i64()?,
                 chunk: input.u32()?,
             },
             8 => Self::Backoff,
@@ -2923,7 +2912,7 @@ pub trait Handler {
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
         0..=72 => Mode::Store,
-        73..=74 => Mode::Core,
+        73..=76 => Mode::Core,
         _ => return None,
     })
 }
@@ -4445,12 +4434,16 @@ pub type Settle<T> = Box<dyn FnOnce(Result<T, Failure>) + Send>;
 
 /// Each core pipe call settles once on its owner's thread.
 pub trait CorePort {
+    fn transfer_chunk(&self, op: u32, index: u32, settle: Settle<Option<Vec<u8>>>);
+    fn transfer_append(&self, op: u32, piece: Vec<u8>, settle: Settle<()>);
     fn core_give(&self, inputs: Vec<u8>, settle: Settle<()>);
     fn core_next(&self, settle: Settle<Option<Vec<u8>>>);
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CoreCall {
+    TransferChunk { op: u32, index: u32 },
+    TransferAppend { op: u32, piece: Vec<u8> },
     CoreGive { inputs: Vec<u8> },
     CoreNext,
 }
@@ -4460,10 +4453,18 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            73 => Self::CoreGive {
+            73 => Self::TransferChunk {
+                op: input.u32()?,
+                index: input.u32()?,
+            },
+            74 => Self::TransferAppend {
+                op: input.u32()?,
+                piece: input.bytes()?,
+            },
+            75 => Self::CoreGive {
                 inputs: input.bytes()?,
             },
-            74 => Self::CoreNext,
+            76 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -4472,6 +4473,24 @@ impl CoreCall {
 
     pub fn answer(self, port: &dyn CorePort, settle: Box<dyn FnOnce(Message) + Send>) {
         match self {
+            Self::TransferChunk { op, index } => {
+                port.transfer_chunk(
+                    op,
+                    index,
+                    Box::new(move |result| {
+                        settle(reply_transfer_chunk(result));
+                    }),
+                );
+            }
+            Self::TransferAppend { op, piece } => {
+                port.transfer_append(
+                    op,
+                    piece,
+                    Box::new(move |result| {
+                        settle(reply_transfer_append(result));
+                    }),
+                );
+            }
             Self::CoreGive { inputs } => {
                 port.core_give(
                     inputs,
@@ -4487,6 +4506,28 @@ impl CoreCall {
             }
         }
     }
+}
+
+fn reply_transfer_chunk(result: Result<Option<Vec<u8>>, Failure>) -> Message {
+    match result {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.option(value.as_ref(), &mut |out, v1| {
+                    out.bytes(v1);
+                });
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    }
+}
+
+fn reply_transfer_append(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
 }
 
 fn reply_core_give(result: Result<(), Failure>) -> Message {
@@ -4589,4 +4630,44 @@ pub fn read_store_file_read(reply: &[u8]) -> Result<Option<FileMetadata>, Failur
     Reply::decode(reply, &mut |input| {
         input.option(&mut |input| FileMetadata::decode(input))
     })
+}
+
+/// The host call `transfer.chunk`, encoded.
+#[must_use]
+pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
+    let encode = |out: &mut Writer| {
+        out.u64(73);
+        out.u32(op);
+        out.u32(index);
+    };
+    let mut size = Writer::measure();
+    encode(&mut size);
+    let mut writer = Writer::with_capacity(size.size() + FRAME);
+    encode(&mut writer);
+    writer.finish()
+}
+
+/// What the host answered its call `transfer.chunk`.
+pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failure> {
+    Reply::decode(reply, &mut |input| input.option(&mut |input| input.bytes()))
+}
+
+/// The host call `transfer.append`, encoded.
+#[must_use]
+pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
+    let encode = |out: &mut Writer| {
+        out.u64(74);
+        out.u32(op);
+        out.bytes(piece);
+    };
+    let mut size = Writer::measure();
+    encode(&mut size);
+    let mut writer = Writer::with_capacity(size.size() + FRAME);
+    encode(&mut writer);
+    writer.finish()
+}
+
+/// What the host answered its call `transfer.append`.
+pub fn read_store_transfer_append(reply: &[u8]) -> Result<(), Failure> {
+    Reply::decode(reply, &mut |_| Ok(()))
 }

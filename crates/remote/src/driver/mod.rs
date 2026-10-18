@@ -37,7 +37,7 @@ mod scope;
 pub(crate) mod session;
 mod settle;
 mod subscription;
-mod uploads;
+pub(crate) mod uploads;
 
 use dispatch::PushLane;
 use downloads::Downloads;
@@ -219,11 +219,10 @@ pub enum Effect {
         op: OpId,
         request: RemoteUploadRequest,
     },
-    /// Read `url`, appending its body to `stage` in appends of at most `chunk` bytes.
+    /// Read `url`, appending its body under `op` in appends of at most `chunk` bytes.
     Download {
         op: OpId,
         url: String,
-        stage: u64,
         chunk: u32,
     },
     /// A `Retrying` wait began: the host's reconnect clock, armed unless it is, answers `Retry`.
@@ -295,6 +294,9 @@ pub struct RemoteDriver {
     settled_waiting: bool,
     scope_written: bool,
     ended: Option<Result<(), RemoteExit>>,
+    /// The host's close calls, answered once no POST is unanswered (docs/laws/settlement.md,
+    /// close): the driver has ended, and settles each answer that comes as its upload's receipt.
+    closing: Vec<u64>,
 }
 
 impl RemoteDriver {
@@ -326,6 +328,7 @@ impl RemoteDriver {
             settled_waiting: true,
             scope_written: false,
             ended: None,
+            closing: Vec::new(),
         }
     }
 
@@ -352,6 +355,13 @@ impl RemoteDriver {
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {
         self.outbox.credit == Some(socket)
+    }
+
+    /// The core's table, which a host's transfer reads its upload's content and its download's
+    /// stage from by the operation it performs.
+    #[must_use]
+    pub const fn operations(&self) -> &Operations {
+        &self.session.ops
     }
 
     #[must_use]
@@ -381,6 +391,23 @@ impl RemoteDriver {
         self.session.clock = now;
         if let Some(ended) = &self.ended {
             match input {
+                Input::Call {
+                    call,
+                    command: Command::Close,
+                } if !self.closing.is_empty() => self.closing.push(call),
+                Input::Uploaded { op, result } => {
+                    if let Ok(Some(Host::Post(posted))) =
+                        self.session.ops.complete(op, Completion::Upload)
+                    {
+                        // An ended driver has no turn to fail: a store that cannot keep the
+                        // receipt has ended too.
+                        self.session
+                            .store
+                            .settle(posted, result, false, now.now_ms())
+                            .ok();
+                    }
+                    self.closed();
+                }
                 Input::Call { call, .. } => {
                     let error = match ended {
                         Ok(()) => RemoteError::Closed,
@@ -508,16 +535,27 @@ impl RemoteDriver {
                             ))),
                         ),
                     },
-                    Some(Host::Socket | Host::Post | Host::Fetch | Host::Notify) | None => {}
+                    Some(Host::Socket | Host::Post(_) | Host::Fetch { .. } | Host::Notify)
+                    | None => {}
                 }
             }
             Input::Uploaded { op, result } => {
-                if self.session.ops.complete(op, Completion::Upload)? == Some(Host::Post) {
-                    tick.merge(self.uploads.uploaded(&mut self.session, op, result)?);
+                if let Some(Host::Post(posted)) =
+                    self.session.ops.complete(op, Completion::Upload)?
+                {
+                    tick.merge(
+                        self.uploads
+                            .uploaded(&mut self.session, op, posted, result)?,
+                    );
                 }
             }
             Input::Downloaded { op, result } => {
-                if self.session.ops.complete(op, Completion::Download)? == Some(Host::Fetch) {
+                if self
+                    .session
+                    .ops
+                    .complete(op, Completion::Download)?
+                    .is_some_and(|host| matches!(host, Host::Fetch { .. }))
+                {
                     tick.merge(self.downloads.downloaded(&mut self.session, op, &result)?);
                 }
             }
@@ -590,8 +628,8 @@ impl RemoteDriver {
                 "ClientClose".clone_into(&mut self.session.last_close_reason);
                 self.rows.clear(&mut self.session);
                 self.session.flush();
+                self.closing.push(call);
                 self.finish(Ok(()));
-                self.answer(call, Ok(Answered::Done));
             }
         }
         Ok(())
@@ -658,8 +696,24 @@ impl RemoteDriver {
             self.answer(call, Err(error));
         }
         self.session.end();
-        self.session.effects.push(Effect::Ended(ended.clone()));
-        self.ended = Some(ended);
+        if ended.is_ok() && !self.closing.is_empty() {
+            self.ended = Some(ended);
+            self.closed();
+        } else {
+            self.session.effects.push(Effect::Ended(ended.clone()));
+            self.ended = Some(ended);
+        }
+    }
+
+    /// Answers the close calls once no POST is unanswered, then reports the driver ended.
+    fn closed(&mut self) {
+        if self.closing.is_empty() || self.session.ops.posting() {
+            return;
+        }
+        for call in std::mem::take(&mut self.closing) {
+            self.answer(call, Ok(Answered::Done));
+        }
+        self.session.effects.push(Effect::Ended(Ok(())));
     }
 
     /// Routes a mutation's answer to the lane whose round trip it answers.

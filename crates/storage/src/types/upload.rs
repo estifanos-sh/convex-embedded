@@ -67,6 +67,30 @@ impl UploadReceipt {
     }
 }
 
+/// The claim one stay took on one upload in one partition, captured as its POST is issued: all
+/// that POST's answer may touch, wherever the store stands when it arrives. Only the store mints
+/// one, from an upload the stay holds claimed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploadClaim {
+    pub(crate) identity: String,
+    pub(crate) local_storage_id: String,
+    pub(crate) owner: [u8; 16],
+}
+
+impl UploadClaim {
+    #[must_use]
+    pub fn local_storage_id(&self) -> &str {
+        &self.local_storage_id
+    }
+
+    /// Whether `upload`, in the partition `identity`, is the one this claim holds.
+    pub(crate) fn holds(&self, identity: &str, upload: &PendingUpload) -> bool {
+        self.identity == identity
+            && self.local_storage_id == upload.local_storage_id
+            && upload.lease.held(self.owner)
+    }
+}
+
 impl PendingUpload {
     /// Where the upload stands in claim order.
     #[must_use]
@@ -91,10 +115,12 @@ pub struct UploadPlace {
 /// Exact target states for an upload-lease lifecycle write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadLeaseWrite {
-    /// Claims the next pending upload past `after`, or one an ended stay claimed.
+    /// Claims the next pending upload past `after`, or one an ended stay claimed, passing every
+    /// upload a claim in `posting` holds: its POST is still unanswered.
     Claimed {
         now_ms: i64,
         after: Option<UploadPlace>,
+        posting: Vec<UploadClaim>,
     },
     Pending {
         local_storage_id: String,

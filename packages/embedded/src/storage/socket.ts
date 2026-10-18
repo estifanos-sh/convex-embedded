@@ -1,7 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import { Backoff } from "./backoff";
 import type { Incoming, Outgoing, Transfer } from "./transfer";
-import type { FileSurface, RemoteTransportHost } from "./types";
+import type { RemoteTransportHost, TransferSurface } from "./types";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
 const ACTOR_ENDED = "the replication actor ended";
@@ -52,16 +52,16 @@ export class SocketTransport implements RemoteTransportHost {
   private socket?: { id: number; line: Line };
   private pending?: (error: Error) => void;
   /**
-   * Aborts the uploads and downloads in flight when the socket they ride beside goes: a transfer
-   * ends by its answer or that event, never by how long it takes, so a large file on a slow link
-   * still lands.
+   * Aborts the downloads in flight when the socket they ride beside goes: a transfer ends by its
+   * answer or that event, never by how long it takes, so a large file on a slow link still lands.
+   * An upload is never aborted: its answer settles its upload whichever client is running then.
    */
-  private transfers = new AbortController();
+  private downloads = new AbortController();
   private readonly clock: Backoff;
 
   constructor(
     private readonly ingress: SocketIngress,
-    private readonly file: Pick<FileSurface, "append" | "chunk">,
+    private readonly store: TransferSurface,
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
   ) {
@@ -149,17 +149,17 @@ export class SocketTransport implements RemoteTransportHost {
   }
 
   upload(args: Outgoing): Promise<{ status: number; body: string }> {
-    return this.transfer.upload(this.file, args, this.transfers.signal);
+    return this.transfer.upload(this.store, args);
   }
 
   download(args: Incoming): Promise<number> {
-    return this.transfer.download(this.file, args, this.transfers.signal);
+    return this.transfer.download(this.store, args, this.downloads.signal);
   }
 
-  /** Aborts the transfers in flight beside the socket that went. */
+  /** Aborts the downloads in flight beside the socket that went. */
   private abort(error: Error): void {
-    this.transfers.abort(error);
-    this.transfers = new AbortController();
+    this.downloads.abort(error);
+    this.downloads = new AbortController();
   }
 
   /** Lets go of the held socket without reporting it, settling a connect awaiting it with `error`. */

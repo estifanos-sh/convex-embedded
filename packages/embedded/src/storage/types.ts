@@ -496,6 +496,17 @@ export interface FileSurface {
   waiting: { read(): Promise<boolean> };
 }
 
+/**
+ * The bytes of a transfer the core issued, by its operation: what a POST sends and where a read
+ * appends, refused once the operation is no longer outstanding.
+ */
+export interface TransferSurface {
+  /** Chunk `index` of what the POST `op` sends, or `undefined` past its end or once it is gone. */
+  chunk(op: number, index: number): Promise<Uint8Array | undefined>;
+  /** Appends a piece of at most a chunk to the stage the read `op` fills. */
+  append(op: number, piece: Uint8Array): Promise<void>;
+}
+
 export interface UploadSurface {
   /** Up to `limit` uploads past the upload `after`, by local storage id. */
   read(after: string | null, limit: number): Promise<PendingUpload[]>;
@@ -738,20 +749,20 @@ export interface RemoteTransportHost {
   /** Everything that failed has succeeded since the clock last fired: its failures start over. */
   synced(): void;
   /**
-   * POSTs the `size` bytes the store's `content` holds, read a chunk at a time, to `uploadUrl`,
-   * answering the response's status and body.
+   * POSTs the `size` bytes the POST `op` sends, read a chunk at a time, to `uploadUrl`, answering
+   * the response's status and body. The socket's loss never ends it: only its answer does.
    */
   upload(args: {
-    content: number;
+    op: number;
     size: number;
     contentType?: string;
     uploadUrl: string;
   }): Promise<{ status: number; body: string }>;
   /**
-   * Appends the body of the file the deployment answered `url` for to `stage`, in appends of at
-   * most `chunk` bytes; answers the status.
+   * Appends the body of the file the deployment answered `url` for to the stage the read `op`
+   * fills, in appends of at most `chunk` bytes; answers the status.
    */
-  download(args: { url: string; stage: number; chunk: number }): Promise<number>;
+  download(args: { op: number; url: string; chunk: number }): Promise<number>;
 }
 
 export interface ClockSurface {

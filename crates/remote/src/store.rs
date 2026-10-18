@@ -2,7 +2,9 @@ use std::any::Any;
 
 use storage::{EmbeddedStore, StorageError};
 
-use crate::RemoteResult;
+use crate::driver::uploads::{Posted, Settled};
+use crate::upload::RemoteUploadReply;
+use crate::{RemoteError, RemoteResult};
 
 /// Storage work a host has observed since it opened: what a tick reports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,6 +41,12 @@ pub trait RemoteStore {
 
     /// Binds the session to `partition`, the one its identity negotiation moved the store to.
     fn bind(&self, partition: String);
+
+    /// Runs a POST's answer synchronously on the core's owning thread wherever the store stands,
+    /// binding the session to nothing: the job writes only the upload its claim names, in the
+    /// partition that claim was taken in, so no move it spans can carry it into another
+    /// identity's data (docs/laws/identity.md).
+    fn receipt(&self, job: StoreJob) -> Result<Erased, StorageError>;
 }
 
 #[cold]
@@ -77,9 +85,10 @@ impl dyn RemoteStore + Send {
     /// The one non-generic job: every call site's work reaches the port as a boxed closure whose
     /// result crosses back as `dyn Any`, so the dispatch is emitted once rather than once per
     /// result type. The work runs as one [`EmbeddedStore::job`], so one that panics answers its
-    /// error instead of leaving its caller waiting on a result that never comes.
+    /// error instead of leaving its caller waiting on a result that never comes. An `unfenced`
+    /// job is a POST's answer, which the port runs as [`RemoteStore::receipt`].
     #[inline(never)]
-    fn run_erased(&self, write: bool, work: Work) -> Result<Erased, StorageError> {
+    fn run_erased(&self, write: bool, unfenced: bool, work: Work) -> Result<Erased, StorageError> {
         let run = Box::new(move |store: &EmbeddedStore| {
             let mut work = Some(work);
             let mut ran = None;
@@ -90,7 +99,29 @@ impl dyn RemoteStore + Send {
                 (Ok(()), None) => (false, Err(terminated())),
             }
         });
-        self.run(StoreJob { write, run })
+        let job = StoreJob { write, run };
+        if unfenced {
+            self.receipt(job)
+        } else {
+            self.run(job)
+        }
+    }
+
+    /// Settles a POST's answer through the claim it was issued under (docs/laws/identity.md,
+    /// Partition switch): the one job that runs whatever partition the store stands in, since it
+    /// writes only the upload that claim names, in the partition it names.
+    pub(crate) fn settle(
+        &self,
+        posted: Posted,
+        reply: Result<RemoteUploadReply, String>,
+        hold: bool,
+        now_ms: i64,
+    ) -> RemoteResult<Settled> {
+        result(self.run_erased(
+            true,
+            true,
+            erase(move |store| Ok::<_, RemoteError>(posted.settle(store, reply, hold, now_ms)?)),
+        ))
     }
 
     /// Run one read on the store; the job may also refuse what it finds there.
@@ -99,7 +130,7 @@ impl dyn RemoteStore + Send {
         T: Send + 'static,
         F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
     {
-        result(self.run_erased(false, erase(work)))
+        result(self.run_erased(false, false, erase(work)))
     }
 
     pub(crate) fn write<T, F>(&self, work: F) -> RemoteResult<T>
@@ -107,7 +138,7 @@ impl dyn RemoteStore + Send {
         T: Send + 'static,
         F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
     {
-        result(self.run_erased(true, erase(work)))
+        result(self.run_erased(true, false, erase(work)))
     }
 
     /// A durable write whose failure is the store's own, as a page write's is.
@@ -116,6 +147,6 @@ impl dyn RemoteStore + Send {
         T: Send + 'static,
         F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
     {
-        result(self.run_erased(true, erase(work)))
+        result(self.run_erased(true, false, erase(work)))
     }
 }

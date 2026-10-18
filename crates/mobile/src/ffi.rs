@@ -5,11 +5,11 @@ use std::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_append, file_chunk, frame,
+    clock_read, close_handle, delete_path, export_file, file_append, frame,
     host::Answer,
     open_path, post_bytes, request_bytes,
     rows::{Mark, Rows, Sink},
-    BridgeError,
+    transfer_append, transfer_chunk, BridgeError,
 };
 
 /// Owned byte buffer returned across the C ABI.
@@ -270,27 +270,27 @@ pub unsafe extern "C" fn cem_export_file(
     .unwrap_or(false)
 }
 
-/// The `index`th chunk of the file content `content` names, for an upload the module streams:
+/// The `index`th chunk of what the POST `op` sends, for an upload the module streams:
 /// its bytes start `*start` bytes into the buffer, where the store read them in place.
 ///
-/// Past the last chunk, or on failure, this returns an empty buffer whose `ptr` is null; on
-/// failure it also writes a UTF-8 error into `error` when it is non-null.
+/// Past the last chunk, once `op` is no longer outstanding, or on failure, this returns an empty
+/// buffer whose `ptr` is null; on failure it also writes a UTF-8 error into `error` when it is non-null.
 ///
 /// # Safety
 ///
 /// `start` must point to writable `uintptr_t` storage. A non-null `error` must point to writable
 /// `CemBuffer` storage.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_file_chunk(
+pub unsafe extern "C" fn cem_transfer_chunk(
     handle: u64,
-    content: i64,
+    op: u32,
     index: u32,
     start: *mut usize,
     error: *mut CemBuffer,
 ) -> CemBuffer {
     let chunk = ffi_result(error, || {
         let mut out = Vec::new();
-        Ok(file_chunk(handle, content, index, &mut out)?.then_some(out))
+        Ok(transfer_chunk(handle, op, index, &mut out)?.then_some(out))
     })
     .flatten();
     let Some(out) = chunk else {
@@ -303,8 +303,35 @@ pub unsafe extern "C" fn cem_file_chunk(
     CemBuffer::from_vec(out)
 }
 
-/// Append one piece a download the module streams received to the stage `stage` names. The
-/// returned UTF-8 buffer is empty on success and contains an error otherwise.
+/// Append one piece a download the module streams received to the stage the read `op` fills.
+/// The returned UTF-8 buffer is empty on success and contains an error otherwise, as it does
+/// once `op` is no longer outstanding.
+///
+/// # Safety
+///
+/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
+/// synchronous call, which appends them on this thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_transfer_append(
+    handle: u64,
+    op: u32,
+    bytes: *const u8,
+    len: usize,
+) -> CemBuffer {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: this exported function's contract requires `bytes` to describe `len`
+        // initialized bytes for this synchronous call.
+        unsafe { borrowed(bytes, len) }.and_then(|piece| transfer_append(handle, op, piece))
+    }));
+    match result {
+        Ok(Ok(())) => CemBuffer::empty(),
+        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
+        Err(_) => CemBuffer::from_vec(b"mobile append panicked".to_vec()),
+    }
+}
+
+/// Append one piece the module read of a local file to the stage `stage` names. The returned
+/// UTF-8 buffer is empty on success and contains an error otherwise.
 ///
 /// # Safety
 ///

@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
 
-use binding::{CoreAnswer, CoreInput, Failure, Message, Reader, Reply};
+use binding::{CoreAnswer, CoreCall, CoreInput, Failure, Message, Mode, Reader, Refusal, Reply};
 use remote::Operations;
 use storage::{EmbeddedStore, StorageError};
 use value::Entropy;
@@ -37,6 +37,9 @@ pub struct Core {
     entropy: Entropy,
     store: Arc<EmbeddedStore>,
     client: ClientState,
+    /// The answers to POSTs an ended client left in flight, taken while no client runs, waiting
+    /// for the store's gate as a client's store work does.
+    posted: VecDeque<CoreInput>,
     outbox: Outbox,
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
     /// that releases none.
@@ -103,6 +106,7 @@ impl Core {
             )?),
             entropy,
             client: ClientState::default(),
+            posted: VecDeque::new(),
             outbox: Outbox::default(),
             failure: None,
             asked: Asked::default(),
@@ -110,14 +114,86 @@ impl Core {
         })
     }
 
-    /// The reply the store gives one call of the table, answered now.
+    /// The reply the store gives one call of the table, answered now. A transfer's call is the
+    /// core's own: it reads and writes only through the operation it names while that operation
+    /// is outstanding.
     #[must_use]
     pub fn call(&mut self, now: Time, request: &[u8]) -> Message {
         if matches!(self.phase, Phase::Closing | Phase::Closed) {
             return Reply::failed(Failure::from(StorageError::Ended)).into();
         }
         self.store.clock().write(now);
-        binding::run(&self.store, request)
+        if binding::route(request) != Some(Mode::Core) {
+            return binding::run(&self.store, request);
+        }
+        match CoreCall::decode(request) {
+            Ok(CoreCall::TransferChunk { op, index }) => {
+                let mut reply = Vec::new();
+                match self.post(op, index, &mut reply, &mut Reply::head) {
+                    Ok(true) => reply.into(),
+                    Ok(false) => Reply::none().into(),
+                    Err(error) => Reply::failed(error.into()).into(),
+                }
+            }
+            Ok(CoreCall::TransferAppend { op, piece }) => {
+                Reply::done(self.append(now, op, &piece).map_err(Failure::from)).into()
+            }
+            Ok(CoreCall::CoreGive { .. } | CoreCall::CoreNext) => {
+                Reply::refused(Refusal::operation()).into()
+            }
+            Err(refusal) => Reply::refused(refusal).into(),
+        }
+    }
+
+    /// Reads chunk `index` of what the unanswered POST `op` sends into the host's reusable
+    /// buffer, after `storage::CHUNK_ROOM` bytes of checksum space. A chunk past the end, or of a
+    /// POST no longer outstanding, answers `false`.
+    pub fn transfer(
+        &mut self,
+        now: Time,
+        op: u32,
+        index: u32,
+        out: &mut Vec<u8>,
+    ) -> Result<bool, StorageError> {
+        self.store.clock().write(now);
+        self.post(op, index, out, &mut |out, _| {
+            out.clear();
+            out.resize(storage::CHUNK_ROOM, 0);
+        })
+    }
+
+    /// Appends `piece` to the stage the unanswered read `op` fills; a read no longer
+    /// outstanding has no stage, and its bytes are refused as an ended stage's are.
+    pub fn append(&mut self, now: Time, op: u32, piece: &[u8]) -> Result<(), StorageError> {
+        self.store.clock().write(now);
+        let stage = self.operations().stage(op).ok_or(StorageError::Ended)?;
+        let mut appended = Ok(());
+        self.store
+            .job(&mut |store| appended = store.stage().append(stage, piece))?;
+        appended
+    }
+
+    fn post(
+        &self,
+        op: u32,
+        index: u32,
+        out: &mut Vec<u8>,
+        head: &mut dyn FnMut(&mut Vec<u8>, usize),
+    ) -> Result<bool, StorageError> {
+        let Some(content) = self.operations().content(op) else {
+            return Ok(false);
+        };
+        let mut read = Ok(false);
+        self.store
+            .job(&mut |store| read = store.file().read_chunk(content, index, out, head))?;
+        read
+    }
+
+    fn operations(&self) -> &Operations {
+        match &self.client {
+            ClientState::Idle(operations) => operations,
+            ClientState::Active(client) => client.operations(),
+        }
     }
 
     /// Reads a content chunk on the owning thread into the host's reusable buffer, after
@@ -167,7 +243,13 @@ impl Core {
             Step::Idle
         } else {
             let closed = match &mut self.client {
-                ClientState::Idle(_) => false,
+                ClientState::Idle(operations) => {
+                    if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
+                    {
+                        return Reply::failed(error.into());
+                    }
+                    false
+                }
                 ClientState::Active(client) => {
                     client.run(now, &mut self.outbox);
                     client.closed()
@@ -179,7 +261,11 @@ impl Core {
                 }
             }
             self.serve();
-            if self.phase == Phase::Stopping && matches!(self.client, ClientState::Idle(_)) {
+            // The store closes only once every POST the client left has kept its receipt: the
+            // answer is the event that ends the wait (docs/laws/files.md, Durable).
+            if self.phase == Phase::Stopping
+                && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
+            {
                 self.phase = Phase::Closing;
             }
             match self.advance() {
@@ -238,7 +324,12 @@ impl Core {
                         now,
                         operations,
                     )
-                    .map(|client| self.client = ClientState::Active(client)),
+                    .map(|mut client| {
+                        for input in self.posted.drain(..) {
+                            client.give(input);
+                        }
+                        self.client = ClientState::Active(client);
+                    }),
                 };
                 self.outbox.settle(call, done(answer));
             }
@@ -267,11 +358,13 @@ impl Core {
             {
                 self.outbox.settle(call, absent());
             }
+            input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {
+                self.posted.push_back(input);
+            }
             CoreInput::Connected { .. }
             | CoreInput::Closed { .. }
             | CoreInput::Frame { .. }
             | CoreInput::Token { .. }
-            | CoreInput::Uploaded { .. }
             | CoreInput::Downloaded { .. }
             | CoreInput::Notified { .. }
                 if matches!(self.client, ClientState::Idle(_)) =>
@@ -359,6 +452,22 @@ impl Core {
             }
             Phase::Closed => Ok(Step::Idle),
         }
+    }
+
+    /// Settles the POST answers taken while no client runs, each through the claim its operation
+    /// carries (`remote::Operations::uploaded`).
+    fn settle(
+        store: &EmbeddedStore,
+        now: Time,
+        operations: &mut Operations,
+        posted: &mut VecDeque<CoreInput>,
+    ) -> Result<(), remote::RemoteError> {
+        while let Some(input) = posted.pop_front() {
+            if let CoreInput::Uploaded { op, reply, failure } = input {
+                operations.uploaded(store, now, op, client::uploaded(reply, failure))?;
+            }
+        }
+        Ok(())
     }
 
     fn maintain(&self) -> Result<Step, StorageError> {

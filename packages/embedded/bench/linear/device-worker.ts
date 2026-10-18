@@ -15,7 +15,7 @@ import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
 import { Store } from "../../src/storage/store";
 import type { Incoming, Outgoing, Transfer } from "../../src/storage/transfer";
-import type { FileSurface } from "../../src/storage/types";
+import type { TransferSurface } from "../../src/storage/types";
 import { Crossings as Calls } from "../ab/crossings";
 import { Allocations } from "./allocations";
 import { benchApplication } from "./application";
@@ -245,27 +245,27 @@ class Posts implements Transfer {
   constructor(private readonly host: DeviceHost) {}
 
   async upload(
-    file: Pick<FileSurface, "chunk">,
+    store: TransferSurface,
     upload: Outgoing,
-    signal: AbortSignal,
   ): Promise<{ status: number; body: string }> {
     const from = now();
     let sent = 0;
-    const paced = {
-      chunk: async (content: number, index: number) => {
-        const piece = await file.chunk(content, index);
+    const paced: TransferSurface = {
+      chunk: async (op, index) => {
+        const piece = await store.chunk(op, index);
         sent += piece?.length ?? 0;
         await new Promise((resolve) => setTimeout(resolve, from + sent / UPLINK - now()));
         return piece;
       },
+      append: (op, piece) => store.append(op, piece),
     };
-    const answer = await this.inner.upload(paced, upload, signal);
+    const answer = await this.inner.upload(paced, upload);
     await this.host.ask((id) => ({ id, op: "posted", post: [from, now()], size: upload.size }));
     return answer;
   }
 
-  download(file: Pick<FileSurface, "append">, download: Incoming, signal: AbortSignal) {
-    return this.inner.download(file, download, signal);
+  download(store: TransferSurface, download: Incoming, signal: AbortSignal) {
+    return this.inner.download(store, download, signal);
   }
 }
 

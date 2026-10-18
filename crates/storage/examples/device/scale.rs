@@ -219,7 +219,11 @@ fn claim(
     Ok(store
         .upload()
         .lease()
-        .write(UploadLeaseWrite::Claimed { now_ms: 1, after })?
+        .write(UploadLeaseWrite::Claimed {
+            now_ms: 1,
+            after,
+            posting: Vec::new(),
+        })?
         .map(|upload| upload.place()))
 }
 

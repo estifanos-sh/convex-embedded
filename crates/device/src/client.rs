@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload};
+use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload, UploadReply};
 use remote::{
     Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver, RemoteExit,
     RemoteScope,
@@ -63,6 +63,10 @@ impl Client {
         matches!(self.state, State::Ended | State::Stopped)
     }
 
+    pub(crate) const fn operations(&self) -> &Operations {
+        self.driver.operations()
+    }
+
     pub(crate) fn retire(self) -> Operations {
         self.driver.retire()
     }
@@ -116,13 +120,7 @@ impl Client {
             },
             CoreInput::Uploaded { op, reply, failure } => Input::Uploaded {
                 op,
-                result: match (reply, failure) {
-                    (Some(reply), None) => Ok(remote::upload::RemoteUploadReply {
-                        status: reply.status,
-                        body: reply.body,
-                    }),
-                    (_, failure) => Err(failure.unwrap_or_default()),
-                },
+                result: uploaded(reply, failure),
             },
             CoreInput::Downloaded {
                 op,
@@ -237,29 +235,12 @@ impl Client {
             Effect::Upload { op, request } => CoreEffect::Upload {
                 op,
                 upload: Upload {
-                    content: match i64::try_from(request.content) {
-                        Ok(content) => content,
-                        Err(_) => return self.unaddressable(outbox),
-                    },
                     size: request.size,
                     content_type: request.content_type,
                     upload_url: request.upload_url,
                 },
             },
-            Effect::Download {
-                op,
-                url,
-                stage,
-                chunk,
-            } => CoreEffect::Download {
-                op,
-                url,
-                stage: match i64::try_from(stage) {
-                    Ok(stage) => stage,
-                    Err(_) => return self.unaddressable(outbox),
-                },
-                chunk,
-            },
+            Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Backoff => CoreEffect::Backoff,
             Effect::Synced => CoreEffect::Synced,
             Effect::Notify { op, tick } => CoreEffect::Notify {
@@ -299,6 +280,20 @@ impl Client {
         for effect in self.driver.effects() {
             self.release(effect, outbox);
         }
+    }
+}
+
+/// A POST's completion as the driver takes it: the reply, or why the host has none.
+pub(crate) fn uploaded(
+    reply: Option<UploadReply>,
+    failure: Option<String>,
+) -> Result<remote::upload::RemoteUploadReply, String> {
+    match (reply, failure) {
+        (Some(reply), None) => Ok(remote::upload::RemoteUploadReply {
+            status: reply.status,
+            body: reply.body,
+        }),
+        (_, failure) => Err(failure.unwrap_or_default()),
     }
 }
 

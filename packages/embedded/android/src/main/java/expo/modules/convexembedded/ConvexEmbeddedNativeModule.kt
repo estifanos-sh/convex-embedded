@@ -163,14 +163,14 @@ class ConvexEmbeddedNativeModule : Module() {
       AsyncFunction("exportBlob") { store: ConvexEmbeddedNativeStore, key: String ->
         store.exportBlob(blobs(), key)
       }.runOnQueue(appContext.backgroundCoroutineScope)
-      AsyncFunction("upload") { store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, content: Long, size: Long ->
-        store.upload(uploadUrl, contentType, content, size)
+      AsyncFunction("upload") { store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, op: Int, size: Long ->
+        store.upload(uploadUrl, contentType, op, size)
       }.runOnQueue(appContext.backgroundCoroutineScope)
-      AsyncFunction("download") { store: ConvexEmbeddedNativeStore, url: String, stage: Long, chunk: Int ->
-        store.download(url, stage, chunk)
+      AsyncFunction("download") { store: ConvexEmbeddedNativeStore, url: String, op: Int, chunk: Int ->
+        store.download(url, op, chunk)
       }.runOnQueue(appContext.backgroundCoroutineScope)
-      Function("abortTransfers") { store: ConvexEmbeddedNativeStore ->
-        store.abortTransfers()
+      Function("abortDownloads") { store: ConvexEmbeddedNativeStore ->
+        store.abortDownloads()
       }
       AsyncFunction("close") { store: ConvexEmbeddedNativeStore ->
         store.close()
@@ -213,7 +213,7 @@ class ConvexEmbeddedNativeStore(
   private var handle: Long,
   val files: Files,
 ) : SharedObject(appContext) {
-  private val calls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+  private val downloads: MutableSet<Call> = ConcurrentHashMap.newKeySet()
   val sockets = Sockets()
 
   /**
@@ -272,10 +272,11 @@ class ConvexEmbeddedNativeStore(
       "${Runtime.getRuntime().maxMemory()} bytes, where React Native holds a Blob's bytes."
 
   /**
-   * POSTs the `size` bytes of the store's content `content` to `uploadUrl`, read a chunk at a time
-   * as OkHttp writes the body, and answers the response's status and body.
+   * POSTs the `size` bytes the POST `op` sends to `uploadUrl`, read a chunk at a time as OkHttp
+   * writes the body, and answers the response's status and body. Nothing but its answer ends it:
+   * the core keeps that answer across its replication client's end.
    */
-  fun upload(uploadUrl: String, contentType: String?, content: Long, size: Long): Map<String, Any> {
+  fun upload(uploadUrl: String, contentType: String?, op: Int, size: Long): Map<String, Any> {
     val handle = openHandle()
     val type = contentType?.toMediaTypeOrNull()
     val body = object : RequestBody() {
@@ -290,56 +291,56 @@ class ConvexEmbeddedNativeStore(
         var index = 0
         var buffer: ByteBuffer? = null
         while (true) {
-          val chunk = Native.fileChunk(handle, content, index, buffer) ?: return
+          val chunk = Native.transferChunk(handle, op, index, buffer) ?: return
           sink.write(chunk)
           buffer = chunk
           index += 1
         }
       }
     }
-    return transfer(Request.Builder().url(uploadUrl).post(body).build()) { response ->
+    val request = Request.Builder().url(uploadUrl).post(body).build()
+    return OkHttpClientProvider.getOkHttpClient().newCall(request).execute().use { response ->
       mapOf("status" to response.code, "body" to (response.body?.string() ?: ""))
     }
   }
 
   /**
-   * GETs `url` and appends its body to the store's stage `stage` in pieces of exactly `chunk`
+   * GETs `url` and appends its body to the stage the read `op` fills in pieces of exactly `chunk`
    * bytes, the last one shorter, answering the response's status; a body that is not the file (a
    * failure's) is left unread.
    */
-  fun download(url: String, stage: Long, chunk: Int): Int {
+  fun download(url: String, op: Int, chunk: Int): Int {
     val handle = openHandle()
-    return transfer(Request.Builder().url(url).build()) { response ->
-      val source = response.body?.source()
-      if (response.isSuccessful && source != null) {
-        // One buffer the pieces are read into in turn, each filled to `chunk` but the last.
-        val piece = ByteBuffer.allocateDirect(chunk)
-        while (true) {
-          piece.clear()
-          while (piece.hasRemaining() && source.read(piece) != -1) {}
-          val length = piece.position()
-          if (length == 0) break
-          Native.fileAppend(handle, stage, piece, length)
-          if (length < chunk) break
-        }
-      }
-      response.code
-    }
-  }
-
-  /** Cancels every upload and download in flight: the replication client they serve stopped. */
-  fun abortTransfers() {
-    for (call in calls) call.cancel()
-  }
-
-  private fun <T> transfer(request: Request, read: (Response) -> T): T {
-    val call = OkHttpClientProvider.getOkHttpClient().newCall(request)
-    calls.add(call)
+    val call = OkHttpClientProvider.getOkHttpClient().newCall(Request.Builder().url(url).build())
+    downloads.add(call)
     try {
-      return call.execute().use(read)
+      return call.execute().use { response ->
+        val source = response.body?.source()
+        if (response.isSuccessful && source != null) {
+          // One buffer the pieces are read into in turn, each filled to `chunk` but the last.
+          val piece = ByteBuffer.allocateDirect(chunk)
+          while (true) {
+            piece.clear()
+            while (piece.hasRemaining() && source.read(piece) != -1) {}
+            val length = piece.position()
+            if (length == 0) break
+            Native.transferAppend(handle, op, piece, length)
+            if (length < chunk) break
+          }
+        }
+        response.code
+      }
     } finally {
-      calls.remove(call)
+      downloads.remove(call)
     }
+  }
+
+  /**
+   * Cancels every download in flight: the socket they rode beside went, or the store closed. An
+   * upload ends by its answer alone.
+   */
+  fun abortDownloads() {
+    for (call in downloads) call.cancel()
   }
 
   @Synchronized
@@ -347,7 +348,7 @@ class ConvexEmbeddedNativeStore(
     val current = handle
     if (current == 0L) return
     handle = 0
-    abortTransfers()
+    abortDownloads()
     sockets.closeAll()
     files.clear()
     Native.close(current)

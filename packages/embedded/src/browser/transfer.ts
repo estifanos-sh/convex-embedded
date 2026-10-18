@@ -6,7 +6,7 @@ import {
   type Outgoing,
   type Transfer,
 } from "../storage/transfer";
-import type { FileSurface } from "../storage/types";
+import type { TransferSurface } from "../storage/types";
 
 /**
  * The browser's transfer. An upload posts a Blob built of one Blob a chunk (`gather`), where a
@@ -16,18 +16,16 @@ import type { FileSurface } from "../storage/types";
  */
 export class BrowserTransfer implements Transfer {
   async upload(
-    file: Pick<FileSurface, "chunk">,
+    store: TransferSurface,
     upload: Outgoing,
-    signal: AbortSignal,
   ): Promise<{ status: number; body: string }> {
-    const body = await gather(file, upload, signal);
+    const body = await gather(store, upload);
     try {
       const response = await fetch(upload.uploadUrl, {
         body,
         headers:
           upload.contentType === undefined ? undefined : { "content-type": upload.contentType },
         method: "POST",
-        signal,
       });
       return { status: response.status, body: await response.text() };
     } catch (cause) {
@@ -35,13 +33,9 @@ export class BrowserTransfer implements Transfer {
     }
   }
 
-  async download(
-    file: Pick<FileSurface, "append">,
-    download: Incoming,
-    signal: AbortSignal,
-  ): Promise<number> {
+  async download(store: TransferSurface, download: Incoming, signal: AbortSignal): Promise<number> {
     try {
-      return await appendBody(file, download, await fetch(download.url, { signal }));
+      return await appendBody(store, download, await fetch(download.url, { signal }));
     } catch (cause) {
       if (cause instanceof EmbeddedError) throw cause;
       throw new EmbeddedError("EMBEDDED_REPLICATION", "download GET failed", { cause });

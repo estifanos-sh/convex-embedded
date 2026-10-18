@@ -69,6 +69,7 @@ export class NativeStore implements StoreBinding {
   readonly id: StoreBinding["id"];
   readonly file: StoreBinding["file"];
   readonly upload: StoreBinding["upload"];
+  readonly transfer: StoreBinding["transfer"];
   readonly schedule: StoreBinding["schedule"];
   readonly remote: StoreBinding["remote"];
   readonly leader: StoreBinding["leader"];
@@ -89,7 +90,7 @@ export class NativeStore implements StoreBinding {
 
   /**
    * @param client The replication client over the store's loop.
-   * @param transfer How the host moves a file's bytes between the store and the deployment.
+   * @param mover How the host moves a file's bytes between the store and the deployment.
    * @param dialer How the host opens the socket replication runs over.
    * @param decoder How the host's engine turns a page's rows into documents.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
@@ -98,7 +99,7 @@ export class NativeStore implements StoreBinding {
   constructor(
     protected readonly native: NativeBinding,
     readonly host: Host,
-    private readonly transfer: Transfer,
+    private readonly mover: Transfer,
     private readonly dialer: Dialer,
     decoder: RowDecoder,
     private readonly client: CoreRemote,
@@ -117,6 +118,7 @@ export class NativeStore implements StoreBinding {
     const id = native.id();
     const file = native.file();
     const upload = native.upload();
+    const transfer = native.transfer();
     const schedule = native.schedule();
     const remote = client;
     const clock = native.clock();
@@ -260,6 +262,10 @@ export class NativeStore implements StoreBinding {
     };
     this.blob = blob ?? new WebBlobs(this.file);
     this.upload = { read: async (after, limit) => upload.list(after ?? undefined, limit) };
+    this.transfer = {
+      chunk: async (op, index) => maybe(await transfer.chunk(op, index)),
+      append: async (op, piece) => transfer.append(op, piece),
+    };
     this.schedule = {
       write: async (job) => schedule.write(job),
       read: async (walk) => schedule.list(walk),
@@ -284,8 +290,8 @@ export class NativeStore implements StoreBinding {
                   closed: (socket, reason) => held.deref()?.closed(socket, reason),
                   retry: () => held.deref()?.retry(),
                 },
-                this.file,
                 this.transfer,
+                this.mover,
                 this.dialer,
               )
             : undefined;

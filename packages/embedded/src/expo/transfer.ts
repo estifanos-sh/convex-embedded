@@ -4,33 +4,26 @@ import type { NativeStoreObject } from "./runtime";
 /**
  * File transfers on iOS and Android: the module runs them natively (URLSession, OkHttp) on its own
  * store handle, reading an upload a chunk at a time and appending a download in chunk-sized
- * pieces, so no byte of a file reaches JavaScript. The socket's signal cancels every one in
- * flight.
+ * pieces, each by its operation, so no byte of a file reaches JavaScript. The socket's signal
+ * cancels every download in flight; an upload ends only by its answer.
  */
 export class ExpoTransfer implements Transfer {
   constructor(private readonly native: NativeStoreObject) {}
 
-  upload(
-    _file: unknown,
-    upload: Outgoing,
+  upload(_store: unknown, upload: Outgoing): Promise<{ status: number; body: string }> {
+    return this.native.upload(upload.uploadUrl, upload.contentType ?? null, upload.op, upload.size);
+  }
+
+  async download(
+    _store: unknown,
+    { op, url, chunk }: Incoming,
     signal: AbortSignal,
-  ): Promise<{ status: number; body: string }> {
-    return this.watched(signal, () =>
-      this.native.upload(upload.uploadUrl, upload.contentType ?? null, upload.content, upload.size),
-    );
-  }
-
-  download(_file: unknown, { url, stage, chunk }: Incoming, signal: AbortSignal): Promise<number> {
-    return this.watched(signal, () => this.native.download(url, stage, chunk));
-  }
-
-  /** Runs `transfer` with `signal` cancelling it, and lets go of the signal once it settles. */
-  private async watched<T>(signal: AbortSignal, transfer: () => Promise<T>): Promise<T> {
-    const abort = (): void => this.native.abortTransfers();
+  ): Promise<number> {
+    const abort = (): void => this.native.abortDownloads();
     if (signal.aborted) abort();
     else signal.addEventListener("abort", abort, { once: true });
     try {
-      return await transfer();
+      return await this.native.download(url, op, chunk);
     } finally {
       signal.removeEventListener("abort", abort);
     }

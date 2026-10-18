@@ -44,7 +44,7 @@ pub use types::{
     RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
     RunFinish, RunFinished, RunPush, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,
     ScheduledFunctionKind, ScheduledJob, ScheduledState, SearchKey, SearchRanked, SearchRow,
-    SearchSpec, StagedRow, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLeaseWrite,
-    UploadPlace, UploadReceipt, Walk, WriteBatch,
+    SearchSpec, StagedRow, StoreContract, StoreSchema, TableDef, TablePlacement, UploadClaim,
+    UploadLeaseWrite, UploadPlace, UploadReceipt, Walk, WriteBatch,
 };
 pub use value::Value;

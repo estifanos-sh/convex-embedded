@@ -13,6 +13,13 @@ use crate::once::Once;
 use crate::runner::{closed, Event, Runner};
 use crate::{BridgeError, BridgeResult};
 
+/// What a chunk is read from: a stored file's content, or the POST a transfer performs.
+#[derive(Clone, Copy)]
+pub(crate) enum Source {
+    Content(u64),
+    Transfer(u32),
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Body {
     pub(crate) content: u64,
@@ -74,6 +81,12 @@ impl StoreHost {
         answer.recv().unwrap_or_else(|_| Answer::closed())
     }
 
+    /// Hands `request` to the core's own `call` on its thread, which answers the calls a
+    /// transfer makes by its operation as it answers the store's.
+    fn run(&self, request: Vec<u8>, answer: Answer) {
+        self.send(Event::Call { request, answer }).ok();
+    }
+
     pub(crate) fn post(&self, request: &[u8], answer: Answer) {
         match binding::route(request) {
             Some(Mode::Core) => match binding::CoreCall::decode(request) {
@@ -114,10 +127,15 @@ impl StoreHost {
         .transpose()
     }
 
-    pub(crate) fn chunk(&self, content: u64, index: u32, out: &mut Vec<u8>) -> BridgeResult<bool> {
+    pub(crate) fn chunk(
+        &self,
+        source: Source,
+        index: u32,
+        out: &mut Vec<u8>,
+    ) -> BridgeResult<bool> {
         let (sent, answered) = mpsc::sync_channel(1);
         self.send(Event::Chunk {
-            content,
+            source,
             index,
             out: std::mem::take(out),
             answer: Once::new(
@@ -140,7 +158,7 @@ impl StoreHost {
         let mut out = Vec::new();
         let mut read = 0;
         let mut index = 0;
-        while self.chunk(body.content, index, &mut out)? {
+        while self.chunk(Source::Content(body.content), index, &mut out)? {
             let chunk = &out[storage::CHUNK_ROOM..];
             read += chunk.len() as u64;
             visit(chunk);
@@ -153,6 +171,18 @@ impl StoreHost {
         let stage = i64::try_from(stage)
             .map_err(|_| BridgeError::Protocol("the file stage is outside i64".to_owned()))?;
         binding::read_store_file_append(&self.call(&binding::store_file_append(stage, piece)))
+            .map_err(host_error)
+    }
+
+    pub(crate) fn transfer(&self, op: u32, piece: &[u8]) -> BridgeResult<()> {
+        let (sent, answer) = mpsc::sync_channel(1);
+        self.run(
+            binding::store_transfer_append(op, piece),
+            Answer::new(Box::new(move |reply| {
+                sent.send(reply).ok();
+            })),
+        );
+        binding::read_store_transfer_append(&answer.recv().unwrap_or_else(|_| Answer::closed()))
             .map_err(host_error)
     }
 
@@ -229,6 +259,24 @@ impl binding::CorePort for StoreHost {
     fn core_next(&self, settle: Settle<Option<Vec<u8>>>) {
         self.send(Event::Next(Once::new(settle, || Err(closed()))))
             .ok();
+    }
+
+    fn transfer_chunk(&self, op: u32, index: u32, settle: Settle<Option<Vec<u8>>>) {
+        self.run(
+            binding::store_transfer_chunk(op, index),
+            Answer::new(Box::new(move |reply| {
+                settle(binding::read_store_transfer_chunk(&reply));
+            })),
+        );
+    }
+
+    fn transfer_append(&self, op: u32, piece: Vec<u8>, settle: Settle<()>) {
+        self.run(
+            binding::store_transfer_append(op, &piece),
+            Answer::new(Box::new(move |reply| {
+                settle(binding::read_store_transfer_append(&reply));
+            })),
+        );
     }
 }
 

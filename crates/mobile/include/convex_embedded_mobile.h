@@ -69,11 +69,16 @@ struct CemBuffer cem_delete_path(const char *path);
 
 bool cem_export_file(uint64_t handle, const char *key, const char *path, struct CemBuffer *error);
 
-struct CemBuffer cem_file_chunk(uint64_t handle,
-                                int64_t content,
-                                uint32_t index,
-                                uintptr_t *start,
-                                struct CemBuffer *error);
+struct CemBuffer cem_transfer_chunk(uint64_t handle,
+                                    uint32_t op,
+                                    uint32_t index,
+                                    uintptr_t *start,
+                                    struct CemBuffer *error);
+
+struct CemBuffer cem_transfer_append(uint64_t handle,
+                                     uint32_t op,
+                                     const uint8_t *bytes,
+                                     uintptr_t len);
 
 struct CemBuffer cem_file_append(uint64_t handle,
                                  int64_t stage,

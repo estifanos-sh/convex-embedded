@@ -5,7 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use storage::{EmbeddedStore, UploadClaim};
+
+use super::uploads::Posted;
 use crate::sync::{QueryResults, SessionRequestSeqNumber, SubscriberId};
+use crate::upload::RemoteUploadReply;
 use crate::{RemoteError, RemoteResult};
 
 /// An id for a socket or host operation in the core's lifetime table.
@@ -27,7 +31,7 @@ pub(crate) enum Waiter {
 }
 
 /// What a host operation's completion continues.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
     Socket,
     /// The token the next connection authenticates with.
@@ -36,10 +40,13 @@ pub(crate) enum Host {
     Identity {
         call: u64,
     },
-    /// The upload lane's POST.
-    Post,
-    /// The download lane's read.
-    Fetch,
+    /// The upload lane's POST, holding all its answer may settle. It outlives the driver that
+    /// issued it: only its answer ends it.
+    Post(Posted),
+    /// The download lane's read, appending to `stage`.
+    Fetch {
+        stage: u64,
+    },
     Notify,
 }
 
@@ -97,10 +104,70 @@ impl Operations {
         self.stale = self.stale.saturating_add(1);
     }
 
+    /// Lets go of every wait of the driver that ended but its POSTs, whose answers settle their
+    /// uploads whichever driver, if any, takes them.
     pub(crate) fn retire(&mut self) {
-        self.host.clear();
+        self.host.retain(|_, host| matches!(host, Host::Post(_)));
         self.queries.clear();
         self.mutations.clear();
+    }
+
+    /// Whether a POST is unanswered.
+    #[must_use]
+    pub fn posting(&self) -> bool {
+        self.host.values().any(|host| matches!(host, Host::Post(_)))
+    }
+
+    /// The content the unanswered POST `op` sends, which the host reads it from.
+    #[must_use]
+    pub fn content(&self, op: OpId) -> Option<u64> {
+        match self.host.get(&op) {
+            Some(Host::Post(posted)) => Some(posted.content),
+            _ => None,
+        }
+    }
+
+    /// The stage the unanswered read `op` appends to.
+    #[must_use]
+    pub fn stage(&self, op: OpId) -> Option<u64> {
+        match self.host.get(&op) {
+            Some(Host::Fetch { stage }) => Some(*stage),
+            _ => None,
+        }
+    }
+
+    /// The claims of the POSTs unanswered, which no walk claims again until their answers come.
+    pub(crate) fn posts(&self) -> Vec<UploadClaim> {
+        self.host
+            .values()
+            .filter_map(|host| match host {
+                Host::Post(posted) => Some(posted.claim.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The answer to a POST no driver holds a lane for: its receipt kept on its upload in the
+    /// partition the upload was claimed in, and the claim let go for that partition's next walk.
+    /// An answer to nothing outstanding is stale.
+    pub fn uploaded(
+        &mut self,
+        store: &EmbeddedStore,
+        now: value::Time,
+        op: OpId,
+        reply: Result<RemoteUploadReply, String>,
+    ) -> RemoteResult<()> {
+        let Some(Host::Post(posted)) = self.complete(op, Completion::Upload)? else {
+            return Ok(());
+        };
+        let mut reply = Some(reply);
+        let mut settled = Ok(());
+        store.job(&mut |store| {
+            if let Some(reply) = reply.take() {
+                settled = posted.settle(store, reply, false, now.now_ms()).map(drop);
+            }
+        })?;
+        Ok(settled?)
     }
 
     /// A fresh id, for a socket or a host operation.
@@ -149,8 +216,8 @@ impl Operations {
         if !matches!(
             (completion, host),
             (Completion::Token, Host::Link | Host::Identity { .. })
-                | (Completion::Upload, Host::Post)
-                | (Completion::Download, Host::Fetch)
+                | (Completion::Upload, Host::Post(_))
+                | (Completion::Download, Host::Fetch { .. })
                 | (Completion::Notify, Host::Notify)
         ) {
             return Err(wrong_kind());

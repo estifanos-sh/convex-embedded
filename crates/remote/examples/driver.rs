@@ -37,6 +37,10 @@ impl RemoteStore for Direct {
     }
 
     fn bind(&self, _: String) {}
+
+    fn receipt(&self, job: StoreJob) -> Result<Erased, StorageError> {
+        (job.run)(&self.0).1
+    }
 }
 
 fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {

@@ -1,6 +1,7 @@
 use super::{scoped, subviews};
 use crate::store::{
-    IdMapping, IdMappingContent, PendingUpload, StorageError, UploadLeaseWrite, UploadReceipt,
+    IdMapping, IdMappingContent, PendingUpload, StorageError, UploadClaim, UploadLeaseWrite,
+    UploadReceipt,
 };
 
 scoped! { Upload, Lease, Receipt }
@@ -114,9 +115,11 @@ impl Lease<'_> {
     pub fn write(&self, args: UploadLeaseWrite) -> Result<Option<PendingUpload>, StorageError> {
         self.store.read(|txn| {
             txn.atomic(|| match args {
-                UploadLeaseWrite::Claimed { now_ms, after } => {
-                    txn.upload_lease_claim_next(now_ms, after.as_ref())
-                }
+                UploadLeaseWrite::Claimed {
+                    now_ms,
+                    after,
+                    posting,
+                } => txn.upload_lease_claim_next(now_ms, after.as_ref(), &posting),
                 UploadLeaseWrite::Pending {
                     local_storage_id,
                     now_ms,
@@ -125,23 +128,49 @@ impl Lease<'_> {
         })
     }
 
-    /// The upload of `local_storage_id` while this stay holds it claimed.
-    pub fn held(&self, local_storage_id: &str) -> Result<Option<PendingUpload>, StorageError> {
+    /// The claim this stay holds on the upload of `local_storage_id`, which a POST of its bytes
+    /// carries, or `None` when this stay does not hold it.
+    pub fn claim(&self, local_storage_id: &str) -> Result<Option<UploadClaim>, StorageError> {
         self.store
-            .read(|txn| txn.atomic(|| txn.upload_lease_held(local_storage_id)))
+            .read(|txn| txn.atomic(|| txn.upload_claim(local_storage_id)))
+    }
+
+    /// Whether the store stands in the partition `claim` was taken in, in the stay that took it.
+    #[must_use]
+    pub fn current(&self, claim: &UploadClaim) -> bool {
+        self.store.read(|txn| txn.upload_claim_current(claim))
+    }
+
+    /// Lets go of `claim` in the partition it was taken in, `receipt` kept on its upload, wherever
+    /// the store stands now; answers whether the claim still held the upload.
+    pub fn release(
+        &self,
+        claim: &UploadClaim,
+        receipt: Option<&UploadReceipt>,
+        now_ms: i64,
+    ) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.upload_claim_write(claim, receipt, true, now_ms)))
     }
 }
 
 impl Receipt<'_> {
-    /// Keeps the file the upload's POST stored, or with `None` forgets it, while this stay holds
-    /// the upload claimed; answers whether it held it.
-    pub fn write(
+    /// Keeps the file the upload's POST stored on the upload `claim` holds, which stays claimed;
+    /// answers whether the claim still held it.
+    pub fn keep(
         &self,
-        local_storage_id: &str,
-        receipt: Option<UploadReceipt>,
+        claim: &UploadClaim,
+        receipt: &UploadReceipt,
         now_ms: i64,
     ) -> Result<bool, StorageError> {
         self.store
-            .read(|txn| txn.atomic(|| txn.upload_receipt_write(local_storage_id, receipt, now_ms)))
+            .read(|txn| txn.atomic(|| txn.upload_claim_write(claim, Some(receipt), false, now_ms)))
+    }
+
+    /// Forgets the file the upload's POST stored while this stay holds it claimed, so it posts
+    /// again; answers whether it held it.
+    pub fn forget(&self, local_storage_id: &str, now_ms: i64) -> Result<bool, StorageError> {
+        self.store
+            .read(|txn| txn.atomic(|| txn.upload_receipt_forget(local_storage_id, now_ms)))
     }
 }

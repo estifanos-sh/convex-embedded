@@ -15,8 +15,8 @@ object Native {
   external fun frame(handle: Long, socket: Long, message: String): Boolean
   external fun clockRead(handle: Long): Double
   external fun exportFile(handle: Long, key: String, path: String): Boolean
-  external fun fileChunk(handle: Long, content: Long, index: Int, reuse: ByteBuffer?): ByteBuffer?
-  external fun fileAppend(handle: Long, stage: Long, piece: ByteBuffer, length: Int)
+  external fun transferChunk(handle: Long, op: Int, index: Int, reuse: ByteBuffer?): ByteBuffer?
+  external fun transferAppend(handle: Long, op: Int, piece: ByteBuffer, length: Int)
   external fun fileImport(handle: Long, stage: Long, data: ByteArray, offset: Int, size: Int, chunk: Int)
   external fun fileBody(handle: Long, key: String): LongArray?
   external fun fileFill(handle: Long, content: Long, size: Long, target: ByteArray): Boolean

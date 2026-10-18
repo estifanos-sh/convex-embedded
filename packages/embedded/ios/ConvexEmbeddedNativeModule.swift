@@ -140,14 +140,14 @@ public final class ConvexEmbeddedNativeModule: Module {
         try store.exportBlob(try self.blobs(), key: key)
       }.runOnQueue(Self.storeQueue)
       AsyncFunction("upload") {
-        (store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, content: Int, size: Int) in
-        try store.upload(uploadUrl, contentType: contentType, content: content, size: size)
+        (store: ConvexEmbeddedNativeStore, uploadUrl: String, contentType: String?, op: Int, size: Int) in
+        try store.upload(uploadUrl, contentType: contentType, op: op, size: size)
       }.runOnQueue(Self.storeQueue)
-      AsyncFunction("download") { (store: ConvexEmbeddedNativeStore, url: String, stage: Int, chunk: Int) in
-        try store.download(url, stage: stage, chunk: chunk)
+      AsyncFunction("download") { (store: ConvexEmbeddedNativeStore, url: String, op: Int, chunk: Int) in
+        try store.download(url, op: op, chunk: chunk)
       }.runOnQueue(Self.storeQueue)
-      Function("abortTransfers") { (store: ConvexEmbeddedNativeStore) in
-        store.transfers.abort()
+      Function("abortDownloads") { (store: ConvexEmbeddedNativeStore) in
+        store.transfers.abortDownloads()
       }
       AsyncFunction("close") { (store: ConvexEmbeddedNativeStore) in
         try store.close()
@@ -230,9 +230,10 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     super.init()
   }
 
-  /// POSTs the `size` bytes of the store's content `content` to `uploadUrl`, read a chunk at a
-  /// time as URLSession takes the body, and answers the response's status and body.
-  func upload(_ uploadUrl: String, contentType: String?, content: Int, size: Int) throws -> [String: Any] {
+  /// POSTs the `size` bytes the POST `op` sends to `uploadUrl`, read a chunk at a time as
+  /// URLSession takes the body, and answers the response's status and body. Nothing but its
+  /// answer ends it: the core keeps that answer across its replication client's end.
+  func upload(_ uploadUrl: String, contentType: String?, op: Int, size: Int) throws -> [String: Any] {
     let handle = try openHandle()
     guard let url = URL(string: uploadUrl) else {
       throw NativeStoreException("The upload URL is invalid.")
@@ -241,22 +242,25 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     request.httpMethod = "POST"
     request.setValue(String(size), forHTTPHeaderField: "Content-Length")
     if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
+    guard let op = UInt32(exactly: op) else {
+      throw NativeStoreException("The upload names no operation.")
+    }
     let answer = try transfers.run(request, body: { index in
-      try Self.chunk(handle, content: Int64(content), index: index)
+      try Self.chunk(handle, op: op, index: index)
     })
     return ["status": answer.status, "body": String(decoding: answer.body, as: UTF8.self)]
   }
 
-  /// GETs `url` and appends its body to the store's stage `stage` in pieces of exactly `chunk`
-  /// bytes, the last one shorter, answering the response's status; a failure's body is not
-  /// appended.
-  func download(_ url: String, stage: Int, chunk: Int) throws -> Int {
+  /// GETs `url` and appends its body to the stage the read `op` fills in pieces of exactly
+  /// `chunk` bytes, the last one shorter, answering the response's status; a failure's body is
+  /// not appended.
+  func download(_ url: String, op: Int, chunk: Int) throws -> Int {
     let handle = try openHandle()
-    guard let target = URL(string: url) else {
+    guard let target = URL(string: url), let op = UInt32(exactly: op) else {
       throw NativeStoreException("The download URL is invalid.")
     }
     return try transfers.run(URLRequest(url: target), piece: max(chunk, 1), sink: { piece in
-      try piece.withUnsafeBytes { try Self.append(handle, stage: Int64(stage), piece: $0) }
+      try piece.withUnsafeBytes { try Self.transfer(handle, op: op, piece: $0) }
     }).status
   }
 
@@ -322,10 +326,10 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     return ["blobId": blobId, "size": data.length]
   }
 
-  private static func chunk(_ handle: UInt64, content: Int64, index: UInt32) throws -> Data? {
+  private static func chunk(_ handle: UInt64, op: UInt32, index: UInt32) throws -> Data? {
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var start: UInt = 0
-    let buffer = cem_file_chunk(handle, content, index, &start, &error)
+    let buffer = cem_transfer_chunk(handle, op, index, &start, &error)
     guard error.len == 0 else {
       cem_buffer_free(buffer)
       throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
@@ -346,6 +350,19 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
   private static func append(_ handle: UInt64, stage: Int64, piece: UnsafeRawBufferPointer) throws {
     var failure = cem_file_append(
       handle, stage, piece.bindMemory(to: UInt8.self).baseAddress, UInt(piece.count)
+    )
+    guard failure.len == 0 else {
+      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
+        &failure,
+        fallback: "Rust storage could not append the download."
+      ))
+    }
+    cem_buffer_free(failure)
+  }
+
+  private static func transfer(_ handle: UInt64, op: UInt32, piece: UnsafeRawBufferPointer) throws {
+    var failure = cem_transfer_append(
+      handle, op, piece.bindMemory(to: UInt8.self).baseAddress, UInt(piece.count)
     )
     guard failure.len == 0 else {
       throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
@@ -420,7 +437,7 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     handle = nil
     lock.unlock()
     guard let current else { return }
-    transfers.abort()
+    transfers.abortDownloads()
     sockets.closeAll()
     files.clear()
     var error = cem_close(current)
@@ -609,10 +626,11 @@ final class Files {
 }
 
 /// The uploads and downloads of one store, each its own URLSession task whose bytes move between
-/// the network and the store a piece at a time and never reach JavaScript.
+/// the network and the store a piece at a time and never reach JavaScript. Only the downloads are
+/// held to cancel: an upload ends by its answer alone.
 final class Transfers {
   private let lock = NSLock()
-  private var running: [ObjectIdentifier: URLSessionTask] = [:]
+  private var downloads: [ObjectIdentifier: URLSessionTask] = [:]
 
   /// Runs `request` to its end: an upload's body read from `body` a chunk at a time, a download's
   /// pieces handed to `sink` as they arrive. Answers the status and, without a sink, the body.
@@ -631,22 +649,24 @@ final class Transfers {
       ? session.dataTask(with: request)
       : session.uploadTask(withStreamedRequest: request)
     let key = ObjectIdentifier(task)
-    lock.lock()
-    running[key] = task
-    lock.unlock()
+    if body == nil {
+      lock.lock()
+      downloads[key] = task
+      lock.unlock()
+    }
     defer {
       lock.lock()
-      running[key] = nil
+      downloads[key] = nil
       lock.unlock()
     }
     task.resume()
     return try transfer.wait()
   }
 
-  /// Cancels every transfer in flight: the replication client they serve stopped.
-  func abort() {
+  /// Cancels every download in flight: the socket they rode beside went, or the store closed.
+  func abortDownloads() {
     lock.lock()
-    let tasks = Array(running.values)
+    let tasks = Array(downloads.values)
     lock.unlock()
     for task in tasks { task.cancel() }
   }

@@ -25,6 +25,15 @@ impl Direct {
             partition: RefCell::new(None),
         }
     }
+
+    fn counted(&self, write: bool, run: remote::StoreRun) -> Result<Erased, StorageError> {
+        self.jobs.set(self.jobs.get() + 1);
+        let (ok, result) = run(&self.store);
+        if ok && write {
+            self.writes.set(self.writes.get() + 1);
+        }
+        result
+    }
 }
 
 impl RemoteStore for Direct {
@@ -46,16 +55,15 @@ impl RemoteStore for Direct {
         {
             return Err(left());
         }
-        self.jobs.set(self.jobs.get() + 1);
-        let (ok, result) = run(&self.store);
-        if ok && write {
-            self.writes.set(self.writes.get() + 1);
-        }
-        result
+        self.counted(write, run)
     }
 
     fn bind(&self, partition: String) {
         *self.partition.borrow_mut() = Some(partition);
+    }
+
+    fn receipt(&self, job: StoreJob) -> Result<Erased, StorageError> {
+        self.counted(job.write, job.run)
     }
 }
 

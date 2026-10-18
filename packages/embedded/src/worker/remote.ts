@@ -123,10 +123,11 @@ export class WorkerRemote {
   /** Closes the held socket once it has been silent for `SILENCE_MS`. */
   private silence?: ReturnType<typeof setTimeout>;
   /**
-   * Aborts the uploads and downloads in flight when the socket goes: a transfer ends by its answer
-   * or that event, never by how long it takes, so a large file on a slow link still lands.
+   * Aborts the downloads in flight when the socket goes: a transfer ends by its answer or that
+   * event, never by how long it takes, so a large file on a slow link still lands. An upload is
+   * never aborted: its answer settles its upload whichever client is running then.
    */
-  private transfers = new AbortController();
+  private downloads = new AbortController();
   private startImmediate = false;
   private starts = new Retry();
   private startTimer?: ReturnType<typeof setTimeout>;
@@ -609,8 +610,8 @@ export class WorkerRemote {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
     this.hush();
-    this.transfers.abort(error);
-    this.transfers = new AbortController();
+    this.downloads.abort(error);
+    this.downloads = new AbortController();
     this.socket = previous.kind === "invalidated" ? { kind: "invalidated" } : { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);
     if (previous.kind === "open") this.emit("offline");
@@ -657,19 +658,19 @@ export class WorkerRemote {
 
   /** An embedded upload URL hands the file's Blob to the runner, answering as the deployment would. */
   private async upload(upload: Outgoing): Promise<{ status: number; body: string }> {
-    const { file } = this.host.store;
+    const { transfer } = this.host.store;
     if (UploadToken.decode(upload.uploadUrl) !== undefined) {
       const stored = await this.host.runner.upload(
         upload.uploadUrl,
-        await gather(file, upload, this.transfers.signal),
+        await gather(transfer, upload),
       );
       return { status: 200, body: JSON.stringify(stored) };
     }
-    return await this.transfer.upload(file, upload, this.transfers.signal);
+    return await this.transfer.upload(transfer, upload);
   }
 
   private async download(download: Incoming): Promise<number> {
-    return await this.transfer.download(this.host.store.file, download, this.transfers.signal);
+    return await this.transfer.download(this.host.store.transfer, download, this.downloads.signal);
   }
 
   private get open(): boolean {

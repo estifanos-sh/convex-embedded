@@ -57,6 +57,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.id = binding.id;
     this.file = binding.file;
     this.upload = binding.upload;
+    this.transfer = binding.transfer;
     this.schedule = binding.schedule;
     this.leader = binding.leader;
   }
@@ -73,6 +74,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly id: StoreBinding["id"];
   readonly file: StoreBinding["file"];
   readonly upload: StoreBinding["upload"];
+  readonly transfer: StoreBinding["transfer"];
   readonly schedule: StoreBinding["schedule"];
   readonly leader: StoreBinding["leader"];
 

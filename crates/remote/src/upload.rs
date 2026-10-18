@@ -8,10 +8,9 @@ use crate::{
     RemoteError, RemoteResult,
 };
 
-/// A file to POST: the host reads its bytes a chunk at a time from the store's `content`.
+/// A file to POST: the host reads its bytes a chunk at a time by the operation that posts it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteUploadRequest {
-    pub content: u64,
     pub size: i64,
     pub content_type: Option<String>,
     pub upload_url: String,

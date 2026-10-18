@@ -21,6 +21,7 @@ import type {
   FieldSurface,
   ScheduleSurface,
   StoreSchema,
+  TransferSurface,
   UploadSurface,
   RunSurface,
 } from "./types";
@@ -50,6 +51,7 @@ export interface StoreBinding {
   readonly id: IdSurface;
   readonly file: FileSurface;
   readonly upload: UploadSurface;
+  readonly transfer: TransferSurface;
   readonly schedule: ScheduleSurface;
   readonly remote: RemoteSurface;
   readonly leader: LeaderSurface;

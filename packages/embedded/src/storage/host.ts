@@ -60,12 +60,12 @@ export class Host {
     this.transport().synced();
   }
 
-  upload(upload: Upload): Promise<UploadReply> {
-    return this.transport().upload(upload);
+  upload(op: number, upload: Upload): Promise<UploadReply> {
+    return this.transport().upload({ op, ...upload });
   }
 
-  download(url: string, stage: number, chunk: number): Promise<number> {
-    return this.transport().download({ url, stage, chunk });
+  download(op: number, url: string, chunk: number): Promise<number> {
+    return this.transport().download({ op, url, chunk });
   }
 
   private transport(): RemoteTransportHost {

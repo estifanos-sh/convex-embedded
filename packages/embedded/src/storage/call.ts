@@ -520,7 +520,6 @@ export interface Tick {
   pending?: Pending;
 }
 export interface Upload {
-  content: number;
   size: number;
   contentType?: string;
   uploadUrl: string;
@@ -562,7 +561,7 @@ export type CoreEffect =
   | { kind: "close"; socket: number }
   | { kind: "auth"; op: number; provider: number; forceRefreshToken: boolean }
   | { kind: "upload"; op: number; upload: Upload }
-  | { kind: "download"; op: number; url: string; stage: number; chunk: number }
+  | { kind: "download"; op: number; url: string; chunk: number }
   | { kind: "backoff" }
   | { kind: "synced" }
   | { kind: "notify"; op: number; tick: Tick }
@@ -1973,11 +1972,10 @@ function readTick(input: Reader): Tick {
   return result;
 }
 function readUpload(input: Reader): Upload {
-  const $content = input.i64();
   const $size = input.i64();
   const $contentType = input.bool() ? input.str() : undefined;
   const $uploadUrl = input.str();
-  const result: Upload = { content: $content, size: $size, uploadUrl: $uploadUrl };
+  const result: Upload = { size: $size, uploadUrl: $uploadUrl };
   if ($contentType !== undefined) result.contentType = $contentType;
   return result;
 }
@@ -2205,13 +2203,11 @@ function readCoreEffect(input: Reader): CoreEffect {
     case 7: {
       const $op = input.u32();
       const $url = input.str();
-      const $stage = input.i64();
       const $chunk = input.u32();
       const result: Extract<CoreEffect, { kind: "download" }> = {
         kind: "download",
         op: $op,
         url: $url,
-        stage: $stage,
         chunk: $chunk,
       };
       return result;
@@ -2716,12 +2712,22 @@ function requestScheduleCancel(out: Writer, jobId: string, nowMs: number, local:
   out.i64(nowMs);
   out.bool(local);
 }
-function requestCoreGive(out: Writer, inputs: Uint8Array): void {
+function requestTransferChunk(out: Writer, op: number, index: number): void {
   out.u32(73);
+  out.u32(op);
+  out.u32(index);
+}
+function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
+  out.u32(74);
+  out.u32(op);
+  out.count(piece.length);
+}
+function requestCoreGive(out: Writer, inputs: Uint8Array): void {
+  out.u32(75);
   out.count(inputs.length);
 }
 function requestCoreNext(out: Writer): void {
-  out.u32(74);
+  out.u32(76);
 }
 
 export interface NativeClock {
@@ -3380,6 +3386,27 @@ class ScheduleCalls implements NativeSchedule {
   }
 }
 
+export interface NativeTransfer {
+  chunk(op: number, index: number): Promise<Uint8Array | null>;
+  append(op: number, piece: Uint8Array): Promise<void>;
+}
+
+class TransferCalls implements NativeTransfer {
+  constructor(private readonly transport: Transport) {}
+  async chunk(op: number, index: number): Promise<Uint8Array | null> {
+    const out = new Writer();
+    requestTransferChunk(out, op, index);
+    return Reader.reply(await this.transport.call(out.finish()), (input) =>
+      input.bool() ? input.bytes() : null,
+    );
+  }
+  async append(op: number, piece: Uint8Array): Promise<void> {
+    const out = new Writer();
+    requestTransferAppend(out, op, piece);
+    return Reader.reply(await this.transport.call(out.finish(), piece), () => undefined);
+  }
+}
+
 export interface NativeCore {
   give(inputs: Uint8Array): Promise<void>;
   next(): Promise<Uint8Array | null>;
@@ -3420,6 +3447,7 @@ export interface NativeBinding {
   file(): NativeFile;
   upload(): NativeUpload;
   schedule(): NativeSchedule;
+  transfer(): NativeTransfer;
   core(): NativeCore;
 }
 
@@ -3478,6 +3506,9 @@ export class CallBinding implements NativeBinding {
   }
   schedule(): NativeSchedule {
     return new ScheduleCalls(this.transport);
+  }
+  transfer(): NativeTransfer {
+    return new TransferCalls(this.transport);
   }
   core(): NativeCore {
     return new CoreCalls(this.transport);

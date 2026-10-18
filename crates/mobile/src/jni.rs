@@ -16,8 +16,8 @@ use jni::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_append, file_body, file_chunk,
-    file_chunks, frame, host::Body, open_path, BridgeError,
+    clock_read, close_handle, delete_path, export_file, file_append, file_body, file_chunks, frame,
+    host::Body, open_path, transfer_append, transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -213,24 +213,27 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>
     })
 }
 
-/// The `index`th chunk of the file content `content` names, in a direct buffer the JVM owns
-/// ready to read (position 0, limit its length), or null past the last. The chunk is read on this
+/// The `index`th chunk of what the POST `op` sends, in a direct buffer the JVM owns
+/// ready to read (position 0, limit its length), or null past the last or once `op` is no longer
+/// outstanding. The chunk is read on this
 /// thread and copied into `reuse` when it holds that many bytes, so a
 /// transfer allocates one buffer for its chunks of one size, else into a new buffer.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileChunk<'local>(
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferChunk<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    content: jlong,
+    op: jint,
     index: jint,
     reuse: JByteBuffer<'local>,
 ) -> jobject {
-    bridge(&mut env, "file chunk", &mut |env| {
+    bridge(&mut env, "transfer chunk", &mut |env| {
+        let op = u32::try_from(op)
+            .map_err(|_| BridgeError::Protocol(format!("{op} is no operation")).marker())?;
         let index = u32::try_from(index)
             .map_err(|_| BridgeError::Protocol(format!("{index} is no chunk index")).marker())?;
         let mut out = Vec::new();
-        if !file_chunk(store(handle), content, index, &mut out).map_err(|error| error.marker())? {
+        if !transfer_chunk(store(handle), op, index, &mut out).map_err(|error| error.marker())? {
             return Ok(std::ptr::null_mut());
         }
         refill(env, &reuse, &out[storage::CHUNK_ROOM..]).map_err(|error| {
@@ -350,21 +353,23 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
 }
 
 /// Appends the first `len` bytes of the direct buffer `piece`, one piece a download received, to
-/// the stage `stage` names; the module refills the same buffer for the next.
+/// the stage the read `op` fills; the module refills the same buffer for the next.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileAppend<'local>(
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    stage: jlong,
+    op: jint,
     piece: JByteBuffer<'local>,
     len: jint,
 ) {
-    bridge(&mut env, "file append", &mut |env| {
+    bridge(&mut env, "transfer append", &mut |env| {
+        let op = u32::try_from(op)
+            .map_err(|_| BridgeError::Protocol(format!("{op} is no operation")).marker())?;
         let len = usize::try_from(len)
             .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
         let piece = direct_bytes(env, &piece, Some(len)).map_err(|error| error.marker())?;
-        file_append(store(handle), stage, piece).map_err(|error| error.marker())
+        transfer_append(store(handle), op, piece).map_err(|error| error.marker())
     });
 }
 

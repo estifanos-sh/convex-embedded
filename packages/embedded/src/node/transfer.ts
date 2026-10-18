@@ -10,7 +10,7 @@ import {
   type Outgoing,
   type Transfer,
 } from "../storage/transfer";
-import type { FileSurface } from "../storage/types";
+import type { TransferSurface } from "../storage/types";
 
 /**
  * Node's and Bun's transfer. An upload posts with an explicit `Content-Length`, which turns off
@@ -20,9 +20,8 @@ import type { FileSurface } from "../storage/types";
  */
 export class NodeTransfer implements Transfer {
   async upload(
-    file: Pick<FileSurface, "chunk">,
-    { content, size, contentType, uploadUrl }: Outgoing,
-    signal: AbortSignal,
+    store: TransferSurface,
+    { op, size, contentType, uploadUrl }: Outgoing,
   ): Promise<{ status: number; body: string }> {
     const url = new URL(uploadUrl);
     const client = url.protocol === "http:" ? http : https;
@@ -32,12 +31,11 @@ export class NodeTransfer implements Transfer {
         "content-length": String(size),
         ...(contentType === undefined ? {} : { "content-type": contentType }),
       },
-      signal,
     });
     const answered = once(request, "response") as Promise<[http.IncomingMessage]>;
     try {
-      for await (const piece of chunks(file, content, size, signal)) {
-        if (!request.write(piece)) await once(request, "drain", { signal });
+      for await (const piece of chunks(store, op, size)) {
+        if (!request.write(piece)) await once(request, "drain");
       }
       request.end();
       const [response] = await answered;
@@ -52,11 +50,7 @@ export class NodeTransfer implements Transfer {
     }
   }
 
-  async download(
-    file: Pick<FileSurface, "append">,
-    download: Incoming,
-    signal: AbortSignal,
-  ): Promise<number> {
-    return await appendBody(file, download, await fetch(download.url, { signal }));
+  async download(store: TransferSurface, download: Incoming, signal: AbortSignal): Promise<number> {
+    return await appendBody(store, download, await fetch(download.url, { signal }));
   }
 }

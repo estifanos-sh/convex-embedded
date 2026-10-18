@@ -154,7 +154,7 @@ export class Performer {
         void this.upload(effect.op, effect.upload);
         return;
       case "download":
-        void this.download(effect.op, effect.url, effect.stage, effect.chunk);
+        void this.download(effect.op, effect.url, effect.chunk);
         return;
       case "backoff":
         void this.host.backoff().catch(() => undefined);
@@ -203,15 +203,15 @@ export class Performer {
 
   private async upload(op: number, upload: Upload): Promise<void> {
     try {
-      this.give({ kind: "uploaded", op, reply: await this.host.upload(upload) });
+      this.give({ kind: "uploaded", op, reply: await this.host.upload(op, upload) });
     } catch (error) {
       this.give({ kind: "uploaded", op, failure: errorMessage(error) });
     }
   }
 
-  private async download(op: number, url: string, stage: number, chunk: number): Promise<void> {
+  private async download(op: number, url: string, chunk: number): Promise<void> {
     try {
-      this.give({ kind: "downloaded", op, status: await this.host.download(url, stage, chunk) });
+      this.give({ kind: "downloaded", op, status: await this.host.download(op, url, chunk) });
     } catch (error) {
       this.give({ kind: "downloaded", op, failure: errorMessage(error) });
     }
