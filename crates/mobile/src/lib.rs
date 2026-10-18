@@ -10,6 +10,7 @@ mod clock;
 mod ffi;
 mod host;
 #[cfg(target_os = "android")]
+/// cbindgen:ignore
 mod jni;
 mod once;
 mod rows;

@@ -22,6 +22,7 @@ import { join, relative, resolve } from "node:path";
 import { Backend } from "./backend.ts";
 import { Contract, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
+import { Header } from "./contract/header.ts";
 import { Dataset, ITEMS } from "./icu.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
@@ -165,13 +166,15 @@ try {
     process.stdout.write(`${JSON.stringify(ids)}\n`);
   } else if (mode === "--check") {
     icu(true);
+    Header.open(root, target).check();
     (await derive()).check(root, target);
     process.stdout.write("contract: every generated output matches its sources\n");
   } else if (mode === undefined) {
     const indexed = icu(false);
+    const header = Header.open(root, target).write();
     const staged = await stage(root);
     const written = (await derive()).write(root, target);
-    const rewritten = [...new Set([...indexed, ...staged, ...written])].toSorted();
+    const rewritten = [...new Set([...indexed, ...header, ...staged, ...written])].toSorted();
     await component();
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
     rewritten.push(...applications());

@@ -103,6 +103,7 @@ base64 = "0.23"
 # forgiving padding and error texts `atob` shows.
 base64-13 = { version = "0.13", package = "base64" }
 binding = { path = "crates/binding" }
+cbindgen = { version = "0.29", default-features = false }
 cc = { version = "1.7", features = ["parallel"] }
 # Convex's ICU data: the `icudtl.dat` Convex's runtime hands V8 (ICU 77, Chromium's filter, tz
 # 2025b), which `crates/icu` splits into the files a device installs.

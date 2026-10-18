@@ -55,7 +55,8 @@ it; never work around the check.
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
   `lib/domain.ts` and `storage/call.ts`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/binding/src/call.rs`,
-  `crates/storage/src/keyspace/records.txt`; each application's `embedded.generated.ts` and
+  `crates/storage/src/keyspace/records.txt`, `crates/mobile/include/convex_embedded_mobile.h`;
+  each application's `embedded.generated.ts` and
   `embeddedSearch.ts` (`demos/notes/convex/embedded.generated.ts`).
 
 ## Principles

@@ -23,3 +23,6 @@ value = { workspace = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { workspace = true }
+
+[build-dependencies]
+cbindgen = { workspace = true }
