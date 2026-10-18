@@ -122,6 +122,10 @@
         "patterns": ["packages/embedded/src/component/**"]
       },
       {
+        "name": "bun-addon",
+        "patterns": ["packages/embedded/src/bun/addon.ts"]
+      },
+      {
         "name": "internals",
         "patterns": ["packages/embedded/src/*/**"]
       },
@@ -131,6 +135,10 @@
       }
     ],
     "rules": [
+      {
+        "from": "bun-addon",
+        "allow": ["entrypoints", "lib"]
+      },
       {
         "from": "component-public",
         "allow": ["lib", "contract", "component"]

@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { withConvexEmbedded } from "@estifanos-sh/convex-embedded/metro";
-import { getDefaultConfig } from "expo/metro-config.js";
+import { getDefaultConfig } from "expo/metro-config";
 
 import benchSchema from "../../../packages/embedded/bench/linear/convex/schema.ts";
 import demoSchema from "../convex/schema.ts";

@@ -23,7 +23,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
 - Match: a row matches when it holds a scored term and every `eq` filter holds (`undefined`
   names a missing field); at most 8 filters.
 - Rank: Tantivy's `Bm25Weight` in `f32`: per scored term `idf × 2.2 × weight × tf / (tf + 1.2 ×
-(0.25 + 0.75 × norm / avg))`, `idf = ln(1 + (N − df + 0.5) / (df + 0.5))`, where `N` counts
+  (0.25 + 0.75 × norm / avg))`, `idf = ln(1 + (N − df + 0.5) / (df + 0.5))`, where `N` counts
   every row, `avg` their tokens over `N`, `df` every row holding the term whatever the filters,
   and `norm` the row's token count rounded down to what a one-byte field norm encodes (exact to
   40). A row's score sums its terms in byte order. Rows order by score, then the newer row, then
@@ -87,7 +87,7 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   through the application's generated mutation, so Convex's own index covers the sequenced
   text ("App tables and the component"). A device search and a hosted search over the same
   titles agree once the device holds what the deployment does (`bench/run.ts --host node --venue backend
---workloads search`). A plain text's edit is indexed by what it changed: the overlay's text
+  --workloads search`). A plain text's edit is indexed by what it changed: the overlay's text
   before the operation and after it, two versions of one rope sharing every subtree the
   operation left, are told apart by walking both from either end a shared subtree at a time,
   and the window between widened on either side to the nearest character that is not

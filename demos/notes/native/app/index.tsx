@@ -323,7 +323,7 @@ export default function DocumentsScreen() {
               ListFooterComponent={
                 page.status === "LoadingMore" && documentRows.length > 0 ? (
                   <ActivityIndicator color={colors.accent} style={styles.listFooter} />
-                ) : null
+                ) : undefined
               }
               onEndReached={(searchPages ?? documentPages).loadMore}
               onEndReachedThreshold={0.5}

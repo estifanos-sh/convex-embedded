@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@estifanos-sh/convex-embedded": "workspace:*",
+    "@expo/dom-webview": "catalog:",
     "@expo/metro-runtime": "catalog:",
     "convex": "catalog:",
     "expo": "catalog:",

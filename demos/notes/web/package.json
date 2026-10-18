@@ -13,13 +13,13 @@
     "@tailwindcss/vite": "catalog:",
     "convex": "catalog:",
     "lucide-react": "catalog:",
-    "react": "catalog:web",
-    "react-dom": "catalog:web",
+    "react": "catalog:",
+    "react-dom": "catalog:",
     "tailwindcss": "catalog:"
   },
   "devDependencies": {
-    "@types/react": "catalog:web",
-    "@types/react-dom": "catalog:web",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

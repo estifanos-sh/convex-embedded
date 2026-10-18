@@ -6,17 +6,17 @@ packages:
 catalogMode: prefer
 
 catalog:
-  "@types/node": ^26.6.3
+  "@types/node": ^26.6.5
   typescript: ~7.0.2
-  vite: npm:@voidzero-dev/vite-plus-core@^1.0.0
-  vitest: ^5.0.1
-  vite-plus: ^1.0.0
+  vite: npm:@voidzero-dev/vite-plus-core@^1.3.0
+  vitest: ^5.0.5
+  vite-plus: ^1.3.0
   # Optional peer of vite-plus/vitest, so nothing installs it implicitly and the bench fails
   # at config load without it.
-  "@vitest/browser-playwright": ^5.0.1
-  playwright: ^1.63.0
+  "@vitest/browser-playwright": ^5.0.5
+  playwright: ^1.64.1
   # A subject of the Linear bench alone (bench/); shipped code never imports it.
-  "@tursodatabase/database-wasm": ^0.8.2
+  "@tursodatabase/database-wasm": ^0.8.3
   # The engines the merge trace race (bench/merge) runs ours beside; shipped code never imports them.
   yjs: ^13.6.33
   loro-crdt: ^1.16.4
@@ -29,61 +29,59 @@ catalog:
   "@types/ws": ^8.18.2
   # wasm-opt, which `scripts/build.ts wasm` runs over the browser module.
   binaryen: ^132.0.0
-  expo: ~57.0.26
-  expo-crypto: ^57.0.3
-  # The Expo SDK fixes these to the versions `expo install --check` accepts.
-  react-native: 0.86.3
-  react: 19.2.3
-  react-dom: 19.2.3
-  "@types/react": ~19.2.18
-  "@expo/metro-runtime": ~57.0.16
-  expo-constants: ~57.0.20
-  expo-dev-client: ~57.0.19
-  expo-linking: ~57.0.11
-  expo-haptics: ~57.0.3
-  expo-router: ~57.0.24
-  expo-status-bar: ~57.0.1
-  react-native-gesture-handler: ~2.32.0
-  react-native-reanimated: 4.5.1
-  react-native-safe-area-context: ~5.7.0
-  react-native-screens: ~4.26.2
-  react-native-web: ~0.21.3
-  react-native-worklets: 0.10.1
+  expo: ~58.0.14
+  expo-crypto: ^58.0.7
+  # The Expo SDK fixes these to the versions `expo install --check` accepts; the browser demo
+  # runs the same React.
+  react-native: 0.88.0
+  react: 19.3.0
+  react-dom: 19.3.0
+  "@types/react": ~19.3.0
+  "@types/react-dom": ~19.3.0
+  "@expo/metro-runtime": ~58.0.14
+  "@expo/dom-webview": ~58.0.2
+  expo-constants: ~58.0.12
+  expo-dev-client: ~58.0.14
+  expo-linking: ~58.0.13
+  expo-haptics: ~58.0.7
+  expo-router: ~58.0.23
+  expo-status-bar: ~58.0.3
+  react-native-gesture-handler: ~3.3.0
+  react-native-reanimated: 4.7.1
+  react-native-safe-area-context: ~5.10.1
+  react-native-screens: ~4.30.0
+  react-native-web: ~0.21.4
+  react-native-worklets: 0.13.0
   "@convex-dev/static-hosting": ^0.2.1
-  tailwindcss: ^4.3.0
-  "@tailwindcss/vite": ^4.3.0
-  "@fontsource-variable/inter": ^5.2.8
+  tailwindcss: ^4.3.3
+  "@tailwindcss/vite": ^4.3.3
+  "@fontsource-variable/inter": ^5.3.0
   "@tailwindcss/forms": ^0.5.11
   "@tanstack/devtools": ^0.15.0
   codemirror: ^6.0.2
   "@codemirror/lang-json": ^6.0.2
   "@codemirror/lint": ^6.9.7
-  solid-js: ^1.9.13
-  fallow: ^3.30.0
-  oxc-parser: ^0.152.0
+  solid-js: ^1.9.17
+  fallow: ^3.33.1
+  oxc-parser: ^0.154.0
   oxc-resolver: ^11.24.2
-  "@ast-grep/cli": ^0.45.3
+  "@ast-grep/cli": ^0.51.0
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
-  webpack: ^5.111.1
-  "@rspack/core": ^2.2.8
+  webpack: ^5.112.0
+  "@rspack/core": ^2.2.9
   # The browser demo's editor and icons.
-  "@blocknote/ariakit": ^0.55.0
-  "@blocknote/core": ^0.55.0
-  "@blocknote/react": ^0.55.0
-  lucide-react: ^1.49.0
-  "@vitejs/plugin-react": ^6.1.1
+  "@blocknote/ariakit": ^0.56.0
+  "@blocknote/core": ^0.56.0
+  "@blocknote/react": ^0.56.0
+  lucide-react: ^1.58.0
+  "@vitejs/plugin-react": ^6.1.2
 
-# A named catalog holds only what a platform pins apart from the default one: the Expo SDK fixes
-# React for React Native, and the browser demo runs the current React.
-catalogs:
-  web:
-    react: ^19.3.0
-    react-dom: ^19.3.0
-    "@types/react": ^19.3.0
-    "@types/react-dom": ^19.3.0
 overrides:
   vite: "catalog:"
   vitest: "catalog:"
+  # Peers left to resolve alone take the newest React; every package runs the Expo SDK's.
+  react: "catalog:"
+  react-dom: "catalog:"
   # Turso's browser build (a bench subject) is linked against emnapi 1.8.1, which its common
   # package pins, but its wasm-runtime asks for ^1.5 and would resolve a newer emnapi whose async
   # worker pool its module cannot start.
