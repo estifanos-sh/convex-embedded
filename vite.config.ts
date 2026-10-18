@@ -143,17 +143,19 @@ export default defineConfig({
         command:
           "ast-grep test --skip-snapshot-tests && ast-grep scan && node scripts/citations.ts",
       },
-      // The definition of done (AGENTS.md, "Checks"): each part caches apart.
-      checks: {
+      lint: { command: "vp check" },
+      generated: { command: "node scripts/generate.ts --check" },
+      rustfmt: { command: "cargo fmt --check" },
+      clippy: {
         command: [
-          "vp check",
-          "vp run shape",
-          "vp run dead",
-          "node scripts/generate.ts --check",
-          "cargo fmt --check",
           "cargo clippy --workspace --all-targets --locked -- -D warnings",
           "cargo clippy --workspace --all-targets --locked --all-features -- -D warnings",
         ],
+      },
+      // The definition of done (AGENTS.md, "Checks"): its parts run concurrently and cache apart.
+      checks: {
+        command: "true",
+        dependsOn: ["lint", "shape", "dead", "generated", "rustfmt", "clippy"],
       },
       // Unused files, exports and types, layer boundaries, and the production graph.
       dead: {
