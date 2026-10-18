@@ -454,6 +454,7 @@ export interface QueryRefusal {
   message?: string;
   code?: string;
   refusal?: string;
+  data?: ConvexValue;
 }
 export interface Cause {
   code?: string;
@@ -1744,10 +1745,12 @@ function readQueryRefusal(input: Reader): QueryRefusal {
   const $message = input.bool() ? input.str() : undefined;
   const $code = input.bool() ? input.str() : undefined;
   const $refusal = input.bool() ? input.str() : undefined;
+  const $data = input.bool() ? input.value() : undefined;
   const result: QueryRefusal = { resultCacheKey: $resultCacheKey };
   if ($message !== undefined) result.message = $message;
   if ($code !== undefined) result.code = $code;
   if ($refusal !== undefined) result.refusal = $refusal;
+  if ($data !== undefined) result.data = $data;
   return result;
 }
 function readCause(input: Reader): Cause {

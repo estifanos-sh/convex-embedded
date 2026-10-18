@@ -45,11 +45,35 @@ const FIRST: &str = "0000";
 const RETIRED_BATCH: usize = 8;
 
 /// Why an entry's query is refused: its text, and the Embedded code and refusal the deployment
-/// typed the refusal with, when it did.
+/// typed the refusal with, or the `ConvexError` data the application threw, when it did.
 struct Refused {
     message: String,
     code: Option<String>,
     refusal: Option<String>,
+    data: Option<Value>,
+}
+
+impl Refused {
+    /// A page's refusal as the deployment answered it: typed, an application's `ConvexError`, or
+    /// else a protocol failure naming its text.
+    fn answered(
+        refused: &str,
+        code: Option<String>,
+        refusal: Option<String>,
+        data: Option<Value>,
+    ) -> Self {
+        if code.is_none() && data.is_none() {
+            return RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
+                .describe()
+                .into();
+        }
+        Self {
+            message: crate::tick::bounded_cause(refused),
+            code,
+            refusal,
+            data,
+        }
+    }
 }
 
 impl From<String> for Refused {
@@ -58,6 +82,7 @@ impl From<String> for Refused {
             message,
             code: None,
             refusal: None,
+            data: None,
         }
     }
 }
@@ -1217,16 +1242,19 @@ impl RowsLane {
                         message: None,
                         code: None,
                         refusal: None,
+                        data: None,
                     },
                     Some(Refused {
                         message,
                         code,
                         refusal,
+                        data,
                     }) => QueryRefusal {
                         result_cache_key,
                         message: Some(message),
                         code,
                         refusal,
+                        data,
                     },
                 })
             })
@@ -2107,21 +2135,11 @@ impl RowsLane {
                     refused,
                     code,
                     refusal,
+                    data,
                 } => {
                     self.retry(Due::Page(page_id.clone()), session.clock.monotonic_ms());
                     if held.primary() && self.mark(&held.scope, Mark::Refused, true) {
-                        let why = match code {
-                            Some(code) => Refused {
-                                message: crate::tick::bounded_cause(&refused),
-                                code: Some(code),
-                                refusal,
-                            },
-                            None => {
-                                RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
-                                    .describe()
-                                    .into()
-                            }
-                        };
+                        let why = Refused::answered(&refused, code, refusal, data);
                         self.refusals.insert(held.scope.clone(), Some(why));
                     }
                     // The page stays held and is asked again: its part holds no page, so its

@@ -93,17 +93,27 @@ export class Limit {
    * (convex-backend `udf/src/helpers.rs`, sizes as `humansize`'s `BINARY` writes them).
    */
   static arguments(functionName: string, bytes: number): string {
-    const sized = (size: number) => {
-      const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-      let unit = 0;
-      let scaled = size;
-      while (scaled >= 1024 && unit < units.length - 1) {
-        scaled /= 1024;
-        unit++;
-      }
-      return `${unit === 0 ? scaled : Number(scaled.toFixed(2))} ${units[unit] ?? "B"}`;
-    };
-    return `Arguments for ${functionName} are too large (actual: ${sized(bytes)}, limit: ${sized(LIMITS.functionArgumentBytes)})`;
+    return `Arguments for ${functionName} are too large (actual: ${Limit.#sized(bytes)}, limit: ${Limit.#sized(LIMITS.functionArgumentBytes)})`;
+  }
+
+  /**
+   * Convex's text refusing a return of `functionName` that measures `bytes` (convex-backend
+   * `isolate/src/helpers.rs` `deserialize_udf_result_inner`).
+   */
+  static result(functionName: string, bytes: number): string {
+    return `Function ${functionName} return value is too large (actual: ${Limit.#sized(bytes)}, limit: ${Limit.#sized(LIMITS.functionResultBytes)})`;
+  }
+
+  /** A size as `humansize`'s `BINARY` writes it. */
+  static #sized(size: number): string {
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let unit = 0;
+    let scaled = size;
+    while (scaled >= 1024 && unit < units.length - 1) {
+      scaled /= 1024;
+      unit++;
+    }
+    return `${unit === 0 ? scaled : Number(scaled.toFixed(2))} ${units[unit] ?? "B"}`;
   }
 
   /** The metric a refusal's text names, by the phrase it opens with. */

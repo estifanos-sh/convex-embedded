@@ -771,6 +771,8 @@ export interface RemoteQueryRefusal {
   /** The Embedded code and refusal the deployment refused the query's page with, when typed. */
   code?: string;
   refusal?: string;
+  /** The `ConvexError` data the application's handler threw, when it threw one. */
+  data?: ConvexValue;
 }
 
 export interface RemoteReroot {

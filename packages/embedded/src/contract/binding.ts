@@ -417,7 +417,13 @@ export const BINDING_DECLARATION = {
     },
     Scope: { fields: { hold: "Subscription[]", release: "Subscription[]" } },
     QueryRefusal: {
-      fields: { resultCacheKey: "str", message: "str?", code: "str?", refusal: "str?" },
+      fields: {
+        resultCacheKey: "str",
+        message: "str?",
+        code: "str?",
+        refusal: "str?",
+        data: "value?",
+      },
     },
     Cause: { fields: { code: "str?", message: "str" } },
     Outcome: { values: ["applied", "rejected"] },

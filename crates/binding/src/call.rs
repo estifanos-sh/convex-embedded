@@ -1793,6 +1793,7 @@ pub struct QueryRefusal {
     pub message: Option<String>,
     pub code: Option<String>,
     pub refusal: Option<String>,
+    pub data: Option<Value>,
 }
 
 impl QueryRefusal {
@@ -1806,6 +1807,9 @@ impl QueryRefusal {
         });
         out.option(self.refusal.as_ref(), &mut |out, v0| {
             out.str(v0);
+        });
+        out.option(self.data.as_ref(), &mut |out, v0| {
+            Value::write(v0, out);
         });
     }
 }

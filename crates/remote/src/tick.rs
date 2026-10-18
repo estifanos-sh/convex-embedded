@@ -111,7 +111,7 @@ pub struct RemoteMutationSettlement {
 
 /// A replicated query refused on its own, or cleared of its refusal: reported on that query's
 /// watch, never as the connection's state.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     /// Why it is refused, or `None` once it answers again.
@@ -119,6 +119,8 @@ pub struct QueryRefusal {
     /// The Embedded code and refusal the deployment refused it with, when it typed the refusal.
     pub code: Option<String>,
     pub refusal: Option<String>,
+    /// The `ConvexError` data the application's handler threw, which its watch's error carries.
+    pub data: Option<crate::sync::Value>,
 }
 
 /// A row one turn changed: the whole row when `fields` is empty, else only those collaborative
@@ -143,7 +145,7 @@ impl ChangedRow {
 
 /// One thing a turn did that a host acts on, in the order the turns did them: a host applies a
 /// tick's events in turn, so a row's invalidation never overtakes a result rerun before it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TickEvent {
     /// A row the turn changed, named so a reader of others is not run again.
     Row(ChangedRow),
@@ -168,7 +170,7 @@ pub enum TickEvent {
 }
 
 /// What one driver turn did, reported to the host once the turn's durable work has committed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemoteTick {
     /// What the turns did that a host acts on, in order.
     pub events: Vec<TickEvent>,

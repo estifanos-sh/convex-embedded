@@ -335,6 +335,8 @@ pub enum PageAnswer {
         /// The Embedded code the run was refused with, and its `refusal`, when it was typed.
         code: Option<String>,
         refusal: Option<String>,
+        /// The `ConvexError` data an application's handler threw, read from its Convex JSON.
+        data: Option<Value>,
     },
 }
 
@@ -395,12 +397,20 @@ impl PageAnswer {
             };
             let code = fields.optional_string("code")?;
             let refusal = fields.optional_string("refusal")?;
+            let data = fields
+                .optional_string("data")?
+                .map(|data| {
+                    storage::json::value(&data)
+                        .map_err(|error| RemoteError::protocol(&error.to_string()))
+                })
+                .transpose()?;
             fields.only(&[])?;
             return Ok(Self::Refused {
                 page_id,
                 refused,
                 code,
                 refusal,
+                data,
             });
         }
         fields.present("continueCursor");

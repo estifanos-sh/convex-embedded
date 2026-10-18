@@ -44,6 +44,8 @@ import { componentPath, referencePath } from "./hosted";
 import type { Installation } from "./installation";
 import { Disclosure } from "../schema/disclosure";
 import { Meter } from "../component/meter";
+import { Limit } from "../lib/limit";
+import { DocumentSize } from "../lib/size";
 import { REPLICA_TABLE, Revisions } from "../component/revision";
 
 const TRANSPORT_FIELD = "embeddedTransport";
@@ -138,8 +140,8 @@ const transportResultValidator = v.union(
   v.object({
     embeddedResult: v.literal("refused"),
     message: v.string(),
-    /** A `ConvexError`'s data, which its caller rethrows whole. */
-    data: v.optional(v.any()),
+    /** A `ConvexError`'s data as its Convex JSON text, which its caller rethrows whole. */
+    data: v.optional(v.string()),
     reads: v.array(readValidator),
   }),
   v.object({
@@ -305,7 +307,9 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
           return {
             embeddedResult: "refused" as const,
             message: disclosed.message,
-            ...("data" in disclosed ? { data: disclosed.data } : {}),
+            ...("data" in disclosed
+              ? await carried(ctx, stack[stack.length - 1] ?? "", disclosed.data)
+              : {}),
             reads: capture?.reads?.list() ?? [],
           };
         }
@@ -419,19 +423,24 @@ export async function invokeQueryCapture(
 /**
  * Why a page's run was refused, as its device reports it: an Embedded error the run threw keeps
  * its code, refusal and text (a run past Convex's limits `EMBEDDED_INADMISSIBLE` `limitExceeded`
- * with Convex's text); any other error reads as Convex's redaction gives it (`redacted`).
+ * with Convex's text); any other error reads as Convex's redaction gives it (`redacted`), a
+ * `ConvexError` keeping its data.
  */
 export interface Refused {
   message: string;
   code?: string;
   refusal?: string;
+  /** An application's `ConvexError` data, as its Convex JSON text (`errorData`). */
+  data?: string;
 }
 
-/** The refusal of a run whose redacted error reads `message`, with the `data` it kept. */
-function decodeRefused(message: string, data: unknown): Refused {
-  const fields = record(data);
+/** The refusal of a run whose redacted error reads `message`, with the `errorData` it kept. */
+function decodeRefused(message: string, data: string | undefined): Refused {
+  if (data === undefined) return { message };
+  const fields = record(Value.parse(data));
   const code = fields?.code;
-  if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code)) return { message };
+  if (typeof code !== "string" || !Object.hasOwn(EMBEDDED_ERROR_CODES, code))
+    return { message, data };
   return {
     message: typeof fields?.message === "string" ? fields.message : message,
     code,
@@ -496,7 +505,42 @@ function ineligibleQuery(message: string) {
 function nestedRefusal(
   refused: Extract<QueryTransportResult, { embeddedResult: "refused" }>,
 ): Error {
-  return "data" in refused ? new ConvexError(refused.data) : new RedactedError(refused.message);
+  return refused.data === undefined
+    ? new RedactedError(refused.message)
+    : new ConvexError(Value.convex(Value.parse(refused.data)));
+}
+
+/**
+ * A `ConvexError`'s data as Convex hands it from a function to its caller (convex-js
+ * `serializeConvexErrorData`, convex-backend `deserialize_udf_custom_error`): its Convex JSON as
+ * text, so an answer carrying it nests no deeper than the data itself. Data that is no Convex value
+ * within Convex's bounds (64 levels of nesting, 1,024 fields an object, 8,192 items an array)
+ * Convex replaces with its own error, which redacts to the same message and carries none.
+ */
+function errorData(data: unknown): { data?: string } {
+  try {
+    return { data: JSON.stringify(Value.json(data)) };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * `data` as the refused run of `name` carries it ({@link errorData}), or in its place Convex's
+ * refusal of a return of `name` it would make too large, `limitExceeded`: a page's rows and what
+ * its refusal carries share the answer's one budget ({@link Meter.oversize}).
+ */
+async function carried(
+  ctx: GenericQueryCtx<GenericDataModel>,
+  name: string,
+  data: unknown,
+): Promise<{ data?: string }> {
+  const kept = errorData(data);
+  if (kept.data === undefined) return kept;
+  const bytes = await new Meter(ctx).oversize(DocumentSize.value(kept.data));
+  if (bytes === undefined) return kept;
+  const message = Limit.result(name, bytes);
+  return errorData({ code: "EMBEDDED_INADMISSIBLE", refusal: "limitExceeded", message });
 }
 
 function ineligible(

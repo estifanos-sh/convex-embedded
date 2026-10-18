@@ -136,6 +136,16 @@ export class Meter {
     return used;
   }
 
+  /**
+   * What an answer carrying `carried` bytes beside its rows measures, when that is past Convex's
+   * limit on a function's result, else `undefined`: its rows are what the transaction read, the
+   * bytes a page's tiling spends them by, so a page's rows and what it carries share one budget.
+   */
+  async oversize(carried: number): Promise<number | undefined> {
+    const bytes = (await this.used()).bytesRead + carried;
+    return bytes > LIMITS.functionResultBytes ? bytes : undefined;
+  }
+
   /** Per metric, the larger of `a` and what `after` spent past `before`. */
   static most(this: void, a: Partial<Usage>, before: Usage, after: Usage): Partial<Usage> {
     const most = { ...a };

@@ -15,7 +15,8 @@ import { currentRuntime } from "../contract/wire";
 import { WIRE_PAGE_BATCH, WIRE_PAGE_ROWS } from "../contract/generated";
 import { hashDocument, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
-import type { Usage } from "../lib/limit";
+import { Limit, type Usage } from "../lib/limit";
+import { DocumentSize } from "../lib/size";
 import { record } from "../lib/record";
 import { unbase64 } from "../lib/base64";
 import { Hex } from "../lib/digest";
@@ -127,13 +128,15 @@ export const pageResultValidator = v.union(
   v.object({ pageId: v.string(), closed: v.literal(true) }),
   /**
    * The handler threw: the page holds no rows, and what it read before the throw stays held. An
-   * Embedded error keeps its `code` and `refusal`, and `refused` its text.
+   * Embedded error keeps its `code` and `refusal`, an application's `ConvexError` its `data` as
+   * Convex JSON text, and `refused` its text.
    */
   v.object({
     pageId: v.string(),
     refused: v.string(),
     code: v.optional(v.string()),
     refusal: v.optional(v.string()),
+    data: v.optional(v.string()),
     removed: v.array(rowValidator),
   }),
 );
@@ -290,7 +293,7 @@ export class Page {
       }
       if (request.kind === "hold")
         return { held: await this.hold(ctx, scope, request.registration) };
-      return { pages: await this.open(ctx, scope, request) };
+      return { pages: await Page.carried(ctx, await this.open(ctx, scope, request)) };
     }
     if (request.pageIds.length > PAGE_BATCH) {
       throw hostedError(
@@ -309,7 +312,40 @@ export class Page {
           ...(await this.rerun(ctx, scope, request.runtime, page, request.watch === true)),
         );
     }
-    return { pages: results };
+    return { pages: await Page.carried(ctx, results) };
+  }
+
+  /**
+   * `pages` as one answer carries them: each refusal's data spends the budget the pages' rows do
+   * ({@link Meter.oversize}), and one whose data would cross it is refused `limitExceeded` in its
+   * place, with Convex's text for this function's result, so the answer always fits.
+   */
+  private static async carried(ctx: Reader, pages: PageResult[]): Promise<PageResult[]> {
+    const meter = new Meter(ctx);
+    let carried = 0;
+    const out: PageResult[] = [];
+    for (const page of pages) {
+      if (!("refused" in page) || page.data === undefined) {
+        out.push(page);
+        continue;
+      }
+      const size = DocumentSize.value(page.data);
+      const bytes = await meter.oversize(carried + size);
+      if (bytes === undefined) {
+        carried += size;
+        out.push(page);
+        continue;
+      }
+      const { name } = await ctx.meta.getFunctionMetadata();
+      const { data: _dropped, ...refused } = page;
+      out.push({
+        ...refused,
+        refused: Limit.result(name, bytes),
+        code: "EMBEDDED_INADMISSIBLE",
+        refusal: "limitExceeded",
+      });
+    }
+    return out;
   }
 
   /** Opens a page, in the pieces `tile` leaves, and registers what they read. */
@@ -437,7 +473,7 @@ export class Page {
     }
     const digest = hashValue(Domain.VALUE, { scope, groups });
     const grant = (await ctx.runQuery(rows.sign, { ...scope, digest })) ?? "";
-    return { pages, registration: { scope, grant, groups } };
+    return { pages: await Page.carried(ctx, pages), registration: { scope, grant, groups } };
   }
 
   /**

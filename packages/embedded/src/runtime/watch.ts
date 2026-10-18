@@ -5,7 +5,13 @@ import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
 import { canonicalJson, hashValue } from "../lib/hash";
 import { Domain } from "../lib/domain";
-import { decodeRefusal, EmbeddedError, errorMessage, fieldPending } from "../lib/error";
+import {
+  decodeRefusal,
+  EmbeddedError,
+  errorMessage,
+  fieldPending,
+  hostedQueryError,
+} from "../lib/error";
 import type { RemoteQueryRefusal, RemoteSubscription, ResultEntry } from "../storage/types";
 import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
 import { owner } from "./doc";
@@ -194,7 +200,7 @@ export class Watch {
   /** The watchers with a page started at each page's pinned end, by `Answer.pin`. */
   private readonly anchored = new Map<string, Set<Watcher>>();
   /** Each refused hosted result's refusal, which every watcher answering into it reports. */
-  private readonly refusals = new Map<string, EmbeddedError>();
+  private readonly refusals = new Map<string, RemoteQueryRefusal>();
   private scopeIdentity: string | undefined;
   /** How many changes the watchers have been notified of. */
   private notified = 0;
@@ -437,9 +443,12 @@ export class Watch {
             }
             watcher.pending = false;
             this.healing.delete(watcher);
-            const key = watcher.described?.descriptor?.resultCacheKey;
-            const refusal = key === undefined ? undefined : this.refusals.get(key);
-            if (refusal !== undefined) throw refusal;
+            const descriptor = watcher.described?.descriptor;
+            const refusal =
+              descriptor === undefined ? undefined : this.refusals.get(descriptor.resultCacheKey);
+            if (descriptor !== undefined && refusal !== undefined) {
+              throw Watch.#refused(descriptor.fn, refusal);
+            }
             const served = this.shown(watcher, await this.serve(watcher, value, reads));
             watcher.local = served.local === true;
             this.pin(watcher, reads, served);
@@ -953,10 +962,15 @@ export class Watch {
     if (moved) this.ended(watcher, before);
   }
 
-  /** A refused query's error: as the deployment typed it, else a replication failure. */
-  static #refused(this: void, message: string, code?: string, refusal?: string): EmbeddedError {
+  /**
+   * The error the query `path` refused as `refused` throws: as the deployment typed it, an
+   * application's `ConvexError` as Convex's client throws it, else a replication failure.
+   */
+  static #refused(this: void, path: string, refused: RemoteQueryRefusal): Error {
+    const { message = "", code, refusal, data } = refused;
     const typed = decodeRefusal(code, message, refusal);
     if (typed !== undefined) return typed;
+    if (data !== undefined) return hostedQueryError(path, message, data);
     const connection = connectionError(message, "EMBEDDED_REPLICATION");
     return new EmbeddedError(connection.code, connection.message);
   }
@@ -967,9 +981,9 @@ export class Watch {
    * until it ends, and never moves the connection.
    */
   async rerunResults(keys: string[], refusals: readonly RemoteQueryRefusal[] = []): Promise<void> {
-    for (const { resultCacheKey, message, code, refusal } of refusals) {
-      if (message === undefined) this.refusals.delete(resultCacheKey);
-      else this.refusals.set(resultCacheKey, Watch.#refused(message, code, refusal));
+    for (const refusal of refusals) {
+      if (refusal.message === undefined) this.refusals.delete(refusal.resultCacheKey);
+      else this.refusals.set(refusal.resultCacheKey, refusal);
     }
     const refused = new Set(refusals.map((refusal) => refusal.resultCacheKey));
     if ((!keys.length && !refused.size) || !this.scoped.size) return;

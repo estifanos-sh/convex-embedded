@@ -146,6 +146,7 @@ impl From<remote::TickEvent> for TickEvent {
                     message: refusal.message,
                     code: refusal.code,
                     refusal: refusal.refusal,
+                    data: refusal.data,
                 },
             },
             remote::TickEvent::Revision(revision) => Self::Revision {

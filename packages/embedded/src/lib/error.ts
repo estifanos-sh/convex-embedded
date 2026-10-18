@@ -184,6 +184,20 @@ export function decodeRefusal(
   return new EmbeddedError(typed, message, named === undefined ? undefined : { refusal: named });
 }
 
+/**
+ * The error a query's watch throws when the deployment refused its page with an application's
+ * `ConvexError`: the one convex-js's client throws for the hosted query's failure
+ * (`createHybridErrorStacktrace`, `forwardData`), its redacted `message` behind the query's path
+ * and its `data` as the handler threw it.
+ *
+ * @internal
+ */
+export function hostedQueryError(path: string, message: string, data: Value): ConvexError<Value> {
+  const error = new ConvexError<Value>(`[CONVEX Q(${path})] ${message}\n  Called by client`);
+  error.data = data;
+  return error;
+}
+
 /** @internal */
 export class IndeterminateMutationError extends EmbeddedError {
   constructor(
