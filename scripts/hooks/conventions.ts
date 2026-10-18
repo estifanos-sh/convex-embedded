@@ -3,13 +3,14 @@
 // touched, against what the gates fail on and what the conventions ask. It exits 2 with the
 // findings on stderr, which both agents read back; it never edits a file.
 //
-// It runs on every save, so it stays well under a second: node builtins only, every check of every
-// file at once, and nothing that reads the whole workspace but `scripts/citations.ts` for a
-// Markdown edit. A comment or a cast is judged against the file at the lane's base, the newest
+// It runs on every save, so it stays well under a second: node builtins and Oxc's parser in
+// process, every check of every file at once, and nothing that reads the whole workspace but
+// `scripts/citations.ts` for a Markdown edit. A comment or a cast is judged against the file at the lane's base, the newest
 // commit of `main` under the working copy, so it reports what the lane added, not older debt.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import { parseSync, Visitor } from "vite-plus";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const SOURCES = new Set([".ts", ".mts", ".cts", ".tsx", ".rs"]);
@@ -34,13 +35,7 @@ const CHANGE =
 const REASON =
   /\b(because|since|so|never|only|must|unless|otherwise|until|before|after|keeps?|avoids?)\b|[:;—(]/;
 
-const COMMENT: Record<string, string> = {
-  typescript: "rule: { kind: comment }",
-  tsx: "rule: { kind: comment }",
-  rust: "rule: { any: [{ kind: line_comment }, { kind: block_comment }] }",
-};
-const CAST =
-  "rule:\n  any:\n    - kind: non_null_expression\n    - kind: as_expression\n      not:\n        any:\n          - regex: as\\s+const$\n          - inside: { kind: as_expression }";
+const COMMENT = "rule: { any: [{ kind: line_comment }, { kind: block_comment }] }";
 
 interface Match {
   rule: string;
@@ -119,14 +114,62 @@ const output = (
 
 const bin = (name: string): string => join(ROOT, "node_modules/.bin", name);
 
-const language = (file: string): string =>
-  file.endsWith(".rs") ? "rust" : file.endsWith(".tsx") ? "tsx" : "typescript";
+// A double cast (`x as unknown as T`) counts once, and `as const` is not a cast.
+const parsed = (file: string, source: string): Match[] => {
+  const { program, comments } = parseSync(file, source);
+  const starts = [0];
+  for (let at = source.indexOf("\n"); at !== -1; at = source.indexOf("\n", at + 1)) {
+    starts.push(at + 1);
+  }
+  const line = (offset: number): number => {
+    let low = 0;
+    let high = starts.length;
+    while (high - low > 1) {
+      const middle = (low + high) >>> 1;
+      if ((starts[middle] ?? 0) <= offset) low = middle;
+      else high = middle;
+    }
+    return low + 1;
+  };
+  const found = (rule: string, start: number, end: number): Match => ({
+    rule,
+    file,
+    text: source.slice(start, end),
+    message: "",
+    note: "",
+    line: line(start),
+    column: start - (starts[line(start) - 1] ?? 0) + 1,
+    end: line(end),
+  });
+  const nodes = comments.map((comment) => found("comment", comment.start, comment.end));
+  const inner = new Set<unknown>();
+  new Visitor({
+    TSNonNullExpression(node) {
+      nodes.push(found("cast", node.start, node.end));
+    },
+    TSAsExpression(node) {
+      if (node.expression.type === "TSAsExpression") inner.add(node.expression);
+      const type = node.typeAnnotation;
+      const constant =
+        type.type === "TSTypeReference" &&
+        type.typeName.type === "Identifier" &&
+        type.typeName.name === "const";
+      if (!constant && !inner.has(node)) nodes.push(found("cast", node.start, node.end));
+    },
+  }).visit(program);
+  return nodes;
+};
 
 const scan = async (file: string, source?: string): Promise<Match[]> => {
-  const lang = language(file);
-  const rules = [`id: comment\nlanguage: ${lang}\n${COMMENT[lang]}`];
-  if (lang !== "rust") rules.push(`id: cast\nlanguage: ${lang}\n${CAST}`);
-  const args = ["scan", "--inline-rules", rules.join("\n---\n"), "--json=compact"];
+  if (!file.endsWith(".rs")) {
+    return parsed(file, source ?? readFileSync(join(ROOT, file), "utf8"));
+  }
+  const args = [
+    "scan",
+    "--inline-rules",
+    `id: comment\nlanguage: rust\n${COMMENT}`,
+    "--json=compact",
+  ];
   const { out } = await output(
     bin("ast-grep"),
     source === undefined ? [...args, file] : [...args, "--stdin"],
@@ -239,7 +282,7 @@ const main = async (): Promise<number> => {
   const generated = files.filter((file) => GENERATED.test(file));
   const sources = files.filter((file) => SOURCES.has(extname(file)) && !generated.includes(file));
   const groups = await Promise.all([
-    shaped(sources),
+    shaped(sources.filter((file) => file.endsWith(".rs"))),
     linted(sources.filter((file) => !file.endsWith(".rs"))),
     formatted(sources.filter((file) => file.endsWith(".rs"))),
     cited(files.filter((file) => HARNESS.test(file))),
