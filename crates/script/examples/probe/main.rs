@@ -22,6 +22,7 @@
     reason = "a measurement harness prints its report and casts its counts to report them"
 )]
 
+mod entries;
 mod gate;
 mod memory;
 mod stub;
@@ -116,8 +117,9 @@ impl Harness {
             wall_ms: WALL_MS,
             mono_ms: 0.0,
         };
-        let engine =
-            Engine::open(pack, now, SEED).unwrap_or_else(|error| fail("open", &error.to_string()));
+        let entries = Box::new(entries::Entries(path.with_file_name("entries")));
+        let engine = Engine::open(pack, entries, now, SEED)
+            .unwrap_or_else(|error| fail("open", &error.to_string()));
         let opened = ms(at);
         let mut stub = Stub::new(WALL_MS);
         stub.indexes.insert(

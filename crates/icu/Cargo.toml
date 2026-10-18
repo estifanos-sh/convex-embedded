@@ -1,0 +1,23 @@
+[package]
+name = "icu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "ICU4C 77.1 over Convex's ICU data, read an item at a time from a device's installed files"
+links = "icu4c"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+pack = { workspace = true }
+rustc-hash = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
+deno_core_icudata = { workspace = true }
+sha2 = { workspace = true }

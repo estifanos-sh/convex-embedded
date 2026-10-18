@@ -1,5 +1,5 @@
 //! The engine's own functions for the application's shim (`packages/embedded/src/device`): what
-//! Convex's runtime computes natively for its globals (text encodings, Web Crypto, URL
+//! Convex's runtime computes natively for its globals (text encodings, Web Crypto, `Intl`, URL
 //! parsing), computed here in Rust. Each is `__native.<module>.<name>`, which
 //! the shim takes and deletes from the global object before an application's module runs, so no
 //! application reaches one.
@@ -10,6 +10,8 @@
 
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
+
+use icu::Icu;
 
 use crate::engine::{state, State};
 use crate::sys::{self, JSContext, JSValue};
@@ -24,6 +26,9 @@ pub(crate) enum Fault {
     Dom(&'static str, String),
     /// An exception QuickJS already holds (an allocation failure, a getter that threw).
     Pending,
+    /// A failure of the device itself, its lexicon code first: it ends the run past every catch,
+    /// as `run.fail` ends it.
+    Failed(String),
 }
 
 impl Fault {
@@ -68,6 +73,7 @@ impl Fault {
                     sys::JS_ThrowDOMException(ctx, name.as_ptr(), format, text(message).as_ptr())
                 }
                 Self::Pending => JSValue::EXCEPTION,
+                Self::Failed(message) => run::fail(ctx, message),
             }
         }
     }
@@ -92,6 +98,7 @@ pub(crate) struct Module {
 mod clock;
 mod context;
 mod crypto;
+mod intl;
 mod random;
 mod run;
 mod text;
@@ -127,12 +134,26 @@ const MODULES: &[Module] = &[
         name: c"crypto",
         entries: crypto::ENTRIES,
     },
+    Module {
+        name: c"intl",
+        entries: intl::ENTRIES,
+    },
 ];
 
 /// What the natives keep for the engine's life, one field a module.
-#[derive(Default)]
 pub(crate) struct Natives {
     pub(crate) text: text::State,
+    pub(crate) intl: Icu,
+}
+
+impl Natives {
+    /// The natives' state, `Intl`'s reading ICU's data from `entries`.
+    pub(crate) fn open(entries: Box<dyn ::pack::Pack>) -> Self {
+        Self {
+            text: text::State::default(),
+            intl: Icu::open(entries),
+        }
+    }
 }
 
 /// One call of a native: its context, its receiver and its arguments, borrowed from QuickJS for

@@ -213,7 +213,13 @@ impl Engine {
     /// Creates the runtime and its context and evaluates `pack`'s entry module, which defines
     /// `__script`, at `now` and drawing from `seed`: what the modules read of the clock and
     /// `Math.random` while they load is kept in their state for every run, as Convex keeps it.
-    pub fn open(pack: Pack, now: Now, seed: [u8; 16]) -> Result<Self, ScriptError> {
+    /// `Intl` reads ICU's data from the device's installed `entries`, an item at its first use.
+    pub fn open(
+        pack: Pack,
+        entries: Box<dyn ::pack::Pack>,
+        now: Now,
+        seed: [u8; 16],
+    ) -> Result<Self, ScriptError> {
         let runtime = NonNull::new(runtime()).ok_or_else(|| ScriptError::engine("no runtime"))?;
         let pack = NonNull::from(Box::leak(Box::new(pack)));
         let state = NonNull::from(Box::leak(Box::new(State {
@@ -243,7 +249,7 @@ impl Engine {
             pending: Vec::new(),
             deferred: Vec::new(),
             rejected: Vec::new(),
-            natives: Natives::default(),
+            natives: Natives::open(entries),
         })));
         // SAFETY: `runtime` is live; a context that fails to create is freed with it below.
         let context = unsafe { context(runtime.as_ptr()) };

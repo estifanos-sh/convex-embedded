@@ -1,0 +1,17 @@
+[package]
+name = "pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The host port for a device's installed immutable bytes, and the signed manifest naming them"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }

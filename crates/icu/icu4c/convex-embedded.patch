@@ -1,0 +1,49 @@
+--- a/source/common/udata.cpp
++++ b/source/common/udata.cpp
+@@ -81,6 +81,14 @@
+  *  Forward declarations
+  */
+ static UDataMemory *udata_findCachedData(const char *path, UErrorCode &err);
++
++#if U_CONVEX_EMBEDDED
++/* The item of Convex's dataset named `name` (`icudt77l/coll/de.res`), resident from its first
++ * open on; nullptr when the dataset has no such item. */
++U_CDECL_BEGIN
++const DataHeader *convex_icu_item(const char *name, int32_t *length, UErrorCode *status);
++U_CDECL_END
++#endif
+ 
+ /***********************************************************************
+ *
+@@ -1289,6 +1297,31 @@
+     /* End of dealing with a null basename */
+     dataPath = u_getDataDirectory();
+ 
++#if U_CONVEX_EMBEDDED
++    /* Convex Embedded: ICU's own data is read only through the engine's index of Convex's
++     * dataset, an item at a time, from the files the device installed (crates/icu,
++     * glue/data.cpp). An item the dataset lacks is missing as ICU expects; one the dataset holds
++     * but the device did not install fails the open, never a silent fallback. */
++    if (isICUData) {
++        int32_t length = 0;
++        const DataHeader *pHeader = convex_icu_item(tocEntryName.data(), &length, pErrorCode);
++        if (U_FAILURE(*pErrorCode)) {
++            return nullptr;
++        }
++        if (pHeader != nullptr) {
++            retVal = checkDataItem(pHeader, isAcceptable, context, type, name, &subErrorCode, pErrorCode);
++            if (retVal != nullptr) {
++                retVal->length = length;
++                return retVal;
++            }
++        }
++        if (U_SUCCESS(*pErrorCode)) {
++            *pErrorCode = U_SUCCESS(subErrorCode) ? U_FILE_ACCESS_ERROR : subErrorCode;
++        }
++        return nullptr;
++    }
++#endif
++
+     /****    Time zone individual files override  */
+     if (isICUData && isTimeZoneFile(name, type)) {
+         const char *tzFilesDir = u_getTimeZoneFilesDirectory(pErrorCode);

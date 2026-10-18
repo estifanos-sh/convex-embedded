@@ -25,6 +25,8 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { Dataset } from "./icu.ts";
+
 type Env = Record<string, string | undefined>;
 type Settings = Record<string, unknown>;
 
@@ -462,7 +464,8 @@ const lsm = (): string => {
  * harness, through the native profile into `target/script`; then the compatibility gate
  * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
- * `--gate` fails on. The gate imports the bundler and the backend, which an EAS builder never
+ * `--gate` fails on. The probe reads ICU's data from the entries a device installs, written beside
+ * the gate's pack. The gate imports the bundler and the backend, which an EAS builder never
  * reaches, so it loads only here.
  */
 const script = async (gate: boolean, only: string[]): Promise<string> => {
@@ -480,6 +483,7 @@ const script = async (gate: boolean, only: string[]): Promise<string> => {
     );
     verify(log, "script", crate, profile(name));
   }
+  Dataset.open(ROOT).write(join(TARGET, "script/gate/entries"));
   const compat = await import("./compat/gate.ts");
   const differ = await compat.gate(
     {

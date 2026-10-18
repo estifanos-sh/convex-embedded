@@ -8,6 +8,7 @@ import { Errors } from "./errors";
 import { Events } from "./events";
 import { Fetch } from "./fetch";
 import { Hooks } from "./hooks";
+import { Locales } from "./intl";
 import { Performances } from "./performance";
 import { Process } from "./process";
 import { Streams } from "./streams";
@@ -56,5 +57,6 @@ export class Globals {
     new Performances(this).install();
     new Process(this).install();
     new Errors(this).install();
+    new Locales(this).install();
   }
 }

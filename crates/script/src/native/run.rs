@@ -2,9 +2,10 @@
 //! Convex lets it do (`fetch` and timers in an action alone); and how it ends the run past every
 //! catch, as Convex's `throwUncatchableDeveloperError` ends a function.
 
+use crate::engine::state;
 use crate::native::{Call, Entry, Fault};
 use crate::port::Kind;
-use crate::sys::{self, JSValue};
+use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[
     Entry {
@@ -15,7 +16,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     Entry {
         name: c"fail",
         length: 1,
-        native: fail,
+        native: end,
     },
     Entry {
         name: c"proxy",
@@ -39,10 +40,16 @@ fn kind(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 
 /// `fail(message)`: ends the run with `message` as its failure's whole text. No catch sees it:
 /// the error thrown here is uncatchable, and every poll after it interrupts what still runs.
-fn fail(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+fn end(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let message = call.text(0)?.str().to_owned();
-    let ctx = call.ctx;
-    let segment = &mut call.state().segment;
+    fail(call.ctx, message);
+    Err(Fault::Pending)
+}
+
+/// Ends the run whose JavaScript is on `ctx`'s stack with `message`, past every catch; answers
+/// the exception marker.
+pub(crate) fn fail(ctx: *mut JSContext, message: String) -> JSValue {
+    let segment = &mut state(ctx).segment;
     if segment.failed.is_none() {
         segment.failed = Some(message);
     }
@@ -52,9 +59,8 @@ fn fail(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         sys::JS_ThrowInternalError(ctx, c"%s".as_ptr(), c"uncatchable".as_ptr());
         let thrown = sys::JS_GetException(ctx);
         sys::JS_SetUncatchableError(ctx, thrown);
-        sys::JS_Throw(ctx, thrown);
+        sys::JS_Throw(ctx, thrown)
     }
-    Err(Fault::Pending)
 }
 
 /// `proxy(value)`: whether `value` is a `Proxy`, which `structuredClone` refuses as V8 does.

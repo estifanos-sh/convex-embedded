@@ -4,6 +4,8 @@
  * them from the global object before any application module runs, so only the shim reaches them.
  */
 
+import type { IntlNatives } from "./globals/intl/natives";
+
 /** The handler port's engine half: each operation a number, its argument a Convex value. */
 export interface EnginePort {
   /**
@@ -278,6 +280,7 @@ export interface Natives {
   text: NativeText;
   url: NativeUrl;
   crypto: NativeCrypto;
+  intl: IntlNatives;
 }
 
 /** `__script`: how the engine enters the pack. */

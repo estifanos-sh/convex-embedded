@@ -48,6 +48,8 @@ sha2 = { workspace = true }
 spki = { workspace = true }
 x25519-dalek = { workspace = true }
 encoding_rs = { workspace = true }
+icu = { workspace = true }
+pack = { workspace = true }
 rustc-hash = { workspace = true }
 url = { workspace = true }
 value = { workspace = true }

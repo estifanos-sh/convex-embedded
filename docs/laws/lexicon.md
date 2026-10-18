@@ -24,3 +24,6 @@ protocols, and tool configuration keep their native spelling.
 - A decoder takes untrusted input and returns the typed value or `undefined`; a wire decoder
   throws a typed refusal instead. It is `X.decode` when `X` is a class (`ReplicaId.decode`;
   Rust `Id::decode`), and `decodeX` when `X` is a record or union (`decodeStanding`).
+- A device's pack (`crates/pack`) is its installed immutable bytes by name: `pack.read(name)`
+  answers a `Lease`, whose drop releases the bytes; a `Manifest` names each entry's digest
+  (`Manifest::decode`, `manifest.digest`).

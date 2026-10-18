@@ -5,6 +5,7 @@ const ignorePatterns = [
   ".claude/**",
   "**/convex/_generated/**",
   "packages/embedded/src/component/_generated/**",
+  "crates/icu/glue/items.inc",
 ];
 
 // Read time through `lib/time.ts` (AGENTS.md, "Time").

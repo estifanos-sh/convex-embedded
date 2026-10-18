@@ -1,5 +1,5 @@
-// Regenerates everything derived from the package's source: the contract identities and every
-// output they write, the component API (Convex codegen against a private backend), `dist`, each
+// Regenerates everything derived from the package's source: the index of Convex's ICU data
+// (`scripts/icu.ts`), the contract identities and every output they write, the component API (Convex codegen against a private backend), `dist`, each
 // application's checked-in `embedded.generated.ts` and `embeddedSearch.ts`, and the root
 // application's API (Convex codegen again).
 //
@@ -22,6 +22,7 @@ import { join, relative, resolve } from "node:path";
 import { Backend } from "./backend.ts";
 import { Contract, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
+import { Dataset, ITEMS } from "./icu.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -135,6 +136,16 @@ const applications = (): string[] => {
   return contracts.filter((path, at) => read(path) !== before[at]);
 };
 
+/** Write the ICU index when it drifted from the pinned data, or with `check`, fail; answer its path when written. */
+const icu = (check: boolean): string[] => {
+  const path = join(root, ITEMS);
+  const index = Dataset.open(root).index;
+  if (existsSync(path) && readFileSync(path, "utf8") === index) return [];
+  if (check) throw new Error(`${ITEMS} drifted from the pinned icudtl.dat`);
+  writeFileSync(path, index);
+  return [path];
+};
+
 const derive = async (): Promise<Contract> =>
   new Contract(await Declaration.open(root), surfaces(root, target));
 
@@ -153,12 +164,14 @@ try {
     const ids = declarations.map((declaration) => new Contract(declaration, derived).ids);
     process.stdout.write(`${JSON.stringify(ids)}\n`);
   } else if (mode === "--check") {
+    icu(true);
     (await derive()).check(root, target);
     process.stdout.write("contract: every generated output matches its sources\n");
   } else if (mode === undefined) {
+    const indexed = icu(false);
     const staged = await stage(root);
     const written = (await derive()).write(root, target);
-    const rewritten = [...new Set([...staged, ...written])].toSorted();
+    const rewritten = [...new Set([...indexed, ...staged, ...written])].toSorted();
     await component();
     execFileSync(vp, ["run", "build:ts"], { cwd: pkg, stdio: "inherit" });
     rewritten.push(...applications());
