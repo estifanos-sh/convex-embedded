@@ -626,7 +626,9 @@ impl PushLane {
         feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
         let tick = RemoteTick::default();
-        if self.busy() {
+        // A field being installed is held at the seq it had before its snapshot, which a pin must
+        // not stand on: its pin waits for the close, which marks it again.
+        if self.busy() || feeds.installing() {
             return Ok(tick);
         }
         self.load(session, feeds)?;
