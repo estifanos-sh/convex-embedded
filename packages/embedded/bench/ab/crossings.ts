@@ -56,11 +56,14 @@ export class Crossings {
       get: (held, property) => {
         const value: unknown = Reflect.get(held, property);
         if (typeof value !== "function") return value;
-        if (property === "call")
-          return (request: Uint8Array, tail?: Uint8Array) => {
+        if (property === "call" || property === "exchange")
+          return (...args: unknown[]) => {
             this.calls += 1;
-            this.bytes += request.length + (tail?.length ?? 0);
-            const reply: unknown = Reflect.apply(value, held, [request, tail]);
+            for (const arg of args) {
+              if (arg instanceof Uint8Array) this.bytes += arg.byteLength;
+              else if (typeof arg === "number") this.bytes += 8;
+            }
+            const reply: unknown = Reflect.apply(value, held, args);
             if (typeof reply === "number") this.waits += 1;
             else if (reply instanceof Uint8Array) this.bytes += reply.length;
             return reply;

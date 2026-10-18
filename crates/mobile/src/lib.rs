@@ -6,6 +6,7 @@
 //! a wait for a reply keeps no lock the core needs.
 
 mod answer;
+mod clock;
 mod ffi;
 mod host;
 #[cfg(target_os = "android")]

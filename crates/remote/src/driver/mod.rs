@@ -21,7 +21,7 @@ use std::collections::{BTreeSet, VecDeque};
 
 use crate::{
     config::RemoteConfig,
-    store::{RemoteClock, RemoteStore},
+    store::RemoteStore,
     sync::{Answered as Response, FunctionResult, Value},
     upload::{RemoteUploadReply, RemoteUploadRequest},
     RemoteError, RemoteExit, RemotePending, RemoteResult, RemoteTick,
@@ -278,7 +278,6 @@ pub struct RemoteDriver {
     /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
     last_observed_pending: Option<RemotePending>,
     store_writes_before: usize,
-    store_wait_before: u64,
     attempts_checked: bool,
     /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
     /// and every held query's page has landed again.
@@ -295,11 +294,12 @@ impl RemoteDriver {
     pub fn open(
         config: RemoteConfig,
         store: impl RemoteStore + Send + 'static,
-        clock: impl RemoteClock + Send + 'static,
+        entropy: value::Entropy,
+        now: value::Time,
     ) -> Self {
         let store_writes_before = store.jobs().writes;
         Self {
-            session: Session::new(config, Box::new(store), Box::new(clock)),
+            session: Session::new(config, Box::new(store), entropy, now),
             pushes: PushLane::default(),
             pulls: PullLane::default(),
             rows: RowsLane::default(),
@@ -312,7 +312,6 @@ impl RemoteDriver {
             clock: Clock::Clear,
             last_observed_pending: None,
             store_writes_before,
-            store_wait_before: 0,
             attempts_checked: false,
             fenced: false,
             settled_waiting: true,
@@ -346,7 +345,8 @@ impl RemoteDriver {
 
     /// Takes one input, does the turn it calls for, and appends the effects it asks for. A
     /// failure no turn outlives ends the driver.
-    pub fn input(&mut self, input: Input) {
+    pub fn input(&mut self, now: value::Time, input: Input) {
+        self.session.clock = now;
         if let Some(ended) = &self.ended {
             if let Input::Call { call, .. } = input {
                 let error = match ended {
@@ -368,7 +368,6 @@ impl RemoteDriver {
             self.observe(RemoteTick::default());
             return;
         }
-        let started = self.session.clock.monotonic_ms();
         let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
         let turned = self.take(input, &mut tick).and_then(|()| {
@@ -382,7 +381,6 @@ impl RemoteDriver {
             Ok(()) if self.ended.is_some() => {}
             Ok(()) => {
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
-                tick.turn_ms += self.session.clock.monotonic_ms().saturating_sub(started);
                 self.observe(tick);
                 self.waits();
                 self.answer_pulls();
@@ -421,13 +419,11 @@ impl RemoteDriver {
                 if self.outbox.credit == Some(socket) {
                     self.outbox.credit = None;
                 }
-                let started = self.session.clock.monotonic_ms();
                 match self.session.frame(socket, &text, tick) {
                     Received::Answered(answered) => self.route(answered, tick)?,
                     Received::Transition => self.ready(tick)?,
                     Received::Nothing => {}
                 }
-                tick.receive_ms += self.session.clock.monotonic_ms().saturating_sub(started);
             }
             Input::Closed { socket, reason } => {
                 if self.session.closed(socket, reason) {
@@ -629,12 +625,10 @@ impl RemoteDriver {
                 self.pushes.answered(result, at);
             }
             Waiter::Page => {
-                let started = self.session.clock.monotonic_ms();
                 tick.merge(
                     self.rows
                         .answered(&mut self.session, &mut self.pulls, result, at)?,
                 );
-                tick.plan_ms += self.session.clock.monotonic_ms().saturating_sub(started);
             }
             Waiter::Snapshot => tick.merge(self.pulls.feeds.answered(
                 &mut self.session,
@@ -701,13 +695,11 @@ impl RemoteDriver {
     fn queue_changed_results(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         loop {
-            let started = self.session.clock.monotonic_ms();
             match self.rows.advance(&mut self.session, &mut self.pulls) {
                 Ok(advanced) => tick.merge(advanced),
                 Err(error) if error.is_transient() => {}
                 Err(error) => return Err(error),
             }
-            tick.plan_ms += self.session.clock.monotonic_ms().saturating_sub(started);
             self.rows_fence_release();
             let Some(applied) = self.pulls.write_next(&self.session, &self.pushes) else {
                 return Ok(tick);
@@ -753,7 +745,7 @@ impl RemoteDriver {
                 continue;
             }
             if let Some(page_id) = RowsLane::page_id(&subscription) {
-                self.rows.discard(&self.session, &mut self.pulls, page_id)?;
+                self.rows.discard(&self.session, &mut self.pulls, page_id);
                 // Replay waits until every held query's page is written again.
                 self.fenced = true;
             }
@@ -794,8 +786,6 @@ impl RemoteDriver {
         let jobs = self.session.store.jobs();
         tick.store_writes += jobs.writes.saturating_sub(self.store_writes_before);
         self.store_writes_before = jobs.writes;
-        tick.store_wait_ms += jobs.wait_ms.saturating_sub(self.store_wait_before);
-        self.store_wait_before = jobs.wait_ms;
         Ok(())
     }
 
@@ -884,9 +874,8 @@ impl RemoteDriver {
     }
 
     /// Settle what the socket delivered, take up the feeds' answers and install what they could
-    /// not continue, then let the push lane send its next batch, timed on the tick.
+    /// not continue, then let the push lane send its next batch.
     fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        let started = self.session.clock.monotonic_ms();
         let pushed = self.pushes.settle(&mut self.session)?;
         let owned = self.pushes.owned();
         self.pulls.feeds.own(&mut self.session, owned)?;
@@ -895,8 +884,6 @@ impl RemoteDriver {
         }
         tick.merge(pushed);
         tick.merge(self.pulls.feeds.take_up(&mut self.session)?);
-        let settled = self.session.clock.monotonic_ms();
-        tick.settle_ms += settled.saturating_sub(started);
         if self.pulls.feeds.owed() {
             tick.merge(self.pulls.feeds.install(&mut self.session)?);
         }
@@ -910,7 +897,6 @@ impl RemoteDriver {
         for page in self.pulls.feeds.stale() {
             self.rows.stale(&page);
         }
-        tick.dispatch_ms += self.session.clock.monotonic_ms().saturating_sub(settled);
         Ok(())
     }
 
@@ -944,7 +930,7 @@ impl RemoteDriver {
             };
             let error = RemoteError::from(error);
             self.rows
-                .refuse(&self.session, &mut self.pulls, page_id, &error)?;
+                .refuse(&self.session, &mut self.pulls, page_id, &error);
             let mut tick = RemoteTick::default();
             tick.diagnostic(error.describe());
             return Ok(tick);

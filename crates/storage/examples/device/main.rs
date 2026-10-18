@@ -45,6 +45,7 @@ mod bytes;
 mod cut;
 mod deployment;
 mod device;
+mod inputs;
 mod kinds;
 mod memory;
 mod migrate;

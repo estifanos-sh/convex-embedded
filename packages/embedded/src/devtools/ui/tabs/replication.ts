@@ -30,13 +30,6 @@ const COUNTERS: Array<[label: string, key: string]> = [
   ["Rows applied", "rows_applied"],
   ["Store jobs", "store.jobs"],
   ["Store writes", "store.writes"],
-  ["Store wait ms", "store.wait_ms"],
-  ["Turn ms", "turn_ms"],
-  ["Receive ms", "receive_ms"],
-  ["Settle ms", "settle_ms"],
-  ["Dispatch ms", "dispatch_ms"],
-  ["Plan ms", "plan_ms"],
-  ["Page write ms", "page_write_ms"],
   ["Stale completions", "stale"],
   ["Push RTT max ms", "hosted.push_ms_max"],
 ];

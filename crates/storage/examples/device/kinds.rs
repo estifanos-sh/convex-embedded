@@ -631,7 +631,8 @@ impl Device {
     }
 
     fn reopened(path: &str, name: &str) -> Result<Self, StorageError> {
-        let store = EmbeddedStore::open(path, "selector", "identity")?;
+        let inputs = crate::inputs::Inputs::open()?;
+        let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
         store.setup(&schema())?;
         let writer = match store.fields().replica()?.writer {
             Some(writer) => writer,
@@ -659,7 +660,14 @@ impl Device {
 
     fn reopen(&mut self) -> Result<(), StorageError> {
         self.store.close()?;
-        self.store = EmbeddedStore::open(&self.path, "selector", "identity")?;
+        let inputs = crate::inputs::Inputs::open()?;
+        self.store = EmbeddedStore::open(
+            &self.path,
+            "selector",
+            "identity",
+            inputs.entropy,
+            inputs.now,
+        )?;
         self.store.setup(&schema())?;
         Ok(())
     }

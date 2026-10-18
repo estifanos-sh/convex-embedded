@@ -172,10 +172,13 @@ fn pop(store: &EmbeddedStore) -> Result<(), StorageError> {
 /// delete of its pending entry a scan of the queue from its prefix would step over until a merge
 /// drops it; a queue is read from its kept front.
 fn queue(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let inputs = crate::inputs::Inputs::open()?;
     let store = EmbeddedStore::open(
         &fresh(dir, &format!("scale-queue-{n}")),
         "selector",
         "identity",
+        inputs.entropy,
+        inputs.now,
     )?;
     store.setup(&schema())?;
     for at in 0..=n {
@@ -223,10 +226,13 @@ fn claim(
 /// The entries the engine's scans step onto to claim the next upload after a walk claimed and
 /// holds the `n` before it.
 fn uploads(dir: &Path, n: usize) -> Result<u64, StorageError> {
+    let inputs = crate::inputs::Inputs::open()?;
     let store = EmbeddedStore::open(
         &fresh(dir, &format!("scale-uploads-{n}")),
         "selector",
         "identity",
+        inputs.entropy,
+        inputs.now,
     )?;
     store.setup(&schema())?;
     for at in 0..=n {

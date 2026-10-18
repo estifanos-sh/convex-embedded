@@ -107,7 +107,15 @@ pub(crate) fn schema(indexed: bool) -> StoreSchema {
 
 pub(crate) fn open(path: &str, cut: &Cut) -> Result<EmbeddedStore, StorageError> {
     let io: Arc<dyn lsm::Io> = Arc::new(cut.clone());
-    EmbeddedStore::open_on(path, "selector", "identity", Some(io))
+    let inputs = crate::inputs::Inputs::open()?;
+    EmbeddedStore::open_on(
+        path,
+        "selector",
+        "identity",
+        Some(io),
+        inputs.entropy,
+        inputs.now,
+    )
 }
 
 fn float(at: usize) -> f64 {

@@ -515,14 +515,7 @@ export interface Tick {
   sent: number;
   storeJobs: number;
   storeWrites: number;
-  storeWaitMs: number;
-  turnMs: number;
   pushHostedMsMax: number;
-  receiveMs: number;
-  settleMs: number;
-  dispatchMs: number;
-  planMs: number;
-  pageWriteMs: number;
   stale: number;
   pending?: Pending;
 }
@@ -1947,14 +1940,7 @@ function readTick(input: Reader): Tick {
   const $sent = input.u32();
   const $storeJobs = input.u32();
   const $storeWrites = input.u32();
-  const $storeWaitMs = input.f64();
-  const $turnMs = input.f64();
   const $pushHostedMsMax = input.f64();
-  const $receiveMs = input.f64();
-  const $settleMs = input.f64();
-  const $dispatchMs = input.f64();
-  const $planMs = input.f64();
-  const $pageWriteMs = input.f64();
   const $stale = input.u32();
   const $pending = input.bool() ? readPending(input) : undefined;
   const result: Tick = {
@@ -1974,14 +1960,7 @@ function readTick(input: Reader): Tick {
     sent: $sent,
     storeJobs: $storeJobs,
     storeWrites: $storeWrites,
-    storeWaitMs: $storeWaitMs,
-    turnMs: $turnMs,
     pushHostedMsMax: $pushHostedMsMax,
-    receiveMs: $receiveMs,
-    settleMs: $settleMs,
-    dispatchMs: $dispatchMs,
-    planMs: $planMs,
-    pageWriteMs: $pageWriteMs,
     stale: $stale,
   };
   if ($connected !== undefined) result.connected = $connected;

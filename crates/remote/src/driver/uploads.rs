@@ -341,7 +341,7 @@ impl Uploads {
             return Ok(());
         }
         self.claimed.retain(|held| !uploads.contains(held));
-        let now_ms = session.clock.now_ms()?;
+        let now_ms = session.clock.now_ms();
         session.store.write(move |store| {
             for local_storage_id in uploads {
                 store.upload().lease().write(UploadLeaseWrite::Pending {
@@ -375,7 +375,7 @@ impl Uploads {
         session: &Session,
         after: Option<UploadPlace>,
     ) -> RemoteResult<(Option<Claimed>, Option<UploadPlace>)> {
-        let now_ms = session.clock.now_ms()?;
+        let now_ms = session.clock.now_ms();
         session.store.write(move |store| {
             let Some(upload) = store
                 .upload()
@@ -423,7 +423,7 @@ impl Uploads {
     ) -> RemoteResult<()> {
         self.claimed.retain(|held| *held != upload.local_storage_id);
         let local_storage_id = upload.local_storage_id.clone();
-        let now_ms = session.clock.now_ms()?;
+        let now_ms = session.clock.now_ms();
         let completed = session.store.write(move |store| {
             Ok(store
                 .upload()
@@ -465,7 +465,7 @@ impl Uploads {
         };
         let local_storage_id = upload.local_storage_id.clone();
         let kept = receipt.clone();
-        let now_ms = session.clock.now_ms()?;
+        let now_ms = session.clock.now_ms();
         let held = session.store.write(move |store| {
             Ok(store
                 .upload()
@@ -493,7 +493,7 @@ impl Uploads {
             }
             Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();
-                let now_ms = session.clock.now_ms()?;
+                let now_ms = session.clock.now_ms();
                 session.store.write(move |store| {
                     store
                         .upload()

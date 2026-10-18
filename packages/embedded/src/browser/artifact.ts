@@ -73,8 +73,15 @@ export class WasmArtifact {
         bindingContractId: () => loaded.text(loaded.exports.binding_contract_id()),
         contractId: () => loaded.text(loaded.exports.contract_id()),
         Store: {
-          open: (name: string, selectorKey?: string, defaultIdentityKey?: string) =>
-            WasmAddon.open(loaded, name, selectorKey, defaultIdentityKey),
+          open: (
+            name: string,
+            entropy: Uint8Array,
+            monoMs: number,
+            wallMs: number,
+            selectorKey?: string,
+            defaultIdentityKey?: string,
+          ) =>
+            WasmAddon.open(loaded, name, entropy, monoMs, wallMs, selectorKey, defaultIdentityKey),
         },
       },
       "browser WASM artifact",

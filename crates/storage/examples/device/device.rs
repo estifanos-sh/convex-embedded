@@ -103,7 +103,8 @@ fn writer(store: &EmbeddedStore) -> Result<Writer, StorageError> {
 
 impl Device {
     pub(crate) fn open(path: &str) -> Result<Self, StorageError> {
-        let store = EmbeddedStore::open(path, "selector", "identity")?;
+        let inputs = crate::inputs::Inputs::open()?;
+        let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
         store.setup(&schema())?;
         let writer = writer(&store)?;
         store.fields().bind(writer)?;
@@ -124,7 +125,8 @@ impl Device {
 
     /// A store another run wrote, opened as it stands.
     pub(crate) fn reopened(path: &str) -> Result<Self, StorageError> {
-        let store = EmbeddedStore::open(path, "selector", "identity")?;
+        let inputs = crate::inputs::Inputs::open()?;
+        let store = EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
         store.setup(&schema())?;
         let writer = writer(&store)?;
         Ok(Self {
@@ -151,7 +153,14 @@ impl Device {
     /// Close the store and open it again from what it committed.
     pub(crate) fn reopen(&mut self) -> Result<(), StorageError> {
         self.store.close()?;
-        self.store = EmbeddedStore::open(&self.path, "selector", "identity")?;
+        let inputs = crate::inputs::Inputs::open()?;
+        self.store = EmbeddedStore::open(
+            &self.path,
+            "selector",
+            "identity",
+            inputs.entropy,
+            inputs.now,
+        )?;
         self.store.setup(&schema())?;
         Ok(())
     }

@@ -5,6 +5,7 @@ use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, HostRequest, Reply, Wr
 use device::Core;
 
 use crate::answer::Answer;
+use crate::clock::Clock;
 use crate::once::Once;
 
 pub(crate) type Settled<T> = Once<Result<T, Failure>>;
@@ -65,6 +66,7 @@ enum Hosted {
 
 pub(crate) struct Runner {
     core: Core,
+    clock: Clock,
     events: Receiver<Event>,
     state: State,
     remote: RemoteState,
@@ -79,9 +81,10 @@ pub(crate) struct Runner {
 }
 
 impl Runner {
-    pub(crate) fn new(core: Core, events: Receiver<Event>) -> Self {
+    pub(crate) fn new(core: Core, events: Receiver<Event>, clock: Clock) -> Self {
         Self {
             core,
+            clock,
             events,
             state: State::Open,
             remote: RemoteState::Closed,
@@ -108,6 +111,9 @@ impl Runner {
                     Err(_) => break,
                 },
             };
+            if let Err(failure) = self.clock.read() {
+                self.fail(failure);
+            }
             if let Some(event) = event {
                 if !self.event(event) {
                     return;
@@ -115,13 +121,13 @@ impl Runner {
             }
             busy = self.turn();
         }
-        self.core.close().ok();
+        self.core.close(self.clock.last).ok();
     }
 
     fn event(&mut self, event: Event) -> bool {
         match event {
             Event::Call { request, answer } => answer.send(match &self.state {
-                State::Open => self.core.call(&request).join(),
+                State::Open => self.core.call(self.clock.last, &request).join(),
                 State::Failed(failure) => Reply::failed(failure.clone()),
             }),
             Event::Input { mut input, answer } => {
@@ -197,14 +203,14 @@ impl Runner {
                 let read = match &self.state {
                     State::Open => self
                         .core
-                        .chunk(content, index, &mut out)
+                        .chunk(self.clock.last, content, index, &mut out)
                         .map_err(Failure::from),
                     State::Failed(failure) => Err(failure.clone()),
                 };
                 answer.send(read.map(|read| (read, out)));
             }
             Event::Close(answer) => {
-                answer.send(self.core.close().map_err(Failure::from));
+                answer.send(self.core.close(self.clock.last).map_err(Failure::from));
                 return false;
             }
         }
@@ -216,7 +222,7 @@ impl Runner {
             return false;
         }
         let inputs = std::mem::take(&mut self.inputs).finish();
-        let reply = self.core.exchange(&inputs);
+        let reply = self.core.exchange(self.clock.last, &inputs);
         let mut effects = Vec::new();
         let answered = Reply::decode(&reply, &mut |input| {
             let busy = input.bool()?;

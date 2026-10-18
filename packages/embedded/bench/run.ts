@@ -586,9 +586,9 @@ const browserRace = async (prefix: string): Promise<void> => {
 
 /** Deploy the bench's application to `backend` from a throwaway project in the build cache. */
 const deploy = async (backend: Backend): Promise<string> => {
-  const project = join(workspace.package, "node_modules/.cache/linear-backend-app");
-  rmSync(project, { recursive: true, force: true });
-  mkdirSync(project, { recursive: true });
+  const cache = join(workspace.package, "node_modules/.cache");
+  mkdirSync(cache, { recursive: true });
+  const project = mkdtempSync(join(cache, "linear-backend-app-"));
   writeFileSync(
     join(project, "package.json"),
     JSON.stringify({ private: true, dependencies: { convex: "*" } }),

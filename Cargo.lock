@@ -524,6 +524,7 @@ dependencies = [
  "binding",
  "remote",
  "storage",
+ "value",
 ]
 
 [[package]]
@@ -1655,6 +1656,7 @@ version = "0.0.0"
 dependencies = [
  "binding",
  "device",
+ "getrandom 0.4.3",
  "jni",
  "remote",
  "storage",
@@ -2997,19 +2999,8 @@ version = "1.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cc1186384beb7dd8eedea376413fd654937285ea6c9cfbb928dc3043ea4b606"
 dependencies = [
- "getrandom 0.4.3",
  "js-sys",
- "uuid-rng-internal",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "uuid-rng-internal"
-version = "1.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e1d7ccff5e453092983b2a5ec27ebdd52745f40bef229e92051a054a37c662b"
-dependencies = [
- "getrandom 0.4.3",
 ]
 
 [[package]]

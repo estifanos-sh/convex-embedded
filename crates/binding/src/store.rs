@@ -611,7 +611,7 @@ impl Handler for EmbeddedStore {
     }
 
     fn clock_read(&self) -> Result<f64, Failure> {
-        Ok(self.clock().read()?)
+        Ok(self.clock().read())
     }
 
     fn clock_commit_read(&self) -> Result<i64, Failure> {

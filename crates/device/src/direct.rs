@@ -28,7 +28,6 @@ impl RemoteStore for Direct {
         StoreJobs {
             count: self.jobs.load(Ordering::Relaxed),
             writes: self.writes.load(Ordering::Relaxed),
-            wait_ms: 0,
         }
     }
 

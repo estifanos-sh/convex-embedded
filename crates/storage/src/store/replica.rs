@@ -32,7 +32,7 @@ impl Txn<'_> {
         if let Some(replica) = self.read_replica_for_identity(identity_key)? {
             return Ok(replica);
         }
-        let id = replica_id_create()?;
+        let id = self.store().entropy.lock().uuid();
         let replica = ReplicaRecord { id, root: id };
         self.write_replica_for_identity(identity_key, replica)?;
         Ok(replica)
@@ -43,7 +43,7 @@ impl Txn<'_> {
     /// its pages and pins, and the replica's records go again under the fresh id's writer
     /// (`fields_rotate`).
     pub(super) fn replica_rotate(&self) -> Result<[u8; 16], StorageError> {
-        let id = replica_id_create()?;
+        let id = self.store().entropy.lock().uuid();
         let identity_key = self.identity_key.read();
         self.atomic(|| {
             let root = match self.read_replica_for_identity(&identity_key)? {
@@ -78,16 +78,4 @@ impl Txn<'_> {
             .ensure_replica_for_identity(&self.identity_key.read())?
             .root)
     }
-}
-
-pub(crate) fn replica_id_create() -> Result<[u8; 16], StorageError> {
-    for _ in 0..16 {
-        let replica = *uuid::Uuid::new_v4().as_bytes();
-        if replica != [0; 16] {
-            return Ok(replica);
-        }
-    }
-    Err(StorageError::Unsatisfiable(
-        "durable replica identity entropy exhausted".to_owned(),
-    ))
 }

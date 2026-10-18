@@ -1,4 +1,5 @@
 import { storageError } from "../lib/error";
+import { getTimerTime, getWallTime } from "../lib/time";
 import type { StoreBinding } from "./binding";
 import { CallBinding, type NativeBinding, type NativeRemote } from "./call";
 import { Loop, type CoreAddon } from "./loop";
@@ -39,6 +40,9 @@ export type * from "./call";
 export interface NativeArtifactStore {
   open(
     name: string,
+    entropy: Uint8Array,
+    monoMs: number,
+    wallMs: number,
     selectorKey?: string,
     defaultIdentityKey?: string,
   ): Promise<CoreAddon> | CoreAddon;
@@ -339,7 +343,18 @@ export class NativeStore implements StoreBinding {
   ): Promise<NativeStore> {
     try {
       const host = new Host();
-      const loop = new Loop(await Store.open(name, selectorKey, defaultIdentityKey), host);
+      const entropy = crypto.getRandomValues(new Uint8Array(32));
+      const loop = new Loop(
+        await Store.open(
+          name,
+          entropy,
+          getTimerTime(),
+          getWallTime(),
+          selectorKey,
+          defaultIdentityKey,
+        ),
+        host,
+      );
       return new NativeStore(
         new CallBinding(loop),
         host,

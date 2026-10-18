@@ -12,9 +12,13 @@ mod direct;
 mod outbox;
 
 use std::sync::Arc;
+use std::{cell::Cell, marker::PhantomData};
 
 use binding::{CoreAnswer, CoreInput, Failure, Message, Reader, Reply};
 use storage::{EmbeddedStore, StorageError};
+use value::Entropy;
+
+pub use value::Time;
 
 use crate::client::Client;
 use crate::outbox::Outbox;
@@ -27,6 +31,8 @@ pub enum Step {
 }
 
 pub struct Core {
+    owner: PhantomData<Cell<()>>,
+    entropy: Entropy,
     store: Arc<EmbeddedStore>,
     client: Option<Client>,
     outbox: Outbox,
@@ -38,13 +44,20 @@ impl Core {
         path: &str,
         selector_key: &str,
         default_identity_key: &str,
+        entropy: [u8; 32],
+        now: Time,
     ) -> Result<Self, StorageError> {
+        let mut entropy = Entropy::new(entropy);
         Ok(Self {
+            owner: PhantomData,
             store: Arc::new(EmbeddedStore::open(
                 path,
                 selector_key,
                 default_identity_key,
+                entropy.read(),
+                now,
             )?),
+            entropy,
             client: None,
             outbox: Outbox::default(),
         })
@@ -52,7 +65,8 @@ impl Core {
 
     /// The reply the store gives one call of the table, answered now.
     #[must_use]
-    pub fn call(&self, request: &[u8]) -> Message {
+    pub fn call(&mut self, now: Time, request: &[u8]) -> Message {
+        self.store.clock().write(now);
         binding::run(&self.store, request)
     }
 
@@ -60,10 +74,12 @@ impl Core {
     /// `storage::CHUNK_ROOM` bytes of checksum space. An absent chunk answers `false`.
     pub fn chunk(
         &mut self,
+        now: Time,
         content: u64,
         index: u32,
         out: &mut Vec<u8>,
     ) -> Result<bool, StorageError> {
+        self.store.clock().write(now);
         let mut read = Ok(false);
         self.store.job(&mut |store| {
             read = store.file().read_chunk(content, index, out, &mut |out, _| {
@@ -77,7 +93,7 @@ impl Core {
     /// Takes the host's `inputs` (each a `CoreInput`, encoded in turn) in order, does at most one
     /// bounded unit of maintenance, and answers the reply holding the step and then the effects
     /// the outbox released. Inputs that refuse to decode take none of them.
-    pub fn exchange(&mut self, inputs: &[u8]) -> Vec<u8> {
+    pub fn exchange(&mut self, now: Time, inputs: &[u8]) -> Vec<u8> {
         let mut reader = Reader::new(inputs);
         let mut decoded = Vec::new();
         while !reader.rest().is_empty() {
@@ -86,8 +102,9 @@ impl Core {
                 Err(refusal) => return Reply::refused(refusal),
             }
         }
+        self.store.clock().write(now);
         for input in decoded {
-            self.take(input);
+            self.take(now, input);
         }
         // A run holds the gate from its start to its finish: nothing the client does lands
         // between its reads, and the call that finishes it is the host's cue to exchange again.
@@ -95,7 +112,7 @@ impl Core {
             Step::Idle
         } else {
             if let Some(client) = &mut self.client {
-                client.run(&mut self.outbox);
+                client.run(now, &mut self.outbox);
                 if client.closed() {
                     self.client = None;
                 }
@@ -113,19 +130,25 @@ impl Core {
     }
 
     /// Closes the store; a client still running ends with it, its effects never performed.
-    pub fn close(&mut self) -> Result<(), StorageError> {
+    pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
+        self.store.clock().write(now);
         self.client = None;
         self.store.close()
     }
 
-    fn take(&mut self, input: CoreInput) {
+    fn take(&mut self, now: Time, input: CoreInput) {
         match input {
             CoreInput::Start { call, options } => {
                 let answer = if self.client.is_some() {
                     Err(Failure("remote client is already started".to_owned()))
                 } else {
-                    Client::open(options, Arc::clone(&self.store))
-                        .map(|client| self.client = Some(client))
+                    Client::open(
+                        options,
+                        Arc::clone(&self.store),
+                        Entropy::new(self.entropy.read()),
+                        now,
+                    )
+                    .map(|client| self.client = Some(client))
                 };
                 self.outbox.settle(call, done(answer));
             }

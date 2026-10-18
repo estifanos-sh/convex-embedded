@@ -13,7 +13,7 @@ use crate::{
     config::{RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
     push::ReplicaId,
-    store::{Fenced, RemoteClock, RemoteStore},
+    store::{Fenced, RemoteStore},
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
         ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
@@ -141,7 +141,8 @@ pub(crate) enum Received {
 pub(crate) struct Session {
     pub base: SyncClient,
     pub store: Fenced,
-    pub clock: Box<dyn RemoteClock + Send>,
+    pub clock: value::Time,
+    pub entropy: value::Entropy,
     pub config: RemoteConfig,
     pub link: Link,
     pub ops: Ops,
@@ -171,12 +172,14 @@ impl Session {
     pub(crate) fn new(
         config: RemoteConfig,
         store: Box<dyn RemoteStore + Send>,
-        clock: Box<dyn RemoteClock + Send>,
+        entropy: value::Entropy,
+        now: value::Time,
     ) -> Self {
         Self {
             base: SyncClient::new(),
             store: Fenced::new(store),
-            clock,
+            clock: now,
+            entropy,
             config,
             link: Link::Down(Down::Idle),
             ops: Ops::default(),
@@ -290,7 +293,7 @@ impl Session {
         }
         self.link = Link::Open { socket };
         let connect = ClientMessage::Connect {
-            session_id: SessionId::new(Uuid::new_v4()),
+            session_id: SessionId::new(Uuid::from_bytes(self.entropy.uuid())),
             connection_count: self.connection_count,
             last_close_reason: self.last_close_reason.clone(),
             max_observed_timestamp: self.base.max_observed_timestamp(),

@@ -1,10 +1,11 @@
 # The root's configuration (`clippy.toml`), which this file replaces for `remote`, and the half of
 # `no-core-async` the type system can hold (sans-IO §2.7): the driver takes no lock, holds no
-# channel, and never parks, sleeps, spawns or joins a thread. Its one wait is the store's answer
-# (`RemoteStore::run`), held as a review invariant until it runs on the store's thread.
+# channel, and never parks, sleeps, spawns or joins a thread. Store jobs run on the caller's thread.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
 disallowed-methods = [
-  { path = "std::time::SystemTime::now", reason = "read absolute time through the storage clock (crates/storage/src/clock.rs)" },
+  { path = "std::time::SystemTime::now", reason = "time is supplied by the host to every core call" },
+  { path = "std::time::Instant::now", reason = "time is supplied by the host to every core call" },
+  { path = "std::time::Instant::elapsed", reason = "time is supplied by the host to every core call" },
   { path = "std::thread::spawn", reason = "the driver owns no thread (sans-IO §2.7)" },
   { path = "std::thread::scope", reason = "the driver owns no thread (sans-IO §2.7)" },
   { path = "std::thread::Builder::spawn", reason = "the driver owns no thread (sans-IO §2.7)" },

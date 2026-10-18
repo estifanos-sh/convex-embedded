@@ -633,19 +633,8 @@ export interface RemoteTick {
   pushFailed: number;
   sent: number;
   storeJobs: number;
-  /** Milliseconds the remote actor spent blocked on store jobs this tick. */
-  storeWaitMs: number;
-  /** Wall milliseconds of the actor turn that produced this tick. */
-  turnMs: number;
   /** Longest hosted push round trip settled this tick. */
   pushHostedMsMax: number;
-  /** Actor milliseconds this tick spent receiving frames, writing settlements, dispatching pushes, and planning pulls. */
-  receiveMs: number;
-  settleMs: number;
-  dispatchMs: number;
-  planMs: number;
-  pageWriteMs: number;
-  /** Milliseconds the turn parked on the deployment: a new subscription's first result or an upload round trip. */
   /** Completions the driver dropped as stale since it opened. */
   stale: number;
   /** The diagnostics the latest turn reported: the connection is held in error while not zero. */

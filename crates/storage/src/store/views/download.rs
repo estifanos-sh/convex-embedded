@@ -1,5 +1,5 @@
 use super::scoped;
-use crate::store::{millis, wall_ms, PendingDownload, StorageError};
+use crate::store::{PendingDownload, StorageError};
 
 scoped! { Download }
 
@@ -27,7 +27,7 @@ impl Download<'_> {
         stage: Option<u64>,
     ) -> Result<bool, StorageError> {
         self.store.read(|txn| {
-            let now = millis(wall_ms()?);
+            let now = txn.store().clock.lock().reading.now_ms();
             let expected = value::Hex::array::<32>(&download.file.sha256);
             let Some(stage) = stage else {
                 let Some(sha256) = &expected else {

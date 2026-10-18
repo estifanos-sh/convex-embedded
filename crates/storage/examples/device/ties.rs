@@ -132,7 +132,14 @@ fn spec(after: Option<SearchKey>) -> SearchSpec<'static> {
 }
 
 pub(crate) fn ties(dir: &Path) -> Result<(), StorageError> {
-    let store = EmbeddedStore::open(&fresh(dir, "ties"), "selector", "identity")?;
+    let inputs = crate::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, "ties"),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
     store.setup(&schema())?;
     let mut random = Random(0x7135);
     let mut held = seeded(&store, &mut random)?;

@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use remote::{
     Command, DeploymentUrl, Effect, Erased, Input, RemoteConfig, RemoteDriver, RemoteScope,
-    RemoteStore, RemoteSubscription, StoreJob, StoreJobs, SystemClock,
+    RemoteStore, RemoteSubscription, StoreJob, StoreJobs,
 };
 use storage::{EmbeddedStore, StorageError, Value};
 
@@ -41,15 +41,25 @@ fn open(dir: &Path, name: &str) -> Result<RemoteDriver, String> {
     let path = dir.join(name);
     std::fs::remove_dir_all(&path).ok();
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    let store = EmbeddedStore::open(&path.join("store").to_string_lossy(), "", "")
-        .map_err(|error| error.to_string())?;
+    let mut seed = [0; 32];
+    getrandom04::fill(&mut seed).map_err(|error| error.to_string())?;
+    let mut entropy = value::Entropy::new(seed);
+    let store = EmbeddedStore::open(
+        &path.join("store").to_string_lossy(),
+        "",
+        "",
+        entropy.read(),
+        value::Time::ZERO,
+    )
+    .map_err(|error| error.to_string())?;
     let config = RemoteConfig::new(
         DeploymentUrl::parse("http://127.0.0.1:9").map_err(|error| error.to_string())?,
     );
     Ok(RemoteDriver::open(
         config,
         Direct(Arc::new(store)),
-        SystemClock::default(),
+        value::Entropy::new(entropy.read()),
+        value::Time::ZERO,
     ))
 }
 
@@ -65,28 +75,40 @@ fn connected(effects: &[Effect]) -> Option<u32> {
 /// allocations the last session's inputs took, and the stale completions dropped.
 fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
     let mut driver = open(dir, &format!("sessions-{n}"))?;
-    driver.input(Input::Call {
-        call: 1,
-        command: Command::Identity,
-    });
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Identity,
+        },
+    );
     let mut socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
     let before = HEAP.thread().live;
     let mut last = 0;
     for _ in 0..n {
         let (usage, next) = HEAP.measure(|| {
-            driver.input(Input::Connected {
-                socket,
-                result: Ok(()),
-            });
-            driver.input(Input::Frame {
-                socket: 0,
-                text: "{\"type\":\"Ping\"}".to_owned(),
-            });
-            driver.input(Input::Closed {
-                socket,
-                reason: "lost".to_owned(),
-            });
-            driver.input(Input::Retry);
+            driver.input(
+                value::Time::ZERO,
+                Input::Connected {
+                    socket,
+                    result: Ok(()),
+                },
+            );
+            driver.input(
+                value::Time::ZERO,
+                Input::Frame {
+                    socket: 0,
+                    text: "{\"type\":\"Ping\"}".to_owned(),
+                },
+            );
+            driver.input(
+                value::Time::ZERO,
+                Input::Closed {
+                    socket,
+                    reason: "lost".to_owned(),
+                },
+            );
+            driver.input(value::Time::ZERO, Input::Retry);
             connected(&driver.effects())
         });
         socket = next.ok_or("the driver did not connect again")?;
@@ -114,24 +136,33 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
             end: None,
         })
         .collect();
-    driver.input(Input::Call {
-        call: 1,
-        command: Command::Scope(RemoteScope {
-            hold,
-            release: Vec::new(),
-        }),
-    });
-    driver.input(Input::Call {
-        call: 2,
-        command: Command::Pull {
-            local_progress: false,
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 1,
+            command: Command::Scope(RemoteScope {
+                hold,
+                release: Vec::new(),
+            }),
         },
-    });
+    );
+    driver.input(
+        value::Time::ZERO,
+        Input::Call {
+            call: 2,
+            command: Command::Pull {
+                local_progress: false,
+            },
+        },
+    );
     let socket = connected(&driver.effects()).ok_or("the driver asked for no socket")?;
-    driver.input(Input::Connected {
-        socket,
-        result: Ok(()),
-    });
+    driver.input(
+        value::Time::ZERO,
+        Input::Connected {
+            socket,
+            result: Ok(()),
+        },
+    );
     driver.effects();
     Ok(driver.outstanding())
 }

@@ -1,7 +1,7 @@
 # Names doc comments spell as prose, beside clippy's own list.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
 disallowed-methods = [
-  { path = "std::time::SystemTime::now", reason = "read absolute time through the storage clock (crates/storage/src/clock.rs)" },
+  { path = "std::time::SystemTime::now", reason = "only host adapters sample time; the core reads its supplied value::Time" },
 ]
 disallowed-types = [
   { path = "anyhow::Error", reason = "one concrete error type per crate (AGENTS.md \"Size\"); no anyhow in shipped code" },

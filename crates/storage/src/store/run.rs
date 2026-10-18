@@ -11,8 +11,8 @@ use value::{Limits, Minted, Object, Value};
 
 use super::documents::TableRuntime;
 use super::{
-    wall_ms, CommitMutation, CommitOptions, CommitSource, DeleteIn, DocWrite, EmbeddedStore,
-    IdMapping, IdMappingContent, MutationCall, MutationRecord, MutationStatus, RowChangeOp, RowKey,
+    CommitMutation, CommitOptions, CommitSource, DeleteIn, DocWrite, EmbeddedStore, IdMapping,
+    IdMappingContent, MutationCall, MutationRecord, MutationStatus, RowChangeOp, RowKey,
     StorageError, TablePlacement, Txn, WriteBatch,
 };
 use crate::data::Data;
@@ -389,7 +389,7 @@ impl Txn<'_> {
         if self.store().run.lock().is_some() {
             return Err(open_run());
         }
-        let time = self.store().clock.lock().now(wall_ms()?);
+        let time = self.store().clock.lock().next();
         let receipt = match (&start.call, &start.args) {
             (Some(call), Some(args)) => Some(self.run_receipt(call, args)?),
             _ => None,
@@ -618,7 +618,7 @@ impl Txn<'_> {
     ) -> Result<RunWritten, StorageError> {
         let def = &target.runtime.def;
         initial(def, &fields)?;
-        let clock = self.store().clock.lock().now(wall_ms()?);
+        let clock = self.store().clock.lock().next();
         let creation_time = run.creation(clock);
         let written = top(def, &fields);
         let (fields, size) = stage_check(target.runtime, fields, target.hosted)?;
@@ -832,7 +832,7 @@ impl Txn<'_> {
                 ),
                 None => (None, crate::clock::millis(creation_time)),
             };
-            let now = self.store().clock.lock().now(wall_ms()?);
+            let now = self.store().clock.lock().next();
             run.map(IdMapping {
                 table: table.to_owned(),
                 local_id: id.to_owned(),
@@ -851,7 +851,7 @@ impl Txn<'_> {
         id: &str,
         convex_id: &str,
     ) -> Result<(), StorageError> {
-        let now = crate::clock::millis(self.store().clock.lock().now(wall_ms()?));
+        let now = crate::clock::millis(self.store().clock.lock().next());
         self.with_run(&mut |run| {
             if !run.mapped.contains(&key(table, id)) {
                 run.map(IdMapping {

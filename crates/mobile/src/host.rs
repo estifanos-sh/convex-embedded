@@ -8,6 +8,7 @@ use binding::{CoreAnswer, CoreInput, Failure, Mode, RemoteOptions, Reply, Settle
 use device::Core;
 
 pub(crate) use crate::answer::Answer;
+use crate::clock::Clock;
 use crate::once::Once;
 use crate::runner::{closed, unexpected, Event, Runner};
 use crate::{BridgeError, BridgeResult};
@@ -29,24 +30,29 @@ impl StoreHost {
         let (inbox, events) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("convex-embedded-mobile-core".to_owned())
-            .spawn(
-                move || match Core::open(&path, &selector_key, &identity_key) {
-                    Ok(core) => {
+            .spawn(move || {
+                match Clock::open().and_then(|(clock, entropy)| {
+                    Core::open(&path, &selector_key, &identity_key, entropy, clock.last)
+                        .map(|core| (core, clock))
+                        .map_err(Failure::from)
+                }) {
+                    Ok((core, clock)) => {
                         if ready.send(Ok(())).is_ok() {
-                            Runner::new(core, events).serve();
+                            Runner::new(core, events, clock).serve();
                         }
                     }
                     Err(error) => {
                         ready.send(Err(error)).ok();
                     }
-                },
-            )
+                }
+            })
             .map_err(|error| {
                 BridgeError::Host(format!("failed to start the core thread: {error}"))
             })?;
         opened
             .recv()
-            .map_err(|_| BridgeError::Closed("the core thread ended during open".to_owned()))??;
+            .map_err(|_| BridgeError::Closed("the core thread ended during open".to_owned()))?
+            .map_err(host_error)?;
         Ok(Self {
             inbox,
             thread: Mutex::new(Some(thread)),

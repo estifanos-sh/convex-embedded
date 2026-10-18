@@ -1021,7 +1021,7 @@ impl Txn<'_> {
             counter: Some(unsent.record.counter),
             left: &left,
         };
-        let now = super::millis(self.store().clock.lock().now(super::wall_ms()?));
+        let now = super::millis(self.store().clock.lock().next());
         let mut out = archived.clone();
         let mut retained = Vec::new();
         for image in &kept.images {

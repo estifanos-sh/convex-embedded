@@ -9,9 +9,9 @@ use std::sync::Arc;
 use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload};
 use remote::{
     Answered, Command, Effect, Input, RemoteConfig, RemoteDriver, RemoteExit, RemoteScope,
-    SystemClock,
 };
 use storage::EmbeddedStore;
+use value::{Entropy, Time};
 
 use crate::direct::Direct;
 use crate::outbox::Outbox;
@@ -36,10 +36,15 @@ enum State {
 }
 
 impl Client {
-    pub(crate) fn open(options: RemoteOptions, store: Arc<EmbeddedStore>) -> Result<Self, Failure> {
+    pub(crate) fn open(
+        options: RemoteOptions,
+        store: Arc<EmbeddedStore>,
+        entropy: Entropy,
+        now: Time,
+    ) -> Result<Self, Failure> {
         let config = RemoteConfig::try_from(options)?;
         Ok(Self {
-            driver: RemoteDriver::open(config, Direct::new(store), SystemClock::default()),
+            driver: RemoteDriver::open(config, Direct::new(store), entropy, now),
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
             credit: None,
@@ -125,9 +130,9 @@ impl Client {
     }
 
     /// Feeds the driver every input waiting, then the frames its credit admits.
-    pub(crate) fn run(&mut self, outbox: &mut Outbox) {
+    pub(crate) fn run(&mut self, now: Time, outbox: &mut Outbox) {
         while let Some(input) = self.waiting.pop_front() {
-            self.input(input, outbox);
+            self.input(now, input, outbox);
         }
         while let Some(credit) = self.credit {
             let Some((socket, text)) = self.frames.pop_front() else {
@@ -137,14 +142,14 @@ impl Client {
                 self.credit = None;
             }
             outbox.effect(&CoreEffect::Taken);
-            self.input(Input::Frame { socket, text }, outbox);
+            self.input(now, Input::Frame { socket, text }, outbox);
         }
     }
 
     /// Feeds one input to the driver and releases what it answers. A driver that panics ends: its
     /// calls answer the panic, and nothing it held is used again.
-    fn input(&mut self, input: Input, outbox: &mut Outbox) {
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(input))) {
+    fn input(&mut self, now: Time, input: Input, outbox: &mut Outbox) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(now, input))) {
             self.driver
                 .panicked(RemoteExit::panic(payload.as_ref(), None));
         }

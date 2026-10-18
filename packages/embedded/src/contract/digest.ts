@@ -13,6 +13,11 @@
  * - `hmac`: HMAC-SHA256 under a secret, over the domain and the framed parts.
  */
 export const DIGEST_DECLARATION = {
+  deviceEntropy: {
+    path: "device/entropy",
+    hash: "hmac",
+    about: "A private random stream derived from the host's open seed.",
+  },
   file: { path: "content/file", hash: "content", about: "A file's bytes, as Convex names them." },
 
   fieldLineageKey: {

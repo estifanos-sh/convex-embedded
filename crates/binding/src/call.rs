@@ -2179,14 +2179,7 @@ pub struct Tick {
     pub sent: u32,
     pub store_jobs: u32,
     pub store_writes: u32,
-    pub store_wait_ms: f64,
-    pub turn_ms: f64,
     pub push_hosted_ms_max: f64,
-    pub receive_ms: f64,
-    pub settle_ms: f64,
-    pub dispatch_ms: f64,
-    pub plan_ms: f64,
-    pub page_write_ms: f64,
     pub stale: u32,
     pub pending: Option<Pending>,
 }
@@ -2214,14 +2207,7 @@ impl Tick {
         out.u32(self.sent);
         out.u32(self.store_jobs);
         out.u32(self.store_writes);
-        out.f64(self.store_wait_ms);
-        out.f64(self.turn_ms);
         out.f64(self.push_hosted_ms_max);
-        out.f64(self.receive_ms);
-        out.f64(self.settle_ms);
-        out.f64(self.dispatch_ms);
-        out.f64(self.plan_ms);
-        out.f64(self.page_write_ms);
         out.u32(self.stale);
         out.option(self.pending.as_ref(), &mut |out, v0| {
             v0.encode(out);
@@ -2247,14 +2233,7 @@ impl Tick {
             sent: input.u32()?,
             store_jobs: input.u32()?,
             store_writes: input.u32()?,
-            store_wait_ms: input.f64()?,
-            turn_ms: input.f64()?,
             push_hosted_ms_max: input.f64()?,
-            receive_ms: input.f64()?,
-            settle_ms: input.f64()?,
-            dispatch_ms: input.f64()?,
-            plan_ms: input.f64()?,
-            page_write_ms: input.f64()?,
             stale: input.u32()?,
             pending: input.option(&mut |input| Pending::decode(input))?,
         })

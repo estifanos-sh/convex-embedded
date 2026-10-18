@@ -2,7 +2,8 @@
 
 `db.vars.commitTs` and `ctx.meta.getSnapshotTs()` read one clock per store, in nanoseconds, its
 floor kept durably (`commit_ts_floor_ns`, `store/documents.rs`). A commit that writes
-`db.vars.commitTs` takes `max(wall, floor + 1)` and raises the floor to it, and a page that
+`db.vars.commitTs` takes `max(wall, floor + 1)` from the host reading supplied to the core call
+and raises the floor to it, and a page that
 lands rows, and every settlement, raises it to the newest deployment timestamp its session has seen (a
 transition's or mutation response's), which no row it lands was committed after; so every row the
 store holds, a hosted one included, carries a commit timestamp at or below the floor, and the next

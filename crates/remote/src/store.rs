@@ -7,12 +7,10 @@ use crate::RemoteResult;
 /// Storage work a host has observed since it opened: what a tick reports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoreJobs {
-    /// Jobs enqueued. A host that calls the store directly has none.
+    /// Store operations run on the core's thread.
     pub count: usize,
     /// Durable mutators that completed successfully.
     pub writes: usize,
-    /// Milliseconds the caller spent blocked waiting on jobs.
-    pub wait_ms: u64,
 }
 
 /// What a store job answers, as the one type every job's result crosses as.
@@ -34,9 +32,7 @@ pub struct StoreJob {
 pub trait RemoteStore {
     fn jobs(&self) -> StoreJobs;
 
-    /// Runs the job and answers what it answered, once it has run. The driver's one wait, held as
-    /// a review invariant until the driver runs on the store's own thread (L3): the store answers
-    /// here, and nothing the store waits on waits on the driver.
+    /// Runs the job synchronously on the core's owning thread.
     fn run(&self, job: StoreJob) -> Result<Erased, StorageError>;
 }
 
@@ -158,36 +154,5 @@ impl Fenced {
         F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
     {
         result(self.run_erased(true, erase(work)))
-    }
-}
-
-pub trait RemoteClock {
-    fn monotonic_ms(&self) -> u64;
-    fn now_ms(&self) -> crate::RemoteResult<i64>;
-}
-
-/// The host's own clocks: monotonic milliseconds since it opened, and the wall clock.
-pub struct SystemClock {
-    start: std::time::Instant,
-}
-
-impl Default for SystemClock {
-    fn default() -> Self {
-        Self {
-            start: std::time::Instant::now(),
-        }
-    }
-}
-
-impl RemoteClock for SystemClock {
-    fn monotonic_ms(&self) -> u64 {
-        u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-
-    fn now_ms(&self) -> crate::RemoteResult<i64> {
-        let wall = storage::clock::wall_ms().map_err(crate::RemoteError::Storage)?;
-        crate::codec::Number::decode(wall.floor())
-            .filter(|millis| *millis >= 0)
-            .ok_or_else(|| crate::RemoteError::protocol("current time is outside i64 milliseconds"))
     }
 }

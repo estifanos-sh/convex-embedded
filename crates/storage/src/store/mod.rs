@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Weak};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::clock::{millis, wall_ms, wall_ns, Clock};
+use crate::clock::{millis, Clock};
 use crate::driver::Driver;
 use crate::error::StorageError;
 use crate::guarded::Guarded;
@@ -110,6 +110,7 @@ impl DirtyHead {
 }
 
 pub struct EmbeddedStore {
+    entropy: Guarded<value::Entropy>,
     /// The owner of every `Lease` this instance takes: its stay in the partition it stands in.
     lease: Guarded<[u8; 16]>,
     driver: Driver,

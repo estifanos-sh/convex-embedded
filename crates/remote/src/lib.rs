@@ -33,7 +33,7 @@ pub use driver::{
 };
 pub use error::{RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;
-pub use store::{Erased, RemoteClock, RemoteStore, StoreJob, StoreJobs, StoreRun, SystemClock};
+pub use store::{Erased, RemoteStore, StoreJob, StoreJobs, StoreRun};
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,

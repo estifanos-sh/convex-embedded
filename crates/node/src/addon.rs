@@ -6,7 +6,7 @@
               an expect on the function itself goes unfulfilled in the code napi generates for it"
 )]
 
-use device::Core;
+use device::{Core, Time};
 use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use storage::{EmbeddedStore, StorageError};
@@ -28,6 +28,7 @@ pub fn contract_id() -> String {
 #[napi]
 pub struct Store {
     core: Option<Core>,
+    now: Time,
 }
 
 #[napi]
@@ -35,13 +36,26 @@ impl Store {
     #[napi(factory)]
     pub fn open(
         path: String,
+        entropy: Uint8Array,
+        mono_ms: f64,
+        wall_ms: f64,
         selector_key: Option<String>,
         default_identity_key: Option<String>,
     ) -> napi::Result<Self> {
         let selector_key = selector_key.unwrap_or_default();
         let default_identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
-        let core = Core::open(&path, &selector_key, &default_identity_key).map_err(failed)?;
-        Ok(Self { core: Some(core) })
+        let entropy = entropy.as_ref().try_into().map_err(|_| {
+            failed(StorageError::InvalidArgument(
+                "open requires 32 bytes of host entropy".to_owned(),
+            ))
+        })?;
+        let now = time(mono_ms, wall_ms)?;
+        let core = Core::open(&path, &selector_key, &default_identity_key, entropy, now)
+            .map_err(failed)?;
+        Ok(Self {
+            core: Some(core),
+            now,
+        })
     }
 
     /// Deletes the store at `path`, refused while any store holds it open.
@@ -52,37 +66,55 @@ impl Store {
 
     /// One call of the table, answered now. A call whose last argument is bytes hands them apart
     /// as `tail`, which follows `request`.
-    #[napi(ts_args_type = "request: Uint8Array, tail?: Uint8Array")]
-    pub fn call(&self, request: Uint8Array, tail: Option<Uint8Array>) -> napi::Result<Uint8Array> {
-        let core = self.core.as_ref().ok_or_else(closed)?;
+    #[napi]
+    pub fn call(
+        &mut self,
+        mono_ms: f64,
+        wall_ms: f64,
+        request: Uint8Array,
+        tail: Option<Uint8Array>,
+    ) -> napi::Result<Uint8Array> {
+        self.now = time(mono_ms, wall_ms)?;
+        let core = self.core.as_mut().ok_or_else(closed)?;
         let reply = match tail {
-            Some(tail) => core.call(&[&*request, &*tail].concat()),
-            None => core.call(&request),
+            Some(tail) => core.call(self.now, &[&*request, &*tail].concat()),
+            None => core.call(self.now, &request),
         };
         Ok(Uint8Array::from(reply.join()))
     }
 
     /// The turn's inputs in, the step and the effects the core released out.
     #[napi]
-    pub fn exchange(&mut self, inputs: Uint8Array) -> napi::Result<Uint8Array> {
+    pub fn exchange(
+        &mut self,
+        mono_ms: f64,
+        wall_ms: f64,
+        inputs: Uint8Array,
+    ) -> napi::Result<Uint8Array> {
+        self.now = time(mono_ms, wall_ms)?;
         let core = self.core.as_mut().ok_or_else(closed)?;
-        Ok(Uint8Array::from(core.exchange(&inputs)))
+        Ok(Uint8Array::from(core.exchange(self.now, &inputs)))
     }
 
     #[napi]
-    pub fn close(&mut self) -> napi::Result<()> {
+    pub fn close(&mut self, mono_ms: f64, wall_ms: f64) -> napi::Result<()> {
+        self.now = time(mono_ms, wall_ms)?;
         self.core
             .take()
-            .map_or(Ok(()), |mut core| core.close().map_err(failed))
+            .map_or(Ok(()), |mut core| core.close(self.now).map_err(failed))
     }
 }
 
 impl Drop for Store {
     fn drop(&mut self) {
         if let Some(mut core) = self.core.take() {
-            core.close().ok();
+            core.close(self.now).ok();
         }
     }
+}
+
+fn time(mono_ms: f64, wall_ms: f64) -> napi::Result<Time> {
+    Time::decode(mono_ms, wall_ms).ok_or_else(|| failed(StorageError::Clock))
 }
 
 #[cold]

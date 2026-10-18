@@ -170,7 +170,8 @@ The skills show each in real code. In brief:
 - **Typed errors** (enforced: `no-untyped-error`): `lib/error.ts` alone constructs an `Error`;
   everything else throws an `EmbeddedError` subclass or a `ConvexError` with its code.
 - **Time** (enforced: oxlint `no-restricted-properties`, clippy `disallowed-methods`): read time
-  through `lib/time.ts` or the storage clock.
+  through `lib/time.ts` or a native host adapter. Every Rust core call receives `value::Time`;
+  the storage clock reads that input, never an OS clock.
 - **Hosts** (enforced: oxlint `no-restricted-properties`): code Expo reaches avoids what
   Hermes and React Native lack. Bench subjects and rival engines never reach shipped code
   (enforced: oxlint `no-restricted-imports`; the `engines` task, a `cargo tree` of the shipped crates).

@@ -14,7 +14,6 @@ pub mod opfs;
 pub mod query;
 mod store;
 mod types;
-pub use clock::{wall_ms, wall_ns};
 pub use contract::{
     CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID,
     CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PAGE, WIRE_ENDPOINT_PULL, WIRE_ENDPOINT_PUSH,

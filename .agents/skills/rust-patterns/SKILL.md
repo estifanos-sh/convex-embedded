@@ -179,7 +179,8 @@ first-class cost.
 
 ## 8. Time, profiles, dependencies
 
-- Absolute time only through the storage clock (`crates/storage/src/clock.rs`):
+- Absolute time only in a host adapter, supplied as `value::Time` to each core call. The storage
+  clock (`crates/storage/src/clock.rs`) reads that input:
   `std::time::SystemTime::now` is a disallowed method (**enforced**, `clippy.toml`).
 - Never change `[profile.release]`; the shipped profiles inherit it, and `scripts/build.ts`
   verifies every rustc invocation against them (`docs/laws/size.md`). Build shipped artifacts only

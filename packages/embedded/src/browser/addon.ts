@@ -13,6 +13,9 @@ export class WasmAddon implements CoreAddon {
   static open(
     instance: WasmInstance,
     name: string,
+    entropy: Uint8Array,
+    monoMs: number,
+    wallMs: number,
     selectorKey?: string,
     defaultIdentityKey?: string,
   ): WasmAddon {
@@ -25,32 +28,39 @@ export class WasmAddon implements CoreAddon {
         request.str(key);
       }
     }
+    request.bytes(entropy);
     const bytes = request.finish();
     const handle = Reader.reply(
-      instance.reply(instance.exports.core_open(instance.put(bytes), bytes.length)),
+      instance.reply(instance.exports.core_open(instance.put(bytes), bytes.length, monoMs, wallMs)),
       (input) => input.u32(),
     );
     return new WasmAddon(instance, handle);
   }
 
-  call(request: Uint8Array, tail?: Uint8Array): Uint8Array {
+  call(monoMs: number, wallMs: number, request: Uint8Array, tail?: Uint8Array): Uint8Array {
     const { instance } = this;
     const length = request.length + (tail?.length ?? 0);
     return instance.reply(
-      instance.exports.core_call(this.handle, instance.put(request, tail), length),
+      instance.exports.core_call(this.handle, instance.put(request, tail), length, monoMs, wallMs),
     );
   }
 
-  exchange(inputs: Uint8Array): Uint8Array {
+  exchange(monoMs: number, wallMs: number, inputs: Uint8Array): Uint8Array {
     const { instance } = this;
     return instance.reply(
-      instance.exports.core_exchange(this.handle, instance.put(inputs), inputs.length),
+      instance.exports.core_exchange(
+        this.handle,
+        instance.put(inputs),
+        inputs.length,
+        monoMs,
+        wallMs,
+      ),
     );
   }
 
-  close(): void {
+  close(monoMs: number, wallMs: number): void {
     Reader.reply(
-      this.instance.reply(this.instance.exports.core_close(this.handle)),
+      this.instance.reply(this.instance.exports.core_close(this.handle, monoMs, wallMs)),
       () => undefined,
     );
   }

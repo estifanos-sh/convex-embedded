@@ -74,7 +74,9 @@ fn print(tally: &[(String, u64, u64, u64)], rows: usize) {
 
 /// The tally of the store at `path`, as `rows` rows' share.
 pub(crate) fn tally(path: &str, rows: usize) -> Result<(), StorageError> {
-    let store = storage::EmbeddedStore::open(path, "selector", "identity")?;
+    let inputs = crate::inputs::Inputs::open()?;
+    let store =
+        storage::EmbeddedStore::open(path, "selector", "identity", inputs.entropy, inputs.now)?;
     let tally = store.maintenance().tally()?;
     store.close()?;
     print(&tally, rows);

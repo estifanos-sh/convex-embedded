@@ -196,22 +196,8 @@ pub struct RemoteTick {
     pub sent: usize,
     pub store_jobs: usize,
     pub store_writes: usize,
-    /// Milliseconds the actor spent blocked on store jobs.
-    pub store_wait_ms: u64,
-    /// Wall milliseconds from the start of the actor turn to its release.
-    pub turn_ms: u64,
     /// Longest hosted round trip among the settlements.
     pub push_hosted_ms_max: u64,
-    /// Actor milliseconds spent receiving and decoding transport frames.
-    pub receive_ms: u64,
-    /// Actor milliseconds spent writing settlements.
-    pub settle_ms: u64,
-    /// Actor milliseconds spent arbitrating, preparing, and sending pushes.
-    pub dispatch_ms: u64,
-    /// Actor milliseconds spent planning changed subscription results.
-    pub plan_ms: u64,
-    /// Milliseconds the driver spent landing page writes.
-    pub page_write_ms: u64,
     /// Completions the driver dropped as stale since it opened: a socket's events after it was
     /// superseded, a token for a link that moved on, an answer to nothing issued.
     pub stale: usize,
@@ -315,14 +301,7 @@ impl RemoteTick {
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
         self.store_writes += other.store_writes;
-        self.store_wait_ms += other.store_wait_ms;
-        self.turn_ms += other.turn_ms;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
-        self.receive_ms += other.receive_ms;
-        self.settle_ms += other.settle_ms;
-        self.dispatch_ms += other.dispatch_ms;
-        self.plan_ms += other.plan_ms;
-        self.page_write_ms += other.page_write_ms;
         self.stale = self.stale.max(other.stale);
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;

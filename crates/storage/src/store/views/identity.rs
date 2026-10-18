@@ -83,7 +83,9 @@ impl Identity<'_> {
             *txn.store().replica_id.lock() = replica_id;
             txn.store().absent_mutations.lock().clear();
             txn.store().partition_forget();
-            *txn.store().clock.lock() = Clock::new();
+            let mut clock = txn.store().clock.lock();
+            *clock = Clock::new(clock.reading);
+            drop(clock);
             txn.store().reset_commit_seq_cache(txn.commit_seq_high()?);
             let high = txn.creation_time_high()?;
             Txn::seed(&mut txn.store().clock.lock(), high);
@@ -103,7 +105,7 @@ impl Identity<'_> {
                     "cannot clear while a candidate generation is bound".to_owned(),
                 ));
             }
-            let replica_id = crate::store::replica::replica_id_create()?;
+            let replica_id = txn.store().entropy.lock().uuid();
             let left = txn.read_replica_for_identity(&identity_key)?;
             // The partition keeps its root, so the prefixes its runtime mints under stay its own.
             let root = left.map_or(replica_id, |left| left.root);

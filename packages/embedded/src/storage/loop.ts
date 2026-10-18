@@ -6,6 +6,7 @@ import {
 } from "../lib/error";
 import { Reader } from "../lib/reader";
 import { Writer } from "../lib/writer";
+import { getTimerTime, getWallTime } from "../lib/time";
 import {
   readEffect,
   writeInput,
@@ -20,10 +21,10 @@ import type { Host } from "./host";
 
 /** A store artifact's core, reached synchronously on the one thread that opened it. */
 export interface CoreAddon {
-  call(request: Uint8Array, tail?: Uint8Array): Uint8Array;
+  call(monoMs: number, wallMs: number, request: Uint8Array, tail?: Uint8Array): Uint8Array;
   /** The turn's inputs in; the step and the effects the core released out, as a reply. */
-  exchange(inputs: Uint8Array): Uint8Array;
-  close(): Promise<void> | void;
+  exchange(monoMs: number, wallMs: number, inputs: Uint8Array): Uint8Array;
+  close(monoMs: number, wallMs: number): Promise<void> | void;
 }
 
 type LoopState = { kind: "open" } | { kind: "closed"; error: Error };
@@ -83,7 +84,7 @@ export class Loop implements Transport {
 
   callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
     if (this.state.kind === "closed") throw this.state.error;
-    const reply = this.addon.call(request, tail);
+    const reply = this.addon.call(getTimerTime(), getWallTime(), request, tail);
     this.schedule();
     return reply;
   }
@@ -91,7 +92,7 @@ export class Loop implements Transport {
   async close(): Promise<void> {
     if (this.state.kind === "closed") return;
     this.end(new EmbeddedClosedError("the store was closed"));
-    await this.addon.close();
+    await this.addon.close(getTimerTime(), getWallTime());
   }
 
   /** Settles once the client the last `start` started has ended: closed, or by its error. */
@@ -167,7 +168,7 @@ export class Loop implements Transport {
     let busy: boolean;
     const effects: CoreEffect[] = [];
     try {
-      busy = Reader.reply(this.addon.exchange(inputs), (input) => {
+      busy = Reader.reply(this.addon.exchange(getTimerTime(), getWallTime(), inputs), (input) => {
         const stepped = input.bool();
         while (!input.done) effects.push(readEffect(input));
         return stepped;

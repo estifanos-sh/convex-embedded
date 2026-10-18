@@ -52,7 +52,6 @@ pub(crate) struct Applied {
     pub generation: u64,
     /// The collaborative fields the page discloses, unless the write leaves them as they stand.
     pub fields: Option<Vec<pull::PullMerge>>,
-    pub write_ms: u64,
 }
 
 /// The page writes a turn owes the store, queued per subscription and applied one at a time.
@@ -70,11 +69,9 @@ impl WriteQueue {
     /// resolves as applied only when the page holds this receipt. Nothing reads what a receipt
     /// spells, so it names the write and hashes none of its content.
     #[must_use]
-    pub(crate) fn receipt() -> storage::RemotePageReceipt {
+    pub(crate) fn receipt(entropy: &mut value::Entropy) -> storage::RemotePageReceipt {
         storage::RemotePageReceipt {
-            page_id: value::Hex::encode(
-                &value::Domain::PAGE_ID.hash(uuid::Uuid::new_v4().as_bytes()),
-            ),
+            page_id: value::Hex::encode(&value::Domain::PAGE_ID.hash(&entropy.read())),
         }
     }
 
@@ -132,7 +129,7 @@ impl PullLane {
         page: pull::PullPage,
         subscription: &str,
         results: Vec<storage::ResultEntry>,
-    ) -> RemoteResult<(storage::RemotePageWrite, usize, Vec<pull::PullMerge>)> {
+    ) -> (storage::RemotePageWrite, usize, Vec<pull::PullMerge>) {
         let members = page
             .members
             .into_iter()
@@ -141,7 +138,7 @@ impl PullLane {
                 server_document_id: member.id,
             })
             .collect::<Vec<_>>();
-        let pulled_at = session.clock.now_ms()?;
+        let pulled_at = session.clock.now_ms();
         // Every row in this result is authoritative as of the snapshot it was read at; a
         // settlement that committed later carries a later clock and wins in the store.
         let authoritative_at = page.read_at;
@@ -172,7 +169,7 @@ impl PullLane {
             kept: false,
             observed: session.observed(),
         };
-        Ok((write, pull_changes, page.merge))
+        (write, pull_changes, page.merge)
     }
 
     /// One page's part of the retained result `descriptor` names, at `position` among its
@@ -244,7 +241,6 @@ impl PullLane {
         }
         let (generation, pending) = self.writes.next()?;
         let subscription = pending.subscription.clone();
-        let started = session.clock.monotonic_ms();
         let result = match pending.write {
             RemoteWrite::Held(held) => session.store.apply(move |store| {
                 let HeldWrite {
@@ -276,7 +272,6 @@ impl PullLane {
             subscription: pending.subscription,
             generation,
             fields: pending.fields,
-            write_ms: session.clock.monotonic_ms().saturating_sub(started),
         })
     }
 
@@ -300,10 +295,7 @@ impl PullLane {
             }
             Err(error) => return Err(error.into()),
         };
-        let mut tick = RemoteTick {
-            page_write_ms: active.write_ms,
-            ..RemoteTick::default()
-        };
+        let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += active.pull_changes;
         tick.rows_applied += apply.projection.committed.len();

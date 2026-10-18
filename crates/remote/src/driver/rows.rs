@@ -906,7 +906,7 @@ impl RowsLane {
                 // A page whose record was superseded keeps its rows until every scope entry holds
                 // a page again, as it would have had the store not closed.
                 Some(_) => orphaned.push(key),
-                None => Self::release(session, pulls, key)?,
+                None => Self::release(session, pulls, key),
             }
         }
         self.superseded.extend(orphaned);
@@ -917,15 +917,10 @@ impl RowsLane {
 
     /// Drops a page whose rows the store may not hold as the deployment believes it does: its
     /// rows leave, the deployment forgets it, and its scope entry opens a fresh one.
-    pub(crate) fn discard(
-        &mut self,
-        session: &Session,
-        pulls: &mut PullLane,
-        page_id: &str,
-    ) -> RemoteResult<()> {
+    pub(crate) fn discard(&mut self, session: &Session, pulls: &mut PullLane, page_id: &str) {
         self.forget(page_id);
         self.closing.insert(page_id.to_owned());
-        Self::release(session, pulls, Self::key(page_id))
+        Self::release(session, pulls, Self::key(page_id));
     }
 
     /// The store refused a page's rows. The deployment believes this replica holds what it
@@ -938,28 +933,27 @@ impl RowsLane {
         pulls: &mut PullLane,
         page_id: &str,
         error: &RemoteError,
-    ) -> RemoteResult<()> {
+    ) {
         let scope = self.pages.get(page_id).map(|page| page.scope.clone());
-        self.discard(session, pulls, page_id)?;
+        self.discard(session, pulls, page_id);
         let Some(scope) = scope else {
-            return Ok(());
+            return;
         };
         if self.rereading.insert(scope.clone()) {
-            return Ok(());
+            return;
         }
         let pages = self
             .entry_pages(&scope)
             .map(|(_, page_id)| page_id.clone())
             .collect::<Vec<_>>();
         for page_id in pages {
-            self.discard(session, pulls, &page_id)?;
+            self.discard(session, pulls, &page_id);
         }
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals
                 .insert(scope.clone(), Some(error.describe().into()));
         }
         self.retry(Due::Entry(scope));
-        Ok(())
     }
 
     /// Schedules `retry` for the reconnect clock.
@@ -1212,10 +1206,10 @@ impl RowsLane {
     /// Releases the superseded pages once every scope entry a page serves holds one again: the
     /// writes of the pages that replace them are staged ahead of the release, so a row or field
     /// an answered page holds never leaves between the two.
-    fn settle(&mut self, session: &Session, pulls: &mut PullLane) -> RemoteResult<()> {
+    fn settle(&mut self, session: &Session, pulls: &mut PullLane) {
         self.supersede(pulls);
         if self.superseded.is_empty() || !self.opening.is_empty() {
-            return Ok(());
+            return;
         }
         for key in std::mem::take(&mut self.superseded) {
             // A page the deployment answered again under the id it held before is held anew: its
@@ -1223,9 +1217,8 @@ impl RowsLane {
             if Self::page_id(&key).is_some_and(|page_id| self.pages.contains_key(page_id)) {
                 continue;
             }
-            Self::release(session, pulls, key)?;
+            Self::release(session, pulls, key);
         }
-        Ok(())
     }
 
     /// Whether the lane holds nothing on the wire and no pass under way: a scope write is taken up
@@ -1364,7 +1357,7 @@ impl RowsLane {
                     return Ok(());
                 }
                 if first && self.pages.is_empty() && pulls.scope.is_empty() {
-                    self.settle(session, pulls)?;
+                    self.settle(session, pulls);
                     return Ok(());
                 }
                 self.subscribe(session)?;
@@ -1401,7 +1394,8 @@ impl RowsLane {
             // A page this pass opened or re-ran is written without holders, so only its watch keeps
             // it current.
             self.subscribe(session)?;
-            return self.settle(session, pulls);
+            self.settle(session, pulls);
+            return Ok(());
         }
         let closing = self.plan().into();
         self.pass = Pass::Reconcile(Stage::Close {
@@ -1476,7 +1470,7 @@ impl RowsLane {
                 continue;
             }
             match self.start(&subscription) {
-                Start::Orphan => self.abandoned(session, pulls, &key)?,
+                Start::Orphan => self.abandoned(session, pulls, &key),
                 start => {
                     self.begin(session, &key, subscription, start)?;
                     return Ok(false);
@@ -1743,7 +1737,7 @@ impl RowsLane {
     /// What a page request's `answers` continue.
     fn then(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         pulls: &mut PullLane,
         then: Then,
         answers: Vec<PageAnswer>,
@@ -1818,7 +1812,7 @@ impl RowsLane {
     /// left, positioned after it.
     fn rerun(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         pulls: &mut PullLane,
         batch: &[String],
         answers: Vec<PageAnswer>,
@@ -2137,17 +2131,9 @@ impl RowsLane {
 
     /// Marks a later page whose cursor names nothing it could start from as orphaned, refused on
     /// its own query the first time, and releases the rows its retained result alone named.
-    fn abandoned(
-        &mut self,
-        session: &Session,
-        pulls: &mut PullLane,
-        key: &str,
-    ) -> RemoteResult<()> {
+    fn abandoned(&mut self, session: &Session, pulls: &mut PullLane, key: &str) {
         if self.mark(key, Mark::Orphaned, true) {
-            if let Err(error) = Self::orphan(session, pulls, key) {
-                self.mark(key, Mark::Orphaned, false);
-                return Err(error);
-            }
+            Self::orphan(session, pulls, key);
             self.refusals.insert(
                 key.to_owned(),
                 Some(
@@ -2160,14 +2146,13 @@ impl RowsLane {
             );
         }
         self.orphans.insert(key.to_owned());
-        Ok(())
     }
 
     /// Clears an orphaned entry's retained result as a refused page's answer does, so the rows it
     /// alone named leave the store: no held page returns them.
-    fn orphan(session: &Session, pulls: &mut PullLane, scope: &str) -> RemoteResult<()> {
+    fn orphan(session: &Session, pulls: &mut PullLane, scope: &str) {
         let Some(descriptor) = pulls.scope.get(scope) else {
-            return Ok(());
+            return;
         };
         let page = Self::empty();
         let key = format!("{ORPHAN_KEY}{scope}");
@@ -2181,7 +2166,7 @@ impl RowsLane {
             },
             Vec::new(),
         );
-        let (write, _, fields) = PullLane::prepare_page(session, page, &key, vec![part])?;
+        let (write, _, fields) = PullLane::prepare_page(session, page, &key, vec![part]);
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,
@@ -2189,7 +2174,6 @@ impl RowsLane {
             write: RemoteWrite::Result(Box::new(write)),
             fields: Some(fields),
         });
-        Ok(())
     }
 
     /// Takes up each answered page, then stages their writes. A split's later pieces are staged
@@ -2198,7 +2182,7 @@ impl RowsLane {
     /// its part of the entry's result, which the store joins on read.
     fn apply(
         &mut self,
-        session: &Session,
+        session: &mut Session,
         pulls: &mut PullLane,
         answers: Vec<(PageAnswer, HeldPage)>,
     ) -> RemoteResult<RemoteTick> {
@@ -2320,7 +2304,7 @@ impl RowsLane {
 
     fn stage(
         &self,
-        session: &Session,
+        session: &mut Session,
         pulls: &mut PullLane,
         page_id: &str,
         page: pull::PullPage,
@@ -2390,9 +2374,9 @@ impl RowsLane {
         };
         let read_at = page.read_at;
         let (mut write, pull_changes, fields) =
-            PullLane::prepare_page(session, page, &key, results)?;
+            PullLane::prepare_page(session, page, &key, results);
         write.kept = kept;
-        let receipt = WriteQueue::receipt();
+        let receipt = WriteQueue::receipt(&mut session.entropy);
         Ok(pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes,
             read_at,
@@ -2420,8 +2404,8 @@ impl RowsLane {
         }
     }
 
-    fn release(session: &Session, pulls: &mut PullLane, key: String) -> RemoteResult<()> {
-        let now_ms = session.clock.now_ms()?;
+    fn release(session: &Session, pulls: &mut PullLane, key: String) {
+        let now_ms = session.clock.now_ms();
         pulls.writes.stage_last(PendingRemoteWrite {
             pull_changes: 0,
             read_at: None,
@@ -2429,6 +2413,5 @@ impl RowsLane {
             write: RemoteWrite::SubscriptionDelete { now_ms },
             fields: Some(Vec::new()),
         });
-        Ok(())
     }
 }

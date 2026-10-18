@@ -3,8 +3,8 @@ use std::collections::hash_map::Entry;
 use super::batch::BatchRows;
 use super::walk::Walk;
 use super::{
-    millis, resolve_pending_commit_ts, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
-    DeleteIn, DocWrite, EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef,
+    millis, resolve_pending_commit_ts, Arc, ColValue, CommitOptions, CommitResult, DeleteIn,
+    DocWrite, EmbeddedStore, FxHashMap, Ident, Page, ReadSpec, StorageError, TableDef,
     TablePlacement, Txn, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 use crate::data::Records;
@@ -548,10 +548,11 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_ts_allocate(&self) -> Result<i64, StorageError> {
-        let next =
-            wall_ns()?.max(self.commit_ts_floor()?.checked_add(1).ok_or_else(|| {
+        let next = self.store().clock.lock().reading.wall_ns().max(
+            self.commit_ts_floor()?.checked_add(1).ok_or_else(|| {
                 StorageError::Unsatisfiable("commit timestamp overflow".to_owned())
-            })?);
+            })?,
+        );
         self.commit_ts_write(next)?;
         Ok(next)
     }

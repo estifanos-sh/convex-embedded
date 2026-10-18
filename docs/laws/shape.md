@@ -34,6 +34,14 @@ encoded effects reach the host through `exchange`; mobile's performer translates
 platform calls (`crates/mobile/src/runner.rs`), and each completion returns as an input. There
 is no separate replication actor or store-job bridge.
 
+Time and entropy enter through the host. Every core call takes one validated `value::Time`
+reading; the store's creation-time and commit clocks and the driver's timestamps read that
+reading, never an OS clock. Opening hands the core 32 bytes of host entropy. Its independent
+store and session streams derive draws with the registered keyed hash and a unique counter;
+replica, lease, session and page identities make no OS-random call. A reading causes no wake.
+Durations inside one synchronous turn belong to the host's measurement, not to driver phase
+timestamps computed from one unchanged reading.
+
 The device pack's shim (`src/device`, run by QuickJS-ng, `crates/script`) is Convex's runtime, not
 a design of ours: a handler's `ctx` is built as Convex's `convex/server` builds it, each member one
 call of the engine's port (`src/device/context/port.ts`, its operations Convex's syscalls), and the
@@ -71,7 +79,7 @@ they re-export) is an exit, never a module another source file imports.
 Types are the boundary: no `any`, non-null `!`, or value `as` in TypeScript. In Rust, borrow
 rather than `.clone()`, return errors rather than `unwrap`/`expect`, and never waive a clippy lint
 without a `reason`. Read time only through `lib/time.ts` (TypeScript; a component function through `component/time.ts`)
-or the storage clock (Rust).
+or the host's clock adapter (Rust), which supplies the core's reading.
 
 No path is quadratic. Every read, write, sync, fold, admission and recovery path costs work
 bounded by what it touches or returns times a logarithmic factor, never by the product of two

@@ -62,8 +62,14 @@ impl EmbeddedStore {
 
     /// Opens the store on `identity_key`'s partition, then moves to the identity cached under
     /// `selector_key` when the store holds one.
-    pub fn open(path: &str, selector_key: &str, identity_key: &str) -> Result<Self, StorageError> {
-        Self::open_on(path, selector_key, identity_key, None)
+    pub fn open(
+        path: &str,
+        selector_key: &str,
+        identity_key: &str,
+        entropy: [u8; 32],
+        now: value::Time,
+    ) -> Result<Self, StorageError> {
+        Self::open_on(path, selector_key, identity_key, None, entropy, now)
     }
 
     /// [`Self::open`] over the files `io` holds instead of the pool at `path`, which still names
@@ -73,6 +79,8 @@ impl EmbeddedStore {
         selector_key: &str,
         identity_key: &str,
         io: Option<Arc<dyn lsm::Io>>,
+        entropy: [u8; 32],
+        now: value::Time,
     ) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
@@ -85,8 +93,10 @@ impl EmbeddedStore {
                 None => Driver::open(path)?,
             }
         };
+        let mut entropy = value::Entropy::new(entropy);
         let store = Self {
-            lease: Guarded::new(*uuid::Uuid::new_v4().as_bytes()),
+            lease: Guarded::new(entropy.uuid()),
+            entropy: Guarded::new(entropy),
             driver,
             identity_key: Guarded::new(identity_key.into()),
             selector_key: selector_key.to_owned(),
@@ -96,7 +106,7 @@ impl EmbeddedStore {
             #[cfg(not(target_arch = "wasm32"))]
             owner_lease: Guarded::new(owner_lease),
             tables: Guarded::new(FxHashMap::default()),
-            clock: Guarded::new(Clock::new()),
+            clock: Guarded::new(Clock::new(now)),
             creation_time_pending: Guarded::new(0.0),
             commit_seq_pending: Guarded::new(0),
             replica_id: Guarded::new(None),
@@ -249,7 +259,7 @@ impl EmbeddedStore {
     /// left as a crash leaves it, for the next stay's claim.
     pub(super) fn partition_forget(&self) {
         self.fields.lock().clear(&self.driver);
-        self.lease.write(*uuid::Uuid::new_v4().as_bytes());
+        self.lease.write(self.entropy.lock().uuid());
     }
 
     /// The owner a lease taken now is held by.

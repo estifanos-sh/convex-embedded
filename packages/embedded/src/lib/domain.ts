@@ -144,6 +144,8 @@ export class Keyed {
     return this.#bytes;
   }
 
+  /** A private random stream derived from the host's open seed. */
+  static readonly DEVICE_ENTROPY = new Keyed("convex-embedded/device/entropy");
   /** A component grant's signature. */
   static readonly GRANT = new Keyed("convex-embedded/component/grant");
   /** The sealed base a replay's prepare hands its commit (protocol 4.2). */
@@ -156,6 +158,7 @@ export class Keyed {
   /** Every registered domain of this kind, by name: what the fixtures enumerate.
    */
   static readonly ALL: readonly (readonly [string, Keyed])[] = [
+    ["DEVICE_ENTROPY", Keyed.DEVICE_ENTROPY],
     ["GRANT", Keyed.GRANT],
     ["BASE_TOKEN", Keyed.BASE_TOKEN],
     ["CAPABILITY", Keyed.CAPABILITY],

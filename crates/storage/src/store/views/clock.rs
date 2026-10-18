@@ -1,14 +1,16 @@
 use super::scoped;
-use crate::store::{wall_ms, StorageError};
+use crate::store::StorageError;
 
 scoped! { Clock }
 
 impl Clock<'_> {
-    /// The store's clock, read under its own lock alone, never the store's: a caller on the
-    /// application's thread never waits behind a job or a maintenance step.
-    pub fn read(&self) -> Result<f64, StorageError> {
-        let wall = wall_ms()?;
-        Ok(self.store.clock.lock().now(wall))
+    /// Creation times share the host's latest reading and the store's recovered ordering floor.
+    pub fn read(&self) -> f64 {
+        self.store.clock.lock().next()
+    }
+
+    pub fn write(&self, now: value::Time) {
+        self.store.clock.lock().reading = now;
     }
 
     /// The timestamp a run reads at, on the clock `db.vars.commitTs` uses: the newest commit

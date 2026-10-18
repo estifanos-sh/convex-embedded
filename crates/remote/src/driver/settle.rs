@@ -43,7 +43,7 @@ impl Settlement<'_> {
                 data: self.answer.data.clone(),
             },
         };
-        let now = session.clock.now_ms()?;
+        let now = session.clock.now_ms();
         let envelope = self.envelope.clone();
         let answer = self.answer.clone();
         let committed_at = self.committed_at;

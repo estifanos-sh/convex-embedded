@@ -19,15 +19,8 @@ serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 thiserror = { workspace = true }
 value = { workspace = true }
 rustc-hash = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-# The browser artifact targets wasm32-wasip1, where getrandom uses the WASI `random_get`
-# backend and the `wasm_js` feature is a no-op. It is retained only so a future
-# wasm32-unknown-unknown build of this crate keeps a backend.
-getrandom04 = { workspace = true, features = ["wasm_js"] }
-uuid = { workspace = true, features = ["rng-getrandom"] }
-
+uuid = { workspace = true }
 
 [dev-dependencies]
+getrandom04 = { workspace = true }
 heap = { workspace = true }
