@@ -5,8 +5,8 @@ use crate::types::{
 };
 
 scoped! {
-    /// A mutation's run, the handler port: `start` opens it behind every store job posted and
-    /// takes the gate, `read` and `write` answer on the calling thread from the store and what
+    /// A mutation's run, the handler port: `start` takes the gate on the core's thread,
+    /// `read` and `write` answer on that thread from the store and what
     /// the run staged, and `finish` commits it and ends its hold (`store/run.rs`).
     Run
 }

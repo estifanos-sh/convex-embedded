@@ -10,14 +10,10 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
 mod call;
-mod lane;
 mod remote;
-mod resident;
 mod store;
 
 pub use call::*;
-pub use lane::LaneStore;
-pub use resident::{Delivery, HostReply, Performer, Resident};
 pub use value::{Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.
@@ -32,14 +28,10 @@ impl From<Refusal> for Failure {
     }
 }
 
-/// How a call is answered: as a store job, on the calling thread, behind every store job already
-/// posted (on the calling thread when none stands, [`storage::Jobs::behind`], else as a store
-/// job), or by the replication client.
+/// Whether a call reaches the store directly or the replication client's input queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    Lane,
-    Sync,
-    Behind,
+    Store,
     Remote,
 }
 
@@ -60,33 +52,9 @@ pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
     }
 }
 
-/// Closes the store a native host's store thread serves, as its last job: every job queued
-/// before it runs first, the thread ends with `jobs`, and the answer is the close's own, a
-/// close that panicked answering `EMBEDDED_INVARIANT` like any store job.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn close(
-    jobs: impl Into<std::sync::mpsc::Sender<storage::StoreJob>>,
-    thread: std::thread::JoinHandle<()>,
-) -> Result<(), storage::StorageError> {
-    let jobs = jobs.into();
-    let (closed, answer) = std::sync::mpsc::sync_channel(1);
-    jobs.send(Box::new(move |store: &storage::EmbeddedStore| {
-        closed.send(store.close()).ok();
-    }))
-    .ok();
-    drop(jobs);
-    thread.join().ok();
-    answer.try_recv().unwrap_or_else(|_| {
-        Err(storage::StorageError::Invariant(
-            "the storage thread ended before the store closed".to_owned(),
-        ))
-    })
-}
-
 /// A reply's first byte.
 const OK: u8 = 0;
 const FAILED: u8 = 1;
-const PENDING: u8 = 2;
 
 /// Room an encoded call or reply keeps past its own bytes, so the browser module hands it over in
 /// the buffers it was built in: a host call's queue head (its kind byte, token and length, varints
@@ -175,15 +143,6 @@ impl Reply {
     #[must_use]
     pub fn refused(refusal: Refusal) -> Vec<u8> {
         Self::failed(refusal.into())
-    }
-
-    /// The reply to a call the caller awaits: `token` names the reply that settles it.
-    #[must_use]
-    pub fn pending(token: u32) -> Vec<u8> {
-        let mut out = Writer::with_capacity(1 + 5 + FRAME);
-        out.byte(PENDING);
-        out.u32(token);
-        out.finish()
     }
 
     pub fn decode<T>(

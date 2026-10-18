@@ -36,7 +36,6 @@ mod documents;
 mod fields;
 mod file;
 mod id;
-mod jobs;
 mod lease;
 mod ledger;
 mod mutation;
@@ -56,12 +55,10 @@ mod upload;
 pub(crate) mod views;
 pub mod walk;
 
-pub use jobs::Jobs;
 pub use records::Samples;
 pub(crate) use txn::Txn;
 pub use views::{
-    gate::Post,
-    maintenance::{MaintenanceStep, MaintenanceWake, StoreJob},
+    maintenance::{MaintenanceStep, MaintenanceWake},
     FieldAt,
 };
 
@@ -135,8 +132,6 @@ pub struct EmbeddedStore {
     gate: Guarded<views::gate::Held>,
     /// The mutation run holding the gate, from its start to its finish.
     run: Guarded<Option<run::Run>>,
-    /// The jobs a native host posted to its store thread and has not seen finish.
-    posted: jobs::Posted,
     closed: AtomicBool,
     /// The file bytes this instance is streaming in, by stage handle.
     stages: Guarded<content::Stages>,

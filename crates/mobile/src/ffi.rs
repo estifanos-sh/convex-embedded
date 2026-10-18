@@ -109,7 +109,7 @@ pub unsafe extern "C" fn cem_open_path(
 /// # Safety
 ///
 /// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; a lane call copies them into the store job it posts.
+/// synchronous call; the core's input queue owns a copy after this function returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) -> CemBuffer {
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -124,8 +124,8 @@ pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) 
     }
 }
 
-/// Where a posted call's reply goes: `settle(context, reply)`, called once, on this thread for
-/// a sync call and on the storage thread for a lane call. The reply is the host's to free with
+/// Where a posted call's reply goes: `settle(context, reply)`, called once by the core's thread,
+/// or by the caller when the input cannot be queued. The reply is the host's to free with
 /// `cem_buffer_free`.
 pub type CemSettle = extern "C" fn(*mut c_void, CemBuffer);
 
@@ -145,15 +145,13 @@ impl Settled {
     }
 }
 
-/// Dispatch one encoded call with no thread waiting on its reply: a sync call is answered on this
-/// thread, a lane call by its store job on the storage thread and a remote call by the replication
-/// driver's thread, each settling `settle(context, reply)` exactly once, before this returns or
-/// later, and this answers `true`.
+/// Dispatch one encoded call without waiting on its reply. The core owns its run and answers
+/// through `settle(context, reply)` exactly once; a call that cannot be queued answers here.
 ///
 /// # Safety
 ///
 /// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; a lane call copies them into the store job it posts. `settle` must accept
+/// synchronous call; the input queue keeps its own copy. `settle` must accept
 /// `context` on any thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_call(
@@ -164,7 +162,7 @@ pub unsafe extern "C" fn cem_call(
     settle: CemSettle,
 ) -> bool {
     // SAFETY: this exported function's contract requires `bytes` to describe `len` initialized
-    // bytes for this synchronous call, and a lane call copies them.
+    // bytes for this synchronous call, and the input queue copies them.
     let request = unsafe { borrowed(bytes, len) };
     // `context` passes from the host to the library here and nowhere else: `answer` hands it back
     // through `settle` exactly once, sent or dropped unsent (a panic, a store closed under the
@@ -181,14 +179,14 @@ pub unsafe extern "C" fn cem_call(
 
 /// Hand the replication driver one UTF-8 frame of `socket`, waiting until it took it on its credit,
 /// and answer whether it still reads frames. Only the socket's own receive thread calls it, never
-/// one that runs store jobs.
+/// the core's owning thread.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///
 /// # Safety
 ///
 /// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; they are copied into the frame the actor owns. A non-null `error` must point
+/// synchronous call; they are copied into the core's input queue. A non-null `error` must point
 /// to writable `CemBuffer` storage.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_frame(

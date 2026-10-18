@@ -460,10 +460,10 @@ export class Rust {
           `            ${table.indexOf(op)} => answer_${snake(op.path)}(handler, &mut input),\n`,
       )
       .join("");
-    const modes = ["lane", "sync", "behind", "remote"]
+    const modes = ["store", "remote"]
       .map(
         (mode) =>
-          `        ${Rust.numbers(table.flatMap((op, index) => (op.mode === mode ? [index] : [])))}` +
+          `        ${Rust.numbers(table.flatMap((op, index) => ((op.mode === "remote" ? "remote" : "store") === mode ? [index] : [])))}` +
           ` => Mode::${pascal(mode)},\n`,
       )
       .join("");
@@ -547,9 +547,10 @@ export class Rust {
     return `&${this.type(expression)}`;
   }
 
-  host(operations: Operation[]): string {
+  host(operations: Operation[], prefix = "host", table = operations): string {
     const helpers: string[] = [];
-    operations.forEach((op, number) => {
+    operations.forEach((op) => {
+      const number = table.indexOf(op);
       const name = snake(op.path);
       const params = op.args.map(([n, e]) => `${this.field(n)}: ${this.argument(e)}`).join(", ");
       const writes = op.args
@@ -557,7 +558,7 @@ export class Rust {
         .join("");
       helpers.push(
         `/// The host call \`${op.path}\`, encoded.\n#[must_use]\n` +
-          `pub fn host_${name}(${params}) -> Vec<u8> {\n` +
+          `pub fn ${prefix}_${name}(${params}) -> Vec<u8> {\n` +
           `    let encode = |out: &mut Writer| {\n        out.u64(${number});\n` +
           `${writes}    };\n` +
           "    let mut size = Writer::measure();\n    encode(&mut size);\n" +
@@ -568,7 +569,7 @@ export class Rust {
       const read = op.returns === undefined ? "|_| Ok(())" : `|input| ${this.result(op.returns)}`;
       helpers.push(
         `/// What the host answered its call \`${op.path}\`.\n` +
-          `pub fn read_${name}(reply: &[u8]) -> Result<${returns}, Failure> {\n` +
+          `pub fn read_${prefix === "host" ? "" : `${prefix}_`}${name}(reply: &[u8]) -> Result<${returns}, Failure> {\n` +
           `    Reply::decode(reply, &mut ${read})\n}\n\n`,
       );
     });
@@ -579,8 +580,18 @@ export class Rust {
     const binding = this.binding;
     const store = binding.operations.filter((op) => op.mode !== "remote");
     const remote = binding.operations.filter((op) => op.mode === "remote");
-    const read = binding.reached(binding.inputs);
-    const written = binding.reached(binding.effects);
+    const native = store.filter((op) =>
+      ["clock.read", "file.read", "file.body", "file.append"].includes(op.path),
+    );
+    const read = binding.reached([
+      ...binding.inputs,
+      ...(binding.core.effect === undefined ? [] : [binding.core.effect]),
+      ...native.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
+    ]);
+    const written = binding.reached([
+      ...binding.effects,
+      ...(binding.core.input === undefined ? [] : [binding.core.input]),
+    ]);
     const shapes = binding.shapes
       .map((shape) => this.shape(shape, written.has(shape.name), read.has(shape.name)))
       .join("\n");
@@ -590,7 +601,8 @@ export class Rust {
       "use crate::FRAME;\n" +
       "use crate::{Failure, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
-      `${this.store(store)}\n${this.remote(remote)}\n${this.host(binding.host)}`
+      `${this.store(store)}\n${this.remote(remote)}\n${this.host(binding.host)}` +
+      `\n${this.host(native, "store", binding.operations)}`
     );
   }
 }

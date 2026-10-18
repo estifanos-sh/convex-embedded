@@ -644,7 +644,7 @@ export const BINDING_DECLARATION = {
     "doc.step": { mode: "sync", returns: "u32" },
     "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
     "wal.fenceWrite": {},
-    "run.start": { mode: "behind", args: { start: "RunStart" }, returns: "RunStarted" },
+    "run.start": { args: { start: "RunStart" }, returns: "RunStarted" },
     "run.read": {
       mode: "sync",
       args: { table: "str", id: "str", tracked: "flag" },

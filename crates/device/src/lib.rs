@@ -56,6 +56,24 @@ impl Core {
         binding::run(&self.store, request)
     }
 
+    /// Reads a content chunk on the owning thread into the host's reusable buffer, after
+    /// `storage::CHUNK_ROOM` bytes of checksum space. An absent chunk answers `false`.
+    pub fn chunk(
+        &mut self,
+        content: u64,
+        index: u32,
+        out: &mut Vec<u8>,
+    ) -> Result<bool, StorageError> {
+        let mut read = Ok(false);
+        self.store.job(&mut |store| {
+            read = store.file().read_chunk(content, index, out, &mut |out, _| {
+                out.clear();
+                out.resize(storage::CHUNK_ROOM, 0);
+            });
+        })?;
+        read
+    }
+
     /// Takes the host's `inputs` (each a `CoreInput`, encoded in turn) in order, does at most one
     /// bounded unit of maintenance, and answers the reply holding the step and then the effects
     /// the outbox released. Inputs that refuse to decode take none of them.

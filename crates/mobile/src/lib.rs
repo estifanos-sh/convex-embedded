@@ -1,16 +1,18 @@
 //! Mobile FFI host for the embedded store.
 //!
 //! The foreign-language layer owns opaque integer handles. A process registry resolves those
-//! handles to stores. Each request is one encoded call of the storage binding's table
-//! (`crates/binding`), and each response its encoded reply: a lane call runs as a job of the
-//! store's one FIFO worker, and a sync call, like a file's chunk read or append, on the calling
-//! thread under the store's lock.
+//! handles to hosts. Each host owns the serial thread its core runs on: calls, frames and file
+//! transfers reach that thread through its input queue. The caller never enters the store, and
+//! a wait for a reply keeps no lock the core needs.
 
+mod answer;
 mod ffi;
 mod host;
 #[cfg(target_os = "android")]
 mod jni;
+mod once;
 mod rows;
+mod runner;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_clock_read_value, cem_close,
@@ -32,6 +34,8 @@ enum BridgeError {
     #[error("{0}")]
     Protocol(String),
     #[error("{0}")]
+    Encoded(String),
+    #[error("{0}")]
     Storage(storage::StorageError),
 }
 
@@ -39,13 +43,16 @@ impl BridgeError {
     fn code(&self) -> &'static str {
         match self {
             Self::Closed(_) => "closed",
-            Self::Host(_) => "host",
+            Self::Host(_) | Self::Encoded(_) => "host",
             Self::Protocol(_) => "protocol",
             Self::Storage(error) => error.code(),
         }
     }
 
     fn marker(&self) -> String {
+        if let Self::Encoded(message) = self {
+            return message.clone();
+        }
         format!("[convex-embedded:{}] {self}", self.code())
     }
 }

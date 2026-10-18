@@ -1,115 +1,17 @@
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
-    },
+use std::collections::HashMap;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
 };
 
-use binding::{Failure, Mode, RemoteOptions, Reply, Settle, Tick};
-use storage::EmbeddedStore;
+use binding::{CoreAnswer, CoreInput, Failure, Mode, RemoteOptions, Reply, Settle, Tick};
+use device::Core;
 
+pub(crate) use crate::answer::Answer;
+use crate::once::Once;
+use crate::runner::{closed, unexpected, Event, Runner};
 use crate::{BridgeError, BridgeResult};
 
-pub(crate) type Job = storage::StoreJob;
-
-/// Where one call's reply goes, sent exactly once: a store job dropped unrun, its store closed
-/// under it, sends the closing's failure instead.
-pub(crate) struct Answer(Option<Box<dyn FnOnce(Vec<u8>) + Send>>);
-
-impl Answer {
-    pub(crate) fn new(send: Box<dyn FnOnce(Vec<u8>) + Send>) -> Self {
-        Self(Some(send))
-    }
-
-    pub(crate) fn send(mut self, reply: Vec<u8>) {
-        if let Some(send) = self.0.take() {
-            send(reply);
-        }
-    }
-
-    fn closed() -> Vec<u8> {
-        Reply::failed(Failure(
-            "[convex-embedded:closed] storage thread terminated".into(),
-        ))
-    }
-}
-
-impl Drop for Answer {
-    fn drop(&mut self) {
-        if let Some(send) = self.0.take() {
-            send(Self::closed());
-        }
-    }
-}
-
-/// The mobile store answers the remote calls itself: the bridge polls for its host's calls, each
-/// answer settled from the driver's thread.
-impl binding::Remote for StoreHost {
-    fn remote_start(&self, options: RemoteOptions, settle: Settle<()>) {
-        settle(self.start(options));
-    }
-
-    fn remote_close(&self, settle: Settle<()>) {
-        match self.remote() {
-            Ok(remote) => remote.close(settle),
-            Err(_) => settle(Ok(())),
-        }
-    }
-
-    fn remote_pull(&self, local_progress: bool, settle: Settle<Tick>) {
-        match self.remote() {
-            Ok(remote) => remote.pull(local_progress, settle),
-            Err(failure) => settle(Err(failure)),
-        }
-    }
-
-    fn remote_identity(&self, settle: Settle<binding::RemoteIdentity>) {
-        match self.remote() {
-            Ok(remote) => remote.identity(settle),
-            Err(failure) => settle(Err(failure)),
-        }
-    }
-
-    fn remote_scope_write(&self, scope: binding::Scope, settle: Settle<()>) {
-        match self.remote() {
-            Ok(remote) => remote.scope_write(remote::RemoteScope::from(scope), settle),
-            Err(failure) => settle(Err(failure)),
-        }
-    }
-
-    fn remote_next(&self, settle: Settle<Vec<binding::HostRequest>>) {
-        match self.remote() {
-            Ok(remote) => remote.next(settle),
-            Err(failure) => settle(Err(failure)),
-        }
-    }
-
-    fn remote_answer(&self, id: u32, reply: Vec<u8>, settle: Settle<()>) {
-        settle(self.remote().map(|remote| remote.reply(id, reply)));
-    }
-
-    fn remote_frame(&self, socket: u32, message: String, settle: Settle<bool>) {
-        match self.remote() {
-            Ok(remote) => remote.frame(socket, message, Box::new(move |taken| settle(Ok(taken)))),
-            Err(failure) => settle(Err(failure)),
-        }
-    }
-
-    fn remote_closed(&self, socket: u32, reason: String, settle: Settle<()>) {
-        settle(self.remote().map(|remote| remote.closed(socket, reason)));
-    }
-
-    fn remote_retry(&self, settle: Settle<()>) {
-        settle(self.remote().map(|remote| remote.retry()));
-    }
-
-    fn remote_network(&self, online: bool, settle: Settle<()>) {
-        settle(self.remote().map(|remote| remote.network(online)));
-    }
-}
-
-/// A file's bytes as the store holds them: their content id and size.
 #[derive(Clone, Copy)]
 pub(crate) struct Body {
     pub(crate) content: u64,
@@ -117,160 +19,136 @@ pub(crate) struct Body {
 }
 
 pub(crate) struct StoreHost {
-    store: Arc<EmbeddedStore>,
-    jobs: Mutex<Option<storage::Jobs>>,
-    remote: Mutex<Option<binding::Resident>>,
+    inbox: mpsc::Sender<Event>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl StoreHost {
-    fn open(
-        path: String,
-        selector_key: String,
-        default_identity_key: String,
-    ) -> BridgeResult<Self> {
-        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
+    fn open(path: String, selector_key: String, identity_key: String) -> BridgeResult<Self> {
+        let (ready, opened) = mpsc::sync_channel(1);
+        let (inbox, events) = mpsc::channel();
         let thread = std::thread::Builder::new()
-            .name("convex-embedded-mobile-storage".to_owned())
-            .spawn(move || {
-                let store = EmbeddedStore::open(&path, &selector_key, &default_identity_key);
-                let store = match store {
-                    Ok(store) => Arc::new(store),
-                    Err(error) => {
-                        ready_tx.send(Err(error)).ok();
-                        return;
+            .name("convex-embedded-mobile-core".to_owned())
+            .spawn(
+                move || match Core::open(&path, &selector_key, &identity_key) {
+                    Ok(core) => {
+                        if ready.send(Ok(())).is_ok() {
+                            Runner::new(core, events).serve();
+                        }
                     }
-                };
-                if ready_tx.send(Ok(Arc::clone(&store))).is_err() {
-                    return;
-                }
-                store.maintenance().serve(&jobs_rx);
-            })
+                    Err(error) => {
+                        ready.send(Err(error)).ok();
+                    }
+                },
+            )
             .map_err(|error| {
-                BridgeError::Host(format!("failed to spawn storage thread: {error}"))
+                BridgeError::Host(format!("failed to start the core thread: {error}"))
             })?;
-        let store = ready_rx
+        opened
             .recv()
-            .map_err(|_| BridgeError::Closed("storage thread terminated during open".to_owned()))?
-            .map_err(BridgeError::from)?;
+            .map_err(|_| BridgeError::Closed("the core thread ended during open".to_owned()))??;
         Ok(Self {
-            jobs: Mutex::new(Some(storage::Jobs::new(jobs_tx, Arc::clone(&store)))),
-            store,
-            remote: Mutex::new(None),
+            inbox,
             thread: Mutex::new(Some(thread)),
         })
     }
 
-    pub(crate) fn clock_read(&self) -> BridgeResult<f64> {
-        self.now(&mut |store| Ok(store.clock().read()?))
+    fn send(&self, event: Event) -> Result<(), Failure> {
+        self.inbox.send(event).map_err(|_| closed())
     }
 
-    /// The reply to one encoded call, waited for on this thread: a sync call answered here, a
-    /// lane call by its store job, or the replication client's.
+    fn input(&self, input: CoreInput, answer: Settle<CoreAnswer>) {
+        self.send(Event::Input {
+            input,
+            answer: Some(Once::new(answer, || Err(closed()))),
+        })
+        .ok();
+    }
+
+    fn give(&self, input: CoreInput, settle: Settle<()>) {
+        settle(self.send(Event::Input {
+            input,
+            answer: None,
+        }));
+    }
+
     pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
-        let (tx, rx) = mpsc::sync_channel(1);
+        let (sent, answer) = mpsc::sync_channel(1);
         self.post(
             request,
             Answer::new(Box::new(move |reply| {
-                tx.send(reply).ok();
+                sent.send(reply).ok();
             })),
         );
-        rx.recv().unwrap_or_else(|_| Answer::closed())
+        answer.recv().unwrap_or_else(|_| Answer::closed())
     }
 
-    /// Answers one encoded call through `answer`: a sync call on this thread, a lane call by its
-    /// store job on the storage thread, and a remote call by the replication driver's thread.
     pub(crate) fn post(&self, request: &[u8], answer: Answer) {
         match binding::route(request) {
-            Some(Mode::Lane) => self.lane(request, answer),
-            Some(Mode::Behind) => {
-                let jobs = lock(&self.jobs).clone();
-                let mut reply = None;
-                if let Some(jobs) = jobs {
-                    jobs.behind(&mut |store| reply = Some(binding::run(store, request).join()));
-                }
-                match reply {
-                    Some(reply) => {
-                        answer.send(reply);
-                        self.owed();
-                    }
-                    None => self.lane(request, answer),
-                }
-            }
-            Some(Mode::Sync) => {
-                answer.send(binding::run(&self.store, request).join());
-                self.owed();
-            }
             Some(Mode::Remote) => match binding::RemoteCall::decode(request) {
                 Ok(call) => call.answer(self, Box::new(move |reply| answer.send(reply.join()))),
                 Err(refusal) => answer.send(Reply::refused(refusal)),
             },
+            Some(_) => {
+                self.send(Event::Call {
+                    request: request.to_vec(),
+                    answer,
+                })
+                .ok();
+            }
             None => answer.send(Reply::refused(binding::Refusal::operation())),
         }
     }
 
-    /// Posts `request` as a store job behind every job posted before it, which sends its reply
-    /// to `answer`.
-    fn lane(&self, request: &[u8], answer: Answer) {
-        let request = request.to_vec();
-        let job: Job = Box::new(move |store| answer.send(binding::run(store, &request).join()));
-        if let Some(jobs) = lock(&self.jobs).as_ref() {
-            // A job the closed thread hands back is dropped, and its answer with it.
-            jobs.send(job).ok();
-        }
+    pub(crate) fn clock_read(&self) -> BridgeResult<f64> {
+        binding::read_store_clock_read(&self.call(&binding::store_clock_read())).map_err(host_error)
     }
 
-    /// Posts the step a call answered on this thread owes, if it committed here.
-    fn owed(&self) {
-        if let Some(jobs) = lock(&self.jobs).as_ref() {
-            // A step the closed thread hands back is dropped; the next call answers the close.
-            jobs.owed().ok();
-        }
-    }
-
-    /// Runs `work` on this thread under the store's lock, as a sync call is answered.
-    fn now<T>(&self, work: &mut dyn FnMut(&EmbeddedStore) -> BridgeResult<T>) -> BridgeResult<T> {
-        let mut answer = None;
-        self.store.job(&mut |store| answer = Some(work(store)))?;
-        answer.unwrap_or_else(|| Err(BridgeError::Closed("store job did not run".to_owned())))
-    }
-
-    /// The bytes the file `key` names, or `None` when the store holds none.
     pub(crate) fn body(&self, key: &str) -> BridgeResult<Option<Body>> {
-        self.now(&mut |store| {
-            let Some(metadata) = store.file().read(key)? else {
-                return Ok(None);
-            };
-            let body = store.file().body(&metadata.sha256)?;
-            Ok(body.map(|body| Body {
-                content: body.content,
-                size: body.size,
-            }))
+        let Some(metadata) =
+            binding::read_store_file_read(&self.call(&binding::store_file_read(key)))
+                .map_err(host_error)?
+        else {
+            return Ok(None);
+        };
+        let body =
+            binding::read_store_file_body(&self.call(&binding::store_file_body(&metadata.sha256)))
+                .map_err(host_error)?;
+        body.map(|body| {
+            Ok(Body {
+                content: crate::content_id(body.content)?,
+                size: crate::content_id(body.size)?,
+            })
         })
+        .transpose()
     }
 
-    /// Reads chunk `index` of the content `content` names into `out`, in place after
-    /// [`storage::CHUNK_ROOM`] bytes, on this thread under the store's lock; `false` past its
-    /// last, or once its bytes are gone.
     pub(crate) fn chunk(&self, content: u64, index: u32, out: &mut Vec<u8>) -> BridgeResult<bool> {
-        out.clear();
-        self.now(&mut |store| {
-            Ok(store
-                .file()
-                .read_chunk(content, index, out, &mut |out, _| {
-                    out.resize(storage::CHUNK_ROOM, 0);
-                })?)
+        let (sent, answered) = mpsc::sync_channel(1);
+        self.send(Event::Chunk {
+            content,
+            index,
+            out: std::mem::take(out),
+            answer: Once::new(
+                Box::new(move |answer| {
+                    sent.send(answer).ok();
+                }),
+                || Err(closed()),
+            ),
         })
+        .map_err(host_error)?;
+        let (read, bytes) = answered
+            .recv()
+            .map_err(|_| host_error(closed()))?
+            .map_err(host_error)?;
+        *out = bytes;
+        Ok(read)
     }
 
-    /// Hands every chunk of `body` to `visit` in order, a chunk under the store's lock at a time,
-    /// each read into one buffer the chunks share, answering whether they were all there: a file
-    /// deleted between two chunks reads as absent.
     pub(crate) fn chunks(&self, body: Body, visit: &mut dyn FnMut(&[u8])) -> BridgeResult<bool> {
         let mut out = Vec::new();
-        let mut read = 0u64;
-        let mut index = 0u32;
+        let mut read = 0;
+        let mut index = 0;
         while self.chunk(body.content, index, &mut out)? {
             let chunk = &out[storage::CHUNK_ROOM..];
             read += chunk.len() as u64;
@@ -280,16 +158,13 @@ impl StoreHost {
         Ok(read == body.size)
     }
 
-    /// Appends one piece a transfer received to the stage `stage` names, on this thread under the
-    /// store's lock.
     pub(crate) fn append(&self, stage: u64, piece: &[u8]) -> BridgeResult<()> {
-        self.now(&mut |store| Ok(store.stage().append(stage, piece)?))
+        let stage = i64::try_from(stage)
+            .map_err(|_| BridgeError::Protocol("the file stage is outside i64".to_owned()))?;
+        binding::read_store_file_append(&self.call(&binding::store_file_append(stage, piece)))
+            .map_err(host_error)
     }
 
-    /// Writes the bytes of the file `key` names to `path`, answering whether the store holds them.
-    /// Each chunk is read and written under the store's lock and no longer, so store jobs run
-    /// between them. The file appears whole or not at all: it is written beside `path` and
-    /// renamed into place.
     pub(crate) fn export(&self, key: &str, path: &str) -> BridgeResult<bool> {
         let Some(body) = self.body(key)? else {
             return Ok(false);
@@ -317,82 +192,135 @@ impl StoreHost {
         Ok(true)
     }
 
-    /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit,
-    /// and answers whether it still reads them: the frame's one copy from the device, with no call
-    /// encoded around it. Only the platform socket's own reader thread calls it, which then reads
-    /// its next frame, so a slow driver leaves frames in the TCP connection.
-    pub(crate) fn frame(&self, socket: u32, message: String) -> BridgeResult<bool> {
-        let remote = self
-            .remote()
-            .map_err(|Failure(message)| BridgeError::Host(message))?;
-        let (taken, answer) = mpsc::sync_channel(1);
-        remote.frame(
+    pub(crate) fn frame(&self, socket: u32, text: String) -> BridgeResult<bool> {
+        let (sent, answer) = mpsc::sync_channel(1);
+        self.send(Event::Frame {
             socket,
-            message,
-            Box::new(move |was| {
-                taken.send(was).ok();
-            }),
-        );
+            text,
+            taken: Once::new(
+                Box::new(move |taken| {
+                    sent.send(taken).ok();
+                }),
+                || false,
+            ),
+        })
+        .map_err(host_error)?;
         Ok(answer.recv().unwrap_or(false))
     }
 
-    fn remote(&self) -> Result<binding::Resident, Failure> {
-        lock(&self.remote)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| Failure("remote client is not started".to_owned()))
-    }
-
-    fn start(&self, options: RemoteOptions) -> Result<(), Failure> {
-        let mut remote = lock(&self.remote);
-        if remote.is_some() {
-            return Err(Failure("remote client is already started".to_owned()));
-        }
-        let jobs = lock(&self.jobs)
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| Failure("store is closed".to_owned()))?;
-        let config = remote::RemoteConfig::try_from(options)?;
-        let (resident, performer) = binding::Resident::open(
-            config,
-            binding::LaneStore::from(jobs),
-            binding::Delivery::Poll,
-        );
-        std::thread::Builder::new()
-            .name("convex-embedded-mobile-remote".to_owned())
-            .spawn(move || performer.serve())
-            .map_err(|error| Failure(format!("failed to spawn the remote thread: {error}")))?;
-        *remote = Some(resident);
-        Ok(())
-    }
-
-    /// Closes the client, waiting on this thread for the driver to end: its last effects go
-    /// through it.
-    fn stop(&self) -> Result<(), Failure> {
-        let remote = lock(&self.remote).clone();
-        let Some(remote) = remote else {
+    fn close(&self) -> BridgeResult<()> {
+        let Some(thread) = lock(&self.thread).take() else {
             return Ok(());
         };
-        let (closed, answer) = mpsc::sync_channel(1);
-        remote.close(Box::new(move |result| {
-            closed.send(result).ok();
-        }));
-        let closed = answer.recv().unwrap_or(Ok(()));
-        lock(&self.remote).take();
-        closed
+        let (stopped, stop) = mpsc::sync_channel(1);
+        binding::Remote::remote_close(
+            self,
+            Box::new(move |result| {
+                stopped.send(result).ok();
+            }),
+        );
+        let remote = stop.recv().unwrap_or_else(|_| Err(closed()));
+        let (sent, answer) = mpsc::sync_channel(1);
+        self.send(Event::Close(Once::new(
+            Box::new(move |result| {
+                sent.send(result).ok();
+            }),
+            || Err(closed()),
+        )))
+        .ok();
+        let closed = answer.recv().unwrap_or_else(|_| Err(closed()));
+        thread.join().ok();
+        closed.and(remote).map_err(host_error)
+    }
+}
+
+impl binding::Remote for StoreHost {
+    fn remote_start(&self, options: RemoteOptions, settle: Settle<()>) {
+        self.input(CoreInput::Start { call: 0, options }, done(settle));
     }
 
-    fn close(&self) -> BridgeResult<()> {
-        let remote_result = self
-            .stop()
-            .map_err(|Failure(message)| BridgeError::Host(message));
-        let jobs = lock(&self.jobs).take();
-        let thread = lock(&self.thread).take();
-        if let (Some(jobs), Some(thread)) = (jobs, thread) {
-            binding::close(jobs, thread)?;
-        }
-        remote_result
+    fn remote_close(&self, settle: Settle<()>) {
+        self.input(CoreInput::Stop { call: 0 }, done(settle));
     }
+
+    fn remote_pull(&self, local_progress: bool, settle: Settle<Tick>) {
+        self.input(
+            CoreInput::Pull {
+                call: 0,
+                local_progress,
+            },
+            Box::new(move |answer| {
+                settle(match answer {
+                    Ok(CoreAnswer::Tick { tick }) => Ok(tick),
+                    Ok(_) => Err(unexpected()),
+                    Err(failure) => Err(failure),
+                });
+            }),
+        );
+    }
+
+    fn remote_identity(&self, settle: Settle<binding::RemoteIdentity>) {
+        self.input(
+            CoreInput::Identity { call: 0 },
+            Box::new(move |answer| {
+                settle(match answer {
+                    Ok(CoreAnswer::Identity { identity }) => Ok(identity),
+                    Ok(_) => Err(unexpected()),
+                    Err(failure) => Err(failure),
+                });
+            }),
+        );
+    }
+
+    fn remote_scope_write(&self, scope: binding::Scope, settle: Settle<()>) {
+        self.input(CoreInput::Scope { call: 0, scope }, done(settle));
+    }
+
+    fn remote_next(&self, settle: Settle<Vec<binding::HostRequest>>) {
+        self.send(Event::Next(Once::new(settle, || Err(closed()))))
+            .ok();
+    }
+
+    fn remote_answer(&self, id: u32, bytes: Vec<u8>, settle: Settle<()>) {
+        settle(self.send(Event::Reply { id, bytes }));
+    }
+
+    fn remote_frame(&self, socket: u32, text: String, settle: Settle<bool>) {
+        self.send(Event::Frame {
+            socket,
+            text,
+            taken: Once::new(Box::new(move |taken| settle(Ok(taken))), || false),
+        })
+        .ok();
+    }
+
+    fn remote_closed(&self, socket: u32, reason: String, settle: Settle<()>) {
+        self.give(CoreInput::Closed { socket, reason }, settle);
+    }
+
+    fn remote_retry(&self, settle: Settle<()>) {
+        self.give(CoreInput::Retry, settle);
+    }
+
+    fn remote_network(&self, online: bool, settle: Settle<()>) {
+        self.give(CoreInput::Network { online }, settle);
+    }
+}
+
+fn done(settle: Settle<()>) -> Settle<CoreAnswer> {
+    Box::new(move |answer| {
+        settle(match answer {
+            Ok(CoreAnswer::Done) => Ok(()),
+            Ok(_) => Err(unexpected()),
+            Err(failure) => Err(failure),
+        });
+    })
+}
+
+#[cold]
+#[inline(never)]
+fn host_error(Failure(message): Failure) -> BridgeError {
+    BridgeError::Encoded(message)
 }
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
@@ -405,11 +333,11 @@ fn stores() -> &'static Mutex<HashMap<u64, Arc<StoreHost>>> {
 pub(crate) fn open(
     path: String,
     selector_key: Option<String>,
-    default_identity_key: Option<String>,
+    identity_key: Option<String>,
 ) -> BridgeResult<u64> {
     let selector_key = selector_key.unwrap_or_default();
-    let default_identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
-    let host = Arc::new(StoreHost::open(path, selector_key, default_identity_key)?);
+    let identity_key = identity_key.unwrap_or_else(|| selector_key.clone());
+    let host = Arc::new(StoreHost::open(path, selector_key, identity_key)?);
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     if handle == 0 {
         return Err(BridgeError::Host(
@@ -427,8 +355,6 @@ pub(crate) fn read(handle: u64) -> BridgeResult<Arc<StoreHost>> {
         .ok_or_else(|| BridgeError::Closed(format!("unknown or closed store handle {handle}")))
 }
 
-/// The store stays reachable until its client's close ends: that close waits on the socket,
-/// whose frames and host answers arrive through the handle.
 pub(crate) fn close(handle: u64) -> BridgeResult<()> {
     let host = read(handle)?;
     let closed = host.close();

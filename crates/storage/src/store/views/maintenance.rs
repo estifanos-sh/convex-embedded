@@ -1,12 +1,6 @@
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::mpsc::{Receiver, TryRecvError};
-
 use super::scoped;
 use crate::driver::FRAME;
-use crate::store::{EmbeddedStore, StorageError};
-
-/// One job a native host's store thread runs against the store.
-pub type StoreJob = Box<dyn FnOnce(&EmbeddedStore) + Send>;
+use crate::store::StorageError;
 
 scoped! { Maintenance }
 
@@ -82,40 +76,6 @@ impl Maintenance<'_> {
             remaining: remaining + u64::from(cleaning) * frames,
             next: driver.wake(lsm::Wake::Commit)?.unwrap_or(0),
         })
-    }
-
-    /// A native host's store thread: runs `jobs` in order until every sender is gone, each under
-    /// the serving lock ([`crate::Jobs::behind`]), and while none is queued runs the steps an idle
-    /// wake asks for, checking the queue after each, so a job waits behind at most one step. A
-    /// failed step ends nothing here; the next job answers the store's error. A job or step that
-    /// panics ends the instance and the thread serves on, so every later job answers
-    /// [`StorageError::Ended`] instead of waiting on a dead thread.
-    pub fn serve(&self, jobs: &Receiver<StoreJob>) {
-        loop {
-            let job = match jobs.try_recv() {
-                Ok(job) => job,
-                Err(TryRecvError::Disconnected) => return,
-                Err(TryRecvError::Empty) => {
-                    let stepped = catch_unwind(AssertUnwindSafe(|| self.idle().unwrap_or(false)))
-                        .unwrap_or_else(|panic| {
-                            self.store.panicked(&*panic);
-                            false
-                        });
-                    if stepped {
-                        continue;
-                    }
-                    match jobs.recv() {
-                        Ok(job) => job,
-                        Err(_) => return,
-                    }
-                }
-            };
-            if let Err(panic) =
-                catch_unwind(AssertUnwindSafe(|| self.store.posted.run(job, self.store)))
-            {
-                self.store.panicked(&*panic);
-            }
-        }
     }
 
     /// What a host whose queue of store jobs just drained runs: one step when the machine asks

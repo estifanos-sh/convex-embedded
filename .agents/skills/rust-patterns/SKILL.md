@@ -97,8 +97,8 @@ names its continuation (`rows.rs`'s `Then`, `feeds.rs`'s `Step`) and its answer 
 
 **Enforced**: `no-core-async` (ast-grep: `async`, `.await`), `crates/remote/clippy.toml` (locks,
 channels, `park`, `sleep`, thread spawning and `join`) and `deny.toml` (`cargo deny check bans`:
-executor and channel crates). The driver's one wait, `RemoteStore::run` (a store job the binding
-answers over a channel), is a review invariant until the driver runs on the store's thread.
+executor and channel crates). `RemoteStore::run` reaches the store directly on the core's owning
+thread (`crates/device/src/direct.rs`); no adapter posts it to another thread or waits for it.
 
 ## 4. Errors: one type per crate, built cold
 

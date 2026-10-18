@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 binding = { workspace = true }
+device = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }

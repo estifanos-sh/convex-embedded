@@ -34,6 +34,11 @@ interface Answer {
   reject(error: unknown): void;
 }
 
+type Asked = Extract<CoreInput, { call: number }>;
+type Request = {
+  [Kind in Asked["kind"]]: Omit<Extract<Asked, { kind: Kind }>, "call">;
+}[Asked["kind"]];
+
 /** Where the running replication client's end goes: closed, or the error it ended with. */
 interface Ending {
   resolve(): void;
@@ -59,7 +64,7 @@ export class Loop implements Transport {
   private readonly channel = new MessageChannel();
   private ending: Ending | undefined;
   /** The frames given and not yet taken, oldest first: each answered once the client takes it. */
-  private frames: Array<(taken: boolean) => void> = [];
+  private frames = new Set<(taken: boolean) => void>();
   private running: Promise<void> = Promise.resolve();
 
   constructor(
@@ -95,10 +100,10 @@ export class Loop implements Transport {
   }
 
   /** One of the client's calls, under a number of its own: the core's answer, once it settles. */
-  ask(input: (call: number) => CoreInput): Promise<CoreAnswer> {
+  ask(request: Request): Promise<CoreAnswer> {
     if (this.state.kind === "closed") return Promise.reject(this.state.error);
     const call = ++this.calls;
-    const given = input(call);
+    const given: Asked = { ...request, call };
     if (given.kind === "start") {
       if (this.ending !== undefined)
         return Promise.reject(
@@ -128,7 +133,7 @@ export class Loop implements Transport {
   frame(socket: number, text: string): Promise<boolean> {
     if (!this.reading) return Promise.resolve(false);
     return new Promise((resolve) => {
-      this.frames.push(resolve);
+      this.frames.add(resolve);
       this.give({ kind: "frame", socket, text });
     });
   }
@@ -190,9 +195,14 @@ export class Loop implements Transport {
       case "send":
         void this.send(effect.socket, effect.message);
         return;
-      case "taken":
-        this.frames.shift()?.(true);
+      case "taken": {
+        const taken = this.frames.values().next().value;
+        if (taken !== undefined) {
+          this.frames.delete(taken);
+          taken(true);
+        }
         return;
+      }
       case "close":
         void this.host.close(effect.socket).catch(() => undefined);
         return;
@@ -291,7 +301,7 @@ export class Loop implements Transport {
   private release(): void {
     this.ending = undefined;
     const frames = this.frames;
-    this.frames = [];
+    this.frames = new Set();
     for (const taken of frames) taken(false);
   }
 }

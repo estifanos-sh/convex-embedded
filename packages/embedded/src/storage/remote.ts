@@ -7,28 +7,28 @@ export class CoreRemote implements NativeRemote {
   constructor(private readonly loop: Loop) {}
 
   async start(options: RemoteOptions): Promise<void> {
-    await this.loop.ask((call) => ({ kind: "start", call, options }));
+    await this.loop.ask({ kind: "start", options });
   }
 
   /** Stops the client, answering once it has ended. */
   async close(): Promise<void> {
-    await this.loop.ask((call) => ({ kind: "stop", call }));
+    await this.loop.ask({ kind: "stop" });
   }
 
   async pull(localProgress: boolean): Promise<Tick> {
-    const answer = await this.loop.ask((call) => ({ kind: "pull", call, localProgress }));
+    const answer = await this.loop.ask({ kind: "pull", localProgress });
     if (answer.kind !== "tick") throw unexpected();
     return answer.tick;
   }
 
   async identity(): Promise<RemoteIdentity> {
-    const answer = await this.loop.ask((call) => ({ kind: "identity", call }));
+    const answer = await this.loop.ask({ kind: "identity" });
     if (answer.kind !== "identity") throw unexpected();
     return answer.identity;
   }
 
   async scopeWrite(scope: Scope): Promise<void> {
-    await this.loop.ask((call) => ({ kind: "scope", call, scope }));
+    await this.loop.ask({ kind: "scope", scope });
   }
 
   async next(): Promise<HostRequest[]> {

@@ -1654,6 +1654,7 @@ name = "mobile"
 version = "0.0.0"
 dependencies = [
  "binding",
+ "device",
  "jni",
  "remote",
  "storage",

@@ -28,9 +28,7 @@ pub use lsm::STEP;
 pub use store::views::fields::Fields;
 pub use store::views::file::CHUNK_ROOM;
 pub use store::walk;
-pub use store::{
-    EmbeddedStore, FieldAt, Jobs, MaintenanceStep, MaintenanceWake, Post, Samples, StoreJob,
-};
+pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples};
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,

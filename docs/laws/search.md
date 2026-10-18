@@ -46,17 +46,12 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   starts over on the new ranking, and one that has runs again (`Disclosure.stale`), answering
   nothing. A mutation cannot run twice, so it holds the store's gate from its run's start to its finish
   (`store.run`, `crates/storage/src/store/run.rs`; the gate is
-  `crates/storage/src/store/views/gate.rs`). Its start is taken behind every job already posted (on
-  a native host on the calling thread when none is queued or running, under the serving lock every
-  store job runs under, `storage::Jobs::behind`, else as a store job, so the calling thread never
-  waits on a job the store thread is running; in the browser at once on the worker's one thread,
-  which runs every store call and every job) and before its handler's first read, since its reads
-  and writes answer on the calling thread from the last commit and what the run staged, and a job
-  still running would land between them and its commit. Every job the replication client posts (a
-  pulled page, a settlement, a file it installs) that finds the gate held waits behind the run, in
-  order, and the run's finish, whether it committed or failed, posts them back to the thread that
-  serves the store, never running one on the caller's: so no replication job runs between a run's
-  start and its finish. Every
+  `crates/storage/src/store/views/gate.rs`). Its start, every read and write, and its finish run
+  on the core's one owning thread, behind the calls that reached that thread before them. While
+  the gate is held, replication inputs wait in the core's queue, in order, and maintenance
+  waits for the run's finish. A finish that committed or failed releases the gate and asks the
+  host for another exchange, which then takes those inputs: no replication work runs between
+  a mutation's start and finish. Every
   other write to a table runs in the runner's queue behind the mutation. Nothing but the mutation's own staged writes, which its search reads from
   the start, changes a table under it; a commit that writes no table (a receipt, a cached result,
   a leader fence) moves the version, and the chunk ranks again and finds its rows standing. So a

@@ -193,9 +193,10 @@ last commits' wakes owe (`maintenance.due`), else the one an idle wake asks for,
 when one ran, which its host continues on an event of its own (a message on its loop's channel,
 `storage/loop.ts`), so the calls queued meanwhile run between steps. Every call the host makes asks
 for that turn, so a commit's step (a run's finish commits on the calling thread) runs behind the
-call that committed. The mobile library's store thread runs its steps itself between jobs, checking
-its queue after each, and posts the step a call answered on the calling thread owes as a store job
-(`storage::Jobs::owed`). No host paces maintenance by a timer. Only a log past
+call that committed. The mobile library's core thread checks its input queue before every
+continuation and waits on that queue only once the core answers `Idle`. While a mutation holds
+the gate the core runs neither replication inputs nor maintenance; the call that finishes the
+run asks for the next turn. No host paces maintenance by a timer. Only a log past
 its backlog, or a close, calls for a fold: an idle wake runs work already under way or called for
 and never creates any. A live log holding less than a step of zeros past its last frame calls for
 more: the next step writes a step of them (one write, under the state lock, so no frame lands

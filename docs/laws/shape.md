@@ -29,11 +29,10 @@ reads the row it stands on, checks the row it leaves against the table's validat
 document bounds, measures and stages it, and authors the commit, its push and its receipt. Nothing
 on the handler's side copies, validates or encodes a written row again. The replication client
 crosses it too: its calls (`remote.pull`, `remote.identity`, `remote.scopeWrite`, `remote.close`)
-are answered from the driver's own thread through the reply each host already settles later (the
-addon's ticket, the browser module's pending token, the mobile bridge's `cem_call`), and the
-driver's effects reach the host as its host calls (`connect`, `send`, `close`, `auth`, `upload`,
-`download`, `notify`, `backoff`, `synced`), each answered back through the binding, never waited for
-(`crates/binding/src/resident.rs`).
+are inputs of the device core, which runs the driver on its store's owning thread. The core's
+encoded effects reach the host through `exchange`; mobile's performer translates them to its
+platform calls (`crates/mobile/src/runner.rs`), and each completion returns as an input. There
+is no separate replication actor or store-job bridge.
 
 The device pack's shim (`src/device`, run by QuickJS-ng, `crates/script`) is Convex's runtime, not
 a design of ours: a handler's `ctx` is built as Convex's `convex/server` builds it, each member one
@@ -46,9 +45,9 @@ The replication driver and the crates it stands on keep no `async`, executor, ch
 thread (sans-IO §2.7): a wait is a named state of an explicit `enum` its input ends. Held by
 `.ast-grep/rules/no-core-async.yml` (`async`, `.await`), `crates/remote/clippy.toml`
 (`disallowed-types` and `disallowed-methods`: locks, `Condvar`, channels, `park`, `sleep`, thread
-spawning and `join`) and `deny.toml` (channel and executor crates), each **enforced**. Until the
-driver runs on the store's own thread, its one wait is `RemoteStore::run`, a store job the binding
-answers over a channel, held as a review invariant.
+spawning and `join`) and `deny.toml` (channel and executor crates), each **enforced**. The
+driver's `RemoteStore::run` is a direct call on that thread (`crates/device/src/direct.rs`),
+which crosses no channel and waits on no other thread.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
 returns a registered thing to export — `replicated.query(def)`, `replicated.mutation(def)`. A
