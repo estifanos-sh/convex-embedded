@@ -1020,7 +1020,7 @@ impl Txn<'_> {
         let mut deleted = Vec::new();
         for mut row in std::mem::take(&mut run.rows) {
             let runtime = self.store().runtime(&row.table)?;
-            if row.fresh {
+            if row.fresh && !run.device {
                 built.batch.fresh_ids.push(RowKey {
                     table: row.table.clone(),
                     document_id: row.id.clone(),
