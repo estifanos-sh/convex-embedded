@@ -48,6 +48,8 @@ the table: an old answer is counted as stale; a wrong-kind answer to a live oper
 protocol violation, `EMBEDDED_INVARIANT`, and cannot consume that wait.
 Exhausting the identifier representation refuses further operations with `EMBEDDED_INVARIANT`,
 never wraps to an earlier id.
+Live sockets stay in that same operation table until the link goes down or ends; a socket event
+must name a socket before it can advance the link's state.
 
 The device pack's shim (`src/device`, run by QuickJS-ng, `crates/script`) is Convex's runtime, not
 a design of ours: a handler's `ctx` is built as Convex's `convex/server` builds it, each member one

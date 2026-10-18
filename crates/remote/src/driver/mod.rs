@@ -447,15 +447,23 @@ impl RemoteDriver {
     fn take(&mut self, input: Input, tick: &mut RemoteTick) -> RemoteResult<()> {
         match input {
             Input::Call { call, command } => self.call(call, command, tick)?,
-            Input::Connected { socket, result } => match self.session.connected(socket, result) {
-                Some(true) => {
-                    tick.connected = Some(true);
-                    tick.reconnected = true;
+            Input::Connected { socket, result } => {
+                if !self.session.ops.socket(socket)? {
+                    return Ok(());
                 }
-                Some(false) => tick.connected = Some(false),
-                None => {}
-            },
+                match self.session.connected(socket, result) {
+                    Some(true) => {
+                        tick.connected = Some(true);
+                        tick.reconnected = true;
+                    }
+                    Some(false) => tick.connected = Some(false),
+                    None => {}
+                }
+            }
             Input::Frame { socket, text } => {
+                if !self.session.ops.socket(socket)? {
+                    return Ok(());
+                }
                 if self.outbox.credit == Some(socket) {
                     self.outbox.credit = None;
                 }
@@ -466,6 +474,9 @@ impl RemoteDriver {
                 }
             }
             Input::Closed { socket, reason } => {
+                if !self.session.ops.socket(socket)? {
+                    return Ok(());
+                }
                 if self.session.closed(socket, reason) {
                     tick.connected = Some(false);
                 }
@@ -482,7 +493,7 @@ impl RemoteDriver {
                             ))),
                         ),
                     },
-                    Some(Host::Post | Host::Fetch | Host::Notify) | None => {}
+                    Some(Host::Socket | Host::Post | Host::Fetch | Host::Notify) | None => {}
                 }
             }
             Input::Uploaded { op, result } => {

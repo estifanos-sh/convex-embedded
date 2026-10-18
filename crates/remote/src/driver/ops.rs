@@ -29,6 +29,7 @@ pub(crate) enum Waiter {
 /// What a host operation's completion continues.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Host {
+    Socket,
     /// The token the next connection authenticates with.
     Link,
     /// The token the host's identity call `call` authenticates with.
@@ -104,7 +105,7 @@ impl Ops {
     }
 
     /// A fresh id, for a socket or a host operation.
-    pub(crate) fn mint(&mut self) -> RemoteResult<OpId> {
+    fn mint(&mut self) -> RemoteResult<OpId> {
         let next = self.minted.checked_add(1).ok_or_else(exhausted)?;
         self.minted = next;
         Ok(next)
@@ -115,6 +116,17 @@ impl Ops {
         let op = self.mint()?;
         self.host.insert(op, host);
         Ok(op)
+    }
+
+    pub(crate) fn socket(&mut self, op: OpId) -> RemoteResult<bool> {
+        match self.host.get(&op) {
+            Some(Host::Socket) => Ok(true),
+            Some(_) => Err(wrong_kind()),
+            None => {
+                self.stale = self.stale.saturating_add(1);
+                Ok(false)
+            }
+        }
     }
 
     /// What `op`'s completion continues, once: `None` counts it stale.

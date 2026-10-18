@@ -256,7 +256,7 @@ impl Session {
     }
 
     fn connect(&mut self) -> RemoteResult<()> {
-        let socket = self.ops.mint()?;
+        let socket = self.ops.issue(Host::Socket)?;
         self.decoder.reset();
         self.effects.push(Effect::Connect {
             socket,
@@ -339,6 +339,11 @@ impl Session {
 
     /// The session's socket is gone: it waits for the clock, or for the network.
     fn down(&mut self, reason: String) {
+        match self.link {
+            Link::Open { socket } | Link::Connecting { socket } => self.ops.abandon(socket),
+            Link::Token { op } => self.ops.abandon(op),
+            Link::Down(_) | Link::Ended => {}
+        }
         self.last_close_reason = reason;
         self.decoder.reset();
         self.link = Link::Down(if self.network {
@@ -381,6 +386,7 @@ impl Session {
     pub(crate) fn end(&mut self) {
         match self.link {
             Link::Open { socket } | Link::Connecting { socket } => {
+                self.ops.abandon(socket);
                 self.effects.push(Effect::Close { socket });
             }
             Link::Token { op } => self.ops.abandon(op),
