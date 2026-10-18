@@ -33,8 +33,6 @@ mod range;
 mod ranged;
 mod segment;
 mod version;
-#[cfg(target_arch = "wasm32")]
-mod wasm;
 
 pub use checksum::of as checksum;
 pub use engine::{Admit, Batch, Engine, Options, Order, Row, Step, Transaction, STEP};

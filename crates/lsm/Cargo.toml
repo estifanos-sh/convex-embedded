@@ -11,8 +11,6 @@ workspace = true
 
 [lib]
 doctest = false
-# The browser bench loads the engine as its own WASM module.
-crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 thiserror = { workspace = true }
@@ -24,3 +22,8 @@ libc = { workspace = true }
 
 [dev-dependencies]
 heap = { workspace = true }
+
+[[example]]
+name = "browser"
+path = "examples/browser/main.rs"
+crate-type = ["cdylib"]

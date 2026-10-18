@@ -410,6 +410,9 @@ const wasm = (names: boolean, heap: boolean): string => {
   const artifact = join(output, "index.wasm");
   place(join(target, `wasm32-wasip1/${name}/node.wasm`), artifact);
   wasmOpt(artifact, names);
+  const module = new WebAssembly.Module(readFileSync(artifact));
+  const bench = WebAssembly.Module.exports(module).filter(({ name }) => name.startsWith("lsm_"));
+  if (bench.length > 0) fail("the shipped browser module exports the LSM benchmark ABI");
   // The files the store keeps beside its storage path, which the worker opens before it
   // instantiates the module: the engine's pool of manifest, logs and segments.
   const files = ["", ...Array.from({ length: POOL - 1 }, (_, at) => `-${at + 1}`)];
@@ -430,7 +433,10 @@ const lsm = (): string => {
       "rustc",
       "-p",
       "lsm",
-      ...LIBRARY,
+      "--example",
+      "browser",
+      "--verbose",
+      "--crate-type",
       "cdylib",
       "--profile",
       name,
@@ -451,9 +457,9 @@ const lsm = (): string => {
   delete settings.strip;
   // The root is one of the profile's overridden packages, which cargo builds by its override and
   // strips of debuginfo alone; no other one is in its graph.
-  verify(log, "lsm", "lsm", { ...settings, ...overrides.lsm }, "optimize_for_size");
+  verify(log, "lsm", "browser", { ...settings, ...overrides.lsm }, "optimize_for_size");
   const artifact = join(PACKAGE, "dist/lsm/lsm.wasm");
-  place(join(target, `wasm32-unknown-unknown/${name}/lsm.wasm`), artifact);
+  place(join(target, `wasm32-unknown-unknown/${name}/examples/browser.wasm`), artifact);
   wasmOpt(artifact);
   return artifact;
 };

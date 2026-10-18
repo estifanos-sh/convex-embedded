@@ -1,13 +1,11 @@
-//! The browser entry: a C ABI over one engine on a pool of OPFS sync access handles the worker
+//! The bench's C ABI over one engine on a pool of OPFS sync access handles the worker
 //! opened before instantiating the module. Results land in one buffer the worker reads through
 //! `lsm_result`; every call answers 0 or a negative code.
 
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::frame::{length, take};
-use crate::range::Layer;
-use crate::{Engine, Error, File, Next, Options, Order, PoolIo, Wake};
+use lsm::{Engine, Error, File, Next, Options, Order, PoolIo, Wake};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -116,7 +114,9 @@ fn code(error: &Error) -> i32 {
     }
 }
 
-fn with(work: impl FnOnce(&Arc<Engine>, &mut Vec<u8>) -> Result<(), Error>) -> i32 {
+type Work<'a> = dyn FnMut(&Arc<Engine>, &mut Vec<u8>) -> Result<(), Error> + 'a;
+
+fn with(work: &mut Work<'_>) -> i32 {
     let mut entry = ENTRY.lock().unwrap_or_else(PoisonError::into_inner);
     let Entry { engine, result } = &mut *entry;
     let Some(engine) = engine.as_ref() else {
@@ -206,9 +206,8 @@ pub(crate) extern "C" fn lsm_open(slots: u32, backlog: f64, cache: f64) -> i32 {
     }
 }
 
-/// Commits a batch encoded as a log frame's payload through a transaction, as the store stages
-/// every write, then runs the step its wake asks for, as a host that runs its store's jobs on the
-/// calling thread does.
+/// The benchmark request carries operations as `[kind u8][key length u32][key]` and, for a
+/// write, `[value length u32][value]`; lengths are little endian, not the engine's log encoding.
 ///
 /// # Safety
 /// `pointer` is valid for `length` bytes.
@@ -216,7 +215,7 @@ pub(crate) extern "C" fn lsm_open(slots: u32, backlog: f64, cache: f64) -> i32 {
 pub(crate) unsafe extern "C" fn lsm_commit(pointer: *const u8, length: usize, durable: u32) -> i32 {
     // SAFETY: the caller's contract.
     let mut payload = unsafe { bytes(pointer, length) };
-    with(|engine, _| {
+    with(&mut |engine, _| {
         let mut transaction = engine.transaction();
         while let Some((&kind, rest)) = payload.split_first() {
             let (key, rest) = take(rest)?;
@@ -247,8 +246,8 @@ pub(crate) unsafe extern "C" fn lsm_read(pointer: *const u8, length: usize) -> i
     // SAFETY: the caller's contract.
     let key = unsafe { bytes(pointer, length) };
     let mut absent = false;
-    let answered = with(|engine, result| {
-        absent = !engine.read_with(key, crate::Admit::Cache, &mut |value| {
+    let answered = with(&mut |engine, result| {
+        absent = !engine.snapshot()?.read_with(key, &mut |value| {
             result.extend_from_slice(value);
         })?;
         Ok(())
@@ -276,7 +275,7 @@ pub(crate) unsafe extern "C" fn lsm_scan(
 ) -> i32 {
     // SAFETY: the caller's contract.
     let (lower, upper) = unsafe { (bytes(lower, lower_length), bytes(upper, upper_length)) };
-    with(|engine, result| {
+    with(&mut |engine, result| {
         let upper = if upper.is_empty() {
             Bound::Unbounded
         } else {
@@ -287,28 +286,24 @@ pub(crate) unsafe extern "C" fn lsm_scan(
         } else {
             Order::Desc
         };
-        engine
-            .pin()?
-            .visit_over(
-                &Layer::default(),
-                (Bound::Included(lower), upper),
-                order,
-                limit as usize,
-                crate::Admit::Cache,
-                &mut |key, value| {
-                    result.extend_from_slice(&length(key.len()).to_le_bytes());
-                    result.extend_from_slice(key);
-                    result.extend_from_slice(&length(value.len()).to_le_bytes());
-                    result.extend_from_slice(value);
-                },
-            )
-            .map(drop)
+        engine.snapshot()?.visit(
+            Bound::Included(lower),
+            upper,
+            order,
+            limit as usize,
+            &mut |key, value| {
+                result.extend_from_slice(&length(key.len()).to_le_bytes());
+                result.extend_from_slice(key);
+                result.extend_from_slice(&length(value.len()).to_le_bytes());
+                result.extend_from_slice(value);
+            },
+        )
     })
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn lsm_flush() -> i32 {
-    with(|engine, _| engine.flush())
+    with(&mut |engine, _| engine.flush())
 }
 
 /// Runs the one maintenance step the machine asks for after a commit (`idle` 0) or once the host's
@@ -317,7 +312,7 @@ pub(crate) extern "C" fn lsm_flush() -> i32 {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn lsm_step(idle: u32) -> i32 {
     let mut stepped = false;
-    let answered = with(|engine, _| {
+    let answered = with(&mut |engine, _| {
         let maintenance = engine.maintenance();
         let wake = if idle == 0 { Wake::Commit } else { Wake::Idle };
         if let Next::Step { budget } = maintenance.wake(wake)? {
@@ -335,7 +330,31 @@ pub(crate) extern "C" fn lsm_step(idle: u32) -> i32 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn lsm_close() -> i32 {
-    let closed = with(|engine, _| engine.close());
+    let closed = with(&mut |engine, _| engine.close());
     ENTRY.lock().unwrap_or_else(PoisonError::into_inner).engine = None;
     closed
+}
+
+fn take(bytes: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    let size = bytes.get(..4).ok_or_else(truncated)?;
+    let size = usize::try_from(u32::from_le_bytes(
+        size.try_into().map_err(|_| truncated())?,
+    ))
+    .map_err(|_| truncated())?;
+    let end = 4usize.checked_add(size).ok_or_else(truncated)?;
+    let field = bytes.get(4..end).ok_or_else(truncated)?;
+    Ok((field, &bytes[end..]))
+}
+
+fn length(size: usize) -> u32 {
+    u32::try_from(size).unwrap_or(u32::MAX)
+}
+
+#[cold]
+#[inline(never)]
+fn truncated() -> Error {
+    Error::Corrupt {
+        what: "benchmark request",
+        detail: "truncated field".to_owned(),
+    }
 }
