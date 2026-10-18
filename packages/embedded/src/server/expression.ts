@@ -1,11 +1,17 @@
-import { CommitTsPlaceholder, jsonToConvex, type JSONValue, type Value } from "convex/values";
+import {
+  CommitTsPlaceholder,
+  jsonToConvex,
+  type JSONValue,
+  type Value as ConvexValue,
+} from "convex/values";
 
 import { base64 } from "../lib/base64";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { record } from "../lib/record";
 import { LIMITS } from "../lib/limits";
+import { Value } from "../runtime/value";
 
-type Maybe = Value | undefined;
+type Maybe = ConvexValue | undefined;
 type Comparison = "$eq" | "$neq" | "$lt" | "$lte" | "$gt" | "$gte";
 type Arithmetic = "$add" | "$sub" | "$mul" | "$div" | "$mod";
 
@@ -150,7 +156,7 @@ function evaluate(node: Node, doc: Record<string, unknown>): Maybe {
     case "literal":
       return node.value;
     case "compare": {
-      const order = compare(evaluate(node.left, doc), evaluate(node.right, doc));
+      const order = Value.compare(evaluate(node.left, doc), evaluate(node.right, doc));
       switch (node.op) {
         case "$eq":
           return order === 0;
@@ -206,7 +212,7 @@ function plain(value: unknown): Record<string, unknown> | undefined {
   return record(value);
 }
 
-function arithmetic(op: Arithmetic, left: Maybe, right: Maybe): Value {
+function arithmetic(op: Arithmetic, left: Maybe, right: Maybe): ConvexValue {
   const verb = ARITHMETIC[op] ?? "";
   if (typeof left === "bigint" && typeof right === "bigint") {
     const result = integers(op, left, right);
@@ -271,97 +277,11 @@ function typeName(value: Maybe): string {
   return "Object";
 }
 
-function rank(value: Value): number {
-  if (value === null) return 1;
-  if (typeof value === "bigint" || value instanceof CommitTsPlaceholder) return 2;
-  if (typeof value === "number") return 3;
-  if (typeof value === "boolean") return 4;
-  if (typeof value === "string") return 5;
-  if (value instanceof ArrayBuffer) return 6;
-  if (Array.isArray(value)) return 7;
-  return 10;
-}
-
-const view = new DataView(new ArrayBuffer(8));
-
-/** The bits IEEE total order compares a float by, every NaN the one a value encodes. */
-function totalBits(value: number): bigint {
-  if (Number.isNaN(value)) return 0xfff8_0000_0000_0000n;
-  view.setFloat64(0, value);
-  const bits = view.getBigUint64(0);
-  return bits & 0x8000_0000_0000_0000n
-    ? ~bits & 0xffff_ffff_ffff_ffffn
-    : bits | 0x8000_0000_0000_0000n;
-}
-
-function sign(order: number | bigint): number {
-  return order < 0 ? -1 : order > 0 ? 1 : 0;
-}
-
-/** Two strings in UTF-8 byte order, which is code point order. */
-function compareText(left: string, right: string): number {
-  let at = 0;
-  for (;;) {
-    const l = left.codePointAt(at);
-    const r = right.codePointAt(at);
-    if (l === undefined || r === undefined)
-      return sign((l === undefined ? 0 : 1) - (r === undefined ? 0 : 1));
-    if (l !== r) return sign(l - r);
-    at += l > 0xffff ? 2 : 1;
-  }
-}
-
-/** The order an index sorts values in (convex-backend `value/src/sorting.rs`). */
-function compare(left: Maybe, right: Maybe): number {
-  if (left === undefined || right === undefined)
-    return sign((left === undefined ? 0 : 1) - (right === undefined ? 0 : 1));
-  const ranks = rank(left) - rank(right);
-  if (ranks !== 0) return sign(ranks);
-  if (left instanceof CommitTsPlaceholder || right instanceof CommitTsPlaceholder) {
-    const key = (value: Value): [bigint, number] =>
-      value instanceof CommitTsPlaceholder ? [MAX_INT64, 0] : [value as bigint, 1];
-    const [l, lr] = key(left);
-    const [r, rr] = key(right);
-    return l !== r ? sign(l - r) : sign(lr - rr);
-  }
-  if (typeof left === "bigint" && typeof right === "bigint") return sign(left - right);
-  if (typeof left === "number" && typeof right === "number")
-    return sign(totalBits(left) - totalBits(right));
-  if (typeof left === "boolean" && typeof right === "boolean")
-    return sign(Number(left) - Number(right));
-  if (typeof left === "string" && typeof right === "string") return compareText(left, right);
-  if (left instanceof ArrayBuffer && right instanceof ArrayBuffer) {
-    const l = new Uint8Array(left);
-    const r = new Uint8Array(right);
-    for (let at = 0; at < Math.min(l.length, r.length); at++) {
-      const order = (l[at] ?? 0) - (r[at] ?? 0);
-      if (order !== 0) return sign(order);
-    }
-    return sign(l.length - r.length);
-  }
-  if (Array.isArray(left) && Array.isArray(right)) {
-    for (let at = 0; at < Math.min(left.length, right.length); at++) {
-      const order = compare(left[at], right[at]);
-      if (order !== 0) return order;
-    }
-    return sign(left.length - right.length);
-  }
-  const l = entries(left);
-  const r = entries(right);
-  for (let at = 0; at < Math.min(l.length, r.length); at++) {
-    const [lk, lv] = l[at] ?? ["", null];
-    const [rk, rv] = r[at] ?? ["", null];
-    const order = compareText(lk, rk) || compare(lv, rv);
-    if (order !== 0) return order;
-  }
-  return sign(l.length - r.length);
-}
-
 /** An object's fields in UTF-8 order of their names, as Convex holds them. */
-function entries(value: Value): [string, Value][] {
+function entries(value: ConvexValue): [string, ConvexValue][] {
   return Object.entries(record(value) ?? {})
-    .filter((entry): entry is [string, Value] => entry[1] !== undefined)
-    .sort(([left], [right]) => compareText(left, right));
+    .filter((entry): entry is [string, ConvexValue] => entry[1] !== undefined)
+    .sort(([left], [right]) => Value.compare(left, right));
 }
 
 /** A value as convex-backend's `Display` writes it into a refusal. */

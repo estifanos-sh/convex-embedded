@@ -3,7 +3,6 @@ import { commitTsPlaceholder } from "../lib/commit";
 import { record } from "../lib/record";
 import {
   CommitTsPlaceholder,
-  compareValues,
   convexToJson,
   jsonToConvex,
   type JSONValue,
@@ -263,20 +262,15 @@ export class Value {
   }
 
   /**
-   * Whether `compare` finds `a` and `b` equal, walking both only as far as their first difference
-   * and copying neither.
+   * Whether `a` and `b` are one value, walking both only as far as their first difference and
+   * copying neither. A pending commit timestamp equals only another, as convex-backend's
+   * `PendingValue` does, though {@link compare} orders it as the largest integer.
    */
   static equal(a: unknown, b: unknown): boolean {
     if (a === b) return a !== 0 || Object.is(a, b);
     if (typeof a !== "object" || typeof b !== "object" || a === null || b === null)
       return typeof a === "number" && Number.isNaN(a) && Value.compare(a, b) === 0;
-    if (
-      a === commitTsPlaceholder ||
-      b === commitTsPlaceholder ||
-      pendingColumn(a) !== undefined ||
-      pendingColumn(b) !== undefined
-    )
-      return Value.compare(a, b) === 0;
+    if (pending(a) || pending(b)) return pending(a) && pending(b);
     if (a instanceof ArrayBuffer || b instanceof ArrayBuffer) {
       if (!(a instanceof ArrayBuffer && b instanceof ArrayBuffer)) return false;
       if (a.byteLength !== b.byteLength) return false;
@@ -303,21 +297,54 @@ export class Value {
     return keys === 0;
   }
 
-  /** Convex's ordering, with a pending commit timestamp placed at the top of the int64 range. */
+  /**
+   * The order an index sorts values in, convex-backend's (`crates/value/src/sorting.rs`, `Ord for
+   * ConvexValue`, which it holds equal to its sort keys), and so the store's keys and `.filter`'s:
+   * a missing value, null, integers, floats in IEEE total order, booleans, strings by their UTF-8
+   * bytes, bytes, arrays and objects element by element, a prefix first. A pending commit
+   * timestamp is the largest integer, as the backend's pre-commit view holds it
+   * (`crates/value/src/pending.rs`, `MAX_COMMIT_TS`), and every NaN the one a stored value holds.
+   */
   static compare(a: unknown, b: unknown): number {
-    const held = (value: unknown) => value as ConvexValue | undefined;
-    const aPending = a === commitTsPlaceholder || pendingColumn(a) !== undefined;
-    const bPending = b === commitTsPlaceholder || pendingColumn(b) !== undefined;
-    if (aPending) {
-      if (bPending) return 0;
-      if (b === MAX_INT64) return -1;
-      return compareValues(MAX_INT64, held(b));
+    const ranks = rank(a) - rank(b);
+    if (ranks !== 0) return ranks < 0 ? -1 : 1;
+    if (typeof a === "number" && typeof b === "number") return float(a, b);
+    if (typeof a === "string" && typeof b === "string") return text(a, b);
+    if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+    if (a instanceof ArrayBuffer && b instanceof ArrayBuffer) {
+      const left = new Uint8Array(a);
+      const right = new Uint8Array(b);
+      const length = Math.min(left.length, right.length);
+      for (let at = 0; at < length; at += 1) {
+        const order = (left[at] ?? 0) - (right[at] ?? 0);
+        if (order !== 0) return order < 0 ? -1 : 1;
+      }
+      return Math.sign(left.length - right.length);
     }
-    if (bPending) {
-      if (a === MAX_INT64) return 1;
-      return compareValues(held(a), MAX_INT64);
+    if (Array.isArray(a) && Array.isArray(b)) {
+      const length = Math.min(a.length, b.length);
+      for (let at = 0; at < length; at += 1) {
+        const order = Value.compare(a[at], b[at]);
+        if (order !== 0) return order;
+      }
+      return Math.sign(a.length - b.length);
     }
-    return compareValues(held(a), held(b));
+    if (rank(a) === 2) {
+      const left = typeof a === "bigint" ? a : MAX_INT64;
+      const right = typeof b === "bigint" ? b : MAX_INT64;
+      return left < right ? -1 : left > right ? 1 : 0;
+    }
+    const left = entries(a);
+    const right = entries(b);
+    if (left === undefined || right === undefined) return 0;
+    const length = Math.min(left.length, right.length);
+    for (let at = 0; at < length; at += 1) {
+      const [leftKey, leftValue] = left[at] ?? ["", null];
+      const [rightKey, rightValue] = right[at] ?? ["", null];
+      const order = text(leftKey, rightKey) || Value.compare(leftValue, rightValue);
+      if (order !== 0) return order;
+    }
+    return Math.sign(left.length - right.length);
   }
 
   /** The value as a plain object, or `undefined` for anything with another prototype. */
@@ -616,6 +643,69 @@ class Walk {
     Object.freeze(value);
     return bytes;
   }
+}
+
+function pending(value: unknown): boolean {
+  return value === commitTsPlaceholder || pendingColumn(value) !== undefined;
+}
+
+/** A value's place among Convex's types, as convex-backend's `type_tag` numbers them. */
+function rank(value: unknown): number {
+  switch (typeof value) {
+    case "undefined":
+      return 0;
+    case "bigint":
+      return 2;
+    case "number":
+      return 3;
+    case "boolean":
+      return 4;
+    case "string":
+      return 5;
+  }
+  if (value === null) return 1;
+  if (pending(value)) return 2;
+  if (value instanceof ArrayBuffer) return 6;
+  if (Array.isArray(value)) return 7;
+  return 10;
+}
+
+/** IEEE total order, -0 below 0, with every NaN the positive one the codec writes. */
+function float(a: number, b: number): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  if (a === b) return Object.is(a, b) ? 0 : Object.is(a, -0) ? -1 : 1;
+  return Number.isNaN(a) ? (Number.isNaN(b) ? 0 : 1) : -1;
+}
+
+/**
+ * Two strings in UTF-8 byte order, which is code point order. Code units order as code points
+ * except where a surrogate meets U+E000..U+FFFF, so `utf8` lifts surrogates above that range.
+ */
+function text(a: string, b: string): number {
+  const length = Math.min(a.length, b.length);
+  for (let at = 0; at < length; at += 1) {
+    const left = a.charCodeAt(at);
+    const right = b.charCodeAt(at);
+    if (left !== right) return utf8(left) < utf8(right) ? -1 : 1;
+  }
+  return Math.sign(a.length - b.length);
+}
+
+function utf8(unit: number): number {
+  return unit < 0xd800 ? unit : unit < 0xe000 ? unit + 0x2000 : unit - 0x800;
+}
+
+/** An object's fields but absent ones, in the order of their names. */
+function entries(value: unknown): [string, unknown][] | undefined {
+  const fields = record(value);
+  if (fields === undefined) return undefined;
+  const out: [string, unknown][] = [];
+  for (const key of Object.keys(fields)) {
+    const entry = fields[key];
+    if (entry !== undefined) out.push([key, entry]);
+  }
+  return out.sort(([left], [right]) => text(left, right));
 }
 
 /**

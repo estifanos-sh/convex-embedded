@@ -1,3 +1,5 @@
+import { CommitTsPlaceholder } from "convex/values";
+
 import { Hasher } from "../lib/digest";
 import { Domain } from "../lib/domain";
 import { hostedError } from "../lib/error";
@@ -23,7 +25,7 @@ const MASK = 0xffffffffffffffffn;
 
 /**
  * Index sort keys: a tuple of Convex values encoded so that comparing the bytes orders the tuples
- * exactly as Convex's index does (`compareValues`, and the backend's `values_to_bytes`). A string
+ * exactly as Convex's index does (`Value.compare`, and the backend's `values_to_bytes`). A string
  * or bytes element escapes `0x00` as `0x00 0xff` and ends at `0x00`, below every tag, so a tuple
  * sorts before any tuple it prefixes. The id closes every key as a string, as the backend's
  * `IndexKey::to_bytes` writes it (`ConvexValue::String` of the encoded id): within one table every
@@ -84,9 +86,9 @@ export class IndexKey {
   #value(value: unknown): void {
     if (value === undefined) this.#bytes.push(TAG.undefined);
     else if (value === null) this.#bytes.push(TAG.null);
-    else if (typeof value === "bigint") {
+    else if (typeof value === "bigint" || value instanceof CommitTsPlaceholder) {
       this.#bytes.push(TAG.int64);
-      this.#word((BigInt.asUintN(64, value) ^ SIGN) & MASK);
+      this.#word(typeof value === "bigint" ? (BigInt.asUintN(64, value) ^ SIGN) & MASK : MASK);
     } else if (typeof value === "number") this.#float(value);
     else if (typeof value === "boolean") this.#bytes.push(TAG.boolean, value ? 1 : 0);
     else if (typeof value === "string") {
@@ -114,21 +116,19 @@ export class IndexKey {
   }
 
   /**
-   * A float as Convex orders it: a negative NaN below every number, a positive NaN above, each
-   * among its kind by its raw bits, and every other number (with -0 below 0) by value.
+   * A float in IEEE total order (-0 below 0), as `Value.compare` orders it: every NaN is the
+   * positive one the codec writes, above every number.
    */
   #float(value: number): void {
+    if (Number.isNaN(value)) {
+      this.#bytes.push(TAG.float64, 2);
+      return;
+    }
     const view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, value);
     const bits = view.getBigUint64(0);
-    const negative = (bits & SIGN) !== 0n;
-    if (Number.isNaN(value)) {
-      this.#bytes.push(TAG.float64, negative ? 0 : 2);
-      this.#word(bits);
-      return;
-    }
     this.#bytes.push(TAG.float64, 1);
-    this.#word(negative ? ~bits & MASK : bits ^ SIGN);
+    this.#word((bits & SIGN) !== 0n ? ~bits & MASK : bits ^ SIGN);
   }
 
   #word(word: bigint): void {

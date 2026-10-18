@@ -368,8 +368,9 @@ fn type_name(value: Option<&Value>) -> &'static str {
 
 /// The order an index sorts values in (convex-backend `value/src/sorting.rs`): a missing value
 /// first, then null, integers, floats (IEEE total order), booleans, strings and bytes bytewise,
-/// arrays and objects element by element, a shorter prefix first. A pending commit timestamp
-/// sorts just below the largest integer, as the runtime orders it.
+/// arrays and objects element by element, a shorter prefix first. A pending commit timestamp is
+/// the largest integer, as convex-backend's pre-commit view holds it (`value/src/pending.rs`,
+/// `MAX_COMMIT_TS`) and the store keys it.
 #[must_use]
 pub fn compare(left: Option<&Value>, right: Option<&Value>) -> Ordering {
     match (left, right) {
@@ -397,8 +398,8 @@ fn order(left: &Value, right: &Value) -> Ordering {
     match (left, right) {
         (Value::Int64(l), Value::Int64(r)) => l.cmp(r),
         (Value::CommitTs, Value::CommitTs) => Ordering::Equal,
-        (Value::CommitTs, Value::Int64(r)) => (i64::MAX, 0).cmp(&(*r, 1)),
-        (Value::Int64(l), Value::CommitTs) => (*l, 1).cmp(&(i64::MAX, 0)),
+        (Value::CommitTs, Value::Int64(r)) => i64::MAX.cmp(r),
+        (Value::Int64(l), Value::CommitTs) => l.cmp(&i64::MAX),
         (Value::Float64(l), Value::Float64(r)) => l.total_cmp(r),
         (Value::Boolean(l), Value::Boolean(r)) => l.cmp(r),
         (Value::String(l), Value::String(r)) => l.as_bytes().cmp(r.as_bytes()),
