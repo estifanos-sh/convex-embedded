@@ -10,7 +10,6 @@ mod ffi;
 mod host;
 #[cfg(target_os = "android")]
 mod jni;
-mod remote;
 mod rows;
 
 pub use ffi::{
@@ -100,8 +99,8 @@ pub(crate) fn file_chunk(
     host::read(handle)?.chunk(content_id(content)?, index, out)
 }
 
-pub(crate) fn frame(handle: u64, message: String) -> BridgeResult<bool> {
-    host::read(handle)?.frame(message)
+pub(crate) fn frame(handle: u64, socket: u32, message: String) -> BridgeResult<bool> {
+    host::read(handle)?.frame(socket, message)
 }
 
 pub(crate) fn file_append(handle: u64, stage: i64, piece: &[u8]) -> BridgeResult<()> {

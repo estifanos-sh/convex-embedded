@@ -134,8 +134,8 @@ export class NativeStore implements StoreBinding {
   readonly leader: StoreBinding["leader"];
   /**
    * Where a host that drives the replication client's socket itself (a worker host's remote)
-   * hands it the socket's frames, closes and wakes. A close and a wake go one at a time, in the
-   * order they happened, since the addon answers its calls concurrently.
+   * hands it the socket's frames, closes and the clock's retries. A close and a retry go one at a
+   * time, in the order they happened, since the addon answers its calls concurrently.
    */
   readonly remoteIngress: RemoteTransportIngress;
   /** Runs the replication actor on the caller's turns, for an artifact whose actor has no thread. */
@@ -335,16 +335,17 @@ export class NativeStore implements StoreBinding {
     };
     this.remote = {
       start: async (options) => {
-        // An open socket and its timers are held from outside the garbage collector, so its
+        // An open socket and its clock are held from outside the garbage collector, so its
         // ingress reaches the client weakly, for the reason the addon's host function does.
         const held = new WeakRef(remote);
         const socket =
           options.transport === undefined
             ? new SocketTransport(
                 {
-                  frame: async (message) => (await held.deref()?.frame(message)) ?? false,
-                  closed: async (reason) => held.deref()?.closed(reason),
-                  wake: async () => held.deref()?.wake(),
+                  frame: async (socket, message) =>
+                    (await held.deref()?.frame(socket, message)) ?? false,
+                  closed: async (socket, reason) => held.deref()?.closed(socket, reason),
+                  retry: async () => held.deref()?.retry(),
                 },
                 this.file,
                 this.transfer,
@@ -361,19 +362,13 @@ export class NativeStore implements StoreBinding {
           ...(options.convexClientHeader === undefined
             ? {}
             : { convexClientHeader: options.convexClientHeader }),
-          ...(options.receiveTimeoutMs === undefined
-            ? {}
-            : { receiveTimeoutMs: options.receiveTimeoutMs }),
-          ...(options.operationTimeoutMs === undefined
-            ? {}
-            : { operationTimeoutMs: options.operationTimeoutMs }),
           ...(options.auth === undefined ? {} : { auth: true }),
         });
       },
       close: async () => {
         await remote.close();
         this.host.stop();
-        await this.socket?.close();
+        this.socket?.stop();
         this.socket = undefined;
       },
       pull: async (localProgress) => decodeTick(await remote.pull(localProgress)),
@@ -382,7 +377,7 @@ export class NativeStore implements StoreBinding {
         return { ...accepted, identity: decodeIdentity(accepted.identity) };
       },
       scope: { write: async (scope) => remote.scopeWrite(encodeScope(scope)) },
-      online: async () => remote.online(),
+      network: async (online) => remote.network(online),
       token: { read: () => this.host.token },
     };
     this.leader = { fence: native.fence() };
@@ -390,9 +385,9 @@ export class NativeStore implements StoreBinding {
       this.ingressTail = this.ingressTail.then(call).catch(() => undefined);
     };
     this.remoteIngress = {
-      frame: (message) => remote.frame(message),
-      closed: (reason) => deliver(() => remote.closed(reason)),
-      wake: () => deliver(() => remote.wake()),
+      frame: (socket, message) => remote.frame(socket, message),
+      closed: (socket, reason) => deliver(() => remote.closed(socket, reason)),
+      retry: () => deliver(() => remote.retry()),
       settled: () => this.ingressTail,
     };
   }

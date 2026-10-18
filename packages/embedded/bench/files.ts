@@ -79,9 +79,10 @@ type Report =
  *    a transfer. The report's `flow` gives the POST's time, the longest stretch of it in which the
  *    first device showed no new keystroke (`gapMs`), and each keystroke's delivery to it. The
  *    moment that POST answers, before the device has the answer, its network goes down, so
- *    binding the file the POST stored fails, and it comes back once the device reported that
- *    failure: the retry binds the same file, so the device posts its bytes once and the
- *    deployment stores no second copy (the Durable law).
+ *    binding the file the POST stored waits for the deployment, and it comes back once the
+ *    device reported it offline: the binding goes again on the new session and binds the same
+ *    file, so the device posts its bytes once and the deployment stores no second copy (the
+ *    Durable law).
  *
  * Every write applies: the deployment holds every row, each naming a file whose bytes it holds
  * and whose digest is the one its device stored. Every device lists the deployment's rows with
@@ -110,12 +111,8 @@ export class FilesCheck {
           tripped += 1;
           if (tripped > 1) return;
           replica.network.cut();
-          await Promise.race([
-            replica.replication((state) => state.status === "offline"),
-            new Promise((resolve) => setTimeout(resolve, settleMs)),
-          ]);
           void Promise.race([
-            replica.replication((state) => state.status === "error"),
+            replica.replication((state) => state.status === "offline"),
             new Promise((resolve) => setTimeout(resolve, settleMs)),
           ]).then(() => replica.network.raise());
         },

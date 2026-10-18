@@ -13,7 +13,7 @@ export class Outage implements Dialer {
     public down: boolean,
   ) {}
 
-  dial(url: string, headers: Record<string, string>, events: LineEvents): Line {
+  dial(socket: number, url: string, headers: Record<string, string>, events: LineEvents): Line {
     if (this.down) {
       queueMicrotask(() => events.gone("the network is down"));
       return { send: () => {}, close: () => {} };
@@ -24,7 +24,7 @@ export class Outage implements Dialer {
       line.close();
       events.gone("the network is down");
     };
-    const line = this.dialer.dial(url, headers, {
+    const line = this.dialer.dial(socket, url, headers, {
       open: () => events.open(),
       message: (text) => events.message(text),
       gone: (reason) => {

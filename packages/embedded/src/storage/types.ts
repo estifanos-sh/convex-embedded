@@ -576,10 +576,10 @@ export interface RemoteSurface {
   identity(): Promise<RemoteIdentity>;
   scope: { write(scope: RemoteScope): Promise<void> };
   /**
-   * The host's network came up: a connect the session waits to retry is attempted at once, as
-   * Convex's client does on the browser's `online` event.
+   * The host's network went up or down. Up ends every wait on the reconnect clock at once, as
+   * Convex's client reconnects on the browser's `online` event.
    */
-  online(): Promise<void>;
+  network(online: boolean): Promise<void>;
   /**
    * The token the client's provider last handed the running session, `null` before it hands one
    * or once the session stops. It is held in memory alone: no store record or log carries it.
@@ -593,11 +593,15 @@ export interface DeploymentSurface {
 }
 
 export interface RemoteTransportIngress {
-  closed(reason: string): void;
-  /** Queues a frame now; resolves once the actor took it, `false` once the actor has ended. */
-  frame(message: string): Promise<boolean>;
-  wake(): void;
-  /** Resolves once every `closed` and `wake` given so far reached the actor, in order. */
+  closed(socket: number, reason: string): void;
+  /**
+   * Queues a frame of `socket` now; resolves once the driver took it on its credit, `false` once
+   * it has ended.
+   */
+  frame(socket: number, message: string): Promise<boolean>;
+  /** The reconnect clock fired. */
+  retry(): void;
+  /** Resolves once every `closed` and `retry` given so far reached the driver, in order. */
   settled(): Promise<void>;
 }
 
@@ -661,7 +665,8 @@ export interface RemoteTick {
   planMs: number;
   pageWriteMs: number;
   /** Milliseconds the turn parked on the deployment: a new subscription's first result or an upload round trip. */
-  hostedWaitMs: number;
+  /** Completions the driver dropped as stale since it opened. */
+  stale: number;
   /** The diagnostics the latest turn reported: the connection is held in error while not zero. */
   pullDiagnostics: number;
   pending?: RemotePending;
@@ -743,23 +748,27 @@ export interface RemoteStartOptions {
   moduleGraphHash: string;
   notify?: (tick: RemoteTick) => void;
   storeChanged?: () => void;
-  operationTimeoutMs?: number;
   contractId: string;
-  receiveTimeoutMs?: number;
   schemaHash: string;
   transport?: RemoteTransportHost;
   url: string;
 }
 
+/**
+ * The driver's effects as a host performs them: its socket, numbered by the driver so an event of
+ * one it let go is told from its successor's; its transfers; and the reconnect clock.
+ */
 export interface RemoteTransportHost {
-  armWake(args: { delayMs: number }): void;
-  close(): Promise<void>;
-  connect(args: { url: string; convexClientHeader: string }): Promise<void>;
-  monotonicMs(): number;
-  nowMs(): number;
-  runStoreJob(): void;
-  send(args: { message: string }): Promise<void>;
-  sleep(args: { timeoutMs: number }): Promise<void>;
+  close(args: { socket: number }): Promise<void>;
+  connect(args: { socket: number; url: string; convexClientHeader: string }): Promise<void>;
+  send(args: { socket: number; message: string }): Promise<void>;
+  /**
+   * A wait on the reconnect clock began: arm Convex's reconnect backoff, unless it is armed, and
+   * answer `retry` on the ingress when it fires.
+   */
+  backoff(): void;
+  /** Everything that failed has succeeded since the clock last fired: its failures start over. */
+  synced(): void;
   /**
    * POSTs the `size` bytes the store's `content` holds, read a chunk at a time, to `uploadUrl`,
    * answering the response's status and body.

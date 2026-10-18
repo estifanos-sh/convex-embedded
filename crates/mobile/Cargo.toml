@@ -14,8 +14,6 @@ doctest = false
 
 [dependencies]
 binding = { workspace = true }
-futures-channel = { workspace = true }
-futures-util = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }

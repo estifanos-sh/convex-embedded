@@ -922,7 +922,8 @@ const mergeRace = async (prefix: string): Promise<void> => {
 
 /**
  * Every scale gate, each harness built as the merge race builds it and run in turn: the device
- * store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, and the G9,
+ * store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, the
+ * replication driver's, and the G9,
  * G19, G20 and G21 cost laws. One table; any red gate, or a harness that broke, fails the bench.
  */
 const scaleRace = async (prefix: string): Promise<void> => {
@@ -931,6 +932,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
   await workspace.cargo("-p", "sequence", "--release", "--example", "kinds");
   await workspace.cargo("-p", "sequence", "--release", "--example", "parity");
   await workspace.cargo("-p", "lsm", "--release", "--example", "scale");
+  await workspace.cargo("-p", "remote", "--release", "--example", "driver");
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });
@@ -947,6 +949,7 @@ const scaleRace = async (prefix: string): Promise<void> => {
     ["kinds g20", kinds, ["g20"]],
     ["parity scale", join(examples, "parity"), ["scale", stores]],
     ["lsm scale", join(examples, "scale"), []],
+    ["driver scale", join(examples, "driver"), []],
     // After parity scale, whose traces its overrides gate reads.
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
     ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],

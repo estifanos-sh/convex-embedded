@@ -23,8 +23,6 @@ pub enum RemoteError {
     Protocol(String),
     #[error("storage error: {0}")]
     Storage(#[from] storage::StorageError),
-    #[error("remote operation timed out: {0}")]
-    Timeout(&'static str),
     #[error("transport error: {0}")]
     Transport(String),
 }
@@ -43,7 +41,7 @@ impl RemoteError {
     /// corruption, and lifecycle errors are permanent.
     #[must_use]
     pub fn is_transient(&self) -> bool {
-        matches!(self, RemoteError::Timeout(_) | RemoteError::Transport(_))
+        matches!(self, RemoteError::Transport(_))
             || matches!(self, RemoteError::Storage(error) if error.is_transient())
     }
 
@@ -82,5 +80,38 @@ impl RemoteError {
             other => other.to_string(),
         };
         format!("{}: {}", self.code(), crate::tick::bounded_cause(&message))
+    }
+}
+
+/// How a driver ended: the registered code and the message of the error it returned or the panic
+/// it raised, which every call after the end answers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteExit {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl RemoteExit {
+    /// A panic that ended the driver, with where it was raised when the hook saw it.
+    #[must_use]
+    pub fn panic(payload: &(dyn std::any::Any + Send), location: Option<String>) -> Self {
+        let reason = storage::panic_message(payload).unwrap_or("non-string panic payload");
+        let location = location.map_or_default(|at| format!(" at {at}"));
+        Self {
+            code: "EMBEDDED_REPLICATION",
+            message: format!("remote actor panicked: {reason}{location}"),
+        }
+    }
+}
+
+impl From<&RemoteError> for RemoteExit {
+    fn from(error: &RemoteError) -> Self {
+        Self {
+            code: error.code(),
+            message: match error {
+                RemoteError::Exited(exit) => exit.message.clone(),
+                other => other.to_string(),
+            },
+        }
     }
 }

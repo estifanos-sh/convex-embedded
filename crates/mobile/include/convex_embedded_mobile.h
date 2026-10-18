@@ -33,7 +33,8 @@ typedef void (*CemSettle)(void *context, CemBuffer reply);
 bool cem_call(uint64_t handle, const uint8_t *bytes, uintptr_t len, void *context,
               CemSettle settle);
 
-bool cem_frame(uint64_t handle, const uint8_t *bytes, uintptr_t len, CemBuffer *error);
+bool cem_frame(uint64_t handle, uint32_t socket, const uint8_t *bytes, uintptr_t len,
+               CemBuffer *error);
 
 double cem_clock_read_value(uint64_t handle, CemBuffer *error);
 

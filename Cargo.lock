@@ -160,8 +160,6 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 name = "binding"
 version = "0.0.0"
 dependencies = [
- "futures-channel",
- "futures-util",
  "remote",
  "storage",
  "value",
@@ -1639,8 +1637,6 @@ name = "mobile"
 version = "0.0.0"
 dependencies = [
  "binding",
- "futures-channel",
- "futures-util",
  "jni",
  "remote",
  "storage",
@@ -1734,8 +1730,6 @@ name = "node"
 version = "0.0.0"
 dependencies = [
  "binding",
- "futures-channel",
- "futures-util",
  "heap",
  "napi",
  "napi-build",
@@ -2271,9 +2265,8 @@ name = "remote"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "futures-channel",
- "futures-util",
  "getrandom 0.4.3",
+ "heap",
  "sequence",
  "storage",
  "thiserror 2.0.21",

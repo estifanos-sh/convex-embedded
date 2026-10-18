@@ -1,6 +1,6 @@
 //! The browser module: the call table as the module's own exports, no N-API between. The worker
 //! that instantiates it owns every store it opens: their files are reachable only from that
-//! worker, so each store call answers there, inline, and a replication call the actor answers
+//! worker, so each store call answers there, inline, and a replication call the driver answers
 //! returns a pending token the host queue settles.
 
 #[cfg(feature = "heap")]
@@ -11,8 +11,7 @@ pub(crate) mod resident;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use binding::{Failure, Message, Mode, Reader, Refusal, RemoteCall, Reply};
-use futures_util::FutureExt;
+use binding::{Failure, Mode, Reader, Refusal, RemoteCall, Reply};
 use storage::EmbeddedStore;
 
 use crate::web::host::Queue;
@@ -37,20 +36,6 @@ fn store(handle: u32) -> Result<Arc<Web>, Failure> {
 #[inline(never)]
 fn storage(error: storage::StorageError) -> Failure {
     Failure::from(error)
-}
-
-/// A call answered off the owner: pending under a token until the host queue settles it.
-fn pending<R: Into<Message>>(
-    reply: impl std::future::Future<Output = R> + Send + 'static,
-) -> *mut u8 {
-    let token = Queue::token();
-    remote::executor::spawn(
-        async move {
-            Queue::settled(token, reply.await.into());
-        }
-        .boxed(),
-    );
-    memory::reply(Reply::pending(token))
 }
 
 fn text(reply: &str) -> *mut u8 {
@@ -103,7 +88,6 @@ fn open(request: &[u8]) -> Result<u32, Failure> {
     let web = Arc::new(Web {
         store: Arc::new(store),
         remote: Mutex::new(None),
-        _executor: remote::executor::Lease::new(),
     });
     let mut stores = stores();
     // A closed store's slot is reused, so opening and closing never grows the table.
@@ -137,7 +121,18 @@ pub unsafe extern "C" fn store_call(handle: u32, request: *mut u8, len: usize) -
             memory::reply(reply)
         }
         Some(Mode::Remote) => match RemoteCall::decode(&request) {
-            Ok(call) => pending(async move { call.answer(&*web).await }),
+            Ok(call) => {
+                let (token, settle) = if let Ok(remote) = web.resident() {
+                    remote.pending()
+                } else {
+                    let token = Queue::token();
+                    let settle: Box<dyn FnOnce(binding::Message) + Send> =
+                        Box::new(move |reply| Queue::settled(token, reply));
+                    (token, settle)
+                };
+                call.answer(&*web, settle);
+                memory::reply(Reply::pending(token))
+            }
             Err(refusal) => memory::reply(Reply::refused(refusal)),
         },
         None => memory::reply(Reply::refused(Refusal::operation())),
@@ -163,8 +158,7 @@ fn release(handle: u32, web: &Arc<Web>) {
 /// Closes the store `handle` names. With no replication client it closes here; otherwise the
 /// client closes first, and the store's shutdown checkpoint runs back on this worker.
 ///
-/// The store stays in its slot until the client's close ends: that close waits on the
-/// deployment's answer to what it pushed, whose frames reach the actor only through the handle.
+/// The store stays in its slot until the client's close ends: its last effects go through it.
 #[unsafe(no_mangle)]
 pub extern "C" fn store_close(handle: u32) -> *mut u8 {
     let Ok(web) = store(handle) else {
@@ -174,43 +168,49 @@ pub extern "C" fn store_close(handle: u32) -> *mut u8 {
         release(handle, &web);
         return memory::reply(Reply::done(web.store.close().map_err(storage)));
     };
-    pending(async move {
-        let closed = remote.close().await.map_err(Failure::from);
+    let (token, settle) = remote.pending();
+    remote.close(Box::new(move |closed| {
         web.take();
         release(handle, &web);
-        let (sender, receiver) = futures_channel::oneshot::channel();
         let store = Arc::clone(&web.store);
         Queue::job(Box::new(move || {
-            sender.send(store.close().map_err(storage)).ok();
+            let stored = store.close().map_err(storage);
+            settle(Reply::done(closed.and(stored)).into());
         }));
-        let stored = receiver
-            .await
-            .unwrap_or_else(|_| Err(Failure("storage worker dropped close".to_owned())));
-        Reply::done(closed.and(stored))
-    })
+    }));
+    memory::reply(Reply::pending(token))
 }
 
-/// Runs the replication client of the store `handle` names as a resident actor, answering once
-/// the actor exits.
+/// Answers once the replication client of the store `handle` names has ended, with the error it
+/// ended with.
 #[unsafe(no_mangle)]
 pub extern "C" fn remote_run(handle: u32) -> *mut u8 {
-    match store(handle).and_then(|web| web.resident()?.run()) {
-        Ok(ended) => pending(async move { Reply::done(ended.await.map_err(Failure::from)) }),
+    match store(handle).and_then(|web| web.resident()) {
+        Ok(remote) => {
+            let (token, settle) = remote.pending();
+            remote.run(settle);
+            memory::reply(Reply::pending(token))
+        }
         Err(failure) => memory::reply(Reply::failed(failure)),
     }
 }
 
-/// Offers one socket frame (UTF-8) to the remote actor, answering, once the actor has taken it,
-/// whether it did; `false` is the host's cue to fail its own input.
+/// Offers one frame (UTF-8) of `socket` to the driver, answering, once the driver took it on its
+/// credit, whether it did; `false` is the host's cue to fail its own input.
 ///
-/// The host calls this from the worker the actor's store jobs run on, so it never waits there:
+/// The host calls this from the worker the driver's store jobs run on, so it never waits there:
 /// the frame is queued at once and the answer is a pending reply the worker awaits.
 ///
 /// # Safety
 ///
 /// `frame` and `len` must name a block `binding_alloc` returned, handed over once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn transport_frame(handle: u32, frame: *mut u8, len: usize) -> *mut u8 {
+pub unsafe extern "C" fn transport_frame(
+    handle: u32,
+    socket: u32,
+    frame: *mut u8,
+    len: usize,
+) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let frame = unsafe { memory::request(frame, len) };
     let Ok(remote) = store(handle).and_then(|web| web.resident()) else {
@@ -219,36 +219,40 @@ pub unsafe extern "C" fn transport_frame(handle: u32, frame: *mut u8, len: usize
     let Ok(frame) = String::from_utf8(frame.into_vec()) else {
         return memory::reply(taken(false));
     };
-    let offered = remote.ingress.frame(frame);
-    pending(async move { taken(offered.await) })
+    let (token, settle) = remote.pending();
+    remote.frame(
+        socket,
+        frame,
+        Box::new(move |was| settle(taken(was).into())),
+    );
+    memory::reply(Reply::pending(token))
 }
 
-/// The reply that answers whether the actor took a frame.
+/// The reply that answers whether the driver took a frame.
 fn taken(taken: bool) -> Vec<u8> {
     let mut out = Reply::ok(1);
     out.bool(taken);
     out.finish()
 }
 
-/// Tells the remote actor its socket closed, and why (UTF-8).
+/// Tells the driver its socket `socket` closed, and why (UTF-8).
 ///
 /// # Safety
 ///
 /// `reason` and `len` must name a block `binding_alloc` returned, handed over once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn transport_closed(handle: u32, reason: *mut u8, len: usize) {
+pub unsafe extern "C" fn transport_closed(handle: u32, socket: u32, reason: *mut u8, len: usize) {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let reason = unsafe { memory::request(reason, len) };
     if let Ok(remote) = store(handle).and_then(|web| web.resident()) {
-        remote
-            .ingress
-            .closed(String::from_utf8_lossy(&reason).into_owned());
+        remote.closed(socket, String::from_utf8_lossy(&reason).into_owned());
     }
 }
 
+/// The host's reconnect clock fired.
 #[unsafe(no_mangle)]
-pub extern "C" fn transport_wake(handle: u32) {
+pub extern "C" fn transport_retry(handle: u32) {
     if let Ok(remote) = store(handle).and_then(|web| web.resident()) {
-        remote.ingress.wake();
+        remote.retry();
     }
 }

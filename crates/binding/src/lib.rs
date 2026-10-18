@@ -11,21 +11,13 @@
 
 mod call;
 mod lane;
-mod outbox;
 mod remote;
-#[cfg(not(target_arch = "wasm32"))]
 mod resident;
 mod store;
-mod transport;
-
-use std::future::Future;
 
 pub use call::*;
 pub use lane::LaneStore;
-pub use outbox::Outbox;
-#[cfg(not(target_arch = "wasm32"))]
-pub use resident::Resident;
-pub use transport::{Downloader, Transport, Uploader};
+pub use resident::{Delivery, HostReply, Performer, Resident};
 pub use value::{Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.
@@ -194,22 +186,6 @@ impl Reply {
         out.finish()
     }
 
-    /// The bytes `reply` answers, kept where they lie: the status and length before them are
-    /// drained, so a large answer (a download) is never copied out of its reply.
-    pub fn bytes(mut reply: Vec<u8>) -> Result<Vec<u8>, Failure> {
-        let mut input = Reader::new(&reply);
-        let at = match input.tag(2)? {
-            0 => {
-                let body = input.slice()?;
-                input.finish()?;
-                input.at() - body.len()
-            }
-            _ => return Err(Failure(input.str()?)),
-        };
-        reply.drain(..at);
-        Ok(reply)
-    }
-
     pub fn decode<T>(
         bytes: &[u8],
         read: &mut dyn FnMut(&mut Reader<'_>) -> Result<T, Refusal>,
@@ -222,9 +198,4 @@ impl Reply {
         input.finish()?;
         Ok(value)
     }
-}
-
-/// How the artifact reaches its host: a call it awaits the reply to.
-pub trait HostPort {
-    fn call(&self, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send;
 }

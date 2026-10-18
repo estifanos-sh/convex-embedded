@@ -382,20 +382,19 @@ export class Rust {
     );
   }
 
-  signature(operation: Operation, awaited = false): string {
+  signature(operation: Operation, settled = false): string {
     const args = operation.args
-      .map(([n, e]) => `, ${this.field(n)}: ${awaited ? this.type(e, "'_") : this.parameter(e)[0]}`)
+      .map(([n, e]) => `, ${this.field(n)}: ${settled ? this.type(e, "'_") : this.parameter(e)[0]}`)
       .join("");
-    if (!awaited && Rust.streamed(operation)) {
+    if (!settled && Rust.streamed(operation)) {
       return (
         `fn ${snake(operation.path)}(&self${args}, reply: &mut Vec<u8>) ` +
         "-> Result<bool, Failure>"
       );
     }
     const returns = operation.returns === undefined ? "()" : this.type(operation.returns);
-    let result = `Result<${returns}, Failure>`;
-    if (awaited) result = `impl Future<Output = ${result}> + Send`;
-    return `fn ${snake(operation.path)}(&self${args}) -> ${result}`;
+    if (settled) return `fn ${snake(operation.path)}(&self${args}, settle: Settle<${returns}>)`;
+    return `fn ${snake(operation.path)}(&self${args}) -> Result<${returns}, Failure>`;
   }
 
   /** The expression encoding `result`, the handler's answer, as the reply. */
@@ -500,11 +499,13 @@ export class Rust {
       )
       .join("");
     const answers = variants
-      .map(
-        ([v, op]) =>
-          `            Self::${v}${this.bind(op.args)} => reply_${snake(op.path)}(` +
-          `remote.${snake(op.path)}(${this.names(op.args)}).await),\n`,
-      )
+      .map(([v, op]) => {
+        const names = this.names(op.args);
+        return (
+          `            Self::${v}${this.bind(op.args)} => {\n                remote.${snake(op.path)}(` +
+          `${names}${names ? ", " : ""}Box::new(move |result| {\n                    settle(reply_${snake(op.path)}(result));\n                }));\n            }\n`
+        );
+      })
       .join("");
     const replies = operations
       .map(
@@ -515,7 +516,9 @@ export class Rust {
       )
       .join("");
     return (
-      "/// What answers the remote calls: the replication client, awaited.\n" +
+      "/// One call's answer, settled once, from whichever thread answers it.\n" +
+      "pub type Settle<T> = Box<dyn FnOnce(Result<T, Failure>) + Send>;\n\n" +
+      "/// What answers the remote calls: the replication client, each answer settled once.\n" +
       `pub trait Remote {\n${methods}}\n\n` +
       "/// One call to the replication client, its arguments decoded.\n" +
       `#[derive(Clone, Debug, PartialEq)]\npub enum RemoteCall {\n${declared}}\n\n` +
@@ -526,8 +529,8 @@ export class Rust {
       "        let call = match input.u64()? {\n" +
       `${reads}            _ => return Err(Refusal::operation()),\n        };\n` +
       "        input.finish()?;\n        Ok(call)\n    }\n\n" +
-      "    /// The encoded reply `remote` gives this call, once it settles.\n" +
-      "    pub async fn answer<R: Remote>(self, remote: &R) -> Message {\n" +
+      "    /// Hands `settle` the encoded reply `remote` gives this call, once it settles.\n" +
+      "    pub fn answer<R: Remote>(self, remote: &R, settle: Box<dyn FnOnce(Message) + Send>) {\n" +
       `        match self {\n${answers}        }\n    }\n}\n\n${replies}`
     );
   }
@@ -545,49 +548,31 @@ export class Rust {
   }
 
   host(operations: Operation[]): string {
-    const methods: string[] = [];
     const helpers: string[] = [];
     operations.forEach((op, number) => {
       const name = snake(op.path);
       const params = op.args.map(([n, e]) => `${this.field(n)}: ${this.argument(e)}`).join(", ");
-      const names = op.args.map(([n]) => this.field(n)).join(", ");
       const writes = op.args
         .map(([n, e]) => `    ${this.write(e, (Rust.copied(e) ? "&" : "") + this.field(n))};\n`)
         .join("");
       helpers.push(
-        `fn host_${name}(${params}) -> Vec<u8> {\n` +
+        `/// The host call \`${op.path}\`, encoded.\n#[must_use]\n` +
+          `pub fn host_${name}(${params}) -> Vec<u8> {\n` +
           `    let encode = |out: &mut Writer| {\n        out.u64(${number});\n` +
           `${writes}    };\n` +
           "    let mut size = Writer::measure();\n    encode(&mut size);\n" +
           "    let mut writer = Writer::with_capacity(size.size() + FRAME);\n" +
           "    encode(&mut writer);\n    writer.finish()\n}\n\n",
       );
-      const args = params ? `, ${params}` : "";
       const returns = op.returns === undefined ? "()" : this.type(op.returns);
       const read = op.returns === undefined ? "|_| Ok(())" : `|input| ${this.result(op.returns)}`;
-      const whole =
-        op.returns !== undefined && op.returns.kind === "scalar" && op.returns.name === "bytes";
       helpers.push(
-        whole
-          ? `fn read_${name}(reply: Vec<u8>) -> Result<${returns}, Failure> {\n` +
-              "    Reply::bytes(reply)\n}\n\n"
-          : `fn read_${name}(reply: &[u8]) -> Result<${returns}, Failure> {\n` +
-              `    Reply::decode(reply, &mut ${read})\n}\n\n`,
-      );
-      methods.push(
-        `    pub async fn ${name}(&self${args}) -> Result<${returns}, Failure> {\n` +
-          `        read_${name}(${whole ? "" : "&"}self.port.call(host_${name}(${names}))` +
-          ".await?)\n    }\n",
+        `/// What the host answered its call \`${op.path}\`.\n` +
+          `pub fn read_${name}(reply: &[u8]) -> Result<${returns}, Failure> {\n` +
+          `    Reply::decode(reply, &mut ${read})\n}\n\n`,
       );
     });
-    return (
-      "/// The host's operations, made through its port.\n" +
-      "pub struct Host<P> {\n    pub port: P,\n}\n\n" +
-      "impl<P: HostPort> Host<P> {\n" +
-      methods.join("\n") +
-      "}\n\n" +
-      helpers.join("")
-    );
+    return helpers.join("");
   }
 
   source(): string {
@@ -607,10 +592,9 @@ export class Rust {
       .join("\n");
     return (
       this.header +
-      "use std::collections::BTreeMap;\nuse std::future::Future;\n\n" +
+      "use std::collections::BTreeMap;\n\n" +
       "use crate::FRAME;\n" +
-      "use crate::{Failure, HostPort, Message, Mode, Parts, Reader, Refusal, Reply, Value, " +
-      "Writer};\n\n" +
+      "use crate::{Failure, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
       `${this.store(store)}\n${this.remote(remote)}\n${this.host(binding.host)}`
     );

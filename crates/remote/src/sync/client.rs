@@ -1,6 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
-
-use futures_channel::oneshot;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{
     inbound::{ServerMessage, StateModification},
@@ -24,10 +22,12 @@ struct LocalQuery {
     issued: usize,
 }
 
-/// A mutation sent and not yet answered, kept whole so a new connection can send it again.
-struct Pending {
-    message: ClientMessage,
-    result: oneshot::Sender<FunctionResult>,
+/// A mutation's answer as the deployment gave it: its request id, its result, and the commit
+/// timestamp it named.
+pub struct Answered {
+    pub request_id: SessionRequestSeqNumber,
+    pub result: FunctionResult,
+    pub ts: Option<Timestamp>,
 }
 
 /// The Convex sync protocol as a state machine: it never touches a socket.
@@ -49,10 +49,17 @@ pub struct SyncClient {
     identity_version: IdentityVersion,
     results: QueryResults,
     version: StateVersion,
-    mutations: BTreeMap<SessionRequestSeqNumber, Pending>,
+    /// Each mutation sent and not yet answered, kept whole so a new connection sends it again.
+    mutations: BTreeMap<SessionRequestSeqNumber, ClientMessage>,
     next_request_id: SessionRequestSeqNumber,
     outgoing: VecDeque<ClientMessage>,
     max_observed_timestamp: Option<Timestamp>,
+    /// What the last restart sent again and the deployment has not answered since: Convex's
+    /// `hasSyncedPastLastReconnect` (`requestsOlderThanRestart`,
+    /// `outstandingQueriesOlderThanRestart`, `outstandingAuthOlderThanRestart`).
+    older_queries: BTreeSet<QueryId>,
+    older_mutations: BTreeSet<SessionRequestSeqNumber>,
+    older_auth: bool,
 }
 
 impl Default for SyncClient {
@@ -76,6 +83,9 @@ impl SyncClient {
             next_request_id: 0,
             outgoing: VecDeque::new(),
             max_observed_timestamp: None,
+            older_queries: BTreeSet::new(),
+            older_mutations: BTreeSet::new(),
+            older_auth: false,
         }
     }
 
@@ -171,6 +181,7 @@ impl SyncClient {
         if let Some(key) = self.keys.remove(&id) {
             self.queries.remove(&key);
         }
+        self.older_queries.remove(&id);
         let removed = self.results.remove(id);
         self.modify(QuerySetModification::Remove { query_id: id });
         removed
@@ -186,12 +197,8 @@ impl SyncClient {
         });
     }
 
-    /// Queue a mutation, handing back the request id its response will carry.
-    pub fn mutation_with_request_id(
-        &mut self,
-        path: UdfPath,
-        args: SerializedArgs,
-    ) -> (SessionRequestSeqNumber, oneshot::Receiver<FunctionResult>) {
+    /// Queue a mutation, handing back the request id its answer will carry.
+    pub fn mutation(&mut self, path: UdfPath, args: SerializedArgs) -> SessionRequestSeqNumber {
         let request_id = self.next_request_id;
         self.next_request_id += 1;
         let message = ClientMessage::Mutation {
@@ -199,11 +206,9 @@ impl SyncClient {
             udf_path: path,
             args,
         };
-        let (result, receiver) = oneshot::channel();
         self.outgoing.push_back(message.clone());
-        self.mutations
-            .insert(request_id, Pending { message, result });
-        (request_id, receiver)
+        self.mutations.insert(request_id, message);
+        request_id
     }
 
     /// Queue `token` as the session's identity from the next identity version.
@@ -223,9 +228,13 @@ impl SyncClient {
     pub fn restart(&mut self, token: Option<AuthenticationToken>) {
         self.outgoing.clear();
         self.identity_version = 0;
+        self.older_auth = false;
         if let Some(token) = token.filter(|token| *token != AuthenticationToken::None) {
             self.authenticate(token);
+            self.older_auth = true;
         }
+        self.older_queries = self.keys.keys().copied().collect();
+        self.older_mutations = self.mutations.keys().copied().collect();
         let modifications = self
             .queries
             .values()
@@ -244,11 +253,14 @@ impl SyncClient {
         });
         self.query_set_version = 1;
         self.version = StateVersion::initial();
-        self.outgoing.extend(
-            self.mutations
-                .values()
-                .map(|pending| pending.message.clone()),
-        );
+        self.outgoing.extend(self.mutations.values().cloned());
+    }
+
+    /// Whether the deployment has answered everything the last restart sent again: Convex's client
+    /// resets its reconnect backoff only then (`WebSocketManager`, `hasSyncedPastLastReconnect`).
+    #[must_use]
+    pub fn synced(&self) -> bool {
+        self.older_queries.is_empty() && self.older_mutations.is_empty() && !self.older_auth
     }
 
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
@@ -272,8 +284,9 @@ impl SyncClient {
             Some(self.max_observed_timestamp.map_or(ts, |max| max.max(ts)));
     }
 
-    /// Apply one server message. An `Err` carries why the connection must be restarted.
-    pub fn receive_message(&mut self, message: ServerMessage) -> Result<(), String> {
+    /// Apply one server message, answering the mutation it answers, if any. An `Err` carries why
+    /// the connection must be restarted.
+    pub fn receive_message(&mut self, message: ServerMessage) -> Result<Option<Answered>, String> {
         match message {
             ServerMessage::Transition {
                 start_version,
@@ -284,6 +297,9 @@ impl SyncClient {
                 self.observe(end_version.ts);
                 if start_version != self.version {
                     return Err("StartVersionMismatch".to_owned());
+                }
+                if end_version.identity > start_version.identity {
+                    self.older_auth = false;
                 }
                 for modification in modifications {
                     self.apply(modification);
@@ -299,10 +315,15 @@ impl SyncClient {
                 if let Some(ts) = ts {
                     self.observe(ts);
                 }
-                let Some(pending) = self.mutations.remove(&request_id) else {
+                if self.mutations.remove(&request_id).is_none() {
                     return Err("Invalid request id from server".to_owned());
-                };
-                pending.result.send(result).ok();
+                }
+                self.older_mutations.remove(&request_id);
+                return Ok(Some(Answered {
+                    request_id,
+                    result,
+                    ts,
+                }));
             }
             ServerMessage::AuthError {
                 error_message,
@@ -321,7 +342,7 @@ impl SyncClient {
                 return Err("Unexpected TransitionChunk message received".to_owned());
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// A result reaches its subscribers only while the query is still in the local set; one the
@@ -346,8 +367,12 @@ impl SyncClient {
                     None => FunctionResult::ErrorMessage(error_message),
                 },
             ),
-            StateModification::QueryRemoved { .. } => return,
+            StateModification::QueryRemoved { query_id } => {
+                self.older_queries.remove(&query_id);
+                return;
+            }
         };
+        self.older_queries.remove(&query_id);
         if self.keys.contains_key(&query_id) {
             self.results.write(query_id, result);
         }

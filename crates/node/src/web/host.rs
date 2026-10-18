@@ -6,12 +6,10 @@
 //! worker made, or the maintenance step a commit's wake handed out, its budget the token.
 
 use std::collections::{HashMap, VecDeque};
-use std::future::Future;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
-use binding::{Failure, Message, Writer};
-use futures_channel::oneshot;
+use binding::{Message, Writer};
 use storage::EmbeddedStore;
 
 use crate::web::memory;
@@ -31,7 +29,7 @@ unsafe extern "C" {
 #[derive(Default)]
 struct State {
     messages: VecDeque<(Vec<u8>, Message)>,
-    replies: HashMap<u32, oneshot::Sender<Vec<u8>>>,
+    replies: HashMap<u32, binding::HostReply>,
     jobs: HashMap<u32, Box<dyn FnOnce() + Send>>,
 }
 
@@ -100,22 +98,16 @@ impl Queue {
     }
 }
 
-/// The owner's port to its host: the calls the actor makes, carried by the queue.
-#[derive(Clone, Copy)]
+/// The owner's port to its host: the calls the driver's performer makes, carried by the queue.
 pub(crate) struct Port;
 
-impl binding::HostPort for Port {
-    fn call(&self, request: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, Failure>> + Send {
-        let (sender, receiver) = oneshot::channel();
+impl Port {
+    /// Queues one host call; `host_reply` hands its reply to `reply`.
+    pub(crate) fn push(request: Vec<u8>, reply: binding::HostReply) {
         let token = Queue::token();
         Queue::push(CALL, token, request.into(), |state| {
-            state.replies.insert(token, sender);
+            state.replies.insert(token, reply);
         });
-        async move {
-            receiver
-                .await
-                .map_err(|_| Failure("the host dropped a call".to_owned()))
-        }
     }
 }
 
@@ -140,7 +132,7 @@ pub unsafe extern "C" fn host_reply(token: u32, reply: *mut u8, len: usize) {
     let reply = unsafe { memory::request(reply, len) };
     let sender = Queue::global().lock().replies.remove(&token);
     if let Some(sender) = sender {
-        sender.send(reply.into_vec()).ok();
+        sender(reply.into_vec());
     }
 }
 

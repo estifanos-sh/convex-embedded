@@ -40,24 +40,24 @@ export class Host implements HostHandler {
     this.options?.notify?.(decodeTick(tick));
   }
 
-  connect(url: string, convexClientHeader: string): Promise<void> {
-    return this.transport().connect({ url, convexClientHeader });
+  connect(socket: number, url: string, convexClientHeader: string): Promise<void> {
+    return this.transport().connect({ socket, url, convexClientHeader });
   }
 
-  send(message: string): Promise<void> {
-    return this.transport().send({ message });
+  send(socket: number, message: string): Promise<void> {
+    return this.transport().send({ socket, message });
   }
 
-  sleep(timeoutMs: number): Promise<void> {
-    return this.transport().sleep({ timeoutMs });
+  close(socket: number): Promise<void> {
+    return this.transport().close({ socket });
   }
 
-  async armWake(delayMs: number): Promise<void> {
-    this.transport().armWake({ delayMs });
+  async backoff(): Promise<void> {
+    this.transport().backoff();
   }
 
-  close(): Promise<void> {
-    return this.transport().close();
+  async synced(): Promise<void> {
+    this.transport().synced();
   }
 
   upload(upload: Upload): Promise<UploadReply> {

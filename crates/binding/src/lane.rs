@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use remote::{RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs};
+use remote::{Erased, RemoteStore, StoreJob, StoreJobs};
 use storage::{Post, StorageError};
 
 type Job = storage::StoreJob;
@@ -22,7 +22,7 @@ impl LaneStore {
     /// The lane whose jobs `post` hands to the store, failing once the store can take no more.
     pub fn new(post: impl Fn(Job) -> Result<(), StorageError> + Send + Sync + 'static) -> Self {
         Self {
-            post: std::sync::Arc::new(post),
+            post: Arc::new(post),
             job_count: AtomicUsize::new(0),
             write_count: Arc::new(AtomicUsize::new(0)),
             wait_ms: AtomicU64::new(0),
@@ -34,30 +34,6 @@ impl LaneStore {
     #[must_use]
     pub fn ended() -> StorageError {
         StorageError::Unsatisfiable("storage lane terminated".to_owned())
-    }
-
-    /// Posts a port job through the store's gate: counts a successful write and signals
-    /// completion.
-    fn post(
-        &self,
-        job: StoreJob,
-        done: impl FnOnce() + Send + 'static,
-    ) -> Result<(), StorageError> {
-        let write_count = Arc::clone(&self.write_count);
-        let post = Arc::clone(&self.post);
-        (self.post)(Box::new(move |store| {
-            store.gate().run(
-                Box::new(move |store| {
-                    if (job.run)(store) && job.write {
-                        write_count.fetch_add(1, Ordering::Relaxed);
-                    }
-                    done();
-                }),
-                &post,
-            );
-        }))?;
-        self.job_count.fetch_add(1, Ordering::Relaxed);
-        Ok(())
     }
 }
 
@@ -78,25 +54,31 @@ impl RemoteStore for LaneStore {
         }
     }
 
-    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+    /// Posts the job through the store's gate and waits for what it answered: a job a mutation's
+    /// run holds the gate against runs once the run finishes, and nothing the store runs waits on
+    /// the driver.
+    fn run(&self, job: StoreJob) -> Result<Erased, StorageError> {
+        let (answered, answer) = std::sync::mpsc::sync_channel(1);
         let started = Instant::now();
-        self.post(job, move || {
-            tx.send(()).ok();
-        })?;
-        let received = rx.recv();
+        let write_count = Arc::clone(&self.write_count);
+        let post = Arc::clone(&self.post);
+        let StoreJob { write, run } = job;
+        (self.post)(Box::new(move |store| {
+            store.gate().run(
+                Box::new(move |store| {
+                    let (ok, result) = run(store);
+                    if ok && write {
+                        write_count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    answered.send(result).ok();
+                }),
+                &post,
+            );
+        }))?;
+        self.job_count.fetch_add(1, Ordering::Relaxed);
+        let received = answer.recv();
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.wait_ms.fetch_add(elapsed, Ordering::Relaxed);
-        received.map_err(|_| Self::ended())
-    }
-
-    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
-        let (tx, rx) = futures_channel::oneshot::channel::<()>();
-        if let Err(error) = self.post(job, move || {
-            tx.send(()).ok();
-        }) {
-            return Box::pin(std::future::ready(Err(error)));
-        }
-        Box::pin(async move { rx.await.map_err(|_| Self::ended()) })
+        received.map_err(|_| Self::ended())?
     }
 }

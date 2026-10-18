@@ -18,8 +18,6 @@ heap = ["dep:heap"]
 
 [dependencies]
 binding = { workspace = true }
-futures-channel = { workspace = true }
-futures-util = { workspace = true }
 heap = { workspace = true, optional = true }
 remote = { workspace = true }
 storage = { workspace = true }

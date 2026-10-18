@@ -1,5 +1,3 @@
-use std::{future::Future, pin::Pin};
-
 use storage::PendingUpload;
 
 use crate::{
@@ -9,9 +7,6 @@ use crate::{
     sync::Value,
     RemoteError, RemoteResult,
 };
-
-pub type RemoteUploadFuture<'a> =
-    Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReply>> + Send + 'a>>;
 
 /// A file to POST: the host reads its bytes a chunk at a time from the store's `content`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +50,6 @@ impl RemoteUploadReceipt {
         }
         Ok(Self { storage_id })
     }
-}
-
-/// The host's POST of a file's bytes. The future it answers owns what it needs, since the upload
-/// lane holds it across the actor's turns while the host moves the bytes.
-pub trait RemoteUploader {
-    fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'static>;
 }
 
 /// The push requests that move one pending blob to the deployment: `upload` reserves it under

@@ -59,32 +59,33 @@ export class WasmAddon implements Addon {
     this.instance.due(owing);
   }
 
-  /** Runs the replication client as a resident actor, settling once the actor exits. */
+  /** Settles once the replication driver has ended, with the error it ended with. */
   async remoteRun(): Promise<void> {
     const reply = await this.instance.reply(this.instance.exports.remote_run(this.handle));
     Reader.reply(reply, () => undefined);
   }
 
   /**
-   * Queues one socket frame for the actor now, resolving once the actor took it, or `false` once
-   * the actor has ended.
+   * Queues one frame of `socket` for the driver now, resolving once the driver took it, or
+   * `false` once the driver has ended.
    */
-  async transportFrame(message: string): Promise<boolean> {
+  async transportFrame(socket: number, message: string): Promise<boolean> {
     const { instance } = this;
     const { block, length } = instance.putText(message);
     const reply = await instance.reply(
-      instance.exports.transport_frame(this.handle, block, length),
+      instance.exports.transport_frame(this.handle, socket, block, length),
     );
     return Reader.reply(reply, (input) => input.bool());
   }
 
-  transportClosed(reason: string): void {
+  transportClosed(socket: number, reason: string): void {
     const { instance } = this;
     const { block, length } = instance.putText(reason);
-    instance.exports.transport_closed(this.handle, block, length);
+    instance.exports.transport_closed(this.handle, socket, block, length);
   }
 
-  transportWake(): void {
-    this.instance.exports.transport_wake(this.handle);
+  /** The reconnect clock fired. */
+  transportRetry(): void {
+    this.instance.exports.transport_retry(this.handle);
   }
 }

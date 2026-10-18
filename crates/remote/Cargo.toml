@@ -12,11 +12,12 @@ doctest = false
 
 [dependencies]
 base64 = { workspace = true }
-futures-channel = { workspace = true }
-futures-util = { workspace = true }
 getrandom04 = { workspace = true }
 sequence = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 value = { workspace = true }
+
+[dev-dependencies]
+heap = { workspace = true }

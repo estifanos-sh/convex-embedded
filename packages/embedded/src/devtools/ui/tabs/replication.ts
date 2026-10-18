@@ -37,7 +37,7 @@ const COUNTERS: Array<[label: string, key: string]> = [
   ["Dispatch ms", "dispatch_ms"],
   ["Plan ms", "plan_ms"],
   ["Page write ms", "page_write_ms"],
-  ["Hosted wait ms", "hosted.wait_ms"],
+  ["Stale completions", "stale"],
   ["Push RTT max ms", "hosted.push_ms_max"],
 ];
 

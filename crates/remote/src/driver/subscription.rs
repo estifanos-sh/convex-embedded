@@ -5,14 +5,8 @@ use std::collections::{BTreeMap, VecDeque};
 
 use storage::AuthoritativeRow;
 
-use super::{
-    dispatch::PushLane, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription,
-    WriteAdmission,
-};
-use crate::{
-    codec, pull, store::RemoteStoreFuture, sync::Value, ChangedRow, RemoteError, RemoteResult,
-    RemoteTick,
-};
+use super::{dispatch::PushLane, feeds::Feeds, scope::Scope, session::Session, RemoteSubscription};
+use crate::{codec, pull, sync::Value, ChangedRow, RemoteError, RemoteResult, RemoteTick};
 
 pub(crate) struct PendingRemoteWrite {
     pub pull_changes: usize,
@@ -47,10 +41,10 @@ pub(crate) struct HeldWrite {
     pub record: storage::RemoteHeldPage,
 }
 
-/// A page write the store is applying. The page itself went into the future; what stays is what
-/// its completion settles on the driver.
-pub(crate) struct ActiveRemoteWrite {
-    pub future: RemoteStoreFuture<storage::RemotePageWriteResult>,
+/// A page write the store applied: what it answered, and what its completion settles on the
+/// driver.
+pub(crate) struct Applied {
+    pub result: Result<storage::RemotePageWriteResult, storage::StorageError>,
     pub pull_changes: usize,
     pub read_at: Option<f64>,
     pub subscription: String,
@@ -58,14 +52,12 @@ pub(crate) struct ActiveRemoteWrite {
     pub generation: u64,
     /// The collaborative fields the page discloses, unless the write leaves them as they stand.
     pub fields: Option<Vec<pull::PullMerge>>,
+    pub write_ms: u64,
 }
 
-/// The page writes a turn owes the store: at most one active, the rest queued per subscription.
+/// The page writes a turn owes the store, queued per subscription and applied one at a time.
 #[derive(Default)]
 pub(crate) struct WriteQueue {
-    pub active: Option<ActiveRemoteWrite>,
-    /// Monotonic start of the active page write, for the tick's `page_write_ms`.
-    pub started_at: u64,
     /// Each staging's subscription and generation; one whose generation `pending` no longer holds
     /// was restaged behind it and is skipped.
     order: VecDeque<(String, u64)>,
@@ -98,21 +90,17 @@ impl WriteQueue {
         self.generation
     }
 
-    /// Whether a write under a key starting with `prefix` is queued or being applied: one ordered
-    /// lookup, however many writes are queued.
+    /// Whether a write under a key starting with `prefix` is queued: one ordered lookup, however
+    /// many writes are queued.
     #[must_use]
     pub(crate) fn holds(&self, prefix: &str) -> bool {
-        self.active
-            .as_ref()
-            .is_some_and(|active| active.subscription.starts_with(prefix))
-            || self
-                .pending
-                .range::<str, _>((
-                    std::ops::Bound::Included(prefix),
-                    std::ops::Bound::Unbounded,
-                ))
-                .next()
-                .is_some_and(|(key, _)| key.starts_with(prefix))
+        self.pending
+            .range::<str, _>((
+                std::ops::Bound::Included(prefix),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(prefix))
     }
 
     fn next(&mut self) -> Option<(u64, PendingRemoteWrite)> {
@@ -247,24 +235,18 @@ impl PullLane {
         }
     }
 
-    pub(crate) fn start_next_write(
-        &mut self,
-        session: &Session,
-        pushes: &PushLane,
-        admission: WriteAdmission,
-    ) {
-        if admission == WriteAdmission::ActiveOnly || pushes.inflight() > 0 {
-            return;
+    /// Applies the next staged page write, unless a push is on the wire: a page write lands only
+    /// once the in-flight window is empty, so an echo can never displace a head whose verdict is
+    /// pending.
+    pub(crate) fn write_next(&mut self, session: &Session, pushes: &PushLane) -> Option<Applied> {
+        if pushes.inflight() > 0 {
+            return None;
         }
-        if self.writes.active.is_some() {
-            return;
-        }
-        let Some((generation, pending)) = self.writes.next() else {
-            return;
-        };
+        let (generation, pending) = self.writes.next()?;
         let subscription = pending.subscription.clone();
-        let future = match pending.write {
-            RemoteWrite::Held(held) => session.store.queue_write(move |store| {
+        let started = session.clock.monotonic_ms();
+        let result = match pending.write {
+            RemoteWrite::Held(held) => session.store.apply(move |store| {
                 let HeldWrite {
                     page,
                     receipt,
@@ -279,36 +261,32 @@ impl PullLane {
             }),
             RemoteWrite::Result(page) => session
                 .store
-                .queue_write(move |store| store.remote().page().write(*page)),
-            RemoteWrite::SubscriptionDelete { now_ms } => session.store.queue_write(move |store| {
-                store.remote().subscription().delete(&subscription, now_ms)
-            }),
+                .apply(move |store| store.remote().page().write(*page)),
+            RemoteWrite::SubscriptionDelete { now_ms } => session
+                .store
+                .apply(move |store| store.remote().subscription().delete(&subscription, now_ms)),
             RemoteWrite::Supersede { subscription } => session
                 .store
-                .queue_write(move |store| store.remote().held().supersede(&subscription)),
+                .apply(move |store| store.remote().held().supersede(&subscription)),
         };
-        self.writes.started_at = session.clock.monotonic_ms();
-        self.writes.active = Some(ActiveRemoteWrite {
-            future,
+        Some(Applied {
+            result,
             pull_changes: pending.pull_changes,
             read_at: pending.read_at,
             subscription: pending.subscription,
             generation,
             fields: pending.fields,
-        });
+            write_ms: session.clock.monotonic_ms().saturating_sub(started),
+        })
     }
 
     /// The tick a page write's completion reports, and, when the write landed and changed them,
     /// the fields its page discloses: none for a page that left, or holds no rows.
     pub(crate) fn complete_write(
-        &mut self,
-        apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
+        applied: Applied,
     ) -> RemoteResult<(RemoteTick, Option<Vec<pull::PullMerge>>)> {
-        let active =
-            self.writes.active.take().ok_or_else(|| {
-                RemoteError::protocol("remote write completed without active work")
-            })?;
-        let apply = match apply {
+        let active = applied;
+        let apply = match active.result {
             Ok(apply) => apply,
             // The store refused this write and rolled it back: a diagnostic on this tick, so the
             // other pages, the settlements, and the push lane keep their turn.
@@ -322,7 +300,10 @@ impl PullLane {
             }
             Err(error) => return Err(error.into()),
         };
-        let mut tick = RemoteTick::default();
+        let mut tick = RemoteTick {
+            page_write_ms: active.write_ms,
+            ..RemoteTick::default()
+        };
         tick.pull_snapshots += 1;
         tick.pull_changes_applied += active.pull_changes;
         tick.rows_applied += apply.projection.committed.len();

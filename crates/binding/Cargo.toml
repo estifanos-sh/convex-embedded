@@ -11,8 +11,6 @@ workspace = true
 doctest = false
 
 [dependencies]
-futures-channel = { workspace = true }
-futures-util = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }

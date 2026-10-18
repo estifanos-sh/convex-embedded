@@ -106,7 +106,6 @@ diamond-types = "1"
 encoding_rs = "0.8.35"
 value = { path = "crates/value" }
 sequence = { path = "crates/sequence" }
-futures-channel = "0.3"
 futures-executor = "0.3"
 futures-util = "0.3"
 getrandom02 = { version = "0.2", package = "getrandom" }

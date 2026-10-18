@@ -1,6 +1,4 @@
-//! Draining pending uploads through the push endpoint's reservations and the host uploader.
-
-use std::task::{Context, Poll};
+//! Draining pending uploads through the push endpoint's reservations and the host's POST.
 
 use storage::{
     IdMappingContent, PendingUpload, UploadLeaseWrite, UploadPlace, UploadReceipt,
@@ -8,61 +6,67 @@ use storage::{
 };
 
 use super::{
-    dispatch::PushLane,
-    retry::Retry,
+    ops::{Host, OpId, Retry, Waiter},
     session::{function_result_error, Session},
+    Effect,
 };
 use crate::{
     protocol,
     push::ReplicaId,
     sync::{FunctionResult, Value},
-    upload::{
-        RemoteUploadFuture, RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest,
-        RemoteUploader, Reservation, Upload,
-    },
-    ConvexArgs, RemoteError, RemoteResult, RemoteTick,
+    upload::{RemoteUploadReceipt, RemoteUploadReply, RemoteUploadRequest, Reservation, Upload},
+    RemoteError, RemoteResult, RemoteTick,
 };
 
 /// The upload lane: the host's blob transfer between a push that reserves the upload and one
 /// that binds the file it stored.
 ///
-/// The transfer runs beside the actor, never inside a turn: a reservation that answers an upload
-/// URL hands the host its POST, which the lane holds as a [`Post`] the actor's wait polls beside
-/// its socket and commands, so pushes, feeds and pages carry on while the bytes move. The POST's
-/// answer is an event the actor hands to [`Self::posted`], which keeps the file it stored as the
-/// upload's receipt and binds it: a binding that fails leaves the receipt for a retry to bind, so
-/// a file's bytes are posted once. The lane moves one file at a time, so a replica holds at most
-/// one unbound reservation.
+/// The transfer runs beside the driver, never inside a turn: a reservation that answers an upload
+/// URL hands the host its POST (`Effect::Upload`), and pushes, feeds and pages carry on while the
+/// bytes move. The POST's answer (`Input::Uploaded`) keeps the file it stored as the upload's
+/// receipt and binds it: a binding that fails leaves the receipt for a retry to bind, so a file's
+/// bytes are posted once. The lane moves one file at a time, so a replica holds at most one
+/// unbound reservation.
+#[derive(Default)]
 pub(super) struct Uploads {
-    uploader: Box<dyn RemoteUploader + Send>,
-    post: Option<Post>,
-    /// Every upload the lane holds claimed, which [`Self::abandon`] lets go of however the actor
+    /// Every upload the lane holds claimed, which [`Self::abandon`] lets go of however the driver
     /// ends: a claim of this stay passes by an upload this stay holds.
     claimed: Vec<String>,
     walk: Walk,
-    /// Paces the walks after one that released an upload it could not move.
+    step: Step,
+    /// The last walk released an upload it could not move: the next waits for the host's
+    /// reconnect clock, and the lane has not ended a walk without failure since.
     retry: Retry,
-    /// When the lane next owes a drain: after a walk that released an upload, twice the last wait.
-    due: Option<u64>,
+    /// The clock fired since the walk that failed: the next turn walks again.
+    owed: bool,
 }
 
-/// The lane's walk of the upload queue, from its front to its end, once: a POST pauses it and the
-/// POST's answer carries it on. Each claim passes the place of the one before, so an upload the
-/// deployment refused never stands in front of those behind it. The uploads it could not move
-/// stay claimed until it ends, so no claim of the walk meets them again, and are then released
-/// for the next walk.
+/// The lane's walk of the upload queue, from its front to its end, once: a request or a POST
+/// pauses it and its answer carries it on. Each claim passes the place of the one before, so an
+/// upload the deployment refused never stands in front of those behind it. The uploads it could
+/// not move stay claimed until it ends, so no claim of the walk meets them again, and are then
+/// released for the next walk.
 #[derive(Default)]
 struct Walk {
     after: Option<UploadPlace>,
     failed: Vec<String>,
 }
 
-/// A file whose bytes the host is posting: the upload this stay holds claimed, the replica its
-/// reservation names, and the host's transfer.
-struct Post {
-    upload: PendingUpload,
-    replica: [u8; 16],
-    transfer: RemoteUploadFuture<'static>,
+/// What the lane waits on.
+#[derive(Default)]
+enum Step {
+    #[default]
+    Idle,
+    /// The reservation of `upload`, whose bytes `content` holds.
+    Reserving { upload: PendingUpload, content: u64 },
+    /// The host's POST of `upload`'s bytes, under the reservation of `replica`.
+    Posting {
+        op: OpId,
+        upload: PendingUpload,
+        replica: [u8; 16],
+    },
+    /// The binding of the file its receipt names to `upload`.
+    Binding { upload: PendingUpload },
 }
 
 /// What the deployment answered a reservation or a binding: its value, or its refusal of the
@@ -72,169 +76,257 @@ enum Answer {
     Refused(RemoteError),
 }
 
-/// What reserving an upload came to: the file an earlier attempt bound to it, a POST of its bytes
-/// under way, or the deployment's refusal of it.
-enum Reserved {
-    Bound(String),
-    Posting,
-    Refused(RemoteError),
-}
-
 impl Uploads {
-    #[must_use]
-    pub(super) fn new(uploader: Box<dyn RemoteUploader + Send>) -> Self {
-        Self {
-            uploader,
-            post: None,
-            claimed: Vec::new(),
-            walk: Walk::default(),
-            retry: Retry::default(),
-            due: None,
+    /// Whether the lane waits for the host's reconnect clock.
+    pub(super) fn retrying(&self) -> bool {
+        self.retry.waiting()
+    }
+
+    /// Whether a walk failed and no walk has ended without failure since.
+    pub(super) fn failing(&self) -> bool {
+        self.retry.failing()
+    }
+
+    /// The reconnect clock fired, or the network came up: the next turn walks again.
+    pub(super) fn retry(&mut self) {
+        if self.retry.waiting() {
+            self.retry.fired();
+            self.owed = true;
         }
     }
 
-    /// When the lane next owes a drain, which the driver asks the host to wake the actor for: none
-    /// while a POST is in flight, since its answer is the event that carries the lane on.
-    #[must_use]
-    pub(super) fn due(&self) -> Option<u64> {
-        self.due.filter(|_| self.post.is_none())
+    /// Whether the clock fired for a walk that has not run yet.
+    pub(super) const fn owed(&self) -> bool {
+        self.owed
     }
 
-    /// Whether the lane's drain has fallen due by `now`: a wake for it runs [`Self::resume`].
-    #[must_use]
-    pub(super) fn owed(&self, now: u64) -> bool {
-        self.due().is_some_and(|due| due <= now)
-    }
-
-    /// Carries the lane's walk on until a reservation starts a POST or the walk ends, and moves
-    /// nothing while a POST is in flight. One upload's failure never fails its siblings': an
-    /// upload whose bytes the store does not hold as it names them, or whose reservation the
-    /// deployment refused, is dropped, so replays naming its file settle refused, and one that
-    /// failed otherwise stays claimed through the walk and is released at its end for the next,
-    /// which the lane then owes once its wait ends. A failure of the session or the store ends the
-    /// walk, as does a binding of a receipt that fails: its reservation is the replica's open one,
-    /// which the next reservation would retire.
-    pub(super) async fn drain(
-        &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
-    ) -> RemoteResult<RemoteTick> {
+    /// Carries the lane's walk on until a request or a POST pauses it or the walk ends, and moves
+    /// nothing while one is under way or the lane waits for the clock. One upload's failure never
+    /// fails its siblings': an upload whose bytes the store does not hold as it names them, or
+    /// whose reservation the deployment refused, is dropped, so replays naming its file settle
+    /// refused, and one that failed otherwise stays claimed through the walk and is released at
+    /// its end for the next, which waits for the clock.
+    pub(super) fn drain(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if self.post.is_some()
+        self.owed = false;
+        if !matches!(self.step, Step::Idle)
+            || self.retry.waiting()
             || !session
                 .store
                 .read(|store| Ok(store.upload().has_pending()?))?
         {
             return Ok(tick);
         }
-        let drained = self.send(session, pushes, &mut tick).await;
-        let ended = if drained.is_ok() && self.post.is_some() {
-            Ok(())
-        } else {
-            self.end(session)
-        };
-        drained?;
-        ended?;
+        self.walk_on(session, &mut tick)?;
         Ok(tick)
     }
 
-    /// [`Self::drain`] on a turn of the actor's own, which reports a failure it outlives rather
-    /// than ending on it.
-    pub(super) async fn resume(
+    /// The deployment answered the reservation or binding on the wire. `next` carries the walk on
+    /// after a binding; a lane fenced from replay pauses there.
+    pub(super) fn answered(
         &mut self,
         session: &mut Session,
-        pushes: &mut PushLane,
-    ) -> RemoteResult<RemoteTick> {
-        match self.drain(session, pushes).await {
-            Ok(tick) => Ok(tick),
-            Err(error) => {
-                let mut tick = RemoteTick::default();
-                Self::survive(&mut tick, error)?;
-                Ok(tick)
-            }
-        }
-    }
-
-    /// The host's answer to the POST in flight, once it has one; pending while there is none.
-    pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<RemoteResult<RemoteUploadReply>> {
-        match &mut self.post {
-            Some(post) => post.transfer.as_mut().poll(cx),
-            None => Poll::Pending,
-        }
-    }
-
-    /// Keeps the file the POST in flight stored as its upload's receipt and binds it, then, when
-    /// `next`, carries the walk on. A failed transfer or binding ends the walk, releasing its
-    /// upload for the next, which the lane then owes, with its receipt when the POST stored one,
-    /// and is reported as a diagnostic, as is a lost session: only a failure of the store ends the
-    /// actor.
-    pub(super) async fn posted(
-        &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
-        reply: RemoteResult<RemoteUploadReply>,
+        result: FunctionResult,
         next: bool,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let Some(Post {
-            upload, replica, ..
-        }) = self.post.take()
+        match std::mem::take(&mut self.step) {
+            Step::Reserving { upload, content } => {
+                let reserved = match Self::classify(result) {
+                    Ok(Answer::Value(reserved)) => Reservation::decode(reserved).map(Some),
+                    Ok(Answer::Refused(error)) => {
+                        tick.diagnostic(error.describe());
+                        Ok(None)
+                    }
+                    Err(error) => Err(error),
+                };
+                match reserved {
+                    Ok(Some(Reservation::Bound(storage_id))) => {
+                        self.complete(session, &upload, storage_id, "reserved")?;
+                    }
+                    Ok(Some(Reservation::Url(upload_url))) => match Self::held(session, &upload) {
+                        Ok(()) => {
+                            self.post(session, upload, content, upload_url)?;
+                            return Ok(tick);
+                        }
+                        Err(error) => self.failed(&mut tick, upload, error)?,
+                    },
+                    Ok(None) => self.delete(session, &upload)?,
+                    Err(error) => self.failed(&mut tick, upload, error)?,
+                }
+                self.walk_on(session, &mut tick)?;
+            }
+            Step::Binding { upload } => match self.bound(session, &upload, result) {
+                Ok(()) => {
+                    if next {
+                        self.walk_on(session, &mut tick)?;
+                    }
+                }
+                Err(error) => {
+                    self.walk.failed.push(upload.local_storage_id);
+                    self.end(session)?;
+                    Self::survive(&mut tick, error)?;
+                }
+            },
+            step @ (Step::Idle | Step::Posting { .. }) => {
+                self.step = step;
+                session.ops.stale += 1;
+            }
+        }
+        Ok(tick)
+    }
+
+    /// The host answered the POST `op`: the file it stored is kept as its upload's receipt and
+    /// bound. A failed transfer ends the walk, releasing its upload for the next, which waits for
+    /// the clock; only a failure of the store ends the driver.
+    pub(super) fn uploaded(
+        &mut self,
+        session: &mut Session,
+        op: OpId,
+        reply: Result<RemoteUploadReply, String>,
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        let Step::Posting {
+            op: posting,
+            upload,
+            replica,
+        } = std::mem::take(&mut self.step)
         else {
             return Ok(tick);
         };
-        let bound = match Self::receive(session, &upload, replica, reply) {
-            Ok(receipt) => self.bound(session, pushes, &upload, &receipt).await,
-            Err(error) => Err(error),
-        };
-        match bound {
-            Ok(bound) => {
-                tick.merge(bound);
-                self.retry.reset();
-                self.pace(session, false);
-            }
+        if posting != op {
+            return Ok(tick);
+        }
+        match Self::receive(session, &upload, replica, reply) {
+            Ok(receipt) => self.bind(session, upload, &receipt)?,
             Err(error) => {
                 self.walk.failed.push(upload.local_storage_id);
                 self.end(session)?;
                 Self::survive(&mut tick, error)?;
-                return Ok(tick);
             }
-        }
-        if next {
-            tick.merge(self.resume(session, pushes).await?);
         }
         Ok(tick)
     }
 
-    /// Lets go of every upload the lane holds claimed as the actor ends, a POST in flight's
-    /// among them, so the next actor on this stay claims them again; a receipt stays with its
+    /// Lets go of every upload the lane holds claimed as the driver ends, a POST in flight's
+    /// among them, so the next driver on this stay claims them again; a receipt stays with its
     /// upload.
-    pub(super) fn abandon(&mut self, session: &Session) -> RemoteResult<()> {
-        self.post = None;
+    pub(super) fn abandon(&mut self, session: &mut Session) -> RemoteResult<()> {
+        if let Step::Posting { op, .. } = self.step {
+            session.ops.abandon(op);
+        }
+        self.step = Step::Idle;
         self.walk = Walk::default();
         let claimed = std::mem::take(&mut self.claimed);
         self.release(session, claimed)
     }
 
-    /// Ends the walk, releasing what it could not move.
+    /// Takes the walk's next uploads until one needs the deployment or the host, or the walk
+    /// ends.
+    fn walk_on(&mut self, session: &mut Session, tick: &mut RemoteTick) -> RemoteResult<()> {
+        while let Some(claimed) = self.claim(session)? {
+            match claimed {
+                Claimed::Mapped(upload, storage_id) => {
+                    self.complete(session, &upload, storage_id, "mapped")?;
+                }
+                Claimed::Unsendable(reason) => tick.diagnostic(reason),
+                Claimed::Posted(upload, receipt) => return self.bind(session, upload, &receipt),
+                Claimed::Unsent(upload, content) => {
+                    let replica = session.store.read(|store| Ok(store.replica().id()?))?;
+                    let request = Upload {
+                        replica: &Self::replica(replica)?,
+                        pending: &upload,
+                        runtime: &session.config.runtime,
+                    }
+                    .reserve();
+                    match request {
+                        Ok(request) => {
+                            session.mutation(Waiter::Upload, protocol::push_function()?, request);
+                            self.step = Step::Reserving { upload, content };
+                            return Ok(());
+                        }
+                        Err(error) => self.failed(tick, upload, error)?,
+                    }
+                }
+            }
+        }
+        self.end(session)
+    }
+
+    /// Binds the file `receipt` names to the reservation of the replica it was posted under.
+    fn bind(
+        &mut self,
+        session: &mut Session,
+        upload: PendingUpload,
+        receipt: &UploadReceipt,
+    ) -> RemoteResult<()> {
+        let request = Upload {
+            replica: &Self::replica(receipt.replica)?,
+            pending: &upload,
+            runtime: &session.config.runtime,
+        }
+        .bind(&receipt.storage_id);
+        session.mutation(Waiter::Upload, protocol::push_function()?, request);
+        self.step = Step::Binding { upload };
+        Ok(())
+    }
+
+    /// Hands the host the POST of `upload`'s bytes, which `content` holds, to `upload_url`.
+    fn post(
+        &mut self,
+        session: &mut Session,
+        upload: PendingUpload,
+        content: u64,
+        upload_url: String,
+    ) -> RemoteResult<()> {
+        let replica = session.store.read(|store| Ok(store.replica().id()?))?;
+        let op = session.ops.issue(Host::Post);
+        session.effects.push(Effect::Upload {
+            op,
+            request: RemoteUploadRequest {
+                content,
+                size: upload.size,
+                content_type: upload.content_type.clone(),
+                upload_url,
+            },
+        });
+        self.step = Step::Posting {
+            op,
+            upload,
+            replica,
+        };
+        Ok(())
+    }
+
+    /// An upload the walk could not move: it stays claimed until the walk ends, reported as a
+    /// diagnostic when the deployment answered so.
+    fn failed(
+        &mut self,
+        tick: &mut RemoteTick,
+        upload: PendingUpload,
+        error: RemoteError,
+    ) -> RemoteResult<()> {
+        self.walk.failed.push(upload.local_storage_id);
+        if !matches!(error, RemoteError::Protocol(_)) {
+            return Err(error);
+        }
+        tick.diagnostic(error.describe());
+        Ok(())
+    }
+
+    /// Ends the walk, releasing what it could not move: the next walk then waits for the clock.
     fn end(&mut self, session: &Session) -> RemoteResult<()> {
         let walk = std::mem::take(&mut self.walk);
-        self.pace(session, !walk.failed.is_empty());
+        self.retry = if walk.failed.is_empty() {
+            Retry::Clear
+        } else {
+            Retry::Waiting
+        };
         self.release(session, walk.failed)
     }
 
-    /// When the lane next owes a drain: once its wait ends after a walk that `failed`, else when
-    /// a pull or a file asks.
-    fn pace(&mut self, session: &Session, failed: bool) {
-        self.due = failed.then(|| {
-            session
-                .clock
-                .monotonic_ms()
-                .saturating_add(self.retry.fail())
-        });
-    }
-
-    /// Reports a failure an event's turn outlives: one the deployment answered, or a lost
-    /// session, which a later turn connects again for.
+    /// Reports a failure an answer's turn outlives: one the deployment answered, or a lost
+    /// transfer, which the next walk moves again.
     fn survive(tick: &mut RemoteTick, error: RemoteError) -> RemoteResult<()> {
         if matches!(error, RemoteError::Protocol(_)) || error.is_transient() {
             tick.diagnostic(error.describe());
@@ -259,64 +351,6 @@ impl Uploads {
             }
             Ok(())
         })
-    }
-
-    async fn send(
-        &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        while let Some(claimed) = self.claim(session)? {
-            let (upload, content) = match claimed {
-                Claimed::Mapped(upload, storage_id) => {
-                    self.complete(session, &upload, storage_id, "mapped")?;
-                    continue;
-                }
-                Claimed::Unsendable(reason) => {
-                    tick.diagnostic(reason);
-                    continue;
-                }
-                Claimed::Posted(upload, receipt) => {
-                    match self.bound(session, pushes, &upload, &receipt).await {
-                        Ok(bound) => tick.merge(bound),
-                        Err(error) => {
-                            self.walk.failed.push(upload.local_storage_id);
-                            if !matches!(error, RemoteError::Protocol(_)) {
-                                return Err(error);
-                            }
-                            tick.diagnostic(error.describe());
-                            return Ok(());
-                        }
-                    }
-                    continue;
-                }
-                Claimed::Unsent(upload, content) => (upload, content),
-            };
-            match self.reserve(session, pushes, &upload, content).await {
-                Ok((Reserved::Bound(storage_id), reserved)) => {
-                    tick.merge(reserved);
-                    self.complete(session, &upload, storage_id, "reserved")?;
-                }
-                Ok((Reserved::Posting, reserved)) => {
-                    tick.merge(reserved);
-                    return Ok(());
-                }
-                Ok((Reserved::Refused(error), reserved)) => {
-                    tick.merge(reserved);
-                    self.delete(session, &upload)?;
-                    tick.diagnostic(error.describe());
-                }
-                Err(error) => {
-                    self.walk.failed.push(upload.local_storage_id);
-                    if !matches!(error, RemoteError::Protocol(_)) {
-                        return Err(error);
-                    }
-                    tick.diagnostic(error.describe());
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Claim the walk's next pending upload, with what completing it needs: the hosted storage id
@@ -405,46 +439,6 @@ impl Uploads {
         }
     }
 
-    /// Reserves the upload: answers the file an earlier attempt bound to it, or the POST of its
-    /// bytes under way as the lane's [`Post`].
-    async fn reserve(
-        &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
-        upload: &PendingUpload,
-        content: u64,
-    ) -> RemoteResult<(Reserved, RemoteTick)> {
-        let replica = session.store.read(|store| Ok(store.replica().id()?))?;
-        let request = Upload {
-            replica: &Self::replica(replica)?,
-            pending: upload,
-            runtime: &session.config.runtime,
-        }
-        .reserve()?;
-        let (reserved, tick) = Self::push(session, pushes, request).await?;
-        let reserved = match reserved {
-            Answer::Value(reserved) => reserved,
-            Answer::Refused(error) => return Ok((Reserved::Refused(error), tick)),
-        };
-        let upload_url = match Reservation::decode(reserved)? {
-            Reservation::Bound(storage_id) => return Ok((Reserved::Bound(storage_id), tick)),
-            Reservation::Url(upload_url) => upload_url,
-        };
-        Self::held(session, upload)?;
-        let transfer = self.uploader.upload(RemoteUploadRequest {
-            content,
-            size: upload.size,
-            content_type: upload.content_type.clone(),
-            upload_url,
-        });
-        self.post = Some(Post {
-            upload: upload.clone(),
-            replica,
-            transfer,
-        });
-        Ok((Reserved::Posting, tick))
-    }
-
     /// Drops an upload the deployment refused to reserve, as one whose bytes the store does not
     /// hold: no upload will map its file, so replays naming it settle refused.
     fn delete(&mut self, session: &Session, upload: &PendingUpload) -> RemoteResult<()> {
@@ -462,10 +456,11 @@ impl Uploads {
         session: &Session,
         upload: &PendingUpload,
         replica: [u8; 16],
-        reply: RemoteResult<RemoteUploadReply>,
+        reply: Result<RemoteUploadReply, String>,
     ) -> RemoteResult<UploadReceipt> {
+        let reply = reply.map_err(RemoteError::Transport)?;
         let receipt = UploadReceipt {
-            storage_id: RemoteUploadReceipt::decode(&reply?)?.storage_id,
+            storage_id: RemoteUploadReceipt::decode(&reply)?.storage_id,
             replica,
         };
         let local_storage_id = upload.local_storage_id.clone();
@@ -484,20 +479,17 @@ impl Uploads {
         }
     }
 
-    /// Binds the file `receipt` names and completes its upload. A refusal forgets the receipt,
-    /// so the upload posts again; any other failure keeps it, so a retry binds the same file.
-    async fn bound(
+    /// Completes the upload the binding answered. A refusal forgets the receipt, so the upload
+    /// posts again; any other failure keeps it, so a retry binds the same file.
+    fn bound(
         &mut self,
-        session: &mut Session,
-        pushes: &mut PushLane,
+        session: &Session,
         upload: &PendingUpload,
-        receipt: &UploadReceipt,
-    ) -> RemoteResult<RemoteTick> {
-        let (binding, tick) = Self::bind(session, pushes, upload, receipt).await?;
-        match binding {
+        result: FunctionResult,
+    ) -> RemoteResult<()> {
+        match Self::classify(result)? {
             Answer::Value(bound) => {
-                self.complete(session, upload, Reservation::bound(bound)?, "posted")?;
-                Ok(tick)
+                self.complete(session, upload, Reservation::bound(bound)?, "posted")
             }
             Answer::Refused(error) => {
                 let local_storage_id = upload.local_storage_id.clone();
@@ -512,22 +504,6 @@ impl Uploads {
                 Err(error)
             }
         }
-    }
-
-    /// Binds the file `receipt` names to the reservation of the replica it was posted under.
-    async fn bind(
-        session: &mut Session,
-        pushes: &mut PushLane,
-        upload: &PendingUpload,
-        receipt: &UploadReceipt,
-    ) -> RemoteResult<(Answer, RemoteTick)> {
-        let request = Upload {
-            replica: &Self::replica(receipt.replica)?,
-            pending: upload,
-            runtime: &session.config.runtime,
-        }
-        .bind(&receipt.storage_id);
-        Self::push(session, pushes, request).await
     }
 
     fn code(data: &Value) -> Option<&str> {
@@ -545,16 +521,9 @@ impl Uploads {
             .ok_or_else(|| RemoteError::protocol("the store has no replica identity"))
     }
 
-    /// Pushes a reservation or a binding. The deployment refuses an upload only as
+    /// A reservation's or binding's answer. The deployment refuses an upload only as
     /// `EMBEDDED_INVALID_ARGUMENT`; any other failure may not recur.
-    async fn push(
-        session: &mut Session,
-        pushes: &mut PushLane,
-        args: ConvexArgs,
-    ) -> RemoteResult<(Answer, RemoteTick)> {
-        let (result, tick) = session
-            .mutation(pushes, protocol::push_function()?, args)
-            .await?;
+    fn classify(result: FunctionResult) -> RemoteResult<Answer> {
         let refused = matches!(
             &result,
             FunctionResult::ConvexError(error) if Self::code(&error.data) == Some("EMBEDDED_INVALID_ARGUMENT")
@@ -562,12 +531,12 @@ impl Uploads {
         let FunctionResult::Value(value) = result else {
             let error = function_result_error(WIRE_ENDPOINT_PUSH, &result);
             return if refused {
-                Ok((Answer::Refused(error), tick))
+                Ok(Answer::Refused(error))
             } else {
                 Err(error)
             };
         };
-        Ok((Answer::Value(value), tick))
+        Ok(Answer::Value(value))
     }
 
     /// Fails unless this stay still holds the upload claimed.

@@ -33,9 +33,9 @@ pub(crate) struct Inner {
 impl Inner {
     /// Closes the replication client, then the store as the storage thread's last job.
     pub(crate) fn close(self) -> napi::Result<()> {
-        let remote = self.remote.map_or(Ok(()), |remote| {
-            remote::executor::block_on(remote.close()).map_err(crate::remote::remote_error)
-        });
+        let remote = self
+            .remote
+            .map_or(Ok(()), |remote| crate::remote::close(&remote));
         binding::close(self.jobs, self.thread).map_err(storage_error)?;
         remote
     }

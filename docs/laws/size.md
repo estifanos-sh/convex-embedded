@@ -17,8 +17,8 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   `sequence`, `remote` and the root stay small. `[profile.release-native]` is `release` (every crate at
   `opt-level = 3`) with fat LTO for the Node addon and the mobile libraries. The browser module is
   the `node` crate built for `wasm32-wasip1-threads`: it imports one shared `WebAssembly.Memory`
-  (`src/browser/artifact.ts`), and each thread it spawns (the replication actor and the executor
-  that settles its calls) runs `wasi_thread_start` in a worker of its own on that memory
+  (`src/browser/artifact.ts`), and each thread it spawns (the replication driver's performer)
+  runs `wasi_thread_start` in a worker of its own on that memory
   (`src/browser/threads.ts`), so the page must be cross-origin isolated with `SharedArrayBuffer`
   (`EMBEDDED_RUNTIME` otherwise). `scripts/build.ts wasm` also rebuilds `std` size-optimized (`build-std`, `optimize_for_size`), compiles every crate, `std`
   included, with the `simd128` target feature (LLVM lowers `memcpy` and `memset` to `v128`

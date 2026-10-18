@@ -5,14 +5,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use futures_channel::oneshot;
 use sequence::{Record, Writer};
 use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
 use value::Limits;
 
 use super::{
     feeds::Feeds,
-    retry::Retry,
+    ops::{Retry, Waiter},
     session::{function_result_error, Session},
     settle::Settlement,
 };
@@ -23,7 +22,7 @@ use crate::{
         Batch, Outcome, Pin, Pinned, PushEnvelope, RecordAnswer, RejectionCode, ReplicaId,
         RuntimeWireIdentity,
     },
-    sync::{FunctionResult, SessionRequestSeqNumber},
+    sync::FunctionResult,
     RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -41,8 +40,8 @@ struct Call {
     replica: ReplicaId,
     base: u64,
     pins: Vec<Pin>,
-    request_id: SessionRequestSeqNumber,
-    result: oneshot::Receiver<FunctionResult>,
+    /// The deployment's answer to the call, and the commit timestamp it named, once it came.
+    result: Option<(FunctionResult, Option<f64>)>,
     sent_at: u64,
     answers: Option<VecDeque<RecordAnswer>>,
 }
@@ -105,9 +104,14 @@ pub(crate) struct PushLane {
     /// answer refused or sequenced under the deployment's writer, or a snapshot installed, leaves
     /// the device's view behind what its next records would stand on until then.
     wait: Option<f64>,
-    /// Calls the deployment failed in a row without a typed answer, and when the next may go.
+    /// The deployment failed the last call without a typed answer: the next waits for the host's
+    /// reconnect clock (`Input::Retry`).
     retry: Retry,
-    due: Option<u64>,
+    /// What a settle that failed had settled, durably, for the host to see before the driver
+    /// ends.
+    carried: RemoteTick,
+    /// The commit timestamp the call's answer named, kept for its settlements.
+    committed_at: Option<f64>,
     /// The replica whose pins `pins` holds: a cleared store or a partition move takes on another,
     /// which holds none of them.
     replica: Option<ReplicaId>,
@@ -135,9 +139,31 @@ impl PushLane {
         std::mem::take(&mut self.owned)
     }
 
-    /// When a call the deployment failed untyped may go again.
-    pub(crate) const fn due(&self) -> Option<u64> {
-        self.due
+    /// Whether a call the deployment failed untyped waits for the reconnect clock.
+    pub(crate) fn retrying(&self) -> bool {
+        self.retry.waiting()
+    }
+
+    /// The reconnect clock fired, or the network came up: a failed call may go again.
+    pub(crate) fn retry(&mut self) {
+        self.retry.fired();
+    }
+
+    /// The deployment answered the call on the wire, committed at `at`.
+    pub(crate) fn answered(&mut self, result: FunctionResult, at: Option<f64>) {
+        if let Some(call) = self.call.as_mut() {
+            call.result = Some((result, at));
+        }
+    }
+
+    /// What a failed settle settled before it failed.
+    pub(crate) fn carried(&mut self) -> RemoteTick {
+        std::mem::take(&mut self.carried)
+    }
+
+    /// Whether a call the deployment failed untyped has not been answered with a value since.
+    pub(crate) fn failing(&self) -> bool {
+        self.retry.failing()
     }
 
     /// The replica whose pins the lane holds: the one its calls go under.
@@ -176,7 +202,7 @@ impl PushLane {
         };
         let hosted_ms = session.clock.monotonic_ms().saturating_sub(call.sent_at);
         tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-        let committed_at = session.mutation_ts.get(&call.request_id).copied();
+        let committed_at = self.committed_at;
         let base = call.base;
         let mut reclaimed = None;
         let mut stopped = false;
@@ -235,7 +261,7 @@ impl PushLane {
                     call.answers
                         .get_or_insert_with(VecDeque::new)
                         .push_front(answer);
-                    return Self::failed(session, tick, error);
+                    return self.failed(tick, error);
                 }
             }
             if answer.outcome == Outcome::Clock {
@@ -261,13 +287,12 @@ impl PushLane {
         // A call that answered fewer records than it carried ran those its transaction held: a
         // split at a record boundary.
         stopped |= !call.sent.is_empty();
-        session.mutation_ts.remove(&call.request_id);
         self.remainder |= stopped;
         self.call = None;
         self.unpinned.append(&mut self.blocked);
         match reclaimed.map_or(Ok(()), |through| self.reclaimed(session, through)) {
             Ok(()) => Ok(tick),
-            Err(error) => Self::failed(session, tick, error),
+            Err(error) => self.failed(tick, error),
         }
     }
 
@@ -287,37 +312,28 @@ impl PushLane {
         if call.answers.is_some() {
             return Ok(true);
         }
-        let result = match call.result.try_recv() {
-            Ok(Some(result)) => result,
-            Ok(None) => return Ok(false),
-            Err(oneshot::Canceled) => {
-                return Err(RemoteError::protocol("push response channel closed"))
-            }
+        let Some((result, committed_at)) = call.result.take() else {
+            return Ok(false);
         };
         let value = match result {
             FunctionResult::Value(value) => value,
             // Convex rolled the call back (an OCC conflict it could not retry past, a crash),
-            // writing nothing: its records go again as they stand once the wait passes, and the
+            // writing nothing: its records go again as they stand once the clock fires, and the
             // deployment answers any it settled meanwhile with its receipt. Only a typed answer
             // settles a record.
             FunctionResult::ErrorMessage(_) => {
-                session.mutation_ts.remove(&call.request_id);
                 self.unpinned
                     .extend(call.pins.drain(..).map(|pin| pin.field));
                 self.call = None;
-                self.due = Some(
-                    session
-                        .clock
-                        .monotonic_ms()
-                        .saturating_add(self.retry.fail()),
-                );
+                self.retry = Retry::Waiting;
                 return Ok(false);
             }
             result @ FunctionResult::ConvexError(_) => {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result))
             }
         };
-        self.retry.reset();
+        self.committed_at = committed_at;
+        self.retry = Retry::Clear;
         let (answers, pinned) = RecordAnswer::decode_batch(value)?;
         if pinned.len() > call.pins.len() {
             return Err(RemoteError::protocol(
@@ -375,23 +391,19 @@ impl PushLane {
 
     /// A transient failure leaves the turn to go on; any other ends the actor, and what settled
     /// before it is carried to the tick its host observes.
-    fn failed(
-        session: &mut Session,
-        tick: RemoteTick,
-        error: RemoteError,
-    ) -> RemoteResult<RemoteTick> {
+    fn failed(&mut self, tick: RemoteTick, error: RemoteError) -> RemoteResult<RemoteTick> {
         if error.is_transient() {
             return Ok(tick);
         }
-        session.carry_tick(tick);
+        self.carried.merge(tick);
         Err(error)
     }
 
     /// Whether the next batch waits: a call is on the wire, a snapshot is being installed, a call
-    /// the deployment failed untyped waits out its backoff, or the feeds have not reached what the
+    /// the deployment failed untyped waits for the clock, or the feeds have not reached what the
     /// last refusal or install waits for.
-    fn held(&mut self, session: &Session, feeds: &Feeds) -> bool {
-        if self.busy(session) || feeds.installing() {
+    fn held(&self, session: &Session, feeds: &Feeds) -> bool {
+        if self.busy() || feeds.installing() {
             return true;
         }
         self.wait
@@ -470,20 +482,10 @@ impl PushLane {
         Ok(())
     }
 
-    /// Whether no call may go: one is on the wire, or one the deployment failed untyped waits out
-    /// its backoff.
-    fn busy(&mut self, session: &Session) -> bool {
-        if self.call.is_some() {
-            return true;
-        }
-        if self
-            .due
-            .is_some_and(|due| session.clock.monotonic_ms() < due)
-        {
-            return true;
-        }
-        self.due = None;
-        false
+    /// Whether no call may go: one is on the wire, or one the deployment failed untyped waits for
+    /// the clock.
+    fn busy(&self) -> bool {
+        self.call.is_some() || self.retry.waiting()
     }
 
     /// The pins the next call carries, each field the lane looks at whose pin the deployment holds
@@ -571,40 +573,21 @@ impl PushLane {
         Ok(lowest)
     }
 
-    /// Whether the socket is up for a call. A connect the transport refuses is the socket being
-    /// down, not the actor failing: the mutations stay queued, `pins` are looked at again, and the
-    /// dispatch after the reconnect wake sends them.
-    async fn connect(
-        &mut self,
-        session: &mut Session,
-        pins: &[Pin],
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<bool> {
-        match session.ensure_connected().await {
-            Ok(sent) => {
-                tick.sent += sent;
-                Ok(true)
-            }
-            Err(error) => {
-                self.unpinned
-                    .extend(pins.iter().map(|pin| pin.field.clone()));
-                if error.is_transient() {
-                    Ok(false)
-                } else {
-                    Err(error)
-                }
-            }
+    /// Whether the socket is up for a call. One that is down leaves the mutations queued and
+    /// `pins` looked at again: the dispatch after the session connects sends them.
+    fn connect(&mut self, session: &mut Session, pins: &[Pin]) -> bool {
+        session.need();
+        if session.open() {
+            return true;
         }
+        self.unpinned
+            .extend(pins.iter().map(|pin| pin.field.clone()));
+        false
     }
 
     /// Send the pins alone: the device holds no record that can go now.
-    async fn pin(
-        &mut self,
-        session: &mut Session,
-        pins: Vec<Pin>,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        if pins.is_empty() || !self.connect(session, &pins, tick).await? {
+    fn pin(&mut self, session: &mut Session, pins: Vec<Pin>) -> RemoteResult<()> {
+        if pins.is_empty() || !self.connect(session, &pins) {
             return Ok(());
         }
         let replica = session.replica()?;
@@ -620,20 +603,16 @@ impl PushLane {
             records: Vec::new(),
         }
         .args();
-        let (request_id, result) = session
-            .base
-            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        session.mutation_args(Waiter::Push, protocol::push_function()?, args);
         self.call = Some(Call {
             sent: VecDeque::new(),
             replica,
             base: 0,
             pins,
-            request_id,
-            result,
+            result: None,
             sent_at: session.clock.monotonic_ms(),
             answers: None,
         });
-        tick.sent += session.flush_outbound().await?;
         Ok(())
     }
 
@@ -641,13 +620,13 @@ impl PushLane {
     /// no snapshot is being installed, the feeds have reached what the last refusal or install
     /// waits for, and nothing sent awaits its entries through the feed,
     /// unless the last call left a remainder.
-    pub(crate) async fn dispatch(
+    pub(crate) fn dispatch(
         &mut self,
         session: &mut Session,
         feeds: &mut Feeds,
     ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
-        if self.busy(session) {
+        let tick = RemoteTick::default();
+        if self.busy() {
             return Ok(tick);
         }
         self.load(session, feeds)?;
@@ -672,10 +651,10 @@ impl PushLane {
                     .mutations
                     == 0)
         {
-            self.pin(session, pins, &mut tick).await?;
+            self.pin(session, pins)?;
             return Ok(tick);
         }
-        if !self.connect(session, &pins, &mut tick).await? {
+        if !self.connect(session, &pins) {
             return Ok(tick);
         }
         let replica = session.replica()?;
@@ -699,12 +678,12 @@ impl PushLane {
             .write(move |store| Self::next(store, writer, remainder, &current, frame))?
         {
             Next::Hold => {
-                self.pin(session, pins, &mut tick).await?;
+                self.pin(session, pins)?;
                 return Ok(tick);
             }
             Next::Drained => {
                 self.remainder = false;
-                self.pin(session, pins, &mut tick).await?;
+                self.pin(session, pins)?;
                 return Ok(tick);
             }
             Next::Send {
@@ -716,15 +695,11 @@ impl PushLane {
         };
         self.wait = None;
         self.remainder = cut;
-        tick.merge(
-            self.send(session, replica, pins, ready, &pending, base)
-                .await?,
-        );
-        Ok(tick)
+        self.send(session, replica, pins, ready, &pending, base)
     }
 
     /// Put the call carrying `ready` on the wire, under `replica` and its writer's `base`.
-    async fn send(
+    fn send(
         &mut self,
         session: &mut Session,
         replica: ReplicaId,
@@ -771,20 +746,16 @@ impl PushLane {
                 .collect(),
         }
         .args();
-        let (request_id, result) = session
-            .base
-            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        session.mutation_args(Waiter::Push, protocol::push_function()?, args);
         self.call = Some(Call {
             sent,
             replica,
             base,
             pins,
-            request_id,
-            result,
+            result: None,
             sent_at: session.clock.monotonic_ms(),
             answers: None,
         });
-        tick.sent += session.flush_outbound().await?;
         Ok(tick)
     }
 

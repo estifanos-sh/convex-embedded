@@ -7,11 +7,8 @@
 )]
 
 use std::sync::Arc;
-use std::task::{Context, Poll};
 
 use binding::{Mode, Reply};
-use futures_util::task::noop_waker_ref;
-use futures_util::FutureExt;
 use napi::bindgen_prelude::{Either, Object, Uint8Array};
 use napi::Env;
 use napi_derive::napi;
@@ -35,8 +32,6 @@ pub fn contract_id() -> String {
 #[napi]
 pub struct Store {
     pub(crate) lane: Lane,
-    /// Keeps the executor thread that settles this store's pending remote calls.
-    _executor: remote::executor::Lease,
 }
 
 #[napi]
@@ -83,28 +78,18 @@ impl Store {
         Ok(())
     }
 
-    /// A remote call's reply: on this thread when it settles at once, as a frame handed to the
-    /// actor does; otherwise a ticket the executor settles.
+    /// A remote call's reply, by the ticket it settles: the replication driver answers it from
+    /// its own thread.
     fn remote_call(&self, request: &[u8]) -> napi::Result<Answer> {
         let call = match binding::RemoteCall::decode(request) {
             Ok(call) => call,
             Err(refusal) => return Ok(reply(Reply::refused(refusal))),
         };
-        let lane = Lane::clone(&self.lane);
-        let mut answer = async move { call.answer(&lane).await }.boxed();
-        if let Poll::Ready(answer) = answer
-            .as_mut()
-            .poll(&mut Context::from_waker(noop_waker_ref()))
-        {
-            return Ok(reply(answer));
-        }
         let settle = self.lane.settle()?;
         let ticket = settle.ticket();
-        remote::executor::spawn(
-            async move {
-                settle.reply(ticket, answer.await.join());
-            }
-            .boxed(),
+        call.answer(
+            &self.lane,
+            Box::new(move |answer| settle.reply(ticket, answer.join())),
         );
         Ok(Either::B(ticket))
     }
@@ -140,7 +125,6 @@ impl Store {
                     Ok(inner) => deferred.resolve(move |_| {
                         Ok(Store {
                             lane: Lane::new(inner),
-                            _executor: remote::executor::Lease::new(),
                         })
                     }),
                     Err(error) => deferred.reject(error),
@@ -184,9 +168,7 @@ impl Store {
 /// Closes the replication client first, while its frames can still reach it, then the store.
 fn close_lane(lane: &Lane) -> napi::Result<()> {
     let remote = lane.lock().as_ref().and_then(|inner| inner.remote.clone());
-    let remote_result = remote.map_or(Ok(()), |remote| {
-        remote::executor::block_on(remote.close()).map_err(crate::remote::remote_error)
-    });
+    let remote_result = remote.map_or(Ok(()), |remote| crate::remote::close(&remote));
     let Some(inner) = lane.lock().take() else {
         return remote_result;
     };

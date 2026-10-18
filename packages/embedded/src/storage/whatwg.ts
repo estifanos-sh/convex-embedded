@@ -3,10 +3,10 @@ import type { Dialer, Line, LineEvents } from "./socket";
 
 /**
  * The platform's WHATWG `WebSocket` (React Native's). It has no way to stop reading, so a frame
- * waits on the actor where it lands; the server's single-flighted transitions bound how many.
+ * waits on the driver where it lands; the server's single-flighted transitions bound how many.
  */
 export class WhatwgDialer implements Dialer {
-  dial(url: string, headers: Record<string, string>, events: LineEvents): Line {
+  dial(_socket: number, url: string, headers: Record<string, string>, events: LineEvents): Line {
     // React Native's `WebSocket` reads request headers from its third argument, Node's (undici)
     // and Bun's from the second; the WHATWG signature the types declare takes neither.
     const init = { headers };

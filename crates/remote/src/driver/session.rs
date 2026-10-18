@@ -1,26 +1,23 @@
-//! The Convex sync session: connecting, authenticating, receiving, and one-shot queries and mutations.
+//! The Convex sync session: its link to the deployment, its token, the frames it reads, and its
+//! round trips.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
-
-use futures_channel::oneshot;
 use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
-use super::{dispatch::PushLane, server_ts_ms};
+use super::{
+    ops::{Host, OpId, Ops, Waiter},
+    server_ts_ms, Effect,
+};
 use crate::{
-    config::{RemoteAuth, RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
+    chunk::TransitionChunkDecoder,
+    config::{RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
     push::ReplicaId,
     store::{Fenced, RemoteClock, RemoteStore},
     sync::{
-        AuthenticationToken, FunctionResult, ServerMessage, SessionId, SessionRequestSeqNumber,
-        SubscriberId, SyncClient, Value,
+        Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
+        ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
     },
-    transport::{ConnectRequest, RemoteTransport, TransportEvent},
     ConvexArgs, RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -98,53 +95,75 @@ fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
     Ok(deployment.clone())
 }
 
+/// Why a session holds no socket, and the input that ends the wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Lifecycle {
-    Open,
-    Closing,
+pub(crate) enum Down {
+    /// Nothing has asked for the deployment yet: the first need connects.
+    Idle,
+    /// A connect, a socket or a token failed: the host's reconnect clock (`Input::Retry`) or the
+    /// network coming up ends it.
+    Retrying,
+    /// The host reports the network down: its coming up ends it.
+    Unreachable,
 }
 
-/// The hosted session: the sync client, the socket it speaks over, and the local store its
-/// traffic settles into.
+/// The session's link to the deployment, each wait naming the input that ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Link {
+    Down(Down),
+    /// The token the next connection authenticates with is asked for (`Input::Token`).
+    Token {
+        op: OpId,
+    },
+    /// A socket is asked for (`Input::Connected` or `Input::Closed`).
+    Connecting {
+        socket: OpId,
+    },
+    Open {
+        socket: OpId,
+    },
+    /// The driver closed or ended: it never connects again.
+    Ended,
+}
+
+/// What a frame carried for the driver.
+pub(crate) enum Received {
+    /// Nothing the driver acts on beyond the frame itself.
+    Nothing,
+    /// A mutation's answer.
+    Answered(Answered),
+    /// A transition: query results may hold a round trip's answer.
+    Transition,
+}
+
+/// The hosted session: the sync client, the link it speaks over, and the local store its traffic
+/// settles into.
 pub(crate) struct Session {
     pub base: SyncClient,
-    pub transport: Box<dyn RemoteTransport + Send>,
-    pub store: Box<dyn RemoteStore + Send>,
+    pub store: Fenced,
     pub clock: Box<dyn RemoteClock + Send>,
     pub config: RemoteConfig,
-    auth_configured: bool,
+    pub link: Link,
+    pub ops: Ops,
+    /// What the session asks of its host, in order.
+    pub effects: Vec<Effect>,
+    decoder: TransitionChunkDecoder,
+    /// The token the next connection authenticates with: the provider's last answer.
+    token: Option<AuthenticationToken>,
     /// `AuthError`s since the deployment last confirmed a token. Past [`AUTH_CONFIRMATION_ATTEMPTS`]
     /// fresh tokens the session gives its provider up and runs unauthenticated, as Convex's
     /// `AuthenticationManager` does, so its identity reads as signed out instead of retrying a
     /// token the deployment refuses for as long as the session lives.
     auth_rejections: u32,
     auth_refused: bool,
-    /// The identity partition every store job of this session runs in; see [`Fenced`].
-    partition: Arc<Mutex<Option<String>>>,
-    pub connected: bool,
+    /// Whether the host last reported its network up.
+    network: bool,
     connection_count: u32,
-    /// When the one outstanding [`RemoteTransport::arm_wake`] falls due. A host may keep only the
-    /// latest arm, so an arm is made only for a deadline earlier than this one, and a wake clears
-    /// it for the actor to arm its earliest deadline again.
-    pub wake_armed: Option<u64>,
-    /// When the next connect may be attempted: each attempt since the deployment last answered
-    /// waits out the `retry` the one before it earned, whoever asks for it.
-    pub reconnect_at: u64,
-    retry: super::retry::Retry,
     pub last_close_reason: String,
-    /// `Closing` once the actor starts closing: it reports its progress only over the connection
-    /// it still has, and never connects again, so a torn-down actor holding stale auth cannot open
-    /// a socket on the host its successor now owns.
-    pub lifecycle: Lifecycle,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
     /// against the settlements' rows in the store.
     pub results_ts: Option<f64>,
-    /// Commit timestamps of mutation responses not yet settled, by session request id.
-    pub mutation_ts: HashMap<SessionRequestSeqNumber, f64>,
-    /// Work an earlier turn completed but had no tick to report it on, held until the next tick
-    /// leaves the driver. See [`Session::carry_tick`].
-    pub carried_tick: RemoteTick,
 }
 
 impl Session {
@@ -152,30 +171,24 @@ impl Session {
     pub(crate) fn new(
         config: RemoteConfig,
         store: Box<dyn RemoteStore + Send>,
-        transport: Box<dyn RemoteTransport + Send>,
         clock: Box<dyn RemoteClock + Send>,
     ) -> Self {
-        let partition = Arc::default();
         Self {
             base: SyncClient::new(),
-            transport,
-            store: Box::new(Fenced::new(store, Arc::clone(&partition))),
+            store: Fenced::new(store),
             clock,
             config,
-            auth_configured: false,
+            link: Link::Down(Down::Idle),
+            ops: Ops::default(),
+            effects: Vec::new(),
+            decoder: TransitionChunkDecoder::new(),
+            token: None,
             auth_rejections: 0,
             auth_refused: false,
-            partition,
-            connected: false,
+            network: true,
             connection_count: 0,
-            wake_armed: None,
-            reconnect_at: 0,
-            retry: super::retry::Retry::default(),
             last_close_reason: "InitialConnect".to_owned(),
-            lifecycle: Lifecycle::Open,
             results_ts: None,
-            mutation_ts: HashMap::new(),
-            carried_tick: RemoteTick::default(),
         }
     }
 
@@ -202,103 +215,313 @@ impl Session {
         tick.store_jobs += self.store.jobs().count.saturating_sub(before);
     }
 
-    /// Hold work a turn completed on a call that has no tick to return it on.
-    ///
-    /// A turn waiting for one hosted result still pumps the socket, so a mutation response can
-    /// arrive and settle inside `wait_for_query_result` or the merge prefetch window. That
-    /// settlement is durable before either of them returns, and its tick is the only carrier for
-    /// the mutation settlements, changed tables, retained revisions, and counters it produced.
-    /// Dropping it loses them permanently: nothing re-derives a settlement that already committed.
-    pub(crate) fn carry_tick(&mut self, tick: RemoteTick) {
-        self.carried_tick.merge(tick);
+    /// Whether a socket is open for the session's messages.
+    pub(crate) const fn open(&self) -> bool {
+        matches!(self.link, Link::Open { .. })
     }
 
-    /// A deadline passes only in silence: while a frame the socket received waits for the actor,
-    /// what it carries may be the answer, so the actor reads on.
-    pub(crate) fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
-        if self.clock.monotonic_ms() >= deadline && self.transport.queued() == 0 {
-            Err(RemoteError::Timeout(operation))
+    /// Whether the link waits on the host's reconnect clock.
+    pub(crate) const fn retrying(&self) -> bool {
+        matches!(self.link, Link::Down(Down::Retrying))
+    }
+
+    /// Something asks for the deployment: a session that never connected connects now. One down
+    /// after a failure waits for its clock.
+    pub(crate) fn need(&mut self) {
+        if self.link == Link::Down(Down::Idle) {
+            self.begin();
+        }
+    }
+
+    /// Starts a connection: the provider's token first, when the session authenticates, fresh
+    /// from the second connection on, as Convex's client refetches one for each reconnect.
+    fn begin(&mut self) {
+        if self.config.auth && !self.auth_refused {
+            let op = self.ops.issue(Host::Link);
+            self.effects.push(Effect::Auth {
+                op,
+                force_refresh: self.connection_count > 0,
+            });
+            self.link = Link::Token { op };
         } else {
-            Ok(())
+            self.connect();
         }
     }
 
-    #[must_use]
-    pub(crate) fn deadline_after(&self, duration: Duration) -> u64 {
-        let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        self.clock.monotonic_ms().saturating_add(millis)
+    fn connect(&mut self) {
+        let socket = self.ops.mint();
+        self.decoder.reset();
+        self.effects.push(Effect::Connect {
+            socket,
+            url: self.config.deployment_url.sync_url(),
+            header: self.config.convex_client_header.as_ref().to_owned(),
+        });
+        self.link = Link::Connecting { socket };
     }
 
-    #[must_use]
-    pub(crate) fn operation_deadline(&self) -> u64 {
-        self.deadline_after(self.config.timing.operation_timeout)
-    }
-
-    /// One query round trip, boxed so each lane that reads one shares one compiled body.
-    pub(crate) fn query<'a>(
-        &'a mut self,
-        pushes: &'a mut PushLane,
-        path: RemoteFunction,
-        args: ConvexArgs,
-    ) -> super::rows::Step<'a, (FunctionResult, RemoteTick)> {
-        Box::pin(self.query_once(pushes, path, args))
-    }
-
-    async fn query_once(
-        &mut self,
-        pushes: &mut PushLane,
-        path: RemoteFunction,
-        args: ConvexArgs,
-    ) -> RemoteResult<(FunctionResult, RemoteTick)> {
-        let store_jobs_before = self.store.jobs().count;
-        let mut tick = RemoteTick::default();
-        tick.sent += self.ensure_connected().await?;
-        let subscriber_id = self.base.subscribe(path.into_udf_path(), args);
-        match self.flush_outbound().await {
-            Ok(sent) => tick.sent += sent,
-            Err(e) => {
-                self.base.unsubscribe(subscriber_id);
-                self.flush_outbound().await.ok();
-                return Err(e);
-            }
+    /// The token for the next connection arrived. A provider that failed leaves the session down
+    /// until the clock: no session replays authenticated work on an unauthenticated socket.
+    pub(crate) fn token(&mut self, op: OpId, token: Result<Option<String>, String>) {
+        if self.link != (Link::Token { op }) {
+            self.ops.stale += 1;
+            return;
         }
-        let deadline = self.operation_deadline();
-        let result = self
-            .wait_for_query_result(pushes, subscriber_id, deadline)
-            .await;
-        self.base.unsubscribe(subscriber_id);
-        let flushed = self.flush_outbound().await;
-        match result {
-            Ok((result, waited)) => {
-                self.carry_tick(waited);
-                tick.sent += flushed?;
-                self.record_store_jobs(&mut tick, store_jobs_before);
-                Ok((result, tick))
+        match token {
+            Ok(token) => {
+                self.token =
+                    Some(token.map_or(AuthenticationToken::None, AuthenticationToken::User));
+                self.connect();
             }
-            Err(e) => {
-                flushed.ok();
-                Err(e)
-            }
+            Err(error) => self.down(format!("no token to resume the session: {error}")),
         }
     }
 
-    pub(crate) async fn identity(
-        &mut self,
-        pushes: &mut PushLane,
-    ) -> RemoteResult<AcceptedIdentity> {
-        self.refresh_auth().await?;
-        let (result, _) = self
-            .query(
-                pushes,
-                protocol::pull_function()?,
-                protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
-            )
-            .await?;
-        let FunctionResult::Value(value) = result else {
-            return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
+    /// The host answered the connect of `socket`: open, the session's identity, its query set and
+    /// every unanswered mutation go first on the new socket, since the deployment holds none of it
+    /// there. Whether it opened, or nothing for a socket the session no longer holds.
+    pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
+        if self.link != (Link::Connecting { socket }) {
+            self.ops.stale += 1;
+            return None;
+        }
+        if let Err(error) = result {
+            self.down(error);
+            return Some(false);
+        }
+        self.link = Link::Open { socket };
+        let connect = ClientMessage::Connect {
+            session_id: SessionId::new(Uuid::new_v4()),
+            connection_count: self.connection_count,
+            last_close_reason: self.last_close_reason.clone(),
+            max_observed_timestamp: self.base.max_observed_timestamp(),
+            client_ts: Some(0),
         };
-        let accepted = parse_identity_response(&value, &[CURRENT_WIRE_CONTRACT_ID])?;
-        let deployment = parse_deployment(&value)?;
+        self.effects.push(Effect::Send {
+            socket,
+            frame: connect.encode(),
+        });
+        self.connection_count = self.connection_count.saturating_add(1);
+        let token = if self.auth_refused {
+            None
+        } else {
+            self.token.clone()
+        };
+        self.base.restart(token);
+        Some(true)
+    }
+
+    /// The host closed `socket`, or it failed: whether it was the session's.
+    pub(crate) fn closed(&mut self, socket: OpId, reason: String) -> bool {
+        match self.link {
+            Link::Open { socket: held } | Link::Connecting { socket: held } if held == socket => {
+                self.down(reason);
+                true
+            }
+            _ => {
+                self.ops.stale += 1;
+                false
+            }
+        }
+    }
+
+    /// The session's socket is gone: it waits for the clock, or for the network.
+    fn down(&mut self, reason: String) {
+        self.last_close_reason = reason;
+        self.decoder.reset();
+        self.link = Link::Down(if self.network {
+            Down::Retrying
+        } else {
+            Down::Unreachable
+        });
+    }
+
+    /// Ends the open socket for `reason` and waits to connect again, as Convex's client restarts
+    /// its socket on a protocol failure.
+    fn restart(&mut self, reason: String) {
+        if let Link::Open { socket } | Link::Connecting { socket } = self.link {
+            self.effects.push(Effect::Close { socket });
+        }
+        self.down(reason);
+    }
+
+    /// The host's reconnect clock fired: a session waiting for it connects again.
+    pub(crate) fn retry(&mut self) {
+        if self.link == Link::Down(Down::Retrying) {
+            self.begin();
+        }
+    }
+
+    /// The host's network went up or down. Up ends a wait for it, or for the clock, at once, as
+    /// Convex's client's `tryReconnectImmediately` does on `online`.
+    pub(crate) fn network(&mut self, up: bool) {
+        self.network = up;
+        match (up, self.link) {
+            (true, Link::Down(Down::Retrying | Down::Unreachable)) => self.begin(),
+            (false, Link::Down(Down::Retrying)) => self.link = Link::Down(Down::Unreachable),
+            _ => {}
+        }
+    }
+
+    /// Closes the session for good: the socket goes, and nothing connects again.
+    pub(crate) fn end(&mut self) {
+        match self.link {
+            Link::Open { socket } | Link::Connecting { socket } => {
+                self.effects.push(Effect::Close { socket });
+            }
+            Link::Token { op } => self.ops.abandon(op),
+            Link::Down(_) | Link::Ended => {}
+        }
+        self.link = Link::Ended;
+    }
+
+    /// Sends what the sync client queued, on the open socket. With none open the messages wait:
+    /// the next connection's restart sends the session's state whole.
+    pub(crate) fn flush(&mut self) -> usize {
+        let Link::Open { socket } = self.link else {
+            return 0;
+        };
+        let mut sent = 0;
+        while let Some(message) = self.base.pop_next_message() {
+            self.effects.push(Effect::Send {
+                socket,
+                frame: message.encode(),
+            });
+            sent += 1;
+        }
+        sent
+    }
+
+    /// One frame the host's socket received. A frame of a socket the session no longer holds is
+    /// stale; one the protocol refuses restarts the socket.
+    pub(crate) fn frame(&mut self, socket: OpId, text: &str, tick: &mut RemoteTick) -> Received {
+        if self.link != (Link::Open { socket }) {
+            self.ops.stale += 1;
+            return Received::Nothing;
+        }
+        let message = match self.decoder.accept(text) {
+            Ok(Some(message)) => message,
+            Ok(None) => return Received::Nothing,
+            Err(error) => {
+                self.restart(format!("TransportReceiveError: {error}"));
+                tick.connected = Some(false);
+                return Received::Nothing;
+            }
+        };
+        tick.received += 1;
+        let transition = matches!(message, ServerMessage::Transition { .. });
+        match &message {
+            ServerMessage::Transition {
+                start_version,
+                end_version,
+                ..
+            } => {
+                self.results_ts = Some(server_ts_ms(end_version.ts));
+                if end_version.identity > start_version.identity {
+                    self.auth_rejections = 0;
+                }
+            }
+            ServerMessage::AuthError { .. } => {
+                self.auth_rejections += 1;
+                if self.auth_rejections > AUTH_CONFIRMATION_ATTEMPTS {
+                    self.auth_refused = true;
+                }
+            }
+            _ => {}
+        }
+        match self.base.receive_message(message) {
+            Ok(Some(answered)) => Received::Answered(answered),
+            Ok(None) if transition => Received::Transition,
+            Ok(None) => Received::Nothing,
+            Err(reason) => {
+                self.restart(reason);
+                tick.connected = Some(false);
+                Received::Nothing
+            }
+        }
+    }
+
+    /// Subscribes a one-shot query whose result `waiter` takes up.
+    pub(crate) fn query(
+        &mut self,
+        waiter: Waiter,
+        path: RemoteFunction,
+        args: ConvexArgs,
+    ) -> SubscriberId {
+        let subscriber = self.base.subscribe(path.into_udf_path(), args);
+        self.ops.query(subscriber, waiter);
+        self.need();
+        subscriber
+    }
+
+    /// Queues a mutation whose answer `waiter` takes up.
+    pub(crate) fn mutation(
+        &mut self,
+        waiter: Waiter,
+        path: RemoteFunction,
+        args: ConvexArgs,
+    ) -> SessionRequestSeqNumber {
+        self.mutation_args(waiter, path, SyncClient::serialize(args))
+    }
+
+    /// [`Self::mutation`] with its arguments already serialized.
+    pub(crate) fn mutation_args(
+        &mut self,
+        waiter: Waiter,
+        path: RemoteFunction,
+        args: SerializedArgs,
+    ) -> SessionRequestSeqNumber {
+        let request = self.base.mutation(path.into_udf_path(), args);
+        self.ops.mutation(request, waiter);
+        self.need();
+        request
+    }
+
+    /// Asks for the token the host's identity call `call` authenticates with, or reads the
+    /// identity at once when the session has no provider to ask.
+    pub(crate) fn identity(&mut self, call: u64) -> RemoteResult<()> {
+        if self.config.auth && !self.auth_refused {
+            let op = self.ops.issue(Host::Identity { call });
+            self.effects.push(Effect::Auth {
+                op,
+                force_refresh: false,
+            });
+            self.need();
+            return Ok(());
+        }
+        if self.config.auth {
+            self.base.authenticate(AuthenticationToken::None);
+        }
+        self.identity_read(call)
+    }
+
+    /// The token the identity call asked for: the session authenticates with it, then reads.
+    pub(crate) fn identity_token(&mut self, call: u64, token: Option<String>) -> RemoteResult<()> {
+        let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
+        self.token = Some(token.clone());
+        self.base.authenticate(token);
+        self.identity_read(call)
+    }
+
+    fn identity_read(&mut self, call: u64) -> RemoteResult<()> {
+        self.query(
+            Waiter::Identity { call },
+            protocol::pull_function()?,
+            protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
+        );
+        Ok(())
+    }
+
+    /// What `embedded:identity` answered: the store takes its partition and deployment, and the
+    /// session is bound to that partition.
+    pub(crate) fn identity_answered(
+        &mut self,
+        result: &FunctionResult,
+    ) -> RemoteResult<AcceptedIdentity> {
+        let FunctionResult::Value(value) = result else {
+            return Err(function_result_error(WIRE_ENDPOINT_PULL, result));
+        };
+        let accepted = parse_identity_response(value, &[CURRENT_WIRE_CONTRACT_ID])?;
+        let deployment = parse_deployment(value)?;
         self.config
             .runtime
             .contract_id
@@ -309,363 +532,8 @@ impl Session {
             store.deployment().write(&deployment)?;
             Ok(store.identity().write(&key, identity.as_ref())?)
         })?;
-        if let Ok(mut partition) = self.partition.lock() {
-            *partition = Some(accepted.identity_key.clone());
-        }
+        self.store.bind(accepted.identity_key.clone());
         Ok(accepted)
-    }
-
-    /// One mutation round trip, boxed so each lane that sends one shares one compiled body.
-    pub(crate) fn mutation<'a>(
-        &'a mut self,
-        pushes: &'a mut PushLane,
-        path: RemoteFunction,
-        args: ConvexArgs,
-    ) -> super::rows::Step<'a, (FunctionResult, RemoteTick)> {
-        Box::pin(async move {
-            let (result, tick, _) = self.mutation_once(pushes, path, args).await?;
-            Ok((result, tick))
-        })
-    }
-
-    /// One mutation round trip with the commit timestamp its response named, in milliseconds:
-    /// the snapshot a mutation that reads answered from.
-    pub(crate) fn mutation_at<'a>(
-        &'a mut self,
-        pushes: &'a mut PushLane,
-        path: RemoteFunction,
-        args: ConvexArgs,
-    ) -> super::rows::Step<'a, (FunctionResult, RemoteTick, Option<f64>)> {
-        Box::pin(self.mutation_once(pushes, path, args))
-    }
-
-    async fn mutation_once(
-        &mut self,
-        pushes: &mut PushLane,
-        path: RemoteFunction,
-        args: ConvexArgs,
-    ) -> RemoteResult<(FunctionResult, RemoteTick, Option<f64>)> {
-        let store_jobs_before = self.store.jobs().count;
-        let connected = self.ensure_connected().await?;
-        let (request_id, mut result) = self
-            .base
-            .mutation_with_request_id(path.into_udf_path(), SyncClient::serialize(args));
-        let sent = connected + self.flush_outbound().await?;
-        let mut tick = RemoteTick {
-            sent,
-            ..RemoteTick::default()
-        };
-        let deadline = self.operation_deadline();
-        loop {
-            match result.try_recv() {
-                Ok(Some(result)) => {
-                    let committed = self.mutation_ts.remove(&request_id);
-                    self.record_store_jobs(&mut tick, store_jobs_before);
-                    return Ok((result, tick, committed));
-                }
-                Ok(None) => {}
-                Err(oneshot::Canceled) => {
-                    self.mutation_ts.remove(&request_id);
-                    self.record_store_jobs(&mut tick, store_jobs_before);
-                    self.carry_tick(tick);
-                    return Err(RemoteError::protocol("mutation response channel closed"));
-                }
-            }
-            let received = match self.ensure_before(deadline, "mutation") {
-                Ok(()) => self.receive_once_before(pushes, deadline, "mutation").await,
-                Err(error) => Err(error),
-            };
-            match received {
-                Ok(received) => tick.merge(received),
-                Err(error) => {
-                    self.mutation_ts.remove(&request_id);
-                    self.record_store_jobs(&mut tick, store_jobs_before);
-                    self.carry_tick(tick);
-                    return Err(error);
-                }
-            }
-        }
-    }
-
-    pub(crate) async fn ensure_connected(&mut self) -> RemoteResult<usize> {
-        if !self.auth_configured && self.lifecycle == Lifecycle::Open {
-            self.refresh_auth().await?;
-        }
-        let mut sent = 0;
-        if !self.connected {
-            if !self.pace() {
-                return Err(RemoteError::Transport(
-                    "the last connect failed; the session connects again once its wait ends"
-                        .to_owned(),
-                ));
-            }
-            self.open().await?;
-            sent += 1;
-        }
-        sent += self.flush_outbound().await?;
-        Ok(sent)
-    }
-
-    async fn connect_transport(&mut self) -> RemoteResult<()> {
-        if self.lifecycle == Lifecycle::Closing {
-            return Err(RemoteError::Transport(
-                "the remote actor is closing".to_owned(),
-            ));
-        }
-        let request = ConnectRequest {
-            sync_url: self.config.deployment_url.sync_url(),
-            convex_client_header: self.config.convex_client_header.clone(),
-            session_id: SessionId::new(Uuid::new_v4()),
-            connection_count: self.connection_count,
-            last_close_reason: self.last_close_reason.clone(),
-            max_observed_timestamp: self.base.max_observed_timestamp(),
-            client_ts: Some(0),
-        };
-        self.transport.connect(request).await?;
-        self.connected = true;
-        self.connection_count = self.connection_count.saturating_add(1);
-        Ok(())
-    }
-
-    /// The one connect: a session that lost a connection re-sends its identity, its query set
-    /// and every unanswered mutation on the new socket ahead of anything queued for the old one,
-    /// since the deployment holds none of it there.
-    async fn open(&mut self) -> RemoteResult<()> {
-        // A first connection that nothing authenticated yet authenticates through the restart.
-        let restart = self.connection_count > 0 || !self.auth_configured;
-        self.connect_transport().await?;
-        if !restart {
-            return Ok(());
-        }
-        // Gating the resend on a fresh token keeps authenticated queries and mutations from
-        // replaying on an unauthenticated connection.
-        let token = match &self.config.auth {
-            RemoteAuth::None => None,
-            RemoteAuth::Fetcher(_) if self.auth_refused => None,
-            RemoteAuth::Fetcher(fetcher) => match (fetcher.as_ref())(true).await {
-                Ok(token) => Some(token),
-                Err(error) => {
-                    self.connected = false;
-                    return Err(RemoteError::Transport(format!(
-                        "no token to resume the session: {}",
-                        error.describe()
-                    )));
-                }
-            },
-        };
-        self.base.restart(token);
-        Ok(())
-    }
-
-    async fn refresh_auth(&mut self) -> RemoteResult<()> {
-        match &self.config.auth {
-            RemoteAuth::None => {}
-            RemoteAuth::Fetcher(_) if self.auth_refused => {
-                self.base.authenticate(AuthenticationToken::None);
-            }
-            RemoteAuth::Fetcher(fetcher) => {
-                let token = (fetcher.as_ref())(false).await?;
-                self.base.authenticate(token);
-            }
-        }
-        self.auth_configured = true;
-        Ok(())
-    }
-
-    pub(crate) async fn flush_outbound(&mut self) -> RemoteResult<usize> {
-        let mut sent = 0;
-        while let Some(message) = self.base.pop_next_message() {
-            if let Err(e) = self.transport.send(message).await {
-                self.reconnect(format!("TransportSendError: {e}")).await?;
-                continue;
-            }
-            sent += 1;
-        }
-        Ok(sent)
-    }
-
-    pub(crate) async fn receive_once_before(
-        &mut self,
-        pushes: &mut PushLane,
-        deadline: u64,
-        operation: &'static str,
-    ) -> RemoteResult<RemoteTick> {
-        let now = self.clock.monotonic_ms();
-        let Some(remaining) = deadline.checked_sub(now).filter(|remaining| *remaining > 0) else {
-            // A frame the socket received is queued: it is read before the deadline counts.
-            if self.transport.queued() == 0 {
-                return Err(RemoteError::Timeout(operation));
-            }
-            return self.receive_once(pushes, Duration::ZERO).await;
-        };
-        if !self.connected && now >= self.reconnect_at {
-            let mut tick = RemoteTick::default();
-            let reason = self.last_close_reason.clone();
-            self.reconnect_into(&mut tick, reason).await?;
-            if tick.reconnected {
-                return Ok(tick);
-            }
-        }
-        let timeout = self
-            .config
-            .timing
-            .receive_timeout
-            .min(Duration::from_millis(remaining));
-        self.receive_once(pushes, timeout).await
-    }
-
-    /// One bounded receive, with whatever push verdict it delivered settled before it returns.
-    pub(crate) async fn receive_once(
-        &mut self,
-        pushes: &mut PushLane,
-        timeout: Duration,
-    ) -> RemoteResult<RemoteTick> {
-        let event = self.transport.receive(timeout).await;
-        let mut tick = self.receive_event(event).await?;
-        tick.sent += self.flush_outbound().await?;
-        tick.merge(pushes.settle(self)?);
-        Ok(tick)
-    }
-
-    pub(crate) async fn receive_event(
-        &mut self,
-        event: RemoteResult<TransportEvent>,
-    ) -> RemoteResult<RemoteTick> {
-        let mut tick = RemoteTick::default();
-        let event = match event {
-            Ok(event) => event,
-            Err(e) => {
-                self.reconnect_into(&mut tick, format!("TransportReceiveError: {e}"))
-                    .await?;
-                return Ok(tick);
-            }
-        };
-        match event {
-            TransportEvent::ServerMessage(message) => {
-                tick.received = 1;
-                if !matches!(message, ServerMessage::AuthError { .. }) {
-                    self.retry.reset();
-                }
-                match &message {
-                    ServerMessage::Transition {
-                        start_version,
-                        end_version,
-                        ..
-                    } => {
-                        self.results_ts = Some(server_ts_ms(end_version.ts));
-                        if end_version.identity > start_version.identity {
-                            self.auth_rejections = 0;
-                        }
-                    }
-                    ServerMessage::AuthError { .. } => {
-                        self.auth_rejections += 1;
-                        if self.auth_rejections > AUTH_CONFIRMATION_ATTEMPTS {
-                            self.auth_refused = true;
-                        }
-                    }
-                    ServerMessage::MutationResponse {
-                        request_id,
-                        ts: Some(ts),
-                        ..
-                    } => {
-                        self.mutation_ts.insert(*request_id, server_ts_ms(*ts));
-                    }
-                    _ => {}
-                }
-                match self.base.receive_message(message) {
-                    Ok(()) => {}
-                    Err(reason) => self.reconnect_into(&mut tick, reason).await?,
-                }
-            }
-            TransportEvent::Timeout => {}
-            TransportEvent::Wake => self.wake_armed = None,
-            TransportEvent::Online => self.online(),
-            TransportEvent::Closed(reason) => self.reconnect_into(&mut tick, reason).await?,
-        }
-        Ok(tick)
-    }
-
-    /// Reconnect after `reason` closed the socket, recording the transition on `tick`.
-    async fn reconnect_into(&mut self, tick: &mut RemoteTick, reason: String) -> RemoteResult<()> {
-        tick.reconnected = self.reconnect(reason).await?;
-        tick.connected = Some(tick.reconnected);
-        if tick.reconnected {
-            tick.sent += self.flush_outbound().await?;
-        }
-        Ok(())
-    }
-
-    /// Asks the host to wake the actor at `at`, unless an arm already falls due by then.
-    pub(crate) fn wake_at(&mut self, at: u64) {
-        if self.wake_armed.is_some_and(|armed| armed <= at) {
-            return;
-        }
-        let wait = at.saturating_sub(self.clock.monotonic_ms());
-        self.transport.arm_wake(Duration::from_millis(wait));
-        self.wake_armed = Some(at);
-    }
-
-    /// The host's network came up: the wait the last connect earned ends now, as Convex's client's
-    /// `tryReconnectImmediately` cancels its scheduled reconnect, and the failures in a row still
-    /// count toward the next wait. The wake that carried it may have been the one armed.
-    pub(crate) fn online(&mut self) {
-        self.reconnect_at = 0;
-        self.wake_armed = None;
-    }
-
-    /// Whether a connect may be attempted now; one that may sets the wait before the next.
-    fn pace(&mut self) -> bool {
-        let now = self.clock.monotonic_ms();
-        if now < self.reconnect_at {
-            return false;
-        }
-        self.reconnect_at = now.saturating_add(self.retry.fail());
-        true
-    }
-
-    pub(crate) async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
-        self.connected = false;
-        self.last_close_reason = reason;
-        if !self.pace() {
-            return Ok(false);
-        }
-        match self.open().await {
-            Ok(()) => Ok(true),
-            Err(error) if error.is_transient() => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Pump the socket until the subscription holds a result, which ends the subscription; what
-    /// arrived meanwhile rides on the returned tick, or is carried when the wait fails.
-    pub(crate) async fn wait_for_query_result(
-        &mut self,
-        pushes: &mut PushLane,
-        subscriber_id: SubscriberId,
-        deadline: u64,
-    ) -> RemoteResult<(FunctionResult, RemoteTick)> {
-        let mut tick = RemoteTick::default();
-        loop {
-            if let Some(result) = self.base.take(subscriber_id) {
-                return Ok((result, tick));
-            }
-            match self.wait_once_for_query(pushes, deadline).await {
-                Ok(received) => tick.merge(received),
-                Err(error) => {
-                    self.carry_tick(tick);
-                    return Err(error);
-                }
-            }
-        }
-    }
-
-    pub(crate) async fn wait_once_for_query(
-        &mut self,
-        pushes: &mut PushLane,
-        deadline: u64,
-    ) -> RemoteResult<RemoteTick> {
-        self.ensure_before(deadline, "query")?;
-        self.receive_once_before(pushes, deadline, "query").await
     }
 }
 

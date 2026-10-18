@@ -201,8 +201,8 @@ class DeviceHost implements ThreadHost {
         this.probe.postMessage({ direction, op: "frame", text } satisfies Told);
     };
     return {
-      dial: (url, headers, events) => {
-        const line = dialer.dial(url, headers, {
+      dial: (socket, url, headers, events) => {
+        const line = dialer.dial(socket, url, headers, {
           open: () => events.open(),
           gone: (reason) => events.gone(reason),
           message: (text) => {

@@ -137,13 +137,14 @@ fn unsigned(bytes: &[jbyte]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
 }
 
-/// Hands the replication client one frame its socket received, waiting until the actor has taken
-/// it; whether the actor still reads. Only the socket's reader thread calls it.
+/// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
+/// whether it still reads. Only the socket's reader thread calls it.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
+    socket: jint,
     message: JString<'local>,
 ) -> jboolean {
     bridge(&mut env, "frame", &mut |env| {
@@ -152,7 +153,10 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
                 message.ok_or_else(|| BridgeError::Protocol("message must not be null".to_owned()))
             })
             .map_err(|error| error.marker())?;
-        frame(store(handle), message).map_err(|error| error.marker())
+        let socket = u32::try_from(socket).map_err(|_| {
+            BridgeError::Protocol("socket must not be negative".to_owned()).marker()
+        })?;
+        frame(store(handle), socket, message).map_err(|error| error.marker())
     })
 }
 

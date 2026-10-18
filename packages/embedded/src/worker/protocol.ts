@@ -61,9 +61,7 @@ export interface RemoteInit {
   authFetchToken: boolean;
   convexClientHeader?: string;
   moduleGraphHash: string;
-  operationTimeoutMs?: number;
   contractId: string;
-  receiveTimeoutMs?: number;
   schemaHash: string;
   url: string;
 }

@@ -1,16 +1,8 @@
-use std::{
-    any::Any,
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex},
-};
+use std::{any::Any, cell::RefCell};
 
 use storage::{EmbeddedStore, StorageError};
 
 use crate::RemoteResult;
-
-pub type RemoteStoreFuture<T> =
-    Pin<Box<dyn Future<Output = Result<T, StorageError>> + Send + 'static>>;
 
 /// Storage work a host has observed since it opened: what a tick reports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,24 +15,29 @@ pub struct StoreJobs {
     pub wait_ms: u64,
 }
 
+/// What a store job answers, as the one type every job's result crosses as.
+pub type Erased = Box<dyn Any + Send>;
+
+/// A store job's run: whether it succeeded, which the host's write count reads, and its erased
+/// result.
+pub type StoreRun = Box<dyn FnOnce(&EmbeddedStore) -> (bool, Result<Erased, StorageError>) + Send>;
+
 /// One store operation, typed by this crate and run by the host wherever its store lives.
 pub struct StoreJob {
     /// Whether a successful run is a durable mutator the host's write count reports.
     pub write: bool,
-    /// Runs the operation; the return is whether it succeeded.
-    pub run: Box<dyn FnOnce(&EmbeddedStore) -> bool + Send>,
+    pub run: StoreRun,
 }
 
 /// The port a host serves the driver's store traffic through. Every typed operation crosses it
-/// as one [`StoreJob`], so an adapter only decides where and when a job runs.
+/// as one [`StoreJob`], so an adapter only decides where the job runs.
 pub trait RemoteStore {
     fn jobs(&self) -> StoreJobs;
 
-    /// Run the job and return once it has run.
-    fn run(&self, job: StoreJob) -> Result<(), StorageError>;
-
-    /// Queue the job; the future resolves once it has run.
-    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()>;
+    /// Runs the job and answers what it answered, once it has run. The driver's one wait, held as
+    /// a review invariant until the driver runs on the store's own thread (L3): the store answers
+    /// here, and nothing the store waits on waits on the driver.
+    fn run(&self, job: StoreJob) -> Result<Erased, StorageError>;
 }
 
 #[cold]
@@ -52,37 +49,7 @@ fn terminated() -> StorageError {
     )
 }
 
-type Erased = Box<dyn Any + Send>;
-type Slot = Arc<Mutex<Option<Result<Erased, StorageError>>>>;
 type Work = Box<dyn FnOnce(&EmbeddedStore) -> (bool, Erased) + Send>;
-
-/// The one non-generic job: every call site's work reaches the port as a boxed closure whose
-/// result crosses back as `dyn Any`, so the channel and dispatch plumbing is emitted once rather
-/// than once per result type. The work runs as one [`EmbeddedStore::job`], so one that panics
-/// answers its error instead of leaving its caller waiting on a result that never comes.
-fn job(write: bool, work: Work) -> (StoreJob, Slot) {
-    let slot: Slot = Arc::default();
-    let filled = Arc::clone(&slot);
-    let run = Box::new(move |store: &EmbeddedStore| {
-        let mut work = Some(work);
-        let mut ran = None;
-        let outcome = store.job(&mut |store| ran = work.take().map(|work| work(store)));
-        let (ok, result) = match (outcome, ran) {
-            (Ok(()), Some((ok, result))) => (ok, Ok(result)),
-            (Err(error), _) => (false, Err(error)),
-            (Ok(()), None) => (false, Err(terminated())),
-        };
-        if let Ok(mut filled) = filled.lock() {
-            *filled = Some(result);
-        }
-        ok
-    });
-    (StoreJob { write, run }, slot)
-}
-
-fn take(slot: &Slot) -> Option<Result<Erased, StorageError>> {
-    slot.lock().ok().and_then(|mut result| result.take())
-}
 
 fn erase<T, E, F>(work: F) -> Work
 where
@@ -97,65 +64,14 @@ where
 }
 
 fn result<T: 'static, E: From<StorageError> + 'static>(
-    erased: Option<Result<Erased, StorageError>>,
+    answered: Result<Erased, StorageError>,
 ) -> Result<T, E> {
-    match erased {
-        Some(Ok(erased)) => match erased.downcast::<Result<T, E>>() {
+    match answered {
+        Ok(erased) => match erased.downcast::<Result<T, E>>() {
             Ok(result) => *result,
             Err(_) => Err(terminated().into()),
         },
-        Some(Err(error)) => Err(error.into()),
-        None => Err(terminated().into()),
-    }
-}
-
-impl dyn RemoteStore + Send {
-    #[inline(never)]
-    fn run_erased(
-        &self,
-        write: bool,
-        work: Work,
-    ) -> Result<Option<Result<Erased, StorageError>>, StorageError> {
-        let (job, slot) = job(write, work);
-        self.run(job)?;
-        Ok(take(&slot))
-    }
-
-    /// Run one read on the store; the job may also refuse what it finds there.
-    pub fn read<T, F>(&self, work: F) -> RemoteResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
-    {
-        result(self.run_erased(false, erase(work))?)
-    }
-
-    pub fn write<T, F>(&self, work: F) -> RemoteResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
-    {
-        result(self.run_erased(true, erase(work))?)
-    }
-
-    #[inline(never)]
-    fn queue_erased(&self, work: Work) -> RemoteStoreFuture<Option<Result<Erased, StorageError>>> {
-        let (job, slot) = job(true, work);
-        let queued = self.queue(job);
-        Box::pin(async move {
-            queued.await?;
-            Ok(take(&slot))
-        })
-    }
-
-    /// Queue a durable write; the future resolves to what it returned once it has run.
-    pub fn queue_write<T, F>(&self, work: F) -> RemoteStoreFuture<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let queued = self.queue_erased(erase(work));
-        Box::pin(async move { result(queued.await?) })
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -166,48 +82,82 @@ impl dyn RemoteStore + Send {
 /// pulls one partition's data under another identity's token.
 pub(crate) struct Fenced {
     inner: Box<dyn RemoteStore + Send>,
-    partition: Arc<Mutex<Option<String>>>,
+    partition: RefCell<Option<String>>,
 }
 
 impl Fenced {
-    pub(crate) fn new(
-        inner: Box<dyn RemoteStore + Send>,
-        partition: Arc<Mutex<Option<String>>>,
-    ) -> Self {
-        Self { inner, partition }
-    }
-
-    fn fence(&self, job: StoreJob) -> StoreJob {
-        let partition = Arc::clone(&self.partition);
-        let StoreJob { write, run } = job;
-        StoreJob {
-            write,
-            run: Box::new(move |store| {
-                let key = store.identity().key();
-                let Ok(mut bound) = partition.lock() else {
-                    return false;
-                };
-                if *bound.get_or_insert_with(|| key.clone()) != key {
-                    return false;
-                }
-                drop(bound);
-                run(store)
-            }),
+    pub(crate) fn new(inner: Box<dyn RemoteStore + Send>) -> Self {
+        Self {
+            inner,
+            partition: RefCell::new(None),
         }
     }
-}
 
-impl RemoteStore for Fenced {
-    fn jobs(&self) -> StoreJobs {
+    pub(crate) fn jobs(&self) -> StoreJobs {
         self.inner.jobs()
     }
 
-    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
-        self.inner.run(self.fence(job))
+    /// Binds the session to `partition`, the one its identity negotiation moved the store to.
+    pub(crate) fn bind(&self, partition: String) {
+        *self.partition.borrow_mut() = Some(partition);
     }
 
-    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
-        self.inner.queue(self.fence(job))
+    /// The one non-generic job: every call site's work reaches the port as a boxed closure whose
+    /// result crosses back as `dyn Any`, so the dispatch is emitted once rather than once per
+    /// result type. The work runs as one [`EmbeddedStore::job`], so one that panics answers its
+    /// error instead of leaving its caller waiting on a result that never comes.
+    #[inline(never)]
+    fn run_erased(&self, write: bool, work: Work) -> Result<Erased, StorageError> {
+        let bound = self.partition.borrow().clone();
+        let run = Box::new(move |store: &EmbeddedStore| {
+            let key = store.identity().key();
+            if bound.as_ref().is_some_and(|bound| *bound != key) {
+                return (false, Err(terminated()));
+            }
+            let mut work = Some(work);
+            let mut ran = None;
+            let outcome = store.job(&mut |store| ran = work.take().map(|work| work(store)));
+            match (outcome, ran) {
+                (Ok(()), Some((ok, result))) => {
+                    let answer: Erased = Box::new((key, result));
+                    (ok, Ok(answer))
+                }
+                (Err(error), _) => (false, Err(error)),
+                (Ok(()), None) => (false, Err(terminated())),
+            }
+        });
+        let answer = self.inner.run(StoreJob { write, run })?;
+        let (key, result) = *answer
+            .downcast::<(String, Erased)>()
+            .map_err(|_| terminated())?;
+        self.partition.borrow_mut().get_or_insert(key);
+        Ok(result)
+    }
+
+    /// Run one read on the store; the job may also refuse what it finds there.
+    pub(crate) fn read<T, F>(&self, work: F) -> RemoteResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
+    {
+        result(self.run_erased(false, erase(work)))
+    }
+
+    pub(crate) fn write<T, F>(&self, work: F) -> RemoteResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
+    {
+        result(self.run_erased(true, erase(work)))
+    }
+
+    /// A durable write whose failure is the store's own, as a page write's is.
+    pub(crate) fn apply<T, F>(&self, work: F) -> Result<T, StorageError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+    {
+        result(self.run_erased(true, erase(work)))
     }
 }
 

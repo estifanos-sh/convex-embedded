@@ -133,15 +133,34 @@ failed durable sync, a panic or trap, a thread of the browser module raising `er
 waited for, and one that stops with no event hangs, as a page's own infinite loop would; a socket
 silent for 60 s is closed and reconnected, as Convex's client does, a retry that changes no outcome.
 
-Inbound frames are bounded by the actor reading them. A host queues each frame its socket
-received on the actor's ingress and is answered once the actor has taken it (`HostIngress::frame`,
-or `frame_blocking` on a socket thread of its own); a host that can hold its socket back reads the
-next frame only then, so the ingress holds one frame and the rest wait in the socket, whose TCP
-window slows the deployment. The deployment computes a new transition only while fewer than two
-wait in its send buffer (convex-backend `SYNC_MAX_SEND_TRANSITION_COUNT`), and the next covers
-everything since, so a device that reads slowly receives fewer, coarser transitions and loses
-nothing; it closes a socket that has answered nothing for 120 s (`CLIENT_TIMEOUT`), which the actor
-reconnects. A deadline does not pass while a frame the socket received waits for the actor. The
+Replication is a state machine its host advances (`crates/remote/src/driver`): the host hands it
+inputs (its calls, its socket's frames and closes, the completions of what it asked, its clocks'
+events) and performs the effects it answers with, each completion naming the operation or socket
+it answers, and one that answers nothing current is dropped and counted (`stale`). The driver
+keeps no timer and waits on nothing but the store; every wait in it ends on a named input. A round
+trip (a page request, a snapshot request, a push, an upload's reservation or binding, the identity
+read) ends on the frame answering it: the session keeps every query and unanswered mutation
+across connections and sends them again on each new one, as Convex's client does, so such a wait
+always names a live request and nothing holds on a request the deployment no longer has. A connect
+ends on its completion or the socket's close, a token on the provider's answer, and a wait after a
+failure (a lost socket, a push the deployment failed untyped, a refused page or entry, a transfer
+walk that failed) on the host's reconnect clock or the network coming up; a wait for the network,
+on its coming up. The host keeps exactly three clocks, each Convex's own: the reconnect backoff (1 s
+doubled for each failure in a row, capped at 16 s, jittered by up to half either way, whose
+failures start over once the session has synced past its last reconnect, as Convex's client resets
+its backoff on `hasSyncedPastLastReconnect`, and everything that failed since has succeeded), a
+socket's 60 s silence, and a scheduled job's own time.
+
+Inbound frames are bounded by the driver taking them. A host queues each frame its socket
+received under the driver's number for the socket, and the driver takes the next only on the
+credit it grants (`Effect::Receive`), withheld while its last notify is unanswered; the host is
+answered once the driver took the frame (`remote.frame`, or `cem_frame`, which a mobile socket's
+own reader thread waits on), and a host that can hold its socket back reads the next frame only
+then, so the frames the driver has not taken wait in the socket, whose TCP window slows the
+deployment. The deployment computes a new transition only while fewer than two wait in its send
+buffer (convex-backend `SYNC_MAX_SEND_TRANSITION_COUNT`), and the next covers everything since, so
+a device that reads slowly receives fewer, coarser transitions and loses nothing; it closes a
+socket that has answered nothing for 120 s (`CLIENT_TIMEOUT`), which the driver reconnects. The
 browser has no inbound backpressure: only Chromium ships `WebSocketStream`, and one path rules out
 a second beside the WHATWG `WebSocket` every engine has, so a browser device queues each frame as it
 arrives, one copy of it, behind the deployment's two-transition bound, until every engine ships it.

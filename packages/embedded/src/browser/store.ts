@@ -19,9 +19,9 @@ export class WasmStore extends NativeStore {
     this.remoteRun = () => addon.remoteRun();
     this.due = (owing) => addon.due(owing);
     this.remoteIngress = {
-      closed: (reason) => addon.transportClosed(reason),
-      frame: (message) => addon.transportFrame(message),
-      wake: () => addon.transportWake(),
+      closed: (socket, reason) => addon.transportClosed(socket, reason),
+      frame: (socket, message) => addon.transportFrame(socket, message),
+      retry: () => addon.transportRetry(),
       // The module takes each one synchronously, so every one given has reached the actor.
       settled: () => Promise.resolve(),
     };

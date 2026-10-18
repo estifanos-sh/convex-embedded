@@ -1,14 +1,12 @@
 use std::{
     collections::HashMap,
-    future::Future,
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
     },
 };
 
-use binding::{Failure, Mode, RemoteOptions, Reply};
-use futures_util::FutureExt;
+use binding::{Failure, Mode, RemoteOptions, Reply, Settle, Tick};
 use storage::EmbeddedStore;
 
 use crate::{BridgeError, BridgeResult};
@@ -45,70 +43,69 @@ impl Drop for Answer {
     }
 }
 
-/// The mobile store answers the remote calls itself: the bridge polls for its host's calls.
+/// The mobile store answers the remote calls itself: the bridge polls for its host's calls, each
+/// answer settled from the driver's thread.
 impl binding::Remote for StoreHost {
-    fn remote_start(
-        &self,
-        options: RemoteOptions,
-    ) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(self.start(options))
+    fn remote_start(&self, options: RemoteOptions, settle: Settle<()>) {
+        settle(self.start(options));
     }
 
-    fn remote_close(&self) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(self.stop())
+    fn remote_close(&self, settle: Settle<()>) {
+        match self.remote() {
+            Ok(remote) => remote.close(settle),
+            Err(_) => settle(Ok(())),
+        }
     }
 
-    fn remote_pull(
-        &self,
-        _local_progress: bool,
-    ) -> impl Future<Output = Result<binding::Tick, Failure>> + Send {
-        std::future::ready(self.remote().and_then(|remote| remote.pull()))
+    fn remote_pull(&self, local_progress: bool, settle: Settle<Tick>) {
+        match self.remote() {
+            Ok(remote) => remote.pull(local_progress, settle),
+            Err(failure) => settle(Err(failure)),
+        }
     }
 
-    fn remote_identity(
-        &self,
-    ) -> impl Future<Output = Result<binding::RemoteIdentity, Failure>> + Send {
-        std::future::ready(self.remote().and_then(|remote| remote.identity()))
+    fn remote_identity(&self, settle: Settle<binding::RemoteIdentity>) {
+        match self.remote() {
+            Ok(remote) => remote.identity(settle),
+            Err(failure) => settle(Err(failure)),
+        }
     }
 
-    fn remote_scope_write(
-        &self,
-        scope: binding::Scope,
-    ) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(self.remote().and_then(|remote| remote.scope_write(scope)))
+    fn remote_scope_write(&self, scope: binding::Scope, settle: Settle<()>) {
+        match self.remote() {
+            Ok(remote) => remote.scope_write(remote::RemoteScope::from(scope), settle),
+            Err(failure) => settle(Err(failure)),
+        }
     }
 
-    fn remote_next(
-        &self,
-    ) -> impl Future<Output = Result<Vec<binding::HostRequest>, Failure>> + Send {
-        std::future::ready(self.remote().map(|remote| remote.events().next()))
+    fn remote_next(&self, settle: Settle<Vec<binding::HostRequest>>) {
+        match self.remote() {
+            Ok(remote) => remote.next(settle),
+            Err(failure) => settle(Err(failure)),
+        }
     }
 
-    fn remote_answer(
-        &self,
-        id: u32,
-        reply: Vec<u8>,
-    ) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(
-            self.remote()
-                .and_then(|remote| remote.events().answer(id, reply)),
-        )
+    fn remote_answer(&self, id: u32, reply: Vec<u8>, settle: Settle<()>) {
+        settle(self.remote().map(|remote| remote.reply(id, reply)));
     }
 
-    fn remote_frame(&self, message: String) -> impl Future<Output = Result<bool, Failure>> + Send {
-        std::future::ready(self.remote().map(|remote| remote.frame(message)))
+    fn remote_frame(&self, socket: u32, message: String, settle: Settle<bool>) {
+        match self.remote() {
+            Ok(remote) => remote.frame(socket, message, Box::new(move |taken| settle(Ok(taken)))),
+            Err(failure) => settle(Err(failure)),
+        }
     }
 
-    fn remote_closed(&self, reason: String) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(self.remote().map(|remote| remote.closed(reason)))
+    fn remote_closed(&self, socket: u32, reason: String, settle: Settle<()>) {
+        settle(self.remote().map(|remote| remote.closed(socket, reason)));
     }
 
-    fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(self.remote().map(|remote| remote.wake()))
+    fn remote_retry(&self, settle: Settle<()>) {
+        settle(self.remote().map(|remote| remote.retry()));
     }
 
-    fn remote_online(&self) -> impl Future<Output = Result<(), Failure>> + Send {
-        std::future::ready(self.remote().map(|remote| remote.online()))
+    fn remote_network(&self, online: bool, settle: Settle<()>) {
+        settle(self.remote().map(|remote| remote.network(online)));
     }
 }
 
@@ -122,7 +119,7 @@ pub(crate) struct Body {
 pub(crate) struct StoreHost {
     store: Arc<EmbeddedStore>,
     jobs: Mutex<Option<storage::Jobs>>,
-    remote: Mutex<Option<crate::remote::RemoteHost>>,
+    remote: Mutex<Option<binding::Resident>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -183,8 +180,7 @@ impl StoreHost {
     }
 
     /// Answers one encoded call through `answer`: a sync call on this thread, a lane call by its
-    /// store job on the storage thread, and a remote call, which may block on the replication
-    /// client, on this thread once it settles.
+    /// store job on the storage thread, and a remote call by the replication driver's thread.
     pub(crate) fn post(&self, request: &[u8], answer: Answer) {
         match binding::route(request) {
             Some(Mode::Lane) => self.lane(request, answer),
@@ -206,14 +202,10 @@ impl StoreHost {
                 answer.send(binding::run(&self.store, request).join());
                 self.owed();
             }
-            Some(Mode::Remote) => answer.send(match binding::RemoteCall::decode(request) {
-                // Every remote operation settles before its future is first polled.
-                Ok(call) => call.answer(self).now_or_never().map_or_else(
-                    || Reply::failed(Failure("remote call left pending".into())),
-                    binding::Message::join,
-                ),
-                Err(refusal) => Reply::refused(refusal),
-            }),
+            Some(Mode::Remote) => match binding::RemoteCall::decode(request) {
+                Ok(call) => call.answer(self, Box::new(move |reply| answer.send(reply.join()))),
+                Err(refusal) => answer.send(Reply::refused(refusal)),
+            },
             None => answer.send(Reply::refused(binding::Refusal::operation())),
         }
     }
@@ -325,16 +317,26 @@ impl StoreHost {
         Ok(true)
     }
 
-    /// Hands the replication client one frame its socket received, answering whether the actor
-    /// still reads them: the frame's one copy from the device, with no call encoded around it.
-    pub(crate) fn frame(&self, message: String) -> BridgeResult<bool> {
+    /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit,
+    /// and answers whether it still reads them: the frame's one copy from the device, with no call
+    /// encoded around it. Only the platform socket's own reader thread calls it, which then reads
+    /// its next frame, so a slow driver leaves frames in the TCP connection.
+    pub(crate) fn frame(&self, socket: u32, message: String) -> BridgeResult<bool> {
         let remote = self
             .remote()
             .map_err(|Failure(message)| BridgeError::Host(message))?;
-        Ok(remote.frame(message))
+        let (taken, answer) = mpsc::sync_channel(1);
+        remote.frame(
+            socket,
+            message,
+            Box::new(move |was| {
+                taken.send(was).ok();
+            }),
+        );
+        Ok(answer.recv().unwrap_or(false))
     }
 
-    fn remote(&self) -> Result<crate::remote::RemoteHost, Failure> {
+    fn remote(&self) -> Result<binding::Resident, Failure> {
         lock(&self.remote)
             .as_ref()
             .cloned()
@@ -350,18 +352,32 @@ impl StoreHost {
             .as_ref()
             .cloned()
             .ok_or_else(|| Failure("store is closed".to_owned()))?;
-        *remote = Some(crate::remote::RemoteHost::start(options, jobs)?);
+        let config = remote::RemoteConfig::try_from(options)?;
+        let (resident, performer) = binding::Resident::open(
+            config,
+            binding::LaneStore::from(jobs),
+            binding::Delivery::Poll,
+        );
+        std::thread::Builder::new()
+            .name("convex-embedded-mobile-remote".to_owned())
+            .spawn(move || performer.serve())
+            .map_err(|error| Failure(format!("failed to spawn the remote thread: {error}")))?;
+        *remote = Some(resident);
         Ok(())
     }
 
-    /// The client stays reachable while it closes: closing waits on the socket, whose frames and
-    /// host answers arrive through it.
+    /// Closes the client, waiting on this thread for the driver to end: its last effects go
+    /// through it.
     fn stop(&self) -> Result<(), Failure> {
         let remote = lock(&self.remote).clone();
         let Some(remote) = remote else {
             return Ok(());
         };
-        let closed = remote.close();
+        let (closed, answer) = mpsc::sync_channel(1);
+        remote.close(Box::new(move |result| {
+            closed.send(result).ok();
+        }));
+        let closed = answer.recv().unwrap_or(Ok(()));
         lock(&self.remote).take();
         closed
     }

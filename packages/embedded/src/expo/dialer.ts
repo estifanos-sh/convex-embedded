@@ -5,17 +5,15 @@ import type { NativeStoreObject } from "./runtime";
 /**
  * The replication client's sockets on iOS and Android, owned by the module (URLSession's
  * WebSocket task, OkHttp's WebSocket): it hands each frame to the client from its own reader
- * thread and reads the next only once the client took it, so a slow client leaves frames in the
+ * thread and reads the next only once the driver took it, so a slow driver leaves frames in the
  * TCP connection rather than in memory, and no frame passes through JavaScript. Only the socket
  * opening and its end cross back, as `open` and `gone`.
  */
 export class NativeDialer implements Dialer {
-  private next = 1;
-
   constructor(private readonly native: NativeStoreObject) {}
 
-  dial(url: string, headers: Record<string, string>, events: LineEvents): Line {
-    const id = this.next++;
+  /** The module names the socket by the driver's number, which it hands each frame under. */
+  dial(id: number, url: string, headers: Record<string, string>, events: LineEvents): Line {
     this.native
       .socketOpen(id, url, headers)
       .then(() => {

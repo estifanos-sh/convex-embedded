@@ -142,7 +142,7 @@ class ConvexEmbeddedNativeModule : Module() {
       AsyncFunction("socketOpen") { store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: Map<String, String>, promise: Promise ->
         store.sockets.open(id, url, headers, {
           if (BuildConfig.DIAGNOSTICS) hold.pass()
-          store.frame(it)
+          store.frame(id, it)
         }, promise)
       }
       AsyncFunction("socketGone") { store: ConvexEmbeddedNativeStore, id: Int, promise: Promise ->
@@ -229,10 +229,10 @@ class ConvexEmbeddedNativeStore(
   }
 
   /**
-   * Hands the replication client one frame its socket read, waiting until the actor has taken
-   * it; whether the actor still reads. Only a socket's reader thread calls it.
+   * Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
+   * whether it still reads. Only a socket's reader thread calls it.
    */
-  fun frame(message: String): Boolean = Native.frame(openHandle(), message)
+  fun frame(socket: Int, message: String): Boolean = Native.frame(openHandle(), socket, message)
 
   fun clockRead(): Double = Native.clockRead(openHandle())
 

@@ -1,14 +1,10 @@
-use std::{str::FromStr, sync::Arc, time::Duration};
+use std::str::FromStr;
 
-use futures_util::future::BoxFuture;
 use storage::CURRENT_WIRE_CONTRACT_ID;
 
 use crate::push::RuntimeWireIdentity;
 
-use crate::{
-    sync::{AuthenticationToken, UdfPath},
-    RemoteError, RemoteResult,
-};
+use crate::{sync::UdfPath, RemoteError, RemoteResult};
 
 /// Reserved local partition key for unauthenticated data; non-hex so it never collides with a `hashValue` digest.
 pub(crate) const EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY: &str = "unauthenticated";
@@ -116,39 +112,12 @@ impl Default for ConvexClientHeader {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct RemoteTiming {
-    pub receive_timeout: Duration,
-    pub operation_timeout: Duration,
-}
-
-impl Default for RemoteTiming {
-    fn default() -> Self {
-        Self {
-            receive_timeout: Duration::from_millis(50),
-            operation_timeout: Duration::from_secs(30),
-        }
-    }
-}
-
-/// Fetches the session's auth token; `true` asks for a fresh one rather than a cached one, as a
-/// reconnect does.
-pub type AuthTokenFetcher =
-    Box<dyn Fn(bool) -> BoxFuture<'static, RemoteResult<AuthenticationToken>> + Send + Sync>;
-
-#[derive(Default)]
-pub enum RemoteAuth {
-    #[default]
-    None,
-    Fetcher(Arc<AuthTokenFetcher>),
-}
-
 pub struct RemoteConfig {
     pub deployment_url: DeploymentUrl,
     pub convex_client_header: ConvexClientHeader,
-    pub auth: RemoteAuth,
+    /// Whether the host answers the session's tokens (`Effect::Auth`).
+    pub auth: bool,
     pub runtime: RuntimeWireIdentity,
-    pub timing: RemoteTiming,
     /// Whether the replica watches each page it holds as a query subscription, which the
     /// deployment keeps current with no fan; one that does not is kept current by its inbox.
     pub watch: bool,
@@ -160,13 +129,12 @@ impl RemoteConfig {
         Self {
             deployment_url,
             convex_client_header: ConvexClientHeader::default(),
-            auth: RemoteAuth::None,
+            auth: false,
             runtime: RuntimeWireIdentity {
                 schema_hash: "local".to_owned(),
                 module_graph_hash: "local".to_owned(),
                 contract_id: CURRENT_WIRE_CONTRACT_ID.to_owned(),
             },
-            timing: RemoteTiming::default(),
             watch: true,
         }
     }

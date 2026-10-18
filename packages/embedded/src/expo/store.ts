@@ -68,7 +68,8 @@ class ExpoTransport implements Transport {
 
 /**
  * The call table over the mobile bridge. The bridge cannot call its host, so the remote receiver
- * polls for the host's calls while the client runs and answers each through `remote.answer`; the
+ * asks for the host's calls while the client runs, each ask answered once calls wait, and answers
+ * each through `remote.answer`; the
  * clock reads the module's own synchronous export, and the store thread runs maintenance between
  * its jobs, so the runtime never steps it.
  */
@@ -108,7 +109,7 @@ export class ExpoBinding extends CallBinding {
   }
 }
 
-/** The remote receiver over the bridge: the actor runs natively, and this side polls its calls. */
+/** The remote receiver over the bridge: the driver runs natively, and this side asks for its calls. */
 class ExpoRemote implements NativeRemote {
   private active = false;
   private generation = 0;
@@ -165,23 +166,23 @@ class ExpoRemote implements NativeRemote {
     return this.inner.answer(id, reply);
   }
 
-  /** The module's own socket hands each frame to the client natively, never through here. */
+  /** The module's own socket hands each frame to the driver natively, never through here. */
   frame(): Promise<boolean> {
     return Promise.reject(
       new EmbeddedInvariantError("a frame reached the Expo bridge, whose socket is native"),
     );
   }
 
-  closed(reason: string) {
-    return this.inner.closed(reason);
+  closed(socket: number, reason: string) {
+    return this.inner.closed(socket, reason);
   }
 
-  wake() {
-    return this.inner.wake();
+  retry() {
+    return this.inner.retry();
   }
 
-  online() {
-    return this.inner.online();
+  network(online: boolean) {
+    return this.inner.network(online);
   }
 
   private failed(): void {

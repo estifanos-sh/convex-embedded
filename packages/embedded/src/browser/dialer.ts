@@ -7,7 +7,7 @@ import type { Dialer, Line, LineEvents } from "../storage/socket";
  * connecting closes once it opens: closing it earlier is an error in the browser.
  */
 export class BrowserDialer implements Dialer {
-  dial(url: string, _headers: Record<string, string>, events: LineEvents): Line {
+  dial(_socket: number, url: string, _headers: Record<string, string>, events: LineEvents): Line {
     const socket = new WebSocket(url);
     socket.onopen = () => events.open();
     socket.onerror = () => events.gone("websocket error");

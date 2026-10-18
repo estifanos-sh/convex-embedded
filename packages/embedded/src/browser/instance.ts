@@ -14,7 +14,7 @@ interface Exports {
   remote_run: Export;
   transport_frame: Export;
   transport_closed: Export;
-  transport_wake: Export;
+  transport_retry: Export;
   host_next: Export;
   host_reply: Export;
   job_run: Export;
@@ -87,7 +87,7 @@ export class WasmInstance {
         remote_run: bind("remote_run"),
         transport_frame: bind("transport_frame"),
         transport_closed: bind("transport_closed"),
-        transport_wake: bind("transport_wake"),
+        transport_retry: bind("transport_retry"),
         host_next: bind("host_next"),
         host_reply: bind("host_reply"),
         job_run: bind("job_run"),

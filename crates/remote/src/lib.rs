@@ -1,16 +1,16 @@
 //! Native Convex remote protocol driver for the local-first storage engine.
 //!
-//! This crate owns networking and Convex protocol progress for native runtimes. The durable
-//! local engine remains [`storage`]; this crate depends on it, and storage stays network-free.
+//! The driver is a state machine its host advances with inputs (frames, completions, the clocks'
+//! events, the host's calls) and that answers with effects for the host to perform: it never
+//! touches a socket, never waits on anything but the store, and keeps no timer (`Input`,
+//! `Effect`). The durable local engine remains [`storage`]; this crate depends on it, and storage
+//! stays network-free.
 
-pub mod channel;
 mod chunk;
 mod codec;
 mod config;
-pub mod download;
 pub mod driver;
 mod error;
-pub mod executor;
 mod feed;
 mod fields;
 mod json;
@@ -23,27 +23,21 @@ pub mod stack;
 mod store;
 pub mod sync;
 mod tick;
-pub mod transport;
 pub mod upload;
 
 pub use codec::Number;
-pub use config::{
-    AuthTokenFetcher, ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming,
-};
+pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::{
-    AcceptedIdentity, RemoteCursor, RemoteDriver, RemoteEnd, RemoteExit, RemoteHandle, RemoteScope,
+    AcceptedIdentity, Answered, Command, Effect, Input, RemoteCursor, RemoteDriver, RemoteScope,
     RemoteSubscription,
 };
-pub use error::RemoteError;
+pub use error::{RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;
-pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs, SystemClock};
+pub use store::{Erased, RemoteClock, RemoteStore, StoreJob, StoreJobs, StoreRun, SystemClock};
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
     RemotePending, RemoteTick, TickEvent,
-};
-pub use transport::{
-    ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
 };
 
 pub(crate) type ConvexArgs = ::value::Object;

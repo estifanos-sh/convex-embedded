@@ -316,7 +316,7 @@ function tickAttributes(tick: RemoteTick): Attributes {
     dispatch_ms: tick.dispatchMs,
     plan_ms: tick.planMs,
     page_write_ms: tick.pageWriteMs,
-    "hosted.wait_ms": tick.hostedWaitMs,
+    stale: tick.stale,
     "hosted.push_ms_max": tick.pushHostedMsMax,
     "queued.inflight": tick.pending?.inflight,
     "queued.mutations": tick.pending?.mutations,

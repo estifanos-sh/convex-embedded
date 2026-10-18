@@ -210,11 +210,11 @@ pub struct RemoteTick {
     pub dispatch_ms: u64,
     /// Actor milliseconds spent planning changed subscription results.
     pub plan_ms: u64,
-    /// Milliseconds the actor waited on page writes (the async store lane).
+    /// Milliseconds the driver spent landing page writes.
     pub page_write_ms: u64,
-    /// Milliseconds the turn parked on the deployment: a new subscription's first result, or the
-    /// upload lane's round trip. Pushes and progress reports never park a turn.
-    pub hosted_wait_ms: u64,
+    /// Completions the driver dropped as stale since it opened: a socket's events after it was
+    /// superseded, a token for a link that moved on, an answer to nothing issued.
+    pub stale: usize,
     /// `RowChange` events applied from the remote pull stream.
     pub pull_changes_applied: usize,
     /// Complete membership snapshots committed.
@@ -323,7 +323,7 @@ impl RemoteTick {
         self.dispatch_ms += other.dispatch_ms;
         self.plan_ms += other.plan_ms;
         self.page_write_ms += other.page_write_ms;
-        self.hosted_wait_ms += other.hosted_wait_ms;
+        self.stale = self.stale.max(other.stale);
         self.pull_changes_applied += other.pull_changes_applied;
         self.pull_snapshots += other.pull_snapshots;
         self.pull_diagnostics += other.pull_diagnostics;

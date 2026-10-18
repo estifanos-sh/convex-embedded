@@ -1,10 +1,7 @@
 //! The replication client's values across the call table: its options in, its ticks out.
 
-use std::time::Duration;
-
 use remote::{
     RemoteConfig, RemoteCursor, RemoteError, RemoteScope, RemoteSubscription, RemoteTick,
-    RemoteTiming,
 };
 
 use crate::{
@@ -34,14 +31,7 @@ impl TryFrom<RemoteOptions> for RemoteConfig {
             module_graph_hash: options.module_graph_hash,
             contract_id: options.contract_id,
         };
-        let millis = |value: Option<u32>, default: Duration| {
-            value.map_or(default, |value| Duration::from_millis(u64::from(value)))
-        };
-        let timing = RemoteTiming::default();
-        config.timing = RemoteTiming {
-            receive_timeout: millis(options.receive_timeout_ms, timing.receive_timeout),
-            operation_timeout: millis(options.operation_timeout_ms, timing.operation_timeout),
-        };
+        config.auth = options.auth;
         Ok(config)
     }
 }
@@ -189,7 +179,7 @@ impl From<RemoteTick> for Tick {
             dispatch_ms: ms(tick.dispatch_ms),
             plan_ms: ms(tick.plan_ms),
             page_write_ms: ms(tick.page_write_ms),
-            hosted_wait_ms: ms(tick.hosted_wait_ms),
+            stale: count(tick.stale),
             pending: tick.pending.map(|pending| Pending {
                 inflight: count(pending.inflight),
                 mutations: count(pending.mutations),

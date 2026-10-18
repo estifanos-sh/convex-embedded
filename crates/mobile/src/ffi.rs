@@ -146,11 +146,9 @@ impl Settled {
 }
 
 /// Dispatch one encoded call with no thread waiting on its reply: a sync call is answered on this
-/// thread and a lane call by its store job on the storage thread, each settling
-/// `settle(context, reply)` exactly once, before this returns or later, and this answers `true`.
-/// A remote call, which waits on the replication client, is not taken: this answers `false`,
-/// `settle` is never called and `context` stays the host's, and the host sends the call through
-/// `cem_request` on a thread that may block.
+/// thread, a lane call by its store job on the storage thread and a remote call by the replication
+/// driver's thread, each settling `settle(context, reply)` exactly once, before this returns or
+/// later, and this answers `true`.
 ///
 /// # Safety
 ///
@@ -168,15 +166,9 @@ pub unsafe extern "C" fn cem_call(
     // SAFETY: this exported function's contract requires `bytes` to describe `len` initialized
     // bytes for this synchronous call, and a lane call copies them.
     let request = unsafe { borrowed(bytes, len) };
-    if request
-        .as_ref()
-        .is_ok_and(|request| binding::route(request) == Some(binding::Mode::Remote))
-    {
-        return false;
-    }
     // `context` passes from the host to the library here and nowhere else: `answer` hands it back
     // through `settle` exactly once, sent or dropped unsent (a panic, a store closed under the
-    // call), and a remote call, refused above, never held it.
+    // call).
     let settled = Settled { context, settle };
     let answer = Answer::new(Box::new(move |reply| settled.send(reply)));
     catch_unwind(AssertUnwindSafe(move || match request {
@@ -187,9 +179,9 @@ pub unsafe extern "C" fn cem_call(
     true
 }
 
-/// Hand the replication client one UTF-8 frame its socket received, waiting until the actor has
-/// taken it, and answer whether the actor still reads frames. Only the socket's own receive
-/// thread calls it, never one that runs store jobs.
+/// Hand the replication driver one UTF-8 frame of `socket`, waiting until it took it on its credit,
+/// and answer whether it still reads frames. Only the socket's own receive thread calls it, never
+/// one that runs store jobs.
 ///
 /// On failure this returns `false` and writes a UTF-8 error into `error` when it is non-null.
 ///
@@ -201,6 +193,7 @@ pub unsafe extern "C" fn cem_call(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_frame(
     handle: u64,
+    socket: u32,
     bytes: *const u8,
     len: usize,
     error: *mut CemBuffer,
@@ -210,7 +203,7 @@ pub unsafe extern "C" fn cem_frame(
         // initialized bytes for this synchronous call.
         let message = String::from_utf8(unsafe { owned_bytes(bytes, len) }?)
             .map_err(|_| BridgeError::Protocol("a frame is not UTF-8".to_owned()))?;
-        frame(handle, message)
+        frame(handle, socket, message)
     })
     .unwrap_or(false)
 }

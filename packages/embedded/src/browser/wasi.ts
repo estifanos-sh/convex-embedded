@@ -6,22 +6,18 @@ const BADF = 8;
 const INVAL = 28;
 const NOTCAPABLE = 76;
 const CHARACTER_DEVICE = 2;
-const SUBSCRIPTION_BYTES = 48;
-const EVENT_BYTES = 32;
-const CLOCK_ABSOLUTE = 1;
 // `getRandomValues` fills at most this many bytes a call.
 const RANDOM_CHUNK = 65_536;
 
 /**
  * The WASI preview 1 imports the browser module links against, for a process with no files, no
  * environment and no preopened directories: its storage reaches OPFS through its own imports.
- * Standard output and error are line-buffered to `line`; a sleep waits on an atomic that nothing
- * wakes, which a worker may do.
+ * Standard output and error are line-buffered to `line`. Nothing in the module sleeps: its waits
+ * end on events, so `poll_oneoff` is refused.
  */
 export class Wasi {
   private readonly pending = new Map<number, string>();
   private readonly decoder = new TextDecoder();
-  private readonly idle = new Int32Array(new SharedArrayBuffer(4));
 
   constructor(
     private readonly memory: { buffer: ArrayBufferLike },
@@ -42,10 +38,6 @@ export class Wasi {
     const lines = text.split("\n");
     this.pending.set(fd, lines.pop() ?? "");
     for (const line of lines) this.line(fd, line);
-  }
-
-  private sleep(nanos: bigint): void {
-    if (nanos > 0n) Atomics.wait(this.idle, 0, 0, Number(nanos) / 1e6);
   }
 
   imports(): Record<string, (...args: never[]) => number | undefined> {
@@ -98,32 +90,7 @@ export class Wasi {
       path_readlink: () => NOTCAPABLE,
       path_remove_directory: () => NOTCAPABLE,
       path_unlink_file: () => NOTCAPABLE,
-      poll_oneoff: (input: number, output: number, subscriptions: number, events: number) => {
-        const view = this.view();
-        let wait: bigint | undefined;
-        for (let index = 0; index < subscriptions; index++) {
-          const at = input + index * SUBSCRIPTION_BYTES;
-          if (view.getUint8(at + 8) !== 0) return NOTCAPABLE;
-          const clock = view.getUint32(at + 16, true);
-          const timeout = view.getBigUint64(at + 24, true);
-          const flags = view.getUint16(at + 40, true);
-          const relative = (flags & CLOCK_ABSOLUTE) === 0 ? timeout : timeout - this.now(clock);
-          wait = wait === undefined || relative < wait ? relative : wait;
-        }
-        if (wait !== undefined) this.sleep(wait);
-        const after = this.view();
-        for (let index = 0; index < subscriptions; index++) {
-          const at = output + index * EVENT_BYTES;
-          new Uint8Array(this.memory.buffer).fill(0, at, at + EVENT_BYTES);
-          after.setBigUint64(
-            at,
-            after.getBigUint64(input + index * SUBSCRIPTION_BYTES, true),
-            true,
-          );
-        }
-        after.setUint32(events, subscriptions, true);
-        return SUCCESS;
-      },
+      poll_oneoff: () => NOTCAPABLE,
       proc_exit: (code: number) => {
         throw new EmbeddedError(
           "EMBEDDED_RUNTIME",

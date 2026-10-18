@@ -9,7 +9,7 @@ mod result;
 mod value;
 mod wire;
 
-pub use client::SyncClient;
+pub use client::{Answered, SyncClient};
 pub use inbound::{ServerMessage, StateModification};
 pub use outbound::{ClientMessage, Query, QuerySetModification};
 pub use result::{FunctionResult, QueryResults, SubscriberId};

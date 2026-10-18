@@ -114,7 +114,7 @@ public final class ConvexEmbeddedNativeModule: Module {
           #if CONVEX_EMBEDDED_DIAGNOSTICS
           Self.hold.pass()
           #endif
-          return try store.frame(text)
+          return try store.frame(UInt32(truncatingIfNeeded: id), text)
         }, promise: promise)
       }
       AsyncFunction("socketGone") { (store: ConvexEmbeddedNativeStore, id: Int, promise: Promise) in
@@ -407,14 +407,14 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     )
   }
 
-  /// Hands the replication client one frame its socket received, waiting until the actor has
-  /// taken it; whether the actor still reads. Only a socket's own receive thread calls it.
-  func frame(_ message: String) throws -> Bool {
+  /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
+  /// whether it still reads. Only a socket's own receive thread calls it.
+  func frame(_ socket: UInt32, _ message: String) throws -> Bool {
     let handle = try openHandle()
     var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
     var text = message
     let accepted = text.withUTF8 { bytes in
-      cem_frame(handle, bytes.baseAddress, UInt(bytes.count), &error)
+      cem_frame(handle, socket, bytes.baseAddress, UInt(bytes.count), &error)
     }
     guard error.len == 0 else {
       throw NativeStoreException(ConvexEmbeddedNativeModule.consume(

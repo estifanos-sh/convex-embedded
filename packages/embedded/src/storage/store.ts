@@ -49,7 +49,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
       pull: async (localProgress) => this.observe(await binding.remote.pull(localProgress)),
       identity: () => binding.remote.identity(),
       scope: binding.remote.scope,
-      online: () => binding.remote.online(),
+      network: (online) => binding.remote.network(online),
       token: binding.remote.token,
     };
     this.clock = binding.clock;
