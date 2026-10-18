@@ -35,17 +35,8 @@ bookmarked one.
 1. `cargo fmt` and `vp fmt` from the lane root.
 2. `node scripts/generate.ts` if the change touches package source, declarations, the schema or
    anything generated derives from (it is cheap to run when unsure).
-3. The checks, all green:
-
-   ```sh
-   vp check
-   vp run shape
-   vp run dead
-   node scripts/generate.ts --check
-   cargo fmt --check
-   cargo clippy --workspace --all-targets --locked -- -D warnings
-   cargo clippy --workspace --all-targets --locked --all-features -- -D warnings
-   ```
+3. The checks, all green: `vp run checks` (its parts are tasks in `vite.config.ts`, run
+   concurrently and cached apart).
 
 4. A lane that touches the engine (`crates/sequence`, `packages/embedded/src/sequence`), the store
    (`crates/storage`, `crates/lsm`) or the component (`packages/embedded/src/component`) also passes
