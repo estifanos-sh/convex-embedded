@@ -20,16 +20,11 @@ const copies = ["toSorted", "toReversed", "toSpliced"].map((property) => ({
   message: "Hermes has no change-array-by-copy methods; copy and sort, reverse or splice instead.",
 }));
 
-// React Native's `Blob` (react-native 0.86 `Libraries/Blob/Blob.js`) has no `arrayBuffer` or
+// React Native's `Blob` (react-native 0.88 `Libraries/Blob/Blob.js`) has no `arrayBuffer` or
 // `stream`; the store reads a host's Blobs through its `BlobSurface` (`storage/blobs.ts` for the
-// File API hosts, `expo/blobs.ts` natively). Hermes as React Native 0.86 ships it (250829098) has
-// no `Object.groupBy` or `Map.groupBy` (added in Hermes 260318099).
-const hermes = [
-  ...["arrayBuffer", "stream"].map((property) => ({ property })),
-  { object: "Object", property: "groupBy" },
-  { object: "Map", property: "groupBy" },
-].map((option) => ({
-  ...option,
+// File API hosts, `expo/blobs.ts` natively).
+const hermes = ["arrayBuffer", "stream"].map((property) => ({
+  property,
   message: "Code the Expo host reaches calls an API React Native or its Hermes lacks.",
 }));
 
