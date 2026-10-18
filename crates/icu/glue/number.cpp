@@ -181,90 +181,6 @@ struct Plural {
     std::unique_ptr<number::LocalizedNumberRangeFormatter> range;
 };
 
-struct Span {
-    int32_t field;
-    int32_t start;
-    int32_t limit;
-};
-
-bool before(const Span &a, const Span &b) {
-    if (a.start != b.start) return a.start < b.start;
-    if (a.limit != b.limit) return a.limit > b.limit;
-    return a.field < b.field;
-}
-
-/** `FlattenRegionsToParts`: nested field spans as the run of innermost fields they cover. */
-std::vector<Span> flatten(std::vector<Span> &regions) {
-    std::sort(regions.begin(), regions.end(), before);
-    std::vector<size_t> stack;
-    stack.push_back(0);
-    Span top = regions.at(0);
-    size_t next = 1;
-    int32_t size = top.limit;
-    std::vector<Span> out;
-    int32_t climber = 0;
-    while (climber < size) {
-        int32_t begin = next < regions.size() ? regions.at(next).start : size;
-        if (climber < begin) {
-            while (top.limit < begin) {
-                if (climber < top.limit) {
-                    out.push_back({top.field, climber, top.limit});
-                    climber = top.limit;
-                }
-                stack.pop_back();
-                top = regions.at(stack.back());
-            }
-            if (climber < begin) {
-                out.push_back({top.field, climber, begin});
-                climber = begin;
-            }
-        }
-        if (next < regions.size()) {
-            stack.push_back(next++);
-            top = regions.at(stack.back());
-        }
-    }
-    return out;
-}
-
-const char *type(const Span &part, const icu::UnicodeString &text, bool nan) {
-    switch (static_cast<UNumberFormatFields>(part.field)) {
-        case UNUM_INTEGER_FIELD:
-            if (nan) return "nan";
-            if (text.charAt(part.start) == 0x221E ||
-                (part.limit - part.start == 3 && text.tempSubString(part.start, 3) == icu::UnicodeString(u"INF"))) {
-                return "infinity";
-            }
-            return "integer";
-        case UNUM_FRACTION_FIELD:
-            return "fraction";
-        case UNUM_DECIMAL_SEPARATOR_FIELD:
-            return "decimal";
-        case UNUM_GROUPING_SEPARATOR_FIELD:
-            return "group";
-        case UNUM_CURRENCY_FIELD:
-            return "currency";
-        case UNUM_PERCENT_FIELD:
-            return "percentSign";
-        case UNUM_SIGN_FIELD:
-            return text.charAt(part.start) == '+' ? "plusSign" : "minusSign";
-        case UNUM_EXPONENT_SYMBOL_FIELD:
-            return "exponentSeparator";
-        case UNUM_EXPONENT_SIGN_FIELD:
-            return "exponentMinusSign";
-        case UNUM_EXPONENT_FIELD:
-            return "exponentInteger";
-        case UNUM_COMPACT_FIELD:
-            return "compact";
-        case UNUM_MEASURE_UNIT_FIELD:
-            return "unit";
-        case UNUM_APPROXIMATELY_SIGN_FIELD:
-            return "approximatelySign";
-        default:
-            return "literal";
-    }
-}
-
 /** `ConstructParts`: each part's type and text, and its source when `sources`. */
 UErrorCode parts(const icu::FormattedValue &formatted, bool unit, bool nan, bool sources,
                  convex::Out &out) {
@@ -272,7 +188,7 @@ UErrorCode parts(const icu::FormattedValue &formatted, bool unit, bool nan, bool
     icu::UnicodeString text = formatted.toString(status);
     if (U_FAILURE(status)) return status;
     if (text.length() == 0) return U_ZERO_ERROR;
-    std::vector<Span> regions;
+    std::vector<convex::Span> regions;
     regions.push_back({-1, 0, text.length()});
     int32_t start[2] = {0, 0};
     int32_t limit[2] = {0, 0};
@@ -289,14 +205,14 @@ UErrorCode parts(const icu::FormattedValue &formatted, bool unit, bool nan, bool
         }
     }
     if (U_FAILURE(status)) return status;
-    auto contains = [&](int field, const Span &part) {
+    auto contains = [&](int field, const convex::Span &part) {
         return start[field] <= part.start && part.start <= limit[field] &&
                start[field] <= part.limit && part.limit <= limit[field];
     };
-    for (const Span &part : flatten(regions)) {
+    for (const convex::Span &part : convex::flatten(regions)) {
         const char *kind = "literal";
         if (part.field != -1) {
-            kind = unit && part.field == UNUM_PERCENT_FIELD ? "unit" : type(part, text, nan);
+            kind = unit && part.field == UNUM_PERCENT_FIELD ? "unit" : convex::numberPart(part, text, nan);
         }
         out.text(kind);
         out.text(text.tempSubString(part.start, part.limit - part.start));
@@ -342,6 +258,48 @@ UErrorCode ranged(const number::LocalizedNumberFormatter &formatter, const std::
 }
 
 }  // namespace
+
+namespace convex {
+
+const char *numberPart(const Span &part, const icu::UnicodeString &text, bool nan) {
+    switch (static_cast<UNumberFormatFields>(part.field)) {
+        case UNUM_INTEGER_FIELD:
+            if (nan) return "nan";
+            if (text.charAt(part.start) == 0x221E ||
+                (part.limit - part.start == 3 && text.tempSubString(part.start, 3) == icu::UnicodeString(u"INF"))) {
+                return "infinity";
+            }
+            return "integer";
+        case UNUM_FRACTION_FIELD:
+            return "fraction";
+        case UNUM_DECIMAL_SEPARATOR_FIELD:
+            return "decimal";
+        case UNUM_GROUPING_SEPARATOR_FIELD:
+            return "group";
+        case UNUM_CURRENCY_FIELD:
+            return "currency";
+        case UNUM_PERCENT_FIELD:
+            return "percentSign";
+        case UNUM_SIGN_FIELD:
+            return text.charAt(part.start) == '+' ? "plusSign" : "minusSign";
+        case UNUM_EXPONENT_SYMBOL_FIELD:
+            return "exponentSeparator";
+        case UNUM_EXPONENT_SIGN_FIELD:
+            return "exponentMinusSign";
+        case UNUM_EXPONENT_FIELD:
+            return "exponentInteger";
+        case UNUM_COMPACT_FIELD:
+            return "compact";
+        case UNUM_MEASURE_UNIT_FIELD:
+            return "unit";
+        case UNUM_APPROXIMATELY_SIGN_FIELD:
+            return "approximatelySign";
+        default:
+            return "literal";
+    }
+}
+
+}  // namespace convex
 
 U_CDECL_BEGIN
 

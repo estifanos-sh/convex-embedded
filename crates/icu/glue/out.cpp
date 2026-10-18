@@ -1,6 +1,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
+
 #include "glue.h"
 
 namespace convex {
@@ -39,6 +41,46 @@ void Out::release(IcuBytes *out) {
 
 icu::UnicodeString unicode(const char *text, size_t length) {
     return icu::UnicodeString::fromUTF8(icu::StringPiece(text, static_cast<int32_t>(length)));
+}
+
+static bool before(const Span &a, const Span &b) {
+    if (a.start != b.start) return a.start < b.start;
+    if (a.limit != b.limit) return a.limit > b.limit;
+    return a.field < b.field;
+}
+
+/** `FlattenRegionsToParts`: nested field spans as the run of innermost fields they cover. */
+std::vector<Span> flatten(std::vector<Span> &regions) {
+    std::sort(regions.begin(), regions.end(), before);
+    std::vector<size_t> stack;
+    stack.push_back(0);
+    Span top = regions.at(0);
+    size_t next = 1;
+    int32_t size = top.limit;
+    std::vector<Span> out;
+    int32_t climber = 0;
+    while (climber < size) {
+        int32_t begin = next < regions.size() ? regions.at(next).start : size;
+        if (climber < begin) {
+            while (top.limit < begin) {
+                if (climber < top.limit) {
+                    out.push_back({top.field, climber, top.limit});
+                    climber = top.limit;
+                }
+                stack.pop_back();
+                top = regions.at(stack.back());
+            }
+            if (climber < begin) {
+                out.push_back({top.field, climber, begin});
+                climber = begin;
+            }
+        }
+        if (next < regions.size()) {
+            stack.push_back(next++);
+            top = regions.at(stack.back());
+        }
+    }
+    return out;
 }
 
 }  // namespace convex

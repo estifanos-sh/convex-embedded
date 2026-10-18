@@ -33,6 +33,7 @@ U_CDECL_END
 #ifdef __cplusplus
 
 #include <string>
+#include <vector>
 
 #include "unicode/unistr.h"
 
@@ -54,6 +55,20 @@ class Out {
 
 /** A UTF-8 argument as ICU's string. */
 icu::UnicodeString unicode(const char *text, size_t length);
+
+/** A field of a formatted string: its id and the code units it covers. */
+struct Span {
+    int32_t field;
+    int32_t start;
+    int32_t limit;
+};
+
+/** `FlattenRegionsToParts`: nested field spans (the first covering the whole string) as the
+ * run of innermost fields they cover. */
+std::vector<Span> flatten(std::vector<Span> &regions);
+
+/** The `formatToParts` type of a number field. */
+const char *numberPart(const Span &part, const icu::UnicodeString &text, bool nan);
 
 }  // namespace convex
 

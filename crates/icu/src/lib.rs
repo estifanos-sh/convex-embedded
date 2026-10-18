@@ -22,10 +22,16 @@
 //! into this crate; in the browser it is a WebAssembly module of its own, sharing the engine's
 //! memory and function table, which the host instantiates at the first call into it.
 
+pub mod collator;
 mod data;
+pub mod date;
+pub mod list;
 pub mod locale;
+pub mod names;
 pub mod number;
 pub mod plural;
+pub mod relative;
+pub mod segment;
 
 use std::ffi::{c_char, c_void};
 use std::fmt;
@@ -41,8 +47,14 @@ use crate::data::Reader;
 /// ICU over one engine's pack: its services, each with the formatters it built.
 pub struct Icu {
     pub locale: locale::Locales,
+    pub collator: collator::Collators,
+    pub date: date::Dates,
+    pub list: list::Lists,
+    pub names: names::Names,
     pub number: number::Numbers,
     pub plural: plural::Plurals,
+    pub relative: relative::Relatives,
+    pub segment: segment::Segmenters,
 }
 
 impl Icu {
@@ -52,8 +64,14 @@ impl Icu {
         let reader = Rc::new(Reader::open(pack));
         Self {
             locale: locale::Locales::new(Rc::clone(&reader)),
+            collator: collator::Collators::new(Rc::clone(&reader)),
+            date: date::Dates::new(Rc::clone(&reader)),
+            list: list::Lists::new(Rc::clone(&reader)),
+            names: names::Names::new(Rc::clone(&reader)),
             number: number::Numbers::new(Rc::clone(&reader)),
-            plural: plural::Plurals::new(reader),
+            plural: plural::Plurals::new(Rc::clone(&reader)),
+            relative: relative::Relatives::new(Rc::clone(&reader)),
+            segment: segment::Segmenters::new(reader),
         }
     }
 }
