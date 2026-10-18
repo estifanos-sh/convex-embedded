@@ -1,12 +1,4 @@
-import {
-  copyFileSync,
-  existsSync,
-  readFileSync,
-  readdirSync,
-  rmdirSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 
 import { fileURLToPath } from "node:url";
 
@@ -43,6 +35,15 @@ const entry = {
   values: "src/values.ts",
   vite: "src/vite.ts",
 };
+
+const COMPONENT = new Set([
+  "component/convex.config",
+  "component/schema",
+  "component/protocol",
+  "component/rev",
+  "component/rows",
+  "component/sequencer",
+]);
 
 const neverBundle = [
   "virtual:convex-embedded",
@@ -106,52 +107,9 @@ const main = defineConfig({
     "dist/internal/*.d.ts",
     "dist/internal/*.map",
   ],
-  hooks: {
-    "build:done": () => {
-      const componentConfig = new URL("./dist/component/convex.config.mjs", import.meta.url);
-      if (existsSync(componentConfig)) {
-        copyFileSync(
-          componentConfig,
-          new URL("./dist/component/convex.config.js", import.meta.url),
-        );
-        unlinkSync(componentConfig);
-      }
-      const componentSchema = new URL("./dist/component/schema.mjs", import.meta.url);
-      if (existsSync(componentSchema)) {
-        copyFileSync(componentSchema, new URL("./dist/component/schema.js", import.meta.url));
-        unlinkSync(componentSchema);
-      }
-      const componentModules = ["protocol", "rev", "rows", "sequencer"];
-      for (const file of componentModules) {
-        const source = new URL(`./dist/component/${file}.mjs`, import.meta.url);
-        if (!existsSync(source)) continue;
-        const destination = new URL(`./dist/component/${file}.js`, import.meta.url);
-        copyFileSync(source, destination);
-        unlinkSync(source);
-      }
-      for (const file of componentModules) {
-        const path = new URL(`./dist/component/${file}.js`, import.meta.url);
-        if (!existsSync(path)) continue;
-        const source = readFileSync(path, "utf8");
-        const rewritten = componentModules.reduce(
-          (contents, sibling) => contents.replaceAll(`./${sibling}.mjs`, `./${sibling}.js`),
-          source,
-        );
-        if (rewritten !== source) writeFileSync(path, rewritten);
-      }
-      const dist = new URL("./dist/", import.meta.url);
-      for (const entry of readdirSync(dist).filter((file) => file.endsWith(".mjs"))) {
-        const path = new URL(entry, dist);
-        const source = readFileSync(path, "utf8");
-        const rewritten = ["schema", "protocol", "rev", "rows", "sequencer"].reduce(
-          (contents, file) =>
-            contents.replaceAll(`./component/${file}.mjs`, `./component/${file}.js`),
-          source,
-        );
-        if (rewritten !== source) writeFileSync(path, rewritten);
-      }
-      pruneEmptyComponentDirectories();
-    },
+  // A component's modules ship as `.js`, the names Convex deploys its functions from.
+  outputOptions: {
+    entryFileNames: (chunk) => (COMPONENT.has(chunk.name) ? "[name].js" : "[name].mjs"),
   },
   deps: { neverBundle },
 });
@@ -168,22 +126,6 @@ const types = defineConfig({
   dts: { tsconfig: "tsconfig.build.json", emitDtsOnly: true },
   deps: { neverBundle },
 });
-
-function pruneEmptyComponentDirectories(): void {
-  const root = new URL("./dist/component/", import.meta.url);
-  if (!existsSync(root)) return;
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    pruneEmptyDirectory(new URL(`${entry.name}/`, root));
-  }
-}
-
-function pruneEmptyDirectory(directory: URL): void {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) pruneEmptyDirectory(new URL(`${entry.name}/`, directory));
-  }
-  if (readdirSync(directory).length === 0) rmdirSync(directory);
-}
 
 /**
  * The Bun addon entry builds alone, and its emitted JavaScript is replaced by transpiling the
