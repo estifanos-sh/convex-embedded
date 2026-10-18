@@ -4,6 +4,7 @@ import Foundation
 import UniformTypeIdentifiers
 import ConvexEmbeddedMobile
 
+@ExpoModule("ConvexEmbeddedNative")
 public final class ConvexEmbeddedNativeModule: Module {
   // `remoteNext` intentionally blocks until the Rust actor commits work or closes. Expo's default
   // AsyncFunction queue is serial, so every store call must use a concurrent queue or that wait
@@ -17,9 +18,23 @@ public final class ConvexEmbeddedNativeModule: Module {
   private static let hold = Hold()
   #endif
 
-  public func definition() -> ModuleDefinition {
-    Name("ConvexEmbeddedNative")
+  // The module's JSI host functions: sets on `target` `docs`, which builds a page's documents in
+  // the runtime (`src/expo/decoder.ts`), and `call` and `callSync`, the store's calls
+  // (`src/expo/store.ts`).
+  @JS
+  func install(target: borrowing JavaScriptValue) throws {
+    guard let runtime = try appContext?.runtime else {
+      throw NativeStoreException("The JavaScript runtime is gone.")
+    }
+    runtime.withUnsafePointee { raw in
+      target.withUnsafePointee { value in
+        ConvexEmbeddedRowsInstall(raw, value)
+        ConvexEmbeddedCallsInstall(raw, value)
+      }
+    }
+  }
 
+  public func definition() -> ModuleDefinition {
     Function("bridgeContractId") {
       String(cString: cem_bridge_contract_id())
     }
@@ -49,21 +64,6 @@ public final class ConvexEmbeddedNativeModule: Module {
       Self.hold.open()
     }
     #endif
-
-    // The module's JSI host functions: sets on `target` `docs`, which builds a page's documents
-    // in the runtime (`src/expo/decoder.ts`), and `call` and `callSync`, the store's calls
-    // (`src/expo/store.ts`).
-    Function("install") { (target: JavaScriptValue) throws in
-      guard let runtime = try self.appContext?.runtime else {
-        throw NativeStoreException("The JavaScript runtime is gone.")
-      }
-      runtime.withUnsafePointee { raw in
-        target.withUnsafePointee { value in
-          ConvexEmbeddedRowsInstall(raw, value)
-          ConvexEmbeddedCallsInstall(raw, value)
-        }
-      }
-    }
 
     AsyncFunction("open") { (path: String, selectorKey: String, defaultIdentityKey: String) in
       let resolved = try Self.resolve(path)
