@@ -104,26 +104,26 @@ by `node`: `scripts/generate.ts`, `scripts/build.ts`, `packages/embedded/bench/r
 names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script or a
 `vite.config.ts` task.
 
-| Task                                       | Command                                                                                                                                                                                      |
-| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Checks (definition of done; landing too)   | `vp check`; `vp run shape`; `vp run dead`; `node scripts/generate.ts --check`; `cargo fmt --check`; `cargo clippy --workspace --all-targets --locked -- -D warnings`, again `--all-features` |
-| Scale gates (engine, store or component)   | `node packages/embedded/bench/run.ts --race scale` (the quadratics gates and cost laws at N and 10N, about a minute)                                                                         |
-| Regenerate everything derived              | `node scripts/generate.ts` after any package source change (`--check` fails on drift)                                                                                                        |
-| Format                                     | `cargo fmt`; `vp fmt`                                                                                                                                                                        |
-| Lint and type check                        | `vp check` (oxfmt, oxlint, tsgolint, TypeScript 7); `cargo clippy -p <crate>`                                                                                                                |
-| Shape rules, docs links and samples        | `vp run shape` (`.ast-grep/rules`, then `scripts/citations.ts`)                                                                                                                              |
-| Dead code                                  | `vp run dead` (fallow)                                                                                                                                                                       |
-| TypeScript build                           | `vp run build:ts` in `packages/embedded` (cached; `vp run --last-details` explains a miss)                                                                                                   |
-| Browser module, Node addon, mobile         | `node scripts/build.ts wasm` (`--names`, `--heap`); `node scripts/build.ts native` (`--heap`); `node scripts/build.ts mobile <ios\|android\|verify> [--prepare]`                             |
-| What `npm pack` ships                      | `pnpm pack` in `packages/embedded` (its `prepack` builds every artifact)                                                                                                                     |
-| Bench                                      | `node packages/embedded/bench/run.ts --help`; races and product checks in `packages/embedded/bench/SPEC.md`, reports under `target/bench/`                                                   |
-| Merge trace race and engine parity         | `node packages/embedded/bench/run.ts --race merge`                                                                                                                                           |
-| Product checks (private local backend)     | `node packages/embedded/bench/run.ts --host node --venue backend --workloads converge,kinds,drain-text`                                                                                      |
-| Expo memory diagnostics                    | `node packages/embedded/bench/native/diagnose.ts <ios\|android>`                                                                                                                             |
-| Demos                                      | `vp run build:ts` in `packages/embedded`, then `vp dev` in `demos/notes/web`, or `vp exec expo start --dev-client` in `demos/notes/native`                                                   |
-| Deploy the demo backend (integration only) | `vp exec convex dev --once` from the root; never a long-lived `convex dev` in a lane                                                                                                         |
-| Dependency updates                         | `pnpm update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks                                                                                             |
-| Unused crates                              | `cargo machete`                                                                                                                                                                              |
+| Task                                       | Command                                                                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Checks (definition of done; landing too)   | `vp run checks` (`vite.config.ts`: `vp check`, shape, dead, `generate.ts --check`, `cargo fmt --check`, clippy with and without `--all-features`)                |
+| Scale gates (engine, store or component)   | `node packages/embedded/bench/run.ts --race scale` (the quadratics gates and cost laws at N and 10N, about a minute)                                             |
+| Regenerate everything derived              | `node scripts/generate.ts` after any package source change (`--check` fails on drift)                                                                            |
+| Format                                     | `cargo fmt`; `vp fmt`                                                                                                                                            |
+| Lint and type check                        | `vp check` (oxfmt, oxlint, tsgolint, TypeScript 7); `cargo clippy -p <crate>`                                                                                    |
+| Shape rules, docs links and samples        | `vp run shape` (`.ast-grep/rules`, then `scripts/citations.ts`)                                                                                                  |
+| Dead code                                  | `vp run dead` (fallow)                                                                                                                                           |
+| TypeScript build                           | `vp run build:ts` in `packages/embedded` (cached; `vp run --last-details` explains a miss)                                                                       |
+| Browser module, Node addon, mobile         | `node scripts/build.ts wasm` (`--names`, `--heap`); `node scripts/build.ts native` (`--heap`); `node scripts/build.ts mobile <ios\|android\|verify> [--prepare]` |
+| What `npm pack` ships                      | `pnpm pack` in `packages/embedded` (its `prepack` builds every artifact)                                                                                         |
+| Bench                                      | `node packages/embedded/bench/run.ts --help`; races and product checks in `packages/embedded/bench/SPEC.md`, reports under `target/bench/`                       |
+| Merge trace race and engine parity         | `node packages/embedded/bench/run.ts --race merge`                                                                                                               |
+| Product checks (private local backend)     | `node packages/embedded/bench/run.ts --host node --venue backend --workloads converge,kinds,drain-text`                                                          |
+| Expo memory diagnostics                    | `node packages/embedded/bench/native/diagnose.ts <ios\|android>`                                                                                                 |
+| Demos                                      | `vp run build:ts` in `packages/embedded`, then `vp dev` in `demos/notes/web`, or `vp exec expo start --dev-client` in `demos/notes/native`                       |
+| Deploy the demo backend (integration only) | `vp exec convex dev --once` from the root; never a long-lived `convex dev` in a lane                                                                             |
+| Dependency updates                         | `pnpm update -r --latest`, `cargo update`, the nightly in `rust-toolchain.toml`; then the checks                                                                 |
+| Unused crates                              | `cargo machete`                                                                                                                                                  |
 
 - Every dependency version is a range in the pnpm catalog (`pnpm-workspace.yaml`) or
   `[workspace.dependencies]` (root `Cargo.toml`): a `package.json` names `catalog:` and a crate
