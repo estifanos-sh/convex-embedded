@@ -1,28 +1,18 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
   "entry": [
-    "packages/embedded/src/bundler/bundle.ts",
     "packages/embedded/src/browser/embedded.ts",
-    "packages/embedded/src/browser.ts",
-    "packages/embedded/src/component/convex.config.ts",
+    "packages/embedded/src/devtools.ts",
+    "packages/embedded/src/bun/addon.ts",
+    "packages/embedded/src/expo.ts",
+    "packages/embedded/src/server/device/index.ts",
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/protocol.ts",
     "packages/embedded/src/component/sequencer.ts",
     "packages/embedded/src/component/rev.ts",
     "packages/embedded/src/component/rows.ts",
-    "packages/embedded/src/component/schema.ts",
-    "packages/embedded/src/devtools.ts",
-    "packages/embedded/src/node.ts",
-    "packages/embedded/src/bun.ts",
-    "packages/embedded/src/bun/addon.ts",
-    "packages/embedded/src/server/define.ts",
-    "packages/embedded/src/bundler/unplugin.ts",
-    "packages/embedded/src/schema/values.ts",
-    "packages/embedded/src/bundler/vite.ts",
     "demos/notes/convex/*.ts",
-    "packages/embedded/src/expo.ts",
     "packages/embedded/src/local/generated.ts",
-    "packages/embedded/src/server/device/index.ts",
     "packages/embedded/src/contract/declaration.ts",
     "packages/embedded/src/contract/binding.ts",
     "packages/embedded/src/contract/push.ts",
@@ -58,7 +48,7 @@
     "packages/embedded/bench/linear/device-worker.ts"
   ],
   "workspaces": {
-    "patterns": ["packages/*", "demos/notes/*"]
+    "patterns": ["packages/*", "demos/notes/web", "demos/notes/native"]
   },
   "ignoreExportsUsedInFile": true,
   "ignoreExports": [
@@ -69,11 +59,7 @@
   ],
   "ignoreDependencies": [
     "binaryen",
-    "@estifanos-sh/convex-embedded-darwin-arm64",
-    "@estifanos-sh/convex-embedded-linux-arm64-gnu",
-    "@estifanos-sh/convex-embedded-linux-x64-gnu",
-    "@estifanos-sh/convex-embedded-win32-arm64",
-    "@estifanos-sh/convex-embedded-win32-x64",
+    "@estifanos-sh/convex-embedded-*",
     "expo-dev-client",
     "expo-crypto",
     "react-native-web",
