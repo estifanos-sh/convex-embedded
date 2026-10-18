@@ -1,3 +1,5 @@
+import { refuse } from "../clone";
+
 /**
  * How V8 shapes the built-ins it defines (`src/init/bootstrapper.cc`): properties writable,
  * configurable and not enumerable, a prototype's `Symbol.toStringTag`, constructors of a fixed
@@ -53,6 +55,7 @@ export class Builtins {
       configurable: false,
     });
     Builtins.method(implementation.prototype, "constructor", constructor);
+    refuse(implementation.prototype);
     return constructor;
   }
 

@@ -11,9 +11,11 @@ mod names;
 mod number;
 mod relative;
 mod segment;
+mod temporal;
 
 use icu::Error;
 
+pub(crate) use self::temporal::State as TemporalState;
 use crate::native::{Call, Entry, Fault, Text};
 use crate::sys::{self, JSValue};
 
@@ -187,6 +189,36 @@ pub(crate) const ENTRIES: &[Entry] = &[
         name: c"segments",
         length: 2,
         native: segment::segments,
+    },
+    Entry {
+        name: c"timeSeparator",
+        length: 1,
+        native: date::time_separator,
+    },
+    Entry {
+        name: c"temporalMake",
+        length: 2,
+        native: temporal::make,
+    },
+    Entry {
+        name: c"temporalParse",
+        length: 3,
+        native: temporal::parse,
+    },
+    Entry {
+        name: c"temporalGet",
+        length: 2,
+        native: temporal::get,
+    },
+    Entry {
+        name: c"temporalCall",
+        length: 5,
+        native: temporal::call,
+    },
+    Entry {
+        name: c"temporalIso",
+        length: 1,
+        native: temporal::iso,
     },
 ];
 

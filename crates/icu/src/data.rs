@@ -62,6 +62,13 @@ impl Reader {
         }
     }
 
+    /// The lease of an entry the caller reads itself, outside ICU's loader.
+    pub(crate) fn lease(&self, name: &str) -> Result<Lease, Error> {
+        let name = Name::decode(name)
+            .ok_or_else(|| Error::Pack(pack::Error::Malformed(name.to_owned())))?;
+        self.pack.borrow_mut().read(&name).map_err(Error::Pack)
+    }
+
     fn read(&self, name: &CStr, length: u32) -> *const c_void {
         let found = name
             .to_str()

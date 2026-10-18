@@ -2,6 +2,7 @@ import type { Globals } from "./globals";
 import { Builtins } from "./intl/builtins";
 import { Collator } from "./intl/collator";
 import { DateTimeFormat, type DateDefaults, type DateRequired } from "./intl/datetime";
+import { DurationFormat } from "./intl/duration";
 import { Caller, Icu, Service } from "./intl/icu";
 import { ListFormat } from "./intl/list";
 import { Locale } from "./intl/locale";
@@ -61,6 +62,7 @@ export class Locales {
     this.service(intl, DisplayNames, "DisplayNames", Service.Date, 2, false);
     this.service(intl, Segmenter, "Segmenter", Service.Segmenter, 0, false);
     this.segments();
+    this.service(intl, DurationFormat, "DurationFormat", Service.Number, 0, false);
     Builtins.tag(intl, "Intl");
     Builtins.method(globalThis, "Intl", intl);
     this.strings();

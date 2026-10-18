@@ -47,3 +47,16 @@ the natives resolved values.
 - Natively ICU4C links into the engine; in the browser it is a WebAssembly module of its own,
   sharing the engine's memory and function table, instantiated at the first call into it, so the
   engine module is as small as one without `Intl`.
+
+## Temporal
+
+`Temporal` is always on, computed by `temporal_rs` 0.2.6, the release Convex's V8 links through
+`temporal_capi`. The shim implements V8's object model and argument reading
+(`src/objects/js-temporal-objects.cc`); the natives compute what V8 asks `temporal_capi` for, and a
+`temporal_rs` error reaches the application as V8 words it, `Temporal error: <message>`.
+
+- Time zone rules are ICU's `zoneinfo64.res`, the pack entry `icu/zoneinfo64.res`, read at the
+  first call that needs a zone and held for the engine's life, never `temporal_rs`'s bundled data.
+- `Temporal.Now` is Convex's: its instant is `Date.now()`'s and its time zone `UTC`.
+- A Temporal object and an `Intl` object are refused by `structuredClone`, as V8's serializer
+  refuses them.

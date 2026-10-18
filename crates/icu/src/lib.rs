@@ -32,6 +32,7 @@ pub mod number;
 pub mod plural;
 pub mod relative;
 pub mod segment;
+pub mod zones;
 
 use std::ffi::{c_char, c_void};
 use std::fmt;
@@ -55,6 +56,7 @@ pub struct Icu {
     pub plural: plural::Plurals,
     pub relative: relative::Relatives,
     pub segment: segment::Segmenters,
+    pub zone: zones::Zones,
 }
 
 impl Icu {
@@ -71,7 +73,8 @@ impl Icu {
             number: number::Numbers::new(Rc::clone(&reader)),
             plural: plural::Plurals::new(Rc::clone(&reader)),
             relative: relative::Relatives::new(Rc::clone(&reader)),
-            segment: segment::Segmenters::new(reader),
+            segment: segment::Segmenters::new(Rc::clone(&reader)),
+            zone: zones::Zones::new(reader),
         }
     }
 }

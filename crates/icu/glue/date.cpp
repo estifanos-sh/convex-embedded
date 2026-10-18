@@ -12,6 +12,7 @@
 #include "glue.h"
 #include "unicode/calendar.h"
 #include "unicode/datefmt.h"
+#include "unicode/dtfmtsym.h"
 #include "unicode/dtitvfmt.h"
 #include "unicode/dtptngen.h"
 #include "unicode/fieldpos.h"
@@ -331,6 +332,21 @@ UErrorCode icu_zone(const char *name, IcuBytes *answer) {
     std::unique_ptr<icu::TimeZone> made(zone(name, &resolved));
     convex::Out out;
     out.text(made == nullptr ? std::string() : resolved);
+    out.release(answer);
+    return U_ZERO_ERROR;
+}
+
+/** `GetSeparator`: the time separator Intl.DurationFormat joins clock fields with. */
+UErrorCode icu_time_separator(const char *tag, IcuBytes *answer) {
+    UErrorCode status = U_ZERO_ERROR;
+    icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
+    if (U_FAILURE(status)) return status;
+    icu::DateFormatSymbols symbols(locale, status);
+    convex::Out out;
+    icu::UnicodeString separator;
+    if (U_SUCCESS(status)) symbols.getTimeSeparatorString(separator);
+    char16_t found = separator.length() == 1 ? separator.charAt(0) : u':';
+    out.text(found == u'.' ? "." : found == 0xFF1A ? "\xEF\xBC\x9A" : found == 0x066B ? "\xD9\xAB" : ":");
     out.release(answer);
     return U_ZERO_ERROR;
 }

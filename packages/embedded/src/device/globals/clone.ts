@@ -133,6 +133,11 @@ const described = (value: unknown): string => {
   return Array.isArray(value) ? "[object Array]" : "[object Object]";
 };
 
+/** Makes `structuredClone` refuse the objects of a class whose prototype is `prototype`. */
+export function refuse(prototype: object): void {
+  refused.add(prototype);
+}
+
 /** The prototype `value`'s `Symbol.toStringTag` comes from, as a refused builtin's would. */
 const tagged = (value: object): unknown => {
   for (let at: object | null = value; at !== null; at = Object.getPrototypeOf(at)) {

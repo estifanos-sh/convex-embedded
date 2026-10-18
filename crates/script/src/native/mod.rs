@@ -12,15 +12,18 @@ use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr;
 
 use icu::Icu;
+use value::Value;
 
 use crate::engine::{state, State};
 use crate::sys::{self, JSContext, JSValue};
+use crate::walk::Encoder;
 
 /// What a native answers when it fails: the error the shim's caller sees.
 #[derive(Debug)]
 pub(crate) enum Fault {
     Type(String),
     Range(String),
+    Syntax(String),
     Error(String),
     /// A `DOMException` of the name (`"NotSupportedError"`, `"DataError"`, `"OperationError"`...).
     Dom(&'static str, String),
@@ -64,6 +67,9 @@ impl Fault {
                 Self::Type(message) => sys::JS_ThrowTypeError(ctx, format, text(message).as_ptr()),
                 Self::Range(message) => {
                     sys::JS_ThrowRangeError(ctx, format, text(message).as_ptr())
+                }
+                Self::Syntax(message) => {
+                    sys::JS_ThrowSyntaxError(ctx, format, text(message).as_ptr())
                 }
                 Self::Error(message) => {
                     sys::JS_ThrowPlainError(ctx, format, text(message).as_ptr())
@@ -144,6 +150,7 @@ const MODULES: &[Module] = &[
 pub(crate) struct Natives {
     pub(crate) text: text::State,
     pub(crate) intl: Icu,
+    pub(crate) temporal: intl::TemporalState,
 }
 
 impl Natives {
@@ -152,6 +159,7 @@ impl Natives {
         Self {
             text: text::State::default(),
             intl: Icu::open(entries),
+            temporal: intl::TemporalState::default(),
         }
     }
 }
@@ -237,6 +245,19 @@ impl<'a> Call<'a> {
             }
             Ok(slice(data.add(offset), length))
         }
+    }
+
+    /// The argument at `at` as a Convex value: a plain object or array of strings, numbers,
+    /// booleans, `null`, bigints and `ArrayBuffer`s, `undefined` fields left out. An options
+    /// object reaches a native this way.
+    pub(crate) fn value(&self, at: usize) -> Result<Value, Fault> {
+        let held = state(self.ctx);
+        let realm = held.realm(self.ctx);
+        let mut encoder = Encoder::default();
+        encoder
+            .encode(realm, self.arg(at))
+            .map_err(|unencodable| Fault::kind(unencodable.message()))?;
+        Value::decode(&encoder.out).map_err(|_| Fault::kind("a value the engine cannot read"))
     }
 
     pub(crate) fn string(&self, text: &str) -> JSValue {

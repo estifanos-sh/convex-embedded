@@ -51,6 +51,7 @@ encoding_rs = { workspace = true }
 icu = { workspace = true }
 pack = { workspace = true }
 rustc-hash = { workspace = true }
+temporal_rs = { workspace = true }
 url = { workspace = true }
 value = { workspace = true }
 

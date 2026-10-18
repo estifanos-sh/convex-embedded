@@ -9,6 +9,7 @@ use crate::{c, call, Bytes, Cache, Error, Object, Status};
 #[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
 unsafe extern "C" {
     fn icu_zone(name: *const c_char, answer: *mut Bytes) -> Status;
+    fn icu_time_separator(tag: *const c_char, answer: *mut Bytes) -> Status;
     fn icu_cycle(tag: *const c_char, answer: *mut Bytes) -> Status;
     fn icu_date_open(
         tag: *const c_char,
@@ -84,6 +85,16 @@ impl Dates {
             .next()
             .filter(|id| !id.is_empty())
             .map(str::to_owned))
+    }
+
+    /// The separator `Intl.DurationFormat` joins clock fields with in a locale.
+    pub fn time_separator(&self, tag: &str) -> Result<String, Error> {
+        let tag = c(tag);
+        let answer = call(&self.reader, |answer| {
+            // SAFETY: the tag is NUL-terminated; the glue writes the answer it allocates.
+            unsafe { icu_time_separator(tag.as_ptr().cast(), answer) }
+        })?;
+        Ok(answer.strings().next().unwrap_or(":").to_owned())
     }
 
     /// The hour cycle (`h11`, `h12`, `h23` or `h24`) a locale's times use.

@@ -16,6 +16,8 @@ doctest = false
 [dependencies]
 pack = { workspace = true }
 rustc-hash = { workspace = true }
+timezone_provider = { workspace = true }
+zoneinfo64 = { workspace = true }
 
 [build-dependencies]
 cc = { workspace = true }

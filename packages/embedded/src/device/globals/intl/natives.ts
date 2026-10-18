@@ -1,9 +1,11 @@
+import type { TemporalNatives } from "../temporal/natives";
+
 /**
  * `__native.intl` (`crates/script/src/native/intl`): ICU4C over Convex's ICU data, called with
  * plain, resolved values. A formatter is an index the natives answer once per locale and options
  * and take back on each use.
  */
-export interface IntlNatives {
+export interface IntlNatives extends TemporalNatives {
   /** The canonical form of a structurally valid language tag, or `""` where V8 throws. */
   canonical(tag: string): string;
   maximize(tag: string): string;
@@ -27,6 +29,8 @@ export interface IntlNatives {
   week(tag: string): number[];
   /** A region's canonical time zones, sorted. */
   zones(region: string): string[];
+  /** The separator `Intl.DurationFormat` joins clock fields with in a locale. */
+  timeSeparator(tag: string): string;
   /** The hour cycle a locale's times use. */
   cycle(tag: string): string;
   /** The collation types a locale lists. */

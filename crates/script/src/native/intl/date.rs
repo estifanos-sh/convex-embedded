@@ -39,6 +39,19 @@ pub(super) fn zone(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(call.string(id.as_deref().unwrap_or_default()))
 }
 
+/// `timeSeparator(tag)`: the separator a locale's duration clock fields are joined with.
+pub(super) fn time_separator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
+    let tag = text(call, 0)?;
+    let separator = call
+        .state()
+        .natives
+        .intl
+        .date
+        .time_separator(&tag)
+        .map_err(fault)?;
+    Ok(call.string(&separator))
+}
+
 /// `cycle(tag)`: the hour cycle of a locale's times.
 pub(super) fn cycle(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let tag = text(call, 0)?;

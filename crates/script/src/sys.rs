@@ -368,6 +368,7 @@ unsafe extern "C" {
         argv: *const JSValue,
     ) -> JSValue;
     pub(crate) fn JS_Throw(ctx: *mut JSContext, v: JSValue) -> JSValue;
+    pub(crate) fn JS_ThrowSyntaxError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
     pub(crate) fn JS_ThrowTypeError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
     pub(crate) fn JS_ThrowRangeError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
     #[cfg(feature = "compile")]

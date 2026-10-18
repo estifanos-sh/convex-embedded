@@ -135,6 +135,11 @@ napi-build = "2"
 napi-derive = "3"
 remote = { path = "crates/remote" }
 rustc-hash = "2"
+# The device engine's `Temporal`: the release Convex's V8 computes it with (`temporal_capi` 0.2.6),
+# over the `zoneinfo64` time zone data ICU4C ships, which the pack installs (`crates/icu`).
+temporal_rs = { version = "=0.2.6", default-features = false }
+timezone_provider = { version = "=0.2.6", default-features = false, features = ["zoneinfo64"] }
+zoneinfo64 = "=0.3.0"
 serde = "1"
 # Objects keep their keys in the order they were written: a row's fields reach the application in
 # the order the deployment sent them, followed by `_id` and `_creationTime`.

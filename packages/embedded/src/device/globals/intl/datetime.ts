@@ -1,3 +1,4 @@
+import { TemporalFields, type TemporalKind, type TemporalSlots } from "../temporal/fields";
 import { Builtins } from "./builtins";
 import { Caller, Icu, Service } from "./icu";
 import { NumberFormat } from "./number";
@@ -189,6 +190,26 @@ const HOURS: Record<string, [string, string]> = {
   "": ["jj", "j"],
 };
 
+/** The skeleton characters of the components an application asked for (V8's `ExplicitComponentsSet`). */
+const EXPLICIT: Record<string, string> = {
+  weekday: "Ec",
+  era: "G",
+  year: "y",
+  month: "ML",
+  day: "d",
+  dayPeriod: "Bb",
+  hour: "HhKk",
+  minute: "m",
+  second: "s",
+  timeZoneName: "zOv",
+  fractionalSecondDigits: "S",
+};
+
+/** The pattern a formatter writes one Temporal kind with, made when first asked for. */
+interface Variant {
+  index: number;
+}
+
 /**
  * `Intl.DateTimeFormat` as V8 builds it (`src/objects/js-date-time-format.cc`
  * `CreateDateTimeFormat`): options read in V8's order with V8's texts, the pattern chosen by
@@ -199,7 +220,10 @@ const HOURS: Record<string, [string, string]> = {
 export class DateTimeFormat {
   readonly #icu: Icu;
   readonly #index: number;
+  readonly #tag: string;
+  readonly #spec: string;
   readonly #pattern: string;
+  readonly #skeleton: string;
   readonly #locale: string;
   readonly #calendar: string;
   readonly #numbering: string;
@@ -207,6 +231,9 @@ export class DateTimeFormat {
   readonly #cycle: string;
   readonly #dateStyle: Style | undefined;
   readonly #timeStyle: Style | undefined;
+  readonly #components: Set<string>;
+  readonly #zoned: boolean;
+  readonly #variants = new Map<TemporalKind, Variant | undefined>();
   #bound: ((value?: unknown) => string) | undefined;
 
   constructor(context: Icu | Caller | DateRequest, locales?: unknown, options?: unknown) {
@@ -321,10 +348,14 @@ export class DateTimeFormat {
     if ((hour12 !== undefined || optionCycle !== "") && extension !== "" && cycle !== extension) {
       shown.delete("hc");
     }
-    const full = `${spec};zone=${zoneName}`;
-    const [index, pattern, resolvedCalendar, resolvedNumbering] = icu.natives.dateFormat(tag, full);
+    const full = `${spec};calendar=${data.get("ca") ?? ""};numbering=${data.get("nu") ?? ""};zone=${zoneName}`;
+    const [index, pattern, resolvedCalendar, resolvedNumbering, patternSkeleton] =
+      icu.natives.dateFormat(tag, full);
     this.#index = index;
+    this.#tag = tag;
+    this.#spec = `calendar=${data.get("ca") ?? ""};numbering=${data.get("nu") ?? ""};zone=${zoneName}`;
     this.#pattern = pattern;
+    this.#skeleton = patternSkeleton;
     this.#locale = Icu.format({ base: resolved.base, keywords: shown });
     this.#calendar = resolvedCalendar;
     this.#numbering = resolvedNumbering;
@@ -332,6 +363,8 @@ export class DateTimeFormat {
     this.#cycle = cycle;
     this.#dateStyle = dateStyle;
     this.#timeStyle = timeStyle;
+    this.#components = components;
+    this.#zoned = request.zone !== undefined;
   }
 
   private static request(context: Icu | Caller | DateRequest): DateRequest {
@@ -349,14 +382,51 @@ export class DateTimeFormat {
     throw Builtins.incompatible(method, value);
   }
 
-  /** A formatted date. */
+  /**
+   * A Temporal value's `toLocaleString` (V8's `TemporalToLocaleString` and
+   * `TemporalZonedDateTimeToLocaleString`): a formatter made with the fields its kind requires
+   * and defaults to, a zoned value's in its own time zone and formatted as its instant.
+   */
+  static localized(
+    icu: Icu,
+    value: object,
+    locales: unknown,
+    options: unknown,
+    method: string,
+  ): string {
+    const slots = TemporalFields.decode(value);
+    if (slots === undefined)
+      throw new TypeError(`Invalid argument for Temporal ${Builtins.receiver(value)}`);
+    const kind = slots.kind;
+    const required: DateRequired =
+      kind === "PlainTime"
+        ? "time"
+        : kind.startsWith("Plain") && kind !== "PlainDateTime"
+          ? "date"
+          : "any";
+    const defaults: DateDefaults =
+      required === "time" ? "time" : required === "date" ? "date" : "all";
+    const zone = kind === "ZonedDateTime" ? slots.timeZone : undefined;
+    const format = new DateTimeFormat({ icu, method, required, defaults, zone }, locales, options);
+    if (kind !== "ZonedDateTime") return DateTimeFormat.text(format, value);
+    if (slots.calendar !== "iso8601" && !sameCalendar(slots.calendar, format.#calendar)) {
+      throw new RangeError("Mismatched calendars.");
+    }
+    const { index, ms } = format.#temporal({ ...slots, kind: "Instant" }, value);
+    return format.#icu.natives
+      .formatDate(index, ms)
+      .filter((_, at) => at % 2 === 1)
+      .join("");
+  }
+
+  /** A formatted date or Temporal value. */
   static text(format: DateTimeFormat, value: unknown): string {
     return DateTimeFormat.flat(format, value)
       .filter((_, at) => at % 2 === 1)
       .join("");
   }
 
-  /** The parts of a date, as `formatToParts` answers them. */
+  /** The parts of a date or Temporal value, as `formatToParts` answers them. */
   static parts(format: DateTimeFormat, value: unknown): DatePart[] {
     const flat = DateTimeFormat.flat(format, value);
     const out: DatePart[] = [];
@@ -365,15 +435,106 @@ export class DateTimeFormat {
     return out;
   }
 
-  /** V8's `HandleDateTimeValue`, then the formatter writing it. */
+  /** V8's `HandleDateTimeValue`, then the formatter of the value's kind writing it. */
   private static flat(format: DateTimeFormat, value: unknown): string[] {
-    return format.#icu.natives.formatDate(format.#index, format.#value(value));
+    const { index, ms } = format.#value(value);
+    return format.#icu.natives.formatDate(index, ms);
   }
 
-  #value(value: unknown): number {
-    const ms = clip(NumberFormat.number(value));
-    if (Number.isNaN(ms)) throw new RangeError("Invalid time value");
-    return ms;
+  #value(value: unknown): { index: number; ms: number } {
+    const slots = TemporalFields.decode(value);
+    if (slots === undefined) {
+      const ms = clip(NumberFormat.number(value));
+      if (Number.isNaN(ms)) throw new RangeError("Invalid time value");
+      return { index: this.#index, ms };
+    }
+    return this.#temporal(slots, value);
+  }
+
+  #temporal(slots: TemporalSlots, value: unknown): { index: number; ms: number } {
+    const kind = slots.kind;
+    if (kind === "ZonedDateTime")
+      throw new TypeError(`Invalid argument for Temporal ${Builtins.receiver(value)}`);
+    if (kind !== "Instant" && kind !== "PlainTime") {
+      const iso =
+        slots.calendar === "iso8601" && (kind === "PlainDate" || kind === "PlainDateTime");
+      if (!iso && !sameCalendar(slots.calendar, this.#calendar))
+        throw new RangeError("Mismatched calendars.");
+    }
+    const dateOnly = kind === "PlainDate" || kind === "PlainYearMonth" || kind === "PlainMonthDay";
+    if (dateOnly && this.#dateStyle === undefined && this.#timeStyle !== undefined) {
+      throw new TypeError(`Invalid argument for Temporal ${Builtins.receiver(value)}`);
+    }
+    if (kind === "PlainTime" && this.#dateStyle !== undefined && this.#timeStyle === undefined) {
+      throw new TypeError(`Invalid argument for Temporal ${Builtins.receiver(value)}`);
+    }
+    const variant = this.#variant(kind);
+    if (variant === undefined)
+      throw new TypeError(`Invalid argument for Temporal ${Builtins.receiver(value)}`);
+    const ms =
+      kind === "Instant"
+        ? (slots.epochMilliseconds ?? 0)
+        : utc(
+            slots.isoYear,
+            slots.isoMonth,
+            slots.isoDay,
+            slots.hour,
+            slots.minute,
+            slots.second,
+            slots.millisecond,
+          );
+    return { index: variant.index, ms };
+  }
+
+  /** V8's `GetSimpleDateTimeForTemporal`: the formatter of a Temporal kind, or none. */
+  #variant(kind: TemporalKind): Variant | undefined {
+    if (this.#variants.has(kind)) return this.#variants.get(kind);
+    const skeleton = this.#temporalSkeleton(kind);
+    let variant: Variant | undefined;
+    if (skeleton !== "") {
+      const zone = kind === "Instant" ? this.#spec : this.#spec.replace(/zone=.*$/, "zone=+00:00");
+      const [index] = this.#icu.natives.dateFormat(
+        this.#tag,
+        `skeleton=${skeleton};plain=1;${zone}`,
+      );
+      variant = { index };
+    }
+    this.#variants.set(kind, variant);
+    return variant;
+  }
+
+  /** V8's `GetSkeletonForPatternKind`. */
+  #temporalSkeleton(kind: TemporalKind): string {
+    const best = this.#skeleton;
+    if (this.#dateStyle !== undefined || this.#timeStyle !== undefined) {
+      if (this.#dateStyle !== undefined) {
+        if (kind === "PlainDate") return adjust(best, "EcGyMLd");
+        if (kind === "PlainYearMonth") return adjust(best, "GyML");
+        if (kind === "PlainMonthDay") return adjust(best, "MLd");
+      }
+      if (this.#timeStyle !== undefined && kind === "PlainTime") return adjust(best, "hHkKjmsBbaS");
+      if (kind === "PlainDateTime") return adjust(best, "EcGyMLdhHkKjmsBbaS");
+      return best;
+    }
+    let keep = "";
+    for (const name of this.#components) keep += EXPLICIT[name] ?? "";
+    const options = [...best].filter((ch) => keep.includes(ch)).join("");
+    const any = [...this.#components].some((name) => name !== "era" && name !== "timeZoneName");
+    const all = "EcGyMLdhHkKjmsBbaS";
+    switch (kind) {
+      case "PlainDate":
+        return formatOptions(options, any, "EcGyMLd", "yMd", false, true, false, false);
+      case "PlainYearMonth":
+        return formatOptions(options, any, "GyML", "yM", false, true, false, false);
+      case "PlainMonthDay":
+        return formatOptions(options, any, "MLd", "Md", false, false, false, false);
+      case "PlainTime":
+        return formatOptions(options, any, "hHkKjmsBbaS", "jms", false, false, true, false);
+      case "PlainDateTime":
+        return formatOptions(options, any, all, "yMdjms", false, true, true, false);
+      default:
+        return formatOptions(options, any, all, "yMdjms", true, true, true, this.#zoned);
+    }
   }
 
   resolvedOptions(): Record<string, unknown> {
@@ -439,12 +600,19 @@ export class DateTimeFormat {
     return DateTimeFormat.range(self, start, end);
   }
 
-  /** V8's `FormatRangeCommon`. */
+  /** V8's `FormatRangeCommonWithTemporalSupport`. */
   private static range(self: DateTimeFormat, start: unknown, end: unknown): DatePart[] {
     if (start === undefined || end === undefined) throw new TypeError("Invalid time value");
-    const first = self.#value(NumberFormat.number(start));
-    const second = self.#value(NumberFormat.number(end));
-    const flat = self.#icu.natives.formatDateRange(self.#index, first, second);
+    const x = TemporalFields.decode(start);
+    const y = TemporalFields.decode(end);
+    const from = x === undefined ? NumberFormat.number(start) : start;
+    const to = y === undefined ? NumberFormat.number(end) : end;
+    if ((x !== undefined || y !== undefined) && x?.kind !== y?.kind) {
+      throw new TypeError(`Invalid argument for Temporal ${Builtins.receiver(to)}`);
+    }
+    const first = self.#value(from);
+    const second = self.#value(to);
+    const flat = self.#icu.natives.formatDateRange(first.index, first.ms, second.ms);
     const out: DatePart[] = [];
     for (let at = 0; at + 2 < flat.length; at += 3) {
       out.push({ type: flat[at] ?? "", value: flat[at + 1] ?? "", source: flat[at + 2] ?? "" });
@@ -472,4 +640,98 @@ function region(tag: string): string {
     if (/^(?:[A-Z]{2}|[0-9]{3})$/.test(subtag)) return subtag;
   }
   return "";
+}
+
+/** The epoch milliseconds of an ISO date and time read as UTC. */
+function utc(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  ms: number,
+): number {
+  const y = month <= 2 ? year - 1 : year;
+  const era = Math.floor(y / 400);
+  const yoe = y - era * 400;
+  const doy = Math.floor((153 * (month + (month > 2 ? -3 : 9)) + 2) / 5) + day - 1;
+  const doe = yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy;
+  const days = era * 146097 + doe - 719468;
+  return days * 86400000 + hour * 3600000 + minute * 60000 + second * 1000 + ms;
+}
+
+/** V8's `CalendarEquals`: whether a Temporal calendar is the formatter's. */
+function sameCalendar(temporal: string, format: string): boolean {
+  if (temporal === format) return true;
+  if (format === "islamic")
+    return (
+      temporal === "islamic-civil" || temporal === "islamic-tbla" || temporal === "islamic-umalqura"
+    );
+  return false;
+}
+
+/** V8's `EqualventSkeletonchar`. */
+function equivalent(ch: string): string {
+  switch (ch) {
+    case "L":
+      return "M";
+    case "h":
+    case "H":
+    case "k":
+    case "K":
+      return "j";
+    case "O":
+    case "v":
+      return "z";
+    default:
+      return "";
+  }
+}
+
+/** V8's `AdjustDateTimeStyleFormat`: the skeleton's characters of the allowed fields. */
+function adjust(skeleton: string, allowed: string): string {
+  let all = allowed;
+  for (const ch of allowed) all += equivalent(ch);
+  return [...skeleton].filter((ch) => all.includes(ch)).join("");
+}
+
+/** V8's `GetDateTimeFormat`, over skeleton characters; `""` for none. */
+function formatOptions(
+  options: string,
+  any: boolean,
+  required: string,
+  defaults: string,
+  inherit: boolean,
+  era: boolean,
+  hours: boolean,
+  zoned: boolean,
+): string {
+  let format = "";
+  if (inherit) {
+    format = options;
+  } else {
+    if (era) for (const ch of options) if (ch === "G") format += ch;
+    if (hours) for (const ch of options) if ("hHkK".includes(ch)) format += ch;
+  }
+  const added = new Set(defaults);
+  let needDefaults = true;
+  let last = "";
+  for (const ch of options) {
+    if (required.includes(ch)) {
+      added.delete(ch);
+      const also = equivalent(ch);
+      if (also !== "") added.delete(also);
+      if (last !== ch) format = format.split(ch).join("");
+      format += ch;
+      needDefaults = false;
+    }
+    last = ch;
+  }
+  if (needDefaults) {
+    if (any && !inherit) return "";
+    format += [...added].sort().join("");
+    if (zoned && !/[zOv]/.test(format)) format += "z";
+  }
+  return format;
 }
