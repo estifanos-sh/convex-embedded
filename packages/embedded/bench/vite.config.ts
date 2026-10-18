@@ -293,7 +293,7 @@ const abs = (["chromium", "webkit", "firefox"] as const).map(
         }),
       },
       plugins: [convexEmbedded({ convexDir, local: localDir, schema })],
-      // The store's module shares its memory with its threads, which cross-origin isolation allows.
+      // Isolated for `performance.now()`'s full resolution, which the A/B's timings read.
       server: {
         headers: {
           "Cross-Origin-Embedder-Policy": "require-corp",

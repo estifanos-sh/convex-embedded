@@ -1,0 +1,246 @@
+//! The replication client on the core's thread: the driver, the inputs that wait for the store's
+//! gate, and the frames that wait for the driver's credit. Every effect the driver answers with is
+//! released through the outbox, in order; the host performs it and hands back its completion.
+
+use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::Arc;
+
+use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload};
+use remote::{
+    Answered, Command, Effect, Input, RemoteConfig, RemoteDriver, RemoteExit, RemoteScope,
+    SystemClock,
+};
+use storage::EmbeddedStore;
+
+use crate::direct::Direct;
+use crate::outbox::Outbox;
+
+pub(crate) struct Client {
+    driver: RemoteDriver,
+    waiting: VecDeque<Input>,
+    frames: VecDeque<(u32, String)>,
+    /// The socket the driver's last `Receive` granted a frame to, until a frame takes it.
+    credit: Option<u32>,
+    state: State,
+}
+
+/// Where the driver stands: running, asked to stop by the host's call, ended on its own (its calls
+/// answer how until the host stops it), or ended by the host's stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Running,
+    Stopping,
+    Ended,
+    Stopped,
+}
+
+impl Client {
+    pub(crate) fn open(options: RemoteOptions, store: Arc<EmbeddedStore>) -> Result<Self, Failure> {
+        let config = RemoteConfig::try_from(options)?;
+        Ok(Self {
+            driver: RemoteDriver::open(config, Direct::new(store), SystemClock::default()),
+            waiting: VecDeque::new(),
+            frames: VecDeque::new(),
+            credit: None,
+            state: State::Running,
+        })
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        matches!(self.state, State::Ended | State::Stopped)
+    }
+
+    /// Whether the host's stop has ended the driver, so the core lets it go.
+    pub(crate) fn closed(&self) -> bool {
+        self.state == State::Stopped
+    }
+
+    pub(crate) fn stop(&mut self, call: u32) {
+        self.state = State::Stopping;
+        self.waiting.push_back(Input::Call {
+            call: u64::from(call),
+            command: Command::Close,
+        });
+    }
+
+    /// Queues one of the host's inputs for the driver's next run.
+    pub(crate) fn give(&mut self, input: CoreInput) {
+        let input = match input {
+            CoreInput::Frame { socket, text } => {
+                self.frames.push_back((socket, text));
+                return;
+            }
+            CoreInput::Pull {
+                call,
+                local_progress,
+            } => Input::Call {
+                call: u64::from(call),
+                command: Command::Pull { local_progress },
+            },
+            CoreInput::Identity { call } => Input::Call {
+                call: u64::from(call),
+                command: Command::Identity,
+            },
+            CoreInput::Scope { call, scope } => Input::Call {
+                call: u64::from(call),
+                command: Command::Scope(RemoteScope::from(scope)),
+            },
+            CoreInput::Connected { socket, failure } => Input::Connected {
+                socket,
+                result: failure.map_or(Ok(()), Err),
+            },
+            CoreInput::Closed { socket, reason } => Input::Closed { socket, reason },
+            CoreInput::Token { op, token, failure } => Input::Token {
+                op,
+                result: failure.map_or(Ok(token), Err),
+            },
+            CoreInput::Uploaded { op, reply, failure } => Input::Uploaded {
+                op,
+                result: match (reply, failure) {
+                    (Some(reply), None) => Ok(remote::upload::RemoteUploadReply {
+                        status: reply.status,
+                        body: reply.body,
+                    }),
+                    (_, failure) => Err(failure.unwrap_or_default()),
+                },
+            },
+            CoreInput::Downloaded {
+                op,
+                status,
+                failure,
+            } => Input::Downloaded {
+                op,
+                result: match (status, failure) {
+                    (Some(status), None) => Ok(status),
+                    (_, failure) => Err(failure.unwrap_or_default()),
+                },
+            },
+            CoreInput::Notified => Input::Notified,
+            CoreInput::Network { online } => Input::Network(online),
+            CoreInput::Retry => Input::Retry,
+            CoreInput::Start { .. } | CoreInput::Stop { .. } => return,
+        };
+        self.waiting.push_back(input);
+    }
+
+    /// Feeds the driver every input waiting, then the frames its credit admits.
+    pub(crate) fn run(&mut self, outbox: &mut Outbox) {
+        while let Some(input) = self.waiting.pop_front() {
+            self.input(input, outbox);
+        }
+        while let Some(credit) = self.credit {
+            let Some((socket, text)) = self.frames.pop_front() else {
+                return;
+            };
+            if socket == credit {
+                self.credit = None;
+            }
+            outbox.effect(&CoreEffect::Taken);
+            self.input(Input::Frame { socket, text }, outbox);
+        }
+    }
+
+    /// Feeds one input to the driver and releases what it answers. A driver that panics ends: its
+    /// calls answer the panic, and nothing it held is used again.
+    fn input(&mut self, input: Input, outbox: &mut Outbox) {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(input))) {
+            self.driver
+                .panicked(RemoteExit::panic(payload.as_ref(), None));
+        }
+        for effect in self.driver.effects() {
+            self.release(effect, outbox);
+        }
+    }
+
+    fn release(&mut self, effect: Effect, outbox: &mut Outbox) {
+        let effect = match effect {
+            Effect::Connect {
+                socket,
+                url,
+                header,
+            } => CoreEffect::Connect {
+                socket,
+                url,
+                convex_client_header: header,
+            },
+            Effect::Send { socket, frame } => CoreEffect::Send {
+                socket,
+                message: frame,
+            },
+            Effect::Receive { socket } => {
+                self.credit = Some(socket);
+                return;
+            }
+            Effect::Close { socket } => CoreEffect::Close { socket },
+            Effect::Auth { op, force_refresh } => CoreEffect::Auth {
+                op,
+                force_refresh_token: force_refresh,
+            },
+            Effect::Upload { op, request } => CoreEffect::Upload {
+                op,
+                upload: Upload {
+                    content: i64::try_from(request.content).unwrap_or(i64::MAX),
+                    size: request.size,
+                    content_type: request.content_type,
+                    upload_url: request.upload_url,
+                },
+            },
+            Effect::Download {
+                op,
+                url,
+                stage,
+                chunk,
+            } => CoreEffect::Download {
+                op,
+                url,
+                stage: i64::try_from(stage).unwrap_or(i64::MAX),
+                chunk,
+            },
+            Effect::Backoff => CoreEffect::Backoff,
+            Effect::Synced => CoreEffect::Synced,
+            Effect::Notify(tick) => CoreEffect::Notify { tick: tick.into() },
+            Effect::Answer { call, answer } => {
+                if let Ok(call) = u32::try_from(call) {
+                    outbox.settle(call, answered(answer));
+                }
+                return;
+            }
+            Effect::Ended(ended) => {
+                self.state = if self.state == State::Stopping {
+                    State::Stopped
+                } else {
+                    State::Ended
+                };
+                self.frames.clear();
+                self.credit = None;
+                CoreEffect::Ended {
+                    failure: ended.err().map(|exit| exited(&exit)),
+                }
+            }
+        };
+        outbox.effect(&effect);
+    }
+}
+
+fn answered(answer: Result<Answered, remote::RemoteError>) -> CoreAnswer {
+    match answer {
+        Ok(Answered::Tick(tick)) => CoreAnswer::Tick { tick: tick.into() },
+        Ok(Answered::Identity(accepted)) => CoreAnswer::Identity {
+            identity: accepted.into(),
+        },
+        Ok(Answered::Done) => CoreAnswer::Done,
+        Err(error) => CoreAnswer::Failed {
+            message: Failure::from(error).0,
+        },
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn exited(exit: &RemoteExit) -> String {
+    format!(
+        "[convex-embedded:{}] remote actor exited: {}",
+        exit.code, exit.message
+    )
+}

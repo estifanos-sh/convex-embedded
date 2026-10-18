@@ -870,15 +870,6 @@ function assertRuntimeCapabilities(): void {
       "ConvexEmbeddedClient browser runtime requires BroadcastChannel support.",
     );
   }
-  if (
-    globalValue("crossOriginIsolated") !== true ||
-    typeof globalValue("SharedArrayBuffer") !== "function"
-  ) {
-    throw new EmbeddedError(
-      "EMBEDDED_RUNTIME",
-      "ConvexEmbeddedClient browser storage requires cross-origin isolation and SharedArrayBuffer support.",
-    );
-  }
 }
 
 function globalValue(name: string): unknown {

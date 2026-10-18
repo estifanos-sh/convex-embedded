@@ -16,15 +16,13 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   −21%, text −18%, filter −15%) for about half its size cost (+19% brotli, against +34%), while `std`,
   `sequence`, `remote` and the root stay small. `[profile.release-native]` is `release` (every crate at
   `opt-level = 3`) with fat LTO for the Node addon and the mobile libraries. The browser module is
-  the `node` crate built for `wasm32-wasip1-threads`: it imports one shared `WebAssembly.Memory`
-  (`src/browser/artifact.ts`), and each thread it spawns (the replication driver's performer)
-  runs `wasi_thread_start` in a worker of its own on that memory
-  (`src/browser/threads.ts`), so the page must be cross-origin isolated with `SharedArrayBuffer`
-  (`EMBEDDED_RUNTIME` otherwise). `scripts/build.ts wasm` also rebuilds `std` size-optimized (`build-std`, `optimize_for_size`), compiles every crate, `std`
+  the `node` crate built for `wasm32-wasip1` without threads: it imports one unshared
+  `WebAssembly.Memory` (`src/browser/artifact.ts`) and runs only on the worker that instantiates
+  it, the device's core on that worker's one thread, so the page needs no cross-origin isolation. `scripts/build.ts wasm` also rebuilds `std` size-optimized (`build-std`, `optimize_for_size`), compiles every crate, `std`
   included, with the `simd128` target feature (LLVM lowers `memcpy` and `memset` to `v128`
   loads and stores, which made the module 2% smaller in brotli at no cost in speed; Safari 16.4
   added WASM SIMD in the release that made OPFS sync access handles synchronous, and Chrome and
-  Firefox had it before their sync handles), and runs `wasm-opt -Oz` with the features the module uses enabled (threads, bulk memory, SIMD,
+  Firefox had it before their sync handles), and runs `wasm-opt -Oz` with the features the module uses enabled (bulk memory, SIMD,
   non-trapping float-to-int), leaving one-caller inlining to LLVM.
   A shipped artifact builds through `cargo rustc --lib --crate-type cdylib` (`staticlib` for iOS),
   never `cargo build`: beside the `rlib` crate type, cargo silently

@@ -1,35 +1,35 @@
-//! The browser module: the call table as the module's own exports, no N-API between. The worker
-//! that instantiates it owns every store it opens: their files are reachable only from that
-//! worker, so each store call answers there, inline, and a replication call the driver answers
-//! returns a pending token the host queue settles.
+//! The browser module: the device's core as the module's own exports, no N-API between. The worker
+//! that instantiates it owns every core it opens, on its one thread: their files are reachable
+//! only from that worker, so every call and every exchange answers there, inline.
 
 #[cfg(feature = "heap")]
 pub mod heap;
-pub mod host;
 pub mod memory;
-pub(crate) mod resident;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use binding::{Failure, Mode, Reader, Refusal, RemoteCall, Reply};
-use storage::EmbeddedStore;
+use binding::{Failure, Message, Reader, Reply};
+use device::Core;
 
-use crate::web::host::Queue;
-use crate::web::resident::Web;
+/// Every core this module has open, by handle (its index plus one).
+static CORES: Mutex<Vec<Option<Core>>> = Mutex::new(Vec::new());
 
-/// Every store this module has open, by handle (its index plus one).
-static STORES: Mutex<Vec<Option<Arc<Web>>>> = Mutex::new(Vec::new());
-
-fn stores() -> MutexGuard<'static, Vec<Option<Arc<Web>>>> {
-    STORES.lock().unwrap_or_else(PoisonError::into_inner)
+fn cores() -> MutexGuard<'static, Vec<Option<Core>>> {
+    CORES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn store(handle: u32) -> Result<Arc<Web>, Failure> {
-    usize::try_from(handle)
+/// The reply `work` answers on the core `handle` names, or that it is closed.
+fn with(handle: u32, work: &mut dyn FnMut(&mut Core) -> Message) -> *mut u8 {
+    let mut cores = cores();
+    let core = usize::try_from(handle)
         .ok()
         .and_then(|handle| handle.checked_sub(1))
-        .and_then(|index| stores().get(index).cloned().flatten())
-        .ok_or_else(|| Failure("Store is closed".to_owned()))
+        .and_then(|index| cores.get_mut(index))
+        .and_then(Option::as_mut);
+    memory::reply(match core {
+        Some(core) => work(core),
+        None => Reply::failed(Failure("Store is closed".to_owned())).into(),
+    })
 }
 
 #[cold]
@@ -54,14 +54,14 @@ pub extern "C" fn contract_id() -> *mut u8 {
     text(storage::CURRENT_WIRE_CONTRACT_ID)
 }
 
-/// Opens the store a request names (its path, then its selector and default identity keys),
-/// answering its handle.
+/// Opens the core a request names (its store's path, then its selector and default identity
+/// keys), answering its handle.
 ///
 /// # Safety
 ///
 /// `request` and `len` must name a block `binding_alloc` returned, handed over once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn store_open(request: *mut u8, len: usize) -> *mut u8 {
+pub unsafe extern "C" fn core_open(request: *mut u8, len: usize) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let request = unsafe { memory::request(request, len) };
     memory::reply(match open(&request) {
@@ -82,177 +82,52 @@ fn open(request: &[u8]) -> Result<u32, Failure> {
         .option(&mut |input| input.str())?
         .unwrap_or_else(|| selector_key.clone());
     input.finish()?;
-    let store =
-        EmbeddedStore::open(&path, &selector_key, &default_identity_key).map_err(storage)?;
-    Queue::owed(&store);
-    let web = Arc::new(Web {
-        store: Arc::new(store),
-        remote: Mutex::new(None),
-    });
-    let mut stores = stores();
-    // A closed store's slot is reused, so opening and closing never grows the table.
-    let index = if let Some(index) = stores.iter().position(Option::is_none) {
-        stores[index] = Some(web);
+    let core = Core::open(&path, &selector_key, &default_identity_key).map_err(storage)?;
+    let mut cores = cores();
+    // A closed core's slot is reused, so opening and closing never grows the table.
+    let index = if let Some(index) = cores.iter().position(Option::is_none) {
+        cores[index] = Some(core);
         index
     } else {
-        stores.push(Some(web));
-        stores.len() - 1
+        cores.push(Some(core));
+        cores.len() - 1
     };
     u32::try_from(index + 1).map_err(|_| Failure("too many open stores".to_owned()))
 }
 
-/// One call of the table on the store `handle` names.
+/// One call of the table on the core `handle` names, answered now.
 ///
 /// # Safety
 ///
 /// `request` and `len` must name a block `binding_alloc` returned, handed over once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn store_call(handle: u32, request: *mut u8, len: usize) -> *mut u8 {
+pub unsafe extern "C" fn core_call(handle: u32, request: *mut u8, len: usize) -> *mut u8 {
     // SAFETY: the caller hands over a block `binding_alloc` returned.
     let request = unsafe { memory::request(request, len) };
-    let web = match store(handle) {
-        Ok(web) => web,
-        Err(failure) => return memory::reply(Reply::failed(failure)),
-    };
-    match binding::route(&request) {
-        Some(Mode::Lane | Mode::Sync | Mode::Behind) => {
-            let reply = binding::run(&web.store, &request);
-            Queue::owed(&web.store);
-            memory::reply(reply)
-        }
-        Some(Mode::Remote) => match RemoteCall::decode(&request) {
-            Ok(call) => {
-                let (token, settle) = if let Ok(remote) = web.resident() {
-                    remote.pending()
-                } else {
-                    let token = Queue::token();
-                    let settle: Box<dyn FnOnce(binding::Message) + Send> =
-                        Box::new(move |reply| Queue::settled(token, reply));
-                    (token, settle)
-                };
-                call.answer(&*web, settle);
-                memory::reply(Reply::pending(token))
-            }
-            Err(refusal) => memory::reply(Reply::refused(refusal)),
-        },
-        None => memory::reply(Reply::refused(Refusal::operation())),
-    }
+    with(handle, &mut |core| core.call(&request))
 }
 
-/// Takes `web` out of the slot `handle` names, unless the slot already holds another store.
-fn release(handle: u32, web: &Arc<Web>) {
-    let Some(index) = usize::try_from(handle)
+/// One exchange with the core `handle` names: the turn's inputs in, its step and effects out.
+///
+/// # Safety
+///
+/// `inputs` and `len` must name a block `binding_alloc` returned, handed over once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn core_exchange(handle: u32, inputs: *mut u8, len: usize) -> *mut u8 {
+    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    let inputs = unsafe { memory::request(inputs, len) };
+    with(handle, &mut |core| core.exchange(&inputs).into())
+}
+
+/// Closes the core `handle` names and frees its slot.
+#[unsafe(no_mangle)]
+pub extern "C" fn core_close(handle: u32) -> *mut u8 {
+    let core = usize::try_from(handle)
         .ok()
         .and_then(|handle| handle.checked_sub(1))
-    else {
-        return;
-    };
-    let mut stores = stores();
-    if let Some(slot) = stores.get_mut(index) {
-        if slot.as_ref().is_some_and(|held| Arc::ptr_eq(held, web)) {
-            *slot = None;
-        }
-    }
-}
-
-/// Closes the store `handle` names. With no replication client it closes here; otherwise the
-/// client closes first, and the store's shutdown checkpoint runs back on this worker.
-///
-/// The store stays in its slot until the client's close ends: its last effects go through it.
-#[unsafe(no_mangle)]
-pub extern "C" fn store_close(handle: u32) -> *mut u8 {
-    let Ok(web) = store(handle) else {
-        return memory::reply(Reply::done(Ok(())));
-    };
-    let Ok(remote) = web.resident() else {
-        release(handle, &web);
-        return memory::reply(Reply::done(web.store.close().map_err(storage)));
-    };
-    let (token, settle) = remote.pending();
-    remote.close(Box::new(move |closed| {
-        web.take();
-        release(handle, &web);
-        let store = Arc::clone(&web.store);
-        Queue::job(Box::new(move || {
-            let stored = store.close().map_err(storage);
-            settle(Reply::done(closed.and(stored)).into());
-        }));
-    }));
-    memory::reply(Reply::pending(token))
-}
-
-/// Answers once the replication client of the store `handle` names has ended, with the error it
-/// ended with.
-#[unsafe(no_mangle)]
-pub extern "C" fn remote_run(handle: u32) -> *mut u8 {
-    match store(handle).and_then(|web| web.resident()) {
-        Ok(remote) => {
-            let (token, settle) = remote.pending();
-            remote.run(settle);
-            memory::reply(Reply::pending(token))
-        }
-        Err(failure) => memory::reply(Reply::failed(failure)),
-    }
-}
-
-/// Offers one frame (UTF-8) of `socket` to the driver, answering, once the driver took it on its
-/// credit, whether it did; `false` is the host's cue to fail its own input.
-///
-/// The host calls this from the worker the driver's store jobs run on, so it never waits there:
-/// the frame is queued at once and the answer is a pending reply the worker awaits.
-///
-/// # Safety
-///
-/// `frame` and `len` must name a block `binding_alloc` returned, handed over once.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn transport_frame(
-    handle: u32,
-    socket: u32,
-    frame: *mut u8,
-    len: usize,
-) -> *mut u8 {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
-    let frame = unsafe { memory::request(frame, len) };
-    let Ok(remote) = store(handle).and_then(|web| web.resident()) else {
-        return memory::reply(taken(true));
-    };
-    let Ok(frame) = String::from_utf8(frame.into_vec()) else {
-        return memory::reply(taken(false));
-    };
-    let (token, settle) = remote.pending();
-    remote.frame(
-        socket,
-        frame,
-        Box::new(move |was| settle(taken(was).into())),
-    );
-    memory::reply(Reply::pending(token))
-}
-
-/// The reply that answers whether the driver took a frame.
-fn taken(taken: bool) -> Vec<u8> {
-    let mut out = Reply::ok(1);
-    out.bool(taken);
-    out.finish()
-}
-
-/// Tells the driver its socket `socket` closed, and why (UTF-8).
-///
-/// # Safety
-///
-/// `reason` and `len` must name a block `binding_alloc` returned, handed over once.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn transport_closed(handle: u32, socket: u32, reason: *mut u8, len: usize) {
-    // SAFETY: the caller hands over a block `binding_alloc` returned.
-    let reason = unsafe { memory::request(reason, len) };
-    if let Ok(remote) = store(handle).and_then(|web| web.resident()) {
-        remote.closed(socket, String::from_utf8_lossy(&reason).into_owned());
-    }
-}
-
-/// The host's reconnect clock fired.
-#[unsafe(no_mangle)]
-pub extern "C" fn transport_retry(handle: u32) {
-    if let Ok(remote) = store(handle).and_then(|web| web.resident()) {
-        remote.retry();
-    }
+        .and_then(|index| cores().get_mut(index).and_then(Option::take));
+    memory::reply(Reply::done(match core {
+        Some(mut core) => core.close().map_err(storage),
+        None => Ok(()),
+    }))
 }

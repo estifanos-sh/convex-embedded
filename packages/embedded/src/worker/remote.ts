@@ -14,7 +14,6 @@ import {
   remotePendingIsEmpty,
   remoteDiagnostics,
   remotePullError,
-  remoteTickChangesStore,
 } from "../runtime/rev";
 import type {
   RemoteStartOptions,
@@ -105,7 +104,6 @@ export class WorkerRemote {
   replication: EmbeddedReplicationConnectionState = { status: "starting" };
   networkOnline?: boolean;
   pullDiagnostic?: string;
-  storeChanged?: boolean;
   private attached?: { init: RemoteInit; post: Post };
   /**
    * The standing of the claim that made `attached.post` the session's page: none while it is
@@ -297,7 +295,7 @@ export class WorkerRemote {
   private async start(init: RemoteInit, post: Post, eventGeneration: number): Promise<void> {
     const host = this.host;
     const { remote } = host.store;
-    const { remoteIngress: ingress, remoteRun } = host.store.binding;
+    const { remoteIngress: ingress, remoteEnded } = host.store.binding;
     this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication restarting."));
     const pendingAuth = new Map<number, RemoteAuthPending>();
     this.authPending = pendingAuth;
@@ -352,17 +350,12 @@ export class WorkerRemote {
       schemaHash: init.schemaHash,
       transport: this.transport,
       notify: (tick) => this.observe(tick, eventGeneration),
-      storeChanged: () => {
-        this.storeChanged = true;
-        host.recovery?.changed();
-      },
       url: init.url,
     });
     if (this.stale(eventGeneration)) return;
-    // The browser module's driver runs for the store's lifetime; once it ends, every call to it
-    // fails from here on. A fresh one is started in its place, backing off like a start that
-    // failed. The addon's driver ends only by its close.
-    void remoteRun?.().then(
+    // A client that ends on its own fails every call to it from here on: a fresh one is started
+    // in its place, backing off like a start that failed.
+    void remoteEnded?.().then(
       () => {
         if (this.stale(eventGeneration)) return;
         void this.restart(
@@ -474,7 +467,6 @@ export class WorkerRemote {
     this.startImmediate = false;
     this.key = undefined;
     this.pullDiagnostic = undefined;
-    this.storeChanged = undefined;
     this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));
     if (closeRemote) await this.closeResident();
     this.clock.stop();
@@ -790,8 +782,6 @@ export class WorkerRemote {
 
   // Bookkeeping after the loop consumed `tick`; the loop's span already describes it.
   private apply(tick: RemoteTick): void {
-    const host = this.host;
-    if (!this.storeChanged && remoteTickChangesStore(tick)) host.recovery?.changed();
     if (tick.pending !== undefined) this.pending = tick.pending;
     // A refusal is reported on the tick it happens; afterwards the driver holds it and the
     // connection reads as it is, since everything else keeps replicating.

@@ -24,7 +24,6 @@ import type {
   UploadSurface,
   WalSurface,
   RunSurface,
-  MaintenanceSurface,
 } from "./types";
 
 /**
@@ -44,7 +43,6 @@ export interface StoreBinding {
   readonly doc: DocSurface;
   readonly wal: WalSurface;
   readonly run: RunSurface;
-  readonly maintenance: MaintenanceSurface;
   readonly blob: BlobSurface;
   readonly result: ResultSurface;
   readonly field: FieldSurface;

@@ -115,12 +115,12 @@ Instead of `isReplicaId(x): x is string`, `normalizeId(x)`, `toStanding(x)`, `ch
 
 A class with a `state` union and transition methods, never a closure holding locals.
 
-**Canonical: `Recovery`, `packages/embedded/src/browser/recovery.ts`:**
+**Canonical: `Loop`, `packages/embedded/src/storage/loop.ts`:**
 
 ```ts
-type RecoveryState = { kind: "open" } | { kind: "closed" };
-export class Recovery {
-  state: RecoveryState = { kind: "idle" };
+type LoopState = { kind: "open" } | { kind: "closed"; error: Error };
+export class Loop implements Transport {
+  state: LoopState = { kind: "open" };
   ...
 }
 ```

@@ -7,12 +7,11 @@ use crate::Value;
 use crate::{
     Bound, CountSpec, DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldPlace,
     FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping,
-    IdentityState, JobCompletion, MaintenanceStep, MaintenanceWake, MigrationCandidate,
-    MigrationStep, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
-    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, Reply, ResultEntry, ResultField,
-    ResultMember, ResultRow, ResultSince, Row, RunChange, RunFinish, RunFinished, RunRoom, RunRow,
-    RunStart, RunStarted, RunWrite, RunWritten, Scalar, ScheduledJob, Schema, SearchRanked,
-    SearchSpec, Walk,
+    IdentityState, JobCompletion, MigrationCandidate, MigrationStep, MutationRecord, OriginCursor,
+    OriginPage, Page, PendingUpload, PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec,
+    Reply, ResultEntry, ResultField, ResultMember, ResultRow, ResultSince, Row, RunChange,
+    RunFinish, RunFinished, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten, Scalar,
+    ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -1089,23 +1088,6 @@ impl Handler for EmbeddedStore {
                 .collect(),
             changed_tables: finished.changed_tables,
             maintenance: frames(finished.maintenance),
-        })
-    }
-
-    fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure> {
-        let reason = match reason {
-            MaintenanceWake::Commit => storage::MaintenanceWake::Commit,
-            MaintenanceWake::Idle => storage::MaintenanceWake::Idle,
-        };
-        Ok(frames(self.maintenance().wake(reason)?))
-    }
-
-    fn maintenance_step(&self, budget: u32) -> Result<MaintenanceStep, Failure> {
-        let step = self.maintenance().step(u64::from(budget))?;
-        Ok(MaintenanceStep {
-            frames: frames(step.frames),
-            remaining: frames(step.remaining),
-            next: frames(step.next),
         })
     }
 

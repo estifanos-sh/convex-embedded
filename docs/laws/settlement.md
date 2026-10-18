@@ -124,12 +124,12 @@ past it, and finishes the merges under way, in bounded steps (`lsm::Engine::clos
 durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
 later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path. A panic inside a
 store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the
-panic, and nothing waits on the dead job. The native artifacts unwind, so the Node addon's and the
-mobile library's store thread catch it at the job boundary (`EmbeddedStore::job`) and serve on;
+panic, and nothing waits on the dead job. The native artifacts unwind, so the Node addon's core
+and the mobile library's store thread catch it at the job boundary (`EmbeddedStore::job`) and
+serve on, and a panic in the replication client ends the client alone (`RemoteDriver::panicked`);
 the browser module aborts, so the call traps and the worker's `WasmInstance` answers in its place,
-never entering the module again, and settles every call still waiting on it. A store instance ends only by an event: a
-failed durable sync, a panic or trap, a thread of the browser module raising `error` or
-`messageerror`, or its owner's close. Elapsed time never ends one: a store slow by any amount is
+never entering the module again, and its store is abandoned. A store instance ends only by an
+event: a failed durable sync, a panic or trap, or its owner's close. Elapsed time never ends one: a store slow by any amount is
 waited for, and one that stops with no event hangs, as a page's own infinite loop would; a socket
 silent for 60 s is closed and reconnected, as Convex's client does, a retry that changes no outcome.
 
@@ -154,8 +154,8 @@ socket's 60 s silence, and a scheduled job's own time.
 Inbound frames are bounded by the driver taking them. A host queues each frame its socket
 received under the driver's number for the socket, and the driver takes the next only on the
 credit it grants (`Effect::Receive`), withheld while its last notify is unanswered; the host is
-answered once the driver took the frame (`remote.frame`, or `cem_frame`, which a mobile socket's
-own reader thread waits on), and a host that can hold its socket back reads the next frame only
+answered once the driver took the frame (the core's `taken` effect, or `cem_frame`, which a mobile
+socket's own reader thread waits on), and a host that can hold its socket back reads the next frame only
 then, so the frames the driver has not taken wait in the socket, whose TCP window slows the
 deployment. The deployment computes a new transition only while fewer than two wait in its send
 buffer (convex-backend `SYNC_MAX_SEND_TRANSITION_COUNT`), and the next covers everything since, so
@@ -187,15 +187,15 @@ open replays reach three backlogs, rounded down, so they stay within three backl
 fails leaves paying to the next step, which surfaces it. No commit or step folds a whole log or
 runs a merge to its end: every job occupies a bounded step of work units (bytes read and written,
 and each sync at its weight), at most one write of the segment it builds (`lsm::STEP`), and an
-author waits behind at most one step. A host learns of work through
-`store.maintenance`: a commit's result carries the budget of one step to queue at the tail of its
-store jobs (`maintenance.due` for a host whose commit returns only a sequence), a host whose queue
-drained asks `maintenance.wake("idle")`, and a native host's store thread (the Node addon's and the
-mobile library's) runs those idle steps itself between jobs, checking its queue after each. That
-thread wakes only for a job, so a native host's call answered on the calling thread (a run's
-finish commits there) posts the step its commits owe as a store job (`storage::Jobs::owed`). No host
-paces maintenance by a timer: the browser's `Recovery` issues each step the machine asks for as one
-store job behind those already queued, and one idle wake when a run of steps ends. Only a log past
+author waits behind at most one step. Maintenance is one kind of
+the device core's unit (`crates/device`): each `Core::exchange` runs at most one step, the one the
+last commits' wakes owe (`maintenance.due`), else the one an idle wake asks for, and answers `Busy`
+when one ran, which its host continues on an event of its own (a message on its loop's channel,
+`storage/loop.ts`), so the calls queued meanwhile run between steps. Every call the host makes asks
+for that turn, so a commit's step (a run's finish commits on the calling thread) runs behind the
+call that committed. The mobile library's store thread runs its steps itself between jobs, checking
+its queue after each, and posts the step a call answered on the calling thread owes as a store job
+(`storage::Jobs::owed`). No host paces maintenance by a timer. Only a log past
 its backlog, or a close, calls for a fold: an idle wake runs work already under way or called for
 and never creates any. A live log holding less than a step of zeros past its last frame calls for
 more: the next step writes a step of them (one write, under the state lock, so no frame lands

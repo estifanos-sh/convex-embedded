@@ -57,6 +57,14 @@ impl Gate<'_> {
         }
     }
 
+    /// Whether a run holds the gate, or jobs it held have yet to run: a host that runs the
+    /// replication client's work on the store's own thread holds it back until neither is so.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        let gate = self.store.gate.lock();
+        gate.run || !gate.jobs.is_empty()
+    }
+
     /// Runs `job` now, or, through `post`, once the run that holds the gate ends; a job waits
     /// behind every job the gate already holds.
     pub fn run(&self, job: StoreJob, post: &Post) {

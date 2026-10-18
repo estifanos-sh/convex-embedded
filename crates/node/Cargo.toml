@@ -18,6 +18,7 @@ heap = ["dep:heap"]
 
 [dependencies]
 binding = { workspace = true }
+device = { workspace = true }
 heap = { workspace = true, optional = true }
 remote = { workspace = true }
 storage = { workspace = true }

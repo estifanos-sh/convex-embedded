@@ -72,7 +72,6 @@
     "dist/schema.d.cts",
     "dist/schema.d.mts",
     "dist/schema.mjs",
-    "dist/thread/browser-worker.mjs",
     "dist/wasm/memory.json",
     "dist/unplugin.d.mts",
     "dist/unplugin.mjs",

@@ -434,25 +434,6 @@ export interface RunSurface {
   finish(finish: RunFinish): RunFinished;
 }
 
-/** What one maintenance step did: frames of work done, frames still called for, and the next. */
-export interface MaintenanceStep {
-  frames: number;
-  remaining: number;
-  /** The budget in frames of the next step the machine asks for, or 0. */
-  next: number;
-}
-
-/**
- * The engine's maintenance machine. It decides from its debt and extent whether a step runs, and
- * a host queues each step it asks for at the tail of its store jobs.
- */
-export interface MaintenanceSurface {
-  /** The budget in frames of one step to queue, or 0; a commit's wake hands out one at a time. */
-  wake(reason: "commit" | "idle"): Promise<number>;
-  /** One bounded step of about `frames` frames, or of the debt when that is more, as one job. */
-  step(frames: number): Promise<MaintenanceStep>;
-}
-
 /**
  * The host's `Blob` as the store reads and writes it. Each host gives its own, so the store reaches
  * only what its platform's `Blob` has: React Native's has no `arrayBuffer` and is built from no
@@ -747,7 +728,6 @@ export interface RemoteStartOptions {
   convexClientHeader?: string;
   moduleGraphHash: string;
   notify?: (tick: RemoteTick) => void;
-  storeChanged?: () => void;
   contractId: string;
   schemaHash: string;
   transport?: RemoteTransportHost;

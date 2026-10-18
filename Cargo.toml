@@ -7,6 +7,7 @@ members = [
   "crates/mobile",
   "crates/lsm",
   "crates/binding",
+  "crates/device",
   "crates/value",
   "crates/heap",
   "crates/race",
@@ -106,6 +107,7 @@ cc = { version = "1.7", features = ["parallel"] }
 # Convex's ICU data: the `icudtl.dat` Convex's runtime hands V8 (ICU 77, Chromium's filter, tz
 # 2025b), which `crates/icu` splits into the files a device installs.
 deno_core_icudata = "=0.77.0"
+device = { path = "crates/device" }
 diamond-types = "1"
 # The device engine's `TextDecoder` and `TextEncoder`, the crate Convex's runtime decodes with.
 encoding_rs = "0.8.35"

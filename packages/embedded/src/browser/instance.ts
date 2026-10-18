@@ -8,49 +8,30 @@ type Export = (...args: number[]) => number;
 interface Exports {
   binding_contract_id: Export;
   contract_id: Export;
-  store_open: Export;
-  store_call: Export;
-  store_close: Export;
-  remote_run: Export;
-  transport_frame: Export;
-  transport_closed: Export;
-  transport_retry: Export;
-  host_next: Export;
-  host_reply: Export;
-  job_run: Export;
+  core_open: Export;
+  core_call: Export;
+  core_exchange: Export;
+  core_close: Export;
   binding_alloc: Export;
   binding_release: Export;
 }
 
-const PENDING = 2;
-const CALL = 0;
-const JOB = 2;
-const SETTLED = 3;
-const DUE = 4;
-
 /**
- * The browser module instantiated on this worker, reached through its own exports. A request is
- * written into a block the module allocates and takes; a reply is left in the buffers it was built
- * in, copied out once and released. A reply the module answers off this worker is pending under a token, settled
- * through the host queue, which this worker drains when a thread rings it: host calls go to the
- * host, store jobs run here, since only this worker reaches the store's files.
+ * The browser module instantiated on this worker, reached through its own exports, every one
+ * answered before it returns. A request is written into a block the module allocates and takes; a
+ * reply is left in the buffers it was built in, copied out once and released.
  */
 export class WasmInstance {
   readonly exports: Exports;
-  private handler: ((request: Uint8Array) => Promise<Uint8Array>) | undefined;
-  /** Who queues the maintenance step a commit's wake handed out, and a step owed before one. */
-  private owing: ((frames: number) => void) | undefined;
-  private owed = 0;
   /**
    * What broke the module, once a call into it threw: a Rust panic aborts there, as a trap, and
    * leaves its memory however the panic found it, so nothing enters the module again.
    */
   private fault: string | undefined;
-  private readonly waiting = new Map<number, (reply: Uint8Array) => void>();
-  private scheduled = false;
+  /** Who is told once the module breaks: the supervisor that abandons its store. */
+  private broken: ((error: Error) => void) | undefined;
   /** A view of linear memory, replaced once the memory grows past it. */
   private heap = new Uint8Array(0);
-  private readonly encoder = new TextEncoder();
 
   private constructor(
     bind: (owner: WasmInstance) => Exports,
@@ -81,16 +62,10 @@ export class WasmInstance {
       return {
         binding_contract_id: bind("binding_contract_id"),
         contract_id: bind("contract_id"),
-        store_open: bind("store_open"),
-        store_call: bind("store_call"),
-        store_close: bind("store_close"),
-        remote_run: bind("remote_run"),
-        transport_frame: bind("transport_frame"),
-        transport_closed: bind("transport_closed"),
-        transport_retry: bind("transport_retry"),
-        host_next: bind("host_next"),
-        host_reply: bind("host_reply"),
-        job_run: bind("job_run"),
+        core_open: bind("core_open"),
+        core_call: bind("core_call"),
+        core_exchange: bind("core_exchange"),
+        core_close: bind("core_close"),
         binding_alloc: bind("binding_alloc"),
         binding_release: bind("binding_release"),
       };
@@ -115,17 +90,19 @@ export class WasmInstance {
     }
   }
 
-  /**
-   * Breaks the module for good: its thread or one of its calls trapped. Every call still waiting
-   * on it settles as ended, since the module that would settle it is gone.
-   */
-  end(message: string): void {
+  /** Breaks the module for good: one of its calls trapped. Its supervisor is told once. */
+  private end(message: string): void {
     if (this.fault !== undefined) return;
     const stderr = this.stderr();
     this.fault = stderr === "" ? message : `${message}\n${stderr}`;
-    const ended = Writer.failure(this.ended());
-    for (const settle of this.waiting.values()) settle(ended);
-    this.waiting.clear();
+    this.broken?.(new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${this.fault}`));
+  }
+
+  /** Tells `broken` once the module breaks; a module already broken tells it at once. */
+  watch(broken: (error: Error) => void): void {
+    this.broken = broken;
+    if (this.fault !== undefined)
+      broken(new EmbeddedError("EMBEDDED_RUNTIME", `embedded store panicked: ${this.fault}`));
   }
 
   private ended(): StoreEndedError {
@@ -145,15 +122,6 @@ export class WasmInstance {
     heap.set(bytes, block);
     if (tail !== undefined) heap.set(tail, block + bytes.length);
     return block;
-  }
-
-  /**
-   * A block in linear memory holding `text` as UTF-8, and its length. Encoded apart and copied in:
-   * Chromium refuses `TextEncoder.encodeInto` on a view of shared memory.
-   */
-  putText(text: string): { block: number; length: number } {
-    const bytes = this.encoder.encode(text);
-    return { block: this.put(bytes), length: bytes.length };
   }
 
   /**
@@ -183,96 +151,22 @@ export class WasmInstance {
 
   /**
    * Linear memory through `end`. Reading `memory.buffer` costs a call into the engine each time,
-   * so the view is kept until the memory grows past it: a shared memory's old buffer stays valid
-   * at its old length, and an unshared one's detaches to length 0.
+   * so the view is kept until the memory grows past it, which detaches the old buffer to length 0.
    */
   private view(end: number): Uint8Array {
     if (end > this.heap.length) this.heap = new Uint8Array(this.memory.buffer);
     return this.heap;
   }
 
-  /** The reply a call left at `block`, awaited through the host queue when it is pending. */
-  reply(block: number): Uint8Array | Promise<Uint8Array> {
-    const reply =
+  /** The reply a call left at `block`. */
+  reply(block: number): Uint8Array {
+    return (
       this.take(block) ??
-      Writer.failure(new EmbeddedInvariantError("browser WASM call left no reply"));
-    if (reply[0] !== PENDING) return reply;
-    const input = new Reader(reply);
-    input.byte();
-    const token = input.u32();
-    input.finish();
-    return new Promise((resolve) => this.waiting.set(token, resolve));
+      Writer.failure(new EmbeddedInvariantError("browser WASM call left no reply"))
+    );
   }
 
   text(block: number): string {
     return Reader.reply(this.take(block) ?? new Uint8Array(), (input) => input.str());
-  }
-
-  host(handler: (request: Uint8Array) => Promise<Uint8Array>): void {
-    this.handler = handler;
-  }
-
-  /**
-   * Hands `owing` the budget in frames of each maintenance step a commit's wake hands out, from
-   * whatever committed, and at once the one owed before it was given.
-   */
-  due(owing: (frames: number) => void): void {
-    this.owing = owing;
-    const owed = this.owed;
-    this.owed = 0;
-    if (owed > 0) owing(owed);
-  }
-
-  /** The host queue has a message: drained once this turn's calls return. */
-  notify(): void {
-    if (this.scheduled || this.fault !== undefined) return;
-    this.scheduled = true;
-    queueMicrotask(() => {
-      this.scheduled = false;
-      this.drain();
-    });
-  }
-
-  private drain(): void {
-    while (this.fault === undefined) {
-      const message = this.take(this.exports.host_next());
-      if (message === undefined) return;
-      const input = new Reader(message);
-      const kind = input.byte();
-      const token = input.u32();
-      const bytes = input.bytes();
-      input.finish();
-      switch (kind) {
-        case CALL:
-          void this.answer(bytes).then((reply) => {
-            if (this.fault === undefined)
-              this.exports.host_reply(token, this.put(reply), reply.length);
-          });
-          break;
-        case JOB:
-          try {
-            this.exports.job_run(token);
-          } catch {
-            // The job's trap ended the module; what waited on it was settled as ended.
-            return;
-          }
-          break;
-        case SETTLED:
-          this.waiting.get(token)?.(bytes);
-          this.waiting.delete(token);
-          break;
-        case DUE:
-          if (this.owing === undefined) this.owed = Math.max(this.owed, token);
-          else this.owing(token);
-          break;
-      }
-    }
-  }
-
-  private async answer(request: Uint8Array): Promise<Uint8Array> {
-    const handler = this.handler;
-    if (handler === undefined)
-      return Writer.failure(new EmbeddedInvariantError("no host is serving this store"));
-    return handler(request);
   }
 }

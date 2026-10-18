@@ -1497,45 +1497,6 @@ impl MutationRecord {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MaintenanceWake {
-    Commit,
-    Idle,
-}
-
-impl MaintenanceWake {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Commit,
-            _ => Self::Idle,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Commit => "commit",
-            Self::Idle => "idle",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MaintenanceStep {
-    pub frames: u32,
-    pub remaining: u32,
-    pub next: u32,
-}
-
-impl MaintenanceStep {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.frames);
-        out.u32(self.remaining);
-        out.u32(self.next);
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
     pub path: String,
@@ -2161,6 +2122,261 @@ impl UploadReply {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoreInput {
+    Start {
+        call: u32,
+        options: RemoteOptions,
+    },
+    Stop {
+        call: u32,
+    },
+    Pull {
+        call: u32,
+        local_progress: bool,
+    },
+    Identity {
+        call: u32,
+    },
+    Scope {
+        call: u32,
+        scope: Scope,
+    },
+    Connected {
+        socket: u32,
+        failure: Option<String>,
+    },
+    Frame {
+        socket: u32,
+        text: String,
+    },
+    Closed {
+        socket: u32,
+        reason: String,
+    },
+    Token {
+        op: u32,
+        token: Option<String>,
+        failure: Option<String>,
+    },
+    Uploaded {
+        op: u32,
+        reply: Option<UploadReply>,
+        failure: Option<String>,
+    },
+    Downloaded {
+        op: u32,
+        status: Option<u32>,
+        failure: Option<String>,
+    },
+    Notified,
+    Network {
+        online: bool,
+    },
+    Retry,
+}
+
+impl CoreInput {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(14)? {
+            0 => Self::Start {
+                call: input.u32()?,
+                options: RemoteOptions::decode(input)?,
+            },
+            1 => Self::Stop { call: input.u32()? },
+            2 => Self::Pull {
+                call: input.u32()?,
+                local_progress: input.bool()?,
+            },
+            3 => Self::Identity { call: input.u32()? },
+            4 => Self::Scope {
+                call: input.u32()?,
+                scope: Scope::decode(input)?,
+            },
+            5 => Self::Connected {
+                socket: input.u32()?,
+                failure: input.option(&mut |input| input.str())?,
+            },
+            6 => Self::Frame {
+                socket: input.u32()?,
+                text: input.str()?,
+            },
+            7 => Self::Closed {
+                socket: input.u32()?,
+                reason: input.str()?,
+            },
+            8 => Self::Token {
+                op: input.u32()?,
+                token: input.option(&mut |input| input.str())?,
+                failure: input.option(&mut |input| input.str())?,
+            },
+            9 => Self::Uploaded {
+                op: input.u32()?,
+                reply: input.option(&mut |input| UploadReply::decode(input))?,
+                failure: input.option(&mut |input| input.str())?,
+            },
+            10 => Self::Downloaded {
+                op: input.u32()?,
+                status: input.option(&mut |input| input.u32())?,
+                failure: input.option(&mut |input| input.str())?,
+            },
+            11 => Self::Notified,
+            12 => Self::Network {
+                online: input.bool()?,
+            },
+            _ => Self::Retry,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoreAnswer {
+    Done,
+    Tick { tick: Tick },
+    Identity { identity: RemoteIdentity },
+    Failed { message: String },
+}
+
+impl CoreAnswer {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Done => {
+                out.u64(0);
+            }
+            Self::Tick { tick } => {
+                out.u64(1);
+                tick.encode(out);
+            }
+            Self::Identity { identity } => {
+                out.u64(2);
+                identity.encode(out);
+            }
+            Self::Failed { message } => {
+                out.u64(3);
+                out.str(message);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CoreEffect {
+    Settle {
+        call: u32,
+        answer: CoreAnswer,
+    },
+    Connect {
+        socket: u32,
+        url: String,
+        convex_client_header: String,
+    },
+    Send {
+        socket: u32,
+        message: String,
+    },
+    Taken,
+    Close {
+        socket: u32,
+    },
+    Auth {
+        op: u32,
+        force_refresh_token: bool,
+    },
+    Upload {
+        op: u32,
+        upload: Upload,
+    },
+    Download {
+        op: u32,
+        url: String,
+        stage: i64,
+        chunk: u32,
+    },
+    Backoff,
+    Synced,
+    Notify {
+        tick: Tick,
+    },
+    Ended {
+        failure: Option<String>,
+    },
+}
+
+impl CoreEffect {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Settle { call, answer } => {
+                out.u64(0);
+                out.u32(*call);
+                answer.encode(out);
+            }
+            Self::Connect {
+                socket,
+                url,
+                convex_client_header,
+            } => {
+                out.u64(1);
+                out.u32(*socket);
+                out.str(url);
+                out.str(convex_client_header);
+            }
+            Self::Send { socket, message } => {
+                out.u64(2);
+                out.u32(*socket);
+                out.str(message);
+            }
+            Self::Taken => {
+                out.u64(3);
+            }
+            Self::Close { socket } => {
+                out.u64(4);
+                out.u32(*socket);
+            }
+            Self::Auth {
+                op,
+                force_refresh_token,
+            } => {
+                out.u64(5);
+                out.u32(*op);
+                out.bool(*force_refresh_token);
+            }
+            Self::Upload { op, upload } => {
+                out.u64(6);
+                out.u32(*op);
+                upload.encode(out);
+            }
+            Self::Download {
+                op,
+                url,
+                stage,
+                chunk,
+            } => {
+                out.u64(7);
+                out.u32(*op);
+                out.str(url);
+                out.i64(*stage);
+                out.u32(*chunk);
+            }
+            Self::Backoff => {
+                out.u64(8);
+            }
+            Self::Synced => {
+                out.u64(9);
+            }
+            Self::Notify { tick } => {
+                out.u64(10);
+                tick.encode(out);
+            }
+            Self::Ended { failure } => {
+                out.u64(11);
+                out.option(failure.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+        }
+    }
+}
+
 /// What answers the store calls: one method per operation, its arguments decoded.
 pub trait Handler {
     fn setup(&self, schema: Schema) -> Result<(), Failure>;
@@ -2252,8 +2468,6 @@ pub trait Handler {
     fn run_mark(&self) -> Result<u32, Failure>;
     fn run_rewind(&self, mark: u32) -> Result<(), Failure>;
     fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, Failure>;
-    fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure>;
-    fn maintenance_step(&self, frames: u32) -> Result<MaintenanceStep, Failure>;
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure>;
     fn field_read(
         &self,
@@ -2335,10 +2549,10 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=1 | 4..=21 | 26..=27 | 30..=33 | 35..=36 | 43..=53 | 57..=63 | 65..=77 => Mode::Lane,
-        2..=3 | 22..=25 | 28..=29 | 34 | 38..=42 | 54..=56 | 64 => Mode::Sync,
+        0..=1 | 4..=21 | 26..=27 | 30..=33 | 35..=36 | 43..=51 | 55..=61 | 63..=75 => Mode::Lane,
+        2..=3 | 22..=25 | 28..=29 | 34 | 38..=42 | 52..=54 | 62 => Mode::Sync,
         37 => Mode::Behind,
-        78..=88 => Mode::Remote,
+        76..=86 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2392,41 +2606,39 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
             40 => answer_run_mark(handler, &mut input),
             41 => answer_run_rewind(handler, &mut input),
             42 => answer_run_finish(handler, &mut input),
-            43 => answer_maintenance_wake(handler, &mut input),
-            44 => answer_maintenance_step(handler, &mut input),
-            45 => answer_result_read(handler, &mut input),
-            46 => answer_field_read(handler, &mut input),
-            47 => answer_field_ahead(handler, &mut input),
-            48 => answer_result_since(handler, &mut input),
-            49 => answer_result_delete(handler, &mut input),
-            50 => answer_id_write(handler, &mut input),
-            51 => answer_id_read(handler, &mut input),
-            52 => answer_id_pending(handler, &mut input),
-            53 => answer_id_hosted_read(handler, &mut input),
-            54 => answer_id_hosted_peek(handler, &mut input),
-            55 => answer_id_hosted_any(handler, &mut input),
-            56 => answer_id_hosted_length(handler, &mut input),
-            57 => answer_id_list(handler, &mut input),
-            58 => answer_file_stage(handler, &mut input),
-            59 => answer_file_append(handler, &mut input),
-            60 => answer_file_discard(handler, &mut input),
-            61 => answer_file_write(handler, &mut input),
-            62 => answer_file_body(handler, &mut input),
-            63 => answer_file_chunk(handler, &mut input),
-            64 => answer_file_read(handler, &mut input),
-            65 => answer_file_delete(handler, &mut input),
-            66 => answer_file_list(handler, &mut input),
-            67 => answer_file_waiting(handler, &mut input),
-            68 => answer_upload_list(handler, &mut input),
-            69 => answer_schedule_write(handler, &mut input),
-            70 => answer_schedule_list(handler, &mut input),
-            71 => answer_schedule_job_read(handler, &mut input),
-            72 => answer_schedule_wake_read(handler, &mut input),
-            73 => answer_schedule_lease_write(handler, &mut input),
-            74 => answer_schedule_complete(handler, &mut input),
-            75 => answer_schedule_fail(handler, &mut input),
-            76 => answer_schedule_cancel(handler, &mut input),
-            77 => answer_fence_write(handler, &mut input),
+            43 => answer_result_read(handler, &mut input),
+            44 => answer_field_read(handler, &mut input),
+            45 => answer_field_ahead(handler, &mut input),
+            46 => answer_result_since(handler, &mut input),
+            47 => answer_result_delete(handler, &mut input),
+            48 => answer_id_write(handler, &mut input),
+            49 => answer_id_read(handler, &mut input),
+            50 => answer_id_pending(handler, &mut input),
+            51 => answer_id_hosted_read(handler, &mut input),
+            52 => answer_id_hosted_peek(handler, &mut input),
+            53 => answer_id_hosted_any(handler, &mut input),
+            54 => answer_id_hosted_length(handler, &mut input),
+            55 => answer_id_list(handler, &mut input),
+            56 => answer_file_stage(handler, &mut input),
+            57 => answer_file_append(handler, &mut input),
+            58 => answer_file_discard(handler, &mut input),
+            59 => answer_file_write(handler, &mut input),
+            60 => answer_file_body(handler, &mut input),
+            61 => answer_file_chunk(handler, &mut input),
+            62 => answer_file_read(handler, &mut input),
+            63 => answer_file_delete(handler, &mut input),
+            64 => answer_file_list(handler, &mut input),
+            65 => answer_file_waiting(handler, &mut input),
+            66 => answer_upload_list(handler, &mut input),
+            67 => answer_schedule_write(handler, &mut input),
+            68 => answer_schedule_list(handler, &mut input),
+            69 => answer_schedule_job_read(handler, &mut input),
+            70 => answer_schedule_wake_read(handler, &mut input),
+            71 => answer_schedule_lease_write(handler, &mut input),
+            72 => answer_schedule_complete(handler, &mut input),
+            73 => answer_schedule_fail(handler, &mut input),
+            74 => answer_schedule_cancel(handler, &mut input),
+            75 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3242,50 +3454,6 @@ fn answer_run_finish<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
 }
 
 #[inline(never)]
-fn answer_maintenance_wake<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let reason = MaintenanceWake::decode(input)?;
-    input.finish()?;
-    Ok(match handler.maintenance_wake(reason) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.u32(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_maintenance_step<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let frames = input.u32()?;
-    input.finish()?;
-    Ok(match handler.maintenance_step(frames) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
 fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let key = input.str()?;
     input.finish()?;
@@ -3977,32 +4145,32 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            78 => Self::RemoteStart {
+            76 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            79 => Self::RemoteClose,
-            80 => Self::RemotePull {
+            77 => Self::RemoteClose,
+            78 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            81 => Self::RemoteIdentity,
-            82 => Self::RemoteScopeWrite {
+            79 => Self::RemoteIdentity,
+            80 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            83 => Self::RemoteNext,
-            84 => Self::RemoteAnswer {
+            81 => Self::RemoteNext,
+            82 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            85 => Self::RemoteFrame {
+            83 => Self::RemoteFrame {
                 socket: input.u32()?,
                 message: input.str()?,
             },
-            86 => Self::RemoteClosed {
+            84 => Self::RemoteClosed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            87 => Self::RemoteRetry,
-            88 => Self::RemoteNetwork {
+            85 => Self::RemoteRetry,
+            86 => Self::RemoteNetwork {
                 online: input.bool()?,
             },
             _ => return Err(Refusal::operation()),

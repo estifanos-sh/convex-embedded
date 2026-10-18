@@ -321,7 +321,6 @@ const wasmOpt = (artifact: string, names = false): void => {
     "0",
     ...(names ? ["-g", "--strip-dwarf"] : ["--strip-debug", "--strip-dwarf"]),
     "--strip-producers",
-    "--enable-threads",
     "--enable-bulk-memory",
     "--enable-bulk-memory-opt",
     "--enable-nontrapping-float-to-int",
@@ -398,10 +397,10 @@ const wasm = (names: boolean, heap: boolean): string => {
       "--profile",
       name,
       "--target",
-      "wasm32-wasip1-threads",
+      "wasm32-wasip1",
       // Joined after `.cargo/config.toml`'s rustflags, and applied to std as build-std rebuilds it.
       "--config",
-      `target.wasm32-wasip1-threads.rustflags=[${WASM_FEATURES.map((feature) => `"-Ctarget-feature=${feature}"`).join(", ")}]`,
+      `target.wasm32-wasip1.rustflags=[${WASM_FEATURES.map((feature) => `"-Ctarget-feature=${feature}"`).join(", ")}]`,
       ...(heap ? ["--features", "heap"] : []),
       "--locked",
     ],
@@ -409,7 +408,7 @@ const wasm = (names: boolean, heap: boolean): string => {
   );
   verify(log, "node", "node", profile(name), "optimize_for_size", WASM_FEATURES);
   const artifact = join(output, "index.wasm");
-  place(join(target, `wasm32-wasip1-threads/${name}/node.wasm`), artifact);
+  place(join(target, `wasm32-wasip1/${name}/node.wasm`), artifact);
   wasmOpt(artifact, names);
   // The files the store keeps beside its storage path, which the worker opens before it
   // instantiates the module: the engine's pool of manifest, logs and segments.

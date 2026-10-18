@@ -5,12 +5,11 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
 import { Opfs } from "../../src/browser/opfs";
 import { Program } from "../../src/browser/program";
-import { WasmStore } from "../../src/browser/store";
-import type { ThreadWorker } from "../../src/browser/threads";
 import { BrowserTransfer } from "../../src/browser/transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { tables } from "../../src/runtime/database";
 import { ProcessClient } from "../../src/runtime/process";
+import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { WhatwgDialer } from "../../src/storage/whatwg";
 import { CASES } from "./cases";
@@ -29,25 +28,21 @@ export type Told = { op: "row"; row: Paired } | { op: "done" } | { op: "failed";
 
 /**
  * The A/B harness in a dedicated worker, where the browser runs the store and the runtime: the
- * package's WASM module over an OPFS store, opened as the product's worker opens one, its
- * maintenance stepped as the store asks, and each case's pair interleaved over it.
+ * package's WASM module over an OPFS store, opened as the product's worker opens one, and each
+ * case's pair interleaved over it.
  */
 class AbWorker {
   async run(ask: Ask, tell: (told: Told) => void): Promise<void> {
     const source: WasmSource = {
       wasm: new URL("../../dist/wasm/index.wasm", import.meta.url),
       memory: new URL("../../dist/wasm/memory.json", import.meta.url),
-      worker: (): ThreadWorker =>
-        new Worker(new URL("../../dist/thread/browser-worker.mjs", import.meta.url), {
-          type: "module",
-        }),
     };
     const path = `ab-${crypto.randomUUID().slice(0, 8)}`;
     const opfs = new Opfs();
     const program = await Program.open(source);
     await opfs.database(path, program.metadata.files);
     const wasm = await WasmArtifact.open(source, { opfs, program });
-    const opened = await WasmStore.open(
+    const opened = await NativeStore.open(
       wasm.module.Store,
       new BrowserTransfer(),
       new WhatwgDialer(),
@@ -56,18 +51,6 @@ class AbWorker {
       EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     );
     const store = new Store(opened);
-    let pacing = false;
-    const pace = async (budget: number): Promise<void> => {
-      pacing = true;
-      try {
-        for (let frames = budget; frames > 0;) frames = (await store.maintenance.step(frames)).next;
-      } finally {
-        pacing = false;
-      }
-    };
-    opened.due((frames) => {
-      if (!pacing && frames > 0) void pace(frames);
-    });
     const client = new ProcessClient({
       localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,

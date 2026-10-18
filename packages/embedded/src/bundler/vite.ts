@@ -17,17 +17,11 @@ type VitePlugin = {
   };
 };
 
-const CROSS_ORIGIN_ISOLATION = {
-  "Cross-Origin-Embedder-Policy": "require-corp",
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "Cross-Origin-Resource-Policy": "same-origin",
-};
-
 /**
  * Creates the Vite plugins required by an embedded browser application.
  *
  * @param options Embedded schema and source-location settings.
- * @returns Vite plugins for generation, worker resolution, and cross-origin isolation headers.
+ * @returns Vite plugins for generation and worker resolution.
  * @remarks
  * Install the returned array in the main Vite config; the config plugin hands the same graph
  * plugin to any worker graph Vite creates for the client runtime, so both share one scan.
@@ -67,12 +61,6 @@ export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin
             format: "es",
             plugins: () => [worker],
             ...output,
-          },
-          server: {
-            headers: CROSS_ORIGIN_ISOLATION,
-          },
-          preview: {
-            headers: CROSS_ORIGIN_ISOLATION,
           },
         };
       },

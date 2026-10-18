@@ -1,0 +1,11 @@
+id: outbox-only
+valid:
+  - |
+    fn answer(outbox: &mut Outbox) {
+        outbox.settle(call, CoreAnswer::Done);
+    }
+invalid:
+  - |
+    fn answer(out: &mut Writer) {
+        CoreEffect::Settle { call, answer }.encode(out);
+    }

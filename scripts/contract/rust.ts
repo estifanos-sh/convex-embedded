@@ -579,14 +579,8 @@ export class Rust {
     const binding = this.binding;
     const store = binding.operations.filter((op) => op.mode !== "remote");
     const remote = binding.operations.filter((op) => op.mode === "remote");
-    const read = binding.reached([
-      ...binding.operations.flatMap((op) => op.args.map(([, e]) => e)),
-      ...binding.host.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
-    ]);
-    const written = binding.reached([
-      ...binding.operations.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
-      ...binding.host.flatMap((op) => op.args.map(([, e]) => e)),
-    ]);
+    const read = binding.reached(binding.inputs);
+    const written = binding.reached(binding.effects);
     const shapes = binding.shapes
       .map((shape) => this.shape(shape, written.has(shape.name), read.has(shape.name)))
       .join("\n");

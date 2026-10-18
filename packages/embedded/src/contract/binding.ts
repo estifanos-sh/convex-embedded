@@ -19,6 +19,10 @@
  * `remote.frame`, `remote.closed`, `remote.wake` and `remote.online` hand the client what its
  * host's socket, timers and network produced. `host` operations run the other way: the artifact calls the host and
  * awaits its answer.
+ *
+ * `core` is the one exchange a host whose thread owns the core makes each turn: its queued inputs
+ * (`CoreInput`, each encoded in turn) in, and the effects the core released (`CoreEffect`) out,
+ * after the byte that says whether more is owed.
  */
 export const BINDING_DECLARATION = {
   types: {
@@ -347,8 +351,6 @@ export const BINDING_DECLARATION = {
         status: "MutationStatus",
       },
     },
-    MaintenanceWake: { values: ["commit", "idle"] },
-    MaintenanceStep: { fields: { frames: "u32", remaining: "u32", next: "u32" } },
     ResultRow: { fields: { path: "str", table: "str", rowId: "str" } },
     FieldPlace: { fields: { table: "str", id: "str", field: "str" } },
     /** A collaborative value a retained result names: the field's value at `at`, rendered at `seq`. */
@@ -516,7 +518,66 @@ export const BINDING_DECLARATION = {
       fields: { content: "i64", size: "i64", contentType: "str?", uploadUrl: "str" },
     },
     UploadReply: { fields: { status: "u32", body: "str" } },
+    // What the host hands the core on its thread (\`Core::exchange\`): the replication client's
+    // calls, each answered by a \`settle\` effect under its \`call\`; the completions of the effects
+    // it performed, each by the id the effect named, a failure as its message; and the events it
+    // observes.
+    CoreInput: {
+      tag: "kind",
+      variants: {
+        start: { call: "u32", options: "RemoteOptions" },
+        stop: { call: "u32" },
+        pull: { call: "u32", localProgress: "bool" },
+        identity: { call: "u32" },
+        scope: { call: "u32", scope: "Scope" },
+        connected: { socket: "u32", failure: "str?" },
+        frame: { socket: "u32", text: "str" },
+        closed: { socket: "u32", reason: "str" },
+        token: { op: "u32", token: "str?", failure: "str?" },
+        uploaded: { op: "u32", reply: "UploadReply?", failure: "str?" },
+        downloaded: { op: "u32", status: "u32?", failure: "str?" },
+        notified: {},
+        network: { online: "bool" },
+        retry: {},
+      },
+    },
+    CoreAnswer: {
+      tag: "kind",
+      variants: {
+        done: {},
+        tick: { tick: "Tick" },
+        identity: { identity: "RemoteIdentity" },
+        failed: { message: "str" },
+      },
+    },
+    // What the core asks of its host, in order: an answer to one of its calls, or an effect for a
+    // performer, each naming the id its completion carries.
+    CoreEffect: {
+      tag: "kind",
+      variants: {
+        settle: { call: "u32", answer: "CoreAnswer" },
+        connect: { socket: "u32", url: "str", convexClientHeader: "str" },
+        send: { socket: "u32", message: "str" },
+        // The client took the oldest frame the host gave it, on the credit it grants: a host that
+        // can hold its socket back reads the next only then.
+        taken: {},
+        close: { socket: "u32" },
+        auth: { op: "u32", forceRefreshToken: "bool" },
+        upload: { op: "u32", upload: "Upload" },
+        // The host appends the response body to \`stage\`, in appends of at most \`chunk\` bytes.
+        download: { op: "u32", url: "str", stage: "i64", chunk: "u32" },
+        // A wait on the reconnect clock began: arm it, unless it is armed; it fires as \`retry\`.
+        backoff: {},
+        // Everything that failed has succeeded since the clock last fired: its failures start over.
+        synced: {},
+        // What the replication client's turns did since the host's last \`notified\`.
+        notify: { tick: "Tick" },
+        // The replication client ended: closed, or by the failure it names.
+        ended: { failure: "str?" },
+      },
+    },
   },
+  core: { input: "CoreInput", effect: "CoreEffect" },
   operations: {
     setup: { args: { schema: "Schema" } },
     clear: {},
@@ -598,8 +659,6 @@ export const BINDING_DECLARATION = {
     "run.mark": { mode: "sync", returns: "u32" },
     "run.rewind": { mode: "sync", args: { mark: "u32" } },
     "run.finish": { mode: "sync", args: { finish: "RunFinish" }, returns: "RunFinished" },
-    "maintenance.wake": { args: { reason: "MaintenanceWake" }, returns: "u32" },
-    "maintenance.step": { args: { frames: "u32" }, returns: "MaintenanceStep" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
     "field.read": {
       args: { table: "str", id: "str", field: "str", seq: "i64" },

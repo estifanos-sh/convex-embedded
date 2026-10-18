@@ -5,12 +5,6 @@ import { httpAction, type ActionCtx } from "./_generated/server";
 
 const http = httpRouter();
 
-const isolationHeaders = {
-  "Cross-Origin-Embedder-Policy": "require-corp",
-  "Cross-Origin-Opener-Policy": "same-origin",
-  "Cross-Origin-Resource-Policy": "same-origin",
-};
-
 const serveStaticFile = httpAction(async (ctx, request) => {
   const url = new URL(request.url);
   let path = url.pathname;
@@ -145,8 +139,8 @@ http.route({
 
 export default http;
 
-// The app serves the component's files itself, so it can add the isolation headers the WASM
-// build's threads need and pick a precompressed variant; the SPA fallback stays here too.
+// The app serves the component's files itself, so it can pick a precompressed variant; the SPA
+// fallback stays here too.
 async function readAsset(ctx: ActionCtx, path: string) {
   return await ctx.runQuery(components.staticHosting.lib.resolveAssetForHttp, {
     path,
@@ -159,13 +153,7 @@ function response(
   status: number,
   headers: Record<string, string>,
 ): Response {
-  return new Response(body, {
-    status,
-    headers: {
-      ...headers,
-      ...isolationHeaders,
-    },
-  });
+  return new Response(body, { status, headers });
 }
 
 function hasFileExtension(path: string): boolean {

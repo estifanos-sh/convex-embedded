@@ -79,11 +79,11 @@ Rules:
   `worker/identity.ts`: `tabs.md`; `identity.md` (tabs share one partition).
 - `node/thread.ts`, `node/runner.ts`, `worker/runtime.ts`, `worker/remote.ts`: `settlement.md`
   (the Node and Bun worker thread, the worker's replication session).
-- `browser/recovery.ts`, `opfs.ts`, `store.ts`, `instance.ts`, `threads.ts`: `settlement.md`
-  (maintenance pacing, store ends by events, OPFS durability, inbound frames).
+- `browser/opfs.ts`, `instance.ts`, `storage/loop.ts`, `remote.ts`: `settlement.md` (maintenance
+  pacing, store ends by events, OPFS durability, inbound frames).
 - `browser/shell.ts`, `bundler/shell.ts`: `offline-shell.md`.
 - `storage/blobs.ts`, `storage/file.ts`, `expo/blobs.ts`, `expo/urls.ts`: `files.md`.
-- `storage/call.ts`, `native.ts`, `artifact.ts`, `binding.ts`: `contracts.md` (storage contract),
+- `storage/call.ts`, `native.ts`, `loop.ts`, `artifact.ts`, `binding.ts`: `contracts.md` (storage contract),
   `shape.md` (the binding port).
 - `bundler/generated.ts`: `component.md` (the generated `embeddedSearch.ts`); `bundler/plugin.ts`,
   `unplugin.ts`, `metro.ts`: `size.md`, `offline-shell.md`.

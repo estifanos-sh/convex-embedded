@@ -22,7 +22,7 @@ rustc-hash = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-# The browser artifact targets wasm32-wasip1-threads, where getrandom uses the WASI `random_get`
+# The browser artifact targets wasm32-wasip1, where getrandom uses the WASI `random_get`
 # backend and the `wasm_js` feature is a no-op. It is retained only so a future
 # wasm32-unknown-unknown build of this crate keeps a backend.
 getrandom04 = { workspace = true, features = ["wasm_js"] }

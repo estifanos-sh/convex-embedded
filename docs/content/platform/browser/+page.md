@@ -33,15 +33,9 @@ Pass `local` to the adapter when the application has device-only function
 roots. `convexDir`, `schemaPath`, and `generatedPath` override their conventional
 paths.
 
-Production responses must include:
-
-```http
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: require-corp
-```
-
-Serve worker and WASM assets from the same origin or with compatible
-cross-origin headers. OPFS provides durable browser storage. A browser context
+The store runs in one dedicated worker, on its one thread, so the page needs no
+cross-origin isolation headers. Serve worker and WASM assets from the same
+origin. OPFS provides durable browser storage. A browser context
 that cannot provide it (no OPFS, an insecure context, blocked site data, a
 private window) still opens the client, with its store in memory: its data is
 gone on reload, `connection.get().local` reports `durable: false`, and

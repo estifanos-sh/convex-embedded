@@ -11,7 +11,7 @@ declare namespace WebAssembly {
   }
   type Imports = Record<string, Record<string, unknown>>;
   const Module: { prototype: Module; new (bytes: ArrayBuffer): Module };
-  const Memory: new (descriptor: { initial: number; maximum: number; shared: boolean }) => Memory;
+  const Memory: new (descriptor: { initial: number; maximum: number }) => Memory;
   const Instance: new (module: Module, imports: Imports) => Instance;
   const compileStreaming: ((source: Promise<Response>) => Promise<Module>) | undefined;
   function compile(bytes: ArrayBuffer): Promise<Module>;

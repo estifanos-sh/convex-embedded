@@ -44,6 +44,7 @@ export const CRATES: Record<string, Crate[]> = {
   ],
   storage: [
     ["binding", false, undefined],
+    ["device", false, undefined],
     ["node", false, undefined],
     ["storage", false, undefined],
     ["value", false, undefined],
@@ -57,7 +58,7 @@ const DECLARATIONS: Record<string, string[]> = {
   storage: [
     "src/storage/call.ts",
     "src/storage/native.ts",
-    "src/browser/store.ts",
+    "src/storage/loop.ts",
     "src/storage/artifact.ts",
   ],
   mobile: ["src/expo/runtime.ts", "src/expo/store.ts"],

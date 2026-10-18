@@ -1,7 +1,7 @@
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", 'getrandom_backend="wasm_js"', "-Zlocation-detail=none"]
 
-[target.wasm32-wasip1-threads]
+[target.wasm32-wasip1]
 rustflags = ["-Zlocation-detail=none"]
 
 # Android 15+ devices may use 16 KiB memory pages. Keep every mobile ELF load segment aligned so

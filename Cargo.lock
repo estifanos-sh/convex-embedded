@@ -518,6 +518,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "device"
+version = "0.0.0"
+dependencies = [
+ "binding",
+ "remote",
+ "storage",
+]
+
+[[package]]
 name = "diamond-types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1738,6 +1747,7 @@ name = "node"
 version = "0.0.0"
 dependencies = [
  "binding",
+ "device",
  "heap",
  "napi",
  "napi-build",

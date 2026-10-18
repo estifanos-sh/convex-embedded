@@ -1,7 +1,8 @@
-import { EmbeddedClosedError, EmbeddedInvariantError, storageError } from "../lib/error";
-import { Writer } from "../lib/writer";
+import { storageError } from "../lib/error";
 import type { StoreBinding } from "./binding";
-import { CallBinding, HostCalls, type NativeBinding } from "./call";
+import { CallBinding, type NativeBinding, type NativeRemote } from "./call";
+import { Loop, type CoreAddon } from "./loop";
+import { CoreRemote } from "./remote";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { Host } from "./host";
@@ -35,78 +36,14 @@ import type { BlobSurface, RemoteTransportIngress, StoreSchema } from "./types";
 
 export type * from "./call";
 
-/**
- * A loaded addon's store: the one call its table answers every operation through, on the calling
- * thread for the operations that never touch the database, and the one function it calls its
- * host back through. The Node, Bun and browser artifacts all export it.
- */
-export interface Addon {
-  /**
-   * The call's reply: its bytes when answered on the calling thread, a promise of them, or the
-   * ticket of the reply `settle`'s handler is handed once it settles.
-   */
-  call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> | Uint8Array | number;
-  close(): Promise<void> | void;
-  host(handler: (request: Uint8Array) => Promise<Uint8Array>): void;
-  /** Installs the one function every reply answered by ticket reaches. */
-  settle(handler: (ticket: number, reply: Uint8Array) => void): void;
-}
-
 export interface NativeArtifactStore {
-  open(name: string, selectorKey?: string, defaultIdentityKey?: string): Promise<Addon> | Addon;
+  open(
+    name: string,
+    selectorKey?: string,
+    defaultIdentityKey?: string,
+  ): Promise<CoreAddon> | CoreAddon;
   /** Absent from the browser artifact, whose page deletes its OPFS files itself. */
-  delete?(name: string): Promise<void>;
-}
-
-/**
- * The call table over an addon's store, and its host answered in this process.
- *
- * The addon holds its host function for as long as its replication client runs, and that holds
- * it from outside the garbage collector. So the function reaches the host only weakly, and the
- * transport holds it: a store the application drops without `close` is collected, and its addon
- * closes, rather than the client keeping the whole store alive.
- */
-export class AddonTransport {
-  private constructor(
-    private readonly addon: Addon,
-    readonly calls: HostCalls,
-    private readonly waiting: Map<number, (reply: Uint8Array) => void>,
-  ) {}
-
-  static open(addon: Addon, host: Host): CallBinding {
-    const calls = new HostCalls(host);
-    const held = new WeakRef(calls);
-    addon.host(
-      (request) =>
-        held.deref()?.answer(request) ??
-        Promise.resolve(Writer.failure(new EmbeddedClosedError("the store was released"))),
-    );
-    // The handler holds the waiting calls alone, never the addon, for the same reason.
-    const waiting = new Map<number, (reply: Uint8Array) => void>();
-    addon.settle((ticket, reply) => {
-      const settle = waiting.get(ticket);
-      waiting.delete(ticket);
-      settle?.(reply);
-    });
-    return new CallBinding(new AddonTransport(addon, calls, waiting));
-  }
-
-  async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
-    const reply = this.addon.call(request, tail);
-    if (typeof reply !== "number") return reply;
-    return new Promise((resolve) => this.waiting.set(reply, resolve));
-  }
-
-  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
-    const reply = this.addon.call(request, tail);
-    if (typeof reply === "number" || reply instanceof Promise)
-      throw new EmbeddedInvariantError("a synchronous store call was answered later");
-    return reply;
-  }
-
-  async close(): Promise<void> {
-    await this.addon.close();
-  }
+  delete?(name: string): Promise<void> | void;
 }
 
 const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
@@ -122,7 +59,6 @@ export class NativeStore implements StoreBinding {
   readonly doc: StoreBinding["doc"];
   readonly wal: StoreBinding["wal"];
   readonly run: StoreBinding["run"];
-  readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
   readonly field: StoreBinding["field"];
@@ -138,8 +74,11 @@ export class NativeStore implements StoreBinding {
    * time, in the order they happened, since the addon answers its calls concurrently.
    */
   readonly remoteIngress: RemoteTransportIngress;
-  /** Runs the replication actor on the caller's turns, for an artifact whose actor has no thread. */
-  readonly remoteRun?: () => Promise<void>;
+  /**
+   * Settles once the replication client the last start started has ended, with the error it
+   * ended with, for an artifact whose core runs it.
+   */
+  readonly remoteEnded?: () => Promise<void>;
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
   private ingressTail: Promise<void> = Promise.resolve();
@@ -150,6 +89,7 @@ export class NativeStore implements StoreBinding {
    * @param decoder How the host's engine turns a page's rows into documents.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
    * local URL comes from: the File API's and object URLs, unless the host has its own.
+   * @param client The replication client's receiver, when the artifact's core runs it.
    */
   constructor(
     protected readonly native: NativeBinding,
@@ -158,6 +98,7 @@ export class NativeStore implements StoreBinding {
     private readonly dialer: Dialer,
     decoder: RowDecoder,
     blob?: BlobSurface,
+    client?: CoreRemote,
   ) {
     const identity = native.identity();
     const migration = native.migration();
@@ -167,14 +108,14 @@ export class NativeStore implements StoreBinding {
     const shapes = new Shapes(decoder, doc);
     const filter = native.filter();
     const wal = native.wal();
-    const maintenance = native.maintenance();
     const result = native.result();
     const field = native.field();
     const id = native.id();
     const file = native.file();
     const upload = native.upload();
     const schedule = native.schedule();
-    const remote = native.remote();
+    const remote: NativeRemote = client ?? native.remote();
+    if (client !== undefined) this.remoteEnded = () => client.ended();
     const clock = native.clock();
 
     this.clock = { read: () => clock.read(), commit: { read: () => clock.commitRead() } };
@@ -271,10 +212,6 @@ export class NativeStore implements StoreBinding {
       mark: () => run.mark(),
       rewind: (mark) => run.rewind(mark),
       finish: (finish) => run.finish(finish),
-    };
-    this.maintenance = {
-      wake: async (reason) => maintenance.wake(reason),
-      step: async (frames) => maintenance.step(frames),
     };
     this.field = {
       read: async (table, id, name, seq) => await field.read(table, id, name, seq),
@@ -402,13 +339,15 @@ export class NativeStore implements StoreBinding {
   ): Promise<NativeStore> {
     try {
       const host = new Host();
-      const addon = await Store.open(name, selectorKey, defaultIdentityKey);
+      const loop = new Loop(await Store.open(name, selectorKey, defaultIdentityKey), host);
       return new NativeStore(
-        AddonTransport.open(addon, host),
+        new CallBinding(loop),
         host,
         transfer,
         dialer,
         new ScriptDecoder(),
+        undefined,
+        new CoreRemote(loop),
       );
     } catch (error) {
       throw storageError(error);

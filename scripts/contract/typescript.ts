@@ -268,6 +268,27 @@ export class TypeScript {
       .join("\n");
   }
 
+  /** The core's codec as its host loop uses it: an input written, an effect read. */
+  core(): string {
+    const { input, effect } = this.binding.core;
+    const parts: string[] = [];
+    if (input !== undefined) {
+      parts.push(
+        "/** Appends one input to the inputs `Core::exchange` takes in order. */\n" +
+          `export function writeInput(out: Writer, value: ${this.type(input)}): void {\n` +
+          `${this.write(input, "value")}\n}\n`,
+      );
+    }
+    if (effect !== undefined) {
+      parts.push(
+        "/** Reads the next of the effects `Core::exchange` answered. */\n" +
+          `export function readEffect(input: Reader): ${this.type(effect)} {\n` +
+          `return ${this.read(effect)};\n}\n`,
+      );
+    }
+    return parts.length === 0 ? "" : `${parts.join("\n")}\n`;
+  }
+
   /** A signature's parameters: trailing absent-allowed ones are optional. */
   parameters(args: Fields): string[] {
     const params: string[] = [];
@@ -410,15 +431,9 @@ export class TypeScript {
   }
 
   source(): string {
-    const { shapes, operations, host } = this.binding;
-    const written = this.binding.reached([
-      ...operations.flatMap((op) => op.args.map(([, e]) => e)),
-      ...host.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
-    ]);
-    const read = this.binding.reached([
-      ...operations.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
-      ...host.flatMap((op) => op.args.map(([, e]) => e)),
-    ]);
+    const { shapes } = this.binding;
+    const written = this.binding.reached(this.binding.inputs);
+    const read = this.binding.reached(this.binding.effects);
     return (
       this.header +
       VALUES +
@@ -430,6 +445,7 @@ export class TypeScript {
         .map((shape) => this.codec(shape, written.has(shape.name), read.has(shape.name)))
         .join("") +
       "\n" +
+      this.core() +
       this.requests() +
       "\n" +
       this.table() +

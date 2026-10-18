@@ -135,7 +135,7 @@ const types = defineConfig({
  * `createRequire` shim into the build's shared runtime chunk, and `main`'s runtime chunk is
  * imported by `dist/browser-embedded.mjs` — so bundling this entry there puts a bare `node:module`
  * import into the graph the browser worker loads. Building it apart keeps that shim out of every
- * other bundle, the same reason `thread` below builds apart under `platform: "browser"`.
+ * other bundle.
  *
  * The bundled JavaScript is unusable either way: the shim resolves at runtime, and a runtime
  * resolution is exactly what `bun build --compile` cannot embed. Transpiling carries the literal
@@ -182,25 +182,4 @@ const config = defineConfig({
   target: "node20.19",
 });
 
-const thread = defineConfig({
-  clean: true,
-  deps: {
-    alwaysBundle: [/.*/],
-    onlyBundle: false,
-  },
-  dts: false,
-  entry: { "browser-worker": "src/browser/worker.ts" },
-  format: "esm",
-  // An application's bundler copies this worker as an asset, since its URL is computed rather than
-  // a `new Worker(new URL(...))` literal, so the browser downloads exactly this file.
-  minify: true,
-  outDir: "dist/thread",
-  // The browser loads this file as a worker; the surface lane pins that it has no top-level
-  // imports.
-  platform: "browser",
-  // `platform: browser` would otherwise emit `.js`; the published path and every `?url` import in
-  // the tests reference `browser-worker.mjs`.
-  outExtensions: () => ({ js: ".mjs" }),
-});
-
-export default defineConfig([main, types, bunAddon, config, metro, thread]);
+export default defineConfig([main, types, bunAddon, config, metro]);

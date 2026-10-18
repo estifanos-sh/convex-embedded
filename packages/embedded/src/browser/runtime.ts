@@ -9,13 +9,12 @@ import {
 } from "../lib/error";
 import { record, text } from "../lib/record";
 import { WasmArtifact, type WasmSource } from "./artifact";
-import { Recovery } from "./recovery";
 import { Opfs, type OpfsDebug } from "./opfs";
 import { Program } from "./program";
 import { Store } from "../storage/store";
 import { BrowserDialer } from "./dialer";
 import { BrowserTransfer } from "./transfer";
-import { WasmStore } from "./store";
+import { NativeStore } from "../storage/native";
 import type { InitRequest, WorkerResponse } from "../worker/protocol";
 import { Worker, type WorkerBundle, type WorkerPage } from "../worker/runtime";
 
@@ -133,13 +132,6 @@ export class BrowserWorker {
       page()?.frame(STARTING);
     };
     const phase: OpfsDebug = (name, attributes) => {
-      if (name === "worker:wasm:thread:error" || name === "worker:wasm:thread:messageerror") {
-        worker?.recovery?.crashed();
-        page()?.frame(
-          failed(text(attributes?.message) ?? "embedded storage worker thread crashed"),
-        );
-        return;
-      }
       if (name === "worker:wasm:memory") {
         opening.set({
           wasm_initial_pages: attributes?.initial,
@@ -154,7 +146,7 @@ export class BrowserWorker {
     const opfs = options.cell?.opfs ?? new Opfs();
     opfs.debug = phase;
     const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
-    let store: Store<WasmStore> | undefined;
+    let store: Store<NativeStore> | undefined;
     try {
       let storagePath = options.storagePath;
       const program = options.program ?? Program.open(options.wasm, phase);
@@ -185,7 +177,7 @@ export class BrowserWorker {
       });
       phase("worker:store:open:start");
       const opened = new Store(
-        await WasmStore.open(
+        await NativeStore.open(
           wasm.module.Store,
           performers.transfer,
           performers.dialer,
@@ -203,22 +195,18 @@ export class BrowserWorker {
       opening.event("ready");
       trace.close(opening);
       page()?.frame({ local: { durable, status: "ready" } });
-      const threads = wasm;
       worker = new Worker(
         trace,
         options.page,
         runner,
         opened,
         performers,
-        () => {
-          threads.pthreads.close();
-          opfs.close();
-        },
-        (supervised, abandon) => {
-          const recovery = new Recovery(supervised, () => threads.stderr, abandon);
-          opened.binding.due((frames) => recovery.changed(frames));
-          return recovery;
-        },
+        () => opfs.close(),
+        (supervised, abandon) =>
+          wasm.instance.watch((error) => {
+            supervised.page?.frame(failed(error));
+            abandon(error);
+          }),
       );
       return worker;
     } catch (error) {

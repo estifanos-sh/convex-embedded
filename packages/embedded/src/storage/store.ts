@@ -9,7 +9,6 @@ import type { RemoteStartOptions, RemoteTick, StoreSchema } from "./types";
  */
 export class Store<B extends StoreBinding = StoreBinding> implements StoreBinding {
   private readonly batch: Batch;
-  private remoteStoreChanged: (() => void) | undefined;
 
   readonly identity: StoreBinding["identity"];
   readonly doc: StoreBinding["doc"];
@@ -39,13 +38,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     };
     this.remote = {
       start: (options) => this.startRemote(options),
-      close: async () => {
-        try {
-          await binding.remote.close();
-        } finally {
-          this.remoteStoreChanged = undefined;
-        }
-      },
+      close: () => binding.remote.close(),
       pull: async (localProgress) => this.observe(await binding.remote.pull(localProgress)),
       identity: () => binding.remote.identity(),
       scope: binding.remote.scope,
@@ -59,7 +52,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.mutation = binding.mutation;
     this.wal = binding.wal;
     this.run = binding.run;
-    this.maintenance = binding.maintenance;
     this.blob = binding.blob;
     this.result = binding.result;
     this.field = binding.field;
@@ -77,7 +69,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly mutation: StoreBinding["mutation"];
   readonly wal: StoreBinding["wal"];
   readonly run: StoreBinding["run"];
-  readonly maintenance: StoreBinding["maintenance"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
   readonly field: StoreBinding["field"];
@@ -100,17 +91,15 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   }
 
   private startRemote(options: RemoteStartOptions): Promise<void> {
-    const { notify, storeChanged, ...rest } = options;
-    this.remoteStoreChanged = storeChanged;
+    const { notify, ...rest } = options;
     return this.binding.remote.start({
       ...rest,
       notify: (tick) => notify?.(this.observe(tick)),
     });
   }
 
-  /** A tick the store produced: one that wrote rows wakes the observer. */
+  /** A tick the store produced, without the store's own count of its writes. */
   private observe(tick: RemoteTick): RemoteTick {
-    if ((tick.storeWrites ?? 0) > 0) this.remoteStoreChanged?.();
     const { storeWrites: _storeWrites, ...observed } = tick;
     return observed;
   }

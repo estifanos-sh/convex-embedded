@@ -1,11 +1,5 @@
 import type { Runner } from "./runner";
-import type {
-  ChangedRow,
-  RemotePending,
-  RemoteQueryRefusal,
-  RemoteTick,
-  RemoteTickEvent,
-} from "../storage/types";
+import type { ChangedRow, RemotePending, RemoteQueryRefusal, RemoteTick } from "../storage/types";
 
 export const REMOTE_PULL_DIAGNOSTIC_ERROR =
   "Remote pull result could not be applied. Replication is blocked until the authoritative result changes.";
@@ -55,22 +49,6 @@ export function consumeRemoteTick(tick: RemoteTick, runner: Runner): void {
   }
   invalidate();
   rerun();
-}
-
-/** Whether `tick` carries an event of one of `kinds`. */
-function carries(tick: RemoteTick, kinds: readonly RemoteTickEvent["kind"][]): boolean {
-  return tick.events.some((event) => kinds.includes(event.kind));
-}
-
-export function remoteTickChangesStore(tick: RemoteTick): boolean {
-  return (
-    tick.pullSnapshots > 0 ||
-    tick.pullChangesApplied > 0 ||
-    tick.rowsApplied > 0 ||
-    tick.pushAccepted > 0 ||
-    tick.pushed > 0 ||
-    carries(tick, ["settlement", "result", "refusal", "revision"])
-  );
 }
 
 /** The diagnostics `tick` reports, in order, those a later turn already cleared included. */
