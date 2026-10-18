@@ -2,6 +2,7 @@ import { EmbeddedDefinitionError } from "../lib/error";
 import { createUnplugin, type UnpluginInstance } from "unplugin";
 
 import type { EmbeddedSchema } from "../schema/define";
+import { Executable, type BunBuild } from "./executable";
 import { Plugin, type Host, type Layout } from "./plugin";
 import { Shell } from "../browser/shell";
 import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
@@ -34,10 +35,10 @@ export interface ConvexEmbeddedPluginOptions extends Layout {
 /** Bundler adapter methods supported by {@link convexEmbeddedUnplugin}. */
 export type ConvexEmbeddedUnplugin = Pick<
   UnpluginInstance<ConvexEmbeddedPluginOptions>,
-  "esbuild" | "rollup" | "rolldown" | "rspack" | "vite" | "webpack"
+  "bun" | "esbuild" | "rollup" | "rolldown" | "rspack" | "vite" | "webpack"
 >;
 
-const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
+const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions, meta) => {
   if (options?.schema === undefined) {
     throw new EmbeddedDefinitionError(
       "convexEmbedded requires the schema option so its generated contract is current",
@@ -46,6 +47,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
   const name = "convex-embedded";
   const plugin = new Plugin(options.schema, options);
   const { shell } = plugin;
+  const executable = new Executable(plugin);
   const open = () => {
     plugin.open().catch(() => {});
   };
@@ -80,9 +82,15 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
       return plugin.resolve(id, importer);
     },
 
-    load(this: Host, id) {
-      return plugin.load(id, this);
-    },
+    // Bun 1.4 panics compiling an executable when an `onLoad` filter matches a `.node` addon, and
+    // unplugin's Bun adapter registers this hook for every file; Bun's own hook below loads the
+    // plugin's modules alone.
+    load:
+      meta.framework === "bun"
+        ? undefined
+        : function (this: Host, id: string) {
+            return plugin.load(id, this);
+          },
 
     vite: {
       configResolved(config) {
@@ -143,13 +151,25 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
         build.onEnd((result) => shell.esbuild(build, result));
       },
     },
+
+    bun: {
+      async setup(build: BunBuild) {
+        build.onLoad({ filter: /.*/, namespace: name }, async ({ path }) => {
+          const contents = await plugin.load(path);
+          return contents === null ? undefined : { contents, loader: "js" };
+        });
+        await executable.bun(build);
+      },
+    },
   };
 });
 
 /**
  * Bundler adapters that generate the embedded registry and identity modules.
  *
- * @returns The adapter for Vite, Rollup, Rolldown, Webpack, Rspack, or esbuild.
+ * @returns The adapter for Vite, Rollup, Rolldown, Webpack, Rspack, esbuild, or `Bun.build`; a
+ * `Bun.build` that compiles an executable also embeds the store's worker thread and the
+ * application it loads.
  */
 export const convexEmbeddedUnplugin: ConvexEmbeddedUnplugin = unplugin;
 

@@ -13,7 +13,8 @@ worker, so it never waits on the store.
 The worker loads the application from `convex/embedded.generated.ts`, the contract the bundler
 writes: its schema, its Convex modules, its device-only modules and its module graph hash. A
 bundler adapter writes it as it builds (`@estifanos-sh/convex-embedded/unplugin` for esbuild,
-Rollup, Rolldown, Rspack or webpack, or the Vite adapter); commit it, and never edit it by hand.
+Rollup, Rolldown, Rspack, webpack or `Bun.build`, or the Vite adapter); commit it, and never edit
+it by hand.
 
 ```ts
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
@@ -36,6 +37,30 @@ and Node runs what a TypeScript build that keeps the layout emits. `path` is the
 Use `@estifanos-sh/convex-embedded/bun` for Bun; it takes the same options. `close()` closes the
 store and ends its worker. A worker that fails fails the client with `EMBEDDED_RUNTIME`, and
 every call it held settles at once.
+
+## A single executable
+
+`bun build --compile` puts the program in one binary, so the worker and the application module the
+client names must be inside it too. Compile with `Bun.build` and the Bun plugin, which embeds them:
+
+```ts
+import { convexEmbeddedUnplugin } from "@estifanos-sh/convex-embedded/unplugin";
+import schema from "./convex/schema";
+
+await Bun.build({
+  entrypoints: ["./app.ts"],
+  compile: { outfile: "./app" },
+  plugins: [convexEmbeddedUnplugin.bun({ schema, local: "local" })],
+});
+```
+
+The plugin writes `convex/embedded.generated.ts` as every adapter does, and adds the store's
+worker, that module and each device-only module it names as entrypoints of the binary. It then
+points the program's `new URL("./convex/embedded.generated.js", import.meta.url)` and the client's
+worker at their places inside the binary, so the client's options do not change; pass
+`application` in that `new URL(…, import.meta.url)` form, since a path string resolves from the
+working directory, outside the binary. The addon for the build's target is embedded with the
+worker. A build without `compile` embeds nothing.
 
 The package carries its native addons inside itself, under `dist/native/<target>`, and the worker
 loads the one for the current operating system and architecture: macOS on Apple silicon (Intel

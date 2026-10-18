@@ -1,6 +1,12 @@
 import { EmbeddedDefinitionError } from "../lib/error";
+import { realpathSync, statSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 
+import { record } from "../lib/record";
 import type { Project } from "./project";
 import type { Resolver } from "./resolver";
 
@@ -13,13 +19,8 @@ export interface ProjectResolver {
 /**
  * The project source file `base` names: itself, or with a source extension, or its directory
  * index; a `.js` spelling also finds the TypeScript source it compiles from.
- *
- * Shared with the evaluation worker, so it reaches Node through `process.getBuiltinModule` and
- * names no import of this module.
  */
 export function sourcePath(base: string): string | undefined {
-  const { statSync } = process.getBuiltinModule("node:fs");
-  const path = process.getBuiltinModule("node:path");
   const extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
   const candidates: string[] = [base];
   const extension = path.extname(base);
@@ -51,7 +52,6 @@ export function projectImport(
   specifier: string,
   resolver: ProjectResolver,
 ): { covered: boolean; file: string | undefined } {
-  const path = process.getBuiltinModule("node:path");
   if (specifier.startsWith("node:") || specifier.startsWith("data:")) {
     return { covered: false, file: undefined };
   }
@@ -99,104 +99,77 @@ export interface EvaluatedModule {
   registrations: Record<string, Registration>;
 }
 
-interface WorkerData {
-  fallback: string;
-  files: string[];
-  /** The checked-in contract, which the modules under evaluation may import before it exists. */
-  generatedPath: string;
-  resolver: ProjectResolver;
-  root: string;
-}
-
 type WorkerResult = { file: string; module: EvaluatedModule } | { file: string; failure: string };
 
+/** One bundled entry the worker imports, by the project file it was built from. */
+interface Entry {
+  file: string;
+  url: string;
+}
+
+interface ResolveArgs {
+  path: string;
+  importer: string;
+  resolveDir: string;
+  kind: string;
+  pluginData?: unknown;
+}
+
+type ResolveResult = { path: string; external?: boolean; namespace?: string };
+
+interface PluginBuild {
+  onResolve(
+    options: { filter: RegExp },
+    callback: (args: ResolveArgs) => Promise<ResolveResult | undefined>,
+  ): void;
+  onLoad(
+    options: { filter: RegExp; namespace: string },
+    callback: () => { contents: string; loader: "js" },
+  ): void;
+  resolve(
+    specifier: string,
+    options: { kind: string; pluginData: unknown; resolveDir: string },
+  ): Promise<{ path: string; errors: readonly unknown[] }>;
+}
+
+interface Metafile {
+  inputs: Record<string, unknown>;
+  outputs: Record<string, { entryPoint?: string }>;
+}
+
+/** The part of esbuild's API the evaluation uses. */
+interface Esbuild {
+  build(options: {
+    absWorkingDir: string;
+    bundle: true;
+    conditions: string[];
+    entryPoints: string[];
+    format: "esm";
+    logLevel: "silent";
+    mainFields: string[];
+    metafile: true;
+    outbase: string;
+    outdir: string;
+    platform: "node";
+    plugins: Array<{ name: string; setup(build: PluginBuild): void }>;
+    splitting: boolean;
+    target: "esnext";
+    write: boolean;
+  }): Promise<{ metafile: Metafile }>;
+}
+
+const CONTRACT = "convex-embedded-contract";
+const NODE_MODULES = `${path.sep}node_modules${path.sep}`;
+/** The checked-in contract, which the modules under evaluation may import before it exists. */
+const CONTRACT_STUB = "export const embeddedManifest = {}; export const local = undefined;";
+
 /**
- * What the worker runs: Node's own loader, taught the project's import spellings and Convex's
- * own transpilation, imports each Convex module and reads what its exports were stamped with.
+ * What the worker runs: imports each bundled entry and reads what its exports were stamped
+ * with. It runs this function's source text, so it names no import of this module.
  */
 function workerMain(): void {
-  const { registerHooks, createRequire } = process.getBuiltinModule("node:module");
   const { parentPort, workerData } = process.getBuiltinModule("node:worker_threads");
-  const { fileURLToPath, pathToFileURL } = process.getBuiltinModule("node:url");
-  const { readFileSync, realpathSync } = process.getBuiltinModule("node:fs");
-  const path = process.getBuiltinModule("node:path");
-  const data: WorkerData = workerData;
-  const realRoot = realpathSync.native(data.root);
-  // Node loads a file by its real path; the host names project files by the root it was given.
-  const spelled = (file: string): string =>
-    file.startsWith(realRoot) ? `${data.root}${file.slice(realRoot.length)}` : file;
-  const inside = (file: string): boolean =>
-    spelled(file).startsWith(data.root) && !file.includes("/node_modules/");
-  const stem = (file: string): string => file.replace(/\.[^./]+$/, "");
-  const generated = stem(data.generatedPath);
-  const loaded = new Set<string>();
-  type Transpiler = { transformSync(source: string, options: object): { code: string } };
-  let transpiler: Transpiler | undefined;
-  // Convex bundles its functions with esbuild, which every project with `convex` installed
-  // carries; using it here admits exactly the syntax a deployment admits.
-  const transpile = (file: string, source: string): string => {
-    const esbuild: Transpiler =
-      transpiler ??
-      [pathToFileURL(file).href, data.fallback]
-        .flatMap((from) => {
-          try {
-            return [createRequire(createRequire(from).resolve("convex/package.json"))("esbuild")];
-          } catch {
-            return [];
-          }
-        })
-        .at(0);
-    // The worker runs this function's source text, so it imports nothing; the host answers the
-    // failure it reports as a typed definition error.
-    // ast-grep-ignore: no-untyped-error
-    if (esbuild === undefined) throw new Error("Convex module evaluation needs the convex package");
-    transpiler = esbuild;
-    return esbuild.transformSync(source, {
-      format: file.endsWith(".cts") ? "cjs" : "esm",
-      loader: file.endsWith("x") ? "tsx" : "ts",
-      sourcefile: file,
-      target: "esnext",
-    }).code;
-  };
-  registerHooks({
-    resolve(specifier, context, next) {
-      const parent = context.parentURL;
-      const importer = parent?.startsWith("file:") ? fileURLToPath(parent) : undefined;
-      if (importer !== undefined && specifier.startsWith(".")) {
-        const target = spelled(path.resolve(path.dirname(importer), specifier));
-        // `./embedded.generated` names the contract with no extension, which `stem` would strip.
-        if (target === generated || stem(target) === generated) {
-          return {
-            shortCircuit: true,
-            url: "data:text/javascript,export const embeddedManifest = {}; export const local = undefined;",
-          };
-        }
-      }
-      try {
-        return next(specifier, context);
-      } catch (error) {
-        const parent = context.parentURL;
-        const importer = parent?.startsWith("file:") ? fileURLToPath(parent) : undefined;
-        if (importer !== undefined) {
-          const { covered, file } = projectImport(importer, specifier, data.resolver);
-          if (file !== undefined) return { shortCircuit: true, url: pathToFileURL(file).href };
-          if (!covered) return next(specifier, { ...context, parentURL: data.fallback });
-        }
-        throw error;
-      }
-    },
-    load(url, context, next) {
-      const file = url.startsWith("file:") ? fileURLToPath(url) : undefined;
-      if (file === undefined || !inside(file)) return next(url, context);
-      loaded.add(spelled(file));
-      if (!/\.(?:[mc]?ts|[jt]sx)$/.test(file)) return next(url, context);
-      return {
-        format: file.endsWith(".cts") ? "commonjs" : "module",
-        shortCircuit: true,
-        source: transpile(file, readFileSync(file, "utf8")),
-      };
-    },
-  });
+  const entries: Entry[] = workerData;
   const registration = (value: unknown): Registration | undefined => {
     if (typeof value !== "function") return undefined;
     const field = (key: string): unknown => Reflect.get(value, key);
@@ -221,63 +194,190 @@ function workerMain(): void {
   // The worker runs this function's own source; a test or build transform may rewrite a literal
   // `import()` in it, so the native import is spelled where no transform reads it.
   const load = new Function("url", "return import(url);");
-  const results: WorkerResult[] = [];
-  const read = async (file: string): Promise<void> => {
-    try {
-      const namespace: Record<string, unknown> = await load(pathToFileURL(file).href);
-      const module: EvaluatedModule = { registrations: {} };
-      for (const [name, value] of Object.entries(namespace)) {
-        const found = registration(value);
-        if (found !== undefined) module.registrations[name] = found;
-      }
-      results.push({ file, module });
-    } catch (error) {
-      results.push({
-        file,
-        failure: error instanceof Error ? (error.stack ?? error.message) : String(error),
-      });
-    }
-  };
-  // Every project file the modules reached is reported too: a device module may import a helper
-  // that registers a hosted function, and the host cannot see that placement from the outside.
   const run = async (): Promise<void> => {
-    const named = new Set(data.files);
-    for (const file of data.files) await read(file);
-    for (const file of loaded) if (!named.has(file)) await read(file);
+    const results: WorkerResult[] = [];
+    for (const { file, url } of entries) {
+      try {
+        const namespace: Record<string, unknown> = await load(url);
+        const module: EvaluatedModule = { registrations: {} };
+        for (const [name, value] of Object.entries(namespace)) {
+          const found = registration(value);
+          if (found !== undefined) module.registrations[name] = found;
+        }
+        results.push({ file, module });
+      } catch (error) {
+        results.push({
+          file,
+          failure: error instanceof Error ? (error.stack ?? error.message) : String(error),
+        });
+      }
+    }
     parentPort?.postMessage(results);
   };
   void run();
 }
 
-/** The registrations every Convex module exports, read by importing it in its own worker. */
+/**
+ * The registrations every Convex module exports, read as a deployment reads them: bundled by
+ * Convex's own esbuild, so evaluation admits exactly the syntax a deployment admits, then
+ * imported in a worker of their own. Project files are compiled into the bundle and every
+ * package stays external at the file it resolves to; the generated contract is a stub. Every
+ * project file the modules reach is an entry too: a device module may import a helper that
+ * registers a hosted function, and the host cannot see that placement from the outside. It needs
+ * no loader hook of the host, so Node and Bun evaluate alike.
+ */
 export class Evaluator {
   readonly modules = new Map<string, EvaluatedModule>();
   /** The error message of each module that could not be imported. */
   readonly failures = new Map<string, string>();
+  private readonly esbuild: Esbuild;
+  private readonly realRoot: string;
+  private readonly generated: string;
+  /** Marks a resolution the hook asks esbuild for itself, which the hook then passes on. */
+  private readonly nested = {};
 
-  constructor(results: readonly WorkerResult[]) {
+  private constructor(
+    private readonly project: Project,
+    private readonly resolver: Resolver,
+  ) {
+    this.esbuild = Evaluator.esbuild(project.root);
+    this.realRoot = realpathSync.native(project.root);
+    this.generated = stem(project.generatedPath);
+  }
+
+  static async open(project: Project, resolver: Resolver, files: string[]): Promise<Evaluator> {
+    const evaluator = new Evaluator(project, resolver);
+    if (files.length > 0) await evaluator.evaluate(files);
+    return evaluator;
+  }
+
+  /**
+   * Convex bundles its functions with esbuild, which every project with `convex` installed
+   * carries; the project's copy, else the one beside this package.
+   */
+  private static esbuild(root: string): Esbuild {
+    const { createRequire } = nodeModule();
+    for (const from of [path.join(root, "package.json"), fileURLToPath(import.meta.url)]) {
+      try {
+        return createRequire(createRequire(from).resolve("convex/package.json"))("esbuild");
+      } catch {}
+    }
+    throw new EmbeddedDefinitionError("Convex module evaluation needs the convex package");
+  }
+
+  private async evaluate(files: readonly string[]): Promise<void> {
+    const outdir = await mkdtemp(path.join(tmpdir(), "convex-embedded-evaluate-"));
+    let results: WorkerResult[];
+    try {
+      const named = new Set(files);
+      const reached = this.reached((await this.bundle(files, outdir, false)).metafile);
+      const entries = [...files, ...reached.filter((file) => !named.has(file))];
+      results = await Evaluator.run(
+        this.entries((await this.bundle(entries, outdir, true)).metafile),
+      );
+    } catch (error) {
+      if (!Array.isArray(record(error)?.errors) || !(error instanceof Error)) throw error;
+      results = files.map((file) => ({ failure: error.message, file }));
+    } finally {
+      await rm(outdir, { force: true, recursive: true });
+    }
     for (const result of results) {
       if ("module" in result) this.modules.set(result.file, result.module);
       else this.failures.set(result.file, result.failure);
     }
   }
 
-  static async open(project: Project, resolver: Resolver, files: string[]): Promise<Evaluator> {
-    if (files.length === 0) return new Evaluator([]);
-    const data: WorkerData = {
-      fallback: import.meta.url,
-      files,
-      generatedPath: project.generatedPath,
-      resolver: resolver.data,
-      root: project.root,
-    };
+  private bundle(
+    entryPoints: readonly string[],
+    outdir: string,
+    write: boolean,
+  ): Promise<{ metafile: Metafile }> {
+    const { root } = this.project;
+    return this.esbuild.build({
+      absWorkingDir: root,
+      bundle: true,
+      conditions: [],
+      entryPoints: [...entryPoints],
+      format: "esm",
+      logLevel: "silent",
+      mainFields: ["main"],
+      metafile: true,
+      outbase: root,
+      outdir,
+      platform: "node",
+      plugins: [{ name: "convex-embedded-evaluate", setup: (build) => this.setup(build) }],
+      splitting: write,
+      target: "esnext",
+      write,
+    });
+  }
+
+  /** The files under the project's root a bundle compiled in. */
+  private reached({ inputs }: Metafile): string[] {
+    return Object.keys(inputs)
+      .filter((input) => !input.startsWith(`${CONTRACT}:`))
+      .map((input) => this.spelled(path.resolve(this.project.root, input)))
+      .filter((file) => file.startsWith(this.project.root) && !file.includes(NODE_MODULES));
+  }
+
+  /** Each entry a written bundle holds, by the project file it was built from. */
+  private entries({ outputs }: Metafile): Entry[] {
+    const { root } = this.project;
+    return Object.entries(outputs).flatMap(([output, { entryPoint }]) =>
+      entryPoint === undefined
+        ? []
+        : [
+            {
+              file: this.spelled(path.resolve(root, entryPoint)),
+              url: pathToFileURL(path.resolve(root, output)).href,
+            },
+          ],
+    );
+  }
+
+  private setup(build: PluginBuild): void {
+    build.onResolve({ filter: /.*/ }, async (args) => {
+      if (args.pluginData === this.nested || args.kind === "entry-point") return undefined;
+      const { importer, kind, resolveDir, path: specifier } = args;
+      if (specifier.startsWith("data:") || nodeModule().isBuiltin(specifier))
+        return { external: true, path: specifier };
+      if (specifier.startsWith(".") || path.isAbsolute(specifier)) {
+        const target = this.spelled(path.resolve(resolveDir, specifier));
+        // `./embedded.generated` names the contract with no extension, which `stem` would strip.
+        if (target === this.generated || stem(target) === this.generated)
+          return { namespace: CONTRACT, path: this.project.generatedPath };
+      }
+      const { covered, file } = projectImport(importer, specifier, this.resolver.data);
+      if (covered) return file === undefined ? undefined : source(file);
+      for (const from of [resolveDir, path.dirname(fileURLToPath(import.meta.url))]) {
+        const resolved = await build.resolve(specifier, {
+          kind,
+          pluginData: this.nested,
+          resolveDir: from,
+        });
+        if (resolved.errors.length === 0)
+          return { external: true, path: pathToFileURL(resolved.path).href };
+      }
+      return undefined;
+    });
+    build.onLoad({ filter: /.*/, namespace: CONTRACT }, () => ({
+      contents: CONTRACT_STUB,
+      loader: "js",
+    }));
+  }
+
+  /** esbuild names a file by its real path; the project names it by the root it was given. */
+  private spelled(file: string): string {
+    return file.startsWith(this.realRoot)
+      ? `${this.project.root}${file.slice(this.realRoot.length)}`
+      : file;
+  }
+
+  private static run(entries: readonly Entry[]): Promise<WorkerResult[]> {
     // The worker runs these functions' own source, so a transpiler's `__name` helper is supplied.
-    const script = [
-      "const __name = (fn) => fn;",
-      ...[sourcePath, projectImport, workerMain].map((fn) => fn.toString()),
-    ].join("\n");
-    const results = await new Promise<WorkerResult[]>((resolve, reject) => {
-      const worker = new Worker(`${script}\nworkerMain();`, { eval: true, workerData: data });
+    const script = ["const __name = (fn) => fn;", workerMain.toString()].join("\n");
+    return new Promise<WorkerResult[]>((resolve, reject) => {
+      const worker = new Worker(`${script}\nworkerMain();`, { eval: true, workerData: entries });
       worker.once("message", (message: WorkerResult[]) => resolve(message));
       worker.once("error", reject);
       worker.once("exit", (code) => {
@@ -285,6 +385,24 @@ export class Evaluator {
           reject(new EmbeddedDefinitionError(`Convex module evaluation exited with code ${code}`));
       });
     });
-    return new Evaluator(results);
   }
+}
+
+/** A project source is compiled in; one installed as a package is imported where it lies. */
+function source(file: string): ResolveResult {
+  return file.includes(NODE_MODULES)
+    ? { external: true, path: pathToFileURL(file).href }
+    : { path: file };
+}
+
+/**
+ * `node:module`, reached at run time: a static import of it lands in the package's shared runtime
+ * chunk, which the deployment's bundle of the component would then import.
+ */
+function nodeModule(): typeof import("node:module") {
+  return process.getBuiltinModule("node:module");
+}
+
+function stem(file: string): string {
+  return file.replace(/\.[^./]+$/, "");
 }
