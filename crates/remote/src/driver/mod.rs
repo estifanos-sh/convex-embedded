@@ -41,6 +41,7 @@ mod uploads;
 
 use dispatch::PushLane;
 use downloads::Downloads;
+pub use ops::Operations;
 use ops::{Completion, Host, OpId, Waiter};
 use rows::RowsLane;
 pub use session::AcceptedIdentity;
@@ -301,12 +302,11 @@ impl RemoteDriver {
         store: impl RemoteStore + Send + 'static,
         entropy: value::Entropy,
         now: value::Time,
-        issued: u32,
-        stale: usize,
+        operations: Operations,
     ) -> Self {
         let store_writes_before = store.jobs().writes;
         Self {
-            session: Session::new(config, Box::new(store), entropy, now, issued, stale),
+            session: Session::new(config, Box::new(store), entropy, now, operations),
             pushes: PushLane::default(),
             pulls: PullLane::default(),
             rows: RowsLane::default(),
@@ -338,10 +338,12 @@ impl RemoteDriver {
         self.session.ops.len()
     }
 
-    /// Carried into the next driver, so a completion of an old session names no new operation.
+    /// Returns the core's table after this driver's waits have ended.
     #[must_use]
-    pub fn issued(&self) -> u32 {
-        self.session.ops.issued()
+    pub fn retire(self) -> Operations {
+        let mut operations = self.session.ops;
+        operations.retire();
+        operations
     }
 
     pub fn holds(&self, socket: u32) -> bool {

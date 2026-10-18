@@ -16,8 +16,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use remote::{
-    Command, DeploymentUrl, Effect, Erased, Input, RemoteConfig, RemoteDriver, RemoteScope,
-    RemoteStore, RemoteSubscription, StoreJob, StoreJobs,
+    Command, DeploymentUrl, Effect, Erased, Input, Operations, RemoteConfig, RemoteDriver,
+    RemoteScope, RemoteStore, RemoteSubscription, StoreJob, StoreJobs,
 };
 use storage::{EmbeddedStore, StorageError, Value};
 
@@ -37,7 +37,7 @@ impl RemoteStore for Direct {
     }
 }
 
-fn open(dir: &Path, name: &str) -> Result<RemoteDriver, String> {
+fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let path = dir.join(name);
     std::fs::remove_dir_all(&path).ok();
     std::fs::create_dir_all(&path).map_err(|error| error.to_string())?;
@@ -52,16 +52,23 @@ fn open(dir: &Path, name: &str) -> Result<RemoteDriver, String> {
         value::Time::ZERO,
     )
     .map_err(|error| error.to_string())?;
+    Ok((Arc::new(store), entropy))
+}
+
+fn open(
+    store: Arc<EmbeddedStore>,
+    entropy: value::Entropy,
+    operations: Operations,
+) -> Result<RemoteDriver, String> {
     let config = RemoteConfig::new(
         DeploymentUrl::parse("http://127.0.0.1:9").map_err(|error| error.to_string())?,
     );
     Ok(RemoteDriver::open(
         config,
-        Direct(Arc::new(store)),
-        value::Entropy::new(entropy.read()),
+        Direct(store),
+        entropy,
         value::Time::ZERO,
-        0,
-        0,
+        operations,
     ))
 }
 
@@ -76,7 +83,12 @@ fn connected(effects: &[Effect]) -> Option<u32> {
 /// What `n` sessions leave: the operations outstanding, the driver's live bytes, the
 /// allocations the last session's inputs took, and the stale completions dropped.
 fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
-    let mut driver = open(dir, &format!("sessions-{n}"))?;
+    let (store, mut entropy) = store(dir, &format!("sessions-{n}"))?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
     driver.input(
         value::Time::ZERO,
         Input::Call {
@@ -122,7 +134,12 @@ fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
 
 /// The operations outstanding once a scope of `n` entries asked for its first page.
 fn scope(dir: &Path, n: usize) -> Result<usize, String> {
-    let mut driver = open(dir, &format!("scope-{n}"))?;
+    let (store, mut entropy) = store(dir, &format!("scope-{n}"))?;
+    let mut driver = open(
+        store,
+        value::Entropy::new(entropy.read()),
+        Operations::default(),
+    )?;
     let hold = (0..n)
         .map(|at| RemoteSubscription {
             pull_fn: "notes:list".to_owned(),
@@ -167,6 +184,57 @@ fn scope(dir: &Path, n: usize) -> Result<usize, String> {
     );
     driver.effects();
     Ok(driver.outstanding())
+}
+
+fn owners(dir: &Path, n: usize) -> Result<(usize, i64, usize), String> {
+    let (store, mut entropy) = store(dir, &format!("owners-{n}"))?;
+    let mut operations = Operations::default();
+    let mut previous = 0;
+    let mut stale = 0;
+    let mut outstanding = 0;
+    let before = HEAP.thread().live;
+    for _ in 0..n {
+        operations.discard();
+        let mut driver = open(
+            Arc::clone(&store),
+            value::Entropy::new(entropy.read()),
+            operations,
+        )?;
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 1,
+                command: Command::Identity,
+            },
+        );
+        let socket =
+            connected(&driver.effects()).ok_or("the replacement driver asked for no socket")?;
+        if socket <= previous {
+            return Err("a replacement driver reused an operation id".to_owned());
+        }
+        driver.input(
+            value::Time::ZERO,
+            Input::Connected {
+                socket: previous,
+                result: Ok(()),
+            },
+        );
+        outstanding = outstanding.max(driver.outstanding());
+        driver.input(
+            value::Time::ZERO,
+            Input::Call {
+                call: 2,
+                command: Command::Close,
+            },
+        );
+        if !driver.ended() {
+            return Err("the retiring driver did not end".to_owned());
+        }
+        stale = driver.stale();
+        operations = driver.retire();
+        previous = socket;
+    }
+    Ok((outstanding, HEAP.thread().live - before, stale))
 }
 
 /// One gate line: `small` at `n`, `large` at `10n`, holding when `holds` does.
@@ -236,6 +304,35 @@ fn run(dir: &Path) -> Result<bool, String> {
         as_i64(large),
         "equal",
         small == large,
+    );
+    let (ops, live, stale) = owners(dir, n)?;
+    let (ops_m, live_m, stale_m) = owners(dir, 10 * n)?;
+    held &= report(
+        "owners: outstanding",
+        "operations",
+        n,
+        as_i64(ops),
+        as_i64(ops_m),
+        "equal",
+        ops == ops_m,
+    );
+    held &= report(
+        "owners: resident",
+        "table live bytes",
+        n,
+        live,
+        live_m,
+        "<= 2x",
+        live_m <= 2 * live.max(1),
+    );
+    held &= report(
+        "owners: stale dropped",
+        "completions",
+        n,
+        as_i64(stale),
+        as_i64(stale_m),
+        "two a driver",
+        stale == 2 * n && stale_m == 20 * n,
     );
     Ok(held)
 }

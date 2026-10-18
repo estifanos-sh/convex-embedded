@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload};
 use remote::{
-    Answered, Command, Effect, Input, RemoteConfig, RemoteDriver, RemoteExit, RemoteScope,
+    Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver, RemoteExit,
+    RemoteScope,
 };
 use storage::EmbeddedStore;
 use value::{Entropy, Time};
@@ -41,12 +42,17 @@ impl Client {
         store: Arc<EmbeddedStore>,
         entropy: Entropy,
         now: Time,
-        issued: u32,
-        stale: usize,
+        operations: &mut Operations,
     ) -> Result<Self, Failure> {
         let config = RemoteConfig::try_from(options)?;
         Ok(Self {
-            driver: RemoteDriver::open(config, Direct::new(store), entropy, now, issued, stale),
+            driver: RemoteDriver::open(
+                config,
+                Direct::new(store),
+                entropy,
+                now,
+                std::mem::take(operations),
+            ),
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
             credit: None,
@@ -58,12 +64,8 @@ impl Client {
         matches!(self.state, State::Ended | State::Stopped)
     }
 
-    pub(crate) fn issued(&self) -> u32 {
-        self.driver.issued()
-    }
-
-    pub(crate) fn stale(&self) -> usize {
-        self.driver.stale()
+    pub(crate) fn retire(self) -> Operations {
+        self.driver.retire()
     }
 
     /// Whether the host's stop has ended the driver, so the core lets it go.

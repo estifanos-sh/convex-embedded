@@ -28,8 +28,8 @@ pub mod upload;
 pub use codec::Number;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::{
-    AcceptedIdentity, Answered, Command, Effect, Input, RemoteCursor, RemoteDriver, RemoteScope,
-    RemoteSubscription,
+    AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteCursor, RemoteDriver,
+    RemoteScope, RemoteSubscription,
 };
 pub use error::{RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;

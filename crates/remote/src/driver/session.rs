@@ -5,7 +5,7 @@ use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
 use super::{
-    ops::{Host, OpId, Ops, Waiter},
+    ops::{Host, OpId, Operations, Waiter},
     server_ts_ms, Effect,
 };
 use crate::{
@@ -145,7 +145,7 @@ pub(crate) struct Session {
     pub entropy: value::Entropy,
     pub config: RemoteConfig,
     pub link: Link,
-    pub ops: Ops,
+    pub ops: Operations,
     /// What the session asks of its host, in order.
     pub effects: Vec<Effect>,
     decoder: TransitionChunkDecoder,
@@ -174,8 +174,7 @@ impl Session {
         store: Box<dyn RemoteStore + Send>,
         entropy: value::Entropy,
         now: value::Time,
-        issued: u32,
-        stale: usize,
+        ops: Operations,
     ) -> Self {
         Self {
             base: SyncClient::new(),
@@ -184,7 +183,7 @@ impl Session {
             entropy,
             config,
             link: Link::Down(Down::Idle),
-            ops: Ops::new(issued, stale),
+            ops,
             effects: Vec::new(),
             decoder: TransitionChunkDecoder::new(),
             token: None,

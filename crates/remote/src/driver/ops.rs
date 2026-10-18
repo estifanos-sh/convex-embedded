@@ -1,4 +1,4 @@
-//! The driver's outstanding operations: every effect a completion answers and every round trip a
+//! The core's operation state, lent to its driver: every effect a completion answers and every round trip a
 //! frame answers, each by the id its answer carries and naming what that answer continues. A
 //! completion whose context is gone, or that answers nothing issued, is dropped and counted
 //! (`stale`): one table decides it for every kind.
@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use crate::sync::{QueryResults, SessionRequestSeqNumber, SubscriberId};
 use crate::{RemoteError, RemoteResult};
 
-/// An id for a socket or host operation; the owning core carries its high-water mark across drivers.
+/// An id for a socket or host operation in the core's lifetime table.
 pub(crate) type OpId = u32;
 
 /// What a round trip's answer continues: the one round trip a lane holds on the wire.
@@ -81,7 +81,8 @@ impl Retry {
 }
 
 #[derive(Default)]
-pub(crate) struct Ops {
+/// Identity and waits move together when the core replaces its replication client.
+pub struct Operations {
     minted: OpId,
     host: BTreeMap<OpId, Host>,
     /// Each lane holds at most one round trip, so this is as long as the lanes are many.
@@ -91,17 +92,15 @@ pub(crate) struct Ops {
     pub(crate) stale: usize,
 }
 
-impl Ops {
-    pub(crate) fn new(minted: OpId, stale: usize) -> Self {
-        Self {
-            minted,
-            stale,
-            ..Self::default()
-        }
+impl Operations {
+    pub fn discard(&mut self) {
+        self.stale = self.stale.saturating_add(1);
     }
 
-    pub(crate) fn issued(&self) -> OpId {
-        self.minted
+    pub(crate) fn retire(&mut self) {
+        self.host.clear();
+        self.queries.clear();
+        self.mutations.clear();
     }
 
     /// A fresh id, for a socket or a host operation.

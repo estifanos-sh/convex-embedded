@@ -15,6 +15,7 @@ use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
 
 use binding::{CoreAnswer, CoreInput, Failure, Message, Reader, Reply};
+use remote::Operations;
 use storage::{EmbeddedStore, StorageError};
 use value::Entropy;
 
@@ -31,13 +32,26 @@ pub enum Step {
 }
 
 pub struct Core {
-    issued: u32,
-    stale: usize,
     owner: PhantomData<Cell<()>>,
     entropy: Entropy,
     store: Arc<EmbeddedStore>,
-    client: Option<Client>,
+    client: ClientState,
     outbox: Outbox,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the core already held its client inline; boxing adds an allocation on every client replacement"
+)]
+enum ClientState {
+    Idle(Operations),
+    Active(Client),
+}
+
+impl Default for ClientState {
+    fn default() -> Self {
+        Self::Idle(Operations::default())
+    }
 }
 
 impl Core {
@@ -51,8 +65,6 @@ impl Core {
     ) -> Result<Self, StorageError> {
         let mut entropy = Entropy::new(entropy);
         Ok(Self {
-            issued: 0,
-            stale: 0,
             owner: PhantomData,
             store: Arc::new(EmbeddedStore::open(
                 path,
@@ -62,7 +74,7 @@ impl Core {
                 now,
             )?),
             entropy,
-            client: None,
+            client: ClientState::default(),
             outbox: Outbox::default(),
         })
     }
@@ -115,12 +127,16 @@ impl Core {
         let step = if self.store.gate().held() {
             Step::Idle
         } else {
-            if let Some(client) = &mut self.client {
-                client.run(now, &mut self.outbox);
-                self.issued = client.issued();
-                self.stale = client.stale();
-                if client.closed() {
-                    self.client = None;
+            let closed = match &mut self.client {
+                ClientState::Idle(_) => false,
+                ClientState::Active(client) => {
+                    client.run(now, &mut self.outbox);
+                    client.closed()
+                }
+            };
+            if closed {
+                if let ClientState::Active(client) = std::mem::take(&mut self.client) {
+                    self.client = ClientState::Idle(client.retire());
                 }
             }
             match self.maintain() {
@@ -135,45 +151,46 @@ impl Core {
         out.finish()
     }
 
+    #[must_use]
     pub fn reading(&self) -> bool {
-        self.client.as_ref().is_some_and(|client| !client.ended())
+        matches!(&self.client, ClientState::Active(client) if !client.ended())
     }
 
     /// Closes the store; a client still running ends with it, its effects never performed.
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
         self.store.clock().write(now);
-        self.client = None;
+        self.client = ClientState::default();
         self.store.close()
     }
 
     fn take(&mut self, now: Time, input: CoreInput) {
         match input {
             CoreInput::Start { call, options } => {
-                let answer = if self.client.is_some() {
-                    Err(Failure("remote client is already started".to_owned()))
-                } else {
-                    Client::open(
+                let answer = match &mut self.client {
+                    ClientState::Active(_) => {
+                        Err(Failure("remote client is already started".to_owned()))
+                    }
+                    ClientState::Idle(operations) => Client::open(
                         options,
                         Arc::clone(&self.store),
                         Entropy::new(self.entropy.read()),
                         now,
-                        self.issued,
-                        self.stale,
+                        operations,
                     )
-                    .map(|client| self.client = Some(client))
+                    .map(|client| self.client = ClientState::Active(client)),
                 };
                 self.outbox.settle(call, done(answer));
             }
             CoreInput::Stop { call } => match &mut self.client {
-                Some(client) => client.stop(call),
-                None => {
+                ClientState::Active(client) => client.stop(call),
+                ClientState::Idle(_) => {
                     self.outbox.settle(call, CoreAnswer::Done);
                 }
             },
             CoreInput::Pull { call, .. }
             | CoreInput::Identity { call }
             | CoreInput::Scope { call, .. }
-                if self.client.is_none() =>
+                if matches!(self.client, ClientState::Idle(_)) =>
             {
                 self.outbox.settle(call, absent());
             }
@@ -184,12 +201,14 @@ impl Core {
             | CoreInput::Uploaded { .. }
             | CoreInput::Downloaded { .. }
             | CoreInput::Notified { .. }
-                if self.client.is_none() =>
+                if matches!(self.client, ClientState::Idle(_)) =>
             {
-                self.stale = self.stale.saturating_add(1);
+                if let ClientState::Idle(operations) = &mut self.client {
+                    operations.discard();
+                }
             }
             input => {
-                if let Some(client) = &mut self.client {
+                if let ClientState::Active(client) = &mut self.client {
                     client.give(input);
                 }
             }

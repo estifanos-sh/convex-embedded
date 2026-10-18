@@ -47,7 +47,13 @@ Durations inside one synchronous turn belong to the host's measurement, not to d
 timestamps computed from one unchanged reading.
 
 Host operation and socket ids advance for the lifetime of the open core, across replication
-session replacements. A completion is looked up by both id and kind before its operation leaves
+session replacements. One operation-table value belongs to that lifetime: the idle core holds
+it, the active client uses it, and ending the client returns it with its identifier high-water
+mark and stale count intact. No scalar cache reconstructs a replacement table. A refused start
+leaves the idle table owned by the core. Retiring the ended driver's waits removes their context
+before another client starts.
+The active client stays inline in the core; replacing it allocates no client container.
+A completion is looked up by both id and kind before its operation leaves
 the table: an old answer is counted as stale; a wrong-kind answer to a live operation is a host
 protocol violation, `EMBEDDED_INVARIANT`, and cannot consume that wait.
 Exhausting the identifier representation refuses further operations with `EMBEDDED_INVARIANT`,
