@@ -457,24 +457,15 @@ const lsm = (): string => {
   return artifact;
 };
 
-const SCRIPT = join(ROOT, "crates/script");
-
-type Row = { group: string; name: string; expect: string; plan: string; answer: string };
-
-const lines = <T>(text: string): T[] =>
-  text
-    .split("\n")
-    .filter((line) => line.startsWith("{"))
-    .map((line) => JSON.parse(line) as T);
-
 /**
  * QuickJS-ng's pack compiler (`crates/script`, the `compile` feature) and the engine's probe
- * harness, through the native profile into `target/script`; then the probes packed, and the
- * engine half of the coverage gate: each row's answer under QuickJS-ng against Convex's (V8's,
- * from Node, or the row's own). A row QuickJS-ng does not answer is covered by its plan, a shim or
- * an effect; one with no plan blocks lane Q, which `--gate` fails on.
+ * harness, through the native profile into `target/script`; then the compatibility gate
+ * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
+ * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
+ * `--gate` fails on. The gate imports the bundler and the backend, which an EAS builder never
+ * reaches, so it loads only here.
  */
-const script = (gate: boolean): string => {
+const script = async (gate: boolean, only: string[]): Promise<string> => {
   const name = "release-native";
   const target = join(TARGET, "script");
   const built: Array<[string, string[]]> = [
@@ -489,33 +480,20 @@ const script = (gate: boolean): string => {
     );
     verify(log, "script", crate, profile(name));
   }
-  const pack = join(target, "probes.pack");
-  run(join(target, name, "pack"), [pack, "entry.js", join(SCRIPT, "probes")]);
-  const rows = lines<Row>(read(join(target, name, "examples/probe"), ["coverage", pack]));
-  const v8 = new Map(
-    lines<{ name: string; answer: string }>(read("node", [join(SCRIPT, "probes/node.mjs")])).map(
-      (row) => [row.name, row.answer],
-    ),
+  const compat = await import("./compat/gate.ts");
+  const differ = await compat.gate(
+    {
+      root: ROOT,
+      target: TARGET,
+      pack: join(target, name, "pack"),
+      probe: join(target, name, "examples/probe"),
+    },
+    only,
   );
-  const verdicts = rows.map((row) => {
-    const expected = row.expect === "v8" ? v8.get(row.name) : row.expect;
-    const verdict = row.answer === expected ? "native" : row.plan === "none" ? "blocked" : row.plan;
-    return { ...row, expected, verdict };
-  });
-  for (const row of verdicts) {
-    const shown = row.verdict === "native" ? "" : `  quickjs ${row.answer}  convex ${row.expected}`;
-    console.log(`${row.verdict.padEnd(8)} ${row.group.padEnd(12)} ${row.name}${shown}`);
+  if (gate && differ.length > 0) {
+    fail(`${differ.length} rows block lane Q: ${differ.map((row) => row.name).join(", ")}`);
   }
-  const counts = new Map<string, number>();
-  for (const row of verdicts) counts.set(row.verdict, (counts.get(row.verdict) ?? 0) + 1);
-  console.log([...counts].map(([verdict, count]) => `${count} ${verdict}`).join(", "));
-  const blocked = verdicts.filter((row) => row.verdict === "blocked");
-  if (gate && blocked.length > 0) {
-    fail(
-      `${blocked.length} coverage rows block lane Q: ${blocked.map((row) => row.name).join(", ")}`,
-    );
-  }
-  return pack;
+  return join(TARGET, "script/gate/gate.pack");
 };
 
 const ANDROID_NDK_VERSION = "28.1.13356709";
@@ -1112,8 +1090,10 @@ const USAGE = `usage: node scripts/build.ts <artifact>
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
   lsm                    the engine's module the browser bench loads, into dist/lsm
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
-  script [--gate]        QuickJS-ng's pack compiler and probes into target/script, and the coverage
-                         matrix (--gate: fail while a row blocks lane Q)
+  script [--gate] [--rows a,b]
+                         QuickJS-ng's pack compiler and probes into target/script, and the
+                         compatibility gate's rows (--gate: fail while a row blocks lane Q;
+                         --rows: only the rows whose names start with these prefixes)
   all                    everything npm pack ships`;
 
 const [artifact, ...rest] = process.argv.slice(2);
@@ -1124,8 +1104,11 @@ try {
     built(wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "lsm") built(lsm());
-  else if (artifact === "script") built(script(flag("--gate")));
-  else if (artifact === "mobile") {
+  else if (artifact === "script") {
+    const at = rest.indexOf("--rows");
+    const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
+    built(await script(flag("--gate"), only));
+  } else if (artifact === "mobile") {
     await mobile(
       rest.find((arg) => !arg.startsWith("--")) ?? "verify",
       flag("--prepare"),

@@ -38,8 +38,8 @@
     "packages/embedded/bench/linear/entries/*.ts",
     "packages/embedded/bench/linear/worker/*.ts",
     "packages/embedded/bench/linear/convex/*.ts",
-    "crates/script/probes/entry.js",
-    "crates/script/probes/node.mjs"
+    "crates/script/gate/convex/*.ts",
+    "packages/embedded/src/device/root.ts"
   ],
   "dynamicallyLoaded": [
     "packages/embedded/src/browser/worker.ts",

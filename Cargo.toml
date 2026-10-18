@@ -96,17 +96,27 @@ missing_panics_doc = "allow"
 # The engines `bench/run.ts --race merge` races, linked only by its native example.
 automerge = "0.12"
 base64 = "0.23"
+# The device engine's `atob` and `btoa`: the base64 release Convex's runtime decodes with, whose
+# forgiving padding and error texts `atob` shows.
+base64-13 = { version = "0.13", package = "base64" }
 binding = { path = "crates/binding" }
 cc = "1.7"
 diamond-types = "1"
+# The device engine's `TextDecoder` and `TextEncoder`, the crate Convex's runtime decodes with.
+encoding_rs = "0.8.35"
 value = { path = "crates/value" }
 sequence = { path = "crates/sequence" }
 futures-channel = "0.3"
+futures-executor = "0.3"
 futures-util = "0.3"
 getrandom02 = { version = "0.2", package = "getrandom" }
 getrandom04 = { version = "0.4", package = "getrandom" }
 heap = { path = "crates/heap" }
 libc = "0.2"
+# The device engine's `URL` and content types, the crates Convex's runtime parses them with.
+mime = "0.3.17"
+# `Request` and `Response` bodies read as multipart form data, parsed as Convex parses them.
+multer = "3.1.0"
 jni = { version = "0.22", default-features = false }
 jumprope = "1"
 loro = "1"
@@ -121,9 +131,65 @@ serde = "1"
 # the order the deployment sent them, followed by `_id` and `_creationTime`.
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
+# The device engine's Web Crypto (`crates/script/src/native/crypto`): RustCrypto's algorithms, each
+# computing what Convex's runtime computes with aws-lc for the same `crypto.subtle` call.
+aes = "0.9"
+der = { version = "0.8", features = ["alloc", "oid"] }
+ecdsa = { version = "0.17", default-features = false, features = ["algorithm"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc"] }
+elliptic-curve = { version = "0.14", default-features = false, features = [
+  "arithmetic",
+  "ecdh",
+  "sec1",
+] }
+ghash = "0.6"
+hkdf = "0.13"
+hmac = "0.13"
+p256 = { version = "0.14", default-features = false, features = [
+  "arithmetic",
+  "ecdsa",
+  "ecdh",
+  "pkcs8",
+] }
+p384 = { version = "0.14", default-features = false, features = [
+  "arithmetic",
+  "ecdsa",
+  "ecdh",
+  "pkcs8",
+] }
+p521 = { version = "0.14", default-features = false, features = [
+  "arithmetic",
+  "ecdsa",
+  "ecdh",
+  "pkcs8",
+] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+pkcs8 = { version = "0.11", features = ["alloc"] }
+rand_core = "0.10"
+sec1 = { version = "0.8", default-features = false, features = ["der"] }
+rsa = { version = "0.10.0-rc.19", default-features = false, features = [
+  "std",
+  "encoding",
+  "hazmat",
+] }
+sha1 = "0.11"
+spki = { version = "0.8", features = ["alloc"] }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
 storage = { path = "crates/storage" }
 thiserror = "2"
+url = "2.5.8"
 uuid = "1.26"
+# `WebAssembly` on a device: an interpreter, since iOS forbids the JIT V8 uses.
+wasmi = { version = "2", default-features = false, features = [
+  "std",
+  "stable",
+  "auto-dispatch",
+  "validate",
+  "simd",
+  "memory64",
+] }
+# The release wasmi parses with, read for what wasmi does not answer (export order and indices).
+wasmparser = { version = "0.228", default-features = false }
 yrs = "0.28"
 
 [profile.release]
@@ -181,3 +247,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# wasmi dispatches each instruction with a call in tail position, which only an optimizing build
+# without debug assertions turns into a jump; any other build overflows the stack on a long loop.
+[profile.dev.package.wasmi]
+opt-level = 3
+debug-assertions = false

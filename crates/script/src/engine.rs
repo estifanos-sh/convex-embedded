@@ -3,8 +3,10 @@ use std::ptr::{self, NonNull};
 
 use rustc_hash::FxHashMap;
 
+use crate::budget;
+use crate::native::{self, Natives, Text};
 use crate::pack::Pack;
-use crate::port::{Effect, Now, Outcome, Port, Run, RunId, Thrown};
+use crate::port::{Effect, Kind, Now, Outcome, Port, Run, RunId, Thrown};
 use crate::sys::{self, JSContext, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
 use crate::ScriptError;
@@ -17,14 +19,18 @@ const ENTRY: &CStr = c"__script";
 /// The global object the engine defines for the pack's shim: the port's `read`, `write` and
 /// `effect`, each taking an operation's number and its argument.
 const PORT: &CStr = c"__port";
+/// Convex's text for a handler whose promise nothing can settle any more.
+const NEVER: &str = "Returned promise will never resolve";
 
 /// QuickJS-ng with one application's pack loaded, the engine half of the handler port: the core
 /// starts a run with [`Engine::run`], answers its reads and writes through [`Port`] while it runs,
 /// completes what it awaits with [`Engine::complete`], and takes its outcome in
 /// [`Port::finish`].
 ///
-/// One runtime and one context, warm for the engine's life. A run reads only the clock and the
-/// seed the core hands it: `Date`, `Math.random` and `performance.now` are the engine's own.
+/// One runtime and one context, warm for the engine's life: the pack's modules are evaluated once,
+/// at [`Engine::open`], as Convex evaluates them once and keeps their state for the calls that
+/// follow. A run reads only the clock and the seed the core hands it: `Date`, `Math.random`,
+/// `performance.now` and `crypto.getRandomValues` are the engine's own.
 pub struct Engine {
     runtime: NonNull<JSRuntime>,
     context: NonNull<JSContext>,
@@ -37,20 +43,141 @@ pub struct Engine {
 unsafe impl Send for Engine {}
 
 /// What the context holds for the engine's host functions, reached through its opaque pointer.
-struct State {
+pub(crate) struct State {
     port: Option<NonNull<dyn Port>>,
-    random: [u64; 2],
+    pub(crate) random: Random,
     now: Now,
-    builder: Builder,
+    /// `performance.timeOrigin`: the wall clock when the pack loaded.
+    pub(crate) origin: f64,
+    pub(crate) segment: Segment,
+    pub(crate) builder: Builder,
     encoder: Encoder,
     placeholder: JSValue,
     object_prototype: JSValue,
     date: JSValue,
     entry: JSValue,
+    /// `__script.invalid`: Convex's text for a returned value that is no Convex value.
+    invalid: JSValue,
     names: FxHashMap<Box<str>, JSValue>,
-    effects: Vec<(Effect, [JSValue; 2])>,
+    effects: Vec<Waiting>,
     next_effect: u64,
-    pending: Vec<(RunId, JSValue)>,
+    pending: Vec<Held>,
+    /// Port answers whose promises settle once the job queue drains, in the order they were made.
+    deferred: Vec<Deferred>,
+    /// Promises rejected with no handler yet, with their reasons, as QuickJS reports them.
+    rejected: Vec<[JSValue; 2]>,
+    pub(crate) natives: Natives,
+}
+
+/// An effect a run awaits: the run, and the resolving functions of the promise it awaits.
+struct Waiting {
+    effect: Effect,
+    run: RunId,
+    settle: [JSValue; 2],
+}
+
+/// A run whose promise is pending across engine calls: an action awaiting its effects.
+struct Held {
+    run: RunId,
+    kind: Kind,
+    promise: JSValue,
+    spent: u64,
+}
+
+/// The run whose JavaScript is on the stack in the engine's current call: what its budget has
+/// spent before this call and in it, and the clock it reads.
+pub(crate) struct Segment {
+    pub(crate) run: RunId,
+    pub(crate) kind: Kind,
+    /// Interrupt handler calls the run spent in earlier engine calls.
+    base: u64,
+    /// Interrupt handler calls in this engine call.
+    calls: u64,
+    /// The interrupt counter when this call began, from which the polls in it are counted.
+    start: c_int,
+    /// Polls the run spent outside the interpreter (WebAssembly), charged by the natives.
+    charged: u64,
+    pub(crate) exceeded: bool,
+    /// Convex's text for an uncatchable developer error the run met (`run.fail`), which ends it.
+    pub(crate) failed: Option<String>,
+}
+
+impl Segment {
+    /// Whether the run has ended past every catch: its budget spent, or a developer error.
+    pub(crate) fn ended(&self) -> bool {
+        self.exceeded || self.failed.is_some()
+    }
+
+    /// Interrupt handler calls the run has spent, its charged polls rounded up to calls.
+    fn spent(&self) -> u64 {
+        self.base + self.calls + self.charged.div_ceil(budget::POLLS_PER_CALL)
+    }
+
+    /// Polls spent in this engine call by the interpreter, which the handler has not yet seen.
+    fn unseen(&self, ctx: *mut JSContext) -> u64 {
+        // SAFETY: the context is live.
+        let counter = unsafe { sys::JS_GetInterruptCounter(ctx) };
+        0u64.saturating_add_signed(i64::from(self.start) - i64::from(counter))
+    }
+
+    /// The polls left to the run before its budget is spent.
+    pub(crate) fn left(&self, ctx: *mut JSContext) -> u64 {
+        let spent =
+            (self.base + self.calls) * budget::POLLS_PER_CALL + self.unseen(ctx) + self.charged;
+        (budget::calls(self.kind) * budget::POLLS_PER_CALL).saturating_sub(spent)
+    }
+
+    /// Counts `polls` the run spent outside the interpreter, ending it once its budget is spent.
+    pub(crate) fn charge(&mut self, polls: u64) {
+        self.charged = self.charged.saturating_add(polls);
+        if self.spent() > budget::calls(self.kind) {
+            self.exceeded = true;
+        }
+    }
+}
+
+/// `Math.random`'s and `crypto.getRandomValues`' generator: xorshift128+ over the run's seed.
+pub(crate) struct Random {
+    state: [u64; 2],
+}
+
+impl Random {
+    fn seeded(bytes: [u8; 16]) -> Self {
+        let mut halves = [0u8; 8];
+        halves.copy_from_slice(&bytes[..8]);
+        let low = u64::from_le_bytes(halves);
+        halves.copy_from_slice(&bytes[8..]);
+        let high = u64::from_le_bytes(halves);
+        Self {
+            state: if low | high == 0 { [1, 0] } else { [low, high] },
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> u64 {
+        let [mut s1, s0] = self.state;
+        self.state[0] = s0;
+        s1 ^= s1 << 23;
+        s1 ^= s1 >> 17;
+        s1 ^= s0 ^ (s0 >> 26);
+        self.state[1] = s1;
+        s1.wrapping_add(s0)
+    }
+
+    /// 53 bits of the next draw, as a float in [0, 1).
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a 53-bit integer converts to f64 exactly"
+    )]
+    pub(crate) fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    pub(crate) fn fill(&mut self, out: &mut [u8]) {
+        for chunk in out.chunks_mut(8) {
+            let draw = self.next().to_le_bytes();
+            chunk.copy_from_slice(&draw[..chunk.len()]);
+        }
+    }
 }
 
 /// The engine's heap as QuickJS counts it.
@@ -60,7 +187,7 @@ pub struct Memory {
     pub blocks: u64,
 }
 
-fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
+pub(crate) fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
     // SAFETY: every context the engine makes holds its `State` as its opaque pointer from before
     // any JavaScript runs until the engine drops, and a host function is called only while the
     // engine's own call is on the stack, which reaches the state through this pointer alone.
@@ -68,35 +195,73 @@ fn state<'a>(ctx: *mut JSContext) -> &'a mut State {
 }
 
 impl State {
-    fn realm(&self, ctx: *mut JSContext) -> Realm {
+    pub(crate) fn realm(&self, ctx: *mut JSContext) -> Realm {
         Realm {
             ctx,
             placeholder: self.placeholder,
             object_prototype: self.object_prototype,
         }
     }
+
+    /// `Date.now()` for the code on the stack.
+    pub(crate) fn wall(&self) -> f64 {
+        self.now.wall_ms
+    }
+
+    /// `performance.now()` for the code on the stack: a query's stays at its start; a mutation's
+    /// and an action's advance by the work it has done since, as Convex's advance with the time
+    /// it runs.
+    pub(crate) fn monotonic(&self, ctx: *mut JSContext) -> f64 {
+        if self.segment.kind == Kind::Query {
+            return self.now.mono_ms;
+        }
+        let segment = &self.segment;
+        let polls = segment.calls * budget::POLLS_PER_CALL + segment.unseen(ctx) + segment.charged;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a run's polls stay far below 2^53"
+        )]
+        let spent = polls as f64 * budget::MS_PER_POLL;
+        self.now.mono_ms + spent
+    }
 }
 
 impl Engine {
-    /// Creates the runtime and its context and loads `pack`'s entry module, which defines
-    /// `__script`.
-    pub fn open(pack: Pack) -> Result<Self, ScriptError> {
+    /// Creates the runtime and its context and evaluates `pack`'s entry module, which defines
+    /// `__script`, at `now` and drawing from `seed`: what the modules read of the clock and
+    /// `Math.random` while they load is kept in their state for every run, as Convex keeps it.
+    pub fn open(pack: Pack, now: Now, seed: [u8; 16]) -> Result<Self, ScriptError> {
         let runtime = NonNull::new(runtime()).ok_or_else(|| ScriptError::engine("no runtime"))?;
         let pack = NonNull::from(Box::leak(Box::new(pack)));
         let state = NonNull::from(Box::leak(Box::new(State {
             port: None,
-            random: [1, 2],
-            now: Now::default(),
+            random: Random::seeded(seed),
+            now,
+            origin: now.wall_ms,
+            segment: Segment {
+                run: RunId(0),
+                kind: Kind::Query,
+                base: 0,
+                calls: 0,
+                start: 0,
+                charged: 0,
+                exceeded: false,
+                failed: None,
+            },
             builder: Builder::default(),
             encoder: Encoder::default(),
             placeholder: JSValue::UNDEFINED,
             object_prototype: JSValue::UNDEFINED,
             date: JSValue::UNDEFINED,
             entry: JSValue::UNDEFINED,
+            invalid: JSValue::UNDEFINED,
             names: FxHashMap::default(),
             effects: Vec::new(),
             next_effect: 0,
             pending: Vec::new(),
+            deferred: Vec::new(),
+            rejected: Vec::new(),
+            natives: Natives::default(),
         })));
         // SAFETY: `runtime` is live; a context that fails to create is freed with it below.
         let context = unsafe { context(runtime.as_ptr()) };
@@ -131,32 +296,28 @@ impl Engine {
     /// The host functions and the clock and seed a run reads, over the context's own.
     fn install(&mut self) {
         let ctx = self.ctx();
+        let opaque: *mut c_void = self.state.as_ptr().cast();
         // SAFETY: the context is live and its opaque is the engine's state; every value made here
         // is either handed to a define (which takes it) or freed.
         unsafe {
-            sys::JS_SetContextOpaque(ctx, self.state.as_ptr().cast());
+            sys::JS_SetContextOpaque(ctx, opaque);
             sys::JS_SetModuleLoaderFunc(self.rt(), None, Some(load), self.pack.as_ptr().cast());
+            sys::JS_SetInterruptHandler(self.rt(), Some(interrupt), opaque);
+            sys::JS_SetHostPromiseRejectionTracker(self.rt(), Some(track), opaque);
             let global = sys::JS_GetGlobalObject(ctx);
             let port = sys::JS_NewObject(ctx);
             define(ctx, port, c"read", function(ctx, read, c"read", 2));
             define(ctx, port, c"write", function(ctx, write, c"write", 2));
             define(ctx, port, c"effect", function(ctx, effect, c"effect", 2));
+            define(ctx, port, c"sync", function(ctx, sync, c"sync", 2));
             define(ctx, global, PORT, port);
+            native::install(ctx, global);
 
             let math = sys::JS_GetPropertyStr(ctx, global, c"Math".as_ptr());
-            define(ctx, math, c"random", function(ctx, random, c"random", 0));
+            // Convex deletes `Math.random` and `Date` and assigns its own, which leaves each an
+            // enumerable property (`udf-runtime/src/setup.ts`, `00_date.ts`).
+            enumerable(ctx, math, c"random", function(ctx, random, c"random", 0));
             sys::JS_FreeValue(ctx, math);
-            // QuickJS's own `performance` reads the system clock and its `now` cannot be
-            // redefined, so the global is replaced whole; its origin is fixed, as Convex fixes it.
-            let performance = sys::JS_NewObject(ctx);
-            define(
-                ctx,
-                performance,
-                c"now",
-                function(ctx, monotonic, c"now", 0),
-            );
-            define(ctx, performance, c"timeOrigin", JSValue::number(0.0));
-            define(ctx, global, c"performance", performance);
 
             let object = sys::JS_GetPropertyStr(ctx, global, c"Object".as_ptr());
             let state = state(ctx);
@@ -168,7 +329,7 @@ impl Engine {
                 ctx,
                 date,
                 c"Date".as_ptr(),
-                7,
+                0,
                 sys::JS_CFUNC_CONSTRUCTOR_OR_FUNC,
                 0,
             );
@@ -186,7 +347,7 @@ impl Engine {
                 define(ctx, frozen, name, method);
             }
             define(ctx, frozen, c"now", function(ctx, wall, c"now", 0));
-            define(ctx, global, c"Date", frozen);
+            enumerable(ctx, global, c"Date", frozen);
             state.date = original;
             sys::JS_FreeValue(ctx, global);
         }
@@ -195,6 +356,7 @@ impl Engine {
     /// Evaluates the pack's entry module and takes `__script` from what it defined.
     fn load(&mut self) -> Result<(), ScriptError> {
         let ctx = self.ctx();
+        self.begin(RunId(0), Kind::Query, 0);
         // SAFETY: the pack lives as long as the engine; `JS_ReadObject` copies what it reads.
         let module = unsafe {
             let (_, code) = self.pack.as_ref().entry();
@@ -215,6 +377,7 @@ impl Engine {
             return Err(ScriptError::load(self.exception()));
         }
         self.drain()?;
+        self.forget_rejections();
         // SAFETY: `evaluated` is the promise a module's evaluation answers, freed once.
         let failed = unsafe {
             let failed = sys::JS_IsPromise(evaluated)
@@ -231,17 +394,23 @@ impl Engine {
             return Err(ScriptError::load(self.describe(reason)));
         }
         // SAFETY: the context is live; the global and `__script` references are freed here and
-        // `run` and `commitTs` are kept, owned by the state.
+        // `run`, `invalid` and `commitTs` are kept, owned by the state. `__script` leaves the
+        // global object, so no application module reaches it.
         unsafe {
             let global = sys::JS_GetGlobalObject(ctx);
             let entry = sys::JS_GetPropertyStr(ctx, global, ENTRY.as_ptr());
+            let atom = sys::JS_NewAtom(ctx, ENTRY.as_ptr());
+            sys::JS_DeleteProperty(ctx, global, atom, 0);
+            sys::JS_FreeAtom(ctx, atom);
             sys::JS_FreeValue(ctx, global);
             let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
+            let invalid = sys::JS_GetPropertyStr(ctx, entry, c"invalid".as_ptr());
             let placeholder = sys::JS_GetPropertyStr(ctx, entry, c"commitTs".as_ptr());
             sys::JS_FreeValue(ctx, entry);
             let state = state(ctx);
             state.placeholder = placeholder;
             state.entry = run;
+            state.invalid = invalid;
             if !sys::JS_IsFunction(ctx, run) {
                 return Err(ScriptError::load(
                     "the pack defines no __script.run".to_owned(),
@@ -251,15 +420,37 @@ impl Engine {
         Ok(())
     }
 
+    /// Starts counting `run`'s work in this engine call over the `base` it spent before.
+    fn begin(&mut self, run: RunId, kind: Kind, base: u64) {
+        let ctx = self.ctx();
+        // SAFETY: the runtime is live and its stack is now this thread's.
+        unsafe { sys::JS_UpdateStackTop(self.rt()) };
+        // SAFETY: the context is live.
+        let start = unsafe { sys::JS_GetInterruptCounter(ctx) };
+        // SAFETY: the context is live; the slot takes its own reference to `undefined`. A run
+        // starts with no continuation data, as each Convex function starts with an empty
+        // async context.
+        unsafe { sys::JS_SetContinuationData(ctx, JSValue::UNDEFINED) };
+        state(ctx).segment = Segment {
+            run,
+            kind,
+            base,
+            calls: 0,
+            start,
+            charged: 0,
+            exceeded: false,
+            failed: None,
+        };
+    }
+
     /// Runs `run`'s handler until it settles or awaits an effect, draining every job it queued.
     /// A settled run is handed to `port.finish` before this returns; one awaiting an effect is
     /// finished by the [`Engine::complete`] that settles it.
     pub fn run(&mut self, port: &mut dyn Port, run: Run<'_>) -> Result<(), ScriptError> {
         let ctx = self.ctx();
-        // SAFETY: the runtime is live and its stack is now this thread's.
-        unsafe { sys::JS_UpdateStackTop(self.rt()) };
+        self.begin(run.id, run.kind, 0);
         let held = state(ctx);
-        held.random = seed(run.seed);
+        held.random = Random::seeded(run.seed);
         held.now = run.now;
         let name = self.name(run.function)?;
         let state = state(ctx);
@@ -279,7 +470,7 @@ impl Engine {
             result
         };
         let drained = self.drain();
-        self.settle(run.id, result);
+        self.conclude(run.id, run.kind, result);
         self.settle_pending();
         drained
     }
@@ -295,14 +486,23 @@ impl Engine {
         answer: Result<&[u8], &str>,
     ) -> Result<(), ScriptError> {
         let ctx = self.ctx();
-        // SAFETY: as in `run`.
-        unsafe { sys::JS_UpdateStackTop(self.rt()) };
         let state = state(ctx);
-        state.now = now;
-        let Some(at) = state.effects.iter().position(|(held, _)| *held == effect) else {
+        let Some(at) = state.effects.iter().position(|held| held.effect == effect) else {
             return Err(ScriptError::engine("an effect the engine is not awaiting"));
         };
-        let (_, [resolve, reject]) = state.effects.swap_remove(at);
+        let Waiting {
+            run,
+            settle: [resolve, reject],
+            ..
+        } = state.effects.swap_remove(at);
+        let (kind, base) = state
+            .pending
+            .iter()
+            .find(|held| held.run == run)
+            .map_or((Kind::Action, 0), |held| (held.kind, held.spent));
+        self.begin(run, kind, base);
+        let state = self::state(ctx);
+        state.now = now;
         let (settle, value) = match answer {
             Ok(bytes) => match state.builder.build(ctx, bytes, state.placeholder) {
                 Ok(value) => (resolve, value),
@@ -324,6 +524,26 @@ impl Engine {
             sys::JS_FreeValue(ctx, reject);
         }
         let drained = self.drain();
+        let segment = &self::state(ctx).segment;
+        let spent = segment.spent();
+        if segment.ended() {
+            if let Some(at) = self::state(ctx)
+                .pending
+                .iter()
+                .position(|held| held.run == run)
+            {
+                let held = self::state(ctx).pending.swap_remove(at);
+                // SAFETY: the pending promise is a live value the state owned.
+                unsafe { sys::JS_FreeValue(ctx, held.promise) };
+            }
+            self.exceeded(run, kind);
+        } else if let Some(held) = self::state(ctx)
+            .pending
+            .iter_mut()
+            .find(|held| held.run == run)
+        {
+            held.spent = spent;
+        }
         self.settle_pending();
         drained
     }
@@ -366,85 +586,213 @@ impl Engine {
         Ok(unsafe { sys::JS_DupValue(ctx, name) })
     }
 
-    /// Runs every queued job, then ends the synchronous sequence they made: what a `WeakRef`
-    /// kept alive through it is released (`ClearKeptObjects`), whether or not a job threw. A job
-    /// throws past its own promise only from QuickJS's allocation failures and from a
-    /// `queueMicrotask` callback.
+    /// Runs every queued job. A job throws past its own promise only from QuickJS's allocation
+    /// failures, and from the interrupt that ends a run past its budget, after which every job
+    /// still queued is interrupted at its first poll and dropped with it.
     fn drain(&mut self) -> Result<(), ScriptError> {
+        let ctx = self.ctx();
         let mut job = ptr::null_mut();
-        let drained = loop {
+        loop {
             // SAFETY: the runtime is live.
             match unsafe { sys::JS_ExecutePendingJob(self.rt(), &raw mut job) } {
-                0 => break Ok(()),
+                0 => {
+                    if state(ctx).deferred.is_empty() {
+                        return Ok(());
+                    }
+                    self.settle_deferred();
+                }
                 1 => {}
-                _ => break Err(ScriptError::engine(&self.exception())),
+                _ if state(ctx).segment.ended() => {
+                    // SAFETY: the context holds the interrupt's exception, dropped here.
+                    unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
+                }
+                _ => return Err(ScriptError::engine(&self.exception())),
             }
-        };
-        // SAFETY: the runtime is live and no job runs.
-        unsafe { sys::JS_ClearKeptObjects(self.rt()) };
-        drained
+        }
     }
 
-    /// Hands `result`, a run's call's answer, to the port once it settles, or keeps its promise.
-    fn settle(&mut self, run: RunId, result: JSValue) {
+    /// Settles every deferred port answer, in the order the run asked for them: the batch the
+    /// jobs queued before them made.
+    fn settle_deferred(&mut self) {
         let ctx = self.ctx();
+        let batch = std::mem::take(&mut state(ctx).deferred);
+        for Deferred {
+            settle,
+            other,
+            value,
+        } in batch
+        {
+            // SAFETY: the resolving functions and the value are owned by the deferred answer and
+            // freed once; the call's result is dropped.
+            unsafe {
+                let result = sys::JS_Call(ctx, settle, JSValue::UNDEFINED, 1, &raw const value);
+                if result.is_exception() {
+                    sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
+                }
+                sys::JS_FreeValue(ctx, result);
+                sys::JS_FreeValue(ctx, value);
+                sys::JS_FreeValue(ctx, settle);
+                sys::JS_FreeValue(ctx, other);
+            }
+        }
+    }
+
+    /// Hands `run`'s outcome to the port, or keeps its promise while an effect it awaits can
+    /// still settle it: `result` is what its entry call answered, after the jobs it queued ran.
+    fn conclude(&mut self, run: RunId, kind: Kind, result: JSValue) {
+        let ctx = self.ctx();
+        if state(ctx).segment.ended() {
+            // SAFETY: `result` is the call's answer, owned here; an exception it marks is the
+            // interrupt's or the developer error's, dropped.
+            unsafe {
+                if result.is_exception() {
+                    sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
+                }
+                sys::JS_FreeValue(ctx, result);
+            }
+            self.exceeded(run, kind);
+            return;
+        }
         if result.is_exception() {
             // SAFETY: the context holds the exception the call threw.
             let thrown = unsafe { sys::JS_GetException(ctx) };
+            self.forget_rejections();
             self.threw(run, thrown);
             return;
         }
-        // SAFETY: `result` is the call's answer, owned here.
-        let (settled, value) = unsafe {
-            if sys::JS_IsPromise(result) {
-                let settled = sys::JS_PromiseState(ctx, result);
-                if settled == sys::JS_PROMISE_PENDING {
-                    state(ctx).pending.push((run, result));
-                    return;
-                }
-                let value = sys::JS_PromiseResult(ctx, result);
-                sys::JS_FreeValue(ctx, result);
-                (settled, value)
-            } else {
-                (sys::JS_PROMISE_FULFILLED, result)
-            }
+        // SAFETY: `result` is a live value owned here.
+        let pending = unsafe {
+            sys::JS_IsPromise(result)
+                && sys::JS_PromiseState(ctx, result) == sys::JS_PROMISE_PENDING
         };
-        if settled == sys::JS_PROMISE_FULFILLED {
-            self.returned(run, value);
-        } else {
-            self.threw(run, value);
+        if pending {
+            let held = state(ctx);
+            held.pending.push(Held {
+                run,
+                kind,
+                promise: result,
+                spent: held.segment.spent(),
+            });
+            return;
         }
+        self.settle(run, result);
     }
 
+    /// Hands `result`, a settled promise or a value, to the port as the run's outcome: what it
+    /// returned, unless a promise it rejected was left unhandled, which fails the run with its
+    /// reason, as Convex fails it.
+    fn settle(&mut self, run: RunId, result: JSValue) {
+        let ctx = self.ctx();
+        // SAFETY: `result` is a live value owned here.
+        let (fulfilled, value) = unsafe {
+            if sys::JS_IsPromise(result) {
+                let fulfilled = sys::JS_PromiseState(ctx, result) == sys::JS_PROMISE_FULFILLED;
+                let value = sys::JS_PromiseResult(ctx, result);
+                self.handled(result);
+                sys::JS_FreeValue(ctx, result);
+                (fulfilled, value)
+            } else {
+                (true, result)
+            }
+        };
+        if !fulfilled {
+            self.forget_rejections();
+            self.threw(run, value);
+            return;
+        }
+        if let Some(reason) = self.take_rejection() {
+            // SAFETY: `value` is owned here.
+            unsafe { sys::JS_FreeValue(ctx, value) };
+            self.threw(run, reason);
+            return;
+        }
+        self.returned(run, value);
+    }
+
+    /// Settles every held run whose promise is no longer pending, and fails every held run whose
+    /// promise nothing can settle: one that awaits no effect.
     fn settle_pending(&mut self) {
         let ctx = self.ctx();
         let mut at = 0;
-        while let Some(&(run, promise)) = state(ctx).pending.get(at) {
+        while let Some(held) = state(ctx).pending.get(at) {
+            let (run, promise) = (held.run, held.promise);
             // SAFETY: each pending promise is a live value the state owns.
-            if unsafe { sys::JS_PromiseState(ctx, promise) } == sys::JS_PROMISE_PENDING {
+            let pending = unsafe { sys::JS_PromiseState(ctx, promise) } == sys::JS_PROMISE_PENDING;
+            let awaits = state(ctx).effects.iter().any(|waiting| waiting.run == run);
+            if pending && awaits {
                 at += 1;
+                continue;
+            }
+            state(ctx).pending.swap_remove(at);
+            if pending {
+                // SAFETY: the promise is owned here once removed from the state.
+                unsafe { sys::JS_FreeValue(ctx, promise) };
+                self.forget_rejections();
+                self.failed(run, NEVER);
             } else {
-                state(ctx).pending.swap_remove(at);
                 self.settle(run, promise);
             }
+        }
+    }
+
+    fn port(&mut self) -> Option<&mut dyn Port> {
+        state(self.ctx()).port.map(|port| {
+            // SAFETY: the port is bound for the engine's call that is on the stack (`Bound`).
+            unsafe { &mut *port.as_ptr() }
+        })
+    }
+
+    /// Finishes a run that ended past every catch: its budget spent, or Convex's uncatchable
+    /// developer error, whose text is its failure's whole message.
+    fn exceeded(&mut self, run: RunId, kind: Kind) {
+        self.forget_rejections();
+        let failed = state(self.ctx()).segment.failed.take();
+        if let Some(port) = self.port() {
+            match &failed {
+                Some(message) => port.finish(
+                    run,
+                    Outcome::Threw(Thrown {
+                        name: "",
+                        message,
+                        stack: "",
+                        data: None,
+                    }),
+                ),
+                None => port.finish(run, Outcome::Exceeded(budget::message(kind))),
+            }
+        }
+    }
+
+    fn failed(&mut self, run: RunId, message: &str) {
+        if let Some(port) = self.port() {
+            port.finish(
+                run,
+                Outcome::Threw(Thrown {
+                    name: "Error",
+                    message,
+                    stack: "",
+                    data: None,
+                }),
+            );
         }
     }
 
     fn returned(&mut self, run: RunId, value: JSValue) {
         let ctx = self.ctx();
         let (encoder, written) = encode(ctx, value);
+        let refused = written
+            .err()
+            .map(|unencodable| self.invalid(value, unencodable));
         // SAFETY: `value` is owned here.
         unsafe { sys::JS_FreeValue(ctx, value) };
-        if let Some(port) = state(ctx).port {
-            // SAFETY: the port is bound for the engine's call that is on the stack (`Bound`).
-            let port = unsafe { &mut *port.as_ptr() };
-            match written {
-                Ok(()) => port.finish(run, Outcome::Returned(&encoder.out)),
-                Err(unencodable) => port.finish(
+        if let Some(port) = self.port() {
+            match &refused {
+                None => port.finish(run, Outcome::Returned(&encoder.out)),
+                Some(message) => port.finish(
                     run,
                     Outcome::Threw(Thrown {
                         name: "Error",
-                        message: unencodable.message(),
+                        message,
                         stack: "",
                         data: None,
                     }),
@@ -454,19 +802,58 @@ impl Engine {
         state(ctx).encoder = encoder;
     }
 
+    /// Convex's text for a returned `value` that is no Convex value, which the shim's
+    /// `__script.invalid` words as Convex's `convexToJson` does; the encoder's own otherwise.
+    #[cold]
+    #[inline(never)]
+    fn invalid(&mut self, value: JSValue, unencodable: Unencodable) -> String {
+        let ctx = self.ctx();
+        let invalid = state(ctx).invalid;
+        // SAFETY: `invalid` is the shim's live function, `value` a live value it reads; the
+        // answer and any exception it threw are freed once.
+        unsafe {
+            if !sys::JS_IsFunction(ctx, invalid) {
+                return unencodable.message().to_owned();
+            }
+            let answer = sys::JS_Call(ctx, invalid, JSValue::UNDEFINED, 1, &raw const value);
+            if answer.is_exception() {
+                sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
+                return unencodable.message().to_owned();
+            }
+            let text = Text::of(ctx, answer);
+            sys::JS_FreeValue(ctx, answer);
+            if text.str().is_empty() {
+                unencodable.message().to_owned()
+            } else {
+                text.str().to_owned()
+            }
+        }
+    }
+
     fn threw(&mut self, run: RunId, thrown: JSValue) {
         let ctx = self.ctx();
         let text = |field: &CStr| -> Text {
             // SAFETY: `thrown` is live; the property's reference is freed once its text is read.
             unsafe {
                 let value = sys::JS_GetPropertyStr(ctx, thrown, field.as_ptr());
+                let value = if value.is_exception() {
+                    sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
+                    JSValue::UNDEFINED
+                } else {
+                    value
+                };
                 let text = Text::of(ctx, value);
                 sys::JS_FreeValue(ctx, value);
                 text
             }
         };
-        let (name, message, stack) = if thrown.is_object() {
+        // SAFETY: `thrown` is a live value.
+        let error = unsafe { sys::JS_IsError(thrown) };
+        let described = (!error && thrown.is_object()).then(|| described(ctx, thrown));
+        let (name, message, stack) = if error {
             (text(c"name"), text(c"message"), text(c"stack"))
+        } else if thrown.is_object() {
+            (Text::empty(ctx), Text::empty(ctx), Text::empty(ctx))
         } else {
             (Text::empty(ctx), Text::of(ctx, thrown), Text::empty(ctx))
         };
@@ -485,14 +872,12 @@ impl Engine {
         // SAFETY: `thrown` is owned here.
         unsafe { sys::JS_FreeValue(ctx, thrown) };
         let data = data.and_then(|(encoder, written)| written.is_ok().then_some(encoder));
-        if let Some(port) = state(ctx).port {
-            // SAFETY: the port is bound for the engine's call that is on the stack (`Bound`).
-            let port = unsafe { &mut *port.as_ptr() };
+        if let Some(port) = self.port() {
             port.finish(
                 run,
                 Outcome::Threw(Thrown {
                     name: name.str(),
-                    message: message.str(),
+                    message: described.as_deref().unwrap_or_else(|| message.str()),
                     stack: stack.str(),
                     data: data.as_ref().map(|encoder| encoder.out.as_slice()),
                 }),
@@ -500,6 +885,50 @@ impl Engine {
         }
         if let Some(encoder) = data {
             state(ctx).encoder = encoder;
+        }
+    }
+
+    /// Marks `promise` handled: a run's own promise, which the engine reads.
+    fn handled(&mut self, promise: JSValue) {
+        let ctx = self.ctx();
+        let rejected = &mut state(ctx).rejected;
+        if let Some(at) = rejected
+            .iter()
+            .position(|[held, _]| held.ptr() == promise.ptr())
+        {
+            let [held, reason] = rejected.remove(at);
+            // SAFETY: both are references the tracker took.
+            unsafe {
+                sys::JS_FreeValue(ctx, held);
+                sys::JS_FreeValue(ctx, reason);
+            }
+        }
+    }
+
+    /// The reason of the first promise rejected with no handler, which fails its run; every other
+    /// one is dropped.
+    fn take_rejection(&mut self) -> Option<JSValue> {
+        let ctx = self.ctx();
+        let rejected = std::mem::take(&mut state(ctx).rejected);
+        let mut first = None;
+        for [promise, reason] in rejected {
+            // SAFETY: both are references the tracker took; the first reason is handed on.
+            unsafe {
+                sys::JS_FreeValue(ctx, promise);
+                if first.is_none() {
+                    first = Some(reason);
+                } else {
+                    sys::JS_FreeValue(ctx, reason);
+                }
+            }
+        }
+        first
+    }
+
+    fn forget_rejections(&mut self) {
+        if let Some(reason) = self.take_rejection() {
+            // SAFETY: the reason is owned here.
+            unsafe { sys::JS_FreeValue(self.ctx(), reason) };
         }
     }
 
@@ -524,6 +953,12 @@ impl Engine {
                 sys::JS_GetPropertyStr(ctx, thrown, c"stack".as_ptr())
             } else {
                 JSValue::UNDEFINED
+            };
+            let stack = if stack.is_exception() {
+                sys::JS_FreeValue(ctx, sys::JS_GetException(ctx));
+                JSValue::UNDEFINED
+            } else {
+                stack
             };
             let text = Text::of(ctx, stack);
             sys::JS_FreeValue(ctx, stack);
@@ -552,20 +987,34 @@ impl Drop for Engine {
                 state.object_prototype,
                 state.date,
                 state.entry,
+                state.invalid,
             ] {
                 sys::JS_FreeValue(ctx, value);
             }
             for (_, name) in state.names.drain() {
                 sys::JS_FreeValue(ctx, name);
             }
-            for (_, [resolve, reject]) in state.effects.drain(..) {
+            for Waiting {
+                settle: [resolve, reject],
+                ..
+            } in state.effects.drain(..)
+            {
                 sys::JS_FreeValue(ctx, resolve);
                 sys::JS_FreeValue(ctx, reject);
             }
-            for (_, promise) in state.pending.drain(..) {
-                sys::JS_FreeValue(ctx, promise);
+            for held in state.pending.drain(..) {
+                sys::JS_FreeValue(ctx, held.promise);
             }
-            sys::JS_ClearKeptObjects(self.rt());
+            for deferred in state.deferred.drain(..) {
+                sys::JS_FreeValue(ctx, deferred.settle);
+                sys::JS_FreeValue(ctx, deferred.other);
+                sys::JS_FreeValue(ctx, deferred.value);
+            }
+            for [promise, reason] in state.rejected.drain(..) {
+                sys::JS_FreeValue(ctx, promise);
+                sys::JS_FreeValue(ctx, reason);
+            }
+            state.natives.close(ctx);
             sys::JS_FreeContext(ctx);
             sys::JS_FreeRuntime(self.rt());
             drop(Box::from_raw(self.state.as_ptr()));
@@ -597,56 +1046,6 @@ impl Drop for Bound {
     }
 }
 
-/// A JavaScript value's text as a C string QuickJS lends, freed on drop.
-struct Text {
-    ctx: *mut JSContext,
-    ptr: *const c_char,
-    len: usize,
-}
-
-impl Text {
-    fn of(ctx: *mut JSContext, value: JSValue) -> Self {
-        let mut len = 0;
-        let ptr = if value.is_undefined() {
-            ptr::null()
-        } else {
-            // SAFETY: `value` is a live value of the context; the string is freed on drop.
-            unsafe { sys::JS_ToCStringLen2(ctx, &raw mut len, value, false) }
-        };
-        if ptr.is_null() {
-            // SAFETY: a failed conversion leaves its exception pending, which is dropped here.
-            unsafe { sys::JS_FreeValue(ctx, sys::JS_GetException(ctx)) };
-        }
-        Self { ctx, ptr, len }
-    }
-
-    fn empty(ctx: *mut JSContext) -> Self {
-        Self {
-            ctx,
-            ptr: ptr::null(),
-            len: 0,
-        }
-    }
-
-    fn str(&self) -> &str {
-        if self.ptr.is_null() {
-            return "";
-        }
-        // SAFETY: QuickJS lent `len` bytes of UTF-8 at `ptr`, live until this is dropped.
-        let bytes = unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) };
-        std::str::from_utf8(bytes).unwrap_or_default()
-    }
-}
-
-impl Drop for Text {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            // SAFETY: `ptr` is the C string `JS_ToCStringLen2` lent, freed once.
-            unsafe { sys::JS_FreeCString(self.ctx, self.ptr) };
-        }
-    }
-}
-
 fn runtime() -> *mut JSRuntime {
     #[cfg(feature = "heap")]
     {
@@ -660,9 +1059,9 @@ fn runtime() -> *mut JSRuntime {
     }
 }
 
-/// A context with every intrinsic `JS_NewContext` adds but `eval` and `performance`, and with
-/// `DOMException`: the engine runs only the bytecode a pack holds, and `install` gives it the
-/// run's `performance`.
+/// A context with every intrinsic `JS_NewContext` adds but `performance` and the native `WeakRef`
+/// and `FinalizationRegistry` (the shim installs Convex's, which never let go of their targets),
+/// and with `DOMException`.
 unsafe fn context(rt: *mut JSRuntime) -> *mut JSContext {
     // SAFETY: `rt` is live; each intrinsic is added to the context just made.
     unsafe {
@@ -671,6 +1070,7 @@ unsafe fn context(rt: *mut JSRuntime) -> *mut JSContext {
             return ctx;
         }
         let failed = sys::JS_AddIntrinsicBaseObjects(ctx) != 0
+            || sys::JS_AddIntrinsicEval(ctx) != 0
             || sys::JS_AddIntrinsicDate(ctx) != 0
             || sys::JS_AddIntrinsicRegExp(ctx) != 0
             || sys::JS_AddIntrinsicJSON(ctx) != 0
@@ -678,7 +1078,6 @@ unsafe fn context(rt: *mut JSRuntime) -> *mut JSContext {
             || sys::JS_AddIntrinsicMapSet(ctx) != 0
             || sys::JS_AddIntrinsicTypedArrays(ctx) != 0
             || sys::JS_AddIntrinsicPromise(ctx) != 0
-            || sys::JS_AddIntrinsicWeakRef(ctx) != 0
             || sys::JS_AddIntrinsicDOMException(ctx) != 0
             || sys::JS_AddIntrinsicAToB(ctx) != 0;
         if failed {
@@ -686,20 +1085,6 @@ unsafe fn context(rt: *mut JSRuntime) -> *mut JSContext {
             return ptr::null_mut();
         }
         ctx
-    }
-}
-
-/// The xorshift128+ state a run's 16-byte seed spells, never all zero.
-fn seed(bytes: [u8; 16]) -> [u64; 2] {
-    let mut halves = [0u8; 8];
-    halves.copy_from_slice(&bytes[..8]);
-    let low = u64::from_le_bytes(halves);
-    halves.copy_from_slice(&bytes[8..]);
-    let high = u64::from_le_bytes(halves);
-    if low | high == 0 {
-        [1, 0]
-    } else {
-        [low, high]
     }
 }
 
@@ -712,6 +1097,19 @@ unsafe fn define(ctx: *mut JSContext, object: JSValue, name: &CStr, value: JSVal
             name.as_ptr(),
             value,
             sys::JS_PROP_CONFIGURABLE_WRITABLE,
+        );
+    }
+}
+
+unsafe fn enumerable(ctx: *mut JSContext, object: JSValue, name: &CStr, value: JSValue) {
+    // SAFETY: the caller passes a live object of `ctx` and a value it hands over.
+    unsafe {
+        sys::JS_DefinePropertyValueStr(
+            ctx,
+            object,
+            name.as_ptr(),
+            value,
+            sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
         );
     }
 }
@@ -733,6 +1131,31 @@ unsafe fn function(
             0,
         )
     }
+}
+
+/// How V8 prints a thrown object that is no `Error`: `#<Object>`, `#<Point>`, its constructor's
+/// name (`Object::NoSideEffectsToString`).
+#[cold]
+#[inline(never)]
+fn described(ctx: *mut JSContext, thrown: JSValue) -> String {
+    // SAFETY: `thrown` is a live object; each property's reference is freed once read.
+    let name = unsafe {
+        let constructor = sys::JS_GetPropertyStr(ctx, thrown, c"constructor".as_ptr());
+        let name = if constructor.is_object() {
+            sys::JS_GetPropertyStr(ctx, constructor, c"name".as_ptr())
+        } else {
+            JSValue::UNDEFINED
+        };
+        sys::JS_FreeValue(ctx, constructor);
+        let text = if name.is_string() {
+            Text::of(ctx, name).str().to_owned()
+        } else {
+            String::new()
+        };
+        sys::JS_FreeValue(ctx, name);
+        text
+    };
+    format!("#<{}>", if name.is_empty() { "Object" } else { &name })
 }
 
 /// `value` encoded by the state's encoder taken out of it, which the caller puts back once it has
@@ -771,22 +1194,89 @@ fn argument(values: *mut JSValue, count: c_int, at: usize) -> JSValue {
     }
 }
 
-#[derive(Clone, Copy)]
+/// QuickJS's interrupt handler, once per [`budget::POLLS_PER_CALL`] polls: it counts the run's
+/// work, and interrupts the run once the work passes the run's budget, and every poll after.
+unsafe extern "C" fn interrupt(_rt: *mut JSRuntime, opaque: *mut c_void) -> c_int {
+    // SAFETY: the opaque is the engine's state, live as long as its runtime.
+    let segment = unsafe { &mut (*opaque.cast::<State>()).segment };
+    segment.calls += 1;
+    if segment.failed.is_some() {
+        return 1;
+    }
+    if segment.exceeded || segment.spent() > budget::calls(segment.kind) {
+        segment.exceeded = true;
+        return 1;
+    }
+    0
+}
+
+/// QuickJS's promise rejection tracker: a promise rejected with no handler is kept until one is
+/// added, and fails its run if none is by the time the run settles.
+unsafe extern "C" fn track(
+    ctx: *mut JSContext,
+    promise: JSValue,
+    reason: JSValue,
+    handled: bool,
+    opaque: *mut c_void,
+) {
+    // SAFETY: the opaque is the engine's state, live as long as its runtime.
+    let rejected = unsafe { &mut (*opaque.cast::<State>()).rejected };
+    if handled {
+        if let Some(at) = rejected
+            .iter()
+            .position(|[held, _]| held.ptr() == promise.ptr())
+        {
+            let [held, reason] = rejected.remove(at);
+            // SAFETY: both are references the tracker took.
+            unsafe {
+                sys::JS_FreeValue(ctx, held);
+                sys::JS_FreeValue(ctx, reason);
+            }
+        }
+        return;
+    }
+    // SAFETY: both are live values of the context, kept by their own references.
+    unsafe {
+        rejected.push([
+            sys::JS_DupValue(ctx, promise),
+            sys::JS_DupValue(ctx, reason),
+        ]);
+    }
+}
+
+/// The port while a run that has not spent its budget is on the stack: a run past it reaches the
+/// core no more, whatever its remaining jobs do before their interrupt.
+fn live(ctx: *mut JSContext) -> Option<NonNull<dyn Port>> {
+    let state = state(ctx);
+    state.port.filter(|_| !state.segment.ended())
+}
+
+/// A port answer whose promise the engine settles once the jobs queued before it have run.
+struct Deferred {
+    settle: JSValue,
+    other: JSValue,
+    value: JSValue,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Verb {
     Read,
     Write,
+    Sync,
 }
 
-/// `__port.read(op, argument)` and `__port.write(op, argument)`: the argument encoded, the port
-/// called, and its answer built as a promise already settled, as every `ctx.db` call answers one:
-/// the core answers synchronously, so no job resolves it, and an `await` of it resumes from one.
+/// `__port.read(op, argument)`, `__port.write(op, argument)` and `__port.sync(op, argument)`:
+/// the argument encoded and the port called, which answers at once from the run's version. A
+/// read's or a write's promise settles only once every job queued before it has run, as Convex
+/// settles each async syscall a run made in one batch after its microtasks drain; `sync`
+/// answers the value itself, as Convex's synchronous syscalls do.
 fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> JSValue {
     let mut op = 0;
     // SAFETY: the argument is a live value of the context.
     if unsafe { sys::JS_ToInt32(ctx, &raw mut op, argument(values, count, 0)) } < 0 {
         return JSValue::EXCEPTION;
     }
-    let Some(port) = state(ctx).port else {
+    let Some(port) = live(ctx) else {
         return throw(ctx, "the port is called outside a run");
     };
     let (encoder, written) = encode(ctx, argument(values, count, 1));
@@ -798,7 +1288,7 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
     let port = unsafe { &mut *port.as_ptr() };
     let op = op.cast_unsigned();
     let answer = match verb {
-        Verb::Read => port.read(op, &encoder.out),
+        Verb::Read | Verb::Sync => port.read(op, &encoder.out),
         Verb::Write => port.write(op, &encoder.out),
     };
     let state = state(ctx);
@@ -813,12 +1303,36 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
         Err(message) => (true, error(ctx, message)),
     };
     state.encoder = encoder;
-    // SAFETY: `value` is owned here; the promise takes its own reference.
-    unsafe {
-        let promise = sys::JS_NewSettledPromise(ctx, reject, value);
-        sys::JS_FreeValue(ctx, value);
-        promise
+    if verb == Verb::Sync {
+        if reject {
+            // SAFETY: the context takes the thrown value.
+            return unsafe { sys::JS_Throw(ctx, value) };
+        }
+        return value;
     }
+    let mut funcs = [JSValue::UNDEFINED; 2];
+    // SAFETY: the context is live; `funcs` receives the promise's two resolving functions.
+    let promise = unsafe { sys::JS_NewPromiseCapability(ctx, funcs.as_mut_ptr()) };
+    if promise.is_exception() {
+        // SAFETY: `value` is owned here.
+        unsafe { sys::JS_FreeValue(ctx, value) };
+        return promise;
+    }
+    let [resolve, rejecting] = funcs;
+    state.deferred.push(if reject {
+        Deferred {
+            settle: rejecting,
+            other: resolve,
+            value,
+        }
+    } else {
+        Deferred {
+            settle: resolve,
+            other: rejecting,
+            value,
+        }
+    });
+    promise
 }
 
 unsafe extern "C" fn read(
@@ -839,6 +1353,15 @@ unsafe extern "C" fn write(
     call(ctx, count, values, Verb::Write)
 }
 
+unsafe extern "C" fn sync(
+    ctx: *mut JSContext,
+    _this: JSValue,
+    count: c_int,
+    values: *mut JSValue,
+) -> JSValue {
+    call(ctx, count, values, Verb::Sync)
+}
+
 /// `__port.effect(op, argument)`: a promise the core settles through [`Engine::complete`].
 unsafe extern "C" fn effect(
     ctx: *mut JSContext,
@@ -851,7 +1374,7 @@ unsafe extern "C" fn effect(
     if unsafe { sys::JS_ToInt32(ctx, &raw mut op, argument(values, count, 0)) } < 0 {
         return JSValue::EXCEPTION;
     }
-    let Some(port) = state(ctx).port else {
+    let Some(port) = live(ctx) else {
         return throw(ctx, "the port is called outside a run");
     };
     let (encoder, written) = encode(ctx, argument(values, count, 1));
@@ -873,7 +1396,11 @@ unsafe extern "C" fn effect(
     let port = unsafe { &mut *port.as_ptr() };
     match port.effect(op.cast_unsigned(), &state.encoder.out, id) {
         Ok(()) => {
-            state.effects.push((id, funcs));
+            state.effects.push(Waiting {
+                effect: id,
+                run: state.segment.run,
+                settle: funcs,
+            });
             promise
         }
         Err(message) => {
@@ -888,26 +1415,14 @@ unsafe extern "C" fn effect(
     }
 }
 
-/// `Math.random()`: xorshift128+ over the run's seed, 53 bits of it a float in [0, 1).
+/// `Math.random()`: 53 bits of the run's generator, a float in [0, 1).
 unsafe extern "C" fn random(
     ctx: *mut JSContext,
     _this: JSValue,
     _argc: c_int,
     _argv: *mut JSValue,
 ) -> JSValue {
-    let state = state(ctx);
-    let [mut s1, s0] = state.random;
-    state.random[0] = s0;
-    s1 ^= s1 << 23;
-    s1 ^= s1 >> 17;
-    s1 ^= s0 ^ (s0 >> 26);
-    state.random[1] = s1;
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a 53-bit integer converts to f64 exactly"
-    )]
-    let unit = (s1.wrapping_add(s0) >> 11) as f64 / (1u64 << 53) as f64;
-    JSValue::number(unit)
+    JSValue::number(state(ctx).random.unit())
 }
 
 /// `Date.now()`: the run's wall clock.
@@ -917,21 +1432,13 @@ unsafe extern "C" fn wall(
     _argc: c_int,
     _argv: *mut JSValue,
 ) -> JSValue {
-    JSValue::number(state(ctx).now.wall_ms)
-}
-
-/// `performance.now()`: the run's monotonic clock.
-unsafe extern "C" fn monotonic(
-    ctx: *mut JSContext,
-    _this: JSValue,
-    _argc: c_int,
-    _argv: *mut JSValue,
-) -> JSValue {
-    JSValue::number(state(ctx).now.mono_ms)
+    JSValue::number(state(ctx).wall())
 }
 
 /// `Date`: QuickJS's own, except that it reads the run's wall clock where it would read the
-/// system's: constructed without arguments, or called as a function.
+/// system's (constructed without arguments, or called as a function), and that it constructs
+/// QuickJS's own `Date` whatever `new.target` is, as Convex's (`udf-runtime/src/00_date.ts`)
+/// returns the original's instance: a subclass's instance is a `Date`, not the subclass's.
 unsafe extern "C" fn date(
     ctx: *mut JSContext,
     new_target: JSValue,
@@ -939,7 +1446,7 @@ unsafe extern "C" fn date(
     values: *mut JSValue,
 ) -> JSValue {
     let state = state(ctx);
-    let now = JSValue::number(state.now.wall_ms);
+    let now = JSValue::number(state.wall());
     // SAFETY: `state.date` is QuickJS's own live `Date`; the arguments are live values of the
     // context, and the date made to print is freed once.
     unsafe {
@@ -955,9 +1462,9 @@ unsafe extern "C" fn date(
             return text;
         }
         if count == 0 {
-            return sys::JS_CallConstructor2(ctx, state.date, new_target, 1, &raw const now);
+            return sys::JS_CallConstructor2(ctx, state.date, state.date, 1, &raw const now);
         }
-        sys::JS_CallConstructor2(ctx, state.date, new_target, count, values)
+        sys::JS_CallConstructor2(ctx, state.date, state.date, count, values)
     }
 }
 

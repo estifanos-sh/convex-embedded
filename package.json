@@ -14,6 +14,7 @@
   },
   "devDependencies": {
     "@ast-grep/cli": "catalog:",
+    "esbuild": "catalog:",
     "fallow": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

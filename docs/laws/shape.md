@@ -28,6 +28,12 @@ handler's side (`src/device/shim.ts`) encodes each written value once (`Value.wr
 reads the row it stands on, checks the row it leaves against the table's validator and Convex's
 document bounds, measures and stages it, and authors the commit, its push and its receipt. Nothing
 on the handler's side copies, validates or encodes a written row again.
+The device pack's shim (`src/device`, run by QuickJS-ng, `crates/script`) is Convex's runtime, not
+a design of ours: a handler's `ctx` is built as Convex's `convex/server` builds it, each member one
+call of the engine's port (`src/device/context/port.ts`, its operations Convex's syscalls), and the
+globals are the ones Convex's runtime defines (`src/device/globals`), computed in Rust where they
+compute (`crates/script/src/native`). Its objects keep Convex's shapes (a `ctx.db` of own
+functions an application may spread) and its errors Convex's classes and texts.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
 returns a registered thing to export — `replicated.query(def)`, `replicated.mutation(def)`. A

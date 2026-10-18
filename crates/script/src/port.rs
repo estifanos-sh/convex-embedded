@@ -15,12 +15,23 @@ pub struct Now {
     pub mono_ms: f64,
 }
 
-/// A handler to run: its function's name, its arguments' value encoding, the seed `Math.random`
-/// draws from for the run, and the time it reads.
+/// What kind of function a run is, which decides what it may do as Convex decides it: a query's
+/// `performance.now()` stays at its start, a mutation's and an action's advance with the work it
+/// does, only an action awaits effects, and each kind's execution budget is its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Query,
+    Mutation,
+    Action,
+}
+
+/// A handler to run: its function's name and kind, its arguments' value encoding, the seed
+/// `Math.random` and `crypto.getRandomValues` draw from for the run, and the time it reads.
 #[derive(Clone, Copy, Debug)]
 pub struct Run<'a> {
     pub id: RunId,
     pub function: &'a str,
+    pub kind: Kind,
     pub args: &'a [u8],
     pub seed: [u8; 16],
     pub now: Now,
@@ -36,11 +47,15 @@ pub struct Thrown<'a> {
     pub data: Option<&'a [u8]>,
 }
 
-/// How a run ended: the value its handler returned, as the value encoding, or what it threw.
+/// How a run ended: the value its handler returned, as the value encoding, what it threw, or its
+/// execution budget spent ([`crate::Engine`]'s counted limit, Convex's execution time limit),
+/// which the core refuses as `EMBEDDED_INADMISSIBLE` `limitExceeded` with the message held here,
+/// Convex's own text for the limit.
 #[derive(Clone, Copy, Debug)]
 pub enum Outcome<'a> {
     Returned(&'a [u8]),
     Threw(Thrown<'a>),
+    Exceeded(&'a str),
 }
 
 /// What a port call answers: a value's encoding, or the message of the `Error` the handler's

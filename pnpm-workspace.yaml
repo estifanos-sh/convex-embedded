@@ -65,6 +65,13 @@ catalog:
   fallow: ^3.33.1
   oxc-parser: ^0.154.0
   oxc-resolver: ^11.24.2
+  # The bundler's device output: an application's device functions and the shim bundled as
+  # Convex's CLI bundles them for its runtime, by the esbuild the convex package pins.
+  esbuild: 0.27.0
+  # How the device shim's `console` formats each argument, as Convex's runtime formats it
+  # (`udf-runtime/src/02_console.ts`).
+  object-inspect: ^1.13.4
+  "@types/object-inspect": ^1.13.0
   "@ast-grep/cli": ^0.51.0
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
   webpack: ^5.112.0
@@ -75,6 +82,10 @@ catalog:
   "@blocknote/react": ^0.56.0
   lucide-react: ^1.58.0
   "@vitejs/plugin-react": ^6.1.2
+  # The device shim's Web Streams and AbortController: the packages and ranges Convex's runtime
+  # bundles (`npm-packages/udf-runtime/package.json`), so the classes behave alike.
+  web-streams-polyfill: ~3.3.0
+  abortcontroller-polyfill: 1.7.6
 
 overrides:
   vite: "catalog:"

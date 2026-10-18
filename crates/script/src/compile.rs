@@ -5,9 +5,10 @@ use crate::pack::Pack;
 use crate::sys::{self, JSContext, JSModuleDef, JSValue};
 use crate::ScriptError;
 
-/// Compiles an application's ES modules into a [`Pack`]: each module once, with its file name
-/// and line table kept (`import()` resolves against the calling function's file name, and an
-/// error's stack names its lines) and its source text left out.
+/// Compiles an application's ES modules into a [`Pack`]: each module once, with its file name,
+/// line table and source text kept: `import()` resolves against the calling function's file name,
+/// an error's stack names its lines, and `Function.prototype.toString` answers a function's
+/// source, as V8 answers it.
 pub struct Compiler;
 
 struct Sources<'a> {
@@ -64,7 +65,7 @@ impl Compiler {
                 return Err(ScriptError::load(unsafe { message(ctx) }));
             }
         }
-        let flags = sys::JS_WRITE_OBJ_BYTECODE | sys::JS_WRITE_OBJ_STRIP_SOURCE;
+        let flags = sys::JS_WRITE_OBJ_BYTECODE;
         let mut modules = Vec::with_capacity(held.compiled.len());
         for (name, definition) in &held.compiled {
             let value = JSValue::module(*definition);
@@ -101,6 +102,11 @@ unsafe fn module(ctx: *mut JSContext, held: &mut Sources<'_>, name: &str) -> *mu
         return *definition;
     }
     let Some((_, source)) = held.sources.iter().find(|(held, _)| held == name) else {
+        let message = format!("an import names {name}, which is no module of the pack");
+        if let Ok(message) = CString::new(message) {
+            // SAFETY: the context is live; the format names the one NUL-terminated argument.
+            unsafe { sys::JS_ThrowReferenceError(ctx, c"%s".as_ptr(), message.as_ptr()) };
+        }
         return ptr::null_mut();
     };
     let (Ok(file), Ok(text)) = (CString::new(name), CString::new(source.as_str())) else {

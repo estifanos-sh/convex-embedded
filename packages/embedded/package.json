@@ -222,6 +222,8 @@
     "prepack": "node ../../scripts/build.ts all"
   },
   "dependencies": {
+    "esbuild": "catalog:",
+    "object-inspect": "catalog:",
     "oxc-parser": "catalog:",
     "oxc-resolver": "catalog:",
     "unplugin": "catalog:",
@@ -232,9 +234,11 @@
     "@rspack/core": "catalog:",
     "@tursodatabase/database-wasm": "catalog:",
     "@types/node": "catalog:",
+    "@types/object-inspect": "catalog:",
     "@types/react": "catalog:",
     "@types/ws": "catalog:",
     "@vitest/browser-playwright": "catalog:",
+    "abortcontroller-polyfill": "catalog:",
     "binaryen": "catalog:",
     "convex": "catalog:",
     "diamond-types-web": "catalog:",
@@ -247,6 +251,7 @@
     "vite": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:",
+    "web-streams-polyfill": "catalog:",
     "webpack": "catalog:",
     "yjs": "catalog:"
   },

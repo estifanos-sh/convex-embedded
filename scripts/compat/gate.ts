@@ -1,0 +1,360 @@
+// The compatibility gate (`node scripts/build.ts script --gate`, lane Q0b): every function of the
+// gate application (`crates/script/gate/convex`) runs twice, once in Convex's own runtime, a
+// private local backend (`scripts/backend.ts`), and once in QuickJS-ng through the device pack
+// (the bundler's device output over `src/device`, compiled by `pack`) against the probe's stub
+// core (`crates/script/examples/probe`, `gate`). A row is its function's answer, logged lines
+// included; it passes when both runtimes give the same one. Convex is the specification: a row
+// that differs blocks lane Q.
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+import { join, relative } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { Device } from "../../packages/embedded/src/bundler/device.ts";
+import { Backend } from "../backend.ts";
+
+type Kind = "query" | "mutation" | "action";
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+export interface Row {
+  name: string;
+  kind: Kind;
+}
+
+/** A function's answer as the gate compares it: its value, or its failure's text, and its logs. */
+export interface Answer {
+  value?: Json;
+  error?: string;
+  logs: string[];
+}
+
+export interface Paths {
+  root: string;
+  /** The functions directory whose functions are the rows; the gate application's by default. */
+  app?: string;
+  target: string;
+  /** The pack compiler. */
+  pack: string;
+  /** The probe harness, whose `gate` mode runs a function through the engine. */
+  probe: string;
+}
+
+const GATE = "crates/script/gate/convex";
+/** Modules the gate measures with rather than compares (the engine bench's functions). */
+const UNCOMPARED = new Set(["bench"]);
+/** Convex's text for a handler whose promise nothing can settle (the engine's `NEVER`). */
+const NEVER = "Returned promise will never resolve";
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value))
+    : undefined;
+
+/** `value` as canonical JSON: object keys sorted, so field order never decides a row. */
+const canonical = (value: unknown): string =>
+  JSON.stringify(value, (_key, inner: unknown) => {
+    const fields = record(inner);
+    if (fields === undefined) return inner;
+    return Object.fromEntries(
+      Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+    );
+  });
+
+/** The function modules under `dir`, as Convex's CLI selects them: module id to source file. */
+export const modules = (dir: string): Record<string, string> => {
+  const out: Record<string, string> = {};
+  const walk = (at: string): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "_generated") walk(path);
+      } else if (
+        /\.(ts|js|mjs|cjs|tsx|mts|cts|jsx)$/.test(entry.name) &&
+        !entry.name.endsWith(".d.ts") &&
+        !/^schema\.(ts|js)$/.test(entry.name) &&
+        (entry.name.match(/\./g) ?? []).length === 1
+      ) {
+        out[relative(dir, path).replace(/\.[^.]+$/, "")] = path;
+      }
+    }
+  };
+  walk(dir);
+  return out;
+};
+
+/**
+ * The rows: every query, mutation and action the compared modules export, in module order, read
+ * from the device output's bundled modules (`js/app/<id>.js`), which Node imports as plain
+ * JavaScript whatever TypeScript their sources use.
+ */
+export const rows = async (sources: Record<string, string>, js: string): Promise<Row[]> => {
+  const out: Row[] = [];
+  for (const id of Object.keys(sources).sort()) {
+    if (UNCOMPARED.has(id)) continue;
+    const exports: Record<string, unknown> = await import(
+      pathToFileURL(join(js, "app", `${id}.js`)).href
+    );
+    for (const [name, value] of Object.entries(exports)) {
+      if (typeof value !== "function") continue;
+      const kind = Reflect.get(value, "isQuery")
+        ? "query"
+        : Reflect.get(value, "isMutation")
+          ? "mutation"
+          : Reflect.get(value, "isAction")
+            ? "action"
+            : undefined;
+      if (kind !== undefined) out.push({ name: name === "default" ? id : `${id}:${name}`, kind });
+    }
+  }
+  return out;
+};
+
+/** Where the device output's modules are written. */
+export const output = (paths: Paths): string => join(paths.target, "script/gate/js");
+
+/** The device pack of the gate application, built by the bundler's device output and `pack`. */
+export const pack = async (paths: Paths, sources: Record<string, string>): Promise<string> => {
+  const out = join(paths.target, "script/gate");
+  const js = output(paths);
+  mkdirSync(out, { recursive: true });
+  await new Device(
+    join(paths.root, "packages/embedded/src/device/root.ts"),
+    paths.app ?? join(paths.root, GATE),
+    sources,
+  ).write(js);
+  const packed = join(out, "gate.pack");
+  execFileSync(paths.pack, [packed, "entry.js", js], { stdio: "inherit" });
+  return packed;
+};
+
+/** Each row's answer in Convex's own runtime: a private local backend the gate deploys to. */
+export const reference = async (paths: Paths, rows: Row[]): Promise<Map<string, Answer>> => {
+  const convex = join(paths.root, "packages/embedded/node_modules/.bin/convex");
+  // Inside the package's node_modules, where the Convex CLI finds the convex package it needs;
+  // one a process, so gates run side by side never share a project.
+  const project = join(
+    paths.root,
+    `packages/embedded/node_modules/.cache/compat-gate-${process.pid}`,
+  );
+  mkdirSync(project, { recursive: true });
+  writeFileSync(
+    join(project, "package.json"),
+    JSON.stringify({ private: true, dependencies: { convex: "*" } }),
+  );
+  writeFileSync(
+    join(project, "convex.json"),
+    JSON.stringify({ functions: relative(project, paths.app ?? join(paths.root, GATE)) }),
+  );
+  const backend = await Backend.open("gate", convex, project);
+  try {
+    execFileSync(convex, ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"], {
+      cwd: project,
+      env: { ...process.env, ...backend.env },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    const answers = new Map<string, Answer>();
+    for (const row of rows) {
+      const response = await fetch(`${backend.url}/api/${row.kind}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ path: row.name, args: {}, format: "json" }),
+      });
+      answers.set(row.name, convexAnswer(await response.json()));
+    }
+    return answers;
+  } finally {
+    await backend.close();
+    rmSync(project, { recursive: true, force: true });
+  }
+};
+
+/** A backend's answer: its value, or its error's first line past Convex's request prefix. */
+const convexAnswer = (body: unknown): Answer => {
+  const fields = record(body) ?? {};
+  const logs = Array.isArray(fields.logLines) ? fields.logLines.map(String) : [];
+  if (fields.status === "success")
+    return { value: JSON.parse(JSON.stringify(fields.value ?? null)), logs };
+  const message = String(fields.errorMessage ?? "");
+  const lines = message.split("\n").filter((line) => !line.startsWith("    at "));
+  const first = lines.findIndex((line) => line.includes("Server Error"));
+  const text = lines
+    .slice(first + 1)
+    .join("\n")
+    .trim();
+  const data = fields.errorData === undefined ? "" : ` ${canonical(fields.errorData)}`;
+  return { error: `${text.replace(/^Uncaught /, "")}${data}`, logs };
+};
+
+/** Each index's fields by `table.index`, from the functions directory's schema, if it has one. */
+const indexes = async (dir: string): Promise<Record<string, string[]>> => {
+  const file = join(dir, "schema.ts");
+  if (!existsSync(file)) return {};
+  const module: Record<string, unknown> = await import(pathToFileURL(file).href);
+  const schema = module.default;
+  const method: unknown =
+    typeof schema === "object" && schema !== null ? Reflect.get(schema, "export") : undefined;
+  const exported = typeof method === "function" ? Reflect.apply(method, schema, []) : "{}";
+  const out: Record<string, string[]> = {};
+  const tables = record(JSON.parse(String(exported)))?.tables;
+  for (const table of Array.isArray(tables) ? tables : []) {
+    const fields = record(table) ?? {};
+    for (const index of Array.isArray(fields.indexes) ? fields.indexes : []) {
+      const descriptor = record(index) ?? {};
+      out[`${String(fields.tableName)}.${String(descriptor.indexDescriptor)}`] = Array.isArray(
+        descriptor.fields,
+      )
+        ? descriptor.fields.map(String)
+        : [];
+    }
+  }
+  return out;
+};
+
+/** Each row's answer in QuickJS-ng: the probe's `gate` mode over the device pack. */
+export const engine = async (
+  paths: Paths,
+  packed: string,
+  rows: Row[],
+): Promise<Map<string, Answer>> => {
+  const child = spawn(paths.probe, ["gate", packed], { stdio: ["pipe", "pipe", "inherit"] });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const send = (line: unknown): void => {
+    child.stdin.write(`${JSON.stringify(line)}\n`);
+  };
+  const answers = new Map<string, Answer>();
+  send({ indexes: await indexes(paths.app ?? join(paths.root, GATE)) });
+  try {
+    for (const row of rows) {
+      send({ run: { name: row.name, kind: row.kind, args: {} } });
+      for (;;) {
+        const next = await lines.next();
+        if (next.done === true) throw new Error(`the probe ended during ${row.name}`);
+        const line = record(JSON.parse(next.value));
+        const fetching = line?.fetch;
+        if (fetching !== undefined) {
+          send({ fetched: await perform(fetching) });
+          continue;
+        }
+        answers.set(row.name, engineAnswer(record(line?.settled) ?? {}));
+        break;
+      }
+    }
+  } finally {
+    child.stdin.end();
+  }
+  return answers;
+};
+
+/** A fetch a run awaits, performed by Node as Convex's runtime performs it. */
+const perform = async (request: unknown): Promise<unknown> => {
+  const fields = record(request) ?? {};
+  try {
+    // As Convex's fetch client (`common/src/http/fetch.rs`, reqwest with `gzip`): redirects are
+    // the caller's, the reason phrase is the status's canonical one, and a gzip body arrives
+    // decoded without its encoding and length headers.
+    const { STATUS_CODES } = await import("node:http");
+    const headers = new Headers({ "user-agent": "Convex/1.0", "accept-encoding": "gzip" });
+    for (const pair of Array.isArray(fields.headers) ? fields.headers : []) {
+      if (Array.isArray(pair)) headers.set(String(pair[0]), String(pair[1]));
+    }
+    const bytes = record(fields.body)?.$bytes;
+    const response = await fetch(String(fields.url), {
+      method: typeof fields.method === "string" ? fields.method : "GET",
+      headers,
+      body: typeof bytes === "string" ? Buffer.from(bytes, "base64") : undefined,
+      redirect: "manual",
+    });
+    const gzip = response.headers.get("content-encoding") === "gzip";
+    return {
+      answer: {
+        status: response.status,
+        statusText: STATUS_CODES[response.status] ?? "",
+        url: response.url,
+        headers: [...response.headers].filter(
+          ([name]) => !(gzip && (name === "content-encoding" || name === "content-length")),
+        ),
+        body: { $bytes: Buffer.from(await response.arrayBuffer()).toString("base64") },
+      },
+    };
+  } catch (error) {
+    return { error: String(error) };
+  }
+};
+
+const engineAnswer = (settled: Record<string, unknown>): Answer => {
+  const logs = Array.isArray(settled.logs) ? settled.logs.map(String) : [];
+  if (settled.outcome === "returned")
+    return { value: JSON.parse(JSON.stringify(settled.value ?? null)), logs };
+  if (settled.outcome === "exceeded") return { error: String(settled.message), logs };
+  const message = String(settled.message ?? "");
+  if (message === NEVER) return { error: NEVER, logs };
+  const data =
+    settled.data === null || settled.data === undefined ? "" : ` ${canonical(settled.data)}`;
+  const name = String(settled.name ?? "");
+  return { error: `${name === "" ? "" : `${name}: `}${message}${data}`, logs };
+};
+
+/** The rows' verdicts, printed; the rows that differ. */
+export const verdicts = (
+  rows: Row[],
+  convex: Map<string, Answer>,
+  device: Map<string, Answer>,
+): Row[] => {
+  const differ: Row[] = [];
+  for (const row of rows) {
+    const expected = canonical(convex.get(row.name) ?? {});
+    const answered = canonical(device.get(row.name) ?? {});
+    const passed = expected === answered;
+    if (!passed) differ.push(row);
+    console.log(`${passed ? "pass" : "FAIL"}  ${row.name}`);
+    if (!passed) {
+      console.log(`      convex ${expected}`);
+      console.log(`      device ${answered}`);
+    }
+  }
+  console.log(`${rows.length - differ.length} pass, ${differ.length} fail of ${rows.length} rows`);
+  return differ;
+};
+
+/**
+ * Runs the gate over every row, or over the rows whose name starts with one of `only`'s
+ * prefixes; answers the rows that differ.
+ */
+export const gate = async (paths: Paths, only: string[] = []): Promise<Row[]> => {
+  const differ = await rowsGate(paths, only);
+  if (
+    paths.app !== undefined ||
+    (only.length > 0 && !only.some((prefix) => prefix.startsWith("notes")))
+  ) {
+    return differ;
+  }
+  const { notes, scenario } = await import("./notes.ts");
+  const { replay } = await import("./replay.ts");
+  const replayed = await replay(paths, await notes(paths), scenario);
+  for (const [at, verdict] of replayed.entries()) {
+    const name = `notes:${String(at).padStart(2, "0")}:${verdict.name}`;
+    const passed = verdict.quickjs === verdict.v8 && verdict.diverged === undefined;
+    console.log(`${passed ? "pass" : "FAIL"}  ${name}`);
+    if (!passed) {
+      console.log(`      quickjs ${verdict.quickjs}`);
+      console.log(`      v8      ${verdict.v8}`);
+      if (verdict.diverged !== undefined) console.log(`      diverged ${verdict.diverged}`);
+      differ.push({ name, kind: "query" });
+    }
+  }
+  console.log(`${replayed.length} notes steps replayed in V8`);
+  return differ;
+};
+
+/** The gate application's rows against Convex's runtime. */
+const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
+  const sources = modules(paths.app ?? join(paths.root, GATE));
+  const packed = await pack(paths, sources);
+  const listed = (await rows(sources, output(paths))).filter(
+    (row) => only.length === 0 || only.some((prefix) => row.name.startsWith(prefix)),
+  );
+  const device = await engine(paths, packed, listed);
+  const convex = await reference(paths, listed);
+  return verdicts(listed, convex, device);
+};

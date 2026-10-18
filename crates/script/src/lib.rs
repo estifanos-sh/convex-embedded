@@ -2,6 +2,7 @@
 //! the core on every host: an application's modules as a [`Pack`] of bytecode, loaded once into a
 //! warm [`Engine`], and the engine half of the two-phase handler port ([`Port`]).
 
+mod budget;
 #[cfg(feature = "compile")]
 mod compile;
 mod contract;
@@ -9,6 +10,7 @@ mod engine;
 mod error;
 #[cfg(feature = "heap")]
 mod heap;
+mod native;
 mod pack;
 mod port;
 mod sys;
@@ -20,4 +22,4 @@ pub use contract::CURRENT_SCRIPT_CONTRACT_ID;
 pub use engine::{Engine, Memory};
 pub use error::ScriptError;
 pub use pack::Pack;
-pub use port::{Answer, Effect, Now, Outcome, Port, Run, RunId, Thrown};
+pub use port::{Answer, Effect, Kind, Now, Outcome, Port, Run, RunId, Thrown};

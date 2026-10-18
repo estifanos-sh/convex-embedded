@@ -183,7 +183,11 @@ unplace's target), and applies only where they hold, so no op lands by position 
   to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
   counts them (`runtime/meter.ts`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
   Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
-  Convex's refusal text (`lib/limit.ts`).
+  Convex's refusal text (`lib/limit.ts`). A run in the engine (`crates/script`) is held to
+  Convex's execution limit too (1 s a query or mutation, 1800 s an action), counted, never
+  timed: past the interrupt polls that match V8's work in that time (`budget.rs`) it ends,
+  `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text (`Function execution timed out
+  (maximum duration: 1s)`), and nothing it staged lands.
 - Widths: a writer is a namespace byte and a 16-byte author (17 bytes); a record is its writer
   and the replica's counter, and a scalar, list item or tree node its writer and the replica's
   clock (25 bytes each), with no ordinal or offset. A list item's or tree node's `_id` is its 25

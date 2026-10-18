@@ -1186,6 +1186,8 @@ JS_EXTERN void JS_SetHostPromiseRejectionTracker(JSRuntime *rt, JSHostPromiseRej
 /* return != 0 if the JS code needs to be interrupted */
 typedef int JSInterruptHandler(JSRuntime *rt, void *opaque);
 JS_EXTERN void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
+/* convex-embedded: the polls left before the next interrupt handler call */
+JS_EXTERN int JS_GetInterruptCounter(JSContext *ctx);
 /* if can_block is true, Atomics.wait() can be used */
 JS_EXTERN void JS_SetCanBlock(JSRuntime *rt, bool can_block);
 /* set the [IsHTMLDDA] internal slot */
@@ -1250,10 +1252,11 @@ JS_EXTERN int JS_EnqueueJob(JSContext *ctx, JSJobFunc *job_func,
 JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
 JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
 JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
-/* convex-embedded: ClearKeptObjects, which the host performs when a synchronous sequence of
-   executions (its jobs drained) completes: the targets a WeakRef was made with or dereferenced to
-   since are no longer kept alive by it. */
-JS_EXTERN void JS_ClearKeptObjects(JSRuntime *rt);
+/* convex-embedded: the context's continuation data, V8's ContinuationPreservedEmbedderData: a
+   promise job runs with the value the slot held when the job was made. Get answers a new
+   reference; Set keeps its own. */
+JS_EXTERN JSValue JS_GetContinuationData(JSContext *ctx);
+JS_EXTERN void JS_SetContinuationData(JSContext *ctx, JSValueConst value);
 
 /* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
 typedef struct JSSABTab {

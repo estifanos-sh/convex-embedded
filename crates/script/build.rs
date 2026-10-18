@@ -1,6 +1,7 @@
 //! Compiles the vendored QuickJS-ng amalgamation (`quickjs/`, the v0.17.0 release with
-//! `quickjs/convex-embedded.patch` applied: the await path, settled promises, resolving functions'
-//! shape and `WeakRef`'s kept objects) at the profile's own optimization level. Without the
+//! `quickjs/convex-embedded.patch` applied: V8's error texts and callee names, UTC, code generation
+//! refused, dynamic import refused, the interrupt counter, continuation data, the await path and
+//! resolving functions' shape) at the profile's own optimization level. Without the
 //! `compile` feature it is built without its parser: a shipped engine only reads the bytecode the
 //! pack compiler wrote.
 

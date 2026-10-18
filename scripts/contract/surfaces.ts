@@ -66,7 +66,7 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/worker/protocol.ts",
     "src/worker/identity.ts",
   ],
-  script: [],
+  script: ["src/device/engine.ts", "src/device/context/port.ts"],
 };
 // This script's own outputs; a surface that read them would derive an identity from itself.
 const GENERATED = /(^|\/)(_generated\/|contract\/generated\.d\.ts$|contract\.d\.ts$)/;

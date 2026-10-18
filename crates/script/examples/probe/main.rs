@@ -1,13 +1,17 @@
-//! The engine's probes against a stub core (`stub.rs`), one JSON line a measurement:
+//! The engine's probes against a stub core (`stub.rs`), over a device pack the bundler built
+//! (`packages/embedded/src/bundler/device.ts`), one JSON line a measurement:
 //!
 //!   probe cold <pack>        a fresh process's open, first query and first mutation, footprint
 //!   probe launch cold <pack> the same in a child, with exec-to-main time
 //!   probe bench <pack>       per-op micro operations and the text, items and page workloads
-//!   probe coverage <pack>    every coverage row's answer under QuickJS-ng
+//!   probe gate <pack>        the compatibility gate's runner: JSON lines in, JSON lines out
 //!   probe repeat <pack> <function> <count> <n>   one handler `count` times, for a profile
+//!   probe count <pack> <text|items|page> <ops>   a workload's setup, then `ops` of its operation,
+//!                            which an instruction counter runs twice to count one operation
 //!
-//! Built with `--features heap`, it counts the engine's allocations per op through the counting
-//! allocator (`crates/heap`), the stub's own subtracted.
+//! The bench's functions are the gate application's `bench` module
+//! (`crates/script/gate/convex/bench.ts`). Built with `--features heap`, it counts the engine's
+//! allocations per op through the counting allocator (`crates/heap`), the stub's own subtracted.
 #![expect(
     clippy::print_stdout,
     clippy::print_stderr,
@@ -18,6 +22,7 @@
     reason = "a measurement harness prints its report and casts its counts to report them"
 )]
 
+mod gate;
 mod memory;
 mod stub;
 
@@ -25,10 +30,11 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use script::{Engine, Now, Pack, Run, RunId};
+use script::{Engine, Kind, Now, Pack, Run, RunId};
+use storage::query::FieldPath;
 use value::{Object, Value};
 
-use crate::stub::Stub;
+use crate::stub::{Settled, Stub};
 
 #[cfg(feature = "heap")]
 #[global_allocator]
@@ -86,55 +92,98 @@ fn number(value: f64) -> Value {
     Value::Float64(value)
 }
 
-/// A harness's run: a fixed seed and clock unless a probe names its own.
-struct Harness {
-    engine: Engine,
-    stub: Stub,
+/// The clock and seed a run reads, unless the gate names its own.
+const WALL_MS: f64 = 1_792_238_400_000.0;
+const SEED: [u8; 16] = *b"sixteen seed bit";
+
+/// A harness's engine over its stub core.
+pub(crate) struct Harness {
+    pub(crate) engine: Engine,
+    pub(crate) stub: Stub,
     runs: u64,
-    now: Now,
-    seed: [u8; 16],
+    pub(crate) now: Now,
+    pub(crate) seed: [u8; 16],
 }
 
 impl Harness {
-    fn open(path: &Path) -> (Self, f64, f64) {
+    pub(crate) fn open(path: &Path) -> (Self, f64, f64) {
         let at = Instant::now();
         let bytes = std::fs::read(path).unwrap_or_else(|error| fail("read", &error.to_string()));
         let read = ms(at);
         let at = Instant::now();
         let pack = Pack::decode(bytes).unwrap_or_else(|error| fail("pack", &error.to_string()));
-        let engine = Engine::open(pack).unwrap_or_else(|error| fail("open", &error.to_string()));
+        let now = Now {
+            wall_ms: WALL_MS,
+            mono_ms: 0.0,
+        };
+        let engine =
+            Engine::open(pack, now, SEED).unwrap_or_else(|error| fail("open", &error.to_string()));
         let opened = ms(at);
+        let mut stub = Stub::new(WALL_MS);
+        stub.indexes.insert(
+            "cards.by_n".to_owned(),
+            vec![FieldPath::decode("n").unwrap_or_else(|refused| fail("index", &refused.0))],
+        );
         let harness = Self {
             engine,
-            stub: Stub::default(),
+            stub,
             runs: 0,
             now: Now {
-                wall_ms: 1_792_238_400_000.0,
+                wall_ms: WALL_MS,
                 mono_ms: 1234.5,
             },
-            seed: *b"sixteen seed bit",
+            seed: SEED,
         };
         (harness, read, opened)
     }
 
-    fn call(&mut self, function: &str, args: &[u8]) -> Result<Vec<u8>, String> {
+    /// Runs `function` until it settles or awaits an effect.
+    pub(crate) fn start(
+        &mut self,
+        function: &str,
+        kind: Kind,
+        args: &[u8],
+    ) -> Result<RunId, String> {
         self.runs += 1;
+        self.stub.paged = false;
+        let id = RunId(self.runs);
         let run = Run {
-            id: RunId(self.runs),
+            id,
             function,
+            kind,
             args,
             seed: self.seed,
             now: self.now,
         };
-        if let Err(error) = self.engine.run(&mut self.stub, run) {
-            return Err(error.to_string());
-        }
-        self.stub.take()
+        self.engine
+            .run(&mut self.stub, run)
+            .map_err(|error| error.to_string())?;
+        Ok(id)
     }
 
-    fn op(&mut self, function: &str, args: &Value) -> Vec<u8> {
+    /// Takes how `run` settled, if it has.
+    pub(crate) fn settled(&mut self, run: RunId) -> Option<Settled> {
+        let at = self
+            .stub
+            .settled
+            .iter()
+            .position(|(held, _)| *held == run)?;
+        Some(self.stub.settled.swap_remove(at).1)
+    }
+
+    fn call(&mut self, function: &str, kind: Kind, args: &[u8]) -> Result<Vec<u8>, String> {
+        let run = self.start(function, kind, args)?;
+        match self.settled(run) {
+            Some(Settled::Returned(value)) => Ok(value.encode()),
+            Some(Settled::Threw { name, message, .. }) => Err(format!("threw {name}: {message}")),
+            Some(Settled::Exceeded(message)) => Err(message),
+            None => Err("the run did not settle".to_owned()),
+        }
+    }
+
+    fn op(&mut self, function: &str, kind: Kind, args: &Value) -> Vec<u8> {
         let args = args.encode();
-        self.call(function, &args)
+        self.call(function, kind, &args)
             .unwrap_or_else(|error| fail(function, &error))
     }
 }
@@ -232,11 +281,16 @@ fn cold(path: &Path, main_at: u64) {
         harness.stub.insert("cards", card(n));
     }
     let at = Instant::now();
-    let page = harness.op("notes:page", &object(&[("limit", number(50.0))]));
+    let page = harness.op(
+        "bench:page",
+        Kind::Query,
+        &object(&[("limit", number(50.0))]),
+    );
     let query = ms(at);
     let at = Instant::now();
     harness.op(
-        "notes:type",
+        "bench:type",
+        Kind::Mutation,
         &object(&[("id", text(&note)), ("text", text("a"))]),
     );
     let mutation = ms(at);
@@ -263,51 +317,55 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() as f64 - 1.0) * p).round() as usize]
 }
 
-/// Per-op counts: allocations the engine made (the stub's subtracted), nanoseconds at p50 and
-/// p95, and the stub's own nanoseconds.
+/// Per-op counts: blocks and bytes the engine allocated (the stub's blocks subtracted),
+/// nanoseconds at p50 and p95, and the stub's own nanoseconds.
 struct Counted {
     ns: Vec<f64>,
     stub_ns: f64,
     allocations: f64,
+    bytes: f64,
 }
 
 #[cfg(feature = "heap")]
-fn allocations() -> u64 {
-    HEAP.thread().blocks
+fn allocations() -> (u64, u64) {
+    let thread = HEAP.thread();
+    (thread.blocks, thread.allocated)
 }
 
 #[cfg(not(feature = "heap"))]
-fn allocations() -> u64 {
-    0
+fn allocations() -> (u64, u64) {
+    (0, 0)
 }
 
 fn measure(
     harness: &mut Harness,
     ops: usize,
-    mut args: impl FnMut(usize) -> (&'static str, Value),
+    mut args: impl FnMut(usize) -> (&'static str, Kind, Value),
 ) -> Counted {
-    let prepared: Vec<(&str, Vec<u8>)> = (0..ops)
+    let prepared: Vec<(&str, Kind, Vec<u8>)> = (0..ops)
         .map(|at| {
-            let (function, value) = args(at);
-            (function, value.encode())
+            let (function, kind, value) = args(at);
+            (function, kind, value.encode())
         })
         .collect();
     let mut ns = Vec::with_capacity(ops);
     harness.stub.spent = std::time::Duration::ZERO;
     harness.stub.allocated = 0;
     let before = allocations();
-    for (function, bytes) in &prepared {
+    for (function, kind, bytes) in &prepared {
         let at = Instant::now();
-        if let Err(error) = harness.call(function, bytes) {
+        if let Err(error) = harness.call(function, *kind, bytes) {
             fail(function, &error);
         }
         ns.push(at.elapsed().as_nanos() as f64);
     }
-    let made = allocations() - before - harness.stub.allocated;
+    let after = allocations();
+    let made = after.0 - before.0 - harness.stub.allocated;
     ns.sort_by(f64::total_cmp);
     Counted {
         stub_ns: harness.stub.spent.as_nanos() as f64 / ops as f64,
         allocations: made as f64 / ops as f64,
+        bytes: (after.1 - before.1) as f64 / ops as f64,
         ns,
     }
 }
@@ -321,6 +379,7 @@ fn report(kind: &str, name: &str, size: usize, counted: &Counted) {
         ("p95", format!("{:.1}", percentile(&counted.ns, 0.95))),
         ("stub", format!("{:.1}", counted.stub_ns)),
         ("allocations", format!("{:.2}", counted.allocations)),
+        ("bytes", format!("{:.0}", counted.bytes)),
     ]);
 }
 
@@ -330,16 +389,26 @@ fn micro(harness: &mut Harness) {
                 size: usize,
                 ops: usize,
                 function: &'static str,
+                kind: Kind,
                 args: Value| {
-        measure(harness, ops / 10 + 5, |_| (function, args.clone()));
-        let counted = measure(harness, ops, |_| (function, args.clone()));
+        measure(harness, ops / 10 + 5, |_| (function, kind, args.clone()));
+        let counted = measure(harness, ops, |_| (function, kind, args.clone()));
         report("micro", name, size, &counted);
     };
-    each(harness, "empty", 0, 3000, "micro:empty", object(&[]));
+    each(
+        harness,
+        "empty",
+        0,
+        3000,
+        "bench:empty",
+        Kind::Query,
+        object(&[]),
+    );
     for size in [0usize, 100, 4096, 114_688] {
         let id = harness.stub.insert("micro", object(&[("v", object(&[]))]));
         harness.op(
-            "micro:write",
+            "bench:write",
+            Kind::Mutation,
             &object(&[("id", text(&id)), ("size", number(size as f64))]),
         );
         let ops = if size > 10_000 { 300 } else { 3000 };
@@ -348,7 +417,8 @@ fn micro(harness: &mut Harness) {
             "read",
             size,
             ops,
-            "micro:read",
+            "bench:read",
+            Kind::Query,
             object(&[("id", text(&id))]),
         );
         each(
@@ -356,7 +426,8 @@ fn micro(harness: &mut Harness) {
             "write",
             size,
             ops,
-            "micro:write",
+            "bench:write",
+            Kind::Mutation,
             object(&[("id", text(&id)), ("size", number(size as f64))]),
         );
     }
@@ -366,7 +437,8 @@ fn micro(harness: &mut Harness) {
             "awaits",
             awaits,
             3000,
-            "micro:awaits",
+            "bench:awaits",
+            Kind::Query,
             object(&[("n", number(awaits as f64))]),
         );
     }
@@ -377,26 +449,29 @@ fn micro(harness: &mut Harness) {
             "reads",
             reads,
             3000,
-            "micro:reads",
+            "bench:reads",
+            Kind::Query,
             object(&[("id", text(&id)), ("n", number(reads as f64))]),
         );
+    }
+}
+
+fn id_of(bytes: &[u8]) -> String {
+    match Value::decode(bytes) {
+        Ok(Value::String(id)) => id,
+        _ => fail("bench:create", "no id"),
     }
 }
 
 fn workloads(harness: &mut Harness, sizes: [usize; 3]) {
     let [keystrokes, items, pages] = sizes;
     let letters = b"abcdefghijklmnopqrstuvwxyz";
-    let note = Value::decode(&harness.op("notes:create", &object(&[])))
-        .ok()
-        .and_then(|value| match value {
-            Value::String(id) => Some(id),
-            _ => None,
-        })
-        .unwrap_or_else(|| fail("notes:create", "no id"));
+    let note = id_of(&harness.op("bench:create", Kind::Mutation, &object(&[])));
     let counted = measure(harness, keystrokes, |at| {
         let letter = char::from(letters[at % 26]).to_string();
         (
-            "notes:type",
+            "bench:type",
+            Kind::Mutation,
             object(&[("id", text(&note)), ("text", text(&letter))]),
         )
     });
@@ -410,16 +485,11 @@ fn workloads(harness: &mut Harness, sizes: [usize; 3]) {
     );
     line(&memory_fields("after-text"));
 
-    let list = Value::decode(&harness.op("notes:create", &object(&[])))
-        .ok()
-        .and_then(|value| match value {
-            Value::String(id) => Some(id),
-            _ => None,
-        })
-        .unwrap_or_else(|| fail("notes:create", "no id"));
+    let list = id_of(&harness.op("bench:create", Kind::Mutation, &object(&[])));
     let counted = measure(harness, items, |n| {
         (
-            "notes:append",
+            "bench:append",
+            Kind::Mutation,
             object(&[("id", text(&list)), ("n", number(n as f64))]),
         )
     });
@@ -427,13 +497,21 @@ fn workloads(harness: &mut Harness, sizes: [usize; 3]) {
     line(&memory_fields("after-items"));
 
     for n in 0..50 {
-        harness.op("notes:seed", &card(n));
+        harness.op("bench:seed", Kind::Mutation, &card(n));
     }
     let counted = measure(harness, pages, |_| {
-        ("notes:page", object(&[("limit", number(50.0))]))
+        (
+            "bench:page",
+            Kind::Query,
+            object(&[("limit", number(50.0))]),
+        )
     });
     report("workload", "page", pages, &counted);
-    let page = harness.op("notes:page", &object(&[("limit", number(50.0))]));
+    let page = harness.op(
+        "bench:page",
+        Kind::Query,
+        &object(&[("limit", number(50.0))]),
+    );
     line(&[
         ("kind", quote("checks")),
         ("text", text_ok.to_string()),
@@ -453,59 +531,6 @@ fn bench(path: &Path, sizes: [usize; 3]) {
     workloads(&mut harness, sizes);
 }
 
-/// Every coverage row's answer under QuickJS-ng, as `probes/node.mjs` prints V8's.
-fn coverage(path: &Path) {
-    let (mut harness, _, _) = Harness::open(path);
-    let Ok(Value::Array(rows)) = Value::decode(&harness.op("meta:rows", &object(&[]))) else {
-        fail("meta:rows", "no rows");
-    };
-    let clock = object(&[
-        ("wall", number(harness.now.wall_ms)),
-        ("mono", number(harness.now.mono_ms)),
-    ]);
-    for row in rows {
-        let Value::Object(row) = row else { continue };
-        let field = |name: &str| match row.get(name) {
-            Some(Value::String(value)) => value.clone(),
-            _ => String::new(),
-        };
-        let name = field("name");
-        let function = format!("probe:{name}");
-        let mut args = clock.clone();
-        if name.starts_with("Math.random") {
-            let first = harness.call(&function, &args.encode());
-            if let (Ok(bytes), Value::Object(fields)) = (first, &mut args) {
-                if let Ok(Value::String(draws)) = Value::decode(&bytes) {
-                    fields.insert("draws", Value::String(unquote(&draws)));
-                }
-            }
-        }
-        let answer = match harness.call(&function, &args.encode()) {
-            Ok(bytes) => match Value::decode(&bytes) {
-                Ok(Value::String(answer)) => answer,
-                other => format!("{other:?}"),
-            },
-            Err(thrown) => thrown,
-        };
-        line(&[
-            ("group", quote(&field("group"))),
-            ("name", quote(&name)),
-            ("expect", quote(&field("expect"))),
-            ("plan", quote(&field("plan"))),
-            ("answer", quote(&answer)),
-        ]);
-    }
-}
-
-/// The JSON string literal `answer` wraps, unwrapped: a draw list carries no escapes.
-fn unquote(answer: &str) -> String {
-    answer
-        .strip_prefix('"')
-        .and_then(|inner| inner.strip_suffix('"'))
-        .unwrap_or(answer)
-        .to_owned()
-}
-
 /// One handler run `count` times with `{ id, n }`, `id` a stored row: the profile of one op.
 fn repeat(path: &Path, function: &str, count: usize, n: f64) {
     let (mut harness, _, _) = Harness::open(path);
@@ -513,7 +538,7 @@ fn repeat(path: &Path, function: &str, count: usize, n: f64) {
     let args = object(&[("id", text(&id)), ("n", number(n))]).encode();
     let at = Instant::now();
     for _ in 0..count {
-        if let Err(error) = harness.call(function, &args) {
+        if let Err(error) = harness.call(function, Kind::Query, &args) {
             fail(function, &error);
         }
     }
@@ -525,6 +550,40 @@ fn repeat(path: &Path, function: &str, count: usize, n: f64) {
             format!("{:.1}", at.elapsed().as_nanos() as f64 / count as f64),
         ),
     ]);
+}
+
+/// A workload's setup and then `ops` of its operation, with nothing timed or printed between, for
+/// an instruction counter (callgrind) to count: two runs' difference over their ops' difference is
+/// one operation's instructions.
+fn count(path: &Path, workload: &str, ops: usize) {
+    let (mut harness, _, _) = Harness::open(path);
+    let letters = b"abcdefghijklmnopqrstuvwxyz";
+    let note = id_of(&harness.op("bench:create", Kind::Mutation, &object(&[])));
+    for n in 0..50 {
+        harness.op("bench:seed", Kind::Mutation, &card(n));
+    }
+    for at in 0..ops {
+        match workload {
+            "text" => harness.op(
+                "bench:type",
+                Kind::Mutation,
+                &object(&[
+                    ("id", text(&note)),
+                    ("text", text(&char::from(letters[at % 26]).to_string())),
+                ]),
+            ),
+            "items" => harness.op(
+                "bench:append",
+                Kind::Mutation,
+                &object(&[("id", text(&note)), ("n", number(at as f64))]),
+            ),
+            _ => harness.op(
+                "bench:page",
+                Kind::Query,
+                &object(&[("limit", number(50.0))]),
+            ),
+        };
+    }
 }
 
 fn main() {
@@ -541,15 +600,16 @@ fn main() {
         "cold" => cold(path, main_at),
         "launch" => launch(&args),
         "bench" => bench(path, [n(3, 2000), n(4, 4096), n(5, 200)]),
-        "coverage" => coverage(path),
+        "gate" => gate::serve(path),
+        "count" => count(path, args.get(3).map_or("text", String::as_str), n(4, 0)),
         "repeat" => repeat(
             path,
-            args.get(3).map_or("micro:empty", String::as_str),
+            args.get(3).map_or("bench:empty", String::as_str),
             n(4, 10_000),
             n(5, 0) as f64,
         ),
         _ => {
-            eprintln!("usage: probe <cold|launch|bench|coverage> <pack> ...");
+            eprintln!("usage: probe <cold|launch|bench|gate|repeat> <pack> ...");
             std::process::exit(64);
         }
     }

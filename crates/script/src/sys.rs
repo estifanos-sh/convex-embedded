@@ -30,15 +30,15 @@ pub(crate) const JS_TAG_SHORT_BIG_INT: i64 = 7;
 pub(crate) const JS_TAG_FLOAT64: i64 = 8;
 
 pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE: c_int = 0b011;
+pub(crate) const JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE: c_int = 0b111;
 pub(crate) const JS_GPN_STRING_MASK: c_int = 1;
 pub(crate) const JS_GPN_ENUM_ONLY: c_int = 1 << 4;
 pub(crate) const JS_CFUNC_GENERIC: c_int = 0;
+pub(crate) const JS_CFUNC_GENERIC_MAGIC: c_int = 1;
 pub(crate) const JS_CFUNC_CONSTRUCTOR_OR_FUNC: c_int = 4;
 pub(crate) const JS_READ_OBJ_BYTECODE: c_int = 1;
 #[cfg(feature = "compile")]
 pub(crate) const JS_WRITE_OBJ_BYTECODE: c_int = 1;
-#[cfg(feature = "compile")]
-pub(crate) const JS_WRITE_OBJ_STRIP_SOURCE: c_int = 1 << 4;
 #[cfg(feature = "compile")]
 pub(crate) const JS_EVAL_TYPE_MODULE: c_int = 1;
 #[cfg(feature = "compile")]
@@ -120,6 +120,10 @@ impl JSValue {
         self.tag == JS_TAG_UNDEFINED
     }
 
+    pub(crate) fn is_string(self) -> bool {
+        self.tag == JS_TAG_STRING || self.tag == JS_TAG_STRING_ROPE
+    }
+
     pub(crate) fn int32(self) -> i32 {
         // SAFETY: read only for a value tagged as an integer, a boolean or a short bigint, each of
         // which QuickJS writes as `int32`; any 32-bit pattern is a valid `i32`.
@@ -169,10 +173,41 @@ pub(crate) struct JSMemoryUsage {
 
 pub(crate) type JSCFunction =
     unsafe extern "C" fn(*mut JSContext, JSValue, c_int, *mut JSValue) -> JSValue;
+pub(crate) type JSCFunctionMagic =
+    unsafe extern "C" fn(*mut JSContext, JSValue, c_int, *mut JSValue, c_int) -> JSValue;
+pub(crate) type JSInterruptHandler = unsafe extern "C" fn(*mut JSRuntime, *mut c_void) -> c_int;
+pub(crate) type JSHostPromiseRejectionTracker =
+    unsafe extern "C" fn(*mut JSContext, JSValue, JSValue, bool, *mut c_void);
 pub(crate) type JSModuleLoader =
     unsafe extern "C" fn(*mut JSContext, *const c_char, *mut c_void) -> *mut JSModuleDef;
 pub(crate) type JSModuleNormalize =
     unsafe extern "C" fn(*mut JSContext, *const c_char, *const c_char, *mut c_void) -> *mut c_char;
+pub(crate) type JSClassID = u32;
+pub(crate) type JSClassFinalizer = unsafe extern "C" fn(*mut JSRuntime, JSValue);
+
+/// `JSClassDef`: a class's name and finalizer; the engine's classes set no other hook.
+#[repr(C)]
+pub(crate) struct JSClassDef {
+    pub(crate) class_name: *const c_char,
+    pub(crate) finalizer: Option<JSClassFinalizer>,
+    pub(crate) gc_mark: *const c_void,
+    pub(crate) call: *const c_void,
+    pub(crate) exotic: *const c_void,
+}
+
+unsafe extern "C" {
+    pub(crate) fn JS_GetRuntime(ctx: *mut JSContext) -> *mut JSRuntime;
+    pub(crate) fn JS_NewClassID(rt: *mut JSRuntime, pclass_id: *mut JSClassID) -> JSClassID;
+    pub(crate) fn JS_NewClass(
+        rt: *mut JSRuntime,
+        class_id: JSClassID,
+        class_def: *const JSClassDef,
+    ) -> c_int;
+    pub(crate) fn JS_NewObjectClass(ctx: *mut JSContext, class_id: JSClassID) -> JSValue;
+    pub(crate) fn JS_SetOpaque(obj: JSValue, opaque: *mut c_void) -> c_int;
+    pub(crate) fn JS_GetOpaque(obj: JSValue, class_id: JSClassID) -> *mut c_void;
+    pub(crate) fn JS_GetAnyOpaque(obj: JSValue, class_id: *mut JSClassID) -> *mut c_void;
+}
 
 unsafe extern "C" {
     #[cfg(any(not(feature = "heap"), feature = "compile"))]
@@ -193,7 +228,17 @@ unsafe extern "C" {
         opaque: *mut c_void,
     );
     pub(crate) fn JS_ExecutePendingJob(rt: *mut JSRuntime, pctx: *mut *mut JSContext) -> c_int;
-    pub(crate) fn JS_ClearKeptObjects(rt: *mut JSRuntime);
+    pub(crate) fn JS_SetInterruptHandler(
+        rt: *mut JSRuntime,
+        cb: Option<JSInterruptHandler>,
+        opaque: *mut c_void,
+    );
+    pub(crate) fn JS_GetInterruptCounter(ctx: *mut JSContext) -> c_int;
+    pub(crate) fn JS_SetHostPromiseRejectionTracker(
+        rt: *mut JSRuntime,
+        cb: Option<JSHostPromiseRejectionTracker>,
+        opaque: *mut c_void,
+    );
     #[cfg(feature = "compile")]
     pub(crate) fn JS_GetVersion() -> *const c_char;
 
@@ -202,6 +247,7 @@ unsafe extern "C" {
     pub(crate) fn JS_NewContext(rt: *mut JSRuntime) -> *mut JSContext;
     pub(crate) fn JS_FreeContext(ctx: *mut JSContext);
     pub(crate) fn JS_AddIntrinsicBaseObjects(ctx: *mut JSContext) -> c_int;
+    pub(crate) fn JS_AddIntrinsicEval(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicDate(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicRegExp(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicJSON(ctx: *mut JSContext) -> c_int;
@@ -209,7 +255,6 @@ unsafe extern "C" {
     pub(crate) fn JS_AddIntrinsicMapSet(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicTypedArrays(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicPromise(ctx: *mut JSContext) -> c_int;
-    pub(crate) fn JS_AddIntrinsicWeakRef(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicDOMException(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_AddIntrinsicAToB(ctx: *mut JSContext) -> c_int;
     pub(crate) fn JS_SetContextOpaque(ctx: *mut JSContext, opaque: *mut c_void);
@@ -219,6 +264,15 @@ unsafe extern "C" {
     pub(crate) fn JS_DupValue(ctx: *mut JSContext, v: JSValue) -> JSValue;
     pub(crate) fn JS_NewAtomLen(ctx: *mut JSContext, s: *const c_char, len: usize) -> JSAtom;
     pub(crate) fn JS_FreeAtom(ctx: *mut JSContext, atom: JSAtom);
+    pub(crate) fn JS_NewAtom(ctx: *mut JSContext, s: *const c_char) -> JSAtom;
+    pub(crate) fn JS_DeleteProperty(
+        ctx: *mut JSContext,
+        obj: JSValue,
+        prop: JSAtom,
+        flags: c_int,
+    ) -> c_int;
+    pub(crate) fn JS_IsError(v: JSValue) -> bool;
+    pub(crate) fn JS_IsProxy(v: JSValue) -> bool;
     pub(crate) fn JS_AtomToCStringLen(
         ctx: *mut JSContext,
         plen: *mut usize,
@@ -235,6 +289,8 @@ unsafe extern "C" {
     pub(crate) fn JS_NewBigInt64(ctx: *mut JSContext, v: i64) -> JSValue;
     pub(crate) fn JS_ToBigInt64(ctx: *mut JSContext, out: *mut i64, v: JSValue) -> c_int;
     pub(crate) fn JS_ToInt32(ctx: *mut JSContext, out: *mut i32, v: JSValue) -> c_int;
+    pub(crate) fn JS_ToFloat64(ctx: *mut JSContext, out: *mut f64, v: JSValue) -> c_int;
+    pub(crate) fn JS_ToBool(ctx: *mut JSContext, v: JSValue) -> c_int;
     pub(crate) fn JS_NewObject(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_NewObjectFrom(
         ctx: *mut JSContext,
@@ -253,6 +309,15 @@ unsafe extern "C" {
         -> JSValue;
     pub(crate) fn JS_GetArrayBuffer(ctx: *mut JSContext, size: *mut usize, v: JSValue) -> *mut u8;
     pub(crate) fn JS_IsArrayBuffer(v: JSValue) -> bool;
+    pub(crate) fn JS_GetTypedArrayType(v: JSValue) -> c_int;
+    pub(crate) fn JS_GetTypedArrayBuffer(
+        ctx: *mut JSContext,
+        v: JSValue,
+        byte_offset: *mut usize,
+        byte_length: *mut usize,
+        bytes_per_element: *mut usize,
+    ) -> JSValue;
+    pub(crate) fn JS_NewUint8ArrayCopy(ctx: *mut JSContext, buf: *const u8, len: usize) -> JSValue;
     pub(crate) fn JS_IsArray(v: JSValue) -> bool;
     pub(crate) fn JS_IsFunction(ctx: *mut JSContext, v: JSValue) -> bool;
     pub(crate) fn JS_IsPromise(v: JSValue) -> bool;
@@ -303,12 +368,38 @@ unsafe extern "C" {
         argv: *const JSValue,
     ) -> JSValue;
     pub(crate) fn JS_Throw(ctx: *mut JSContext, v: JSValue) -> JSValue;
+    pub(crate) fn JS_ThrowTypeError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
+    pub(crate) fn JS_ThrowRangeError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
+    #[cfg(feature = "compile")]
+    pub(crate) fn JS_ThrowReferenceError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
+    pub(crate) fn JS_ThrowPlainError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
+    pub(crate) fn JS_ThrowDOMException(
+        ctx: *mut JSContext,
+        name: *const c_char,
+        fmt: *const c_char,
+        ...
+    ) -> JSValue;
     pub(crate) fn JS_GetException(ctx: *mut JSContext) -> JSValue;
+    pub(crate) fn JS_SetUncatchableError(ctx: *mut JSContext, v: JSValue);
+    pub(crate) fn JS_ThrowInternalError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
+    /// `realloc_func` is a `JSReallocArrayBufferDataFunc`, or null for memory QuickJS must not
+    /// manage.
+    pub(crate) fn JS_NewArrayBuffer(
+        ctx: *mut JSContext,
+        buf: *mut u8,
+        len: usize,
+        max_len: usize,
+        realloc_func: *const c_void,
+        opaque: *mut c_void,
+        is_shared: bool,
+    ) -> JSValue;
+    pub(crate) fn JS_DetachArrayBuffer(ctx: *mut JSContext, v: JSValue);
     pub(crate) fn JS_NewError(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_NewPromiseCapability(ctx: *mut JSContext, funcs: *mut JSValue) -> JSValue;
-    pub(crate) fn JS_NewSettledPromise(ctx: *mut JSContext, reject: bool, v: JSValue) -> JSValue;
     pub(crate) fn JS_PromiseState(ctx: *mut JSContext, v: JSValue) -> c_int;
     pub(crate) fn JS_PromiseResult(ctx: *mut JSContext, v: JSValue) -> JSValue;
+    pub(crate) fn JS_GetContinuationData(ctx: *mut JSContext) -> JSValue;
+    pub(crate) fn JS_SetContinuationData(ctx: *mut JSContext, value: JSValue);
     pub(crate) fn JS_ReadObject(
         ctx: *mut JSContext,
         buf: *const u8,
