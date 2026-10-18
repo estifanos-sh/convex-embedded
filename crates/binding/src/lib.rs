@@ -28,11 +28,11 @@ impl From<Refusal> for Failure {
     }
 }
 
-/// Whether a call reaches the store directly or the replication client's input queue.
+/// Whether a call reaches the store directly or the owning host's core pipe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Store,
-    Remote,
+    Core,
 }
 
 /// How the call `request` encodes is answered; `None` when it names no operation.

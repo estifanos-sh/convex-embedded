@@ -160,7 +160,7 @@ pub unsafe extern "C" fn cem_call(
     len: usize,
     context: *mut c_void,
     settle: CemSettle,
-) -> bool {
+) {
     // SAFETY: this exported function's contract requires `bytes` to describe `len` initialized
     // bytes for this synchronous call, and the input queue copies them.
     let request = unsafe { borrowed(bytes, len) };
@@ -174,7 +174,6 @@ pub unsafe extern "C" fn cem_call(
         Err(error) => answer.send(binding::Reply::failed(binding::Failure(error.marker()))),
     }))
     .ok();
-    true
 }
 
 /// Hand the replication driver one UTF-8 frame of `socket`, waiting until it took it on its credit,

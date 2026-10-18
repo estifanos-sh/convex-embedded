@@ -9,7 +9,7 @@ mod answer;
 mod clock;
 mod ffi;
 mod host;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", feature = "abi"))]
 /// cbindgen:ignore
 mod jni;
 mod once;
@@ -85,12 +85,12 @@ pub(crate) fn export_file(handle: u64, key: &str, path: &str) -> BridgeResult<bo
     host::read(handle)?.export(key, path)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", feature = "abi"))]
 pub(crate) fn file_body(handle: u64, key: &str) -> BridgeResult<Option<host::Body>> {
     host::read(handle)?.body(key)
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", feature = "abi"))]
 pub(crate) fn file_chunks(
     handle: u64,
     body: host::Body,

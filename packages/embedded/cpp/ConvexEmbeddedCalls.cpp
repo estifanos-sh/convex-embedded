@@ -85,8 +85,6 @@ void ConvexEmbeddedCallsInstall(void *runtimePointer, const void *targetPointer)
   if (!binding) throw jsi::JSError(runtime, "the runtime has no scheduler to settle calls through");
   auto invoker = std::make_shared<react::RuntimeSchedulerCallInvoker>(
       binding->getRuntimeScheduler());
-  // A call the library does not take, a remote call, which blocks, answers `undefined` for the
-  // module's queue to run.
   target.setProperty(
       runtime, "call",
       jsi::Function::createFromHostFunction(
@@ -97,9 +95,7 @@ void ConvexEmbeddedCallsInstall(void *runtimePointer, const void *targetPointer)
             auto [bytes, length] = convex_embedded::viewed(runtime, args[1]);
             auto pending = std::make_unique<Pending>(Pending{invoker, std::nullopt});
             jsi::Value value = promise(runtime, *pending);
-            if (!cem_call(handle, bytes, length, pending.get(), settle)) {
-              return jsi::Value::undefined();
-            }
+            cem_call(handle, bytes, length, pending.get(), settle);
             pending.release();
             return value;
           }));

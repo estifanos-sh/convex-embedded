@@ -505,7 +505,6 @@ export const BINDING_DECLARATION = {
       },
     },
     // A call's `id` is what `remote.answer` names.
-    HostRequest: { fields: { id: "u32", call: "bytes" } },
     // The host reads the bytes it POSTs a chunk at a time, `file.chunk` of `content`.
     Upload: {
       fields: { content: "i64", size: "i64", contentType: "str?", uploadUrl: "str" },
@@ -698,35 +697,7 @@ export const BINDING_DECLARATION = {
       returns: "ScheduledJob?",
     },
     "fence.write": { args: { floor: "str?" }, returns: "str" },
-    "remote.start": { mode: "remote", args: { options: "RemoteOptions" } },
-    "remote.close": { mode: "remote" },
-    "remote.pull": { mode: "remote", args: { localProgress: "bool" }, returns: "Tick" },
-    "remote.identity": { mode: "remote", returns: "RemoteIdentity" },
-    "remote.scopeWrite": { mode: "remote", args: { scope: "Scope" } },
-    "remote.next": { mode: "remote", returns: "HostRequest[]" },
-    "remote.answer": { mode: "remote", args: { id: "u32", reply: "bytes" } },
-    // Queues the frame of `socket` as it is called and answers once the driver took it, on the
-    // credit it granted: `false` once it ended.
-    "remote.frame": { mode: "remote", args: { socket: "u32", message: "str" }, returns: "bool" },
-    "remote.closed": { mode: "remote", args: { socket: "u32", reason: "str" } },
-    // The host's reconnect clock fired.
-    "remote.retry": { mode: "remote" },
-    "remote.network": { mode: "remote", args: { online: "bool" } },
-  },
-  host: {
-    auth: { args: { forceRefreshToken: "bool" }, returns: "str?" },
-    // What the actor's turns did since the host's last answer, as one tick.
-    notify: { args: { tick: "Tick" } },
-    connect: { args: { socket: "u32", url: "str", convexClientHeader: "str" } },
-    send: { args: { socket: "u32", message: "str" } },
-    close: { args: { socket: "u32" } },
-    upload: { args: { upload: "Upload" }, returns: "UploadReply" },
-    // The host appends the response body to `stage` and answers the HTTP status.
-    download: { args: { url: "str", stage: "i64", chunk: "u32" }, returns: "u32" },
-    // A wait on the reconnect clock began: arm it, unless it is armed, and answer `remote.retry`
-    // when it fires.
-    backoff: {},
-    // Everything that failed has succeeded since the clock last fired: its failures start over.
-    synced: {},
+    "core.give": { mode: "core", args: { inputs: "bytes" } },
+    "core.next": { mode: "core", returns: "bytes?" },
   },
 } as const;

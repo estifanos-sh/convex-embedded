@@ -4,13 +4,13 @@ use std::sync::{
     mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError,
 };
 
-use binding::{CoreAnswer, CoreInput, Failure, Mode, RemoteOptions, Reply, Settle, Tick};
+use binding::{Failure, Mode, Reply, Settle};
 use device::Core;
 
 pub(crate) use crate::answer::Answer;
 use crate::clock::Clock;
 use crate::once::Once;
-use crate::runner::{closed, unexpected, Event, Runner};
+use crate::runner::{closed, Event, Runner};
 use crate::{BridgeError, BridgeResult};
 
 #[derive(Clone, Copy)]
@@ -63,21 +63,6 @@ impl StoreHost {
         self.inbox.send(event).map_err(|_| closed())
     }
 
-    fn input(&self, input: CoreInput, answer: Settle<CoreAnswer>) {
-        self.send(Event::Input {
-            input,
-            answer: Some(Once::new(answer, || Err(closed()))),
-        })
-        .ok();
-    }
-
-    fn give(&self, input: CoreInput, settle: Settle<()>) {
-        settle(self.send(Event::Input {
-            input,
-            answer: None,
-        }));
-    }
-
     pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
         let (sent, answer) = mpsc::sync_channel(1);
         self.post(
@@ -91,7 +76,7 @@ impl StoreHost {
 
     pub(crate) fn post(&self, request: &[u8], answer: Answer) {
         match binding::route(request) {
-            Some(Mode::Remote) => match binding::RemoteCall::decode(request) {
+            Some(Mode::Core) => match binding::CoreCall::decode(request) {
                 Ok(call) => call.answer(self, Box::new(move |reply| answer.send(reply.join()))),
                 Err(refusal) => answer.send(Reply::refused(refusal)),
             },
@@ -218,15 +203,7 @@ impl StoreHost {
         let Some(thread) = lock(&self.thread).take() else {
             return Ok(());
         };
-        let (stopped, stop) = mpsc::sync_channel(1);
-        binding::Remote::remote_close(
-            self,
-            Box::new(move |result| {
-                stopped.send(result).ok();
-            }),
-        );
-        let remote = stop.recv().unwrap_or_else(|_| Err(closed()));
-        let (sent, answer) = mpsc::sync_channel(1);
+        let (sent, answered) = mpsc::sync_channel(1);
         self.send(Event::Close(Once::new(
             Box::new(move |result| {
                 sent.send(result).ok();
@@ -234,93 +211,25 @@ impl StoreHost {
             || Err(closed()),
         )))
         .ok();
-        let closed = answer.recv().unwrap_or_else(|_| Err(closed()));
+        let result = answered.recv().unwrap_or_else(|_| Err(closed()));
         thread.join().ok();
-        closed.and(remote).map_err(host_error)
+        result.map_err(host_error)
     }
 }
 
-impl binding::Remote for StoreHost {
-    fn remote_start(&self, options: RemoteOptions, settle: Settle<()>) {
-        self.input(CoreInput::Start { call: 0, options }, done(settle));
-    }
-
-    fn remote_close(&self, settle: Settle<()>) {
-        self.input(CoreInput::Stop { call: 0 }, done(settle));
-    }
-
-    fn remote_pull(&self, local_progress: bool, settle: Settle<Tick>) {
-        self.input(
-            CoreInput::Pull {
-                call: 0,
-                local_progress,
-            },
-            Box::new(move |answer| {
-                settle(match answer {
-                    Ok(CoreAnswer::Tick { tick }) => Ok(tick),
-                    Ok(_) => Err(unexpected()),
-                    Err(failure) => Err(failure),
-                });
-            }),
-        );
-    }
-
-    fn remote_identity(&self, settle: Settle<binding::RemoteIdentity>) {
-        self.input(
-            CoreInput::Identity { call: 0 },
-            Box::new(move |answer| {
-                settle(match answer {
-                    Ok(CoreAnswer::Identity { identity }) => Ok(identity),
-                    Ok(_) => Err(unexpected()),
-                    Err(failure) => Err(failure),
-                });
-            }),
-        );
-    }
-
-    fn remote_scope_write(&self, scope: binding::Scope, settle: Settle<()>) {
-        self.input(CoreInput::Scope { call: 0, scope }, done(settle));
-    }
-
-    fn remote_next(&self, settle: Settle<Vec<binding::HostRequest>>) {
-        self.send(Event::Next(Once::new(settle, || Err(closed()))))
-            .ok();
-    }
-
-    fn remote_answer(&self, id: u32, bytes: Vec<u8>, settle: Settle<()>) {
-        settle(self.send(Event::Reply { id, bytes }));
-    }
-
-    fn remote_frame(&self, socket: u32, text: String, settle: Settle<bool>) {
-        self.send(Event::Frame {
-            socket,
-            text,
-            taken: Once::new(Box::new(move |taken| settle(Ok(taken))), || false),
+impl binding::CorePort for StoreHost {
+    fn core_give(&self, inputs: Vec<u8>, settle: Settle<()>) {
+        self.send(Event::Give {
+            inputs,
+            answer: Once::new(settle, || Err(closed())),
         })
         .ok();
     }
 
-    fn remote_closed(&self, socket: u32, reason: String, settle: Settle<()>) {
-        self.give(CoreInput::Closed { socket, reason }, settle);
+    fn core_next(&self, settle: Settle<Option<Vec<u8>>>) {
+        self.send(Event::Next(Once::new(settle, || Err(closed()))))
+            .ok();
     }
-
-    fn remote_retry(&self, settle: Settle<()>) {
-        self.give(CoreInput::Retry, settle);
-    }
-
-    fn remote_network(&self, online: bool, settle: Settle<()>) {
-        self.give(CoreInput::Network { online }, settle);
-    }
-}
-
-fn done(settle: Settle<()>) -> Settle<CoreAnswer> {
-    Box::new(move |answer| {
-        settle(match answer {
-            Ok(CoreAnswer::Done) => Ok(()),
-            Ok(_) => Err(unexpected()),
-            Err(failure) => Err(failure),
-        });
-    })
 }
 
 #[cold]

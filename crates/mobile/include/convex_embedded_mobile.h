@@ -51,7 +51,7 @@ uint64_t cem_open_path(const char *path,
 
 struct CemBuffer cem_request(uint64_t handle, const uint8_t *bytes, uintptr_t len);
 
-bool cem_call(uint64_t handle,
+void cem_call(uint64_t handle,
               const uint8_t *bytes,
               uintptr_t len,
               void *context,

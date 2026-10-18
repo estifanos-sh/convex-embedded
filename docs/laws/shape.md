@@ -19,8 +19,8 @@ Ports are interfaces; adapters are classes that `implements` them (Rust: `trait`
 `StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the
 receiver table every artifact answers, which one generated `CallBinding` (`src/storage/call.ts`)
 reaches on every host by encoding each call into the request its host's `Transport` carries (the
-Node addon's and the browser module's `call`, `AddonTransport`; the mobile bridge's `call(handle,
-request)`, `ExpoTransport`), never as a hand-maintained command table per transport. What the table
+Node addon's and the browser module's `call`, `Loop`; the mobile bridge's `call(handle,
+request)`, `ExpoLoop`), never as a hand-maintained command table per transport. What the table
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
 `finish`, and `mark` and `rewind` for a nested call; `crates/storage/src/store/run.rs`): the
@@ -30,9 +30,13 @@ document bounds, measures and stages it, and authors the commit, its push and it
 on the handler's side copies, validates or encodes a written row again. The replication client
 crosses it too: its calls (`remote.pull`, `remote.identity`, `remote.scopeWrite`, `remote.close`)
 are inputs of the device core, which runs the driver on its store's owning thread. The core's
-encoded effects reach the host through `exchange`; mobile's performer translates them to its
-platform calls (`crates/mobile/src/runner.rs`), and each completion returns as an input. There
-is no separate replication actor or store-job bridge.
+encoded effects reach the host through `exchange`; one performer (`src/storage/performer.ts`)
+answers them on every JavaScript host. Each completion returns as an input. Mobile's owner
+(`crates/mobile/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own
+shutdown answer; the remaining encoded effects cross its `core.next` pipe unchanged in order.
+`core.give` carries queued inputs back. The wait for effects ends on effects or closure, never a
+poll, and the owner continues maintenance only while the core reports busy. There is no host-call
+codec, second host-operation ID table, separate replication actor or store-job bridge.
 
 Time and entropy enter through the host. Every core call takes one validated `value::Time`
 reading; the store's creation-time and commit clocks and the driver's timestamps read that

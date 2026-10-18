@@ -17,7 +17,7 @@ use jni::{
 
 use crate::{
     clock_read, close_handle, delete_path, export_file, file_append, file_body, file_chunk,
-    file_chunks, frame, host::Body, open_path, request_bytes, BridgeError,
+    file_chunks, frame, host::Body, open_path, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -80,24 +80,6 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
     })
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_call<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    request: JByteBuffer<'local>,
-) -> jobject {
-    bridge(&mut env, "request", &mut |env| {
-        let request = direct_bytes(env, &request, None).map_err(|error| error.marker())?;
-        let response = request_bytes(store(handle), request);
-        direct(env, &response)
-            .map(JByteBuffer::into_raw)
-            .map_err(|error| {
-                BridgeError::Host(format!("response allocation failed: {error}")).to_string()
-            })
-    })
-}
-
 /// The bytes of the direct buffer `buffer`, its first `len` when given, else all it holds, read
 /// in place where the module's buffer holds them.
 fn direct_bytes<'buffer>(
@@ -144,7 +126,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
-    socket: jint,
+    socket: jlong,
     message: JString<'local>,
 ) -> jboolean {
     bridge(&mut env, "frame", &mut |env| {
@@ -154,7 +136,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
             })
             .map_err(|error| error.marker())?;
         let socket = u32::try_from(socket).map_err(|_| {
-            BridgeError::Protocol("socket must not be negative".to_owned()).marker()
+            BridgeError::Protocol("socket must fit an unsigned 32-bit id".to_owned()).marker()
         })?;
         frame(store(handle), socket, message).map_err(|error| error.marker())
     })

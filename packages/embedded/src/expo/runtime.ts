@@ -6,18 +6,15 @@ import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
 import { ExpoBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
-import { ExpoBinding, type NativeCalls } from "./store";
+import { ExpoBinding } from "./store";
+import type { NativeCalls } from "./loop";
 import { NativeDialer } from "./dialer";
 import { ExpoTransfer } from "./transfer";
 import { JsiDecoder, type NativeRows } from "./decoder";
-/** A reply as the module hands it over: an `ArrayBuffer` over the library's buffer. */
-export type NativeReply = Uint8Array | ArrayBuffer;
 
 export interface NativeStoreObject {
   /** The library's handle of the store, which the JSI calls (`NativeCalls`) name it by. */
   handle(): number;
-  /** A remote-mode call, which blocks until the replication client answers, on the module's queue. */
-  call(request: Uint8Array): Promise<NativeReply>;
   clockRead(): number;
   /**
    * Opens the replication client's socket `id`, resolving once it is open; the module hands each
@@ -144,13 +141,15 @@ export class ExpoRuntime {
     try {
       const host = new Host();
       const native = await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
+      const binding = new ExpoBinding(native, this.calls, host);
       return new Store(
         new NativeStore(
-          new ExpoBinding(native, this.calls, host),
+          binding,
           host,
           new ExpoTransfer(native),
           new NativeDialer(native),
           this.rows,
+          binding.client,
           new ExpoBlobs(native),
         ),
       );

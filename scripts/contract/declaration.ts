@@ -26,7 +26,7 @@ const bound = (value: unknown): boolean =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= MAX_SAFE;
 
 const codec = (record: Json): Binding | undefined => {
-  const binding = Binding.decode({ types: record.types, operations: {}, host: {} });
+  const binding = Binding.decode({ types: record.types, operations: {} });
   if (binding === undefined || !binding.shapes.some((shape) => shape.name === record.root)) {
     return undefined;
   }

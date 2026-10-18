@@ -1,5 +1,5 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type { HostHandler, Tick, Upload, UploadReply } from "./call";
+import type { Tick, Upload, UploadReply } from "./call";
 import { decodeTick } from "./shape";
 import type { RemoteStartOptions, RemoteTransportHost } from "./types";
 
@@ -7,7 +7,7 @@ import type { RemoteStartOptions, RemoteTransportHost } from "./types";
  * What a store calls back on its host: the auth, notify and transport of the remote client it was
  * started with. Before a start, and after its client stops, each call answers as having nothing.
  */
-export class Host implements HostHandler {
+export class Host {
   private options: RemoteStartOptions | undefined;
   #token: string | null = null;
 

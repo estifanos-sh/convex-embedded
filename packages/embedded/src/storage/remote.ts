@@ -1,10 +1,10 @@
 import { EmbeddedInvariantError } from "../lib/error";
-import type { HostRequest, NativeRemote, RemoteIdentity, RemoteOptions, Scope, Tick } from "./call";
-import type { Loop } from "./loop";
+import type { RemoteIdentity, RemoteOptions, Scope, Tick } from "./call";
+import type { Performer } from "./performer";
 
 /** The replication client's receiver over a host's loop: each call one input, answered by the core. */
-export class CoreRemote implements NativeRemote {
-  constructor(private readonly loop: Loop) {}
+export class CoreRemote {
+  constructor(private readonly loop: Performer) {}
 
   async start(options: RemoteOptions): Promise<void> {
     await this.loop.ask({ kind: "start", options });
@@ -29,14 +29,6 @@ export class CoreRemote implements NativeRemote {
 
   async scopeWrite(scope: Scope): Promise<void> {
     await this.loop.ask({ kind: "scope", scope });
-  }
-
-  async next(): Promise<HostRequest[]> {
-    throw pushed();
-  }
-
-  async answer(): Promise<void> {
-    throw pushed();
   }
 
   /** Answers once the client took the frame; `false` once no client reads them. */
@@ -64,8 +56,4 @@ export class CoreRemote implements NativeRemote {
 
 function unexpected(): Error {
   return new EmbeddedInvariantError("the core answered another call");
-}
-
-function pushed(): Error {
-  return new EmbeddedInvariantError("the core pushes its effects; nothing polls for them");
 }

@@ -2241,19 +2241,6 @@ impl Tick {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct HostRequest {
-    pub id: u32,
-    pub call: Vec<u8>,
-}
-
-impl HostRequest {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.id);
-        out.bytes(&self.call);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Upload {
     pub content: i64,
     pub size: i64,
@@ -2886,7 +2873,7 @@ pub trait Handler {
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
         0..=75 => Mode::Store,
-        76..=86 => Mode::Remote,
+        76..=77 => Mode::Core,
         _ => return None,
     })
 }
@@ -4443,212 +4430,62 @@ fn answer_fence_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
 /// One call's answer, settled once, from whichever thread answers it.
 pub type Settle<T> = Box<dyn FnOnce(Result<T, Failure>) + Send>;
 
-/// What answers the remote calls: the replication client, each answer settled once.
-pub trait Remote {
-    fn remote_start(&self, options: RemoteOptions, settle: Settle<()>);
-    fn remote_close(&self, settle: Settle<()>);
-    fn remote_pull(&self, local_progress: bool, settle: Settle<Tick>);
-    fn remote_identity(&self, settle: Settle<RemoteIdentity>);
-    fn remote_scope_write(&self, scope: Scope, settle: Settle<()>);
-    fn remote_next(&self, settle: Settle<Vec<HostRequest>>);
-    fn remote_answer(&self, id: u32, reply: Vec<u8>, settle: Settle<()>);
-    fn remote_frame(&self, socket: u32, message: String, settle: Settle<bool>);
-    fn remote_closed(&self, socket: u32, reason: String, settle: Settle<()>);
-    fn remote_retry(&self, settle: Settle<()>);
-    fn remote_network(&self, online: bool, settle: Settle<()>);
+/// Each core pipe call settles once on its owner's thread.
+pub trait CorePort {
+    fn core_give(&self, inputs: Vec<u8>, settle: Settle<()>);
+    fn core_next(&self, settle: Settle<Option<Vec<u8>>>);
 }
 
-/// One call to the replication client, its arguments decoded.
 #[derive(Clone, Debug, PartialEq)]
-pub enum RemoteCall {
-    RemoteStart { options: RemoteOptions },
-    RemoteClose,
-    RemotePull { local_progress: bool },
-    RemoteIdentity,
-    RemoteScopeWrite { scope: Scope },
-    RemoteNext,
-    RemoteAnswer { id: u32, reply: Vec<u8> },
-    RemoteFrame { socket: u32, message: String },
-    RemoteClosed { socket: u32, reason: String },
-    RemoteRetry,
-    RemoteNetwork { online: bool },
+pub enum CoreCall {
+    CoreGive { inputs: Vec<u8> },
+    CoreNext,
 }
 
-impl RemoteCall {
+impl CoreCall {
     pub fn decode(request: &[u8]) -> Result<Self, Refusal> {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            76 => Self::RemoteStart {
-                options: RemoteOptions::decode(input)?,
+            76 => Self::CoreGive {
+                inputs: input.bytes()?,
             },
-            77 => Self::RemoteClose,
-            78 => Self::RemotePull {
-                local_progress: input.bool()?,
-            },
-            79 => Self::RemoteIdentity,
-            80 => Self::RemoteScopeWrite {
-                scope: Scope::decode(input)?,
-            },
-            81 => Self::RemoteNext,
-            82 => Self::RemoteAnswer {
-                id: input.u32()?,
-                reply: input.bytes()?,
-            },
-            83 => Self::RemoteFrame {
-                socket: input.u32()?,
-                message: input.str()?,
-            },
-            84 => Self::RemoteClosed {
-                socket: input.u32()?,
-                reason: input.str()?,
-            },
-            85 => Self::RemoteRetry,
-            86 => Self::RemoteNetwork {
-                online: input.bool()?,
-            },
+            77 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
         Ok(call)
     }
 
-    /// Hands `settle` the encoded reply `remote` gives this call, once it settles.
-    pub fn answer<R: Remote>(self, remote: &R, settle: Box<dyn FnOnce(Message) + Send>) {
+    pub fn answer(self, port: &dyn CorePort, settle: Box<dyn FnOnce(Message) + Send>) {
         match self {
-            Self::RemoteStart { options } => {
-                remote.remote_start(
-                    options,
+            Self::CoreGive { inputs } => {
+                port.core_give(
+                    inputs,
                     Box::new(move |result| {
-                        settle(reply_remote_start(result));
+                        settle(reply_core_give(result));
                     }),
                 );
             }
-            Self::RemoteClose => {
-                remote.remote_close(Box::new(move |result| {
-                    settle(reply_remote_close(result));
+            Self::CoreNext => {
+                port.core_next(Box::new(move |result| {
+                    settle(reply_core_next(result));
                 }));
-            }
-            Self::RemotePull { local_progress } => {
-                remote.remote_pull(
-                    local_progress,
-                    Box::new(move |result| {
-                        settle(reply_remote_pull(result));
-                    }),
-                );
-            }
-            Self::RemoteIdentity => {
-                remote.remote_identity(Box::new(move |result| {
-                    settle(reply_remote_identity(result));
-                }));
-            }
-            Self::RemoteScopeWrite { scope } => {
-                remote.remote_scope_write(
-                    scope,
-                    Box::new(move |result| {
-                        settle(reply_remote_scope_write(result));
-                    }),
-                );
-            }
-            Self::RemoteNext => {
-                remote.remote_next(Box::new(move |result| {
-                    settle(reply_remote_next(result));
-                }));
-            }
-            Self::RemoteAnswer { id, reply } => {
-                remote.remote_answer(
-                    id,
-                    reply,
-                    Box::new(move |result| {
-                        settle(reply_remote_answer(result));
-                    }),
-                );
-            }
-            Self::RemoteFrame { socket, message } => {
-                remote.remote_frame(
-                    socket,
-                    message,
-                    Box::new(move |result| {
-                        settle(reply_remote_frame(result));
-                    }),
-                );
-            }
-            Self::RemoteClosed { socket, reason } => {
-                remote.remote_closed(
-                    socket,
-                    reason,
-                    Box::new(move |result| {
-                        settle(reply_remote_closed(result));
-                    }),
-                );
-            }
-            Self::RemoteRetry => {
-                remote.remote_retry(Box::new(move |result| {
-                    settle(reply_remote_retry(result));
-                }));
-            }
-            Self::RemoteNetwork { online } => {
-                remote.remote_network(
-                    online,
-                    Box::new(move |result| {
-                        settle(reply_remote_network(result));
-                    }),
-                );
             }
         }
     }
 }
 
-fn reply_remote_start(result: Result<(), Failure>) -> Message {
+fn reply_core_give(result: Result<(), Failure>) -> Message {
     Reply::done(result).into()
 }
 
-fn reply_remote_close(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-fn reply_remote_pull(result: Result<Tick, Failure>) -> Message {
+fn reply_core_next(result: Result<Option<Vec<u8>>, Failure>) -> Message {
     match result {
         Ok(value) => {
             let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    }
-}
-
-fn reply_remote_identity(result: Result<RemoteIdentity, Failure>) -> Message {
-    match result {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    }
-}
-
-fn reply_remote_scope_write(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-fn reply_remote_next(result: Result<Vec<HostRequest>, Failure>) -> Message {
-    match result {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    v1.encode(out);
+                out.option(value.as_ref(), &mut |out, v1| {
+                    out.bytes(v1);
                 });
             };
             let mut size = Writer::measure();
@@ -4659,212 +4496,6 @@ fn reply_remote_next(result: Result<Vec<HostRequest>, Failure>) -> Message {
         }
         Err(failure) => Reply::failed(failure).into(),
     }
-}
-
-fn reply_remote_answer(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-fn reply_remote_frame(result: Result<bool, Failure>) -> Message {
-    match result {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.bool(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    }
-}
-
-fn reply_remote_closed(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-fn reply_remote_retry(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-fn reply_remote_network(result: Result<(), Failure>) -> Message {
-    Reply::done(result).into()
-}
-
-/// The host call `auth`, encoded.
-#[must_use]
-pub fn host_auth(force_refresh_token: bool) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(0);
-        out.bool(force_refresh_token);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `auth`.
-pub fn read_auth(reply: &[u8]) -> Result<Option<String>, Failure> {
-    Reply::decode(reply, &mut |input| input.option(&mut |input| input.str()))
-}
-
-/// The host call `notify`, encoded.
-#[must_use]
-pub fn host_notify(tick: &Tick) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(1);
-        tick.encode(out);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `notify`.
-pub fn read_notify(reply: &[u8]) -> Result<(), Failure> {
-    Reply::decode(reply, &mut |_| Ok(()))
-}
-
-/// The host call `connect`, encoded.
-#[must_use]
-pub fn host_connect(socket: u32, url: &str, convex_client_header: &str) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(2);
-        out.u32(socket);
-        out.str(url);
-        out.str(convex_client_header);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `connect`.
-pub fn read_connect(reply: &[u8]) -> Result<(), Failure> {
-    Reply::decode(reply, &mut |_| Ok(()))
-}
-
-/// The host call `send`, encoded.
-#[must_use]
-pub fn host_send(socket: u32, message: &str) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(3);
-        out.u32(socket);
-        out.str(message);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `send`.
-pub fn read_send(reply: &[u8]) -> Result<(), Failure> {
-    Reply::decode(reply, &mut |_| Ok(()))
-}
-
-/// The host call `close`, encoded.
-#[must_use]
-pub fn host_close(socket: u32) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(4);
-        out.u32(socket);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `close`.
-pub fn read_close(reply: &[u8]) -> Result<(), Failure> {
-    Reply::decode(reply, &mut |_| Ok(()))
-}
-
-/// The host call `upload`, encoded.
-#[must_use]
-pub fn host_upload(upload: &Upload) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(5);
-        upload.encode(out);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `upload`.
-pub fn read_upload(reply: &[u8]) -> Result<UploadReply, Failure> {
-    Reply::decode(reply, &mut |input| UploadReply::decode(input))
-}
-
-/// The host call `download`, encoded.
-#[must_use]
-pub fn host_download(url: &str, stage: i64, chunk: u32) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(6);
-        out.str(url);
-        out.i64(stage);
-        out.u32(chunk);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `download`.
-pub fn read_download(reply: &[u8]) -> Result<u32, Failure> {
-    Reply::decode(reply, &mut |input| input.u32())
-}
-
-/// The host call `backoff`, encoded.
-#[must_use]
-pub fn host_backoff() -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(7);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `backoff`.
-pub fn read_backoff(reply: &[u8]) -> Result<(), Failure> {
-    Reply::decode(reply, &mut |_| Ok(()))
-}
-
-/// The host call `synced`, encoded.
-#[must_use]
-pub fn host_synced() -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(8);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `synced`.
-pub fn read_synced(reply: &[u8]) -> Result<(), Failure> {
-    Reply::decode(reply, &mut |_| Ok(()))
 }
 
 /// The host call `clock.read`, encoded.

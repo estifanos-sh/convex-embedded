@@ -72,7 +72,9 @@ impl Client {
     }
 
     pub(crate) fn stop(&mut self, call: u32) {
-        self.state = State::Stopping;
+        if !self.ended() {
+            self.state = State::Stopping;
+        }
         self.waiting.push_back(Input::Call {
             call: u64::from(call),
             command: Command::Close,
@@ -145,7 +147,7 @@ impl Client {
             self.input(now, input, outbox);
         }
         while let Some((socket, _)) = self.frames.front() {
-            if self.credit.is_none() && self.driver.receives(*socket) {
+            if self.driver.holds(*socket) && self.credit != Some(*socket) {
                 break;
             }
             let Some((socket, text)) = self.frames.pop_front() else {
@@ -162,6 +164,24 @@ impl Client {
     /// Feeds one input to the driver and releases what it answers. A driver that panics ends: its
     /// calls answer the panic, and nothing it held is used again.
     fn input(&mut self, now: Time, input: Input, outbox: &mut Outbox) {
+        // An ended driver's earlier queued calls must settle before stop lets the core drop it.
+        let input = match input {
+            Input::Call {
+                call,
+                command: Command::Close,
+            } if self.ended() => {
+                self.state = State::Stopped;
+                self.release(
+                    Effect::Answer {
+                        call,
+                        answer: Ok(Answered::Done),
+                    },
+                    outbox,
+                );
+                return;
+            }
+            input => input,
+        };
         if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.input(now, input))) {
             self.driver
                 .panicked(RemoteExit::panic(payload.as_ref(), None));

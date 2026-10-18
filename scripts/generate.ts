@@ -171,8 +171,8 @@ try {
     process.stdout.write("contract: every generated output matches its sources\n");
   } else if (mode === undefined) {
     const indexed = icu(false);
-    const header = Header.open(root, target).write();
     const staged = await stage(root);
+    const header = Header.open(root, target).write();
     const written = (await derive()).write(root, target);
     const rewritten = [...new Set([...indexed, ...header, ...staged, ...written])].toSorted();
     await component();

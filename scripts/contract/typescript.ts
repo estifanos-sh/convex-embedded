@@ -1,7 +1,6 @@
 // The TypeScript side of the binding, `src/storage/call.ts`, and of each declared record codec:
 // every declared type with its encoder and decoder; the receiver table as `NativeBinding` and its
-// receivers, answered over a `Transport` by `CallBinding`; the host's operations as
-// `HostHandler`, answered by `HostCalls`.
+// receivers, answered over a `Transport` by `CallBinding`.
 import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
 import { pascal } from "./rust.ts";
 
@@ -55,31 +54,6 @@ export interface Transport {
   call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array>;
   callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array;
   close(): Promise<void>;
-}
-`;
-const HOST_CALLS = (cases: string): string => `
-/** The host's side of the calls the artifact makes to it. */
-export class HostCalls {
-  constructor(private readonly handler: HostHandler) {}
-
-  /** The reply to one encoded host call; a failure answers as its message. */
-  async answer(request: Uint8Array): Promise<Uint8Array> {
-    try {
-      return await this.dispatch(request);
-    } catch (error) {
-      return Writer.failure(error);
-    }
-  }
-
-  private async dispatch(request: Uint8Array): Promise<Uint8Array> {
-    const handler = this.handler;
-    const input = new Reader(request);
-    switch (input.u32()) {
-${cases}
-      default:
-        return input.refuse("a declared host operation");
-    }
-  }
 }
 `;
 const IMPORTS =
@@ -406,30 +380,6 @@ export class TypeScript {
     );
   }
 
-  dispatch(number: number, operation: Operation): string {
-    const reads = operation.args
-      .map(([n, e]) => `const $${n} = ${this.read(e, "undefined")};\n`)
-      .join("");
-    const call = `handler.${operation.path}(${operation.args.map(([name]) => `$${name}`).join(", ")})`;
-    const answer =
-      operation.returns === undefined
-        ? `await ${call};\nreturn Writer.done();`
-        : `return Writer.reply(await ${call}, (out, value) => { ${this.write(operation.returns, "value")} });`;
-    return `case ${number}: {\n${reads}input.finish();\n${answer}\n}`;
-  }
-
-  host(): string {
-    const methods = this.binding.host
-      .map((op) => `${this.signature(op)}: ${this.returns(op)};\n`)
-      .join("");
-    const cases = this.binding.host.map((op, number) => this.dispatch(number, op)).join("\n");
-    return (
-      "/** What answers the artifact's calls to its host. */\n" +
-      `export interface HostHandler {\n${methods}}\n` +
-      HOST_CALLS(cases)
-    );
-  }
-
   source(): string {
     const { shapes } = this.binding;
     const written = this.binding.reached(this.binding.inputs);
@@ -448,9 +398,7 @@ export class TypeScript {
       this.core() +
       this.requests() +
       "\n" +
-      this.table() +
-      "\n" +
-      this.host()
+      this.table()
     );
   }
 

@@ -12,10 +12,14 @@ name = "convex_embedded_mobile"
 crate-type = ["rlib", "staticlib", "cdylib"]
 doctest = false
 
+[features]
+abi = ["dep:jni"]
+
 [dependencies]
 binding = { workspace = true }
 device = { workspace = true }
 getrandom04 = { workspace = true }
+jni = { workspace = true, optional = true }
 remote = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }

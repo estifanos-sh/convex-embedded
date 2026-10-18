@@ -1,7 +1,7 @@
 import { storageError } from "../lib/error";
 import { getTimerTime, getWallTime } from "../lib/time";
 import type { StoreBinding } from "./binding";
-import { CallBinding, type NativeBinding, type NativeRemote } from "./call";
+import { CallBinding, type NativeBinding } from "./call";
 import { Loop, type CoreAddon } from "./loop";
 import { CoreRemote } from "./remote";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
@@ -82,7 +82,7 @@ export class NativeStore implements StoreBinding {
    * Settles once the replication client the last start started has ended, with the error it
    * ended with, for an artifact whose core runs it.
    */
-  readonly remoteEnded?: () => Promise<void>;
+  readonly remoteEnded: () => Promise<void>;
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
   private ingressTail: Promise<void> = Promise.resolve();
@@ -93,7 +93,6 @@ export class NativeStore implements StoreBinding {
    * @param decoder How the host's engine turns a page's rows into documents.
    * @param blob How the host's `Blob` reads and writes the store's files, and where a file's
    * local URL comes from: the File API's and object URLs, unless the host has its own.
-   * @param client The replication client's receiver, when the artifact's core runs it.
    */
   constructor(
     protected readonly native: NativeBinding,
@@ -101,8 +100,8 @@ export class NativeStore implements StoreBinding {
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
     decoder: RowDecoder,
+    client: CoreRemote,
     blob?: BlobSurface,
-    client?: CoreRemote,
   ) {
     const identity = native.identity();
     const migration = native.migration();
@@ -118,8 +117,8 @@ export class NativeStore implements StoreBinding {
     const file = native.file();
     const upload = native.upload();
     const schedule = native.schedule();
-    const remote: NativeRemote = client ?? native.remote();
-    if (client !== undefined) this.remoteEnded = () => client.ended();
+    const remote = client;
+    this.remoteEnded = () => client.ended();
     const clock = native.clock();
 
     this.clock = { read: () => clock.read(), commit: { read: () => clock.commitRead() } };
@@ -361,8 +360,7 @@ export class NativeStore implements StoreBinding {
         transfer,
         dialer,
         new ScriptDecoder(),
-        undefined,
-        new CoreRemote(loop),
+        new CoreRemote(loop.client),
       );
     } catch (error) {
       throw storageError(error);

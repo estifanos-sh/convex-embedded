@@ -344,8 +344,12 @@ impl RemoteDriver {
         self.session.ops.issued()
     }
 
-    pub fn receives(&self, socket: u32) -> bool {
-        self.session.link == session::Link::Open { socket }
+    pub fn holds(&self, socket: u32) -> bool {
+        matches!(
+            self.session.link,
+            session::Link::Connecting { socket: held } | session::Link::Open { socket: held }
+                if held == socket
+        )
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.

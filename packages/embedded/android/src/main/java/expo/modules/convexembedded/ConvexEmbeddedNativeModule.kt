@@ -4,7 +4,6 @@ import dev.convex.embedded.mobile.Jsi
 import dev.convex.embedded.mobile.Native
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.jni.JavaScriptObject
-import expo.modules.kotlin.jni.NativeArrayBuffer
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -132,26 +131,21 @@ class ConvexEmbeddedNativeModule : Module() {
       Function("handle") { store: ConvexEmbeddedNativeStore ->
         store.openHandle()
       }
-      // A remote-mode call, which blocks until the replication client answers: every other call
-      // goes through the host functions `install` sets (`cpp/ConvexEmbeddedCalls.cpp`).
-      AsyncFunction("call") { store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer ->
-        store.call(request)
-      }.runOnQueue(appContext.backgroundCoroutineScope)
       // The replication client's socket, owned here so its frames reach the client with no
       // JavaScript between: each is read only once the client took the one before it.
-      AsyncFunction("socketOpen") { store: ConvexEmbeddedNativeStore, id: Int, url: String, headers: Map<String, String>, promise: Promise ->
+      AsyncFunction("socketOpen") { store: ConvexEmbeddedNativeStore, id: Long, url: String, headers: Map<String, String>, promise: Promise ->
         store.sockets.open(id, url, headers, {
           if (BuildConfig.DIAGNOSTICS) hold.pass()
           store.frame(id, it)
         }, promise)
       }
-      AsyncFunction("socketGone") { store: ConvexEmbeddedNativeStore, id: Int, promise: Promise ->
+      AsyncFunction("socketGone") { store: ConvexEmbeddedNativeStore, id: Long, promise: Promise ->
         store.sockets.gone(id, promise)
       }
-      Function("socketSend") { store: ConvexEmbeddedNativeStore, id: Int, message: String ->
+      Function("socketSend") { store: ConvexEmbeddedNativeStore, id: Long, message: String ->
         store.sockets.send(id, message)
       }
-      Function("socketClose") { store: ConvexEmbeddedNativeStore, id: Int, code: Int, reason: String ->
+      Function("socketClose") { store: ConvexEmbeddedNativeStore, id: Long, code: Int, reason: String ->
         store.sockets.close(id, code, reason)
       }
       Function("clockRead") { store: ConvexEmbeddedNativeStore ->
@@ -222,17 +216,11 @@ class ConvexEmbeddedNativeStore(
   private val calls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
   val sockets = Sockets()
 
-  // The reply crosses to JavaScript as an ArrayBuffer over the direct buffer the library wrote.
-  fun call(request: NativeArrayBuffer): NativeArrayBuffer {
-    val current = openHandle()
-    return NativeArrayBuffer.wrap(Native.call(current, request.toDirectBuffer()))
-  }
-
   /**
    * Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
    * whether it still reads. Only a socket's reader thread calls it.
    */
-  fun frame(socket: Int, message: String): Boolean = Native.frame(openHandle(), socket, message)
+  fun frame(socket: Long, message: String): Boolean = Native.frame(openHandle(), socket, message)
 
   fun clockRead(): Double = Native.clockRead(openHandle())
 
@@ -433,9 +421,9 @@ private class Hold {
 }
 
 class Sockets {
-  private val open = ConcurrentHashMap<Int, Socket>()
+  private val open = ConcurrentHashMap<Long, Socket>()
 
-  fun open(id: Int, url: String, headers: Map<String, String>, frame: (String) -> Boolean, promise: Promise) {
+  fun open(id: Long, url: String, headers: Map<String, String>, frame: (String) -> Boolean, promise: Promise) {
     val request = Request.Builder().url(url)
     for ((name, value) in headers) request.header(name, value)
     val socket = Socket(frame, promise)
@@ -443,17 +431,17 @@ class Sockets {
     socket.start(request.build())
   }
 
-  fun gone(id: Int, promise: Promise) {
+  fun gone(id: Long, promise: Promise) {
     val socket = open[id] ?: return promise.resolve("websocket closed")
     socket.whenGone(promise)
   }
 
-  fun send(id: Int, message: String) {
+  fun send(id: Long, message: String) {
     val socket = open[id] ?: throw NativeStoreException("websocket is not connected")
     socket.send(message)
   }
 
-  fun close(id: Int, code: Int, reason: String) {
+  fun close(id: Long, code: Int, reason: String) {
     open.remove(id)?.close(code, reason)
   }
 

@@ -6,9 +6,6 @@ import ConvexEmbeddedMobile
 
 @ExpoModule("ConvexEmbeddedNative")
 public final class ConvexEmbeddedNativeModule: Module {
-  // `remoteNext` intentionally blocks until the Rust actor commits work or closes. Expo's default
-  // AsyncFunction queue is serial, so every store call must use a concurrent queue or that wait
-  // would prevent identity, pull, auth, and close calls from ever reaching Rust.
   private static let storeQueue = DispatchQueue(
     label: "dev.convex.embedded.store",
     qos: .userInitiated,
@@ -101,11 +98,6 @@ public final class ConvexEmbeddedNativeModule: Module {
       Function("handle") { (store: ConvexEmbeddedNativeStore) in
         try store.openHandle()
       }
-      // A remote-mode call, which blocks until the replication client answers: every other call
-      // goes through the host functions `install` sets (`cpp/ConvexEmbeddedCalls.cpp`).
-      AsyncFunction("call") { (store: ConvexEmbeddedNativeStore, request: NativeArrayBuffer) in
-        try store.call(request)
-      }.runOnQueue(Self.storeQueue)
       // The replication client's socket, owned here so its frames reach the client with no
       // JavaScript between: each is read only once the client took the one before it.
       AsyncFunction("socketOpen") {
@@ -385,26 +377,6 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     }
     cem_buffer_free(error)
     return exported
-  }
-
-  func call(_ request: NativeArrayBuffer) throws -> NativeArrayBuffer {
-    let handle = try openHandle()
-    let buffer = request.withUnsafeBytes { raw in
-      cem_request(handle, raw.bindMemory(to: UInt8.self).baseAddress, UInt(raw.count))
-    }
-    guard buffer.len > 0, let pointer = buffer.ptr else {
-      cem_buffer_free(buffer)
-      guard buffer.len == 0 else {
-        throw NativeStoreException("Rust storage returned an invalid response buffer.")
-      }
-      return NativeArrayBuffer.allocate(size: 0)
-    }
-    // The reply is handed to JavaScript as an ArrayBuffer over the library's own buffer, which
-    // Rust frees once JavaScript lets go of it.
-    return try NativeArrayBuffer.wrap(
-      dataWithoutCopy: UnsafeMutableRawBufferPointer(start: pointer, count: Int(buffer.len)),
-      cleanup: { cem_buffer_free(buffer) }
-    )
   }
 
   /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;

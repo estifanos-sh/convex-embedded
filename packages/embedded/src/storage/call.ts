@@ -519,10 +519,6 @@ export interface Tick {
   stale: number;
   pending?: Pending;
 }
-export interface HostRequest {
-  id: number;
-  call: Uint8Array;
-}
 export interface Upload {
   content: number;
   size: number;
@@ -1967,12 +1963,6 @@ function readTick(input: Reader): Tick {
   if ($pending !== undefined) result.pending = $pending;
   return result;
 }
-function readHostRequest(input: Reader): HostRequest {
-  const $id = input.u32();
-  const $call = input.bytes();
-  const result: HostRequest = { id: $id, call: $call };
-  return result;
-}
 function readUpload(input: Reader): Upload {
   const $content = input.i64();
   const $size = input.i64();
@@ -2703,48 +2693,12 @@ function requestFenceWrite(out: Writer, floor?: string): void {
     out.str(floor);
   }
 }
-function requestRemoteStart(out: Writer, options: RemoteOptions): void {
+function requestCoreGive(out: Writer, inputs: Uint8Array): void {
   out.u32(76);
-  writeRemoteOptions(out, options);
+  out.count(inputs.length);
 }
-function requestRemoteClose(out: Writer): void {
+function requestCoreNext(out: Writer): void {
   out.u32(77);
-}
-function requestRemotePull(out: Writer, localProgress: boolean): void {
-  out.u32(78);
-  out.bool(localProgress);
-}
-function requestRemoteIdentity(out: Writer): void {
-  out.u32(79);
-}
-function requestRemoteScopeWrite(out: Writer, scope: Scope): void {
-  out.u32(80);
-  writeScope(out, scope);
-}
-function requestRemoteNext(out: Writer): void {
-  out.u32(81);
-}
-function requestRemoteAnswer(out: Writer, id: number, reply: Uint8Array): void {
-  out.u32(82);
-  out.u32(id);
-  out.count(reply.length);
-}
-function requestRemoteFrame(out: Writer, socket: number, message: string): void {
-  out.u32(83);
-  out.u32(socket);
-  out.str(message);
-}
-function requestRemoteClosed(out: Writer, socket: number, reason: string): void {
-  out.u32(84);
-  out.u32(socket);
-  out.str(reason);
-}
-function requestRemoteRetry(out: Writer): void {
-  out.u32(85);
-}
-function requestRemoteNetwork(out: Writer, online: boolean): void {
-  out.u32(86);
-  out.bool(online);
 }
 
 export interface NativeClock {
@@ -3429,80 +3383,24 @@ class FenceCalls implements NativeFence {
   }
 }
 
-export interface NativeRemote {
-  start(options: RemoteOptions): Promise<void>;
-  close(): Promise<void>;
-  pull(localProgress: boolean): Promise<Tick>;
-  identity(): Promise<RemoteIdentity>;
-  scopeWrite(scope: Scope): Promise<void>;
-  next(): Promise<HostRequest[]>;
-  answer(id: number, reply: Uint8Array): Promise<void>;
-  frame(socket: number, message: string): Promise<boolean>;
-  closed(socket: number, reason: string): Promise<void>;
-  retry(): Promise<void>;
-  network(online: boolean): Promise<void>;
+export interface NativeCore {
+  give(inputs: Uint8Array): Promise<void>;
+  next(): Promise<Uint8Array | null>;
 }
 
-class RemoteCalls implements NativeRemote {
+class CoreCalls implements NativeCore {
   constructor(private readonly transport: Transport) {}
-  async start(options: RemoteOptions): Promise<void> {
+  async give(inputs: Uint8Array): Promise<void> {
     const out = new Writer();
-    requestRemoteStart(out, options);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
+    requestCoreGive(out, inputs);
+    return Reader.reply(await this.transport.call(out.finish(), inputs), () => undefined);
   }
-  async close(): Promise<void> {
+  async next(): Promise<Uint8Array | null> {
     const out = new Writer();
-    requestRemoteClose(out);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async pull(localProgress: boolean): Promise<Tick> {
-    const out = new Writer();
-    requestRemotePull(out, localProgress);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => readTick(input));
-  }
-  async identity(): Promise<RemoteIdentity> {
-    const out = new Writer();
-    requestRemoteIdentity(out);
+    requestCoreNext(out);
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      readRemoteIdentity(input),
+      input.bool() ? input.bytes() : null,
     );
-  }
-  async scopeWrite(scope: Scope): Promise<void> {
-    const out = new Writer();
-    requestRemoteScopeWrite(out, scope);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async next(): Promise<HostRequest[]> {
-    const out = new Writer();
-    requestRemoteNext(out);
-    return Reader.reply(await this.transport.call(out.finish()), (input) =>
-      input.list(() => readHostRequest(input)),
-    );
-  }
-  async answer(id: number, reply: Uint8Array): Promise<void> {
-    const out = new Writer();
-    requestRemoteAnswer(out, id, reply);
-    return Reader.reply(await this.transport.call(out.finish(), reply), () => undefined);
-  }
-  async frame(socket: number, message: string): Promise<boolean> {
-    const out = new Writer();
-    requestRemoteFrame(out, socket, message);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => input.bool());
-  }
-  async closed(socket: number, reason: string): Promise<void> {
-    const out = new Writer();
-    requestRemoteClosed(out, socket, reason);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async retry(): Promise<void> {
-    const out = new Writer();
-    requestRemoteRetry(out);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
-  }
-  async network(online: boolean): Promise<void> {
-    const out = new Writer();
-    requestRemoteNetwork(out, online);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
 }
 
@@ -3528,7 +3426,7 @@ export interface NativeBinding {
   upload(): NativeUpload;
   schedule(): NativeSchedule;
   fence(): NativeFence;
-  remote(): NativeRemote;
+  core(): NativeCore;
 }
 
 /** The receiver table over any transport: each call encoded, sent, answered. */
@@ -3598,107 +3496,7 @@ export class CallBinding implements NativeBinding {
   fence(): NativeFence {
     return new FenceCalls(this.transport);
   }
-  remote(): NativeRemote {
-    return new RemoteCalls(this.transport);
-  }
-}
-
-/** What answers the artifact's calls to its host. */
-export interface HostHandler {
-  auth(forceRefreshToken: boolean): Promise<string | null>;
-  notify(tick: Tick): Promise<void>;
-  connect(socket: number, url: string, convexClientHeader: string): Promise<void>;
-  send(socket: number, message: string): Promise<void>;
-  close(socket: number): Promise<void>;
-  upload(upload: Upload): Promise<UploadReply>;
-  download(url: string, stage: number, chunk: number): Promise<number>;
-  backoff(): Promise<void>;
-  synced(): Promise<void>;
-}
-
-/** The host's side of the calls the artifact makes to it. */
-export class HostCalls {
-  constructor(private readonly handler: HostHandler) {}
-
-  /** The reply to one encoded host call; a failure answers as its message. */
-  async answer(request: Uint8Array): Promise<Uint8Array> {
-    try {
-      return await this.dispatch(request);
-    } catch (error) {
-      return Writer.failure(error);
-    }
-  }
-
-  private async dispatch(request: Uint8Array): Promise<Uint8Array> {
-    const handler = this.handler;
-    const input = new Reader(request);
-    switch (input.u32()) {
-      case 0: {
-        const $forceRefreshToken = input.bool();
-        input.finish();
-        return Writer.reply(await handler.auth($forceRefreshToken), (out, value) => {
-          if (value === undefined || value === null) out.byte(0);
-          else {
-            out.byte(1);
-            out.str(value);
-          }
-        });
-      }
-      case 1: {
-        const $tick = readTick(input);
-        input.finish();
-        await handler.notify($tick);
-        return Writer.done();
-      }
-      case 2: {
-        const $socket = input.u32();
-        const $url = input.str();
-        const $convexClientHeader = input.str();
-        input.finish();
-        await handler.connect($socket, $url, $convexClientHeader);
-        return Writer.done();
-      }
-      case 3: {
-        const $socket = input.u32();
-        const $message = input.str();
-        input.finish();
-        await handler.send($socket, $message);
-        return Writer.done();
-      }
-      case 4: {
-        const $socket = input.u32();
-        input.finish();
-        await handler.close($socket);
-        return Writer.done();
-      }
-      case 5: {
-        const $upload = readUpload(input);
-        input.finish();
-        return Writer.reply(await handler.upload($upload), (out, value) => {
-          writeUploadReply(out, value);
-        });
-      }
-      case 6: {
-        const $url = input.str();
-        const $stage = input.i64();
-        const $chunk = input.u32();
-        input.finish();
-        return Writer.reply(await handler.download($url, $stage, $chunk), (out, value) => {
-          out.u32(value);
-        });
-      }
-      case 7: {
-        input.finish();
-        await handler.backoff();
-        return Writer.done();
-      }
-      case 8: {
-        input.finish();
-        await handler.synced();
-        return Writer.done();
-      }
-      default:
-        return input.refuse("a declared host operation");
-    }
+  core(): NativeCore {
+    return new CoreCalls(this.transport);
   }
 }

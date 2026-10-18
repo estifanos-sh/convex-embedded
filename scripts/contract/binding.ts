@@ -132,7 +132,7 @@ export class Shape {
   }
 }
 
-const MODES = new Set(["lane", "sync", "behind", "remote", "host"]);
+const MODES = new Set(["store", "sync", "core"]);
 
 /** One operation of the call table: its receiver path, mode, arguments and return type. */
 export class Operation {
@@ -148,8 +148,8 @@ export class Operation {
     this.returns = returns;
   }
 
-  static decode(path: string, data: Json, host = false): Operation | undefined {
-    const mode = typeof data.mode === "string" ? data.mode : host ? "host" : "lane";
+  static decode(path: string, data: Json): Operation | undefined {
+    const mode = typeof data.mode === "string" ? data.mode : "store";
     const args = members(data.args ?? {});
     const returns = data.returns ?? undefined;
     const result = typeof returns === "string" ? Expression.decode(returns) : undefined;
@@ -166,63 +166,55 @@ export class Operation {
 }
 
 /**
- * `BINDING_DECLARATION`: the types, the call table, the host's operations, and the core's `input`
+ * `BINDING_DECLARATION`: the types, the call table, and the core's `input`
  * and `effect`, the types its host writes to `Core::exchange` and reads back.
  */
 export class Binding {
   readonly shapes: Shape[];
   readonly operations: Operation[];
-  readonly host: Operation[];
   readonly core: { input?: Expression; effect?: Expression };
 
   constructor(
     shapes: Shape[],
     operations: Operation[],
-    host: Operation[],
     core: { input?: Expression; effect?: Expression } = {},
   ) {
     this.shapes = shapes;
     this.operations = operations;
-    this.host = host;
     this.core = core;
   }
 
   static decode(data: Json): Binding | undefined {
     const types = Object.entries(data.types as Json);
     const operations = Object.entries(data.operations as Json);
-    const host = Object.entries(data.host as Json);
     const core = (data.core ?? {}) as Json;
     const named = (key: string): Expression | undefined =>
       typeof core[key] === "string" ? Expression.decode(core[key]) : undefined;
     const binding = new Binding(
       types.flatMap(([name, declared]) => Shape.decode(name, declared as Json) ?? []),
       operations.flatMap(([path, declared]) => Operation.decode(path, declared as Json) ?? []),
-      host.flatMap(([path, declared]) => Operation.decode(path, declared as Json, true) ?? []),
       { input: named("input"), effect: named("effect") },
     );
-    const counts = [binding.shapes.length, binding.operations.length, binding.host.length];
-    if (counts.join() !== [types.length, operations.length, host.length].join()) return undefined;
+    const counts = [binding.shapes.length, binding.operations.length];
+    if (counts.join() !== [types.length, operations.length].join()) return undefined;
     return binding.valid ? binding : undefined;
   }
 
   get valid(): boolean {
     const declared = new Set(this.shapes.map((shape) => shape.name));
-    const items = [...this.shapes, ...this.operations, ...this.host];
+    const items = [...this.shapes, ...this.operations];
     const used = [
       ...items.flatMap((item) => [...item.names]),
       ...this.inputs.flatMap((e) => [...e.names]),
       ...this.effects.flatMap((e) => [...e.names]),
     ];
-    const paths = [...this.operations, ...this.host].map((operation) => operation.path);
+    const paths = this.operations.map((operation) => operation.path);
     return (
       used.every((name) => declared.has(name)) &&
       declared.size === this.shapes.length &&
       new Set(paths).size === paths.length &&
       paths.every((path) => /^[a-z][A-Za-z]*(\.[a-z][A-Za-z]*)?$/.test(path)) &&
-      this.operations.every((operation) =>
-        ["lane", "sync", "behind", "remote"].includes(operation.mode),
-      ) &&
-      this.host.every((operation) => operation.mode === "host") &&
+      this.operations.every((operation) => MODES.has(operation.mode)) &&
       this.members.every((fields) => fields.every(([, e]) => !(e.inner && e.scalars.has("flag"))))
     );
   }
@@ -231,7 +223,6 @@ export class Binding {
   get inputs(): Expression[] {
     return [
       ...this.operations.flatMap((op) => op.args.map(([, e]) => e)),
-      ...this.host.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
       ...(this.core.input === undefined ? [] : [this.core.input]),
     ];
   }
@@ -240,7 +231,6 @@ export class Binding {
   get effects(): Expression[] {
     return [
       ...this.operations.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
-      ...this.host.flatMap((op) => op.args.map(([, e]) => e)),
       ...(this.core.effect === undefined ? [] : [this.core.effect]),
     ];
   }
@@ -250,7 +240,7 @@ export class Binding {
     return [
       ...this.shapes.filter((shape) => shape.kind === "struct").map((shape) => shape.fields),
       ...this.shapes.flatMap((shape) => shape.variants.map(([, fields]) => fields)),
-      ...[...this.operations, ...this.host].map((operation) => operation.args),
+      ...this.operations.map((operation) => operation.args),
     ];
   }
 

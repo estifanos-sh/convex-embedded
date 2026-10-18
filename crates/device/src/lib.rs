@@ -135,6 +135,10 @@ impl Core {
         out.finish()
     }
 
+    pub fn reading(&self) -> bool {
+        self.client.as_ref().is_some_and(|client| !client.ended())
+    }
+
     /// Closes the store; a client still running ends with it, its effects never performed.
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
         self.store.clock().write(now);
@@ -161,9 +165,8 @@ impl Core {
                 self.outbox.settle(call, done(answer));
             }
             CoreInput::Stop { call } => match &mut self.client {
-                Some(client) if !client.ended() => client.stop(call),
-                _ => {
-                    self.client = None;
+                Some(client) => client.stop(call),
+                None => {
                     self.outbox.settle(call, CoreAnswer::Done);
                 }
             },

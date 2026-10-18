@@ -172,9 +172,21 @@ const crates = (cargo: ExecFileSyncOptions): Record<string, unknown> => {
     compare(a[0], b[0]),
   )) {
     const flags = documentPrivate ? ["--document-private-items"] : [];
+    const features = crate === "mobile" ? ["--features", "abi"] : [];
     execFileSync(
       "cargo",
-      ["rustdoc", "-p", crate, "--lib", "--locked", "--quiet", "--", ...RUSTDOC, ...flags],
+      [
+        "rustdoc",
+        "-p",
+        crate,
+        "--lib",
+        "--locked",
+        "--quiet",
+        ...features,
+        "--",
+        ...RUSTDOC,
+        ...flags,
+      ],
       { ...cargo, stdio: "inherit" },
     );
     const path = join(metadata.target_directory, "doc", `${libraries.get(crate)}.json`);

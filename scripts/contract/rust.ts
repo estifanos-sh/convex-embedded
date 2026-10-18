@@ -1,7 +1,7 @@
 // The Rust side of the binding, `crates/binding/src/call.rs`, and of each declared record codec:
 // every declared type with the encoder and decoder the artifact uses; `answer`, which reads a store
-// call and answers it through the `Handler` trait; `RemoteCall`, answered through `Remote`; and
-// `Host`, which makes the host's operations through its port. A `document` is a slice of the call
+// call and answers it through the `Handler` trait; and `CoreCall`, answered through `CorePort`.
+// A `document` is a slice of the call
 // it arrived in, so a type that holds one, directly or through others, takes the lifetime `'a`.
 import type { Binding, Expression, Fields, Operation, Shape } from "./binding.ts";
 
@@ -460,10 +460,10 @@ export class Rust {
           `            ${table.indexOf(op)} => answer_${snake(op.path)}(handler, &mut input),\n`,
       )
       .join("");
-    const modes = ["store", "remote"]
+    const modes = ["store", "core"]
       .map(
         (mode) =>
-          `        ${Rust.numbers(table.flatMap((op, index) => ((op.mode === "remote" ? "remote" : "store") === mode ? [index] : [])))}` +
+          `        ${Rust.numbers(table.flatMap((op, index) => ((op.mode === "core" ? "core" : "store") === mode ? [index] : [])))}` +
           ` => Mode::${pascal(mode)},\n`,
       )
       .join("");
@@ -487,7 +487,7 @@ export class Rust {
     );
   }
 
-  remote(operations: Operation[]): string {
+  corePort(operations: Operation[]): string {
     const table = this.binding.operations;
     const methods = operations.map((op) => `    ${this.signature(op, true)};\n`).join("");
     const variants = operations.map((op): [string, Operation] => [pascal(op.path), op]);
@@ -502,7 +502,7 @@ export class Rust {
       .map(([v, op]) => {
         const names = this.names(op.args);
         return (
-          `            Self::${v}${this.bind(op.args)} => {\n                remote.${snake(op.path)}(` +
+          `            Self::${v}${this.bind(op.args)} => {\n                port.${snake(op.path)}(` +
           `${names}${names ? ", " : ""}Box::new(move |result| {\n                    settle(reply_${snake(op.path)}(result));\n                }));\n            }\n`
         );
       })
@@ -518,19 +518,17 @@ export class Rust {
     return (
       "/// One call's answer, settled once, from whichever thread answers it.\n" +
       "pub type Settle<T> = Box<dyn FnOnce(Result<T, Failure>) + Send>;\n\n" +
-      "/// What answers the remote calls: the replication client, each answer settled once.\n" +
-      `pub trait Remote {\n${methods}}\n\n` +
-      "/// One call to the replication client, its arguments decoded.\n" +
-      `#[derive(Clone, Debug, PartialEq)]\npub enum RemoteCall {\n${declared}}\n\n` +
-      "impl RemoteCall {\n" +
+      "/// Each core pipe call settles once on its owner's thread.\n" +
+      `pub trait CorePort {\n${methods}}\n\n` +
+      `#[derive(Clone, Debug, PartialEq)]\npub enum CoreCall {\n${declared}}\n\n` +
+      "impl CoreCall {\n" +
       "    pub fn decode(request: &[u8]) -> Result<Self, Refusal> {\n" +
       "        let mut reader = Reader::new(request);\n" +
       "        let input = &mut reader;\n" +
       "        let call = match input.u64()? {\n" +
       `${reads}            _ => return Err(Refusal::operation()),\n        };\n` +
       "        input.finish()?;\n        Ok(call)\n    }\n\n" +
-      "    /// Hands `settle` the encoded reply `remote` gives this call, once it settles.\n" +
-      "    pub fn answer<R: Remote>(self, remote: &R, settle: Box<dyn FnOnce(Message) + Send>) {\n" +
+      "    pub fn answer(self, port: &dyn CorePort, settle: Box<dyn FnOnce(Message) + Send>) {\n" +
       `        match self {\n${answers}        }\n    }\n}\n\n${replies}`
     );
   }
@@ -547,7 +545,8 @@ export class Rust {
     return `&${this.type(expression)}`;
   }
 
-  host(operations: Operation[], prefix = "host", table = operations): string {
+  helpers(operations: Operation[]): string {
+    const table = this.binding.operations;
     const helpers: string[] = [];
     operations.forEach((op) => {
       const number = table.indexOf(op);
@@ -558,7 +557,7 @@ export class Rust {
         .join("");
       helpers.push(
         `/// The host call \`${op.path}\`, encoded.\n#[must_use]\n` +
-          `pub fn ${prefix}_${name}(${params}) -> Vec<u8> {\n` +
+          `pub fn store_${name}(${params}) -> Vec<u8> {\n` +
           `    let encode = |out: &mut Writer| {\n        out.u64(${number});\n` +
           `${writes}    };\n` +
           "    let mut size = Writer::measure();\n    encode(&mut size);\n" +
@@ -569,7 +568,7 @@ export class Rust {
       const read = op.returns === undefined ? "|_| Ok(())" : `|input| ${this.result(op.returns)}`;
       helpers.push(
         `/// What the host answered its call \`${op.path}\`.\n` +
-          `pub fn read_${prefix === "host" ? "" : `${prefix}_`}${name}(reply: &[u8]) -> Result<${returns}, Failure> {\n` +
+          `pub fn read_store_${name}(reply: &[u8]) -> Result<${returns}, Failure> {\n` +
           `    Reply::decode(reply, &mut ${read})\n}\n\n`,
       );
     });
@@ -578,8 +577,8 @@ export class Rust {
 
   source(): string {
     const binding = this.binding;
-    const store = binding.operations.filter((op) => op.mode !== "remote");
-    const remote = binding.operations.filter((op) => op.mode === "remote");
+    const store = binding.operations.filter((op) => op.mode !== "core");
+    const core = binding.operations.filter((op) => op.mode === "core");
     const native = store.filter((op) =>
       ["clock.read", "file.read", "file.body", "file.append"].includes(op.path),
     );
@@ -601,8 +600,7 @@ export class Rust {
       "use crate::FRAME;\n" +
       "use crate::{Failure, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
-      `${this.store(store)}\n${this.remote(remote)}\n${this.host(binding.host)}` +
-      `\n${this.host(native, "store", binding.operations)}`
+      `${this.store(store)}\n${this.corePort(core)}\n${this.helpers(native)}`
     );
   }
 }
