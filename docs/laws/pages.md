@@ -5,9 +5,11 @@ pins the page's end, as Convex's query journal does: a page not done at its `con
 done page at the end of the range, which then grows with every row written past its start. While
 the device is connected, every watch with a hosted subscription, paginated or not, answers only
 once the deployment's copy of what it reads has landed, and is loading (`undefined`, as Convex's
-`useQuery`) until then; while it is offline, it answers from the store, which is then the device's
-whole truth. A query with no hosted subscription (local-only) answers from the store as ever. So no
-application renders, or saves against, an answer the store holds only part of online, however its
+`useQuery`) until then; a device that replicates is connected from the moment it starts to, since
+no event has yet said the deployment is out of reach, and offline only once its replication reports
+`offline`, `error` or `closed`. While it is offline, it answers from the store, which is then the
+device's whole truth. A query with no hosted subscription (local-only) answers from the store as
+ever. So no application renders, or saves against, an answer the store holds only part of online, however its
 queries subscribe, drop and subscribe again. So a list read as `usePaginatedQuery` reads one, its pages in order up to the
 first still loading (`LoadingMore`), is a gapless prefix of the deployment's order while
 connected and of the store's while offline, and a connectivity flip moves it between the two,

@@ -113,7 +113,6 @@ export class Replication {
 
   private frame(next: EmbeddedReplicationConnectionState, tick?: RemoteTick): void {
     this.reported = next;
-    this.runner.remote?.connected?.(next.status === "online");
     this.connection({ replication: next }, tick);
   }
 

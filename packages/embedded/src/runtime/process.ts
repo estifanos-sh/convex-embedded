@@ -152,7 +152,10 @@ export class ProcessClient extends EmbeddedClient {
               );
             }
           },
-          (frame) => this.apply(frame),
+          (frame) => {
+            if (frame.replication !== undefined) runner.remote?.connected?.(frame.replication);
+            this.apply(frame);
+          },
           {
             // A store holding a signed-in identity replicates only once the application installs
             // or clears a provider: a session started before would negotiate no token and sign

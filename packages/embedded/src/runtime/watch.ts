@@ -12,7 +12,7 @@ import { owner } from "./doc";
 import { Answer } from "../lib/answer";
 import { Cursor } from "../lib/cursor";
 import { fieldValue } from "../schema/field";
-import { connectionError } from "./connection";
+import { connectionError, type EmbeddedReplicationConnectionState } from "./connection";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
 import type { Queries, RunOptions } from "./execute";
@@ -217,8 +217,11 @@ export class Watch {
    */
   private waiting: Array<{ seq: number; resolve: (at: Committed) => void }> = [];
   private answering = 0;
-  /** Whether the device is connected to its deployment; see `shown`. */
-  private connected = false;
+  /**
+   * Whether the device is connected to its deployment, or still starting to be; see `shown`. A
+   * device that replicates is, until its host reports otherwise (`connect`).
+   */
+  private connected: boolean;
   /**
    * Whether the store stands in the partition of the identity a watcher runs as. A watcher made as
    * another identity neither runs nor answers until it does, and `admit` runs every watcher again
@@ -231,7 +234,9 @@ export class Watch {
   constructor(
     private readonly core: Core,
     private readonly query: Queries,
-  ) {}
+  ) {
+    this.connected = core.remoteEnabled;
+  }
 
   /** Whether any watcher or change listener would see a commit's rows. */
   get observed(): boolean {
@@ -781,8 +786,14 @@ export class Watch {
     return { ...served, shown: loading ? undefined : served.value };
   }
 
-  /** Moves the device between connected and offline: every watch answers again. */
-  connect(connected: boolean): void {
+  /**
+   * Moves the device between connected and offline by the replication state its host reports:
+   * starting is connected, since no event has yet said the deployment is out of reach, and only
+   * `offline`, `error` or `closed` leaves the store the device's whole truth. Every watch answers
+   * again when it moves.
+   */
+  connect(replication: EmbeddedReplicationConnectionState): void {
+    const connected = replication.status === "starting" || replication.status === "online";
     if (connected === this.connected) return;
     this.connected = connected;
     for (const watcher of this.watchers.values()) this.rerun(watcher);

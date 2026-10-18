@@ -12,7 +12,7 @@ import type {
 } from "../storage/types";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
-import type { ConnectionFrame } from "./connection";
+import type { ConnectionFrame, EmbeddedReplicationConnectionState } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Queries, type RunOptions } from "./execute";
 import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
@@ -149,10 +149,10 @@ export interface Runner {
      */
     readonly handoff?: Source<Handoff | undefined>;
     /**
-     * Whether the device is connected to its deployment: while it is, a paginated watch answers
-     * only from the deployment's copy of its page.
+     * The replication state the host reports, every one it derives: while the device is starting
+     * to replicate or online, a watch answers only from the deployment's copy of its page.
      */
-    connected?(connected: boolean): void;
+    connected?(replication: EmbeddedReplicationConnectionState): void;
   };
   watch(
     ref: FunctionReference,
@@ -411,7 +411,7 @@ export class LocalRunner implements Runner {
     scope: { write: () => this.watches.publish(true) },
     wake: this.wakes,
     partition: this.partitions,
-    connected: (connected) => this.watches.connect(connected),
+    connected: (replication) => this.watches.connect(replication),
   };
 
   flush(): Promise<void> {

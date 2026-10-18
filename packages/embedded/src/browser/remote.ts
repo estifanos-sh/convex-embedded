@@ -733,6 +733,7 @@ export class WorkerRemote {
     const sequence = ++this.eventSequence;
     const { host } = this;
     this.replication = this.replicationState(reported, detail.error, detail.tick);
+    host.runner.remote?.connected?.(this.replication);
     const frame: WorkerFrame = {
       replication: this.replication,
       ...(detail.tick === undefined ? {} : { turned: true }),
