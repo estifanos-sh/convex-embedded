@@ -260,7 +260,6 @@ const installEngine = (port: Replay): { begin(): void } => {
       url: absent("url"),
       crypto: absent("crypto"),
       intl: absent("intl"),
-      wasm: absent("wasm"),
     },
   });
   return {

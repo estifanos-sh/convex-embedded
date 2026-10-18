@@ -382,18 +382,6 @@ unsafe extern "C" {
     pub(crate) fn JS_GetException(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_SetUncatchableError(ctx: *mut JSContext, v: JSValue);
     pub(crate) fn JS_ThrowInternalError(ctx: *mut JSContext, fmt: *const c_char, ...) -> JSValue;
-    /// `realloc_func` is a `JSReallocArrayBufferDataFunc`, or null for memory QuickJS must not
-    /// manage.
-    pub(crate) fn JS_NewArrayBuffer(
-        ctx: *mut JSContext,
-        buf: *mut u8,
-        len: usize,
-        max_len: usize,
-        realloc_func: *const c_void,
-        opaque: *mut c_void,
-        is_shared: bool,
-    ) -> JSValue;
-    pub(crate) fn JS_DetachArrayBuffer(ctx: *mut JSContext, v: JSValue);
     pub(crate) fn JS_NewError(ctx: *mut JSContext) -> JSValue;
     pub(crate) fn JS_NewPromiseCapability(ctx: *mut JSContext, funcs: *mut JSValue) -> JSValue;
     pub(crate) fn JS_PromiseState(ctx: *mut JSContext, v: JSValue) -> c_int;

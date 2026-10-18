@@ -26,6 +26,7 @@ updates the law in the same change; a law the code no longer holds is a bug in o
 | [Settlement and durability](settlement.md)   | pushes, settlement, revisions and restore, `flush` and `close`, maintenance, power-cut laws               |
 | [Commit timestamps](commit-timestamps.md)    | `commitTs` and `getSnapshotTs` on the device                                                              |
 | [Function metadata](function-metadata.md)    | `ctx.meta` on the device                                                                                  |
+| [Engine](engine.md)                          | the device's JavaScript engine against Convex's runtime: the gate, no WebAssembly                         |
 | [Tabs](tabs.md)                              | one store per origin: leader, followers, channels, failover                                               |
 | [Pages](pages.md)                            | paginated reads, pins, retained results, feeds and snapshots, watched pages                               |
 | [Files](files.md)                            | file storage on the device: store, upload, delete, hosted files                                           |

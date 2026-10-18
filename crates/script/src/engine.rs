@@ -95,8 +95,6 @@ pub(crate) struct Segment {
     calls: u64,
     /// The interrupt counter when this call began, from which the polls in it are counted.
     start: c_int,
-    /// Polls the run spent outside the interpreter (WebAssembly), charged by the natives.
-    charged: u64,
     pub(crate) exceeded: bool,
     /// Convex's text for an uncatchable developer error the run met (`run.fail`), which ends it.
     pub(crate) failed: Option<String>,
@@ -108,9 +106,9 @@ impl Segment {
         self.exceeded || self.failed.is_some()
     }
 
-    /// Interrupt handler calls the run has spent, its charged polls rounded up to calls.
+    /// Interrupt handler calls the run has spent.
     fn spent(&self) -> u64 {
-        self.base + self.calls + self.charged.div_ceil(budget::POLLS_PER_CALL)
+        self.base + self.calls
     }
 
     /// Polls spent in this engine call by the interpreter, which the handler has not yet seen.
@@ -118,21 +116,6 @@ impl Segment {
         // SAFETY: the context is live.
         let counter = unsafe { sys::JS_GetInterruptCounter(ctx) };
         0u64.saturating_add_signed(i64::from(self.start) - i64::from(counter))
-    }
-
-    /// The polls left to the run before its budget is spent.
-    pub(crate) fn left(&self, ctx: *mut JSContext) -> u64 {
-        let spent =
-            (self.base + self.calls) * budget::POLLS_PER_CALL + self.unseen(ctx) + self.charged;
-        (budget::calls(self.kind) * budget::POLLS_PER_CALL).saturating_sub(spent)
-    }
-
-    /// Counts `polls` the run spent outside the interpreter, ending it once its budget is spent.
-    pub(crate) fn charge(&mut self, polls: u64) {
-        self.charged = self.charged.saturating_add(polls);
-        if self.spent() > budget::calls(self.kind) {
-            self.exceeded = true;
-        }
     }
 }
 
@@ -216,7 +199,7 @@ impl State {
             return self.now.mono_ms;
         }
         let segment = &self.segment;
-        let polls = segment.calls * budget::POLLS_PER_CALL + segment.unseen(ctx) + segment.charged;
+        let polls = segment.calls * budget::POLLS_PER_CALL + segment.unseen(ctx);
         #[expect(
             clippy::cast_precision_loss,
             reason = "a run's polls stay far below 2^53"
@@ -244,7 +227,6 @@ impl Engine {
                 base: 0,
                 calls: 0,
                 start: 0,
-                charged: 0,
                 exceeded: false,
                 failed: None,
             },
@@ -437,7 +419,6 @@ impl Engine {
             base,
             calls: 0,
             start,
-            charged: 0,
             exceeded: false,
             failed: None,
         };
@@ -1014,7 +995,6 @@ impl Drop for Engine {
                 sys::JS_FreeValue(ctx, promise);
                 sys::JS_FreeValue(ctx, reason);
             }
-            state.natives.close(ctx);
             sys::JS_FreeContext(ctx);
             sys::JS_FreeRuntime(self.rt());
             drop(Box::from_raw(self.state.as_ptr()));

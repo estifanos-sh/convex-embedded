@@ -60,8 +60,8 @@ never the deployment's run of a record or a page, nor its `pull`, `push` and `pa
 which no device calls (`Registrar`, `src/server/replicated.ts`). The device pack
 (`src/bundler/device.ts`) bundles an application exactly as Convex's CLI bundles it for its
 runtime, beside the shim, and keeps every function's source text, which `Function.prototype.toString`
-answers as V8 does; its bytes and the engine's (the WebAssembly interpreter, the Web Crypto
-crates) are reported, never gated.
+answers as V8 does; its bytes and the engine's (the Web Crypto crates) are reported, never
+gated.
 
 Size is not gated: no gate or landing fails on bytes, and no lane is sent back to shrink.
 Optimization is deliberate work, never a limit a change must pass.

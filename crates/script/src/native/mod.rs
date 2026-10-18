@@ -1,6 +1,6 @@
 //! The engine's own functions for the application's shim (`packages/embedded/src/device`): what
-//! Convex's runtime computes natively for its globals (text encodings, Web Crypto,
-//! `WebAssembly`, URL parsing), computed here in Rust. Each is `__native.<module>.<name>`, which
+//! Convex's runtime computes natively for its globals (text encodings, Web Crypto, URL
+//! parsing), computed here in Rust. Each is `__native.<module>.<name>`, which
 //! the shim takes and deletes from the global object before an application's module runs, so no
 //! application reaches one.
 //!
@@ -96,7 +96,6 @@ mod random;
 mod run;
 mod text;
 mod url;
-mod wasm;
 
 /// Every module the engine installs.
 const MODULES: &[Module] = &[
@@ -128,24 +127,12 @@ const MODULES: &[Module] = &[
         name: c"crypto",
         entries: crypto::ENTRIES,
     },
-    Module {
-        name: c"wasm",
-        entries: wasm::ENTRIES,
-    },
 ];
 
 /// What the natives keep for the engine's life, one field a module.
 #[derive(Default)]
 pub(crate) struct Natives {
     pub(crate) text: text::State,
-    pub(crate) wasm: wasm::State,
-}
-
-impl Natives {
-    /// Frees the references the natives hold into `ctx`, before the context is freed.
-    pub(crate) fn close(&mut self, ctx: *mut JSContext) {
-        self.wasm.close(ctx);
-    }
 }
 
 /// One call of a native: its context, its receiver and its arguments, borrowed from QuickJS for

@@ -178,17 +178,6 @@ storage = { path = "crates/storage" }
 thiserror = "2"
 url = "2.5.8"
 uuid = "1.26"
-# `WebAssembly` on a device: an interpreter, since iOS forbids the JIT V8 uses.
-wasmi = { version = "2", default-features = false, features = [
-  "std",
-  "stable",
-  "auto-dispatch",
-  "validate",
-  "simd",
-  "memory64",
-] }
-# The release wasmi parses with, read for what wasmi does not answer (export order and indices).
-wasmparser = { version = "0.228", default-features = false }
 yrs = "0.28"
 
 [profile.release]
@@ -246,9 +235,3 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 2
-
-# wasmi dispatches each instruction with a call in tail position, which only an optimizing build
-# without debug assertions turns into a jump; any other build overflows the stack on a long loop.
-[profile.dev.package.wasmi]
-opt-level = 3
-debug-assertions = false

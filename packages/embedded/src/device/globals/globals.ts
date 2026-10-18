@@ -14,7 +14,6 @@ import { Streams } from "./streams";
 import { Encoding } from "./text";
 import { Timers } from "./timers";
 import { Urls } from "./url";
-import { Assembly } from "./wasm";
 import { Weak } from "./weak";
 
 /**
@@ -57,6 +56,5 @@ export class Globals {
     new Performances(this).install();
     new Process(this).install();
     new Errors(this).install();
-    new Assembly(this).install();
   }
 }

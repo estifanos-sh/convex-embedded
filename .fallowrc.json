@@ -45,7 +45,8 @@
     "packages/embedded/src/browser/worker.ts",
     "packages/embedded/src/node/worker.ts",
     "packages/embedded/src/bun/worker.ts",
-    "packages/embedded/bench/linear/device-worker.ts"
+    "packages/embedded/bench/linear/device-worker.ts",
+    "packages/embedded/src/bundler/device.ts"
   ],
   "workspaces": {
     "patterns": ["packages/*", "demos/notes/web", "demos/notes/native"]

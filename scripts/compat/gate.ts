@@ -11,8 +11,18 @@ import { createInterface } from "node:readline";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { Device } from "../../packages/embedded/src/bundler/device.ts";
+import { runnerImport } from "vite-plus";
+
 import { Backend } from "../backend.ts";
+
+// The bundler imports the package's modules without extensions, which Vite resolves and Node's
+// type stripping does not.
+const { Device } = (
+  await runnerImport<typeof import("../../packages/embedded/src/bundler/device.ts")>(
+    join(import.meta.dirname, "../../packages/embedded/src/bundler/device.ts"),
+    { configFile: false, logLevel: "silent" },
+  )
+).module;
 
 type Kind = "query" | "mutation" | "action";
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };

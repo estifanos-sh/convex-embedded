@@ -51,8 +51,6 @@ encoding_rs = { workspace = true }
 rustc-hash = { workspace = true }
 url = { workspace = true }
 value = { workspace = true }
-wasmi = { workspace = true }
-wasmparser = { workspace = true }
 
 [dev-dependencies]
 heap = { workspace = true }

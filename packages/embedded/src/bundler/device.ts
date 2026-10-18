@@ -1,7 +1,10 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { build, type Plugin } from "esbuild";
+import { parseSync } from "oxc-parser";
+
+import { EmbeddedDefinitionError } from "../lib/error";
 
 /** The pack's entry module, which the engine evaluates first. */
 export const DEVICE_ENTRY = "entry.js";
@@ -21,10 +24,13 @@ const APP = "app";
  * by the esbuild the convex package pins, its modules the entry points in the CLI's order, ES
  * modules split into `_deps` chunks, `esnext`, the `convex` and `module` conditions, minified
  * syntax and identifiers with names kept, `process.env.NODE_ENV` defined as `"production"`,
- * `async_hooks` read from the globals, and a `.wasm` import a `WebAssembly.Module` of its bytes.
- * Its modules are then the bytes Convex deploys: a function's text, a callee's printed name and
- * every name an error carries are the same in both runtimes. The shim is bundled apart, so it
- * never changes them.
+ * and `async_hooks` read from the globals. Its modules are then the bytes Convex deploys: a
+ * function's text, a callee's printed name and every name an error carries are the same in both
+ * runtimes. The shim is bundled apart, so it never changes them.
+ *
+ * A device runs no WebAssembly (`docs/laws/engine.md`, "No WebAssembly"): an application whose
+ * device graph imports a `.wasm` file or reads the `WebAssembly` global is refused here,
+ * `EMBEDDED_DEFINITION`, before anything is written.
  */
 export class Device {
   /** The shim's root module (`src/device/root.ts`). */
@@ -72,6 +78,7 @@ export class Device {
     await rm(out, { force: true, recursive: true });
     await mkdir(out, { recursive: true });
     const files: string[] = [];
+    const wasm: string[] = [];
     const app = await build({
       entryPoints: Object.values(this.modules).sort(convex),
       bundle: true,
@@ -82,7 +89,7 @@ export class Device {
       outdir: path.join(out, APP),
       outbase: this.dir,
       conditions: ["convex", "module"],
-      plugins: [SHIMS, ...this.plugins, WASM],
+      plugins: [SHIMS, ...this.plugins, refuseWasm(wasm)],
       write: false,
       splitting: true,
       chunkNames: path.join("_deps", "[hash]"),
@@ -93,6 +100,19 @@ export class Device {
       define: { "process.env.NODE_ENV": '"production"' },
       logLevel: "warning",
     });
+    const [imported] = wasm;
+    if (imported !== undefined) {
+      throw new EmbeddedDefinitionError(
+        `device functions import ${imported}: a device runs no WebAssembly, so this function belongs in an action or on the deployment`,
+      );
+    }
+    for (const file of app.outputFiles) {
+      if (readsWebAssembly(file.path, file.text)) {
+        throw new EmbeddedDefinitionError(
+          `device module ${path.relative(path.join(out, APP), file.path)} reads WebAssembly: a device runs no WebAssembly, so this function belongs in an action or on the deployment`,
+        );
+      }
+    }
     const shim = await build({
       entryPoints: { shim: this.root },
       bundle: true,
@@ -149,25 +169,42 @@ const SHIMS: Plugin = {
   },
 };
 
-/** A `.wasm` import as a `WebAssembly.Module` of its bytes (`wasm.ts` `wasmPlugin`). */
-const WASM: Plugin = {
-  name: "convex-embedded-wasm",
-  setup(bundler) {
-    bundler.onResolve({ filter: /\.wasm$/ }, (args) => {
-      if (args.namespace === "wasm-stub") return { path: args.path, namespace: "wasm-binary" };
-      if (args.resolveDir === "") return undefined;
-      return {
-        path: path.isAbsolute(args.path) ? args.path : path.join(args.resolveDir, args.path),
-        namespace: "wasm-stub",
-      };
-    });
-    bundler.onLoad({ filter: /.*/, namespace: "wasm-stub" }, (args) => ({
-      contents: `import wasm from ${JSON.stringify(args.path)}
-          export default new WebAssembly.Module(wasm)`,
-    }));
-    bundler.onLoad({ filter: /.*/, namespace: "wasm-binary" }, async (args) => ({
-      contents: await readFile(args.path),
-      loader: "binary",
-    }));
-  },
-};
+/** Records each `.wasm` import, left unresolved, for `write` to refuse after the build. */
+function refuseWasm(imports: string[]): Plugin {
+  return {
+    name: "convex-embedded-wasm",
+    setup(bundler) {
+      bundler.onResolve({ filter: /\.wasm$/ }, (args) => {
+        imports.push(args.path);
+        return { path: args.path, external: true };
+      });
+    },
+  };
+}
+
+/**
+ * Whether a bundled module reads the `WebAssembly` global. Its identifiers are already minified,
+ * so a binding of that name is a global's: every `WebAssembly` identifier but a property's name
+ * is a read.
+ */
+function readsWebAssembly(file: string, source: string): boolean {
+  if (!source.includes("WebAssembly")) return false;
+  const pending: Array<[unknown, string]> = [[parseSync(file, source).program, ""]];
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [node, key] = next;
+    if (node === null || typeof node !== "object") continue;
+    if (Array.isArray(node)) {
+      for (const child of node) pending.push([child, key]);
+      continue;
+    }
+    const fields = Object.entries(node);
+    const named = fields.some(([field, value]) => field === "name" && value === "WebAssembly");
+    const type = fields.some(([field, value]) => field === "type" && value === "Identifier");
+    if (named && type && key !== "key" && key !== "property") return true;
+    const computed = fields.some(([field, value]) => field === "computed" && value === true);
+    for (const [field, value] of fields) {
+      pending.push([value, computed && (field === "key" || field === "property") ? "" : field]);
+    }
+  }
+  return false;
+}

@@ -107,9 +107,10 @@ export const globalObject = query(() => [
   typeof Reflect.get(globalThis, "console"),
 ]);
 
+// A device runs no WebAssembly (`docs/laws/engine.md`, "No WebAssembly").
 export const globalNames = query(() =>
   Object.getOwnPropertyNames(globalThis)
-    .filter((name) => name !== "Convex")
+    .filter((name) => name !== "Convex" && name !== "WebAssembly")
     .sort(),
 );
 

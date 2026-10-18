@@ -126,6 +126,8 @@ Rules:
 - `crates/node/`, `crates/mobile/`: `settlement.md` (store jobs and panics), `files.md` (Android
   heap), `contracts.md` (`mobile`).
 - `Cargo.toml` profiles, `scripts/build.ts`: `size.md`.
+- `crates/script/`, `packages/embedded/src/device/`, `src/bundler/device.ts`, `scripts/compat/`:
+  `engine.md`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
   checks' doc comments cite it.
 

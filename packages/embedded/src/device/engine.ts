@@ -269,91 +269,6 @@ export interface NativeEcKey {
   point: Uint8Array;
 }
 
-/** A WebAssembly value type, as V8's messages name it. */
-export type WasmValueType = "i32" | "i64" | "f32" | "f64" | "v128" | "funcref" | "externref";
-
-/** What the JS API calls an import's or an export's kind. */
-export type WasmExternKind = "function" | "table" | "memory" | "global" | "tag";
-
-/** A function's parameter and result types. */
-export type WasmSignature = [WasmValueType[], WasmValueType[]];
-
-/**
- * An import as `__native.wasm.imports` answers it: a function's signature, a global's value type
- * and mutability, a memory's limits in pages, a table's element type and limits.
- */
-export type WasmImport =
-  | [string, string, "function", WasmSignature]
-  | [string, string, "global", [WasmValueType, boolean]]
-  | [string, string, "memory", [number, number | null]]
-  | [string, string, "table", ["anyfunc" | "externref", number, number | null]]
-  | [string, string, "tag", unknown];
-
-/**
- * A WebAssembly value as it crosses to the engine: a number for `i32`, `f32` and `f64`, a bigint
- * for `i64`, a function's handle for `funcref` and the shim's index of a value for `externref`,
- * `null` for a null reference.
- */
-export type WasmPrimitive = number | bigint | null;
-
-/** The shim's function a host function calls: the import's index, its arguments. */
-export type WasmDispatch = (host: number, args: WasmPrimitive[]) => WasmPrimitive[];
-
-/**
- * `__native.wasm`: WebAssembly run by wasmi (`src/native/wasm`). Each entity is a handle: a
- * module, an instance, a function, a memory, a table or a global.
- */
-export interface NativeWasm {
-  validate(bytes: ArrayBuffer | ArrayBufferView): boolean;
-  /** The module's handle, or V8's text for why the bytes do not compile. */
-  compile(bytes: ArrayBuffer | ArrayBufferView): number | string;
-  imports(module: number): WasmImport[];
-  exports(module: number): Array<[string, WasmExternKind]>;
-  sections(module: number, name: string): ArrayBuffer[];
-  /**
-   * The instance's handle, or why it could not be made: a `"link"` failure names the import's
-   * position, a `"segment"` one is an active segment out of bounds, a `"runtime"` one a trap of
-   * the start function.
-   */
-  instantiate(
-    module: number,
-    imports: number[],
-    dispatch: WasmDispatch,
-  ): number | ["link", string, number] | ["segment", string] | ["runtime", string];
-  /** Each export's name, kind and handle, in the module's order. */
-  exported(instance: number): Array<[string, WasmExternKind, number]>;
-  /** A function calling the shim's host function at `index`. */
-  host(params: WasmValueType[], results: WasmValueType[], index: number): number;
-  signature(func: number): WasmSignature;
-  /** The function's index in the module that first exported it, its `name`. */
-  name(func: number): number | null;
-  /** The function's results, or the text of the trap that ended it. */
-  call(func: number, args: WasmPrimitive[], dispatch: WasmDispatch): WasmPrimitive[] | string;
-  memory(initial: number, maximum: number): number;
-  buffer(memory: number): ArrayBuffer;
-  /** The size in pages before, `-2` when that passes its maximum, `-1` when it cannot grow. */
-  grow(memory: number, delta: number): number;
-  pages(memory: number): number;
-  table(
-    element: "anyfunc" | "externref",
-    initial: number,
-    maximum: number,
-    value: WasmPrimitive,
-  ): number;
-  element(table: number): "anyfunc" | "externref";
-  length(table: number): number;
-  get(table: number, index: number): WasmPrimitive;
-  set(table: number, index: number, value: WasmPrimitive): void;
-  /** The length before, or `-1` when it cannot grow so far. */
-  extend(table: number, delta: number, value: WasmPrimitive): number;
-  global(type: WasmValueType, mutable: boolean, value: WasmPrimitive): number;
-  kind(global: number): [WasmValueType, boolean];
-  read(global: number): WasmPrimitive;
-  write(global: number, value: WasmPrimitive): void;
-  /** Whether `buffer` is a memory's. */
-  holds(buffer: unknown): boolean;
-}
-
 /** `__native`: what the engine computes in Rust, one object a module (`src/native`). */
 export interface Natives {
   clock: NativeClock;
@@ -363,7 +278,6 @@ export interface Natives {
   text: NativeText;
   url: NativeUrl;
   crypto: NativeCrypto;
-  wasm: NativeWasm;
 }
 
 /** `__script`: how the engine enters the pack. */
