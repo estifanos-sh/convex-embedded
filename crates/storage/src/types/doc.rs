@@ -218,20 +218,19 @@ impl ColValue {
         if tag == ABOVE {
             return std::str::from_utf8(rest).ok().map(str::to_owned);
         }
-        let (bits, past) = rest.split_at_checked(16)?;
-        let mut text = String::with_capacity(table.len() + 1 + ID_DIGITS);
-        text.push_str(table);
-        text.push('|');
+        let (&bits, past) = rest.split_first_chunk::<16>()?;
         match past.split_first() {
-            None => {
-                for &byte in bits {
-                    value::Hex::push(&mut text, byte);
-                }
+            None => Some(value::Minted { table, bits }.text()),
+            Some((&BETWEEN, tail)) => {
+                let tail = std::str::from_utf8(tail).ok()?;
+                let mut text = String::with_capacity(table.len() + 1 + tail.len());
+                text.push_str(table);
+                text.push('|');
+                text.push_str(tail);
+                Some(text)
             }
-            Some((&BETWEEN, tail)) => text.push_str(std::str::from_utf8(tail).ok()?),
-            Some(_) => return None,
+            Some(_) => None,
         }
-        Some(text)
     }
 }
 

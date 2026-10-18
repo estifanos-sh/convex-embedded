@@ -63,9 +63,7 @@ impl<'a> Minted<'a> {
     pub fn push(&self, out: &mut String) {
         out.push_str(self.table);
         out.push('|');
-        for &byte in &self.bits {
-            Hex::push(out, byte);
-        }
+        out.push_str(Hex::digits(&self.bits).as_flattened().as_str());
     }
 
     /// The size Convex measures of the string the id spells, of a table `table` bytes long.

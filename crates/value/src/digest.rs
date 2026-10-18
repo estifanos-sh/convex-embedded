@@ -2,6 +2,8 @@
 //! generated registry names (`domain.rs`, from `packages/embedded/src/contract/digest.ts`), so no
 //! derivation can be spelled without registering it, and no two can share an input.
 
+use std::ascii;
+
 use sha2::{Digest as _, Sha256};
 
 /// A SHA-256 digest.
@@ -106,7 +108,28 @@ impl Hasher {
 pub struct Hex;
 
 impl Hex {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    const DIGITS: [ascii::Char; 16] = {
+        use ascii::Char::{
+            Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, SmallA,
+            SmallB, SmallC, SmallD, SmallE, SmallF,
+        };
+        [
+            Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9, SmallA,
+            SmallB, SmallC, SmallD, SmallE, SmallF,
+        ]
+    };
+
+    /// Every byte's two digits, so a byte is one load: an id's sixteen bytes are read on every row
+    /// a query returns.
+    const PAIRS: [[ascii::Char; 2]; 256] = {
+        let mut table = [[ascii::Char::Null; 2]; 256];
+        let mut byte = 0;
+        while byte < 256 {
+            table[byte] = [Self::DIGITS[byte >> 4], Self::DIGITS[byte & 0x0f]];
+            byte += 1;
+        }
+        table
+    };
 
     #[must_use]
     pub fn encode(bytes: &[u8]) -> String {
@@ -119,8 +142,14 @@ impl Hex {
 
     /// Appends `byte`'s two digits.
     pub fn push(out: &mut String, byte: u8) {
-        out.push(char::from(Self::DIGITS[usize::from(byte >> 4)]));
-        out.push(char::from(Self::DIGITS[usize::from(byte & 0x0f)]));
+        out.push_str(Self::digits(&[byte]).as_flattened().as_str());
+    }
+
+    /// Each byte's two digits, high nibble first. ASCII, so a caller appends them as one `str`
+    /// with neither a check nor a write per character.
+    #[must_use]
+    pub fn digits<const N: usize>(bytes: &[u8; N]) -> [[ascii::Char; 2]; N] {
+        bytes.map(|byte| Self::PAIRS[usize::from(byte)])
     }
 
     /// Canonical lowercase hex as its bytes, or `None` for any other text.
@@ -161,7 +190,7 @@ impl Hex {
         let mut table = [0xFF; 256];
         let mut digit = 0u8;
         while digit < 16 {
-            table[Self::DIGITS[digit as usize] as usize] = digit;
+            table[Self::DIGITS[digit as usize].to_u8() as usize] = digit;
             digit += 1;
         }
         table

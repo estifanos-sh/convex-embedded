@@ -1,6 +1,7 @@
 //! The product's one binary encoding: the codec runtime every generated call is written with, and
 //! the Convex [`Value`] every document, row, argument and result crosses a boundary as.
 
+#![feature(ascii_char, ascii_char_variants)]
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 

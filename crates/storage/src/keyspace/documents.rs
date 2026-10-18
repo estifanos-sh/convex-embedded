@@ -364,13 +364,11 @@ fn read_id_into(
 ) -> Result<(), StorageError> {
     match fields.tag()? {
         MINTED => {
-            let bytes = fields.fixed(16)?;
-            out.reserve(table.len() + 33);
-            out.push_str(table);
-            out.push('|');
-            for &byte in bytes {
-                value::Hex::push(out, byte);
-            }
+            let bits = fields
+                .fixed(16)?
+                .try_into()
+                .map_err(|_| decoded("a document id"))?;
+            value::Minted { table, bits }.push(out);
             Ok(())
         }
         NAMED => {
