@@ -404,63 +404,6 @@ impl<'a> SearchSpec<'a> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct RowRef {
-    pub table: String,
-    pub id: String,
-}
-
-impl RowRef {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct DocWrite<'a> {
-    pub table: String,
-    pub id: String,
-    pub data: &'a [u8],
-    pub creation_time: f64,
-    pub pending_commit_ts: bool,
-    pub insert: bool,
-}
-
-impl<'a> DocWrite<'a> {
-    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            data: Value::span(input)?,
-            creation_time: input.f64()?,
-            pending_commit_ts: input.bool()?,
-            insert: input.bool()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct FieldWrite {
-    pub table: String,
-    pub id: String,
-    pub field: String,
-    pub value: Vec<u8>,
-}
-
-impl FieldWrite {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            table: input.str()?,
-            id: input.str()?,
-            field: input.str()?,
-            value: input.bytes()?,
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdState {
     Local,
@@ -669,37 +612,6 @@ impl Walk {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct WriteBatch<'a> {
-    pub doc_writes: Vec<DocWrite<'a>>,
-    pub deletes: Vec<RowRef>,
-    pub field_writes: Vec<FieldWrite>,
-    pub fresh_ids: Vec<RowRef>,
-    pub data_only_ids: Vec<RowRef>,
-    pub id_mappings: Vec<IdMapping>,
-    pub schedules: Vec<ScheduledJob>,
-    pub completes: Option<JobCompletion>,
-    pub cancels: Vec<JobCompletion>,
-    pub file_deletes: Vec<String>,
-}
-
-impl<'a> WriteBatch<'a> {
-    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(Self {
-            doc_writes: input.list(&mut |input| DocWrite::decode(input))?,
-            deletes: input.list(&mut |input| RowRef::decode(input))?,
-            field_writes: input.list(&mut |input| FieldWrite::decode(input))?,
-            fresh_ids: input.list(&mut |input| RowRef::decode(input))?,
-            data_only_ids: input.list(&mut |input| RowRef::decode(input))?,
-            id_mappings: input.list(&mut |input| IdMapping::decode(input))?,
-            schedules: input.list(&mut |input| ScheduledJob::decode(input))?,
-            completes: input.option(&mut |input| JobCompletion::decode(input))?,
-            cancels: input.list(&mut |input| JobCompletion::decode(input))?,
-            file_deletes: input.list(&mut |input| input.str())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct JobCompletion {
     pub job_id: String,
     pub now_ms: i64,
@@ -710,69 +622,6 @@ impl JobCompletion {
         Ok(Self {
             job_id: input.str()?,
             now_ms: input.i64()?,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Local,
-    Remote,
-    Device,
-}
-
-impl Source {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
-            0 => Self::Local,
-            1 => Self::Remote,
-            _ => Self::Device,
-        })
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Local => "local",
-            Self::Remote => "remote",
-            Self::Device => "device",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[expect(clippy::struct_excessive_bools, reason = "a declared record's flags")]
-pub struct CommitOptions {
-    pub commit_ts: bool,
-    pub include_changes: bool,
-    pub source: Option<Source>,
-    pub mutation_id: Option<String>,
-    pub mutation_name: Option<String>,
-    pub mutation_args: Option<Value>,
-    pub mutation_result: Option<Value>,
-    pub mutation_result_commit_ts: bool,
-    pub push_envelope: Option<Vec<u8>>,
-    pub push_envelope_now_ms: Option<i64>,
-    pub push_after_images_commit_ts: bool,
-    pub gate: bool,
-}
-
-impl CommitOptions {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            commit_ts: input.bool()?,
-            include_changes: input.bool()?,
-            source: input.option(&mut |input| Source::decode(input))?,
-            mutation_id: input.option(&mut |input| input.str())?,
-            mutation_name: input.option(&mut |input| input.str())?,
-            mutation_args: input.option(&mut |input| Value::read(input))?,
-            mutation_result: input.option(&mut |input| Value::read(input))?,
-            mutation_result_commit_ts: input.bool()?,
-            push_envelope: input.option(&mut |input| input.bytes())?,
-            push_envelope_now_ms: input.option(&mut |input| input.i64())?,
-            push_after_images_commit_ts: input.bool()?,
-            gate: input.bool()?,
         })
     }
 }
@@ -802,14 +651,272 @@ impl ChangeOp {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct RowChange {
+pub struct RunStart {
+    pub device: bool,
+    pub args: Option<Value>,
+    pub call: Option<RunCall>,
+    pub push: Option<RunPush>,
+}
+
+impl RunStart {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            device: input.bool()?,
+            args: input.option(&mut |input| Value::read(input))?,
+            call: input.option(&mut |input| RunCall::decode(input))?,
+            push: input.option(&mut |input| RunPush::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunCall {
+    pub mutation_id: String,
+    pub name: String,
+    pub owner: String,
+}
+
+impl RunCall {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            mutation_id: input.str()?,
+            name: input.str()?,
+            owner: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunPush {
+    pub mutation_id: String,
+    pub function: String,
+    pub seed: String,
+    pub id_paths: Vec<String>,
+    pub schema_hash: String,
+    pub module_graph_hash: String,
+}
+
+impl RunPush {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            mutation_id: input.str()?,
+            function: input.str()?,
+            seed: input.str()?,
+            id_paths: input.list(&mut |input| input.str())?,
+            schema_hash: input.str()?,
+            module_graph_hash: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunStarted {
+    pub time: f64,
+    pub receipt: Option<MutationRecord>,
+}
+
+impl RunStarted {
+    pub fn encode(&self, out: &mut Writer) {
+        out.f64(self.time);
+        out.option(self.receipt.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunRow {
+    pub row: Row,
+    pub size: u32,
+}
+
+impl RunRow {
+    pub fn encode(&self, out: &mut Writer) {
+        self.row.encode(out);
+        out.u32(self.size);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunWrite {
+    Insert {
+        table: String,
+        id: String,
+        root: bool,
+    },
+    Patch {
+        table: String,
+        id: String,
+        unset: Vec<String>,
+        time: Option<f64>,
+        root: bool,
+    },
+    Replace {
+        table: String,
+        id: String,
+        time: Option<f64>,
+        root: bool,
+    },
+    Delete {
+        table: String,
+        id: String,
+        root: bool,
+    },
+    Alias {
+        table: String,
+        id: String,
+        convex_id: String,
+    },
+}
+
+impl RunWrite {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(5)? {
+            0 => Self::Insert {
+                table: input.str()?,
+                id: input.str()?,
+                root: input.bool()?,
+            },
+            1 => Self::Patch {
+                table: input.str()?,
+                id: input.str()?,
+                unset: input.list(&mut |input| input.str())?,
+                time: input.option(&mut |input| input.f64())?,
+                root: input.bool()?,
+            },
+            2 => Self::Replace {
+                table: input.str()?,
+                id: input.str()?,
+                time: input.option(&mut |input| input.f64())?,
+                root: input.bool()?,
+            },
+            3 => Self::Delete {
+                table: input.str()?,
+                id: input.str()?,
+                root: input.bool()?,
+            },
+            _ => Self::Alias {
+                table: input.str()?,
+                id: input.str()?,
+                convex_id: input.str()?,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunRoom {
+    pub read: u32,
+    pub written: u32,
+}
+
+impl RunRoom {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            read: input.u32()?,
+            written: input.u32()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunWritten {
+    pub read: u32,
+    pub written: u32,
+}
+
+impl RunWritten {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.read);
+        out.u32(self.written);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunCheckpoint {
+    pub operation: String,
+    pub table: String,
+    pub row_id: String,
+    pub rev_id: Option<String>,
+    pub revision: Option<Value>,
+    pub id_paths: Vec<String>,
+}
+
+impl RunCheckpoint {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            operation: input.str()?,
+            table: input.str()?,
+            row_id: input.str()?,
+            rev_id: input.option(&mut |input| input.str())?,
+            revision: input.option(&mut |input| Value::read(input))?,
+            id_paths: input.list(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunEffects {
+    pub schedules: Vec<ScheduledJob>,
+    pub cancels: Vec<JobCompletion>,
+    pub file_deletes: Vec<String>,
+    pub completes: Option<JobCompletion>,
+    pub uploads: u32,
+    pub checkpoints: Vec<RunCheckpoint>,
+}
+
+impl RunEffects {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            schedules: input.list(&mut |input| ScheduledJob::decode(input))?,
+            cancels: input.list(&mut |input| JobCompletion::decode(input))?,
+            file_deletes: input.list(&mut |input| input.str())?,
+            completes: input.option(&mut |input| JobCompletion::decode(input))?,
+            uploads: input.u32()?,
+            checkpoints: input.list(&mut |input| RunCheckpoint::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RunFinish {
+    Returned {
+        result: Option<Value>,
+        commit_ts: bool,
+        effects: RunEffects,
+        changes: bool,
+    },
+    Threw {
+        error: Option<String>,
+    },
+}
+
+impl RunFinish {
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(2)? {
+            0 => Self::Returned {
+                result: input.option(&mut |input| Value::read(input))?,
+                commit_ts: input.bool()?,
+                effects: RunEffects::decode(input)?,
+                changes: input.bool()?,
+            },
+            _ => Self::Threw {
+                error: input.option(&mut |input| input.str())?,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunChange {
     pub op: ChangeOp,
     pub table: String,
     pub id: String,
     pub row: Option<Value>,
+    pub fields: Option<Vec<String>>,
 }
 
-impl RowChange {
+impl RunChange {
     pub fn encode(&self, out: &mut Writer) {
         self.op.encode(out);
         out.str(&self.table);
@@ -817,31 +924,36 @@ impl RowChange {
         out.option(self.row.as_ref(), &mut |out, v0| {
             Value::write(v0, out);
         });
+        out.option(self.fields.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                out.str(v1);
+            });
+        });
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct CommitResult {
-    pub changed_tables: Vec<String>,
-    pub changes: Vec<RowChange>,
+pub struct RunFinished {
     pub commit_seq: i64,
-    pub maintenance: u32,
     pub commit_ts: Option<i64>,
+    pub changes: Vec<RunChange>,
+    pub changed_tables: Vec<String>,
+    pub maintenance: u32,
 }
 
-impl CommitResult {
+impl RunFinished {
     pub fn encode(&self, out: &mut Writer) {
-        out.list(&self.changed_tables, &mut |out, v0| {
-            out.str(v0);
+        out.i64(self.commit_seq);
+        out.option(self.commit_ts.as_ref(), &mut |out, v0| {
+            out.i64(*v0);
         });
         out.list(&self.changes, &mut |out, v0| {
             v0.encode(out);
         });
-        out.i64(self.commit_seq);
-        out.u32(self.maintenance);
-        out.option(self.commit_ts.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
+        out.list(&self.changed_tables, &mut |out, v0| {
+            out.str(v0);
         });
+        out.u32(self.maintenance);
     }
 }
 
@@ -1328,23 +1440,6 @@ impl QueuePolicyState {
         out.option(self.cursor.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MutationCall {
-    pub args: Value,
-    pub mutation_id: String,
-    pub name: String,
-}
-
-impl MutationCall {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            args: Value::read(input)?,
-            mutation_id: input.str()?,
-            name: input.str()?,
-        })
     }
 }
 
@@ -2074,11 +2169,6 @@ impl UploadReply {
 /// What answers the store calls: one method per operation, its arguments decoded.
 pub trait Handler {
     fn setup(&self, schema: Schema) -> Result<(), Failure>;
-    fn commit(
-        &self,
-        batch: WriteBatch<'_>,
-        options: CommitOptions,
-    ) -> Result<CommitResult, Failure>;
     fn clear(&self) -> Result<(), Failure>;
     fn clock_read(&self) -> Result<f64, Failure>;
     fn clock_commit_read(&self) -> Result<i64, Failure>;
@@ -2103,12 +2193,6 @@ pub trait Handler {
         cursor: Option<OriginCursor>,
         page_size: u32,
     ) -> Result<OriginPage, Failure>;
-    fn mutation_cache_read(
-        &self,
-        call: MutationCall,
-        owner: String,
-    ) -> Result<MutationRecord, Failure>;
-    fn mutation_fail(&self, mutation_id: String, error: String) -> Result<(), Failure>;
     fn mutation_receipt_delete(
         &self,
         owner: String,
@@ -2161,8 +2245,18 @@ pub trait Handler {
     fn doc_step(&self) -> Result<u32, Failure>;
     fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure>;
     fn wal_fence_write(&self) -> Result<(), Failure>;
-    fn gate_write(&self) -> Result<(), Failure>;
-    fn gate_delete(&self) -> Result<(), Failure>;
+    fn run_start(&self, start: RunStart) -> Result<RunStarted, Failure>;
+    fn run_read(&self, table: String, id: String, tracked: bool)
+        -> Result<Option<RunRow>, Failure>;
+    fn run_write(
+        &self,
+        write: RunWrite,
+        room: RunRoom,
+        value: &[u8],
+    ) -> Result<RunWritten, Failure>;
+    fn run_mark(&self) -> Result<u32, Failure>;
+    fn run_rewind(&self, mark: u32) -> Result<(), Failure>;
+    fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, Failure>;
     fn maintenance_wake(&self, reason: MaintenanceWake) -> Result<u32, Failure>;
     fn maintenance_step(&self, frames: u32) -> Result<MaintenanceStep, Failure>;
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure>;
@@ -2246,10 +2340,10 @@ pub trait Handler {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=2 | 5..=24 | 29..=30 | 33..=36 | 38..=39 | 41..=52 | 56..=62 | 64..=76 => Mode::Lane,
-        3..=4 | 25..=28 | 31..=32 | 37 | 53..=55 | 63 => Mode::Sync,
-        40 => Mode::Behind,
-        77..=87 => Mode::Remote,
+        0..=1 | 4..=21 | 26..=27 | 30..=33 | 35..=36 | 43..=53 | 57..=63 | 65..=77 => Mode::Lane,
+        2..=3 | 22..=25 | 28..=29 | 34 | 38..=42 | 54..=56 | 64 => Mode::Sync,
+        37 => Mode::Behind,
+        78..=88 => Mode::Remote,
         _ => return None,
     })
 }
@@ -2261,82 +2355,83 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
         Err(refusal) => Err(refusal),
         Ok(op) => match op {
             0 => answer_setup(handler, &mut input),
-            1 => answer_commit(handler, &mut input),
-            2 => answer_clear(handler, &mut input),
-            3 => answer_clock_read(handler, &mut input),
-            4 => answer_clock_commit_read(handler, &mut input),
-            5 => answer_identity_read(handler, &mut input),
-            6 => answer_deployment_read(handler, &mut input),
-            7 => answer_identity_write(handler, &mut input),
-            8 => answer_migration_prepare(handler, &mut input),
-            9 => answer_migration_copy(handler, &mut input),
-            10 => answer_migration_bind(handler, &mut input),
-            11 => answer_migration_materialize(handler, &mut input),
-            12 => answer_migration_unbind(handler, &mut input),
-            13 => answer_migration_finalize(handler, &mut input),
-            14 => answer_migration_cutover(handler, &mut input),
-            15 => answer_migration_delete(handler, &mut input),
-            16 => answer_migration_policy_read(handler, &mut input),
-            17 => answer_migration_policy_write(handler, &mut input),
-            18 => answer_migration_disposition_write(handler, &mut input),
-            19 => answer_origin_page_read(handler, &mut input),
-            20 => answer_mutation_cache_read(handler, &mut input),
-            21 => answer_mutation_fail(handler, &mut input),
-            22 => answer_mutation_receipt_delete(handler, &mut input),
-            23 => answer_mutation_receipt_clear(handler, &mut input),
-            24 => answer_mutation_owners_read(handler, &mut input),
-            25 => answer_doc_read(handler, &mut input),
-            26 => answer_doc_rows_read(handler, &mut input),
-            27 => answer_doc_shape_read(handler, &mut input),
-            28 => answer_doc_held(handler, &mut input),
-            29 => answer_doc_version_read(handler, &mut input),
-            30 => answer_doc_page_read(handler, &mut input),
-            31 => answer_doc_plan_read(handler, &mut input),
-            32 => answer_filter_read(handler, &mut input),
-            33 => answer_doc_count_read(handler, &mut input),
-            34 => answer_doc_search_read(handler, &mut input),
-            35 => answer_doc_search_rows_read(handler, &mut input),
-            36 => answer_doc_read_batch(handler, &mut input),
-            37 => answer_doc_step(handler, &mut input),
-            38 => answer_doc_base_read(handler, &mut input),
-            39 => answer_wal_fence_write(handler, &mut input),
-            40 => answer_gate_write(handler, &mut input),
-            41 => answer_gate_delete(handler, &mut input),
-            42 => answer_maintenance_wake(handler, &mut input),
-            43 => answer_maintenance_step(handler, &mut input),
-            44 => answer_result_read(handler, &mut input),
-            45 => answer_field_read(handler, &mut input),
-            46 => answer_field_ahead(handler, &mut input),
-            47 => answer_result_since(handler, &mut input),
-            48 => answer_result_delete(handler, &mut input),
-            49 => answer_id_write(handler, &mut input),
-            50 => answer_id_read(handler, &mut input),
-            51 => answer_id_pending(handler, &mut input),
-            52 => answer_id_hosted_read(handler, &mut input),
-            53 => answer_id_hosted_peek(handler, &mut input),
-            54 => answer_id_hosted_any(handler, &mut input),
-            55 => answer_id_hosted_length(handler, &mut input),
-            56 => answer_id_list(handler, &mut input),
-            57 => answer_file_stage(handler, &mut input),
-            58 => answer_file_append(handler, &mut input),
-            59 => answer_file_discard(handler, &mut input),
-            60 => answer_file_write(handler, &mut input),
-            61 => answer_file_body(handler, &mut input),
-            62 => answer_file_chunk(handler, &mut input),
-            63 => answer_file_read(handler, &mut input),
-            64 => answer_file_delete(handler, &mut input),
-            65 => answer_file_list(handler, &mut input),
-            66 => answer_file_waiting(handler, &mut input),
-            67 => answer_upload_list(handler, &mut input),
-            68 => answer_schedule_write(handler, &mut input),
-            69 => answer_schedule_list(handler, &mut input),
-            70 => answer_schedule_job_read(handler, &mut input),
-            71 => answer_schedule_wake_read(handler, &mut input),
-            72 => answer_schedule_lease_write(handler, &mut input),
-            73 => answer_schedule_complete(handler, &mut input),
-            74 => answer_schedule_fail(handler, &mut input),
-            75 => answer_schedule_cancel(handler, &mut input),
-            76 => answer_fence_write(handler, &mut input),
+            1 => answer_clear(handler, &mut input),
+            2 => answer_clock_read(handler, &mut input),
+            3 => answer_clock_commit_read(handler, &mut input),
+            4 => answer_identity_read(handler, &mut input),
+            5 => answer_deployment_read(handler, &mut input),
+            6 => answer_identity_write(handler, &mut input),
+            7 => answer_migration_prepare(handler, &mut input),
+            8 => answer_migration_copy(handler, &mut input),
+            9 => answer_migration_bind(handler, &mut input),
+            10 => answer_migration_materialize(handler, &mut input),
+            11 => answer_migration_unbind(handler, &mut input),
+            12 => answer_migration_finalize(handler, &mut input),
+            13 => answer_migration_cutover(handler, &mut input),
+            14 => answer_migration_delete(handler, &mut input),
+            15 => answer_migration_policy_read(handler, &mut input),
+            16 => answer_migration_policy_write(handler, &mut input),
+            17 => answer_migration_disposition_write(handler, &mut input),
+            18 => answer_origin_page_read(handler, &mut input),
+            19 => answer_mutation_receipt_delete(handler, &mut input),
+            20 => answer_mutation_receipt_clear(handler, &mut input),
+            21 => answer_mutation_owners_read(handler, &mut input),
+            22 => answer_doc_read(handler, &mut input),
+            23 => answer_doc_rows_read(handler, &mut input),
+            24 => answer_doc_shape_read(handler, &mut input),
+            25 => answer_doc_held(handler, &mut input),
+            26 => answer_doc_version_read(handler, &mut input),
+            27 => answer_doc_page_read(handler, &mut input),
+            28 => answer_doc_plan_read(handler, &mut input),
+            29 => answer_filter_read(handler, &mut input),
+            30 => answer_doc_count_read(handler, &mut input),
+            31 => answer_doc_search_read(handler, &mut input),
+            32 => answer_doc_search_rows_read(handler, &mut input),
+            33 => answer_doc_read_batch(handler, &mut input),
+            34 => answer_doc_step(handler, &mut input),
+            35 => answer_doc_base_read(handler, &mut input),
+            36 => answer_wal_fence_write(handler, &mut input),
+            37 => answer_run_start(handler, &mut input),
+            38 => answer_run_read(handler, &mut input),
+            39 => answer_run_write(handler, &mut input),
+            40 => answer_run_mark(handler, &mut input),
+            41 => answer_run_rewind(handler, &mut input),
+            42 => answer_run_finish(handler, &mut input),
+            43 => answer_maintenance_wake(handler, &mut input),
+            44 => answer_maintenance_step(handler, &mut input),
+            45 => answer_result_read(handler, &mut input),
+            46 => answer_field_read(handler, &mut input),
+            47 => answer_field_ahead(handler, &mut input),
+            48 => answer_result_since(handler, &mut input),
+            49 => answer_result_delete(handler, &mut input),
+            50 => answer_id_write(handler, &mut input),
+            51 => answer_id_read(handler, &mut input),
+            52 => answer_id_pending(handler, &mut input),
+            53 => answer_id_hosted_read(handler, &mut input),
+            54 => answer_id_hosted_peek(handler, &mut input),
+            55 => answer_id_hosted_any(handler, &mut input),
+            56 => answer_id_hosted_length(handler, &mut input),
+            57 => answer_id_list(handler, &mut input),
+            58 => answer_file_stage(handler, &mut input),
+            59 => answer_file_append(handler, &mut input),
+            60 => answer_file_discard(handler, &mut input),
+            61 => answer_file_write(handler, &mut input),
+            62 => answer_file_body(handler, &mut input),
+            63 => answer_file_chunk(handler, &mut input),
+            64 => answer_file_read(handler, &mut input),
+            65 => answer_file_delete(handler, &mut input),
+            66 => answer_file_list(handler, &mut input),
+            67 => answer_file_waiting(handler, &mut input),
+            68 => answer_upload_list(handler, &mut input),
+            69 => answer_schedule_write(handler, &mut input),
+            70 => answer_schedule_list(handler, &mut input),
+            71 => answer_schedule_job_read(handler, &mut input),
+            72 => answer_schedule_wake_read(handler, &mut input),
+            73 => answer_schedule_lease_write(handler, &mut input),
+            74 => answer_schedule_complete(handler, &mut input),
+            75 => answer_schedule_fail(handler, &mut input),
+            76 => answer_schedule_cancel(handler, &mut input),
+            77 => answer_fence_write(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -2348,26 +2443,6 @@ fn answer_setup<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Messa
     let schema = Schema::decode(input)?;
     input.finish()?;
     Ok(Reply::done(handler.setup(schema)).into())
-}
-
-#[inline(never)]
-fn answer_commit<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let batch = WriteBatch::decode(input)?;
-    let options = CommitOptions::decode(input)?;
-    input.finish()?;
-    Ok(match handler.commit(batch, options) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
 }
 
 #[inline(never)]
@@ -2679,40 +2754,6 @@ fn answer_origin_page_read<H: Handler>(
             Err(failure) => Reply::failed(failure).into(),
         },
     )
-}
-
-#[inline(never)]
-fn answer_mutation_cache_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let call = MutationCall::decode(input)?;
-    let owner = input.str()?;
-    input.finish()?;
-    Ok(match handler.mutation_cache_read(call, owner) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_mutation_fail<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let mutation_id = input.str()?;
-    let error = input.str()?;
-    input.finish()?;
-    Ok(Reply::done(handler.mutation_fail(mutation_id, error)).into())
 }
 
 #[inline(never)]
@@ -3099,15 +3140,110 @@ fn answer_wal_fence_write<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_gate_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+fn answer_run_start<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    let start = RunStart::decode(input)?;
     input.finish()?;
-    Ok(Reply::done(handler.gate_write()).into())
+    Ok(match handler.run_start(start) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                value.encode(out);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
 }
 
 #[inline(never)]
-fn answer_gate_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+fn answer_run_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    let table = input.str()?;
+    let id = input.str()?;
+    let tracked = input.bool()?;
     input.finish()?;
-    Ok(Reply::done(handler.gate_delete()).into())
+    Ok(match handler.run_read(table, id, tracked) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.option(value.as_ref(), &mut |out, v1| {
+                    v1.encode(out);
+                });
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
+}
+
+#[inline(never)]
+fn answer_run_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    let write = RunWrite::decode(input)?;
+    let room = RunRoom::decode(input)?;
+    let value = input.slice()?;
+    input.finish()?;
+    Ok(match handler.run_write(write, room, value) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                value.encode(out);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
+}
+
+#[inline(never)]
+fn answer_run_mark<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    input.finish()?;
+    Ok(match handler.run_mark() {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.u32(value);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
+}
+
+#[inline(never)]
+fn answer_run_rewind<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    let mark = input.u32()?;
+    input.finish()?;
+    Ok(Reply::done(handler.run_rewind(mark)).into())
+}
+
+#[inline(never)]
+fn answer_run_finish<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    let finish = RunFinish::decode(input)?;
+    input.finish()?;
+    Ok(match handler.run_finish(finish) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                value.encode(out);
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
 }
 
 #[inline(never)]
@@ -3853,30 +3989,30 @@ impl RemoteCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            77 => Self::RemoteStart {
+            78 => Self::RemoteStart {
                 options: RemoteOptions::decode(input)?,
             },
-            78 => Self::RemoteClose,
-            79 => Self::RemotePull {
+            79 => Self::RemoteClose,
+            80 => Self::RemotePull {
                 local_progress: input.bool()?,
             },
-            80 => Self::RemoteIdentity,
-            81 => Self::RemoteScopeWrite {
+            81 => Self::RemoteIdentity,
+            82 => Self::RemoteScopeWrite {
                 scope: Scope::decode(input)?,
             },
-            82 => Self::RemoteNext,
-            83 => Self::RemoteAnswer {
+            83 => Self::RemoteNext,
+            84 => Self::RemoteAnswer {
                 id: input.u32()?,
                 reply: input.bytes()?,
             },
-            84 => Self::RemoteFrame {
+            85 => Self::RemoteFrame {
                 message: input.str()?,
             },
-            85 => Self::RemoteClosed {
+            86 => Self::RemoteClosed {
                 reason: input.str()?,
             },
-            86 => Self::RemoteWake,
-            87 => Self::RemoteOnline,
+            87 => Self::RemoteWake,
+            88 => Self::RemoteOnline,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;

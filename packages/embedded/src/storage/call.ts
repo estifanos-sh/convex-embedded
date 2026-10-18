@@ -2533,7 +2533,7 @@ function requestRemoteWake(out: Writer): void {
   out.u32(87);
 }
 function requestRemoteOnline(out: Writer): void {
-  out.u32(87);
+  out.u32(88);
 }
 
 export interface NativeClock {
