@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 import { makeFunctionReference } from "convex/server";
@@ -15,12 +14,9 @@ import { Linear } from "../linear/data";
 import { MainThread } from "../linear/thread";
 import { Threaded } from "../linear/threaded";
 import { CASES } from "./cases";
-import { Crossings } from "./crossings";
 import type { Host } from "./host";
 import { type Case, type Counter, type Counts, type Pair, Pairs, type Paired } from "./pairs";
 import { Table } from "./table";
-
-const require = createRequire(import.meta.url);
 
 /** The rows one load transaction carries, as the Linear race's load batches them. */
 const BATCH = 500;
@@ -72,9 +68,14 @@ export class NodeAb {
     private readonly dir: string,
   ) {}
 
-  static async open(name: string, _addon: string, dir: string, items: number): Promise<NodeAb> {
+  static async open(name: string, addon: string, dir: string, items: number): Promise<NodeAb> {
     await mkdir(dir, { recursive: true });
-    const device = new Threaded(join(dir, "ab.db"), undefined);
+    const device = new Threaded(
+      join(dir, "ab.db"),
+      undefined,
+      {},
+      { entry: new URL("device-worker.mjs", import.meta.url), addon },
+    );
     const { client } = device;
     await client.open();
     const host: Host = {
@@ -214,9 +215,6 @@ async function main(): Promise<void> {
   const counting = env.EMBEDDED_LINEAR_HEAP === "1";
   const main = new Allocations();
   const [module, other] = env.EMBEDDED_AB_AGAINST?.split("|") ?? [];
-  // Their addon's store calls are counted from here, before their store loads; ours run on our
-  // store's thread, which counts its own.
-  const theirCalls = other === undefined ? undefined : Crossings.wrap(require(other));
   const opened: Record<string, { before: Footprint; open: Footprint; after: Footprint }> = {};
   /** Opens a build's harness, reading the process's footprint before, while open, and after. */
   const measured = async <T extends { close(): Promise<void> }>(
@@ -242,19 +240,21 @@ async function main(): Promise<void> {
   const ourHeap = counting ? HeapCounter.open(addon) : undefined;
   const theirHeap = counting && other !== undefined ? HeapCounter.open(other) : undefined;
   const ourCounter = ours.counter(main, ourHeap);
+  const theirCounter = theirs?.counter(main, theirHeap);
   const rows: Paired[] = [];
   try {
     const meter = { now: () => performance.now(), thread: () => MainThread.open(), ...heap() };
     const pairs = new Pairs(meter, Number(env.EMBEDDED_AB_ROUNDS ?? 300));
     const calls =
-      theirCalls === undefined ? undefined : { a: () => theirCalls.read(), b: () => ours.calls() };
+      theirs === undefined ? undefined : { a: () => theirs.calls(), b: () => ours.calls() };
     const cases =
-      theirs === undefined || built === undefined || other === undefined
+      theirs === undefined ||
+      built === undefined ||
+      other === undefined ||
+      theirCounter === undefined
         ? ours.cases.map((test) => counted(test, ourCounter, ourCounter))
         : [
-            ...ours
-              .against(theirs, calls)
-              .map((test) => counted(test, inProcess(main, theirHeap), ourCounter)),
+            ...ours.against(theirs, calls).map((test) => counted(test, theirCounter, ourCounter)),
             counted(
               {
                 name: "load 10k [against]",
@@ -266,7 +266,7 @@ async function main(): Promise<void> {
                   ...(calls === undefined ? {} : { counts: calls }),
                 }),
               },
-              inProcess(main, theirHeap),
+              theirCounter,
               ourCounter,
             ),
             counted(

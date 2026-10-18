@@ -1,4 +1,5 @@
 import { serialize } from "node:v8";
+import { createRequire } from "node:module";
 import { MessagePort, parentPort, workerData } from "node:worker_threads";
 
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
@@ -8,6 +9,7 @@ import { WsDialer } from "../../src/node/socket";
 import { Thread, type ThreadHost, type ThreadPort } from "../../src/node/thread";
 import { NodeTransfer } from "../../src/node/transfer";
 import { NativeStore } from "../../src/storage/native";
+import { Artifact } from "../../src/storage/artifact";
 import type { Dialer } from "../../src/storage/socket";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
@@ -19,6 +21,8 @@ import { Allocations } from "./allocations";
 import { benchApplication } from "./application";
 import { Outage } from "./outage";
 import type { Asked, Told } from "./threaded";
+
+const require = createRequire(import.meta.url);
 
 /**
  * The uploading device's uplink, in bytes a millisecond (10 MiB/s): a POST to a backend on this
@@ -33,6 +37,7 @@ const now = (): number => performance.timeOrigin + performance.now();
 export interface DeviceWorkerData {
   readonly path: string;
   readonly probe: MessagePort;
+  readonly addon?: string;
   /** The frames the main thread taps, each handed to it as it crosses the socket. */
   readonly taps?: { readonly sent?: boolean; readonly received?: boolean };
   /** Whether the network starts down: every dial fails until the main thread raises it. */
@@ -84,9 +89,9 @@ class Crossings implements ThreadPort {
 class DeviceHost implements ThreadHost {
   readonly path: string;
   readonly performers: { dialer: Dialer; transfer: Transfer };
-  private readonly artifact = NativeHost.artifact();
+  private readonly artifact: Artifact;
   /** Every store call the addon answers, counted from before the store opens. */
-  private readonly calls = Calls.wrap(this.artifact.module);
+  private readonly calls: Calls;
   private store: Store<NativeStore> | undefined;
   private readonly asked = new Map<number, () => void>();
   private next = 1;
@@ -100,6 +105,11 @@ class DeviceHost implements ThreadHost {
     private readonly crossings: Crossings,
   ) {
     this.path = data.path;
+    this.artifact =
+      data.addon === undefined
+        ? NativeHost.artifact()
+        : Artifact.decode(require(data.addon), data.addon);
+    this.calls = Calls.wrap(this.artifact.module);
     this.tapped = data.taps !== undefined;
     this.outage = new Outage(this.tap(new WsDialer()), data.down === true);
     this.performers = {
@@ -263,10 +273,13 @@ function decodeData(input: unknown): DeviceWorkerData | undefined {
   const path = text(fields?.path);
   const probe = fields?.probe;
   if (path === undefined || !(probe instanceof MessagePort)) return undefined;
+  const addon = text(fields?.addon);
+  if (fields?.addon !== undefined && addon === undefined) return undefined;
   const taps = record(fields?.taps);
   return {
     path,
     probe,
+    ...(addon === undefined ? {} : { addon }),
     ...(taps === undefined
       ? {}
       : { taps: { sent: taps.sent === true, received: taps.received === true } }),

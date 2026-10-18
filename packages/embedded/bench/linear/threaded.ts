@@ -54,6 +54,11 @@ export interface Instruments {
   };
 }
 
+interface Build {
+  readonly entry: URL;
+  readonly addon: string;
+}
+
 /**
  * A bench device as the product runs one on Node and Bun: the client on this thread, its store,
  * runtime and replication on the store's thread (`device-worker.ts`, built beside the bench's
@@ -70,6 +75,7 @@ export class Threaded {
     path: string,
     url: string | undefined,
     private readonly instruments: Instruments = {},
+    private readonly build?: Build,
   ) {
     this.down = instruments.down === true;
     const authState = new EmbeddedAuthState();
@@ -82,7 +88,7 @@ export class Threaded {
       runner: new ThreadRunner(
         {
           application: () => Promise.resolve(benchApplication()),
-          entry: new URL("device-worker.mjs", pathToFileURL(entry)),
+          entry: build?.entry ?? new URL("device-worker.mjs", pathToFileURL(entry)),
           path,
           remote,
           start: () => this.start(path),
@@ -183,6 +189,7 @@ export class Threaded {
     const data: DeviceWorkerData = {
       path,
       probe: port2,
+      ...(this.build === undefined ? {} : { addon: this.build.addon }),
       ...(taps === undefined
         ? {}
         : { taps: { sent: taps.sent !== undefined, received: taps.received !== undefined } }),
