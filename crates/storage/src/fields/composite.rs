@@ -62,8 +62,8 @@ pub(crate) struct Composite {
     /// After-images rendered for a read, by the pending record that has no after-image kept:
     /// an after-image never changes while its record is pending, so each is replayed once.
     shown: BTreeMap<u64, Option<Value>>,
-    /// The newest pending record when the overlay holds it as authored, on the canonical version
-    /// it was authored on: the overlay is its after-image.
+    /// The last local write's after-image, only until a refold: a refold may omit refused
+    /// predecessors without changing the canonical version the write was authored on.
     tip: Option<u64>,
     /// The writer whose pending records the overlay folds once it is read again, when a step
     /// left it to fold.
@@ -212,7 +212,6 @@ impl Composite {
             match outcome {
                 Ok(_) => {
                     placed.push(counter);
-                    self.tip = (held.authored == self.meta.version).then_some(counter);
                 }
                 Err(sequence::Error::Mismatch(_)) => {
                     self.tip = None;
