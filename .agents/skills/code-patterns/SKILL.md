@@ -155,7 +155,8 @@ boundary (a JSON body, a message frame, a store answer): decode it.
 deployment code throws the `ConvexError` its helpers build (`hostedError`, `inadmissible`,
 `capabilityRefused`). Where Convex answers the same input with a documented error, keep Convex's
 text. A new error code is the owner's decision (`docs/laws/errors.md`). A site that must rebuild an
-untyped error carries `// ast-grep-ignore: no-untyped-error` and its reason.
+untyped error carries `// oxlint-disable-next-line shape/no-untyped-error` under a comment giving
+its reason.
 
 ## 10. Time, hosts, and one implementation
 
@@ -163,11 +164,11 @@ untyped error carries `// ast-grep-ignore: no-untyped-error` and its reason.
   (**enforced**: oxlint `no-restricted-properties` on `Date.now` and `performance.timeOrigin`).
   A wait ends on its event (a reply, a socket's close, `online`, a lock grant, a message, a store
   completion), never a timeout, poll, probe or zero-delay yield.
-- Code the Expo host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`
-  (**enforced**: `no-array-copy-methods`), no `Blob.arrayBuffer`/`stream`, `Object.groupBy`
-  (**enforced**: `no-hermes-gap`).
+- Code the Expo host reaches runs on Hermes: no `toSorted`/`toReversed`/`toSpliced`,
+  no `Blob.arrayBuffer`/`stream`, `Object.groupBy` (**enforced**: oxlint
+  `no-restricted-properties`).
 - Bench subjects and rival engines (Turso, Yjs, Loro, Automerge, Diamond Types) never reach shipped
-  code (**enforced**: `no-bench-subject-import`).
+  code (**enforced**: oxlint `no-restricted-imports`).
 - Each behaviour has one implementation. The engine has two ports and no third:
   `packages/embedded/src/sequence` and `crates/sequence`, held to one output by `--race merge`. A
   change to one is a change to both. A "reference" or "oracle" copy is dead code

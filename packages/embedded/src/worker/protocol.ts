@@ -172,7 +172,7 @@ export function deserializeError(error: SerializedError): Error {
     return out;
   }
   // An error without a code is the application's own, thrown by its function: it crosses as it was.
-  // ast-grep-ignore: no-untyped-error
+  // oxlint-disable-next-line shape/no-untyped-error
   const out = new Error(error.message);
   out.name = error.name ?? "Error";
   out.stack = error.stack;

@@ -52,7 +52,7 @@ export class Failure {
             ...("data" in parsed ? { data: Value.convex(parsed.data ?? null) } : {}),
           });
     // An application's own error is the application's to type; it answers a retry as it was thrown.
-    // ast-grep-ignore: no-untyped-error
+    // oxlint-disable-next-line shape/no-untyped-error
     const error = typed ?? new Error(message);
     if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
     return error;

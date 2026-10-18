@@ -7,6 +7,43 @@ const ignorePatterns = [
   "packages/embedded/src/component/_generated/**",
 ];
 
+// Read time through `lib/time.ts` (AGENTS.md, "Time").
+const clock = [
+  { object: "Date", property: "now" },
+  { object: "performance", property: "timeOrigin" },
+];
+
+// React Native's Hermes has no change-array-by-copy methods: a call throws "undefined is not a
+// function" on iOS and Android. Copy, then sort, reverse or splice.
+const copies = ["toSorted", "toReversed", "toSpliced"].map((property) => ({
+  property,
+  message: "Hermes has no change-array-by-copy methods; copy and sort, reverse or splice instead.",
+}));
+
+// React Native's `Blob` (react-native 0.86 `Libraries/Blob/Blob.js`) has no `arrayBuffer` or
+// `stream`; the store reads a host's Blobs through its `BlobSurface` (`storage/blobs.ts` for the
+// File API hosts, `expo/blobs.ts` natively). Hermes as React Native 0.86 ships it (250829098) has
+// no `Object.groupBy` or `Map.groupBy` (added in Hermes 260318099).
+const hermes = [
+  ...["arrayBuffer", "stream"].map((property) => ({ property })),
+  { object: "Object", property: "groupBy" },
+  { object: "Map", property: "groupBy" },
+].map((option) => ({
+  ...option,
+  message: "Code the Expo host reaches calls an API React Native or its Hermes lacks.",
+}));
+
+// Code the Expo host never reaches: the browser, Node, Bun, the bundler and the deployment.
+const unreached = [
+  "packages/embedded/src/storage/blobs.ts",
+  "packages/embedded/src/browser/**",
+  "packages/embedded/src/node/**",
+  "packages/embedded/src/bun/**",
+  "packages/embedded/src/bundler/**",
+  "packages/embedded/src/component/**",
+  "packages/embedded/src/server/**",
+];
+
 export default defineConfig({
   fmt: {
     ignorePatterns,
@@ -14,15 +51,58 @@ export default defineConfig({
   lint: {
     ignorePatterns,
     options: { typeAware: true, typeCheck: true },
+    jsPlugins: ["./scripts/lint/shape.ts"],
     overrides: [
       {
         files: ["packages/embedded/src/**"],
         rules: {
-          "no-restricted-properties": [
+          "no-restricted-properties": ["error", ...clock, ...copies, ...hermes],
+          "shape/no-untyped-error": "error",
+        },
+      },
+      {
+        files: unreached,
+        rules: {
+          "no-restricted-properties": ["error", ...clock, ...copies],
+        },
+      },
+      {
+        files: [
+          "demos/notes/convex/**",
+          "demos/notes/local/**",
+          "demos/notes/lib/**",
+          "demos/notes/native/**",
+          "packages/embedded/bench/native/**",
+        ],
+        rules: {
+          "no-restricted-properties": ["error", ...copies],
+        },
+      },
+      {
+        // Turso is a subject of the Linear bench, and Yjs, Loro, Automerge and Diamond Types are
+        // engines of the merge trace race (`bench/merge`): no shipped module, demo or worker
+        // imports them, so they never reach a bundle or the package's dependencies.
+        files: ["packages/embedded/src/**", "demos/**"],
+        rules: {
+          "no-restricted-imports": [
             "error",
-            { object: "Date", property: "now" },
-            { object: "performance", property: "timeOrigin" },
+            {
+              patterns: [
+                {
+                  regex:
+                    "^(@tursodatabase/|yjs($|/)|loro-crdt($|/)|@automerge/|diamond-types-web($|/))",
+                  message:
+                    "Shipped code imports a store or merge engine a bench races; only the bench may.",
+                },
+              ],
+            },
           ],
+        },
+      },
+      {
+        files: ["packages/*/src/**"],
+        rules: {
+          "shape/no-namespace-object": "error",
         },
       },
       {
@@ -42,20 +122,28 @@ export default defineConfig({
         },
       },
       {
-        files: [
-          "packages/embedded/src/component/time.ts",
-          "packages/embedded/src/lib/entropy.ts",
-          "packages/embedded/src/lib/time.ts",
-        ],
+        files: ["packages/embedded/src/component/time.ts"],
         rules: {
-          "no-restricted-properties": "off",
+          "no-restricted-properties": ["error", ...copies],
+        },
+      },
+      {
+        files: ["packages/embedded/src/lib/entropy.ts", "packages/embedded/src/lib/time.ts"],
+        rules: {
+          "no-restricted-properties": ["error", ...copies, ...hermes],
+        },
+      },
+      {
+        files: ["packages/embedded/src/lib/error.ts"],
+        rules: {
+          "shape/no-untyped-error": "off",
         },
       },
     ],
   },
   run: {
     tasks: {
-      // The Shape rules `vp check` cannot express (`sgconfig.yml`), and the docs' links and samples.
+      // The Rust Shape rules oxlint cannot reach (`sgconfig.yml`), and the docs' links and samples.
       shape: {
         command:
           "ast-grep test --skip-snapshot-tests && ast-grep scan && node scripts/citations.ts",
