@@ -2348,7 +2348,9 @@ pub enum CoreInput {
         status: Option<u32>,
         failure: Option<String>,
     },
-    Notified,
+    Notified {
+        op: u32,
+    },
     Network {
         online: bool,
     },
@@ -2435,8 +2437,9 @@ impl CoreInput {
                     out.str(v0);
                 });
             }
-            Self::Notified => {
+            Self::Notified { op } => {
                 out.u64(11);
+                out.u32(*op);
             }
             Self::Network { online } => {
                 out.u64(12);
@@ -2491,7 +2494,7 @@ impl CoreInput {
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            11 => Self::Notified,
+            11 => Self::Notified { op: input.u32()? },
             12 => Self::Network {
                 online: input.bool()?,
             },
@@ -2581,6 +2584,7 @@ pub enum CoreEffect {
     Backoff,
     Synced,
     Notify {
+        op: u32,
         tick: Tick,
     },
     Ended {
@@ -2649,8 +2653,9 @@ impl CoreEffect {
             Self::Synced => {
                 out.u64(9);
             }
-            Self::Notify { tick } => {
+            Self::Notify { op, tick } => {
                 out.u64(10);
+                out.u32(*op);
                 tick.encode(out);
             }
             Self::Ended { failure } => {
@@ -2698,6 +2703,7 @@ impl CoreEffect {
             8 => Self::Backoff,
             9 => Self::Synced,
             10 => Self::Notify {
+                op: input.u32()?,
                 tick: Tick::decode(input)?,
             },
             _ => Self::Ended {

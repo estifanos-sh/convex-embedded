@@ -198,7 +198,7 @@ pub struct RemoteTick {
     pub store_writes: usize,
     /// Longest hosted round trip among the settlements.
     pub push_hosted_ms_max: u64,
-    /// Completions the driver dropped as stale since it opened: a socket's events after it was
+    /// Completions the core dropped as stale across drivers: a socket's events after it was
     /// superseded, a token for a link that moved on, an answer to nothing issued.
     pub stale: usize,
     /// `RowChange` events applied from the remote pull stream.

@@ -170,7 +170,7 @@ impl Uploads {
             },
             step @ (Step::Idle | Step::Posting { .. }) => {
                 self.step = step;
-                session.ops.stale += 1;
+                session.ops.stale = session.ops.stale.saturating_add(1);
             }
         }
         Ok(tick)
@@ -241,7 +241,11 @@ impl Uploads {
                     .reserve();
                     match request {
                         Ok(request) => {
-                            session.mutation(Waiter::Upload, protocol::push_function()?, request);
+                            session.mutation(
+                                Waiter::Upload,
+                                protocol::push_function()?,
+                                request,
+                            )?;
                             self.step = Step::Reserving { upload, content };
                             return Ok(());
                         }
@@ -266,7 +270,7 @@ impl Uploads {
             runtime: &session.config.runtime,
         }
         .bind(&receipt.storage_id);
-        session.mutation(Waiter::Upload, protocol::push_function()?, request);
+        session.mutation(Waiter::Upload, protocol::push_function()?, request)?;
         self.step = Step::Binding { upload };
         Ok(())
     }
@@ -280,7 +284,7 @@ impl Uploads {
         upload_url: String,
     ) -> RemoteResult<()> {
         let replica = session.store.read(|store| Ok(store.replica().id()?))?;
-        let op = session.ops.issue(Host::Post);
+        let op = session.ops.issue(Host::Post)?;
         session.effects.push(Effect::Upload {
             op,
             request: RemoteUploadRequest {

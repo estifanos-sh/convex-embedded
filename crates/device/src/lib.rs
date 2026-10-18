@@ -31,6 +31,8 @@ pub enum Step {
 }
 
 pub struct Core {
+    issued: u32,
+    stale: usize,
     owner: PhantomData<Cell<()>>,
     entropy: Entropy,
     store: Arc<EmbeddedStore>,
@@ -49,6 +51,8 @@ impl Core {
     ) -> Result<Self, StorageError> {
         let mut entropy = Entropy::new(entropy);
         Ok(Self {
+            issued: 0,
+            stale: 0,
             owner: PhantomData,
             store: Arc::new(EmbeddedStore::open(
                 path,
@@ -113,6 +117,8 @@ impl Core {
         } else {
             if let Some(client) = &mut self.client {
                 client.run(now, &mut self.outbox);
+                self.issued = client.issued();
+                self.stale = client.stale();
                 if client.closed() {
                     self.client = None;
                 }
@@ -147,6 +153,8 @@ impl Core {
                         Arc::clone(&self.store),
                         Entropy::new(self.entropy.read()),
                         now,
+                        self.issued,
+                        self.stale,
                     )
                     .map(|client| self.client = Some(client))
                 };
@@ -165,6 +173,17 @@ impl Core {
                 if self.client.is_none() =>
             {
                 self.outbox.settle(call, absent());
+            }
+            CoreInput::Connected { .. }
+            | CoreInput::Closed { .. }
+            | CoreInput::Frame { .. }
+            | CoreInput::Token { .. }
+            | CoreInput::Uploaded { .. }
+            | CoreInput::Downloaded { .. }
+            | CoreInput::Notified { .. }
+                if self.client.is_none() =>
+            {
+                self.stale = self.stale.saturating_add(1);
             }
             input => {
                 if let Some(client) = &mut self.client {

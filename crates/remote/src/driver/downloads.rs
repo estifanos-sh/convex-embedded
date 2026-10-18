@@ -133,9 +133,9 @@ impl Downloads {
                 tick.row(Self::changed(download.local_storage_id));
                 continue;
             }
+            let op = session.ops.issue(Host::Fetch)?;
             let opened = session.store.write(|store| Ok(store.stage().open()?))?;
             let stage = opened.stage;
-            let op = session.ops.issue(Host::Fetch);
             session.effects.push(Effect::Download {
                 op,
                 url: download.file.url.clone(),

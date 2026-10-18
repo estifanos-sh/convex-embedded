@@ -1414,7 +1414,7 @@ impl RowsLane {
             let subscriber_id = session
                 .base
                 .subscribe(protocol::pull_function()?.into_udf_path(), args);
-            session.need();
+            session.need()?;
             self.inbox = InboxState::Open {
                 subscriber_id,
                 observed: None,
@@ -1628,10 +1628,10 @@ impl RowsLane {
         let watch = session.config.watch;
         let args = request.request(&session.config.runtime, replica.as_str(), self.epoch, watch)?;
         let step = if watch && request.reads() {
-            session.query(Waiter::Page, protocol::pull_function()?, args);
+            session.query(Waiter::Page, protocol::pull_function()?, args)?;
             Asked::Read
         } else {
-            session.mutation(Waiter::Page, protocol::page_function()?, args);
+            session.mutation(Waiter::Page, protocol::page_function()?, args)?;
             Asked::Hold {
                 read: None,
                 snapshot: None,
@@ -1655,7 +1655,7 @@ impl RowsLane {
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let Some(asking) = self.asking.take() else {
-            session.ops.stale += 1;
+            session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(tick);
         };
         let Asking {
@@ -1674,7 +1674,7 @@ impl RowsLane {
                     Answered::Pages(read) => {
                         let hold =
                             read.hold(&session.config.runtime, replica.as_str(), self.epoch)?;
-                        session.mutation(Waiter::Page, protocol::page_function()?, hold);
+                        session.mutation(Waiter::Page, protocol::page_function()?, hold)?;
                         self.asking = Some(Asking {
                             replica,
                             then,

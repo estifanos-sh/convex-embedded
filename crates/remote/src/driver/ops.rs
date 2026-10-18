@@ -6,8 +6,9 @@
 use std::collections::BTreeMap;
 
 use crate::sync::{QueryResults, SessionRequestSeqNumber, SubscriberId};
+use crate::{RemoteError, RemoteResult};
 
-/// An id the driver mints for a socket or a host operation: one counter per driver, never reused.
+/// An id for a socket or host operation; the owning core carries its high-water mark across drivers.
 pub(crate) type OpId = u32;
 
 /// What a round trip's answer continues: the one round trip a lane holds on the wire.
@@ -31,11 +32,22 @@ pub(crate) enum Host {
     /// The token the next connection authenticates with.
     Link,
     /// The token the host's identity call `call` authenticates with.
-    Identity { call: u64 },
+    Identity {
+        call: u64,
+    },
     /// The upload lane's POST.
     Post,
     /// The download lane's read.
     Fetch,
+    Notify,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Completion {
+    Token,
+    Upload,
+    Download,
+    Notify,
 }
 
 /// Where a lane stands with the host's reconnect clock: clear, waiting for it after a failure, or
@@ -79,26 +91,52 @@ pub(crate) struct Ops {
 }
 
 impl Ops {
-    /// A fresh id, for a socket or a host operation.
-    pub(crate) fn mint(&mut self) -> OpId {
-        self.minted = self.minted.wrapping_add(1).max(1);
+    pub(crate) fn new(minted: OpId, stale: usize) -> Self {
+        Self {
+            minted,
+            stale,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn issued(&self) -> OpId {
         self.minted
     }
 
+    /// A fresh id, for a socket or a host operation.
+    pub(crate) fn mint(&mut self) -> RemoteResult<OpId> {
+        let next = self.minted.checked_add(1).ok_or_else(exhausted)?;
+        self.minted = next;
+        Ok(next)
+    }
+
     /// Issues a host operation whose completion continues `host`.
-    pub(crate) fn issue(&mut self, host: Host) -> OpId {
-        let op = self.mint();
+    pub(crate) fn issue(&mut self, host: Host) -> RemoteResult<OpId> {
+        let op = self.mint()?;
         self.host.insert(op, host);
-        op
+        Ok(op)
     }
 
     /// What `op`'s completion continues, once: `None` counts it stale.
-    pub(crate) fn complete(&mut self, op: OpId) -> Option<Host> {
-        let host = self.host.remove(&op);
-        if host.is_none() {
-            self.stale += 1;
+    pub(crate) fn complete(
+        &mut self,
+        op: OpId,
+        completion: Completion,
+    ) -> RemoteResult<Option<Host>> {
+        let Some(host) = self.host.get(&op) else {
+            self.stale = self.stale.saturating_add(1);
+            return Ok(None);
+        };
+        if !matches!(
+            (completion, host),
+            (Completion::Token, Host::Link | Host::Identity { .. })
+                | (Completion::Upload, Host::Post)
+                | (Completion::Download, Host::Fetch)
+                | (Completion::Notify, Host::Notify)
+        ) {
+            return Err(wrong_kind());
         }
-        host
+        Ok(self.host.remove(&op))
     }
 
     /// Lets go of `op`: its completion, when it comes, is stale.
@@ -118,7 +156,7 @@ impl Ops {
     pub(crate) fn answered(&mut self, request: SessionRequestSeqNumber) -> Option<Waiter> {
         let waiter = self.mutations.remove(&request);
         if waiter.is_none() {
-            self.stale += 1;
+            self.stale = self.stale.saturating_add(1);
         }
         waiter
     }
@@ -157,4 +195,18 @@ impl Ops {
     pub(crate) fn len(&self) -> usize {
         self.host.len() + self.queries.len() + self.mutations.len()
     }
+}
+
+#[cold]
+#[inline(never)]
+fn exhausted() -> RemoteError {
+    storage::StorageError::Invariant("the core's host operation id space is exhausted".to_owned())
+        .into()
+}
+
+#[cold]
+#[inline(never)]
+fn wrong_kind() -> RemoteError {
+    storage::StorageError::Invariant("a host completion has the wrong operation kind".to_owned())
+        .into()
 }

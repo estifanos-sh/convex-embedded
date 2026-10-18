@@ -174,6 +174,8 @@ impl Session {
         store: Box<dyn RemoteStore + Send>,
         entropy: value::Entropy,
         now: value::Time,
+        issued: u32,
+        stale: usize,
     ) -> Self {
         Self {
             base: SyncClient::new(),
@@ -182,7 +184,7 @@ impl Session {
             entropy,
             config,
             link: Link::Down(Down::Idle),
-            ops: Ops::default(),
+            ops: Ops::new(issued, stale),
             effects: Vec::new(),
             decoder: TransitionChunkDecoder::new(),
             token: None,
@@ -230,29 +232,31 @@ impl Session {
 
     /// Something asks for the deployment: a session that never connected connects now. One down
     /// after a failure waits for its clock.
-    pub(crate) fn need(&mut self) {
+    pub(crate) fn need(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Idle) {
-            self.begin();
+            self.begin()?;
         }
+        Ok(())
     }
 
     /// Starts a connection: the provider's token first, when the session authenticates, fresh
     /// from the second connection on, as Convex's client refetches one for each reconnect.
-    fn begin(&mut self) {
+    fn begin(&mut self) -> RemoteResult<()> {
         if self.config.auth && !self.auth_refused {
-            let op = self.ops.issue(Host::Link);
+            let op = self.ops.issue(Host::Link)?;
             self.effects.push(Effect::Auth {
                 op,
                 force_refresh: self.connection_count > 0,
             });
             self.link = Link::Token { op };
         } else {
-            self.connect();
+            self.connect()?;
         }
+        Ok(())
     }
 
-    fn connect(&mut self) {
-        let socket = self.ops.mint();
+    fn connect(&mut self) -> RemoteResult<()> {
+        let socket = self.ops.mint()?;
         self.decoder.reset();
         self.effects.push(Effect::Connect {
             socket,
@@ -260,23 +264,29 @@ impl Session {
             header: self.config.convex_client_header.as_ref().to_owned(),
         });
         self.link = Link::Connecting { socket };
+        Ok(())
     }
 
     /// The token for the next connection arrived. A provider that failed leaves the session down
     /// until the clock: no session replays authenticated work on an unauthenticated socket.
-    pub(crate) fn token(&mut self, op: OpId, token: Result<Option<String>, String>) {
+    pub(crate) fn token(
+        &mut self,
+        op: OpId,
+        token: Result<Option<String>, String>,
+    ) -> RemoteResult<()> {
         if self.link != (Link::Token { op }) {
-            self.ops.stale += 1;
-            return;
+            self.ops.stale = self.ops.stale.saturating_add(1);
+            return Ok(());
         }
         match token {
             Ok(token) => {
                 self.token =
                     Some(token.map_or(AuthenticationToken::None, AuthenticationToken::User));
-                self.connect();
+                self.connect()?;
             }
             Err(error) => self.down(format!("no token to resume the session: {error}")),
         }
+        Ok(())
     }
 
     /// The host answered the connect of `socket`: open, the session's identity, its query set and
@@ -284,7 +294,7 @@ impl Session {
     /// there. Whether it opened, or nothing for a socket the session no longer holds.
     pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
         if self.link != (Link::Connecting { socket }) {
-            self.ops.stale += 1;
+            self.ops.stale = self.ops.stale.saturating_add(1);
             return None;
         }
         if let Err(error) = result {
@@ -321,7 +331,7 @@ impl Session {
                 true
             }
             _ => {
-                self.ops.stale += 1;
+                self.ops.stale = self.ops.stale.saturating_add(1);
                 false
             }
         }
@@ -348,21 +358,23 @@ impl Session {
     }
 
     /// The host's reconnect clock fired: a session waiting for it connects again.
-    pub(crate) fn retry(&mut self) {
+    pub(crate) fn retry(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Retrying) {
-            self.begin();
+            self.begin()?;
         }
+        Ok(())
     }
 
     /// The host's network went up or down. Up ends a wait for it, or for the clock, at once, as
     /// Convex's client's `tryReconnectImmediately` does on `online`.
-    pub(crate) fn network(&mut self, up: bool) {
+    pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
         self.network = up;
         match (up, self.link) {
-            (true, Link::Down(Down::Retrying | Down::Unreachable)) => self.begin(),
+            (true, Link::Down(Down::Retrying | Down::Unreachable)) => self.begin()?,
             (false, Link::Down(Down::Retrying)) => self.link = Link::Down(Down::Unreachable),
             _ => {}
         }
+        Ok(())
     }
 
     /// Closes the session for good: the socket goes, and nothing connects again.
@@ -398,7 +410,7 @@ impl Session {
     /// stale; one the protocol refuses restarts the socket.
     pub(crate) fn frame(&mut self, socket: OpId, text: &str, tick: &mut RemoteTick) -> Received {
         if self.link != (Link::Open { socket }) {
-            self.ops.stale += 1;
+            self.ops.stale = self.ops.stale.saturating_add(1);
             return Received::Nothing;
         }
         let message = match self.decoder.accept(text) {
@@ -449,11 +461,11 @@ impl Session {
         waiter: Waiter,
         path: RemoteFunction,
         args: ConvexArgs,
-    ) -> SubscriberId {
+    ) -> RemoteResult<SubscriberId> {
         let subscriber = self.base.subscribe(path.into_udf_path(), args);
         self.ops.query(subscriber, waiter);
-        self.need();
-        subscriber
+        self.need()?;
+        Ok(subscriber)
     }
 
     /// Queues a mutation whose answer `waiter` takes up.
@@ -462,7 +474,7 @@ impl Session {
         waiter: Waiter,
         path: RemoteFunction,
         args: ConvexArgs,
-    ) -> SessionRequestSeqNumber {
+    ) -> RemoteResult<SessionRequestSeqNumber> {
         self.mutation_args(waiter, path, SyncClient::serialize(args))
     }
 
@@ -472,23 +484,23 @@ impl Session {
         waiter: Waiter,
         path: RemoteFunction,
         args: SerializedArgs,
-    ) -> SessionRequestSeqNumber {
+    ) -> RemoteResult<SessionRequestSeqNumber> {
         let request = self.base.mutation(path.into_udf_path(), args);
         self.ops.mutation(request, waiter);
-        self.need();
-        request
+        self.need()?;
+        Ok(request)
     }
 
     /// Asks for the token the host's identity call `call` authenticates with, or reads the
     /// identity at once when the session has no provider to ask.
     pub(crate) fn identity(&mut self, call: u64) -> RemoteResult<()> {
         if self.config.auth && !self.auth_refused {
-            let op = self.ops.issue(Host::Identity { call });
+            let op = self.ops.issue(Host::Identity { call })?;
             self.effects.push(Effect::Auth {
                 op,
                 force_refresh: false,
             });
-            self.need();
+            self.need()?;
             return Ok(());
         }
         if self.config.auth {
@@ -510,7 +522,7 @@ impl Session {
             Waiter::Identity { call },
             protocol::pull_function()?,
             protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
-        );
+        )?;
         Ok(())
     }
 

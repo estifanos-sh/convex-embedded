@@ -60,6 +60,8 @@ fn open(dir: &Path, name: &str) -> Result<RemoteDriver, String> {
         Direct(Arc::new(store)),
         value::Entropy::new(entropy.read()),
         value::Time::ZERO,
+        0,
+        0,
     ))
 }
 

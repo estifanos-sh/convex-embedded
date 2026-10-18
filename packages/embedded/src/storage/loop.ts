@@ -223,7 +223,7 @@ export class Loop implements Transport {
         void this.host.synced().catch(() => undefined);
         return;
       case "notify":
-        void this.notify(effect.tick);
+        void this.notify(effect.op, effect.tick);
         return;
       case "ended": {
         const ending = this.ending;
@@ -279,11 +279,11 @@ export class Loop implements Transport {
   }
 
   /** The client grants no frame while a notify is unanswered, so it is answered either way. */
-  private async notify(tick: Tick): Promise<void> {
+  private async notify(op: number, tick: Tick): Promise<void> {
     try {
       await this.host.notify(tick);
     } finally {
-      this.give({ kind: "notified" });
+      this.give({ kind: "notified", op });
     }
   }
 

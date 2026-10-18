@@ -60,7 +60,7 @@ enum Hosted {
     Token(u32),
     Upload(u32),
     Download(u32),
-    Notify,
+    Notify(u32),
     Done,
 }
 
@@ -291,7 +291,7 @@ impl Runner {
                     failure: Some(failure),
                 },
             },
-            Hosted::Notify => CoreInput::Notified,
+            Hosted::Notify(op) => CoreInput::Notified { op },
             Hosted::Done => return None,
         })
     }
@@ -346,7 +346,9 @@ impl Runner {
             ),
             CoreEffect::Backoff => self.host(binding::host_backoff(), Hosted::Done),
             CoreEffect::Synced => self.host(binding::host_synced(), Hosted::Done),
-            CoreEffect::Notify { tick } => self.host(binding::host_notify(&tick), Hosted::Notify),
+            CoreEffect::Notify { op, tick } => {
+                self.host(binding::host_notify(&tick), Hosted::Notify(op));
+            }
             CoreEffect::Ended { failure: _ } => {
                 self.remote = RemoteState::Closed;
                 self.hosted.clear();

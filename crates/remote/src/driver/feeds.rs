@@ -877,7 +877,7 @@ impl Feeds {
             field: reference,
         }
         .open(&deployment, &replica, &pending, &capability);
-        session.mutation(Waiter::Snapshot, protocol::push_function()?, args);
+        session.mutation(Waiter::Snapshot, protocol::push_function()?, args)?;
         self.install = Some((
             Install {
                 reference: reference.to_owned(),
@@ -899,7 +899,7 @@ impl Feeds {
         at: Option<f64>,
     ) -> RemoteResult<RemoteTick> {
         let Some((install, step)) = self.install.take() else {
-            session.ops.stale += 1;
+            session.ops.stale = session.ops.stale.saturating_add(1);
             return Ok(RemoteTick::default());
         };
         match step {
@@ -951,7 +951,7 @@ impl Feeds {
             field: &install.reference,
         }
         .read(&opened.hold, &after, &opened.capability.cap);
-        session.query(Waiter::Snapshot, protocol::pull_function()?, read);
+        session.query(Waiter::Snapshot, protocol::pull_function()?, read)?;
         self.install = Some((install, Step::Reading { opened, after }));
         Ok(())
     }
@@ -996,7 +996,7 @@ impl Feeds {
             field: &install.reference,
         }
         .close(&opened.hold, &opened.capability.cap);
-        session.mutation(Waiter::Snapshot, protocol::push_function()?, close);
+        session.mutation(Waiter::Snapshot, protocol::push_function()?, close)?;
         self.install = Some((install, Step::Closing { opened, staged }));
         Ok(tick)
     }

@@ -42,6 +42,13 @@ replica, lease, session and page identities make no OS-random call. A reading ca
 Durations inside one synchronous turn belong to the host's measurement, not to driver phase
 timestamps computed from one unchanged reading.
 
+Host operation and socket ids advance for the lifetime of the open core, across replication
+session replacements. A completion is looked up by both id and kind before its operation leaves
+the table: an old answer is counted as stale; a wrong-kind answer to a live operation is a host
+protocol violation, `EMBEDDED_INVARIANT`, and cannot consume that wait.
+Exhausting the identifier representation refuses further operations with `EMBEDDED_INVARIANT`,
+never wraps to an earlier id.
+
 The device pack's shim (`src/device`, run by QuickJS-ng, `crates/script`) is Convex's runtime, not
 a design of ours: a handler's `ctx` is built as Convex's `convex/server` builds it, each member one
 call of the engine's port (`src/device/context/port.ts`, its operations Convex's syscalls), and the

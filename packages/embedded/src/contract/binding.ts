@@ -529,7 +529,7 @@ export const BINDING_DECLARATION = {
         token: { op: "u32", token: "str?", failure: "str?" },
         uploaded: { op: "u32", reply: "UploadReply?", failure: "str?" },
         downloaded: { op: "u32", status: "u32?", failure: "str?" },
-        notified: {},
+        notified: { op: "u32" },
         network: { online: "bool" },
         retry: {},
       },
@@ -564,7 +564,7 @@ export const BINDING_DECLARATION = {
         // Everything that failed has succeeded since the clock last fired: its failures start over.
         synced: {},
         // What the replication client's turns did since the host's last \`notified\`.
-        notify: { tick: "Tick" },
+        notify: { op: "u32", tick: "Tick" },
         // The replication client ended: closed, or by the failure it names.
         ended: { failure: "str?" },
       },

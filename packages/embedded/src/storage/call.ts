@@ -545,7 +545,7 @@ export type CoreInput =
   | { kind: "token"; op: number; token?: string; failure?: string }
   | { kind: "uploaded"; op: number; reply?: UploadReply; failure?: string }
   | { kind: "downloaded"; op: number; status?: number; failure?: string }
-  | { kind: "notified" }
+  | { kind: "notified"; op: number }
   | { kind: "network"; online: boolean }
   | { kind: "retry" };
 export type CoreAnswer =
@@ -564,7 +564,7 @@ export type CoreEffect =
   | { kind: "download"; op: number; url: string; stage: number; chunk: number }
   | { kind: "backoff" }
   | { kind: "synced" }
-  | { kind: "notify"; tick: Tick }
+  | { kind: "notify"; op: number; tick: Tick }
   | { kind: "ended"; failure?: string };
 
 function writeScalar(out: Writer, value: Scalar): void {
@@ -2074,7 +2074,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       return;
     case "notified":
       out.u32(11);
-
+      out.u32(value.op);
       return;
     case "network":
       out.u32(12);
@@ -2198,8 +2198,13 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 10: {
+      const $op = input.u32();
       const $tick = readTick(input);
-      const result: Extract<CoreEffect, { kind: "notify" }> = { kind: "notify", tick: $tick };
+      const result: Extract<CoreEffect, { kind: "notify" }> = {
+        kind: "notify",
+        op: $op,
+        tick: $tick,
+      };
       return result;
     }
     default: {

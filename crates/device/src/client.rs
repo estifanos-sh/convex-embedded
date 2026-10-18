@@ -41,10 +41,12 @@ impl Client {
         store: Arc<EmbeddedStore>,
         entropy: Entropy,
         now: Time,
+        issued: u32,
+        stale: usize,
     ) -> Result<Self, Failure> {
         let config = RemoteConfig::try_from(options)?;
         Ok(Self {
-            driver: RemoteDriver::open(config, Direct::new(store), entropy, now),
+            driver: RemoteDriver::open(config, Direct::new(store), entropy, now, issued, stale),
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
             credit: None,
@@ -54,6 +56,14 @@ impl Client {
 
     pub(crate) fn ended(&self) -> bool {
         matches!(self.state, State::Ended | State::Stopped)
+    }
+
+    pub(crate) fn issued(&self) -> u32 {
+        self.driver.issued()
+    }
+
+    pub(crate) fn stale(&self) -> usize {
+        self.driver.stale()
     }
 
     /// Whether the host's stop has ended the driver, so the core lets it go.
@@ -121,7 +131,7 @@ impl Client {
                     (_, failure) => Err(failure.unwrap_or_default()),
                 },
             },
-            CoreInput::Notified => Input::Notified,
+            CoreInput::Notified { op } => Input::Notified { op },
             CoreInput::Network { online } => Input::Network(online),
             CoreInput::Retry => Input::Retry,
             CoreInput::Start { .. } | CoreInput::Stop { .. } => return,
@@ -134,11 +144,14 @@ impl Client {
         while let Some(input) = self.waiting.pop_front() {
             self.input(now, input, outbox);
         }
-        while let Some(credit) = self.credit {
+        while let Some((socket, _)) = self.frames.front() {
+            if self.credit.is_none() && self.driver.receives(*socket) {
+                break;
+            }
             let Some((socket, text)) = self.frames.pop_front() else {
-                return;
+                break;
             };
-            if socket == credit {
+            if self.credit == Some(socket) {
                 self.credit = None;
             }
             outbox.effect(&CoreEffect::Taken);
@@ -204,7 +217,10 @@ impl Client {
             },
             Effect::Backoff => CoreEffect::Backoff,
             Effect::Synced => CoreEffect::Synced,
-            Effect::Notify(tick) => CoreEffect::Notify { tick: tick.into() },
+            Effect::Notify { op, tick } => CoreEffect::Notify {
+                op,
+                tick: tick.into(),
+            },
             Effect::Answer { call, answer } => {
                 if let Ok(call) = u32::try_from(call) {
                     outbox.settle(call, answered(answer));

@@ -575,19 +575,19 @@ impl PushLane {
 
     /// Whether the socket is up for a call. One that is down leaves the mutations queued and
     /// `pins` looked at again: the dispatch after the session connects sends them.
-    fn connect(&mut self, session: &mut Session, pins: &[Pin]) -> bool {
-        session.need();
+    fn connect(&mut self, session: &mut Session, pins: &[Pin]) -> RemoteResult<bool> {
+        session.need()?;
         if session.open() {
-            return true;
+            return Ok(true);
         }
         self.unpinned
             .extend(pins.iter().map(|pin| pin.field.clone()));
-        false
+        Ok(false)
     }
 
     /// Send the pins alone: the device holds no record that can go now.
     fn pin(&mut self, session: &mut Session, pins: Vec<Pin>) -> RemoteResult<()> {
-        if pins.is_empty() || !self.connect(session, &pins) {
+        if pins.is_empty() || !self.connect(session, &pins)? {
             return Ok(());
         }
         let replica = session.replica()?;
@@ -603,7 +603,7 @@ impl PushLane {
             records: Vec::new(),
         }
         .args();
-        session.mutation_args(Waiter::Push, protocol::push_function()?, args);
+        session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
         self.call = Some(Call {
             sent: VecDeque::new(),
             replica,
@@ -656,7 +656,7 @@ impl PushLane {
             self.pin(session, pins)?;
             return Ok(tick);
         }
-        if !self.connect(session, &pins) {
+        if !self.connect(session, &pins)? {
             return Ok(tick);
         }
         let replica = session.replica()?;
@@ -748,7 +748,7 @@ impl PushLane {
                 .collect(),
         }
         .args();
-        session.mutation_args(Waiter::Push, protocol::push_function()?, args);
+        session.mutation_args(Waiter::Push, protocol::push_function()?, args)?;
         self.call = Some(Call {
             sent,
             replica,
