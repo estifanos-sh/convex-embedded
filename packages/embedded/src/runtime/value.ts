@@ -242,7 +242,8 @@ export class Value {
 
   private static unsettled(surface: string): never {
     throw new EmbeddedInvalidArgumentError(
-      `${surface} cannot contain db.vars.commitTs outside a mutation write.`,
+      `${surface} cannot contain db.vars.commitTs: Convex takes it only in a mutation's writes, ` +
+        "its index ranges, and the arguments of the functions it calls.",
     );
   }
 

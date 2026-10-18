@@ -273,6 +273,7 @@ class Search {
     const expression = this.expression;
     if (expression === undefined)
       throw new EmbeddedInvalidArgumentError("a search filter must call search before eq");
+    Value.settled(value, "a search filter value");
     return this.next({
       ...expression,
       filters: [...expression.filters, { field, value: column(value, "search filter value") }],

@@ -1,6 +1,7 @@
 import { convexToJson, type JSONValue, type Value } from "convex/values";
 
 import { EmbeddedInvalidArgumentError, errorMessage } from "../lib/error";
+import { Value as RuntimeValue } from "./value";
 
 /** A filter term as `.filter` serializes it. */
 class Term {
@@ -23,6 +24,7 @@ export class Filter {
   private static term(value: unknown): JSONValue {
     if (value instanceof Term) return value.json;
     if (value === undefined) return { $literal: { $undefined: null } };
+    RuntimeValue.settled(value, "a filter value");
     try {
       return { $literal: convexToJson(value as Value) };
     } catch (error) {

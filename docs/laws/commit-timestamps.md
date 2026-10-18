@@ -15,3 +15,15 @@ function's run on the deployment reads Convex's own. A table's `.staged()` valid
 deployment's: the hosted projection stages it reduced to the row's server fields, and the device
 enforces the table's own validator, as Convex does until the staged one is moved into
 `defineTable`.
+
+`db.vars.commitTs` is legal where Convex takes it, and refused where Convex refuses it. A mutation
+writes it into a row; an index range bound holds it as `Int64(i64::MAX)` (convex-backend
+`range_value`, `crates/common/src/json/query.rs`), so `q.eq(field, db.vars.commitTs)` inside the
+mutation matches the rows it wrote with it and nothing committed; a query or mutation a mutation
+calls takes it in its arguments (`PendingArgsPolicy::Allow`), a stale-snapshot query included, and
+a query that query calls does not; any function inside a mutation may return it
+(`deserialize_udf_result_pending`). A validator checks it as `Int64(i64::MAX)` (`check_pending_args`,
+`to_document_with_max_commit_ts`): `v.int64()` and `v.commitTs()` hold it, in arguments, return
+values and documents alike. A client's or scheduled call's arguments, a `.filter` literal and a
+search filter value refuse it (`EMBEDDED_INVALID_ARGUMENT`; convex-backend parses each as a settled
+`ConvexValue`), as does the return of a query no mutation called.

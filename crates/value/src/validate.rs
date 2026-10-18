@@ -175,6 +175,7 @@ impl Literal {
             (Self::Boolean(left), Value::Boolean(right)) => left == right,
             (Self::Null, Value::Null) => true,
             (Self::Int64(left), Value::Int64(right)) => left == right,
+            (Self::Int64(left), Value::CommitTs) => *left == i64::MAX,
             _ => false,
         }
     }
@@ -242,8 +243,9 @@ impl<'a> Check<'a> {
             (Node::Any | Node::Unknown, _)
             | (Node::String, Value::String(_))
             | (Node::Number, Value::Float64(_))
-            | (Node::Bigint | Node::CommitTs, Value::Int64(_))
-            | (Node::CommitTs, Value::CommitTs)
+            // A pending commit timestamp is checked as the `Int64(i64::MAX)` convex-backend
+            // validates in its place (`to_document_with_max_commit_ts`).
+            | (Node::Bigint | Node::CommitTs, Value::Int64(_) | Value::CommitTs)
             | (Node::Boolean, Value::Boolean(_))
             | (Node::Bytes, Value::Bytes(_))
             | (Node::Null, Value::Null) => None,

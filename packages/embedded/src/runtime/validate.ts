@@ -4,6 +4,9 @@ import { commitTsPlaceholder } from "../lib/commit";
 import { Value } from "./value";
 import { owner } from "./doc";
 
+/** convex-backend `MAX_COMMIT_TS` (`crates/value/src/pending.rs`). */
+const MAX_COMMIT_TS = 2n ** 63n - 1n;
+
 /** Refuses `value` unless it matches the declared validator; `path` names it in the refusal. */
 export function validateJson(value: unknown, validator: ValidatorJSON, path: string): void {
   const message = check(value, validator, new Trail(path));
@@ -52,8 +55,10 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
       return typeof value === "number"
         ? undefined
         : `${path.at} must be a number${received(value)}`;
+    // A pending commit timestamp is checked as the `Int64(i64::MAX)` it orders as, which
+    // convex-backend validates in its place (`check_pending_args`, `to_document_with_max_commit_ts`).
     case "bigint":
-      return typeof value === "bigint"
+      return typeof value === "bigint" || value === commitTsPlaceholder
         ? undefined
         : `${path.at} must be an int64${received(value)}`;
     case "commitTs":
@@ -76,7 +81,10 @@ function check(value: unknown, validator: ValidatorJSON, path: Trail): string | 
         ? undefined
         : `${path.at} must be an id for table ${validator.tableName}; received ${JSON.stringify(value)}. If this came from stale local browser data, clear local data for this origin, including OPFS/storage buckets. Clearing only localStorage does not reset the embedded database.`;
     case "literal":
-      return Value.equal(value, Value.convex(validator.value))
+      return Value.equal(
+        value === commitTsPlaceholder ? MAX_COMMIT_TS : value,
+        Value.convex(validator.value),
+      )
         ? undefined
         : `${path.at} must be the literal value${received(value)}`;
     case "array": {

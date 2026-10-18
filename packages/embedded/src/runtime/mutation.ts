@@ -305,7 +305,7 @@ export class Mutations {
       ) => {
         if (nested.useStaleSnapshot !== true)
           return root.meter.within(nested.transactionLimits, () =>
-            query.run(childRef, childArgs, { ...child, tx: root }),
+            query.run(childRef, childArgs, { ...child, tx: root, pending: true }),
           );
         // A stale snapshot is the store as the mutation found it: one store state, without the
         // writes the mutation staged, and nothing it reads charged to the mutation.
@@ -314,6 +314,7 @@ export class Mutations {
           query.run(childRef, childArgs, {
             ...child,
             tx: undefined,
+            pending: true,
             meter,
             snapshot: root.snapshot,
           }),

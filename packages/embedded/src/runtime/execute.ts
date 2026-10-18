@@ -47,6 +47,12 @@ interface QueryRun extends RunOptions {
    * of them: what the run before it read, which a read builds in the same store call.
    */
   built?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * The caller is a mutation, so the arguments may hold its pending commit timestamp: convex-backend
+   * `PendingArgsPolicy::Allow` (`crates/udf/src/validation.rs`), which a query calling a query
+   * does not pass on.
+   */
+  pending?: boolean;
 }
 
 /** Runs queries: standalone against the store, or inside a mutation's transaction. */
@@ -67,6 +73,7 @@ export class Queries {
     fn.callable(ref, "query", options);
     let checked = await fn.resolve(core.store, args, {
       checked: options.argsChecked,
+      pending: options.pending,
       query: true,
     });
     // A page of a row's revisions binds its cursors to the row as every replica names it, since
@@ -150,6 +157,7 @@ export class Queries {
                     meter,
                     snapshot,
                     argsChecked: false,
+                    pending: false,
                     scope: resolved.scope,
                     allowInternal: true,
                     callerPlacement: fn.placement,
@@ -176,6 +184,6 @@ export class Queries {
       throw error;
     });
     for (const [table, fields] of disclosure.read) tracker?.read?.(table, fields);
-    return fn.result(value, tx !== undefined);
+    return fn.result(value, tx !== undefined || options.pending === true);
   }
 }
