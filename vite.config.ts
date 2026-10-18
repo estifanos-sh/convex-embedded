@@ -146,6 +146,12 @@ export default defineConfig({
       lint: { command: "vp check" },
       generated: { command: "node scripts/generate.ts --check" },
       rustfmt: { command: "cargo fmt --check" },
+      // Diamond Types, Loro, Automerge and yrs are dev-dependencies of `crates/race` alone, which
+      // runs ours beside them (`bench/run.ts --race merge`); no shipped crate may depend on them.
+      engines: {
+        command:
+          "! cargo tree --workspace --exclude race --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs) '",
+      },
       clippy: {
         command: [
           "cargo clippy --workspace --all-targets --locked -- -D warnings",
@@ -155,7 +161,7 @@ export default defineConfig({
       // The definition of done (AGENTS.md, "Checks"): its parts run concurrently and cache apart.
       checks: {
         command: "true",
-        dependsOn: ["lint", "shape", "dead", "generated", "rustfmt", "clippy"],
+        dependsOn: ["lint", "shape", "dead", "generated", "rustfmt", "engines", "clippy"],
       },
       // Unused files, exports and types, layer boundaries, and the production graph.
       dead: {

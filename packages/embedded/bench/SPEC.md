@@ -208,7 +208,7 @@ TypeScript, `crates/sequence/examples/parity.rs` and `bench/walker.ts`) are held
 (`bench/runner/merge.ts`): each types every trace and 40 generated histories (`parity generate`) as
 records of several devices with some in flight, and any digest they part on fails the bench. The
 engines it races are its dependencies alone: npm devDependencies of the bench and dev-dependencies
-of `crates/race`, which `no-bench-subject-import` and `no-bench-engine-crate` refuse anywhere else.
+of `crates/race`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`

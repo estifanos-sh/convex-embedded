@@ -187,7 +187,7 @@ first-class cost.
   through it: `cargo build` beside the `rlib` crate type silently drops LTO.
 - A crate earns its bytes: the host already provides sockets, HTTP, TLS, timers and randomness.
   Merge engines the race compares are dev-dependencies of `crates/race` alone (**enforced**:
-  `no-bench-engine-crate`). `cargo machete` finds unused crates.
+  the `engines` task). `cargo machete` finds unused crates.
 - Speed is never bought with size without a measurement (brotli bytes beside the bench).
 - Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound, and no such comment
   stands over safe code (**enforced**: `undocumented_unsafe_blocks`, `unnecessary_safety_comment`,

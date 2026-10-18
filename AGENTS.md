@@ -173,7 +173,7 @@ The skills show each in real code. In brief:
   through `lib/time.ts` or the storage clock.
 - **Hosts** (enforced: oxlint `no-restricted-properties`): code Expo reaches avoids what
   Hermes and React Native lack. Bench subjects and rival engines never reach shipped code
-  (enforced: oxlint `no-restricted-imports`, `no-bench-engine-crate`).
+  (enforced: oxlint `no-restricted-imports`; the `engines` task, a `cargo tree` of the shipped crates).
 - **Rust** (enforced by clippy `-D warnings`: pedantic, perf, the memory and nursery waste lints,
   waivers with a `reason`): return errors, never panic (`unwrap_used`, `expect_used`, `panic`,
   `unreachable` and the rest of the family); no `anyhow` (`clippy.toml`); no output and no `Debug`
