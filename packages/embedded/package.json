@@ -223,6 +223,7 @@
   },
   "dependencies": {
     "oxc-parser": "catalog:",
+    "oxc-resolver": "catalog:",
     "unplugin": "catalog:",
     "ws": "catalog:"
   },

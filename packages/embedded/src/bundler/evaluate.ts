@@ -1,5 +1,5 @@
 import { EmbeddedDefinitionError } from "../lib/error";
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,83 +9,6 @@ import { Worker } from "node:worker_threads";
 import { record } from "../lib/record";
 import type { Project } from "./project";
 import type { Resolver } from "./resolver";
-
-/** The `paths` and `baseUrl` of a project's `tsconfig.json`, as its imports resolve through them. */
-export interface ProjectResolver {
-  baseUrl?: string;
-  paths: Array<{ pattern: string; targets: string[] }>;
-}
-
-/**
- * The project source file `base` names: itself, or with a source extension, or its directory
- * index; a `.js` spelling also finds the TypeScript source it compiles from.
- */
-export function sourcePath(base: string): string | undefined {
-  const extensions = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".json"];
-  const candidates: string[] = [base];
-  const extension = path.extname(base);
-  if ([".js", ".jsx", ".mjs", ".cjs"].includes(extension)) {
-    const stem = base.slice(0, -extension.length);
-    for (const sourceExtension of [".ts", ".tsx", ".mts", ".cts"]) {
-      candidates.push(`${stem}${sourceExtension}`);
-    }
-  } else if (!extensions.includes(extension)) {
-    for (const sourceExtension of extensions) {
-      candidates.push(`${base}${sourceExtension}`, path.join(base, `index${sourceExtension}`));
-    }
-  }
-  for (const candidate of candidates) {
-    try {
-      if (statSync(candidate).isFile()) return path.resolve(candidate);
-    } catch {}
-  }
-  return undefined;
-}
-
-/**
- * The project file `specifier` imports from `importer`: relative and absolute specifiers, and
- * bare ones a tsconfig `paths` alias or `baseUrl` covers. `undefined` for a package import, or a
- * covered specifier that names no file.
- */
-export function projectImport(
-  importer: string,
-  specifier: string,
-  resolver: ProjectResolver,
-): { covered: boolean; file: string | undefined } {
-  if (specifier.startsWith("node:") || specifier.startsWith("data:")) {
-    return { covered: false, file: undefined };
-  }
-  const bases: string[] = [];
-  let covered = specifier.startsWith(".") || path.isAbsolute(specifier);
-  if (specifier.startsWith(".")) {
-    bases.push(path.resolve(path.dirname(importer), specifier));
-  } else if (path.isAbsolute(specifier)) {
-    bases.push(path.resolve(specifier));
-  } else {
-    for (const alias of resolver.paths) {
-      const wildcard = alias.pattern.indexOf("*");
-      const prefix = wildcard === -1 ? alias.pattern : alias.pattern.slice(0, wildcard);
-      const suffix = wildcard === -1 ? "" : alias.pattern.slice(wildcard + 1);
-      const matches =
-        wildcard === -1
-          ? alias.pattern === specifier
-          : specifier.startsWith(prefix) && specifier.endsWith(suffix);
-      if (!matches) continue;
-      covered = true;
-      const captured = specifier.slice(prefix.length, specifier.length - suffix.length);
-      for (const target of alias.targets) bases.push(target.replaceAll("*", captured));
-    }
-    if (!covered && resolver.baseUrl !== undefined) {
-      const base = path.resolve(resolver.baseUrl, specifier);
-      if (sourcePath(base) !== undefined) bases.push(base);
-    }
-  }
-  for (const base of bases) {
-    const file = sourcePath(base);
-    if (file !== undefined) return { covered, file };
-  }
-  return { covered, file: undefined };
-}
 
 /** One Convex function: replicated when an embedded builder stamped it, hosted otherwise. */
 export interface Registration {
@@ -347,8 +270,9 @@ export class Evaluator {
         if (target === this.generated || stem(target) === this.generated)
           return { namespace: CONTRACT, path: this.project.generatedPath };
       }
-      const { covered, file } = projectImport(importer, specifier, this.resolver.data);
-      if (covered) return file === undefined ? undefined : source(file);
+      const { covered, file } = this.resolver.locate(importer, specifier);
+      if (file !== undefined) return source(file);
+      if (covered) return undefined;
       for (const from of [resolveDir, path.dirname(fileURLToPath(import.meta.url))]) {
         const resolved = await build.resolve(specifier, {
           kind,

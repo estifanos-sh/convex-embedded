@@ -138,7 +138,7 @@ export class Bundle {
       project.embeddedPath,
       `Could not find Convex embedded entrypoint at ${project.embeddedPath}. Create convex/embedded.ts and export pull and push.`,
     );
-    const resolver = await Resolver.open(project.root);
+    const resolver = new Resolver();
     const graph = new ModuleGraph(project, resolver);
     const convexFiles = await project.list(project.convexDir);
     for (const file of convexFiles) await graph.read(file);

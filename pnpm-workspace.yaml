@@ -61,6 +61,7 @@ catalog:
   solid-js: ^1.9.13
   fallow: ^3.30.0
   oxc-parser: ^0.152.0
+  oxc-resolver: ^11.24.2
   "@ast-grep/cli": ^0.45.3
   # The compiler types the unplugin adapter's webpack and Rspack hooks read.
   webpack: ^5.111.1
