@@ -1,9 +1,9 @@
 //! The storage lane: where a database job runs and how its reply reaches JavaScript.
 //!
 //! A dedicated storage thread owns the store's jobs: a call posts one and hands JavaScript a
-//! ticket its reply settles, so a write never runs on the JS event loop, calls stay FIFO (a
-//! commit is visible to the read awaited after it), and the process-global per-path lock can
-//! never park the JS thread.
+//! ticket its reply settles, so calls stay FIFO (a commit is visible to the read awaited after
+//! it) and the process-global per-path lock can never park the JS thread. A mutation's run
+//! commits on the JS thread and posts the maintenance its commit owes to the storage thread.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,8 +20,8 @@ use crate::remote::Host;
 pub(crate) type Job = storage::StoreJob;
 
 pub(crate) struct Inner {
-    /// Shared so a sync call answers on the JS thread, under the store's lock: a read, or a call
-    /// that touches no database. Every write runs on the storage thread.
+    /// Shared so a sync call answers on the JS thread, under the store's lock: a read, a call
+    /// that touches no database, or a step of a mutation's run.
     pub(crate) store: Arc<EmbeddedStore>,
     pub(crate) jobs: storage::Jobs,
     pub(crate) remote: Option<Resident>,
@@ -104,12 +104,26 @@ impl Lane {
         Ok(ticket)
     }
 
+    /// Answers a sync call on this thread, under the store's lock, and posts the step its commits
+    /// owe, if it committed here.
+    pub(crate) fn sync(&self, request: &[u8]) -> napi::Result<Vec<u8>> {
+        let reply = binding::run(&*self.store()?, request).join();
+        self.lock()
+            .as_ref()
+            .ok_or_else(store_closed)?
+            .jobs
+            .owed()
+            .map_err(storage_error)?;
+        Ok(reply)
+    }
+
     /// Answers the call on this thread when no job is posted or running, as a job posted now
     /// would stand; posts it otherwise, answering its ticket.
     pub(crate) fn behind(&self, request: &[u8]) -> napi::Result<Either<Vec<u8>, u32>> {
         let jobs = self.lock().as_ref().ok_or_else(store_closed)?.jobs.clone();
         let mut reply = Vec::new();
         if jobs.behind(&mut |store| reply = binding::run(store, request).join()) {
+            jobs.owed().map_err(storage_error)?;
             return Ok(Either::A(reply));
         }
         Ok(Either::B(self.run(request.to_vec())?))

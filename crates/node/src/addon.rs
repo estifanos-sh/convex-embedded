@@ -57,7 +57,7 @@ impl Store {
             Some(Mode::Lane) => Ok(Either::B(
                 self.lane.run(joined.unwrap_or_else(|| request.to_vec()))?,
             )),
-            Some(Mode::Sync) => Ok(reply(binding::run(&*self.lane.store()?, bytes))),
+            Some(Mode::Sync) => Ok(Either::A(Uint8Array::from(self.lane.sync(bytes)?))),
             Some(Mode::Behind) => Ok(match self.lane.behind(bytes)? {
                 Either::A(answered) => Either::A(Uint8Array::from(answered)),
                 Either::B(ticket) => Either::B(ticket),

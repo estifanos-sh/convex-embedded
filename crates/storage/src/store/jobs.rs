@@ -52,6 +52,21 @@ impl Jobs {
             })
     }
 
+    /// Posts the maintenance step the store's commits owe, if any, behind every job posted
+    /// before it. The store thread runs its idle steps only once a job wakes it, so a call
+    /// answered on the calling thread that committed there (a run's finish) hands its debt over
+    /// here, as the browser's owner queues the step a commit owes behind the work that made it.
+    pub fn owed(&self) -> Result<(), StorageError> {
+        let frames = self.store.maintenance().due();
+        if frames == 0 {
+            return Ok(());
+        }
+        self.send(Box::new(move |store| {
+            // A failed step ends nothing here; the next job answers the store's error.
+            store.maintenance().step(frames).ok();
+        }))
+    }
+
     /// Runs `work` on the calling thread when no job posted through these jobs is queued or
     /// running, answering whether it did; the caller posts it as a job otherwise, so the calling
     /// thread never waits on a job the store thread is running. A job posted while `work` runs

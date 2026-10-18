@@ -172,7 +172,9 @@ author waits behind at most one step. A host learns of work through
 `store.maintenance`: a commit's result carries the budget of one step to queue at the tail of its
 store jobs (`maintenance.due` for a host whose commit returns only a sequence), a host whose queue
 drained asks `maintenance.wake("idle")`, and a native host's store thread (the Node addon's and the
-mobile library's) runs those idle steps itself between jobs, checking its queue after each. No host
+mobile library's) runs those idle steps itself between jobs, checking its queue after each. That
+thread wakes only for a job, so a native host's call answered on the calling thread (a run's
+finish commits there) posts the step its commits owe as a store job (`storage::Jobs::owed`). No host
 paces maintenance by a timer: the browser's `Recovery` issues each step the machine asks for as one
 store job behind those already queued, and one idle wake when a run of steps ends. Only a log past
 its backlog, or a close, calls for a fold: an idle wake runs work already under way or called for

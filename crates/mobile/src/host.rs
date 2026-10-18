@@ -195,11 +195,17 @@ impl StoreHost {
                     jobs.behind(&mut |store| reply = Some(binding::run(store, request).join()));
                 }
                 match reply {
-                    Some(reply) => answer.send(reply),
+                    Some(reply) => {
+                        answer.send(reply);
+                        self.owed();
+                    }
                     None => self.lane(request, answer),
                 }
             }
-            Some(Mode::Sync) => answer.send(binding::run(&self.store, request).join()),
+            Some(Mode::Sync) => {
+                answer.send(binding::run(&self.store, request).join());
+                self.owed();
+            }
             Some(Mode::Remote) => answer.send(match binding::RemoteCall::decode(request) {
                 // Every remote operation settles before its future is first polled.
                 Ok(call) => call.answer(self).now_or_never().map_or_else(
@@ -220,6 +226,14 @@ impl StoreHost {
         if let Some(jobs) = lock(&self.jobs).as_ref() {
             // A job the closed thread hands back is dropped, and its answer with it.
             jobs.send(job).ok();
+        }
+    }
+
+    /// Posts the step a call answered on this thread owes, if it committed here.
+    fn owed(&self) {
+        if let Some(jobs) = lock(&self.jobs).as_ref() {
+            // A step the closed thread hands back is dropped; the next call answers the close.
+            jobs.owed().ok();
         }
     }
 
