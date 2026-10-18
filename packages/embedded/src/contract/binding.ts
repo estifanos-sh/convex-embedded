@@ -16,8 +16,8 @@
  * is queued or running, else as a store job; it must not wait on the store thread) or `remote`
  * (the replication client's). `remote.next` and `remote.answer` carry the host's calls over a
  * transport that cannot call its host (the mobile bridge), which polls for them instead;
- * `remote.frame`, `remote.closed` and `remote.wake` hand the client what its host's socket and
- * timers produced. `host` operations run the other way: the artifact calls the host and
+ * `remote.frame`, `remote.closed`, `remote.wake` and `remote.online` hand the client what its
+ * host's socket, timers and network produced. `host` operations run the other way: the artifact calls the host and
  * awaits its answer.
  */
 export const BINDING_DECLARATION = {
@@ -637,6 +637,7 @@ export const BINDING_DECLARATION = {
     "remote.frame": { mode: "remote", args: { message: "str" }, returns: "bool" },
     "remote.closed": { mode: "remote", args: { reason: "str" } },
     "remote.wake": { mode: "remote" },
+    "remote.online": { mode: "remote" },
   },
   host: {
     auth: { args: { forceRefreshToken: "bool" }, returns: "str?" },

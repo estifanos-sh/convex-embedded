@@ -364,6 +364,7 @@ export class NativeStore implements StoreBinding {
         return { ...accepted, identity: decodeIdentity(accepted.identity) };
       },
       scope: { write: async (scope) => remote.scopeWrite(encodeScope(scope)) },
+      online: async () => remote.online(),
       token: { read: () => this.host.token },
     };
     this.leader = { fence: native.fence() };

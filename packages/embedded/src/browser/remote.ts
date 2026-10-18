@@ -431,7 +431,8 @@ export class WorkerRemote {
 
   /**
    * Convex's reconnect backoff for a start that failed, the one clock this side keeps while the
-   * network is up: the `online` event, or a socket that opens, cuts it short.
+   * network is up: the `online` event, or a socket that opens, cuts it short. A started session
+   * paces its own reconnects, and the `online` event cuts those short through `remote.online`.
    */
   private schedule(): number | undefined {
     const attached = this.attached;
@@ -502,7 +503,9 @@ export class WorkerRemote {
         return;
       }
       this.emit("starting");
-      if (this.control) this.wake(true);
+      // The loop waits for the session's reconnect, which wakes it: a pull before then finds no
+      // socket.
+      if (this.control) void this.host.store.remote?.online().catch(() => undefined);
       else {
         this.starts.reset();
         if (this.startTimer !== undefined) {

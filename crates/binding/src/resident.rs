@@ -87,6 +87,10 @@ impl Resident {
         self.ingress.wake();
     }
 
+    pub fn online(&self) {
+        self.ingress.online();
+    }
+
     /// One convergence pull: waits on the deployment for what the scope owes.
     pub async fn pull(&self) -> RemoteResult<RemoteTick> {
         self.handle.pull_once().await

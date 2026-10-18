@@ -15,6 +15,11 @@ interface ReplicationOptions {
   paused?: () => boolean;
   fresh?: () => boolean;
   terminal?: (error: unknown) => boolean;
+  /**
+   * Runs on the attached session ahead of each pull and fails as a pull does: what it asks of the
+   * deployment waits on the session, which paces its own reconnects and says when one lands.
+   */
+  admit?: () => Promise<void>;
   /** Called once the loop has stopped on a terminal error, after that error was reported. */
   ended?: (error: unknown) => void;
 }
@@ -197,8 +202,9 @@ export class Replication {
       wake_count: requestedWakes,
     });
     this.turn = this.identity()
-      .then(() => {
+      .then(async () => {
         attached = true;
+        await this.options.admit?.();
         return this.remote.pull(progress);
       })
       .then((tick) => {

@@ -670,6 +670,11 @@ export interface RemoteSurface {
   identity(): Promise<RemoteIdentity>;
   scope: { write(scope: RemoteScope): Promise<void> };
   /**
+   * The host's network came up: a connect the session waits to retry is attempted at once, as
+   * Convex's client does on the browser's `online` event.
+   */
+  online(): Promise<void>;
+  /**
    * The token the client's provider last handed the running session, `null` before it hands one
    * or once the session stops. It is held in memory alone: no store record or log carries it.
    */

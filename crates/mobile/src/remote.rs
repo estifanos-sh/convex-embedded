@@ -191,6 +191,10 @@ impl RemoteHost {
         self.resident.wake();
     }
 
+    pub(crate) fn online(&self) {
+        self.resident.online();
+    }
+
     pub(crate) fn close(self) -> Result<(), Failure> {
         let closed = block_on(self.resident.close());
         self.events.cancel();

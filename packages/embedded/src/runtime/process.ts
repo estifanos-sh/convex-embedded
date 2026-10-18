@@ -145,12 +145,6 @@ export class ProcessClient extends EmbeddedClient {
               }
               attached = { generation };
             }
-            if (!(await this.refreshIdentity(attached.generation, undefined))) {
-              throw new EmbeddedError(
-                "EMBEDDED_REPLICATION",
-                "Remote replication is waiting for identity negotiation.",
-              );
-            }
           },
           (frame) => {
             if (frame.replication !== undefined) runner.remote?.connected?.(frame.replication);
@@ -163,6 +157,15 @@ export class ProcessClient extends EmbeddedClient {
             paused: () =>
               this.authGeneration === 0 &&
               (this.acceptedAuthGeneration !== 0 || this.authState.identity !== null),
+            admit: async () => {
+              if (attached === undefined) return;
+              if (!(await this.refreshIdentity(attached.generation, undefined))) {
+                throw new EmbeddedError(
+                  "EMBEDDED_REPLICATION",
+                  "Remote replication is waiting for identity negotiation.",
+                );
+              }
+            },
             terminal: (error) => remoteDeploymentMismatch(error) || storeReopen(error),
             ended: (error) => {
               if (storeReopen(error)) this.reopen();

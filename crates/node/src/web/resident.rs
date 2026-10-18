@@ -237,4 +237,8 @@ impl binding::Remote for Web {
     fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send {
         std::future::ready(self.resident().map(|remote| remote.ingress.wake()))
     }
+
+    fn remote_online(&self) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.resident().map(|remote| remote.ingress.online()))
+    }
 }

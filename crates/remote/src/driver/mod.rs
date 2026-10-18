@@ -885,8 +885,13 @@ impl RemoteDriver {
                 ActorEvent::Command(None) => return Ok(()),
                 // A wake carries no protocol meaning; the actor re-derives what it owes, which is
                 // why a spurious or superseded one is free.
-                ActorEvent::Transport(Ok(TransportEvent::Wake)) => {
+                ActorEvent::Transport(Ok(
+                    event @ (TransportEvent::Wake | TransportEvent::Online),
+                )) => {
                     self.session.wake_armed = None;
+                    if matches!(event, TransportEvent::Online) {
+                        self.session.online();
+                    }
                     if self.session.connected {
                         let tick = self.wake_turn().await?;
                         if self.should_observe(&tick) {

@@ -24,7 +24,7 @@ use std::fmt;
 pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
 pub use entries::Entries;
 pub use lax::Lax;
-pub use limits::Limits;
+pub use limits::{Backoff, Limits};
 pub use message::Message;
 pub use minted::Minted;
 pub use object::Object;

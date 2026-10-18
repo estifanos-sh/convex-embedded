@@ -180,6 +180,10 @@ class ExpoRemote implements NativeRemote {
     return this.inner.wake();
   }
 
+  online() {
+    return this.inner.online();
+  }
+
   private failed(): void {
     if (this.pollError) throw this.pollError;
   }

@@ -2249,7 +2249,7 @@ pub fn mode(op: u64) -> Option<Mode> {
         0..=2 | 5..=24 | 29..=30 | 33..=36 | 38..=39 | 41..=52 | 56..=62 | 64..=76 => Mode::Lane,
         3..=4 | 25..=28 | 31..=32 | 37 | 53..=55 | 63 => Mode::Sync,
         40 => Mode::Behind,
-        77..=86 => Mode::Remote,
+        77..=87 => Mode::Remote,
         _ => return None,
     })
 }
@@ -3829,6 +3829,7 @@ pub trait Remote {
     fn remote_frame(&self, message: String) -> impl Future<Output = Result<bool, Failure>> + Send;
     fn remote_closed(&self, reason: String) -> impl Future<Output = Result<(), Failure>> + Send;
     fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send;
+    fn remote_online(&self) -> impl Future<Output = Result<(), Failure>> + Send;
 }
 
 /// One call to the replication client, its arguments decoded.
@@ -3844,6 +3845,7 @@ pub enum RemoteCall {
     RemoteFrame { message: String },
     RemoteClosed { reason: String },
     RemoteWake,
+    RemoteOnline,
 }
 
 impl RemoteCall {
@@ -3874,6 +3876,7 @@ impl RemoteCall {
                 reason: input.str()?,
             },
             86 => Self::RemoteWake,
+            87 => Self::RemoteOnline,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -3901,6 +3904,7 @@ impl RemoteCall {
                 reply_remote_closed(remote.remote_closed(reason).await)
             }
             Self::RemoteWake => reply_remote_wake(remote.remote_wake().await),
+            Self::RemoteOnline => reply_remote_online(remote.remote_online().await),
         }
     }
 }
@@ -3992,6 +3996,10 @@ fn reply_remote_closed(result: Result<(), Failure>) -> Message {
 }
 
 fn reply_remote_wake(result: Result<(), Failure>) -> Message {
+    Reply::done(result).into()
+}
+
+fn reply_remote_online(result: Result<(), Failure>) -> Message {
     Reply::done(result).into()
 }
 

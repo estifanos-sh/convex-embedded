@@ -2457,6 +2457,9 @@ function requestRemoteClosed(out: Writer, reason: string): void {
 function requestRemoteWake(out: Writer): void {
   out.u32(86);
 }
+function requestRemoteOnline(out: Writer): void {
+  out.u32(87);
+}
 
 export interface NativeClock {
   read(): number;
@@ -3158,6 +3161,7 @@ export interface NativeRemote {
   frame(message: string): Promise<boolean>;
   closed(reason: string): Promise<void>;
   wake(): Promise<void>;
+  online(): Promise<void>;
 }
 
 class RemoteCalls implements NativeRemote {
@@ -3214,6 +3218,11 @@ class RemoteCalls implements NativeRemote {
   async wake(): Promise<void> {
     const out = new Writer();
     requestRemoteWake(out);
+    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
+  }
+  async online(): Promise<void> {
+    const out = new Writer();
+    requestRemoteOnline(out);
     return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
 }

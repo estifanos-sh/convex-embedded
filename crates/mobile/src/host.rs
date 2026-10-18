@@ -106,6 +106,10 @@ impl binding::Remote for StoreHost {
     fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send {
         std::future::ready(self.remote().map(|remote| remote.wake()))
     }
+
+    fn remote_online(&self) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.remote().map(|remote| remote.online()))
+    }
 }
 
 /// A file's bytes as the store holds them: their content id and size.

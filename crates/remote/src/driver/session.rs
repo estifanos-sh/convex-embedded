@@ -579,6 +579,7 @@ impl Session {
             }
             TransportEvent::Timeout => {}
             TransportEvent::Wake => self.wake_armed = None,
+            TransportEvent::Online => self.online(),
             TransportEvent::Closed(reason) => self.reconnect_into(&mut tick, reason).await?,
         }
         Ok(tick)
@@ -602,6 +603,14 @@ impl Session {
         let wait = at.saturating_sub(self.clock.monotonic_ms());
         self.transport.arm_wake(Duration::from_millis(wait));
         self.wake_armed = Some(at);
+    }
+
+    /// The host's network came up: the wait the last connect earned ends now, as Convex's client's
+    /// `tryReconnectImmediately` cancels its scheduled reconnect, and the failures in a row still
+    /// count toward the next wait. The wake that carried it may have been the one armed.
+    pub(crate) fn online(&mut self) {
+        self.reconnect_at = 0;
+        self.wake_armed = None;
     }
 
     /// Whether a connect may be attempted now; one that may sets the wait before the next.

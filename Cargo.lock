@@ -1668,6 +1668,7 @@ dependencies = [
  "base64",
  "futures-channel",
  "futures-util",
+ "getrandom 0.4.3",
  "sequence",
  "storage",
  "thiserror 2.0.21",

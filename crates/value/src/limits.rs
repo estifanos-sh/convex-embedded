@@ -37,3 +37,11 @@ impl Limits {
     pub const COPY_REBASE: usize = 4_096;
     pub const COPY_SPAN: usize = 16;
 }
+
+/// Convex's reconnect backoff, declared once (`packages/embedded/src/contract/limits.ts`).
+pub struct Backoff;
+
+impl Backoff {
+    pub const FIRST_MS: u64 = 1_000;
+    pub const LONGEST_MS: u64 = 16_000;
+}

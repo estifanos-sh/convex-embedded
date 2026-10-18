@@ -85,3 +85,16 @@ export const LIMITS_DECLARATION = {
   copyRebase: 4096,
   copySpan: 16,
 } as const;
+
+/**
+ * Convex's reconnect backoff (convex-js `WebSocketManager`: `defaultInitialBackoff`, `maxBackoff`
+ * and `nextBackoff` for a close it cannot classify): the first wait, doubled for each failure in a
+ * row up to the longest, then jittered by up to half either way. `scripts/generate.ts` generates
+ * `BACKOFF` (`src/lib/limits.ts`) and `value::Backoff` (`crates/value/src/limits.rs`) from it, which
+ * each language's `Retry` waits by. It bounds nothing the deployment checks, so no contract digests
+ * it.
+ */
+export const BACKOFF_DECLARATION = {
+  firstMs: 1000,
+  longestMs: 16_000,
+} as const;

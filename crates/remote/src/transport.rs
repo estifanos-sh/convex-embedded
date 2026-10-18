@@ -33,6 +33,9 @@ pub enum TransportEvent {
     /// A wake the host delivered for an earlier [`RemoteTransport::arm_wake`], carrying no
     /// protocol meaning of its own.
     Wake,
+    /// The host's network came up ([`HostIngress::online`]): a connect waiting out its backoff is
+    /// attempted at once, as Convex's client does on the browser's `online` event.
+    Online,
 }
 
 pub trait RemoteTransport {
@@ -140,6 +143,7 @@ impl Ledger {
 pub struct HostIngress {
     signals: Sender<HostSignal>,
     woken: Arc<AtomicBool>,
+    online: Arc<AtomicBool>,
     ledger: Arc<Ledger>,
 }
 
@@ -148,17 +152,20 @@ impl HostIngress {
     pub fn new() -> (Self, HostIngressReceiver) {
         let (tx, rx) = channel::unbounded();
         let woken = Arc::new(AtomicBool::new(false));
+        let online = Arc::new(AtomicBool::new(false));
         let ledger = Arc::new(Ledger::default());
         (
             Self {
                 signals: tx,
                 woken: Arc::clone(&woken),
+                online: Arc::clone(&online),
                 ledger: Arc::clone(&ledger),
             },
             HostIngressReceiver {
                 decoder: TransitionChunkDecoder::new(),
                 signals: rx,
                 woken,
+                online,
                 ledger,
             },
         )
@@ -227,6 +234,13 @@ impl HostIngress {
             self.signals.try_send(HostSignal::Wake).ok();
         }
     }
+
+    /// The host's network came up. It rides the wake, so it is never lost either: the wake that
+    /// carries the flag is read as [`TransportEvent::Online`].
+    pub fn online(&self) {
+        self.online.store(true, Ordering::Release);
+        self.wake();
+    }
 }
 
 /// Actor end of a transport ingress channel, which owns the protocol decoder the frames feed.
@@ -235,6 +249,7 @@ pub struct HostIngressReceiver {
     decoder: TransitionChunkDecoder,
     signals: Receiver<HostSignal>,
     woken: Arc<AtomicBool>,
+    online: Arc<AtomicBool>,
     ledger: Arc<Ledger>,
 }
 
@@ -290,7 +305,11 @@ impl HostIngressReceiver {
         match signal {
             HostSignal::Wake => {
                 self.woken.store(false, Ordering::Release);
-                Ok(TransportEvent::Wake)
+                if self.online.swap(false, Ordering::AcqRel) {
+                    Ok(TransportEvent::Online)
+                } else {
+                    Ok(TransportEvent::Wake)
+                }
             }
             HostSignal::Closed(reason) => Ok(TransportEvent::Closed(reason)),
             HostSignal::Frame(message) => {

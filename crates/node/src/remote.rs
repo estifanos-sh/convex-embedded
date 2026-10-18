@@ -173,6 +173,10 @@ impl binding::Remote for Lane {
     fn remote_wake(&self) -> impl Future<Output = Result<(), Failure>> + Send {
         std::future::ready(self.resident().map(|remote| remote.wake()))
     }
+
+    fn remote_online(&self) -> impl Future<Output = Result<(), Failure>> + Send {
+        std::future::ready(self.resident().map(|remote| remote.online()))
+    }
 }
 
 impl Lane {
