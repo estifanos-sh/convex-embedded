@@ -19,21 +19,36 @@ Ports are interfaces; adapters are classes that `implements` them (Rust: `trait`
 `StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the
 receiver table every artifact answers, which one generated `CallBinding` (`src/storage/call.ts`)
 reaches on every host by encoding each call into the request its host's `Transport` carries (the
-Node addon's and the browser module's `call`, `AddonTransport`; the mobile bridge's
-`call(handle, request)`, `ExpoTransport`), never as a hand-maintained command table per transport. What the table
+Node addon's and the browser module's `call`, `AddonTransport`; the mobile bridge's `call(handle,
+request)`, `ExpoTransport`), never as a hand-maintained command table per transport. What the table
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
 `finish`, and `mark` and `rewind` for a nested call; `crates/storage/src/store/run.rs`): the
 handler's side (`src/device/shim.ts`) encodes each written value once (`Value.write`), and the run
 reads the row it stands on, checks the row it leaves against the table's validator and Convex's
 document bounds, measures and stages it, and authors the commit, its push and its receipt. Nothing
-on the handler's side copies, validates or encodes a written row again.
+on the handler's side copies, validates or encodes a written row again. The replication client
+crosses it too: its calls (`remote.pull`, `remote.identity`, `remote.scopeWrite`, `remote.close`)
+are answered from the driver's own thread through the reply each host already settles later (the
+addon's ticket, the browser module's pending token, the mobile bridge's `cem_call`), and the
+driver's effects reach the host as its host calls (`connect`, `send`, `close`, `auth`, `upload`,
+`download`, `notify`, `backoff`, `synced`), each answered back through the binding, never waited for
+(`crates/binding/src/resident.rs`).
+
 The device pack's shim (`src/device`, run by QuickJS-ng, `crates/script`) is Convex's runtime, not
 a design of ours: a handler's `ctx` is built as Convex's `convex/server` builds it, each member one
 call of the engine's port (`src/device/context/port.ts`, its operations Convex's syscalls), and the
 globals are the ones Convex's runtime defines (`src/device/globals`), computed in Rust where they
 compute (`crates/script/src/native`). Its objects keep Convex's shapes (a `ctx.db` of own
 functions an application may spread) and its errors Convex's classes and texts.
+
+The replication driver and the crates it stands on keep no `async`, executor, channel, lock or
+thread (sans-IO §2.7): a wait is a named state of an explicit `enum` its input ends. Held by
+`.ast-grep/rules/no-core-async.yml` (`async`, `.await`), `crates/remote/clippy.toml`
+(`disallowed-types` and `disallowed-methods`: locks, `Condvar`, channels, `park`, `sleep`, thread
+spawning and `join`) and `deny.toml` (channel and executor crates), each **enforced**. Until the
+driver runs on the store's own thread, its one wait is `RemoteStore::run`, a store job the binding
+answers over a channel, held as a review invariant.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
 returns a registered thing to export — `replicated.query(def)`, `replicated.mutation(def)`. A

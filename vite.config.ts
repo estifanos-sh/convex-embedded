@@ -181,10 +181,12 @@ export default defineConfig({
           "cargo clippy --workspace --all-targets --locked --all-features -- -D warnings",
         ],
       },
+      // The crate half of `no-core-async` (`deny.toml`): no executor or channel crate ships.
+      bans: { command: "cargo deny check bans" },
       // The definition of done (AGENTS.md, "Checks"): its parts run concurrently and cache apart.
       checks: {
         command: "true",
-        dependsOn: ["lint", "shape", "dead", "generated", "rustfmt", "engines", "clippy"],
+        dependsOn: ["lint", "shape", "dead", "generated", "rustfmt", "engines", "clippy", "bans"],
       },
       // Unused files, exports and types, layer boundaries, and the production graph.
       dead: {

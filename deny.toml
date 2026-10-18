@@ -1,0 +1,55 @@
+# The crate half of `no-core-async` (sans-IO §2.7): no executor or channel crate reaches the
+# replication driver or the store. `futures` enters only under napi, the Node addon's binding, which
+# awaits nothing of ours, and under `crates/script`, the device engine, which runs Convex's
+# runtime's promises; every other runtime and channel crate is refused outright. Run as
+# `cargo deny check bans` (AGENTS.md checks).
+[graph]
+all-features = true
+# What ships: the Node and Bun addon, the browser module, and the iOS and Android libraries. The
+# bench's rival engines are `crates/race`'s dev-dependencies, outside every shipped graph.
+exclude-dev = true
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-pc-windows-msvc",
+  "wasm32-wasip1-threads",
+  "aarch64-apple-ios",
+  "aarch64-apple-ios-sim",
+  "aarch64-linux-android",
+  "x86_64-linux-android",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+deny = [
+  { crate = "futures", wrappers = [
+    "napi",
+  ], reason = "the core holds no future (sans-IO §2.7)" },
+  { crate = "futures-executor", wrappers = [
+    "futures",
+    "script",
+  ], reason = "the core runs no executor (sans-IO §2.7)" },
+  { crate = "futures-util", wrappers = [
+    "futures",
+    "futures-executor",
+    "multer",
+    "script",
+  ], reason = "the core holds no future (sans-IO §2.7)" },
+  { crate = "futures-channel", wrappers = [
+    "futures",
+    "futures-util",
+  ], reason = "the core holds no channel (sans-IO §2.7)" },
+  { crate = "tokio", reason = "the core runs no executor (sans-IO §2.7)" },
+  { crate = "async-std", reason = "the core runs no executor (sans-IO §2.7)" },
+  { crate = "smol", reason = "the core runs no executor (sans-IO §2.7)" },
+  { crate = "pollster", reason = "the core runs no executor (sans-IO §2.7)" },
+  { crate = "async-executor", reason = "the core runs no executor (sans-IO §2.7)" },
+  { crate = "crossbeam-channel", reason = "the core holds no channel (sans-IO §2.7)" },
+  { crate = "flume", reason = "the core holds no channel (sans-IO §2.7)" },
+  { crate = "async-channel", reason = "the core holds no channel (sans-IO §2.7)" },
+  { crate = "parking_lot", reason = "the core takes no lock (sans-IO §2.7)" },
+]

@@ -106,7 +106,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
 
 | Task                                       | Command                                                                                                                                                                                                                                            |
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Checks (definition of done; landing too)   | `vp run checks` (`vite.config.ts`: `vp check`, shape, dead, `generate.ts --check`, `cargo fmt --check`, engines, clippy with and without `--all-features`)                                                                                         |
+| Checks (definition of done; landing too)   | `vp run checks` (`vite.config.ts`: `vp check`, shape, dead, `generate.ts --check`, `cargo fmt --check`, engines, clippy with and without `--all-features`, `cargo deny check bans`)                                                                |
 | Scale gates (engine, store or component)   | `node packages/embedded/bench/run.ts --race scale` (the quadratics gates and cost laws at N and 10N, about a minute)                                                                                                                               |
 | Regenerate everything derived              | `node scripts/generate.ts` after any package source change (`--check` fails on drift)                                                                                                                                                              |
 | Format                                     | `cargo fmt`; `vp fmt`                                                                                                                                                                                                                              |
@@ -180,9 +180,11 @@ The skills show each in real code. In brief:
   on a success path (`print_stdout`, `print_stderr`, `dbg_macro`, `use_debug`); a shared pointer's
   clone names its type (`clone_on_ref_ptr`); every `unsafe` block says why it is sound
   (`undocumented_unsafe_blocks`). Error construction is `#[cold]` and `#[inline(never)]` (enforced:
-  `cold-error-constructor`, which the hook also runs). Review holds what no lint sees: borrow rather
-  than clone, generic shells over one body, async functions that only await, the binary codec off
-  the sync edge. See `rust-patterns`.
+  `cold-error-constructor`, which the hook also runs). The replication driver and the crates it
+  stands on hold no `async`, executor, channel, lock or thread, a wait being a state its input
+  ends (enforced: `no-core-async`, `crates/remote/clippy.toml`, `deny.toml` through
+  `cargo deny check bans`). Review holds what no lint sees: borrow rather than clone, generic
+  shells over one body, the binary codec off the sync edge. See `rust-patterns`.
 - **One implementation**: the engine has two ports, `crates/sequence` and `src/sequence`, held to
   one output by `--race merge`; a "reference" copy beside the product is dead code (enforced for
   TypeScript: `vp run dead`).

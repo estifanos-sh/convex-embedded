@@ -1,0 +1,8 @@
+id: no-core-async
+valid:
+  - "fn turn(&mut self) -> RemoteResult<()> { self.flush() }"
+  - "fn awaits(&self) -> bool { true }"
+invalid:
+  - "async fn pull(&mut self) {}"
+  - "fn wait() { let future = async { 1 }; }"
+  - "fn turn(&mut self) { self.next().await; }"

@@ -1,6 +1,6 @@
 ---
 name: rust-patterns
-description: Convex Embedded's Rust conventions by canonical example from crates/ -- store views reached only through the `Txn` lock guard, a thin generic shell over one non-generic body, `&mut dyn FnMut` closures off hot paths, async functions that only await, one error type per crate built `#[cold]` and `#[inline(never)]`, no unwrap, borrowing over cloning, the generated binary codec instead of serde, the memory and stack lints, the storage clock, panics caught at the store job boundary -- and where these override the generic rust-best-practices skill. Use whenever you write, edit, refactor or review Rust in crates/ (storage, lsm, sequence, remote, value, binding, node, mobile), touch Cargo.toml profiles or lints, or weigh a size or speed trade-off in shipped Rust.
+description: Convex Embedded's Rust conventions by canonical example from crates/ -- store views reached only through the `Txn` lock guard, a thin generic shell over one non-generic body, `&mut dyn FnMut` closures off hot paths, waits as states their inputs end (no async in the core), one error type per crate built `#[cold]` and `#[inline(never)]`, no unwrap, borrowing over cloning, the generated binary codec instead of serde, the memory and stack lints, the storage clock, panics caught at the store job boundary -- and where these override the generic rust-best-practices skill. Use whenever you write, edit, refactor or review Rust in crates/ (storage, lsm, sequence, remote, value, binding, node, mobile), touch Cargo.toml profiles or lints, or weigh a size or speed trade-off in shipped Rust.
 ---
 
 # Rust patterns
@@ -67,18 +67,14 @@ erases its arguments and calls one `#[inline(never)]` body.
 **Canonical: `crates/remote/src/store.rs`:**
 
 ```rust
-impl dyn RemoteStore + Send {
+impl Fenced {
     #[inline(never)]
-    fn run_erased(&self, write: bool, work: Work) -> Result<Option<Result<Erased, StorageError>>, StorageError> {
-        let (job, slot) = job(write, work);
-        self.run(job)?;
-        Ok(take(&slot))
-    }
+    fn run_erased(&self, write: bool, work: Work) -> Result<Erased, StorageError> { ... }
 
-    pub fn read<T, F>(&self, work: F) -> RemoteResult<T>
+    pub(crate) fn read<T, F>(&self, work: F) -> RemoteResult<T>
     where T: Send + 'static, F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
     {
-        result(self.run_erased(false, erase(work))?)
+        result(self.run_erased(false, erase(work)))
     }
 }
 ```
@@ -86,20 +82,23 @@ impl dyn RemoteStore + Send {
 Closures reach the body as `&mut dyn FnMut` or `&dyn Fn` (`Source::keys`, `EmbeddedStore::job`).
 No lint can tell a thin shell from a thick one, so review holds this rule.
 
-## 3. Async functions only await
+## 3. No async in the core: a wait is a state its input ends
 
-An `async fn` is one state machine holding every local live across an `.await`, and an awaited
-`async fn` is inlined into its caller's machine. Keep the logic in synchronous helpers and let the
-async function sequence them; box a nested future at a lane boundary.
+The replication driver and the crates it stands on (`remote`, `storage`, `lsm`) hold no `async`,
+no future, no executor, no channel and no lock, and own no thread (sans-IO §2.7). A wait is a named
+state of an explicit `enum` holding the id it waits for, and the input carrying that id ends it:
+the host hands the driver inputs and performs the effects it answers with.
 
-**Canonical: `reconcile`, `crates/remote/src/driver/rows.rs`:** synchronous `restore`, `repin`,
-`supersede`, `plan`, `settle` around awaited lane steps, and
-`let taken: Step<'_, RemoteTick> = Box::pin(self.take(session, pushes, pulls));` where a lane's
-future would otherwise grow the caller's. `large_futures` is denied (**enforced**); that an async
-function only awaits is a judgment no lint makes, so review holds it.
+**Canonical: `crates/remote/src/driver/session.rs`:** `Link` (`Down`, `Token { op }`,
+`Connecting { socket }`, `Open { socket }`, `Ended`), advanced by `token`, `connected`, `closed`,
+`retry` and `network`; and `crates/remote/src/driver/ops.rs`, the one table of outstanding
+operations every completion is looked up in, a stale one dropped and counted. A lane's round trip
+names its continuation (`rows.rs`'s `Then`, `feeds.rs`'s `Step`) and its answer resumes it.
 
-Not yet held everywhere: `mutation_once` in `crates/remote/src/driver/session.rs` keeps its loop
-inline. Do not copy it.
+**Enforced**: `no-core-async` (ast-grep: `async`, `.await`), `crates/remote/clippy.toml` (locks,
+channels, `park`, `sleep`, thread spawning and `join`) and `deny.toml` (`cargo deny check bans`:
+executor and channel crates). The driver's one wait, `RemoteStore::run` (a store job the binding
+answers over a channel), is a review invariant until the driver runs on the store's thread.
 
 ## 4. Errors: one type per crate, built cold
 
@@ -138,7 +137,7 @@ code is the owner's decision.
 Return errors rather than `unwrap`/`expect` (**enforced**: `unwrap_used`, `expect_used`, `panic`,
 `todo`, `unimplemented`, `unreachable`, `unwrap_in_result`, `panic_in_result_fn` and `exit` are
 denied). A state an earlier branch answered is shaped out of the match (one `match` over every
-state, or a narrower enum for a narrower wait, as `Ingress` in `crates/remote/src/driver/mod.rs`),
+state, or a narrower enum for a narrower wait, as `Down` in `crates/remote/src/driver/session.rs`),
 never answered with `unreachable!`; a constant checked at compile time is a `const` assertion
 (`terminated` in `crates/mobile/src/ffi.rs`). Borrow rather than `.clone()`: `redundant_clone` is
 denied, and `clone_on_ref_ptr` makes a shared pointer's clone read `Arc::clone(&x)`, so it never
@@ -197,7 +196,7 @@ first-class cost.
 
 1. Does a new view reach the store only through `Txn`, composed as `noun().noun().verb()`?
 2. Is each new generic function a thin shell over one non-generic body, its closures `dyn`?
-3. Does each new `async fn` only await, with logic in sync helpers and lane futures boxed?
+3. Does a new wait in the core name the input that ends it, as a state of an explicit `enum`?
 4. Are errors the crate's one type, built `#[cold] #[inline(never)]`, with a lexicon code?
 5. Any needless `.clone()` or serde on a shipped path? (clippy refuses `unwrap`, `expect`, panics
    and `anyhow`; it cannot see a deep clone a borrow would serve.)
