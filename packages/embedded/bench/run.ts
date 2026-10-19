@@ -227,10 +227,17 @@ const fail = (what: string, failures: readonly string[]): void => {
   if (failures.length > 0) throw new Error(`${what}:\n${failures.join("\n")}`);
 };
 
+/** The pack compiler and ICU data the race's application build and every device it opens need. */
+const deviceArtifacts = async (): Promise<void> => {
+  await workspace.build("packer");
+  await workspace.build("icu");
+};
+
 /** Build what a Node race loads: the package, the addon, and the race's own Node build. */
 const nodeBuild = async (heap: boolean): Promise<string> => {
   await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
   await workspace.build("native", ...(heap ? ["--heap"] : []));
+  await deviceArtifacts();
   await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
     cwd: workspace.package,
   });
@@ -248,6 +255,7 @@ const nodeRunners = (): string => join(workspace.package, "node_modules/.cache/l
 const pageBuild = async (): Promise<string> => {
   await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
   await workspace.build("wasm");
+  await deviceArtifacts();
   await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
     cwd: workspace.package,
   });
@@ -331,6 +339,7 @@ const abRace = async (prefix: string): Promise<void> => {
   if (values.host === "browser") {
     await workspace.must(workspace.vp, ["pack"], { cwd: workspace.package });
     await workspace.build("wasm");
+    await deviceArtifacts();
     for (const browser of list(values.browsers) ?? ["chromium", "webkit"]) {
       const report = at(prefix, `${browser}.json`);
       const code = await vitest(
@@ -380,10 +389,12 @@ const abBuilt = async (rev: string, heap: boolean): Promise<string> => {
   const root = join(tmpdir(), "convex-embedded-ab", commit);
   const built = join(root, "packages/embedded");
   const module = join(built, "node_modules/.cache/linear-node-build/ab.mjs");
+  const data = join(built, "dist/icu/icu.dat");
+  const beside = join(dirname(module), "assets/icu/icu.dat");
   const addon = heap
     ? join(root, "target/heap/native/convex-embedded.node")
     : join(built, "dist/native", addonTarget(), "convex-embedded.node");
-  if (!existsSync(module) || !existsSync(addon)) {
+  if (![module, addon, data, beside].every((file) => existsSync(file))) {
     const name = `ab-${commit.slice(0, 12)}`;
     rmSync(root, { recursive: true, force: true });
     mkdirSync(dirname(root), { recursive: true });
@@ -396,9 +407,17 @@ const abBuilt = async (rev: string, heap: boolean): Promise<string> => {
         [join(root, "scripts/build.ts"), "native", ...(heap ? ["--heap"] : [])],
         { cwd: root },
       );
+      for (const artifact of ["packer", "icu"])
+        await workspace.must("node", [join(root, "scripts/build.ts"), artifact], { cwd: root });
       await workspace.must(workspace.vp, ["build", "--config", "bench/node.config.ts"], {
         cwd: built,
       });
+      // A revision whose `packaged` looks beside the module that asks finds the data nowhere in
+      // a bundle's output unless it stands there.
+      for (const next of [dirname(module), dirname(dirname(beside))]) {
+        mkdirSync(join(next, "icu"), { recursive: true });
+        copyFileSync(data, join(next, "icu/icu.dat"));
+      }
     } finally {
       await workspace.must("jj", ["workspace", "forget", name]);
     }
@@ -548,6 +567,7 @@ const browserRace = async (prefix: string): Promise<void> => {
     }
   }
   await workspace.build("lsm");
+  await deviceArtifacts();
   if (subjects.includes("embedded-heap")) {
     await workspace.build("wasm", "--heap");
     given.EMBEDDED_LINEAR_HEAP = join(workspace.target, "heap/wasm");
