@@ -58,6 +58,13 @@ impl Fields<'_> {
         self.store.lock().fields_hold(field, seq, cap)
     }
 
+    /// The bytes the field is charged to the store's one budget while it is resident.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn charged(&self, field: &Field<'_>) -> Option<usize> {
+        self.store.lock().fields_charged(field)
+    }
+
     /// Whether the field is resident, so a read of it opens nothing from its pages.
     #[must_use]
     pub fn resident(&self, field: &Field<'_>) -> bool {

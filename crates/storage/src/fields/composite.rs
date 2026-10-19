@@ -69,9 +69,35 @@ pub(crate) struct Composite {
     /// left it to fold.
     folding: Folding,
     replay: Option<Replay>,
-    /// The canonical version's weight (`Field::weight`) and the containers it counted, kept as
-    /// containers come and go rather than walked again each operation.
-    weighed: (usize, usize),
+    weighed: Weighed,
+}
+
+/// The canonical version's heap as it was last counted, the containers it held then, and the
+/// operations weighed since. The field is counted again once as many operations have passed as it
+/// held containers, so an operation pays for one container of the count, and a count is never
+/// more than one count's operations old.
+struct Weighed {
+    heap: usize,
+    containers: usize,
+    ops: usize,
+}
+
+impl Weighed {
+    fn new(field: &Field) -> Self {
+        Self {
+            heap: field.heap(),
+            containers: field.containers(),
+            ops: 0,
+        }
+    }
+
+    fn of(&mut self, field: &Field) -> usize {
+        self.ops += 1;
+        if self.ops > self.containers {
+            *self = Self::new(field);
+        }
+        self.heap
+    }
 }
 
 impl Composite {
@@ -92,6 +118,7 @@ impl Composite {
         )?;
         let records = Records::open(keys, prefix)?;
         let saved = meta.encode();
+        let weighed = Weighed::new(&canonical);
         let mut field = Self {
             meta,
             records,
@@ -103,9 +130,8 @@ impl Composite {
             tip: None,
             folding: Folding::Folded,
             replay: None,
-            weighed: (0, 0),
+            weighed,
         };
-        field.weighed = (field.canonical.weight(), field.canonical.containers());
         field.fold(writer);
         Ok(field)
     }
@@ -370,15 +396,21 @@ impl Composite {
         });
     }
 
-    /// What the field holds resident: the canonical version's weight, the containers it gained
-    /// or lost since it was weighed at `Field::NODE` each, and its records' bytes; the overlay
-    /// shares its nodes.
+    /// What the field holds resident, as the store's one budget weighs it: the field itself, its
+    /// canonical version, what its overlay holds that the canonical version does not share, its
+    /// records, and what the meta and the rendered images own.
     pub(crate) fn weight(&mut self) -> usize {
-        let containers = self.canonical.containers();
-        let (weight, counted) = &mut self.weighed;
-        *weight = (*weight + containers * Field::NODE).saturating_sub(*counted * Field::NODE);
-        *counted = containers;
-        *weight + self.records.weight()
+        let overlay = if self.records.count() == 0 {
+            0
+        } else {
+            self.overlay.forked(&self.canonical)
+        };
+        size_of::<Self>()
+            + self.weighed.of(&self.canonical)
+            + overlay
+            + self.records.weight()
+            + self.meta.heap()
+            + self.saved.capacity()
     }
 
     pub(crate) const fn installing(&self) -> bool {
@@ -924,7 +956,7 @@ impl Composite {
         staging.drop_generation(old);
         staging.finish(staged, None)?;
         self.canonical = field;
-        self.weighed = (self.canonical.weight(), self.canonical.containers());
+        self.weighed = Weighed::new(&self.canonical);
         let mut out = Vec::new();
         for counter in held {
             if self.records.pending(*counter).is_some() {

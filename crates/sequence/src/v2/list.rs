@@ -20,9 +20,9 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 
 use crate::digest::{Digest, Grammar};
 use crate::error::Error;
-use crate::id::{Id, Writer};
+use crate::id::{Id, Writer, ID};
 use crate::op::Change;
-use crate::shared::{Map as _, Slab as _, Slots, Sorted};
+use crate::shared::{btree, Map as _, Slab as _, Slots, Sorted, ARC};
 
 use super::aliases::Aliases;
 use super::codec;
@@ -378,6 +378,35 @@ fn pending(item: &Id) -> Leaf {
 }
 
 impl List {
+    /// The heap the list holds beside its own size: its sibling lists with their orders, views
+    /// and held entries, the tables that find them and the items in them, and a plain list's
+    /// values. An item's leaf names it and holds its slot's bytes, and a plain value's too.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        let leaf = 2 * ARC + ID + 1 + ID + 32;
+        let siblings: usize = self
+            .siblings()
+            .map(|sibling| {
+                sibling.order.heap()
+                    + sibling.view.heap(leaf)
+                    + sibling.overrides.heap()
+                    + sibling.marks.heap()
+            })
+            .sum();
+        let values: usize = (0..self.values.len())
+            .map(|slot| self.values[slot].size())
+            .sum();
+        self.lists.heap()
+            + siblings
+            + self.siblings.heap()
+            + self.keys.heap()
+            + self.values.heap()
+            + values
+            + self.slots.heap()
+            + btree::<Option<Id>, ()>(self.stale.len() + self.unsaved.len())
+            + self.aliases.heap()
+    }
+
     #[must_use]
     pub fn new(container: u32, tree: bool, plain: bool) -> Self {
         let mut list = Self {

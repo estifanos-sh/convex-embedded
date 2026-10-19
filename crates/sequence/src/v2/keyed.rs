@@ -13,6 +13,7 @@ use value::{Object, Reader, Refusal, Value, Writer as Bytes};
 use crate::digest::{Digest, Grammar};
 use crate::error::Error;
 use crate::key::Key;
+use crate::shared::ARC;
 
 use super::view::{Hashes, Leaf, View};
 
@@ -132,6 +133,13 @@ pub(super) fn find(
 }
 
 /// A map key's leaf name, `lp(key)`, and the key it spells.
+/// The bytes a nested key's leaf holds beside its name twice: the tag, the name's length, and a
+/// slot of a kind and a root.
+const NESTED: usize = 1 + 4 + 2 + 32;
+
+/// The bytes a plain key's leaves hold beside its name and its value: the lengths and the tag.
+const PLAIN: usize = 2 * 4 + 2;
+
 pub(super) fn named(key: &str) -> Vec<u8> {
     let mut name = Grammar::default();
     name.lp(key.as_bytes());
@@ -169,6 +177,23 @@ pub struct Map {
 }
 
 impl Map {
+    /// The heap the map holds beside its own size: a leaf for each key, holding its name and its
+    /// slot as bytes (a nested key's the root of its container, a plain key's its value, kept
+    /// twice more beside the one in the object).
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        let nested: usize = self
+            .nested
+            .iter()
+            .map(|(key, _)| 2 * ARC + 2 * key.len() + NESTED)
+            .sum();
+        self.view.heap(0)
+            + nested
+            + self.plain.len() * (3 * ARC + PLAIN + size_of::<(Arc<str>, Value)>())
+            + 3 * self.plain.size()
+            + self.stale.capacity() * size_of::<u64>()
+    }
+
     /// A map whose schema declares `nested` keys, each with its kind's tag.
     pub fn new(container: u32, nested: Arc<[(Arc<str>, u8)]>) -> Result<Self, Error> {
         let mut map = Self {
@@ -313,6 +338,12 @@ pub struct Set {
 }
 
 impl Set {
+    /// The heap the set holds beside its own size: a leaf for each member.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        self.view.heap(3 * ARC)
+    }
+
     #[must_use]
     pub const fn new(container: u32) -> Self {
         Self {

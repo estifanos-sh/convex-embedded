@@ -20,6 +20,7 @@ use value::{Reader, Refusal, Value, Writer as Bytes};
 use crate::digest::{Grammar, MARK};
 use crate::error::Error;
 use crate::id::{Id, ID};
+use crate::shared::{btree, ARC};
 use crate::tree::{At, Total, Tree as Runs, Unit, Write};
 use crate::values::Values;
 
@@ -221,6 +222,21 @@ impl Marks {
             runs: Runs::new(),
             view: View::of(container, Tree::Marks),
         }
+    }
+
+    /// The heap the marks hold beside their own size: the row of segments, and for each stretch
+    /// its leaf in the view with its name, its bytes and its value, and the set of marks the
+    /// segment it lies in renders, with the value behind its count.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        let stretches = usize::try_from(self.view.leaves()).unwrap_or(usize::MAX);
+        let set = ARC
+            + size_of::<Set>()
+            + btree::<String, Arc<Value>>(1)
+            + size_of::<String>()
+            + ARC
+            + size_of::<Value>();
+        self.runs.heap() + self.view.heap(3 * ARC + 3 * ID) + stretches * set
     }
 
     /// The marks a version's mark view holds, what renders at each scalar rebuilt from its

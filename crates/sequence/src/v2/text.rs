@@ -24,6 +24,7 @@ use crate::digest::{Digest, Grammar, RICH, TEXT};
 use crate::error::Error;
 use crate::id::{Id, Writer, ID};
 use crate::op::Change;
+use crate::shared::ARC;
 
 use super::aliases::Aliases;
 use super::codec;
@@ -1044,13 +1045,37 @@ impl TextOp {
 }
 
 impl Text {
-    /// An estimate of the heap the text holds once decoded, for a store that weighs what it keeps
-    /// resident against one budget: about 4 bytes a scalar for a plain text and 12 for one with
-    /// marks, beside a base, as the device harness's memory mode measures them.
+    /// The heap the text holds beside its own size, as the structures it is made of count it:
+    /// its order, its chunks of text, and, once persisted, the leaves of its view with a copy of
+    /// the text each holds.
     #[must_use]
-    pub fn weight(&self) -> usize {
-        let per = if self.rich.is_some() { 12 } else { 4 };
-        4096 + per * usize::try_from(self.content.len()).unwrap_or(usize::MAX / per)
+    pub fn heap(&self) -> usize {
+        let bytes = usize::try_from(self.content.bytes()).unwrap_or(usize::MAX);
+        let view = if self.view.leaves() > 0 { bytes } else { 0 };
+        self.order.heap()
+            + self.content.heap()
+            + self.view.heap(2 * ARC + 2 * ID + 7)
+            + view
+            + self.overrides.heap()
+            + self.marks.heap()
+            + self.stretches.capacity() * size_of::<Stretch>()
+            + self.rich.as_ref().map_or(0, Marks::heap)
+    }
+
+    /// The heap this text holds that `base`, the text it was cloned from, does not: what it grew
+    /// by and the paths `edits` records copied while `base` held them, one for every two runs it
+    /// gained, since an edit at a place a run ends in splits it in two and one that continues a run
+    /// gains none. The rest it shares with `base`, whose heap counts it.
+    #[must_use]
+    pub fn forked(&self, base: &Self, edits: usize) -> usize {
+        let grown = self.heap().saturating_sub(base.heap());
+        let places = self
+            .order
+            .units()
+            .saturating_sub(base.order.units())
+            .div_ceil(2);
+        let copied = places.clamp(1, edits.max(1)) * (self.order.fork() + self.content.fork());
+        self.heap().min(grown.saturating_add(copied))
     }
 }
 

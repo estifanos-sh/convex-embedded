@@ -169,6 +169,8 @@ pub struct Tree<U: Unit> {
     /// Slots emptied since their owner last took them.
     freed: Vec<Slot>,
     steps: Steps,
+    /// The runs the leaves hold.
+    units: usize,
 }
 
 /// The nodes and leaves descents step onto: a relaxed load and store, never a lock, so a tree is
@@ -238,7 +240,44 @@ impl<U: Unit> Tree<U> {
             free_nodes: Vec::new(),
             freed: Vec::new(),
             steps: Steps::default(),
+            units: 0,
         }
+    }
+
+    /// The runs the leaves hold.
+    #[must_use]
+    pub const fn units(&self) -> usize {
+        self.units
+    }
+
+    /// The heap the tree holds beside its own size and what its runs own: its slots, the runs'
+    /// vectors, the nodes' child lists, its index and its free lists.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        let leaves = self.leaves.len() - self.free_leaves.len();
+        let nodes = self.nodes.len() - self.free_nodes.len();
+        let children = (leaves + nodes).saturating_sub(1);
+        self.leaves.heap()
+            + self.nodes.heap()
+            + self.units * size_of::<U>()
+            + children * (size_of::<u32>() + size_of::<U::Sum>() + size_of::<U::Tag>())
+            + self.index.heap()
+            + (self.free_leaves.capacity() + self.free_nodes.capacity()) * size_of::<u32>()
+            + self.freed.capacity() * size_of::<Slot>()
+    }
+
+    /// The heap one write copies while a clone still holds the tree: the run's leaf with its
+    /// runs, the nodes above it with their child lists, and the index's chunk.
+    #[must_use]
+    pub fn fork(&self) -> usize {
+        let leaves = (self.leaves.len() - self.free_leaves.len()).max(1);
+        let nodes = (self.nodes.len() - self.free_nodes.len()).max(1);
+        let fan = (leaves + nodes - 1).div_ceil(nodes);
+        let per = size_of::<u32>() + size_of::<U::Sum>() + size_of::<U::Tag>();
+        self.leaves.fork()
+            + self.units.div_ceil(leaves) * size_of::<U>()
+            + usize::from(self.height() - 1) * (self.nodes.fork() + fan * per)
+            + self.index.fork()
     }
 
     /// Nodes and leaves descents and walks have stepped onto so far.
@@ -520,6 +559,7 @@ impl<U: Unit> Tree<U> {
         let tail = leaf.units[wide(at.span)].split(at.item);
         leaf.units.insert(wide(at.span) + 1, tail);
         leaf.dirty = true;
+        self.units += 1;
         At {
             span: at.span + 1,
             item: 0,
@@ -611,6 +651,7 @@ impl<U: Unit> Tree<U> {
                     if held.units[index].continues(&held.units[index + 1]) {
                         let next = held.units.remove(index + 1);
                         held.units[index].absorb(&next);
+                        self.units -= 1;
                     } else {
                         index += 1;
                     }
@@ -674,6 +715,7 @@ impl<U: Unit> Tree<U> {
             )
         } else {
             leaf.units.insert(index, unit);
+            self.units += 1;
             let key = leaf.units[index].key();
             if U::INDEXED {
                 self.index.insert(key, at.leaf);
@@ -684,6 +726,7 @@ impl<U: Unit> Tree<U> {
         if into + 1 < leaf.units.len() && leaf.units[into].continues(&leaf.units[into + 1]) {
             let next = leaf.units.remove(into + 1);
             leaf.units[into].absorb(&next);
+            self.units -= 1;
         }
         if self.leaves[wide(at.leaf)].units.len() > U::CAP {
             let landed = self.split_leaf(at.leaf, landed);
@@ -1213,6 +1256,7 @@ impl<U: Unit> Tree<U> {
         if seam > 0 && held.units[seam - 1].continues(&held.units[seam]) {
             let joined = held.units.remove(seam);
             held.units[seam - 1].absorb(&joined);
+            self.units -= 1;
         }
         held.next = next;
         if next != NIL {
@@ -1303,6 +1347,7 @@ impl<U: Unit> Tree<U> {
             }
             Write::Remove => removed = held.units.drain(start..end).collect(),
         }
+        self.units -= removed.len();
         // Only runs the write touched, and their neighbours, can newly continue each other.
         let mut index = start.saturating_sub(1);
         let mut stop = if removed.is_empty() { end } else { start };
@@ -1310,6 +1355,7 @@ impl<U: Unit> Tree<U> {
             if held.units[index].continues(&held.units[index + 1]) {
                 let next = held.units.remove(index + 1);
                 held.units[index].absorb(&next);
+                self.units -= 1;
                 stop = stop.saturating_sub(1);
             } else {
                 index += 1;
@@ -1488,8 +1534,10 @@ impl<U: Unit> Tree<U> {
             free_nodes: Vec::new(),
             freed: Vec::new(),
             steps: Steps::default(),
+            units: 0,
         };
         for units in leaves {
+            tree.units += units.len();
             tree.leaves.push(Leaf {
                 units,
                 parent: NIL,

@@ -16,6 +16,14 @@ pub struct Aliases {
 }
 
 impl Aliases {
+    /// The heap the reclaims hold beside their own size: the map behind its count.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        crate::shared::ARC
+            + size_of::<BTreeMap<Writer, Writer>>()
+            + self.held.len() * 2 * size_of::<Writer>()
+    }
+
     /// The writer that holds `writer`'s frame now: itself unless a reclaim retired it.
     #[must_use]
     pub fn of(&self, writer: Writer) -> Writer {

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::shared::ARC;
 use crate::tree::{At, Total, Tree, Unit, Write};
 
 /// Scalars a widening reads at a time.
@@ -25,21 +26,32 @@ pub struct Chunk {
     len: u32,
 }
 
-impl Total for u64 {
-    const ZERO: Self = 0;
+/// What a subtree of chunks holds: its scalars and the bytes they take.
+#[derive(Clone, Copy, Debug)]
+pub struct Extent {
+    scalars: u64,
+    bytes: u64,
+}
+
+impl Total for Extent {
+    const ZERO: Self = Self {
+        scalars: 0,
+        bytes: 0,
+    };
 
     fn add(&mut self, other: &Self) {
-        *self += *other;
+        self.scalars += other.scalars;
+        self.bytes += other.bytes;
     }
 
     fn items(&self) -> u64 {
-        *self
+        self.scalars
     }
 }
 
 impl Unit for Chunk {
     type Key = u32;
-    type Sum = u64;
+    type Sum = Extent;
     type Tag = ();
     type Layout = crate::shared::Shared;
     // A version that writes a chunk copies its leaf's chunks: few, so a fold over a shared
@@ -70,7 +82,9 @@ impl Unit for Chunk {
             text: Arc::new(self.text[cut..].to_owned()),
             len: self.len - at,
         };
-        Arc::make_mut(&mut self.text).truncate(cut);
+        let head = Arc::make_mut(&mut self.text);
+        head.truncate(cut);
+        head.shrink_to_fit();
         self.len = at;
         tail
     }
@@ -84,8 +98,11 @@ impl Unit for Chunk {
         self.len += next.len;
     }
 
-    fn sum(&self) -> u64 {
-        u64::from(self.len)
+    fn sum(&self) -> Extent {
+        Extent {
+            scalars: u64::from(self.len),
+            bytes: self.text.len() as u64,
+        }
     }
 }
 
@@ -116,7 +133,28 @@ impl std::fmt::Debug for Rope {
 impl Rope {
     #[must_use]
     pub fn len(&self) -> u64 {
-        self.tree.total()
+        self.tree.total().scalars
+    }
+
+    /// The bytes the scalars take, in UTF-8.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.tree.total().bytes
+    }
+
+    /// The heap one write to the rope copies while a clone still holds it: the chunk it changes
+    /// besides the tree's path.
+    #[must_use]
+    pub fn fork(&self) -> usize {
+        self.tree.fork() + ARC + size_of::<String>() + BYTES
+    }
+
+    /// The heap the rope holds beside its own size: its tree and its chunks' strings.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        self.tree.heap()
+            + self.tree.units() * (ARC + size_of::<String>())
+            + usize::try_from(self.bytes()).unwrap_or(usize::MAX)
     }
 
     #[must_use]
@@ -149,7 +187,7 @@ impl Rope {
         let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
         // The chunk holding the item before the place, and the place within it.
         let held = match at.checked_sub(1) {
-            Some(before) => match self.tree.seek(&|sum| *sum, before) {
+            Some(before) => match self.tree.seek(&|sum| sum.scalars, before) {
                 Some(found) => Some(At {
                     item: found.at.item + 1,
                     ..found.at
@@ -167,7 +205,10 @@ impl Rope {
                         Arc::make_mut(&mut chunk.text).insert_str(cut, text);
                         chunk.len += len;
                     },
-                    u64::from(len),
+                    Extent {
+                        scalars: u64::from(len),
+                        bytes: text.len() as u64,
+                    },
                 );
                 return;
             }
@@ -195,7 +236,7 @@ impl Rope {
         if to <= from {
             return;
         }
-        if let Some(found) = self.tree.seek(&|sum| *sum, from) {
+        if let Some(found) = self.tree.seek(&|sum| sum.scalars, from) {
             let count = u32::try_from(to - from).unwrap_or(u32::MAX);
             let held = self.tree.span(found.at).len;
             if found.at.item + count <= held && count < held {
@@ -213,11 +254,14 @@ impl Rope {
 
     /// Scalars `from..to`, appended to `out`.
     pub fn slice(&self, from: u64, to: u64, out: &mut String) {
-        self.tree
-            .each(&|sum| *sum, (from, to), &mut |chunk, (), offset, count| {
+        self.tree.each(
+            &|sum| sum.scalars,
+            (from, to),
+            &mut |chunk, (), offset, count| {
                 let (start, end) = (chunk.byte(offset), chunk.byte(offset + count));
                 out.push_str(&chunk.text[start..end]);
-            });
+            },
+        );
     }
 
     /// The text's chunks in order: the whole text without copying it.
@@ -335,9 +379,9 @@ impl<'a> Walk<'a> {
                 self.parts
                     .extend(branch.children.iter().zip(branch.sums).map(|(child, sum)| {
                         if branch.leaves {
-                            Part::Leaf(*child, *sum)
+                            Part::Leaf(*child, sum.scalars)
                         } else {
-                            Part::Node(*child, *sum)
+                            Part::Node(*child, sum.scalars)
                         }
                     }));
             }

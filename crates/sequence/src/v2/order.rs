@@ -12,7 +12,8 @@
 use std::sync::Arc;
 
 use crate::error::Error;
-use crate::id::{Id, Writer};
+use crate::id::{Id, Writer, ID};
+use crate::shared::ARC;
 use crate::tree::{At, Laid, Slot, Tree, Write};
 
 use super::aliases::Aliases;
@@ -182,6 +183,28 @@ impl Order {
     #[must_use]
     pub fn author(&self, run: &Run) -> Writer {
         self.aliases.of(run.author())
+    }
+
+    /// The runs the order holds.
+    #[must_use]
+    pub const fn units(&self) -> usize {
+        self.tree.units()
+    }
+
+    /// The heap one write to the order copies while a clone still holds it.
+    #[must_use]
+    pub fn fork(&self) -> usize {
+        self.tree.fork()
+    }
+
+    /// The heap the order holds beside its own size: its tree, and the page each slot last
+    /// stood in, named by an anchor of its own.
+    #[must_use]
+    pub fn heap(&self) -> usize {
+        self.tree.heap()
+            + (self.leaves.len() + self.nodes.len()) * (size_of::<Option<Stored>>() + ARC + ID)
+            + 2 * (ARC + size_of::<Vec<Option<Stored>>>())
+            + self.aliases.heap()
     }
 
     #[must_use]

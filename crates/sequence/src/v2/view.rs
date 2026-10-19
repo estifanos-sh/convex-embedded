@@ -16,8 +16,13 @@ use value::Domain;
 
 use crate::digest::Digest;
 use crate::error::Error;
+use crate::shared::ARC;
 
 use super::store::{Key, Nodes, Page, Position, Tree, BUDGET};
+
+/// Items a page holds on average: a key's level is `⌊clz256(H) / 5⌋`, so a page closes after one
+/// of every `2^5` (`Digest::level`).
+const FAN: usize = 32;
 
 /// A leaf: its key (which names it and draws its level), its weight (scalars or items) and its
 /// bytes in the grammar.
@@ -212,6 +217,24 @@ impl View {
     #[must_use]
     pub fn leaves(&self) -> u64 {
         self.top.as_ref().map_or(0, |top| top.leaves)
+    }
+
+    /// The heap the view holds beside its own size and the bytes its leaves carry: each leaf
+    /// with `leaf` bytes of its own beside its slot, and the pages above them, one for about
+    /// every `FAN` items of a level.
+    #[must_use]
+    pub fn heap(&self, leaf: usize) -> usize {
+        let leaves = usize::try_from(self.leaves()).unwrap_or(usize::MAX);
+        let (mut pages, mut level) = (0, leaves);
+        while level > 0 && self.top.is_some() {
+            level = level.div_ceil(FAN);
+            pages += level;
+            if level == 1 {
+                break;
+            }
+        }
+        leaves * (size_of::<Slot>() + leaf)
+            + pages * (size_of::<Slot>() + ARC + size_of::<Block>() + ARC)
     }
 
     #[must_use]

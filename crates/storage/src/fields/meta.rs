@@ -37,6 +37,13 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// The heap the record owns beside its own size: its edits, its tops and its after-image.
+    pub(crate) fn heap(&self) -> usize {
+        self.resolved.capacity() * size_of::<v2::Edit>()
+            + self.tops.capacity()
+            + self.image.as_ref().map_or(0, Value::size)
+    }
+
     pub(crate) const fn pending(&self) -> bool {
         self.settled.is_none() && self.refused.is_none()
     }
@@ -120,6 +127,11 @@ pub(crate) struct Meta {
 }
 
 impl Meta {
+    /// The heap the meta owns beside its own size.
+    pub(crate) fn heap(&self) -> usize {
+        self.name.capacity() + self.tops.capacity()
+    }
+
     /// A page disclosed the field at `seq` with `cap`. The capability kept is the one of the
     /// newest seq disclosed, which a feed reads under after a restart.
     pub(crate) fn disclose(&mut self, seq: u64, cap: Option<[u8; 16]>) {

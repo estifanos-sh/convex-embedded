@@ -411,16 +411,22 @@ impl Shared {
         self.canonical.order.total() - self.canonical.order.visible()
     }
 
-    /// What the text holds resident: its canonical version's weight, its records' bytes, and the
-    /// overlay's weight while a record is pending, since it then stands apart from the canonical
-    /// version.
+    /// What the text holds resident, as the store's one budget weighs it: the field itself, its
+    /// canonical version, what its overlay holds that the canonical version does not share, its
+    /// records, and what the meta and the rendered images own.
     pub(crate) fn weight(&self) -> usize {
         let overlay = if self.records.count() == 0 {
             0
         } else {
-            self.overlay.weight()
+            self.overlay.forked(&self.canonical, self.records.count())
         };
-        self.canonical.weight() + overlay + self.records.weight()
+        size_of::<Self>()
+            + self.canonical.heap()
+            + overlay
+            + self.records.weight()
+            + self.meta.heap()
+            + self.saved.capacity()
+            + sequence::shared::btree::<u64, Option<Value>>(self.shown.len())
     }
 
     pub(crate) const fn installing(&self) -> bool {

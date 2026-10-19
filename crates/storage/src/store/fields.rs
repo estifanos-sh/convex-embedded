@@ -46,6 +46,23 @@ impl Residents {
         self.held.get_mut(key).map(|(_, field)| field)
     }
 
+    /// What the field at `key` is charged: what it holds and what its entry in the maps holds.
+    fn charged(&mut self, key: &Resident) -> Option<usize> {
+        let entry = self.entry(key);
+        self.held
+            .get_mut(key)
+            .map(|(_, field)| field.weight() + entry)
+    }
+
+    /// What the maps hold for the field at `key` beside the field: its entry in each, in tables
+    /// that are full to between a half and seven eighths, and the strings its key owns, once in
+    /// each.
+    fn entry(&self, key: &Resident) -> usize {
+        let buckets = size_of::<(Resident, (usize, Held))>() + size_of::<(usize, Resident)>() + 2;
+        let strings = key.1.capacity() + key.2.capacity() + key.3.capacity();
+        buckets * self.held.capacity() * 8 / (7 * self.held.len().max(1)) + 2 * strings
+    }
+
     /// Takes the field at `key` out for an operation, its charge kept.
     fn take(&mut self, key: &Resident) -> Option<(usize, Held)> {
         self.held.remove(key)
@@ -57,7 +74,8 @@ impl Residents {
             self.next += 1;
             self.next
         });
-        driver.charge(charge, field.weight(), field.installing());
+        let weight = field.weight() + self.entry(&key);
+        driver.charge(charge, weight, field.installing());
         self.keys.insert(charge, key.clone());
         self.held.insert(key, (charge, field));
     }
@@ -450,6 +468,11 @@ impl Txn<'_> {
             staged.apply(keys);
             Ok(at)
         })
+    }
+
+    pub(crate) fn fields_charged(&self, field: &Field<'_>) -> Option<usize> {
+        let key = Self::resident(&self.identity(), Self::place(field));
+        self.store().fields.lock().charged(&key)
     }
 
     pub(crate) fn fields_resident(&self, field: &Field<'_>) -> bool {

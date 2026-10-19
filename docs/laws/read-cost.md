@@ -9,9 +9,13 @@ budget, the block cache's (8 MiB on a phone and in the browser, 32 MiB elsewhere
 CLOCK, one used since the hand last passed it kept a pass more (`crates/lsm/src/cache.rs`), and a
 field that leaves is read again from its pages, its pending records folded on again as the
 overlay folds them; only one with a snapshot installing never leaves, and the one in use stays even
-alone past the budget. A field weighs its canonical version, its records' encoded bytes and, while
-a record is pending, its overlay, so resident bytes follow what is in use and never the unsynced
-backlog. On the
+alone past the budget. A field weighs the heap its structures hold, counted from them (each tree's
+slots, runs and chunks, each view's leaves, each record, each at its size and a text's scalars at
+their UTF-8 bytes): its canonical version, while a record is pending only the
+part of its overlay the canonical version does not share (what the folded records grew it by and
+the paths they copied), its records, and its entry among the resident fields, so resident bytes
+follow what is in use and never the unsynced backlog. A field of containers is counted again
+once as many operations have passed as it holds containers. On the
 deployment a hosted read reads a text's view pages at the head and any other kind's rendered value
 from its rope ("App tables and the component"), and a mutation's run its `B` ("Fields"). A rich
 text's marks are a view tree of runs beside its text's, so a read of one renders the runs it

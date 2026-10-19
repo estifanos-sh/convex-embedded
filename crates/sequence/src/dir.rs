@@ -37,6 +37,35 @@ impl<C: Clone> Dir<C> {
         self.len
     }
 
+    /// The heap a write to one element copies while a clone still holds the directory: the nodes
+    /// on the path to it.
+    pub(crate) fn fork(&self) -> usize {
+        let mut depth = 1;
+        let mut reach = FAN;
+        while reach < self.len {
+            reach = reach.saturating_mul(FAN);
+            depth += 1;
+        }
+        let node = crate::shared::ARC + size_of::<Node<C>>();
+        node * depth
+            + self.len.min(FAN) * size_of::<C>()
+            + (depth - 1) * FAN * size_of::<(usize, Arc<Node<C>>)>()
+    }
+
+    /// The heap the directory holds beside what its elements own: its nodes, the elements in
+    /// them and the pointers that name the nodes a branch holds.
+    pub(crate) fn heap(&self) -> usize {
+        let leaves = self.len.div_ceil(FAN).max(1);
+        let branches = if leaves > 1 {
+            1 + (leaves - 1) / FAN
+        } else {
+            0
+        };
+        (leaves + branches) * (crate::shared::ARC + size_of::<Node<C>>())
+            + self.len * size_of::<C>()
+            + leaves * size_of::<(usize, Arc<Node<C>>)>()
+    }
+
     pub(crate) const fn is_empty(&self) -> bool {
         self.len == 0
     }

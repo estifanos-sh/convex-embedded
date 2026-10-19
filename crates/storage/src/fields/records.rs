@@ -23,7 +23,7 @@ fn corrupt(got: String) -> StorageError {
 /// (`[FieldPending]…[counter]`), so an operation writes the records it changes and no other.
 #[derive(Default)]
 pub(crate) struct Records {
-    /// Each with the bytes it encoded to when it was stored.
+    /// Each with what it owned when it was stored.
     held: BTreeMap<u64, (Pending, usize)>,
     /// How many of them are pending.
     pending: usize,
@@ -32,7 +32,7 @@ pub(crate) struct Records {
     pins: BTreeMap<u64, u32>,
     /// The pending records without a kept after-image, which a replay renders.
     unimaged: BTreeSet<u64>,
-    /// The bytes the records encoded to when they were stored: what holding them costs.
+    /// What the records owned when they were stored: what holding them costs.
     bytes: usize,
 }
 
@@ -53,8 +53,9 @@ impl Records {
                 match (counter, Pending::decode(bytes)) {
                     (Some(counter), Ok(record)) => {
                         records.hold(counter, &record, true);
-                        records.bytes += bytes.len();
-                        records.held.insert(counter, (record, bytes.len()));
+                        let owned = record.heap();
+                        records.bytes += owned;
+                        records.held.insert(counter, (record, owned));
                     }
                     (None, _) => failed = Some(corrupt("a record's key".to_owned())),
                     (_, Err(refusal)) => failed = Some(corrupt(refusal.to_string())),
@@ -72,9 +73,12 @@ impl Records {
             .filter(|record| record.pending())
     }
 
-    /// What the records hold, in the bytes they encode to.
-    pub(crate) const fn weight(&self) -> usize {
+    /// What the records hold resident: what each owns, and the nodes of the trees that list them.
+    pub(crate) fn weight(&self) -> usize {
         self.bytes
+            + sequence::shared::btree::<u64, (Pending, usize)>(self.held.len())
+            + sequence::shared::btree::<u64, u32>(self.pins.len())
+            + sequence::shared::btree::<u64, ()>(self.unimaged.len())
     }
 
     /// How many records are pending.
@@ -195,16 +199,15 @@ impl Records {
         counter: u64,
         record: Pending,
     ) {
-        let encoded = record.encode();
-        let size = encoded.len();
-        staged.put(Prefix::at(&prefix.pending, counter), encoded);
+        staged.put(Prefix::at(&prefix.pending, counter), record.encode());
         if let Some((old, was)) = self.held.remove(&counter) {
             self.hold(counter, &old, false);
             self.bytes -= was;
         }
         self.hold(counter, &record, true);
-        self.bytes += size;
-        self.held.insert(counter, (record, size));
+        let owned = record.heap();
+        self.bytes += owned;
+        self.held.insert(counter, (record, owned));
     }
 
     /// Changes record `counter` by `change`, staging its write: whether it was held.
@@ -221,11 +224,10 @@ impl Records {
         self.hold(counter, &record, false);
         change(&mut record);
         self.hold(counter, &record, true);
-        let encoded = record.encode();
-        let size = encoded.len();
-        self.bytes = self.bytes - was + size;
-        staged.put(Prefix::at(&prefix.pending, counter), encoded);
-        self.held.insert(counter, (record, size));
+        let owned = record.heap();
+        self.bytes = self.bytes - was + owned;
+        staged.put(Prefix::at(&prefix.pending, counter), record.encode());
+        self.held.insert(counter, (record, owned));
         true
     }
 

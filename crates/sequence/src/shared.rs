@@ -9,6 +9,18 @@ use std::sync::Arc;
 
 use crate::dir::Dir;
 
+/// The counts an `Arc` allocation holds beside its value.
+pub const ARC: usize = 2 * size_of::<usize>();
+
+/// The heap a `BTreeMap` of `count` entries allocates: each node has room for `2 * B - 1`
+/// entries beside its links, and a tree built by keys that only rise leaves its nodes about `B`
+/// full.
+#[must_use]
+pub const fn btree<K, V>(count: usize) -> usize {
+    const B: usize = 6;
+    count.div_ceil(B) * (2 * size_of::<usize>() + (2 * B - 1) * (size_of::<K>() + size_of::<V>()))
+}
+
 /// A tree's slots, by handle.
 pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> {
     /// A slab of `value` alone, holding room for no more.
@@ -17,6 +29,11 @@ pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> 
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+    /// The heap the slots hold beside what each owns.
+    fn heap(&self) -> usize;
+    /// The heap a write to one element copies while a clone holds the slots, beside what the
+    /// element owns.
+    fn fork(&self) -> usize;
     fn set(&mut self, index: usize, value: T);
     /// Append `value`; answers its index.
     fn push(&mut self, value: T) -> usize;
@@ -28,6 +45,10 @@ pub trait Slab<T>: Clone + Default + Index<usize, Output = T> + IndexMut<usize> 
 
 /// A tree's index: ordered keys to handles.
 pub trait Map<K, V>: Clone + Default {
+    /// The heap the map holds.
+    fn heap(&self) -> usize;
+    /// The heap an insert copies while a clone holds the map.
+    fn fork(&self) -> usize;
     /// The entry with the greatest key at or below `key`.
     fn below(&self, key: &K) -> Option<(K, V)>;
     fn insert(&mut self, key: K, value: V);
@@ -96,6 +117,22 @@ impl<T: Clone> Slab<T> for Slots<T> {
         self.len
     }
 
+    /// Every element behind its count, and the chunks that list them.
+    fn heap(&self) -> usize {
+        self.len * (ARC + size_of::<T>() + size_of::<Arc<T>>())
+            + self.len.div_ceil(CHUNK) * (ARC + size_of::<Vec<Arc<T>>>())
+            + self.chunks.heap()
+    }
+
+    fn fork(&self) -> usize {
+        self.chunks.fork()
+            + ARC
+            + size_of::<Vec<Arc<T>>>()
+            + self.len.min(CHUNK) * size_of::<Arc<T>>()
+            + ARC
+            + size_of::<T>()
+    }
+
     fn set(&mut self, index: usize, value: T) {
         Arc::make_mut(self.chunks.at_mut(index / CHUNK))[index % CHUNK] = Arc::new(value);
     }
@@ -147,17 +184,30 @@ impl<T: Clone> FromIterator<T> for Slots<T> {
 #[derive(Clone, Debug)]
 pub struct Sorted<K, V> {
     chunks: Dir<Chunk<(K, V)>>,
+    len: usize,
 }
 
 impl<K, V> Default for Sorted<K, V> {
     fn default() -> Self {
         Self {
             chunks: Dir::default(),
+            len: 0,
         }
     }
 }
 
 impl<K: Ord + Copy, V: Copy> Sorted<K, V> {
+    /// How many entries it holds.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
     /// The chunk an entry for `key` belongs in: the last whose first key is at or below it, the
     /// first when none is.
     fn chunk(&self, key: &K) -> usize {
@@ -186,6 +236,20 @@ impl<K: Ord + Copy, V: Copy> Sorted<K, V> {
 }
 
 impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
+    /// Its entries, the chunks that hold them and the directory of the chunks.
+    fn heap(&self) -> usize {
+        self.len * size_of::<(K, V)>()
+            + self.chunks.len() * (ARC + size_of::<Vec<(K, V)>>())
+            + self.chunks.heap()
+    }
+
+    fn fork(&self) -> usize {
+        self.chunks.fork()
+            + ARC
+            + size_of::<Vec<(K, V)>>()
+            + self.len.min(2 * CHUNK) * size_of::<(K, V)>()
+    }
+
     fn below(&self, key: &K) -> Option<(K, V)> {
         let at = self
             .chunks
@@ -201,13 +265,17 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
     fn insert(&mut self, key: K, value: V) {
         if self.chunks.is_empty() {
             self.chunks.push(Arc::new(vec![(key, value)]));
+            self.len += 1;
             return;
         }
         let at = self.chunk(&key);
         let chunk = Arc::make_mut(self.chunks.at_mut(at));
         match chunk.binary_search_by(|entry| entry.0.cmp(&key)) {
             Ok(index) => chunk[index].1 = value,
-            Err(index) => chunk.insert(index, (key, value)),
+            Err(index) => {
+                chunk.insert(index, (key, value));
+                self.len += 1;
+            }
         }
         if chunk.len() > 2 * CHUNK {
             let tail = chunk.split_off(CHUNK);
@@ -252,7 +320,9 @@ impl<K: Ord + Copy, V: Copy> Map<K, V> for Sorted<K, V> {
                 continue;
             }
             let chunk = Arc::make_mut(self.chunks.at_mut(at));
+            let before = chunk.len();
             chunk.retain(|entry| entry.0 < *low || entry.0 > *high);
+            self.len -= before - chunk.len();
             if chunk.is_empty() {
                 self.chunks.remove(at);
             } else {
