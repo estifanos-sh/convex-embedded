@@ -8,6 +8,7 @@ import { CoreRemote } from "./remote";
 import { CoreWatches } from "./watches";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
+import { StoreReads } from "./reads";
 import { Host } from "./host";
 import { type Dialer, SocketTransport } from "./socket";
 import type { Transfer } from "./transfer";
@@ -113,11 +114,9 @@ export class NativeStore implements StoreBinding {
     const migration = native.migration();
     const origin = native.origin();
     const mutation = native.mutation();
-    const doc = native.doc();
-    const shapes = new Shapes(decoder, doc);
-    const filter = native.filter();
+    const reads = new StoreReads(native);
+    const shapes = new Shapes(decoder, reads);
     const result = native.result();
-    const field = native.field();
     const id = native.id();
     const file = native.file();
     const upload = native.upload();
@@ -167,42 +166,111 @@ export class NativeStore implements StoreBinding {
       },
     };
     this.doc = {
-      // A point read and a plan read are answered on the calling thread under the store's lock:
-      // a sequential run of gets or pages never waits behind another call.
       read: (table, ids, merge, early) =>
-        decodeRows(shapes, doc.read(table, ids, merge, early), ids),
-      held: (table, ids, fields) => doc.held(table, ids, fields),
+        decodeRows(
+          shapes,
+          reads.one(
+            {
+              kind: "doc",
+              table,
+              ids: [...ids],
+              ...(merge === undefined ? {} : { merge: [...merge] }),
+              ...(early === undefined ? {} : { early }),
+            },
+            "page",
+          ).page,
+          ids,
+        ),
+      held: (table, ids, fields) =>
+        reads.one({ kind: "held", table, ids: [...ids], fields: [...fields] }, "flags").flags,
       rows: {
         read: (table, ids, times, fields) =>
-          decodePage(shapes, doc.rowsRead(table, ids, times, fields)).docs,
+          decodePage(
+            shapes,
+            reads.one(
+              { kind: "rows", table, ids: [...ids], times: [...times], merge: [...fields] },
+              "page",
+            ).page,
+          ).docs,
       },
-      step: () => doc.step(),
+      point: {
+        read: async (table, id, merge, early) =>
+          decodeRows(
+            shapes,
+            StoreReads.kind(
+              await reads.turn({
+                kind: "doc",
+                table,
+                ids: [id],
+                ...(merge === undefined ? {} : { merge: [...merge] }),
+                ...(early === undefined ? {} : { early }),
+              }),
+              "page",
+            ).page,
+            [id],
+          )[0],
+      },
+      step: () => reads.one({ kind: "step" }, "number").value ?? 0,
+      counts: () => reads.one({ kind: "counts" }, "counts").counts,
       batch: {
-        read: (requests) =>
-          doc
-            .readBatch(requests.map(encodeDocRead))
-            .then((answers) => decodeDocAnswers(shapes, answers)),
+        read: async (requests) =>
+          decodeDocAnswers(shapes, reads.many(requests.map(encodeDocRead)), requests),
       },
-      version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
-      page: { read: async (spec) => decodePage(shapes, await doc.pageRead(encodeSpec(spec))) },
-      plan: { read: async (spec) => decodePlan(shapes, doc.planRead(encodePlanSpec(spec))) },
+      version: {
+        read: async (table, id) => reads.one({ kind: "version", table, id }, "number").value,
+      },
+      page: {
+        read: async (spec) =>
+          decodePage(shapes, reads.one({ kind: "page", spec: encodeSpec(spec) }, "page").page),
+      },
+      plan: {
+        read: async (spec) =>
+          decodePlan(shapes, reads.one({ kind: "plan", spec: encodePlanSpec(spec) }, "plan").plan),
+      },
       filter: {
-        read: (filters, rows) => filter.read(filters.map(encodeFilter), rows.map(encodeDocData)),
+        read: (filters, rows) =>
+          reads.one(
+            { kind: "filter", filters: filters.map(encodeFilter), rows: rows.map(encodeDocData) },
+            "flags",
+          ).flags,
       },
-      count: { read: async (spec) => doc.countRead(encodeCountSpec(spec)) },
+      count: {
+        read: async (spec) =>
+          reads.one({ kind: "count", spec: encodeCountSpec(spec) }, "number").value ?? null,
+      },
       search: {
         read: async (spec, rows, merge) => {
-          const ranked = await doc.searchRead(encodeSearchSpec(spec), rows, merge);
+          const { ranked } = reads.one(
+            {
+              kind: "search",
+              spec: encodeSearchSpec(spec),
+              rows,
+              ...(merge === undefined ? {} : { merge: [...merge] }),
+            },
+            "ranked",
+          );
           return { ...ranked, page: decodePage(shapes, ranked.page) };
         },
         rows: {
           read: async (table, ids, times, version, merge) => {
-            const page = await doc.searchRowsRead(table, ids, times, version, merge);
-            return page === null ? undefined : decodePage(shapes, page);
+            const { page } = reads.one(
+              {
+                kind: "searchRows",
+                table,
+                ids: [...ids],
+                times: [...times],
+                version,
+                ...(merge === undefined ? {} : { merge: [...merge] }),
+              },
+              "rows",
+            );
+            return page === undefined ? undefined : decodePage(shapes, page);
           },
         },
       },
-      base: { read: async (table, id) => decodeDoc(await doc.baseRead(table, id)) },
+      base: {
+        read: async (table, id) => decodeDoc(reads.one({ kind: "base", table, id }, "value").value),
+      },
     };
     const run = native.run();
     this.run = {
@@ -219,8 +287,10 @@ export class NativeStore implements StoreBinding {
       finish: (finish) => run.finish(finish),
     };
     this.field = {
-      read: async (table, id, name, seq) => await field.read(table, id, name, seq),
-      ahead: async (places) => await field.ahead([...places]),
+      read: async (table, id, name, seq) =>
+        reads.one({ kind: "field", table, id, field: name, seq }, "value").value,
+      ahead: async (places) =>
+        reads.one({ kind: "ahead", places: places.map((place) => ({ ...place })) }, "flag").flag,
     };
     this.result = {
       read: async (key) => maybe(await result.read(key)),
@@ -256,12 +326,12 @@ export class NativeStore implements StoreBinding {
       append: async (stage, piece) => file.append(stage, piece),
       discard: async (stage) => file.discard(stage),
       write: async (stage, input) => file.write(stage, input),
-      body: async (sha256) => maybe(await file.body(sha256)),
+      body: async (sha256) => reads.one({ kind: "body", sha256 }, "body").body,
       chunk: async (content, index) => maybe(await file.chunk(content, index)),
-      read: async (storageId) => maybe(file.read(storageId)),
+      read: async (storageId) => reads.one({ kind: "file", storageId }, "file").file,
       delete: async (storageId) => file.delete(storageId),
-      page: { read: async (walk) => file.list(walk) },
-      waiting: { read: async () => file.waiting() },
+      page: { read: async (walk) => reads.one({ kind: "files", walk }, "files").files },
+      waiting: { read: async () => reads.one({ kind: "waiting" }, "flag").flag },
     };
     this.blob = blob ?? new WebBlobs(this.file);
     this.upload = { read: async (after, limit) => upload.list(after ?? undefined, limit) };

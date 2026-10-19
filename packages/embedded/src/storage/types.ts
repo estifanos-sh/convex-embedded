@@ -4,6 +4,7 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
+  ReadCounts,
   ReadSet,
   ResultEntry,
   ResultSince,
@@ -342,6 +343,20 @@ export interface DocSurface {
   batch: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
   /** Bytes one bounded step of store work moves, which a reader of many rows pages by. */
   step(): number;
+  point: {
+    /**
+     * The row of `table` that `id` names, built as `read` builds it, asked with the turn's other
+     * point reads in one call.
+     */
+    read(
+      table: string,
+      id: string,
+      merge?: readonly string[],
+      early?: boolean,
+    ): Promise<StoredDoc | undefined>;
+  };
+  /** What the core's reads have cost so far: plain integers (`crates/device/src/reads.rs`). */
+  counts(): ReadCounts;
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   plan: { read(spec: PlanSpec): Promise<PlanRead> };

@@ -483,22 +483,6 @@ impl Txn<'_> {
         Ok(Some(value::Value::Object(fields)))
     }
 
-    /// The document as the row its table stores, materialising only the merge `fields` the
-    /// caller discloses (`None` keeps every declared one).
-    pub(super) fn doc_row(
-        &self,
-        table: &str,
-        id: &str,
-        fields: Option<&[String]>,
-    ) -> Result<Option<crate::Row>, StorageError> {
-        let runtime = self.store().runtime(table)?;
-        let (shape, rows) = self.doc_records(&runtime, &[id.to_owned()], fields, false)?;
-        Ok((!rows.is_empty()).then(|| crate::Row {
-            shape,
-            row: rows.finish(),
-        }))
-    }
-
     /// The documents of `table` that `ids` names, in that order, as the rows its table stores,
     /// with the collaborative `fields` named rendered: every one the device holds when none are
     /// named; waiting on one the device has not caught up on, unless the fields are built

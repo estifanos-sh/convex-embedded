@@ -105,8 +105,8 @@ export class NodeAb {
   ): Case<Host>[] {
     const named = new Map(theirs.cases.map((test) => [test.name, test]));
     return this.cases.flatMap((test) => {
-      const their = named.get(test.name);
-      if (their === undefined || test.local === true) return [];
+      const their = named.get(test.name) ?? test;
+      if (test.local === true) return [];
       return [
         {
           name: `${test.name} [against]`,
@@ -151,8 +151,10 @@ export class NodeAb {
   counter(main: Allocations, native: HeapCounter | undefined): Counter {
     const { device } = this;
     let from = { main: 0, worker: 0, native: 0 };
+    let read: Record<string, number> = {};
     return {
       start: async () => {
+        read = await device.reads().catch(() => ({}));
         from = {
           main: main.read(),
           worker: await device.allocations(),
@@ -162,7 +164,13 @@ export class NodeAb {
       },
       stop: async () => {
         const crossed = await device.count(false);
+        const after = await device.reads().catch(() => ({}));
+        const counted = Object.fromEntries(
+          Object.entries(after).map(([name, value]) => [`core ${name}`, value - (read[name] ?? 0)]),
+        );
         return {
+          ...counted,
+          ...(native === undefined ? {} : { "native peak B": native.read().peak }),
           "main B": main.read() - from.main,
           "worker B": (await device.allocations()) - from.worker,
           ...(native === undefined ? {} : { "native B": native.read().allocated - from.native }),

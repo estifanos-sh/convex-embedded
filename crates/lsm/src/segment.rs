@@ -980,7 +980,7 @@ impl Segment {
             let mut bytes = index.size(number) as usize;
             while last < end
                 && bytes + index.size(last + 1) as usize <= READAHEAD_MAX
-                && self.cache.read(self.id, last + 1).is_none()
+                && self.cache.peek(self.id, last + 1).is_none()
             {
                 last += 1;
                 bytes += index.size(last) as usize;
@@ -1006,6 +1006,7 @@ impl Segment {
                 .get(from..from + index.size(at) as usize)
                 .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
             let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
+            self.cache.missed();
             self.cache.write(self.id, at, &block, false);
             blocks.push(block);
         }
@@ -1019,6 +1020,7 @@ impl Segment {
         let mut bytes = vec![0; table.size(number) as usize];
         self.file.read(table.at(number), &mut bytes)?;
         let block = Block::decode(bytes).map(Arc::new)?;
+        self.cache.missed();
         if admit == Admit::Cache {
             self.cache.write(self.id, number, &block, false);
         }
@@ -1131,6 +1133,7 @@ impl Blocks<'_> {
             .get(from..from + self.index.size(number) as usize)
             .ok_or_else(|| Error::corrupt("segment", "a block past its read"))?;
         let block = Block::decode(bytes.to_vec()).map(Arc::new)?;
+        segment.cache.missed();
         if self.admit == Admit::Cache {
             segment
                 .cache

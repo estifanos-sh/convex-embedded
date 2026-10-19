@@ -49,6 +49,11 @@ impl Maintenance<'_> {
         self.store.driver.steps()
     }
 
+    /// What reads cost the engine so far: lookups and scans, entries stepped, blocks cached or decoded.
+    pub fn counters(&self) -> lsm::Counters {
+        self.store.driver.counters()
+    }
+
     /// Asks the engine's maintenance machine for a step: the budget in frames of one step the
     /// host queues at the tail of its store jobs, or 0. A commit's wake hands out at most one
     /// step at a time; an idle host has no step queued, so its wake may always take one.

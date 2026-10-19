@@ -25,6 +25,7 @@ export type Asked =
     }
   | { readonly op: "allocations"; readonly id: number }
   | { readonly op: "calls"; readonly id: number }
+  | { readonly op: "reads"; readonly id: number }
   | { readonly op: "loaded"; readonly id: number }
   /** Answers the crossings counted since the last `count`, and counts from now while `on`. */
   | { readonly op: "count"; readonly id: number; readonly on: boolean };
@@ -119,6 +120,18 @@ export class Threaded {
     return this.ask((id) => ({ id, op: "allocations" })).then((bytes) =>
       typeof bytes === "number" ? bytes : 0,
     );
+  }
+
+  /** What the store thread's core has counted of its reads, as running totals. */
+  reads(): Promise<Record<string, number>> {
+    return this.ask((id) => ({ id, op: "reads" })).then((counted) => {
+      const fields = typeof counted === "object" && counted !== null ? counted : {};
+      return Object.fromEntries(
+        Object.entries(fields).flatMap(([name, value]) =>
+          typeof value === "number" ? [[name, value]] : [],
+        ),
+      );
+    });
   }
 
   /** The addon path the store thread loaded. */

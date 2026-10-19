@@ -128,6 +128,13 @@ pub enum Order {
 }
 
 impl Order {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u64(match self {
+            Self::Asc => 0,
+            Self::Desc => 1,
+        });
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
             0 => Self::Asc,
@@ -157,6 +164,32 @@ pub struct ReadSpec {
 }
 
 impl ReadSpec {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.option(self.index.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.bounds.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
+        });
+        self.order.encode(out);
+        out.option(self.page_size.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+        out.option(self.resume_after_key.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
+        });
+        out.option(self.merge.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                out.str(v1);
+            });
+        });
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -179,6 +212,18 @@ pub struct CountSpec {
 }
 
 impl CountSpec {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.option(self.index.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.bounds.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
+        });
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -208,6 +253,26 @@ pub enum FilterOp {
 }
 
 impl FilterOp {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u64(match self {
+            Self::Eq => 0,
+            Self::Neq => 1,
+            Self::Lt => 2,
+            Self::Lte => 3,
+            Self::Gt => 4,
+            Self::Gte => 5,
+            Self::Add => 6,
+            Self::Sub => 7,
+            Self::Mul => 8,
+            Self::Div => 9,
+            Self::Mod => 10,
+            Self::Neg => 11,
+            Self::Not => 12,
+            Self::And => 13,
+            Self::Or => 14,
+        });
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(15)? {
             0 => Self::Eq,
@@ -259,6 +324,28 @@ pub enum FilterExpr {
 }
 
 impl FilterExpr {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Apply { op, args } => {
+                out.u64(0);
+                op.encode(out);
+                out.list(args, &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Field { path } => {
+                out.u64(1);
+                out.str(path);
+            }
+            Self::Literal { value } => {
+                out.u64(2);
+                out.option(value.as_ref(), &mut |out, v0| {
+                    Value::write(v0, out);
+                });
+            }
+        }
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Self::nested(input, 0)
     }
@@ -289,6 +376,16 @@ pub struct PlanLimits {
 }
 
 impl PlanLimits {
+    pub fn encode(&self, out: &mut Writer) {
+        out.option(self.rows.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+        out.option(self.bytes.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
+        out.bool(self.pinned);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             rows: input.option(&mut |input| input.u32())?,
@@ -307,6 +404,15 @@ pub struct StagedRow {
 }
 
 impl StagedRow {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.id);
+        out.f64(self.creation_time);
+        Value::write(&self.fields, out);
+        out.list(&self.key, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             id: input.str()?,
@@ -338,6 +444,53 @@ pub struct PlanSpec {
 }
 
 impl PlanSpec {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.option(self.index.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.bounds.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
+        });
+        self.order.encode(out);
+        out.option(self.after.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
+        });
+        out.option(self.merge.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                out.str(v1);
+            });
+        });
+        out.list(&self.filters, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.declared, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.list(&self.staged, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.shadowed, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(self.take);
+        out.option(self.page.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.end.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                v1.encode(out);
+            });
+        });
+        out.u32(self.budget_rows);
+        out.u32(self.budget_bytes);
+        out.u32(self.hosted);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -407,6 +560,23 @@ impl PlanPage {
             out.str(v0);
         });
     }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            page: Page::decode(input)?,
+            order: input.list(&mut |input| input.u32())?,
+            staged: input.u32()?,
+            read: input.u32()?,
+            bytes: input.u32()?,
+            scanned: input.u32()?,
+            after: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
+            exhausted: input.bool()?,
+            cut: input.bool()?,
+            last: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
+            middle: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
+            disclosed: input.list(&mut |input| input.str())?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -418,6 +588,13 @@ pub struct SearchSpec<'a> {
 }
 
 impl<'a> SearchSpec<'a> {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.index);
+        out.str(&self.query);
+        out.raw(self.overlay);
+    }
+
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -624,6 +801,18 @@ pub struct Walk {
 }
 
 impl Walk {
+    pub fn encode(&self, out: &mut Writer) {
+        out.bool(self.created);
+        self.order.encode(out);
+        out.option(self.time.as_ref(), &mut |out, v0| {
+            out.i64(*v0);
+        });
+        out.option(self.id.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.u32(self.limit);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             created: input.bool()?,
@@ -1002,6 +1191,15 @@ impl Page {
             out.i64(*v0);
         });
     }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            shape: input.u32()?,
+            records: Parts::decode(input)?,
+            next: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
+            versions: input.map(&mut |input| input.i64())?,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1042,75 +1240,513 @@ impl SearchRanked {
         out.i64(self.version);
         self.page.encode(out);
     }
-}
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum DocReadRequest {
-    Doc {
-        table: String,
-        id: String,
-        merge: Option<Vec<String>>,
-    },
-    Page {
-        spec: ReadSpec,
-    },
-    Version {
-        table: String,
-        id: String,
-    },
-}
-
-impl DocReadRequest {
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
-            0 => Self::Doc {
-                table: input.str()?,
-                id: input.str()?,
-                merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
-            },
-            1 => Self::Page {
-                spec: ReadSpec::decode(input)?,
-            },
-            _ => Self::Version {
-                table: input.str()?,
-                id: input.str()?,
-            },
+        Ok(Self {
+            ids: input.list(&mut |input| input.str())?,
+            scores: input.list(&mut |input| input.f64())?,
+            times: input.list(&mut |input| input.f64())?,
+            capped: input.bool()?,
+            version: input.i64()?,
+            page: Page::decode(input)?,
         })
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum DocReadAnswer {
-    Doc { doc: Option<Row> },
-    Page { page: Page },
-    Version { version: Option<i64> },
-    Error { error: String },
+pub enum Read<'a> {
+    Doc {
+        table: String,
+        ids: Vec<String>,
+        merge: Option<Vec<String>>,
+        early: Option<bool>,
+    },
+    Rows {
+        table: String,
+        ids: Vec<String>,
+        times: Vec<f64>,
+        merge: Vec<String>,
+    },
+    Names {
+        shape: u32,
+    },
+    Held {
+        table: String,
+        ids: Vec<String>,
+        fields: Vec<String>,
+    },
+    Version {
+        table: String,
+        id: String,
+    },
+    Page {
+        spec: ReadSpec,
+    },
+    Plan {
+        spec: PlanSpec,
+    },
+    Filter {
+        filters: Vec<FilterExpr>,
+        rows: Vec<Value>,
+    },
+    Count {
+        spec: CountSpec,
+    },
+    Search {
+        spec: SearchSpec<'a>,
+        rows: u32,
+        merge: Option<Vec<String>>,
+    },
+    SearchRows {
+        table: String,
+        ids: Vec<String>,
+        times: Vec<f64>,
+        version: i64,
+        merge: Option<Vec<String>>,
+    },
+    Base {
+        table: String,
+        id: String,
+    },
+    Step,
+    Field {
+        table: String,
+        id: String,
+        field: String,
+        seq: i64,
+    },
+    Ahead {
+        places: Vec<FieldPlace>,
+    },
+    File {
+        storage_id: String,
+    },
+    Body {
+        sha256: String,
+    },
+    Files {
+        walk: Walk,
+    },
+    Waiting,
+    Counts,
 }
 
-impl DocReadAnswer {
+impl<'a> Read<'a> {
     pub fn encode(&self, out: &mut Writer) {
         match self {
-            Self::Doc { doc } => {
+            Self::Doc {
+                table,
+                ids,
+                merge,
+                early,
+            } => {
                 out.u64(0);
-                out.option(doc.as_ref(), &mut |out, v0| {
+                out.str(table);
+                out.list(ids, &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.option(merge.as_ref(), &mut |out, v0| {
+                    out.list(v0, &mut |out, v1| {
+                        out.str(v1);
+                    });
+                });
+                out.option(early.as_ref(), &mut |out, v0| {
+                    out.bool(*v0);
+                });
+            }
+            Self::Rows {
+                table,
+                ids,
+                times,
+                merge,
+            } => {
+                out.u64(1);
+                out.str(table);
+                out.list(ids, &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.list(times, &mut |out, v0| {
+                    out.f64(*v0);
+                });
+                out.list(merge, &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Names { shape } => {
+                out.u64(2);
+                out.u32(*shape);
+            }
+            Self::Held { table, ids, fields } => {
+                out.u64(3);
+                out.str(table);
+                out.list(ids, &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.list(fields, &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Version { table, id } => {
+                out.u64(4);
+                out.str(table);
+                out.str(id);
+            }
+            Self::Page { spec } => {
+                out.u64(5);
+                spec.encode(out);
+            }
+            Self::Plan { spec } => {
+                out.u64(6);
+                spec.encode(out);
+            }
+            Self::Filter { filters, rows } => {
+                out.u64(7);
+                out.list(filters, &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.list(rows, &mut |out, v0| {
+                    Value::write(v0, out);
+                });
+            }
+            Self::Count { spec } => {
+                out.u64(8);
+                spec.encode(out);
+            }
+            Self::Search { spec, rows, merge } => {
+                out.u64(9);
+                spec.encode(out);
+                out.u32(*rows);
+                out.option(merge.as_ref(), &mut |out, v0| {
+                    out.list(v0, &mut |out, v1| {
+                        out.str(v1);
+                    });
+                });
+            }
+            Self::SearchRows {
+                table,
+                ids,
+                times,
+                version,
+                merge,
+            } => {
+                out.u64(10);
+                out.str(table);
+                out.list(ids, &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.list(times, &mut |out, v0| {
+                    out.f64(*v0);
+                });
+                out.i64(*version);
+                out.option(merge.as_ref(), &mut |out, v0| {
+                    out.list(v0, &mut |out, v1| {
+                        out.str(v1);
+                    });
+                });
+            }
+            Self::Base { table, id } => {
+                out.u64(11);
+                out.str(table);
+                out.str(id);
+            }
+            Self::Step => {
+                out.u64(12);
+            }
+            Self::Field {
+                table,
+                id,
+                field,
+                seq,
+            } => {
+                out.u64(13);
+                out.str(table);
+                out.str(id);
+                out.str(field);
+                out.i64(*seq);
+            }
+            Self::Ahead { places } => {
+                out.u64(14);
+                out.list(places, &mut |out, v0| {
                     v0.encode(out);
                 });
             }
+            Self::File { storage_id } => {
+                out.u64(15);
+                out.str(storage_id);
+            }
+            Self::Body { sha256 } => {
+                out.u64(16);
+                out.str(sha256);
+            }
+            Self::Files { walk } => {
+                out.u64(17);
+                walk.encode(out);
+            }
+            Self::Waiting => {
+                out.u64(18);
+            }
+            Self::Counts => {
+                out.u64(19);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
+        Ok(match input.tag(20)? {
+            0 => Self::Doc {
+                table: input.str()?,
+                ids: input.list(&mut |input| input.str())?,
+                merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
+                early: input.option(&mut |input| input.bool())?,
+            },
+            1 => Self::Rows {
+                table: input.str()?,
+                ids: input.list(&mut |input| input.str())?,
+                times: input.list(&mut |input| input.f64())?,
+                merge: input.list(&mut |input| input.str())?,
+            },
+            2 => Self::Names {
+                shape: input.u32()?,
+            },
+            3 => Self::Held {
+                table: input.str()?,
+                ids: input.list(&mut |input| input.str())?,
+                fields: input.list(&mut |input| input.str())?,
+            },
+            4 => Self::Version {
+                table: input.str()?,
+                id: input.str()?,
+            },
+            5 => Self::Page {
+                spec: ReadSpec::decode(input)?,
+            },
+            6 => Self::Plan {
+                spec: PlanSpec::decode(input)?,
+            },
+            7 => Self::Filter {
+                filters: input.list(&mut |input| FilterExpr::decode(input))?,
+                rows: input.list(&mut |input| Value::read(input))?,
+            },
+            8 => Self::Count {
+                spec: CountSpec::decode(input)?,
+            },
+            9 => Self::Search {
+                spec: SearchSpec::decode(input)?,
+                rows: input.u32()?,
+                merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
+            },
+            10 => Self::SearchRows {
+                table: input.str()?,
+                ids: input.list(&mut |input| input.str())?,
+                times: input.list(&mut |input| input.f64())?,
+                version: input.i64()?,
+                merge: input.option(&mut |input| input.list(&mut |input| input.str()))?,
+            },
+            11 => Self::Base {
+                table: input.str()?,
+                id: input.str()?,
+            },
+            12 => Self::Step,
+            13 => Self::Field {
+                table: input.str()?,
+                id: input.str()?,
+                field: input.str()?,
+                seq: input.i64()?,
+            },
+            14 => Self::Ahead {
+                places: input.list(&mut |input| FieldPlace::decode(input))?,
+            },
+            15 => Self::File {
+                storage_id: input.str()?,
+            },
+            16 => Self::Body {
+                sha256: input.str()?,
+            },
+            17 => Self::Files {
+                walk: Walk::decode(input)?,
+            },
+            18 => Self::Waiting,
+            _ => Self::Counts,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadCounts {
+    pub reads: i64,
+    pub pages: i64,
+    pub decoded: i64,
+    pub operations: i64,
+    pub steps: i64,
+    pub hits: i64,
+    pub misses: i64,
+}
+
+impl ReadCounts {
+    pub fn encode(&self, out: &mut Writer) {
+        out.i64(self.reads);
+        out.i64(self.pages);
+        out.i64(self.decoded);
+        out.i64(self.operations);
+        out.i64(self.steps);
+        out.i64(self.hits);
+        out.i64(self.misses);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            reads: input.i64()?,
+            pages: input.i64()?,
+            decoded: input.i64()?,
+            operations: input.i64()?,
+            steps: input.i64()?,
+            hits: input.i64()?,
+            misses: input.i64()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReadAnswer {
+    Page { page: Page },
+    Names { names: Vec<String> },
+    Flags { flags: Vec<bool> },
+    Number { value: Option<i64> },
+    Plan { plan: PlanPage },
+    Ranked { ranked: SearchRanked },
+    Rows { page: Option<Page> },
+    Value { value: Option<Value> },
+    Flag { flag: bool },
+    File { file: Option<FileMetadata> },
+    Body { body: Option<FileBody> },
+    Files { files: Vec<FileMetadata> },
+    Counts { counts: ReadCounts },
+    Failed { error: String },
+}
+
+impl ReadAnswer {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
             Self::Page { page } => {
-                out.u64(1);
+                out.u64(0);
                 page.encode(out);
             }
-            Self::Version { version } => {
+            Self::Names { names } => {
+                out.u64(1);
+                out.list(names, &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Flags { flags } => {
                 out.u64(2);
-                out.option(version.as_ref(), &mut |out, v0| {
+                out.list(flags, &mut |out, v0| {
+                    out.bool(*v0);
+                });
+            }
+            Self::Number { value } => {
+                out.u64(3);
+                out.option(value.as_ref(), &mut |out, v0| {
                     out.i64(*v0);
                 });
             }
-            Self::Error { error } => {
-                out.u64(3);
+            Self::Plan { plan } => {
+                out.u64(4);
+                plan.encode(out);
+            }
+            Self::Ranked { ranked } => {
+                out.u64(5);
+                ranked.encode(out);
+            }
+            Self::Rows { page } => {
+                out.u64(6);
+                out.option(page.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Value { value } => {
+                out.u64(7);
+                out.option(value.as_ref(), &mut |out, v0| {
+                    Value::write(v0, out);
+                });
+            }
+            Self::Flag { flag } => {
+                out.u64(8);
+                out.bool(*flag);
+            }
+            Self::File { file } => {
+                out.u64(9);
+                out.option(file.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Body { body } => {
+                out.u64(10);
+                out.option(body.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Files { files } => {
+                out.u64(11);
+                out.list(files, &mut |out, v0| {
+                    v0.encode(out);
+                });
+            }
+            Self::Counts { counts } => {
+                out.u64(12);
+                counts.encode(out);
+            }
+            Self::Failed { error } => {
+                out.u64(13);
                 out.str(error);
             }
         }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(14)? {
+            0 => Self::Page {
+                page: Page::decode(input)?,
+            },
+            1 => Self::Names {
+                names: input.list(&mut |input| input.str())?,
+            },
+            2 => Self::Flags {
+                flags: input.list(&mut |input| input.bool())?,
+            },
+            3 => Self::Number {
+                value: input.option(&mut |input| input.i64())?,
+            },
+            4 => Self::Plan {
+                plan: PlanPage::decode(input)?,
+            },
+            5 => Self::Ranked {
+                ranked: SearchRanked::decode(input)?,
+            },
+            6 => Self::Rows {
+                page: input.option(&mut |input| Page::decode(input))?,
+            },
+            7 => Self::Value {
+                value: input.option(&mut |input| Value::read(input))?,
+            },
+            8 => Self::Flag {
+                flag: input.bool()?,
+            },
+            9 => Self::File {
+                file: input.option(&mut |input| FileMetadata::decode(input))?,
+            },
+            10 => Self::Body {
+                body: input.option(&mut |input| FileBody::decode(input))?,
+            },
+            11 => Self::Files {
+                files: input.list(&mut |input| FileMetadata::decode(input))?,
+            },
+            12 => Self::Counts {
+                counts: ReadCounts::decode(input)?,
+            },
+            _ => Self::Failed {
+                error: input.str()?,
+            },
+        })
     }
 }
 
@@ -1553,6 +2189,12 @@ pub struct FieldPlace {
 }
 
 impl FieldPlace {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.id);
+        out.str(&self.field);
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(Self {
             table: input.str()?,
@@ -3149,6 +3791,17 @@ impl CoreEffect {
     }
 }
 
+/// How the call `op` numbers is answered; `None` when no operation has that number.
+#[must_use]
+pub fn mode(op: u64) -> Option<Mode> {
+    Some(match op {
+        0..=20 | 22..=53 => Mode::Store,
+        21 => Mode::Read,
+        54..=57 => Mode::Core,
+        _ => return None,
+    })
+}
+
 /// What answers the store calls: one method per operation, its arguments decoded.
 pub trait Handler {
     fn setup(&self, schema: Schema) -> Result<(), Failure>;
@@ -3182,50 +3835,6 @@ pub trait Handler {
     ) -> Result<(), Failure>;
     fn mutation_receipt_clear(&self, owner: String) -> Result<(), Failure>;
     fn mutation_owners_read(&self) -> Result<Vec<String>, Failure>;
-    fn doc_read(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        merge: Option<Vec<String>>,
-        early: Option<bool>,
-    ) -> Result<Page, Failure>;
-    fn doc_rows_read(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        times: Vec<f64>,
-        merge: Vec<String>,
-    ) -> Result<Page, Failure>;
-    fn doc_shape_read(&self, shape: u32) -> Result<Vec<String>, Failure>;
-    fn doc_held(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        fields: Vec<String>,
-    ) -> Result<Vec<bool>, Failure>;
-    fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure>;
-    fn doc_page_read(&self, spec: ReadSpec) -> Result<Page, Failure>;
-    fn doc_plan_read(&self, spec: PlanSpec) -> Result<PlanPage, Failure>;
-    fn filter_read(&self, filters: Vec<FilterExpr>, rows: Vec<Value>)
-        -> Result<Vec<bool>, Failure>;
-    fn doc_count_read(&self, spec: CountSpec) -> Result<Option<i64>, Failure>;
-    fn doc_search_read(
-        &self,
-        spec: SearchSpec<'_>,
-        rows: u32,
-        merge: Option<Vec<String>>,
-    ) -> Result<SearchRanked, Failure>;
-    fn doc_search_rows_read(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        times: Vec<f64>,
-        version: i64,
-        merge: Option<Vec<String>>,
-    ) -> Result<Option<Page>, Failure>;
-    fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure>;
-    fn doc_step(&self) -> Result<u32, Failure>;
-    fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure>;
     fn run_start(&self, start: RunStart) -> Result<RunStarted, Failure>;
     fn run_read(&self, table: String, id: String, tracked: bool)
         -> Result<Option<RunRow>, Failure>;
@@ -3239,14 +3848,6 @@ pub trait Handler {
     fn run_rewind(&self, mark: u32) -> Result<(), Failure>;
     fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, Failure>;
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure>;
-    fn field_read(
-        &self,
-        table: String,
-        id: String,
-        field: String,
-        seq: i64,
-    ) -> Result<Option<Value>, Failure>;
-    fn field_ahead(&self, places: Vec<FieldPlace>) -> Result<bool, Failure>;
     fn result_since(
         &self,
         key: String,
@@ -3278,12 +3879,8 @@ pub trait Handler {
     fn file_append(&self, stage: i64, piece: &[u8]) -> Result<(), Failure>;
     fn file_discard(&self, stage: i64) -> Result<(), Failure>;
     fn file_write(&self, stage: i64, input: FileStoreInput) -> Result<FileMetadata, Failure>;
-    fn file_body(&self, sha256: String) -> Result<Option<FileBody>, Failure>;
     fn file_chunk(&self, content: i64, index: u32, reply: &mut Vec<u8>) -> Result<bool, Failure>;
-    fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure>;
     fn file_delete(&self, storage_id: String) -> Result<(), Failure>;
-    fn file_list(&self, walk: Walk) -> Result<Vec<FileMetadata>, Failure>;
-    fn file_waiting(&self) -> Result<bool, Failure>;
     fn upload_list(&self, after: Option<String>, limit: u32)
         -> Result<Vec<PendingUpload>, Failure>;
     fn schedule_write(&self, job: ScheduledJob) -> Result<(), Failure>;
@@ -3314,16 +3911,6 @@ pub trait Handler {
     ) -> Result<Option<ScheduledJob>, Failure>;
 }
 
-/// How the call `op` numbers is answered; `None` when no operation has that number.
-#[must_use]
-pub fn mode(op: u64) -> Option<Mode> {
-    Some(match op {
-        0..=72 => Mode::Store,
-        73..=76 => Mode::Core,
-        _ => return None,
-    })
-}
-
 /// The reply `handler` gives the store call `request` encodes.
 pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
     let mut input = Reader::new(request);
@@ -3351,58 +3938,38 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
             18 => answer_mutation_receipt_delete(handler, &mut input),
             19 => answer_mutation_receipt_clear(handler, &mut input),
             20 => answer_mutation_owners_read(handler, &mut input),
-            21 => answer_doc_read(handler, &mut input),
-            22 => answer_doc_rows_read(handler, &mut input),
-            23 => answer_doc_shape_read(handler, &mut input),
-            24 => answer_doc_held(handler, &mut input),
-            25 => answer_doc_version_read(handler, &mut input),
-            26 => answer_doc_page_read(handler, &mut input),
-            27 => answer_doc_plan_read(handler, &mut input),
-            28 => answer_filter_read(handler, &mut input),
-            29 => answer_doc_count_read(handler, &mut input),
-            30 => answer_doc_search_read(handler, &mut input),
-            31 => answer_doc_search_rows_read(handler, &mut input),
-            32 => answer_doc_read_batch(handler, &mut input),
-            33 => answer_doc_step(handler, &mut input),
-            34 => answer_doc_base_read(handler, &mut input),
-            35 => answer_run_start(handler, &mut input),
-            36 => answer_run_read(handler, &mut input),
-            37 => answer_run_write(handler, &mut input),
-            38 => answer_run_mark(handler, &mut input),
-            39 => answer_run_rewind(handler, &mut input),
-            40 => answer_run_finish(handler, &mut input),
-            41 => answer_result_read(handler, &mut input),
-            42 => answer_field_read(handler, &mut input),
-            43 => answer_field_ahead(handler, &mut input),
-            44 => answer_result_since(handler, &mut input),
-            45 => answer_result_delete(handler, &mut input),
-            46 => answer_id_write(handler, &mut input),
-            47 => answer_id_read(handler, &mut input),
-            48 => answer_id_pending(handler, &mut input),
-            49 => answer_id_hosted_read(handler, &mut input),
-            50 => answer_id_hosted_peek(handler, &mut input),
-            51 => answer_id_hosted_any(handler, &mut input),
-            52 => answer_id_hosted_length(handler, &mut input),
-            53 => answer_id_list(handler, &mut input),
-            54 => answer_file_stage(handler, &mut input),
-            55 => answer_file_append(handler, &mut input),
-            56 => answer_file_discard(handler, &mut input),
-            57 => answer_file_write(handler, &mut input),
-            58 => answer_file_body(handler, &mut input),
-            59 => answer_file_chunk(handler, &mut input),
-            60 => answer_file_read(handler, &mut input),
-            61 => answer_file_delete(handler, &mut input),
-            62 => answer_file_list(handler, &mut input),
-            63 => answer_file_waiting(handler, &mut input),
-            64 => answer_upload_list(handler, &mut input),
-            65 => answer_schedule_write(handler, &mut input),
-            66 => answer_schedule_list(handler, &mut input),
-            67 => answer_schedule_job_read(handler, &mut input),
-            68 => answer_schedule_wake_read(handler, &mut input),
-            69 => answer_schedule_lease_write(handler, &mut input),
-            70 => answer_schedule_complete(handler, &mut input),
-            71 => answer_schedule_fail(handler, &mut input),
-            72 => answer_schedule_cancel(handler, &mut input),
+            22 => answer_run_start(handler, &mut input),
+            23 => answer_run_read(handler, &mut input),
+            24 => answer_run_write(handler, &mut input),
+            25 => answer_run_mark(handler, &mut input),
+            26 => answer_run_rewind(handler, &mut input),
+            27 => answer_run_finish(handler, &mut input),
+            28 => answer_result_read(handler, &mut input),
+            29 => answer_result_since(handler, &mut input),
+            30 => answer_result_delete(handler, &mut input),
+            31 => answer_id_write(handler, &mut input),
+            32 => answer_id_read(handler, &mut input),
+            33 => answer_id_pending(handler, &mut input),
+            34 => answer_id_hosted_read(handler, &mut input),
+            35 => answer_id_hosted_peek(handler, &mut input),
+            36 => answer_id_hosted_any(handler, &mut input),
+            37 => answer_id_hosted_length(handler, &mut input),
+            38 => answer_id_list(handler, &mut input),
+            39 => answer_file_stage(handler, &mut input),
+            40 => answer_file_append(handler, &mut input),
+            41 => answer_file_discard(handler, &mut input),
+            42 => answer_file_write(handler, &mut input),
+            43 => answer_file_chunk(handler, &mut input),
+            44 => answer_file_delete(handler, &mut input),
+            45 => answer_upload_list(handler, &mut input),
+            46 => answer_schedule_write(handler, &mut input),
+            47 => answer_schedule_list(handler, &mut input),
+            48 => answer_schedule_job_read(handler, &mut input),
+            49 => answer_schedule_wake_read(handler, &mut input),
+            50 => answer_schedule_lease_write(handler, &mut input),
+            51 => answer_schedule_complete(handler, &mut input),
+            52 => answer_schedule_fail(handler, &mut input),
+            53 => answer_schedule_cancel(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -3766,336 +4333,6 @@ fn answer_mutation_owners_read<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_doc_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let ids = input.list(&mut |input| input.str())?;
-    let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
-    let early = input.option(&mut |input| input.bool())?;
-    input.finish()?;
-    Ok(match handler.doc_read(table, ids, merge, early) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_rows_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let ids = input.list(&mut |input| input.str())?;
-    let times = input.list(&mut |input| input.f64())?;
-    let merge = input.list(&mut |input| input.str())?;
-    input.finish()?;
-    Ok(match handler.doc_rows_read(table, ids, times, merge) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_shape_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let shape = input.u32()?;
-    input.finish()?;
-    Ok(match handler.doc_shape_read(shape) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    out.str(v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_held<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let ids = input.list(&mut |input| input.str())?;
-    let fields = input.list(&mut |input| input.str())?;
-    input.finish()?;
-    Ok(match handler.doc_held(table, ids, fields) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    out.bool(*v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_version_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let id = input.str()?;
-    input.finish()?;
-    Ok(match handler.doc_version_read(table, id) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.i64(*v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_page_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let spec = ReadSpec::decode(input)?;
-    input.finish()?;
-    Ok(match handler.doc_page_read(spec) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_plan_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let spec = PlanSpec::decode(input)?;
-    input.finish()?;
-    Ok(match handler.doc_plan_read(spec) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_filter_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let filters = input.list(&mut |input| FilterExpr::decode(input))?;
-    let rows = input.list(&mut |input| Value::read(input))?;
-    input.finish()?;
-    Ok(match handler.filter_read(filters, rows) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    out.bool(*v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_count_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let spec = CountSpec::decode(input)?;
-    input.finish()?;
-    Ok(match handler.doc_count_read(spec) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.i64(*v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_search_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let spec = SearchSpec::decode(input)?;
-    let rows = input.u32()?;
-    let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
-    input.finish()?;
-    Ok(match handler.doc_search_read(spec, rows, merge) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_search_rows_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let ids = input.list(&mut |input| input.str())?;
-    let times = input.list(&mut |input| input.f64())?;
-    let version = input.i64()?;
-    let merge = input.option(&mut |input| input.list(&mut |input| input.str()))?;
-    input.finish()?;
-    Ok(
-        match handler.doc_search_rows_read(table, ids, times, version, merge) {
-            Ok(value) => {
-                let encode = |out: &mut Writer| {
-                    out.option(value.as_ref(), &mut |out, v1| {
-                        v1.encode(out);
-                    });
-                };
-                let mut size = Writer::measure();
-                encode(&mut size);
-                let mut reply = Reply::sized(&size);
-                encode(&mut reply);
-                reply.message()
-            }
-            Err(failure) => Reply::failed(failure).into(),
-        },
-    )
-}
-
-#[inline(never)]
-fn answer_doc_read_batch<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let requests = input.list(&mut |input| DocReadRequest::decode(input))?;
-    input.finish()?;
-    Ok(match handler.doc_read_batch(requests) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_step<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(match handler.doc_step() {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.u32(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_doc_base_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let id = input.str()?;
-    input.finish()?;
-    Ok(match handler.doc_base_read(table, id) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    Value::write(v1, out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
 fn answer_run_start<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let start = RunStart::decode(input)?;
     input.finish()?;
@@ -4212,49 +4449,6 @@ fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result
                 out.option(value.as_ref(), &mut |out, v1| {
                     v1.encode(out);
                 });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_field_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let id = input.str()?;
-    let field = input.str()?;
-    let seq = input.i64()?;
-    input.finish()?;
-    Ok(match handler.field_read(table, id, field, seq) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    Value::write(v1, out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_field_ahead<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let places = input.list(&mut |input| FieldPlace::decode(input))?;
-    input.finish()?;
-    Ok(match handler.field_ahead(places) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.bool(value);
             };
             let mut size = Writer::measure();
             encode(&mut size);
@@ -4526,27 +4720,6 @@ fn answer_file_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
 }
 
 #[inline(never)]
-fn answer_file_body<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let sha256 = input.str()?;
-    input.finish()?;
-    Ok(match handler.file_body(sha256) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
 fn answer_file_chunk<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let content = input.i64()?;
     let index = input.u32()?;
@@ -4561,73 +4734,10 @@ fn answer_file_chunk<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<
 }
 
 #[inline(never)]
-fn answer_file_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let storage_id = input.str()?;
-    input.finish()?;
-    Ok(match handler.file_read(storage_id) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
 fn answer_file_delete<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let storage_id = input.str()?;
     input.finish()?;
     Ok(Reply::done(handler.file_delete(storage_id)).into())
-}
-
-#[inline(never)]
-fn answer_file_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let walk = Walk::decode(input)?;
-    input.finish()?;
-    Ok(match handler.file_list(walk) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.list(&value, &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_file_waiting<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(match handler.file_waiting() {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.bool(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
 }
 
 #[inline(never)]
@@ -4836,6 +4946,45 @@ fn answer_schedule_cancel<H: Handler>(
     })
 }
 
+/// What answers the core's read calls: one method per operation, its arguments decoded.
+pub trait Readings {
+    fn read(&self, reads: Vec<Read<'_>>) -> Result<Vec<ReadAnswer>, Failure>;
+}
+
+/// The reply `handler` gives the core's read call `request` encodes.
+pub fn answer_reads<H: Readings>(handler: &H, request: &[u8]) -> Message {
+    let mut input = Reader::new(request);
+    let answered = match input.u64() {
+        Err(refusal) => Err(refusal),
+        Ok(op) => match op {
+            21 => answer_read(handler, &mut input),
+            _ => Err(Refusal::operation()),
+        },
+    };
+    answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())
+}
+
+#[inline(never)]
+fn answer_read<H: Readings>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
+    let reads = input.list(&mut |input| Read::decode(input))?;
+    input.finish()?;
+    Ok(match handler.read(reads) {
+        Ok(value) => {
+            let encode = |out: &mut Writer| {
+                out.list(&value, &mut |out, v1| {
+                    v1.encode(out);
+                });
+            };
+            let mut size = Writer::measure();
+            encode(&mut size);
+            let mut reply = Reply::sized(&size);
+            encode(&mut reply);
+            reply.message()
+        }
+        Err(failure) => Reply::failed(failure).into(),
+    })
+}
+
 /// One call's answer, settled once, from whichever thread answers it.
 pub type Settle<T> = Box<dyn FnOnce(Result<T, Failure>) + Send>;
 
@@ -4860,18 +5009,18 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            73 => Self::TransferChunk {
+            54 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            74 => Self::TransferAppend {
+            55 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
-            75 => Self::CoreGive {
+            56 => Self::CoreGive {
                 inputs: input.bytes()?,
             },
-            76 => Self::CoreNext,
+            57 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -4977,11 +5126,34 @@ pub fn read_store_clock_read(reply: &[u8]) -> Result<f64, Failure> {
     Reply::decode(reply, &mut |input| input.f64())
 }
 
+/// The host call `read`, encoded.
+#[must_use]
+pub fn store_read(reads: &[Read<'_>]) -> Vec<u8> {
+    let encode = |out: &mut Writer| {
+        out.u64(21);
+        out.list(reads, &mut |out, v0| {
+            v0.encode(out);
+        });
+    };
+    let mut size = Writer::measure();
+    encode(&mut size);
+    let mut writer = Writer::with_capacity(size.size() + FRAME);
+    encode(&mut writer);
+    writer.finish()
+}
+
+/// What the host answered its call `read`.
+pub fn read_store_read(reply: &[u8]) -> Result<Vec<ReadAnswer>, Failure> {
+    Reply::decode(reply, &mut |input| {
+        input.list(&mut |input| ReadAnswer::decode(input))
+    })
+}
+
 /// The host call `file.append`, encoded.
 #[must_use]
 pub fn store_file_append(stage: i64, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(55);
+        out.u64(40);
         out.i64(stage);
         out.bytes(piece);
     };
@@ -4997,53 +5169,11 @@ pub fn read_store_file_append(reply: &[u8]) -> Result<(), Failure> {
     Reply::decode(reply, &mut |_| Ok(()))
 }
 
-/// The host call `file.body`, encoded.
-#[must_use]
-pub fn store_file_body(sha256: &str) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(58);
-        out.str(sha256);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `file.body`.
-pub fn read_store_file_body(reply: &[u8]) -> Result<Option<FileBody>, Failure> {
-    Reply::decode(reply, &mut |input| {
-        input.option(&mut |input| FileBody::decode(input))
-    })
-}
-
-/// The host call `file.read`, encoded.
-#[must_use]
-pub fn store_file_read(storage_id: &str) -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(60);
-        out.str(storage_id);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `file.read`.
-pub fn read_store_file_read(reply: &[u8]) -> Result<Option<FileMetadata>, Failure> {
-    Reply::decode(reply, &mut |input| {
-        input.option(&mut |input| FileMetadata::decode(input))
-    })
-}
-
 /// The host call `transfer.chunk`, encoded.
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(73);
+        out.u64(54);
         out.u32(op);
         out.u32(index);
     };
@@ -5063,7 +5193,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(74);
+        out.u64(55);
         out.u32(op);
         out.bytes(piece);
     };

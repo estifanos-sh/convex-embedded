@@ -10,11 +10,10 @@
  * `?` (absent allowed). `json` is text holding JSON the store keeps as JSON; `value` is a JSON
  * value the JavaScript side holds parsed; a `flag` is a
  * boolean JavaScript may leave out for false. A struct is `fields`; a union is `variants` under the
- * discriminant `tag`; an enum is `values`. An operation's `mode` is `lane` (a store job, the
- * default), `sync` (answered on the calling thread under the store's lock, never queued behind a
- * store job), `behind` (behind every store job already posted: on the calling thread when none
- * is queued or running, else as a store job; it must not wait on the store thread) or `remote`
- * (the replication client's). `remote.next` and `remote.answer` carry the host's calls over a
+ * discriminant `tag`; an enum is `values`. An operation's `mode` is `store` (a store job, the
+ * default), `sync` (answered on the calling thread, never queued behind a store job), `read`
+ * (answered on the calling thread by the core's reads, `crates/device/src/reads.rs`, many reads
+ * to a call) or `core` (the core pipe's). `remote.next` and `remote.answer` carry the host's calls over a
  * transport that cannot call its host (the mobile bridge), which polls for them instead;
  * `remote.frame`, `remote.closed`, `remote.wake` and `remote.online` hand the client what its
  * host's socket, timers and network produced. `host` operations run the other way: the artifact calls the host and
@@ -255,21 +254,75 @@ export const BINDING_DECLARATION = {
         page: "Page",
       },
     },
-    DocReadRequest: {
+    // One read of the core's store. The core answers a call's reads in order, at one state; a
+    // read that fails answers \`failed\` and the others still answer.
+    Read: {
       tag: "kind",
       variants: {
-        doc: { table: "str", id: "str", merge: "str[]?" },
-        page: { spec: "ReadSpec" },
+        // The rows of a table that ids name, one for each id found, in the order given, building
+        // the collaborative fields \`merge\` names (all the device holds when absent); \`early\`
+        // builds them ahead of a handler's first read of them.
+        doc: { table: "str", ids: "str[]", merge: "str[]?", early: "bool?" },
+        // The rows ids name with their creation times, a row gone left out.
+        rows: { table: "str", ids: "str[]", times: "f64[]", merge: "str[]" },
+        names: { shape: "u32" },
+        // Whether each row ids name holds each of the collaborative fields.
+        held: { table: "str", ids: "str[]", fields: "str[]" },
         version: { table: "str", id: "str" },
+        page: { spec: "ReadSpec" },
+        plan: { spec: "PlanSpec" },
+        filter: { filters: "FilterExpr[]", rows: "value[]" },
+        count: { spec: "CountSpec" },
+        search: { spec: "SearchSpec", rows: "u32", merge: "str[]?" },
+        searchRows: {
+          table: "str",
+          ids: "str[]",
+          times: "f64[]",
+          version: "i64",
+          merge: "str[]?",
+        },
+        base: { table: "str", id: "str" },
+        // The bytes one bounded step of store work moves.
+        step: {},
+        // A collaborative field as the deployment renders it at exactly \`seq\`.
+        field: { table: "str", id: "str", field: "str", seq: "i64" },
+        // Whether any place holds a record of this replica its feed has not brought back.
+        ahead: { places: "FieldPlace[]" },
+        file: { storageId: "str" },
+        body: { sha256: "str" },
+        files: { walk: "Walk" },
+        waiting: {},
+        counts: {},
       },
     },
-    DocReadAnswer: {
+    ReadCounts: {
+      fields: {
+        reads: "i64",
+        pages: "i64",
+        decoded: "i64",
+        operations: "i64",
+        steps: "i64",
+        hits: "i64",
+        misses: "i64",
+      },
+    },
+    ReadAnswer: {
       tag: "kind",
       variants: {
-        doc: { doc: "Row?" },
         page: { page: "Page" },
-        version: { version: "i64?" },
-        error: { error: "str" },
+        names: { names: "str[]" },
+        flags: { flags: "bool[]" },
+        number: { value: "i64?" },
+        plan: { plan: "PlanPage" },
+        ranked: { ranked: "SearchRanked" },
+        rows: { page: "Page?" },
+        value: { value: "value?" },
+        flag: { flag: "bool" },
+        file: { file: "FileMetadata?" },
+        body: { body: "FileBody?" },
+        files: { files: "FileMetadata[]" },
+        counts: { counts: "ReadCounts" },
+        failed: { error: "str" },
       },
     },
     ColumnDef: { fields: { name: "str", field: "str?" } },
@@ -665,42 +718,7 @@ export const BINDING_DECLARATION = {
     "mutation.receiptDelete": { args: { owner: "str", mutationIds: "str[]" } },
     "mutation.receiptClear": { args: { owner: "str" } },
     "mutation.ownersRead": { returns: "str[]" },
-    "doc.read": {
-      mode: "sync",
-      args: { table: "str", ids: "str[]", merge: "str[]?", early: "bool?" },
-      returns: "Page",
-    },
-    "doc.rowsRead": {
-      mode: "sync",
-      args: { table: "str", ids: "str[]", times: "f64[]", merge: "str[]" },
-      returns: "Page",
-    },
-    "doc.shapeRead": { mode: "sync", args: { shape: "u32" }, returns: "str[]" },
-    "doc.held": {
-      mode: "sync",
-      args: { table: "str", ids: "str[]", fields: "str[]" },
-      returns: "bool[]",
-    },
-    "doc.versionRead": { args: { table: "str", id: "str" }, returns: "i64?" },
-    "doc.pageRead": { args: { spec: "ReadSpec" }, returns: "Page" },
-    "doc.planRead": { mode: "sync", args: { spec: "PlanSpec" }, returns: "PlanPage" },
-    "filter.read": {
-      mode: "sync",
-      args: { filters: "FilterExpr[]", rows: "value[]" },
-      returns: "bool[]",
-    },
-    "doc.countRead": { args: { spec: "CountSpec" }, returns: "i64?" },
-    "doc.searchRead": {
-      args: { spec: "SearchSpec", rows: "u32", merge: "str[]?" },
-      returns: "SearchRanked",
-    },
-    "doc.searchRowsRead": {
-      args: { table: "str", ids: "str[]", times: "f64[]", version: "i64", merge: "str[]?" },
-      returns: "Page?",
-    },
-    "doc.readBatch": { args: { requests: "DocReadRequest[]" }, returns: "DocReadAnswer[]" },
-    "doc.step": { mode: "sync", returns: "u32" },
-    "doc.baseRead": { args: { table: "str", id: "str" }, returns: "value?" },
+    read: { mode: "read", args: { reads: "Read[]" }, returns: "ReadAnswer[]" },
     "run.start": { args: { start: "RunStart" }, returns: "RunStarted" },
     "run.read": {
       mode: "sync",
@@ -717,11 +735,6 @@ export const BINDING_DECLARATION = {
     "run.rewind": { mode: "sync", args: { mark: "u32" } },
     "run.finish": { mode: "sync", args: { finish: "RunFinish" }, returns: "RunFinished" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
-    "field.read": {
-      args: { table: "str", id: "str", field: "str", seq: "i64" },
-      returns: "value?",
-    },
-    "field.ahead": { args: { places: "FieldPlace[]" }, returns: "bool" },
     "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
     "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },
@@ -740,12 +753,8 @@ export const BINDING_DECLARATION = {
     "file.append": { args: { stage: "i64", piece: "bytes" } },
     "file.discard": { args: { stage: "i64" } },
     "file.write": { args: { stage: "i64", input: "FileStoreInput" }, returns: "FileMetadata" },
-    "file.body": { args: { sha256: "str" }, returns: "FileBody?" },
     "file.chunk": { args: { content: "i64", index: "u32" }, returns: "bytes?" },
-    "file.read": { mode: "sync", args: { storageId: "str" }, returns: "FileMetadata?" },
     "file.delete": { args: { storageId: "str" } },
-    "file.list": { args: { walk: "Walk" }, returns: "FileMetadata[]" },
-    "file.waiting": { returns: "bool" },
     "upload.list": { args: { after: "str?", limit: "u32" }, returns: "PendingUpload[]" },
     "schedule.write": { args: { job: "ScheduledJob" } },
     "schedule.list": { args: { walk: "Walk" }, returns: "ScheduledJob[]" },

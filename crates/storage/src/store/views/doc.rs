@@ -3,7 +3,6 @@ use crate::store::{
     millis, CommitOptions, CommitResult, CountSpec, Ident, Page, ReadSpec, StorageError, Txn,
     WriteBatch,
 };
-use crate::{DocAnswer, DocRead};
 
 scoped! {
     Doc,
@@ -82,29 +81,6 @@ impl Doc<'_> {
     ) -> Result<Vec<bool>, StorageError> {
         self.store
             .snapshot(|txn| txn.fields_held_many(table, ids, fields))
-    }
-
-    /// Answers every read in order from one snapshot; each read fails on its own.
-    pub fn read_batch(
-        &self,
-        reads: &[DocRead],
-    ) -> Result<Vec<Result<DocAnswer, StorageError>>, StorageError> {
-        self.store.read(|txn| {
-            txn.atomic(|| {
-                Ok(reads
-                    .iter()
-                    .map(|read| match read {
-                        DocRead::Doc { table, id, fields } => txn
-                            .doc_row(table, id, fields.as_deref())
-                            .map(DocAnswer::Doc),
-                        DocRead::Page(spec) => txn.read_page(spec).map(DocAnswer::Page),
-                        DocRead::Version { table, id } => {
-                            version(txn, table, id).map(DocAnswer::Version)
-                        }
-                    })
-                    .collect())
-            })
-        })
     }
 }
 

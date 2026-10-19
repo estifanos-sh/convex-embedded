@@ -289,7 +289,12 @@ export class TypeScript {
 
   returns(operation: Operation): string {
     const value = operation.returns === undefined ? "void" : this.type(operation.returns);
-    return operation.mode === "sync" ? value : `Promise<${value}>`;
+    return TypeScript.sync(operation) ? value : `Promise<${value}>`;
+  }
+
+  /** Whether the operation answers on the calling thread. */
+  static sync(operation: Operation): boolean {
+    return operation.mode === "sync" || operation.mode === "read";
   }
 
   /** The last argument when it is bytes, which the call hands its transport apart. */
@@ -324,7 +329,7 @@ export class TypeScript {
       operation.returns === undefined
         ? "() => undefined"
         : `(input) => ${this.read(operation.returns)}`;
-    const sync = operation.mode === "sync";
+    const sync = TypeScript.sync(operation);
     const reply = sync ? "this.transport.callSync" : "await this.transport.call";
     const tail = TypeScript.tail(operation);
     const request = tail === undefined ? "out.finish()" : `out.finish(), ${tail}`;

@@ -559,11 +559,6 @@ impl Records {
         self.rows.truncate(rows);
     }
 
-    /// Whether no row was appended.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
     /// The page's rows: the text, length first, then the rows, each in the chunks it was built
     /// in, which the answer writes as one field.
     pub(crate) fn finish(self) -> Parts {

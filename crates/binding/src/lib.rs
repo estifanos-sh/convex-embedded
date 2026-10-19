@@ -18,6 +18,7 @@ mod remote;
 mod store;
 
 pub use call::*;
+pub use store::{admits, places, store_step};
 pub use value::{Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
 /// A call's failure, as the message the caller's error carries.
@@ -32,10 +33,11 @@ impl From<Refusal> for Failure {
     }
 }
 
-/// Whether a call reaches the store directly or the owning host's core pipe.
+/// Whether a call reaches the store directly, the core's reads, or the owning host's core pipe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Store,
+    Read,
     Core,
 }
 

@@ -10,6 +10,7 @@
 mod client;
 mod direct;
 mod outbox;
+mod reads;
 mod watches;
 
 use std::collections::VecDeque;
@@ -25,6 +26,7 @@ pub use value::Time;
 
 use crate::client::{Client, NOBODY};
 use crate::outbox::Outbox;
+use crate::reads::{Reads, Tally};
 use crate::watches::Watches;
 
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
@@ -44,6 +46,7 @@ pub struct Core {
     posted: VecDeque<CoreInput>,
     outbox: Outbox,
     watches: Watches,
+    tally: Tally,
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
     /// that releases none.
     failure: Option<Failure>,
@@ -118,6 +121,7 @@ impl Core {
             client: ClientState::default(),
             posted: VecDeque::new(),
             outbox: Outbox::default(),
+            tally: Tally::default(),
             failure: None,
             asked: Asked::default(),
             phase: Phase::Open,
@@ -133,8 +137,10 @@ impl Core {
             return Reply::failed(Failure::from(StorageError::Ended)).into();
         }
         self.store.clock().write(now);
-        if binding::route(request) != Some(Mode::Core) {
-            return binding::run(&self.store, request);
+        match binding::route(request) {
+            Some(Mode::Core) => {}
+            Some(Mode::Read) => return self.read(request),
+            _ => return binding::run(&self.store, request),
         }
         match CoreCall::decode(request) {
             Ok(CoreCall::TransferChunk { op, index }) => {
@@ -152,6 +158,22 @@ impl Core {
                 Reply::refused(Refusal::operation()).into()
             }
             Err(refusal) => Reply::refused(refusal).into(),
+        }
+    }
+
+    /// The reads a call encodes, answered in order as one store job.
+    fn read(&self, request: &[u8]) -> Message {
+        let reads = Reads {
+            store: &self.store,
+            tally: &self.tally,
+        };
+        let mut reply = Message::default();
+        match self
+            .store
+            .job(&mut |_| reply = binding::answer_reads(&reads, request))
+        {
+            Ok(()) => reply,
+            Err(error) => Reply::failed(error.into()).into(),
         }
     }
 

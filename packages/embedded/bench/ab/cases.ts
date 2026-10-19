@@ -26,6 +26,20 @@ async function note(host: Host): Promise<string> {
   return String(await host.calls.mutation("notes:create", {}));
 }
 
+/** A read of the first `limit` of `cards` cards, through the product: a page when it spans the table, an item at 1. */
+function reading(name: string, cards: number, limit: number): Case<Host> {
+  return {
+    name,
+    workload: "page",
+    async open(host) {
+      for (let n = 0; n < cards; n += 1)
+        await host.calls.mutation("cards:seed", n % 2 === 0 ? { n, note: `note ${n}` } : { n });
+      const read = () => host.calls.query("cards:page", { limit });
+      return { a: read, b: read };
+    },
+  };
+}
+
 /**
  * Every case the harness runs. The three operations race themselves (`a` and `b` the same call),
  * so each host reports what a keystroke, a list append and a page read cost through the product,
@@ -80,6 +94,10 @@ export const CASES: readonly Case<Host>[] = [
       return { a: read, b: read };
     },
   },
+  reading("reads: page of 50 (a/a)", 50, 50),
+  reading("reads: page of 500 (a/a)", 500, 500),
+  reading("reads: item of 50 (a/a)", 50, 1),
+  reading("reads: item of 500 (a/a)", 500, 1),
   {
     // A list the handler read and appended to, written as the store reads it: each item the read
     // answered carried back as the page's records (`Writer.stored`), or encoded again.

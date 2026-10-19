@@ -128,6 +128,17 @@ pub struct Engine {
     ended: AtomicBool,
     /// Entries scans stepped onto, live or deleted (`Engine::steps`).
     steps: AtomicU64,
+    /// Point lookups and scans transactions asked of the store (`Engine::counters`).
+    operations: AtomicU64,
+}
+
+/// What reads cost: see [`Engine::counters`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    pub operations: u64,
+    pub steps: u64,
+    pub hits: u64,
+    pub misses: u64,
 }
 
 /// What steps write between publishes: the frozen log's fold and the merges under way, each
@@ -326,6 +337,7 @@ impl Engine {
             current,
             ended: AtomicBool::new(false),
             steps: AtomicU64::new(0),
+            operations: AtomicU64::new(0),
             io,
         })
     }
@@ -446,6 +458,18 @@ impl Engine {
         let mut out = None;
         self.read_with(key, Admit::Cache, &mut |value| out = Some(value.to_vec()))?;
         Ok(out)
+    }
+
+    /// What reads cost so far, as plain integers: lookups and scans asked, entries scans stepped
+    /// onto, and the segment blocks reads found cached or decoded from a file.
+    pub fn counters(&self) -> Counters {
+        let (hits, misses) = self.cache.counts();
+        Counters {
+            operations: self.operations.load(Ordering::Relaxed),
+            steps: self.steps(),
+            hits,
+            misses,
+        }
     }
 
     /// Entries every scan so far stepped onto, deletions included: a scan's cost, which grows
@@ -1359,6 +1383,7 @@ impl Transaction {
         admit: Admit,
         visit: &mut dyn FnMut(&[u8]),
     ) -> Result<bool, Error> {
+        self.engine.operations.fetch_add(1, Ordering::Relaxed);
         match self.overlay.points.get(key) {
             Some(Some(value)) => {
                 visit(value);
@@ -1377,6 +1402,9 @@ impl Transaction {
         keys: &[&[u8]],
         visit: &mut dyn FnMut(usize, &[u8]),
     ) -> Result<usize, Error> {
+        self.engine
+            .operations
+            .fetch_add(keys.len() as u64, Ordering::Relaxed);
         self.version()?.read_many(&self.overlay, keys, visit)
     }
 
@@ -1417,6 +1445,7 @@ impl Transaction {
         admit: Admit,
         visit: &mut dyn FnMut(&[u8], &[u8]),
     ) -> Result<(), Error> {
+        self.engine.operations.fetch_add(1, Ordering::Relaxed);
         let stepped = self.version()?.visit_over(
             &self.overlay,
             (lower, upper),

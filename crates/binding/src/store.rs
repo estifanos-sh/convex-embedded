@@ -5,13 +5,13 @@ use storage::{EmbeddedStore, StorageError};
 
 use crate::Value;
 use crate::{
-    Bound, CountSpec, DispositionWrite, DocReadAnswer, DocReadRequest, Failure, FieldPlace,
-    FileBody, FileMetadata, FileStage, FileStoreInput, FilterExpr, Handler, IdMapping,
-    IdentityState, JobCompletion, MigrationCandidate, MigrationStep, MutationRecord, OriginCursor,
-    OriginPage, Page, PendingUpload, PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec,
-    Reply, ResultEntry, ResultField, ResultMember, ResultRow, ResultSince, Row, RunChange,
-    RunFinish, RunFinished, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten, Scalar,
-    ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
+    Bound, CountSpec, DispositionWrite, Failure, FieldPlace, FileBody, FileMetadata, FileStage,
+    FileStoreInput, FilterExpr, Handler, IdMapping, IdentityState, JobCompletion,
+    MigrationCandidate, MigrationStep, MutationRecord, OriginCursor, OriginPage, Page,
+    PendingUpload, PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, Reply, ResultEntry,
+    ResultField, ResultMember, ResultRow, ResultSince, Row, RunChange, RunFinish, RunFinished,
+    RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten, Scalar, ScheduledJob, Schema,
+    SearchRanked, SearchSpec, Walk,
 };
 
 /// A count of frames as the call table carries it, saturating past what it holds.
@@ -314,7 +314,8 @@ impl TryFrom<ScheduledJob> for storage::ScheduledJob {
 
 impl Walk {
     /// The storage walk this one names, borrowing its id.
-    fn storage(&self) -> storage::Walk<'_> {
+    #[must_use]
+    pub fn storage(&self) -> storage::Walk<'_> {
         storage::Walk {
             created: self.created,
             order: match self.order {
@@ -753,176 +754,6 @@ impl Handler for EmbeddedStore {
         Ok(self.mutation().receipt().owners()?)
     }
 
-    fn doc_read(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        merge: Option<Vec<String>>,
-        early: Option<bool>,
-    ) -> Result<Page, Failure> {
-        self.doc()
-            .read(&table, &ids, merge.as_deref(), early == Some(true))?
-            .try_into()
-    }
-
-    fn doc_version_read(&self, table: String, id: String) -> Result<Option<i64>, Failure> {
-        Ok(self.doc().version().read(&table, &id)?)
-    }
-
-    fn doc_page_read(&self, spec: ReadSpec) -> Result<Page, Failure> {
-        self.doc().page().read(&spec.try_into()?)?.try_into()
-    }
-
-    fn doc_plan_read(&self, spec: PlanSpec) -> Result<PlanPage, Failure> {
-        let answer = self.doc().plan().read(&spec.try_into()?)?;
-        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        Ok(PlanPage {
-            page: answer.page.try_into()?,
-            order: answer.order,
-            staged: count(answer.staged),
-            read: count(answer.read),
-            bytes: count(answer.bytes),
-            scanned: count(answer.scanned),
-            after: answer.after.map(scalars),
-            exhausted: answer.exhausted,
-            cut: answer.cut,
-            last: answer.last.map(scalars),
-            middle: answer.middle.map(scalars),
-            disclosed: answer.disclosed,
-        })
-    }
-
-    fn doc_count_read(&self, spec: CountSpec) -> Result<Option<i64>, Failure> {
-        Ok(self.doc().count().read(&spec.into())?)
-    }
-
-    fn doc_search_read(
-        &self,
-        spec: SearchSpec<'_>,
-        rows: u32,
-        merge: Option<Vec<String>>,
-    ) -> Result<SearchRanked, Failure> {
-        let read = self.doc().search().read(
-            &spec.try_into()?,
-            usize::try_from(rows).unwrap_or(usize::MAX),
-            merge.as_deref(),
-        )?;
-        Ok(SearchRanked {
-            ids: read.ids,
-            scores: read.scores,
-            times: read.times,
-            capped: read.capped,
-            version: read.version,
-            page: read.page.try_into()?,
-        })
-    }
-
-    fn doc_search_rows_read(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        times: Vec<f64>,
-        version: i64,
-        merge: Option<Vec<String>>,
-    ) -> Result<Option<Page>, Failure> {
-        if ids.len() != times.len() {
-            return Err(StorageError::Unsatisfiable(
-                "a search's rows name each id with its creation time".to_owned(),
-            )
-            .into());
-        }
-        let rows = ids.into_iter().zip(times).collect::<Vec<_>>();
-        self.doc()
-            .search()
-            .rows(&table, &rows, version, merge.as_deref())?
-            .map(Page::try_from)
-            .transpose()
-    }
-
-    fn doc_read_batch(&self, requests: Vec<DocReadRequest>) -> Result<Vec<DocReadAnswer>, Failure> {
-        let mut reads = Vec::with_capacity(requests.len());
-        let mut refused = Vec::with_capacity(requests.len());
-        for request in requests {
-            let read = match request {
-                DocReadRequest::Doc { table, id, merge } => Ok(storage::DocRead::Doc {
-                    table,
-                    id,
-                    fields: merge,
-                }),
-                DocReadRequest::Page { spec } => spec.try_into().map(storage::DocRead::Page),
-                DocReadRequest::Version { table, id } => {
-                    Ok(storage::DocRead::Version { table, id })
-                }
-            };
-            match read {
-                Ok(read) => {
-                    reads.push(read);
-                    refused.push(None);
-                }
-                Err(failure) => refused.push(Some(failure)),
-            }
-        }
-        let mut answers = self.doc().read_batch(&reads)?.into_iter();
-        Ok(refused
-            .into_iter()
-            .map(|refusal| match refusal {
-                Some(Failure(error)) => DocReadAnswer::Error { error },
-                None => match answers.next() {
-                    Some(Ok(storage::DocAnswer::Doc(doc))) => DocReadAnswer::Doc {
-                        doc: doc.map(Row::from),
-                    },
-                    Some(Ok(storage::DocAnswer::Page(page))) => match page.try_into() {
-                        Ok(page) => DocReadAnswer::Page { page },
-                        Err(Failure(error)) => DocReadAnswer::Error { error },
-                    },
-                    Some(Ok(storage::DocAnswer::Version(version))) => {
-                        DocReadAnswer::Version { version }
-                    }
-                    Some(Err(error)) => DocReadAnswer::Error {
-                        error: Failure::from(error).0,
-                    },
-                    None => DocReadAnswer::Error {
-                        error: "document batch answered too few reads".to_owned(),
-                    },
-                },
-            })
-            .collect())
-    }
-
-    fn doc_base_read(&self, table: String, id: String) -> Result<Option<Value>, Failure> {
-        Ok(self.remote().doc().base(&table, &id)?)
-    }
-
-    fn doc_rows_read(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        times: Vec<f64>,
-        merge: Vec<String>,
-    ) -> Result<Page, Failure> {
-        if ids.len() != times.len() {
-            return Err(StorageError::Unsatisfiable(
-                "a read of rows names each id with its creation time".to_owned(),
-            )
-            .into());
-        }
-        let rows = ids.into_iter().zip(times).collect::<Vec<_>>();
-        Page::try_from(self.doc().rows(&table, &rows, &merge)?)
-    }
-
-    fn doc_shape_read(&self, shape: u32) -> Result<Vec<String>, Failure> {
-        Ok(self.doc().names(shape)?)
-    }
-
-    fn doc_held(
-        &self,
-        table: String,
-        ids: Vec<String>,
-        fields: Vec<String>,
-    ) -> Result<Vec<bool>, Failure> {
-        Ok(self.doc().held(&table, &ids, &fields)?)
-    }
-
     fn run_start(&self, start: RunStart) -> Result<RunStarted, Failure> {
         let started = self.run().start(storage::RunStart {
             device: start.device,
@@ -1083,51 +914,8 @@ impl Handler for EmbeddedStore {
         })
     }
 
-    fn filter_read(
-        &self,
-        filters: Vec<FilterExpr>,
-        rows: Vec<Value>,
-    ) -> Result<Vec<bool>, Failure> {
-        let expressions = filters
-            .into_iter()
-            .map(expression)
-            .collect::<Result<Vec<_>, _>>()?;
-        let filters = storage::query::Filters::new(&expressions, &[]);
-        rows.iter()
-            .map(|row| match row {
-                Value::Object(document) => filters
-                    .admits(document)
-                    .map_err(|refused| StorageError::Convex(refused.0).into()),
-                _ => Err(invalid("filtered row")),
-            })
-            .collect()
-    }
-
-    fn doc_step(&self) -> Result<u32, Failure> {
-        Ok(u32::try_from(storage::STEP).unwrap_or(u32::MAX))
-    }
-
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure> {
         Ok(self.result().read(&key)?.map(Into::into))
-    }
-
-    fn field_read(
-        &self,
-        table: String,
-        id: String,
-        field: String,
-        seq: i64,
-    ) -> Result<Option<Value>, Failure> {
-        let seq = u64::try_from(seq).map_err(|_| invalid("a field's seq"))?;
-        Ok(self.fields().canonical(&table, &id, &field, seq)?)
-    }
-
-    fn field_ahead(&self, places: Vec<FieldPlace>) -> Result<bool, Failure> {
-        let places: Vec<_> = places
-            .into_iter()
-            .map(|place| (place.table, place.id, place.field))
-            .collect();
-        Ok(self.fields().ahead(&places)?)
     }
 
     fn result_since(
@@ -1220,14 +1008,6 @@ impl Handler for EmbeddedStore {
         Ok(self.file().write(content(stage)?, input.into())?.into())
     }
 
-    fn file_body(&self, sha256: String) -> Result<Option<FileBody>, Failure> {
-        Ok(self.file().body(&sha256)?.map(|body| FileBody {
-            content: content_id(body.content),
-            size: content_id(body.size),
-            chunk: bytes(body.chunk),
-        }))
-    }
-
     fn file_chunk(
         &self,
         content_id: i64,
@@ -1239,25 +1019,8 @@ impl Handler for EmbeddedStore {
             .read_chunk(content(content_id)?, index, reply, &mut Reply::head)?)
     }
 
-    fn file_read(&self, storage_id: String) -> Result<Option<FileMetadata>, Failure> {
-        Ok(self.file().read(&storage_id)?.map(Into::into))
-    }
-
     fn file_delete(&self, storage_id: String) -> Result<(), Failure> {
         Ok(self.file().delete(&storage_id)?)
-    }
-
-    fn file_waiting(&self) -> Result<bool, Failure> {
-        Ok(self.file().waiting()?)
-    }
-
-    fn file_list(&self, walk: Walk) -> Result<Vec<FileMetadata>, Failure> {
-        Ok(self
-            .file()
-            .page(&walk.storage())?
-            .into_iter()
-            .map(Into::into)
-            .collect())
     }
 
     fn upload_list(
@@ -1337,6 +1100,85 @@ impl Handler for EmbeddedStore {
     ) -> Result<Option<ScheduledJob>, Failure> {
         job(self.schedule().cancel(&job_id, now_ms, local)?)
     }
+}
+
+impl From<storage::FileBody> for FileBody {
+    fn from(body: storage::FileBody) -> Self {
+        Self {
+            content: content_id(body.content),
+            size: content_id(body.size),
+            chunk: bytes(body.chunk),
+        }
+    }
+}
+
+impl TryFrom<storage::PlanAnswer> for PlanPage {
+    type Error = Failure;
+
+    fn try_from(answer: storage::PlanAnswer) -> Result<Self, Failure> {
+        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        Ok(Self {
+            page: answer.page.try_into()?,
+            order: answer.order,
+            staged: count(answer.staged),
+            read: count(answer.read),
+            bytes: count(answer.bytes),
+            scanned: count(answer.scanned),
+            after: answer.after.map(scalars),
+            exhausted: answer.exhausted,
+            cut: answer.cut,
+            last: answer.last.map(scalars),
+            middle: answer.middle.map(scalars),
+            disclosed: answer.disclosed,
+        })
+    }
+}
+
+impl TryFrom<storage::SearchRanked> for SearchRanked {
+    type Error = Failure;
+
+    fn try_from(read: storage::SearchRanked) -> Result<Self, Failure> {
+        Ok(Self {
+            ids: read.ids,
+            scores: read.scores,
+            times: read.times,
+            capped: read.capped,
+            version: read.version,
+            page: read.page.try_into()?,
+        })
+    }
+}
+
+/// Which of `rows`, documents, pass every filter, as Convex's evaluator answers.
+pub fn admits(filters: Vec<FilterExpr>, rows: &[Value]) -> Result<Vec<bool>, Failure> {
+    let expressions = filters
+        .into_iter()
+        .map(expression)
+        .collect::<Result<Vec<_>, _>>()?;
+    let filters = storage::query::Filters::new(&expressions, &[]);
+    rows.iter()
+        .map(|row| match row {
+            Value::Object(document) => filters
+                .admits(document)
+                .map_err(|refused| StorageError::Convex(refused.0).into()),
+            _ => Err(invalid("filtered row")),
+        })
+        .collect()
+}
+
+/// The collaborative fields `places` name, as the store looks them up.
+#[must_use]
+pub fn places(places: Vec<FieldPlace>) -> Vec<(String, String, String)> {
+    places
+        .into_iter()
+        .map(|place| (place.table, place.id, place.field))
+        .collect()
+}
+
+/// The bytes one bounded step of store work moves, as the call table carries them.
+#[must_use]
+pub fn store_step() -> i64 {
+    i64::try_from(storage::STEP).unwrap_or(i64::MAX)
 }
 
 impl From<storage::Row> for Row {

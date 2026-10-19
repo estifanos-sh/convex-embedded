@@ -330,30 +330,6 @@ pub struct StoreSchema {
     pub tables: Vec<TableDef>,
 }
 
-/// One read of a document batch.
-#[derive(Debug, Clone)]
-pub enum DocRead {
-    /// One document, materialising only the merge fields named (`None` keeps every one).
-    Doc {
-        table: String,
-        id: String,
-        fields: Option<Vec<String>>,
-    },
-    Page(ReadSpec),
-    Version {
-        table: String,
-        id: String,
-    },
-}
-
-/// What one read of a document batch answers.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DocAnswer {
-    Doc(Option<Row>),
-    Page(Page),
-    Version(Option<i64>),
-}
-
 /// One page of a scan. Each document crosses as the row its table stores: `rows` holds, in scan
 /// order, its id, its creation time and its fields as its table's [`value::Shape`] of `shape`
 /// writes them, every string's text gathered ahead of them (`data::Records`). `cursor` is `None`

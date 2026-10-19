@@ -1,41 +1,21 @@
-import { Batch } from "./batch";
 import type { StoreBinding } from "./binding";
 import type { RemoteStartOptions, RemoteTick, StoreSchema } from "./types";
 
 /**
- * The runtime's store: the port plus what only this process holds. A turn's concurrent reads
- * cross into the store together (`Batch`). It keeps no decoded copy of what it read: the engine's block cache keeps
+ * The runtime's store: the port plus what only this process holds. It keeps no decoded copy of what it read: the engine's block cache keeps
  * the bytes, and a watch's answer the rows it serves.
  */
 export class Store<B extends StoreBinding = StoreBinding> implements StoreBinding {
-  private readonly batch: Batch;
-
   readonly identity: StoreBinding["identity"];
   readonly doc: StoreBinding["doc"];
   readonly remote: StoreBinding["remote"];
 
   constructor(readonly binding: B) {
-    this.batch = new Batch(binding.doc);
     this.identity = {
       read: () => binding.identity.read(),
       write: (identityKey) => binding.identity.write(identityKey),
     };
-    this.doc = {
-      read: (table, ids, merge, early) => binding.doc.read(table, ids, merge, early),
-      held: (table, id, fields) => binding.doc.held(table, id, fields),
-      rows: binding.doc.rows,
-      batch: binding.doc.batch,
-      step: () => binding.doc.step(),
-      version: binding.doc.version,
-      page: {
-        read: (spec) => this.batch.read({ kind: "page", spec }).then(Batch.page),
-      },
-      plan: binding.doc.plan,
-      filter: binding.doc.filter,
-      count: binding.doc.count,
-      search: binding.doc.search,
-      base: binding.doc.base,
-    };
+    this.doc = binding.doc;
     this.remote = {
       start: (options) => this.startRemote(options),
       close: () => binding.remote.close(),

@@ -108,16 +108,33 @@ impl StoreHost {
         binding::read_store_clock_read(&self.call(&binding::store_clock_read())).map_err(host_error)
     }
 
+    /// The answer to one read of the core.
+    fn read(&self, read: binding::Read<'_>) -> BridgeResult<binding::ReadAnswer> {
+        let answers = binding::read_store_read(&self.call(&binding::store_read(&[read])))
+            .map_err(host_error)?;
+        match answers.into_iter().next() {
+            Some(binding::ReadAnswer::Failed { error }) => Err(host_error(Failure(error))),
+            Some(answer) => Ok(answer),
+            None => Err(host_error(Failure("the core answered no read".to_owned()))),
+        }
+    }
+
     pub(crate) fn body(&self, key: &str) -> BridgeResult<Option<Body>> {
-        let Some(metadata) =
-            binding::read_store_file_read(&self.call(&binding::store_file_read(key)))
-                .map_err(host_error)?
+        let binding::ReadAnswer::File { file } = self.read(binding::Read::File {
+            storage_id: key.to_owned(),
+        })?
         else {
             return Ok(None);
         };
-        let body =
-            binding::read_store_file_body(&self.call(&binding::store_file_body(&metadata.sha256)))
-                .map_err(host_error)?;
+        let Some(metadata) = file else {
+            return Ok(None);
+        };
+        let binding::ReadAnswer::Body { body } = self.read(binding::Read::Body {
+            sha256: metadata.sha256,
+        })?
+        else {
+            return Ok(None);
+        };
         body.map(|body| {
             Ok(Body {
                 content: crate::content_id(body.content)?,

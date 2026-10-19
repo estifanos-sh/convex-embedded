@@ -1,10 +1,7 @@
 import type { RowDecoder } from "./decoder";
 import { RowShape, type Rows } from "./rows";
 
-/** The artifact's call that answers a shape's names. */
-interface ShapeSource {
-  shapeRead(shape: number): string[];
-}
+import type { StoreReads } from "./reads";
 
 /**
  * A store's pages decoded under the shapes they name by id (`Page::shape` in `crates/storage`):
@@ -16,13 +13,13 @@ export class Shapes {
 
   constructor(
     private readonly decoder: RowDecoder,
-    private readonly source: ShapeSource,
+    private readonly source: StoreReads,
   ) {}
 
   decode(shape: number, bytes: Uint8Array): Rows {
     let held = this.#held.get(shape);
     if (held === undefined) {
-      held = new RowShape(this.source.shapeRead(shape));
+      held = new RowShape(this.source.one({ kind: "names", shape }, "names").names);
       this.#held.set(shape, held);
     }
     return this.decoder.decode(held, bytes);

@@ -40,7 +40,7 @@ const WRITE: Record<string, string> = {
   f64: "out.f64(*{0})",
   str: "out.str({0})",
   value: "Value::write({0}, out)",
-  document: "out.raw({0})",
+  document: "out.raw(*{0})",
   bytes: "out.bytes({0})",
   records: "Parts::encode({0}, out)",
 };
@@ -293,9 +293,10 @@ export class Rust {
     const decodes = Rust.arms(
       variants.map(([name, fields]) => [name, this.literal(fields, render)]),
     );
+    const generics = this.generics(shape.name);
     return (
-      `#[derive(Clone, Debug, PartialEq)]\npub enum ${shape.name} {\n${declared}}\n\n` +
-      `impl ${shape.name} {\n` +
+      `#[derive(Clone, Debug, PartialEq)]\npub enum ${shape.name}${generics} {\n${declared}}\n\n` +
+      `impl${generics} ${shape.name}${generics} {\n` +
       Rust.codec(
         `    pub fn encode(&self, out: &mut Writer) {\n        match self {\n${encodes}` +
           "        }\n    }\n",
@@ -414,7 +415,7 @@ export class Rust {
     );
   }
 
-  handler(operation: Operation): string {
+  handler(operation: Operation, trait_: string): string {
     const name = snake(operation.path);
     const reads = operation.args
       .map(([n, e]) => `    let ${this.local(n)} = ${this.parameter(e)[1]};\n`)
@@ -422,7 +423,7 @@ export class Rust {
     const names = operation.args.map(([n]) => this.local(n)).join(", ");
     const head =
       "#[inline(never)]\n" +
-      `fn answer_${name}<H: Handler>(\n` +
+      `fn answer_${name}<H: ${trait_}>(\n` +
       "    handler: &H,\n    input: &mut Reader<'_>,\n) -> Result<Message, Refusal> {\n" +
       `${reads}    input.finish()?;\n`;
     if (Rust.streamed(operation)) {
@@ -451,7 +452,30 @@ export class Rust {
       .join(" | ");
   }
 
-  store(operations: Operation[]): string {
+  /** How each call number is answered: by the store, by the core's reads, or by the core pipe. */
+  modes(): string {
+    const table = this.binding.operations;
+    const arms = [
+      ["store", (op: Operation) => op.mode !== "core" && op.mode !== "read"],
+      ["read", (op: Operation) => op.mode === "read"],
+      ["core", (op: Operation) => op.mode === "core"],
+    ]
+      .map(
+        ([mode, matches]) =>
+          `        ${Rust.numbers(table.flatMap((op, index) => ((matches as (op: Operation) => boolean)(op) ? [index] : [])))}` +
+          ` => Mode::${pascal(mode as string)},\n`,
+      )
+      .join("");
+    return (
+      "/// How the call `op` numbers is answered; `None` when no operation has that number.\n" +
+      "#[must_use]\n" +
+      "pub fn mode(op: u64) -> Option<Mode> {\n    Some(match op {\n" +
+      `${arms}        _ => return None,\n    })\n}\n\n`
+    );
+  }
+
+  /** `trait_`, which answers `operations`, and `function`, which reads a call and answers it. */
+  store(operations: Operation[], trait_: string, function_: string, what: string): string {
     const table = this.binding.operations;
     const methods = operations.map((op) => `    ${this.signature(op)};\n`).join("");
     const arms = operations
@@ -460,22 +484,11 @@ export class Rust {
           `            ${table.indexOf(op)} => answer_${snake(op.path)}(handler, &mut input),\n`,
       )
       .join("");
-    const modes = ["store", "core"]
-      .map(
-        (mode) =>
-          `        ${Rust.numbers(table.flatMap((op, index) => ((op.mode === "core" ? "core" : "store") === mode ? [index] : [])))}` +
-          ` => Mode::${pascal(mode)},\n`,
-      )
-      .join("");
     return (
-      "/// What answers the store calls: one method per operation, its arguments decoded.\n" +
-      `pub trait Handler {\n${methods}}\n\n` +
-      "/// How the call `op` numbers is answered; `None` when no operation has that number.\n" +
-      "#[must_use]\n" +
-      "pub fn mode(op: u64) -> Option<Mode> {\n    Some(match op {\n" +
-      `${modes}        _ => return None,\n    })\n}\n\n` +
-      "/// The reply `handler` gives the store call `request` encodes.\n" +
-      "pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {\n" +
+      `/// What answers the ${what} calls: one method per operation, its arguments decoded.\n` +
+      `pub trait ${trait_} {\n${methods}}\n\n` +
+      `/// The reply \`handler\` gives the ${what} call \`request\` encodes.\n` +
+      `pub fn ${function_}<H: ${trait_}>(handler: &H, request: &[u8]) -> Message {\n` +
       "    let mut input = Reader::new(request);\n" +
       "    let answered = match input.u64() {\n" +
       "        Err(refusal) => Err(refusal),\n" +
@@ -483,7 +496,7 @@ export class Rust {
       `${arms}            _ => Err(Refusal::operation()),\n` +
       "        },\n    };\n" +
       "    answered.unwrap_or_else(|refusal| Reply::refused(refusal).into())\n}\n\n" +
-      operations.map((op) => this.handler(op)).join("")
+      operations.map((op) => this.handler(op, trait_)).join("")
     );
   }
 
@@ -539,10 +552,10 @@ export class Rust {
 
   /** A host argument's type: a scalar by value, anything else borrowed. */
   argument(expression: Expression): string {
-    if (Rust.copied(expression)) return this.type(expression);
+    if (Rust.copied(expression)) return this.type(expression, "'_");
     if (expression.kind === "scalar") return expression.name === "bytes" ? "&[u8]" : "&str";
-    if (expression.kind === "list") return `&[${this.type(expression.wrapped)}]`;
-    return `&${this.type(expression)}`;
+    if (expression.kind === "list") return `&[${this.type(expression.wrapped, "'_")}]`;
+    return `&${this.type(expression, "'_")}`;
   }
 
   helpers(operations: Operation[]): string {
@@ -577,17 +590,11 @@ export class Rust {
 
   source(): string {
     const binding = this.binding;
-    const store = binding.operations.filter((op) => op.mode !== "core");
+    const store = binding.operations.filter((op) => op.mode !== "core" && op.mode !== "read");
+    const reading = binding.operations.filter((op) => op.mode === "read");
     const core = binding.operations.filter((op) => op.mode === "core");
     const native = binding.operations.filter((op) =>
-      [
-        "clock.read",
-        "file.read",
-        "file.body",
-        "file.append",
-        "transfer.chunk",
-        "transfer.append",
-      ].includes(op.path),
+      ["clock.read", "read", "file.append", "transfer.chunk", "transfer.append"].includes(op.path),
     );
     const read = binding.reached([
       ...binding.inputs,
@@ -595,6 +602,7 @@ export class Rust {
       ...native.flatMap((op) => (op.returns === undefined ? [] : [op.returns])),
     ]);
     const written = binding.reached([
+      ...native.flatMap((op) => op.args.map(([, e]) => e)),
       ...binding.effects,
       ...(binding.core.input === undefined ? [] : [binding.core.input]),
     ]);
@@ -607,7 +615,8 @@ export class Rust {
       "use crate::FRAME;\n" +
       "use crate::{Failure, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
-      `${this.store(store)}\n${this.corePort(core)}\n${this.helpers(native)}`
+      `${this.modes()}${this.store(store, "Handler", "answer", "store")}` +
+      `${this.store(reading, "Readings", "answer_reads", "core's read")}\n${this.corePort(core)}\n${this.helpers(native)}`
     );
   }
 }

@@ -232,6 +232,11 @@ impl Driver {
         self.engine.steps()
     }
 
+    /// What reads cost the engine so far.
+    pub(crate) fn counters(&self) -> lsm::Counters {
+        self.engine.counters()
+    }
+
     pub(crate) fn generation(&self) -> i64 {
         self.generation.load(Ordering::Acquire)
     }

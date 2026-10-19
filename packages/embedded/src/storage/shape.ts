@@ -523,12 +523,12 @@ export function decodeTick(tick: Call.Tick): RemoteTick {
   };
 }
 
-export function encodeDocRead(read: DocRead): Call.DocReadRequest {
+export function encodeDocRead(read: DocRead): Call.Read {
   switch (read.kind) {
     case "doc":
       return read.merge === undefined
-        ? { kind: "doc", table: read.table, id: read.id }
-        : { kind: "doc", table: read.table, id: read.id, merge: [...read.merge] };
+        ? { kind: "doc", table: read.table, ids: [read.id] }
+        : { kind: "doc", table: read.table, ids: [read.id], merge: [...read.merge] };
     case "page":
       return { kind: "page", spec: encodeSpec(read.spec) };
     case "version":
@@ -536,20 +536,26 @@ export function encodeDocRead(read: DocRead): Call.DocReadRequest {
   }
 }
 
+/** What each read of `requests` answered, in order; a read that failed answers its error. */
 export function decodeDocAnswers(
   rows: Shapes,
-  answers: readonly Call.DocReadAnswer[],
+  answers: readonly Call.ReadAnswer[],
+  requests: readonly DocRead[],
 ): DocAnswer[] {
-  return answers.map((answer): DocAnswer => {
-    switch (answer.kind) {
-      case "doc":
-        return { kind: "doc", doc: decodeRow(rows, answer.doc) };
-      case "page":
-        return { kind: "page", page: decodePage(rows, answer.page) };
-      case "version":
-        return { kind: "version", version: answer.version };
-      case "error":
-        return { kind: "error", error: storageError(answer.error) };
-    }
+  return requests.map((request, index): DocAnswer => {
+    const answer = answers[index];
+    if (answer?.kind === "failed") return { kind: "error", error: storageError(answer.error) };
+    if (request.kind === "doc" && answer?.kind === "page")
+      return { kind: "doc", doc: decodeRows(rows, answer.page, [request.id])[0] };
+    if (request.kind === "page" && answer?.kind === "page")
+      return { kind: "page", page: decodePage(rows, answer.page) };
+    if (request.kind === "version" && answer?.kind === "number")
+      return { kind: "version", version: answer.value };
+    return {
+      kind: "error",
+      error: new EmbeddedInvariantError(
+        `the core answered a ${answer?.kind} for a ${request.kind} read`,
+      ),
+    };
   });
 }

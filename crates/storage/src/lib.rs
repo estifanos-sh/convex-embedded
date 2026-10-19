@@ -25,21 +25,21 @@ pub use fields::{Authored, Disclosed, Fed, Field, Kinds, Pinned, Replica};
 /// what one maintenance step of the engine does.
 pub use lsm::STEP;
 pub use store::views::fields::Fields;
-pub use store::views::file::CHUNK_ROOM;
+pub use store::views::file::{FileBody, CHUNK_ROOM};
 pub use store::walk;
 pub use store::{EmbeddedStore, FieldAt, MaintenanceStep, MaintenanceWake, Samples};
 pub use types::push;
 pub use types::{
     AuthoritativeApplyResult, AuthoritativeRow, Bound, Budget, ColValue, ColumnDef, CommitOptions,
-    CommitResult, CountSpec, DeleteIn, Digest, Disposition, DocAnswer, DocRead, DocWrite,
-    DocumentSize, FieldWrite, FileMetadata, FileStoreInput, HeldRow, HostedFile, IdMapping,
-    IdMappingContent, IndexDef, JobCompletion, Lease, MergeFieldDef, MergeFieldKind,
-    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
-    OriginCursor, OriginPage, Page, PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer,
-    QueuePolicy, QueuePolicyState, QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile,
-    RemoteHeldPage, RemoteIdMapping, RemoteMember, RemotePageAttempt, RemotePageAttemptResolution,
-    RemotePageReceipt, RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping,
-    RemoteRowTarget, RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
+    CommitResult, CountSpec, DeleteIn, Digest, Disposition, DocWrite, DocumentSize, FieldWrite,
+    FileMetadata, FileStoreInput, HeldRow, HostedFile, IdMapping, IdMappingContent, IndexDef,
+    JobCompletion, Lease, MergeFieldDef, MergeFieldKind, MigrationCandidate, MigrationStep,
+    MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Page,
+    PageLimits, PendingDownload, PendingUpload, Plan, PlanAnswer, QueuePolicy, QueuePolicyState,
+    QueuedPush, ReadSpec, Refusal, Rejection, RemoteFile, RemoteHeldPage, RemoteIdMapping,
+    RemoteMember, RemotePageAttempt, RemotePageAttemptResolution, RemotePageReceipt,
+    RemotePageWrite, RemotePageWriteResult, RemoteRevisionMapping, RemoteRowTarget,
+    RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
     RemoteSettlementWriteResult, ResultEntry, ResultField, ResultRow, ResultSince,
     RetainedRevision, Row, RowChange, RowChangeOp, RowHead, RowKey, RunCall, RunChange, RunEffects,
     RunFinish, RunFinished, RunPush, RunRoom, RunRow, RunStart, RunStarted, RunWrite, RunWritten,

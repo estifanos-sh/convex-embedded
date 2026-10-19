@@ -47,12 +47,12 @@ page that arrives costs that page, never the whole list; a read costs the result
 A result holds a collaborative value by reference: any value of it equal to a collaborative value
 the run read at seq S, or to a member of one, is answered as where it stands in the result and the
 field and seq it names (`resultFields`), never its bytes, which the field's feed already carries;
-the device reads it from its own field store at exactly S (`field.read`, the canonical version
+the device reads it from its own field store at exactly S (`Read::Field`, the canonical version
 without its pending records), and its watch loads until the field reaches S, so the answer is still
 the deployment's copy at its snapshot. A device's own write reads back at once, online and offline,
 as a Convex optimistic update does: a watch whose run read a field holding a record of this replica
 the deployment has not placed back answers from its local evaluation, as it does for a plain field
-its pending write changed (`field.ahead`, read for every field the run read in one call).
+its pending write changed (`Read::Ahead`, read for every field the run read in one `read` call).
 
 A page answers from its rows and each collaborative field's head ("App tables and the component"),
 read with the rows' collaborative values in one call a read batch: the lineage id of a row a replica

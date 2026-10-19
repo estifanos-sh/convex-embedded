@@ -16,3 +16,7 @@ deployment a hosted read reads a text's view pages at the head and any other kin
 from its rope ("App tables and the component"), and a mutation's run its `B` ("Fields"). A rich
 text's marks are a view tree of runs beside its text's, so a read of one renders the runs it
 returns and no mark history.
+
+The engine and the core count what reads cost as plain integers, read by `Read::Counts`: lookups and
+scans asked of the engine, entries scans stepped onto, segment blocks found cached and blocks decoded
+from files, and the reads, pages and page bytes the core answered. Counts are reported, never gated.

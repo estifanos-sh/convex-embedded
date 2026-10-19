@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::segment::Block;
@@ -14,6 +15,8 @@ use crate::segment::Block;
 pub(crate) struct Cache {
     budget: usize,
     state: Mutex<Held>,
+    hits: AtomicU64,
+    misses: AtomicU64,
 }
 
 struct Entry {
@@ -96,14 +99,37 @@ impl Cache {
         Self {
             budget,
             state: Mutex::default(),
+            hits: AtomicU64::new(0),
+            misses: AtomicU64::new(0),
         }
     }
 
+    /// The block, if cached, counted as a hit.
     pub(crate) fn read(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
+        let block = self.peek(segment, block)?;
+        self.hits.fetch_add(1, Ordering::Relaxed);
+        Some(block)
+    }
+
+    /// The block, if cached, without counting a hit: a look at what a read need not fetch.
+    pub(crate) fn peek(&self, segment: u64, block: usize) -> Option<Arc<Block>> {
         let mut held = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let entry = held.entry((segment, block))?;
         entry.referenced = true;
         Some(Arc::clone(&entry.block))
+    }
+
+    /// Counts a block a read decoded from its file.
+    pub(crate) fn missed(&self) {
+        self.misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The blocks reads found cached and the blocks they decoded from files.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        (
+            self.hits.load(Ordering::Relaxed),
+            self.misses.load(Ordering::Relaxed),
+        )
     }
 
     /// Whether any block of `segment` is cached.

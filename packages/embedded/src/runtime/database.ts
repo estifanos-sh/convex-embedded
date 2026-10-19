@@ -13,7 +13,6 @@ import type { StoreSchema, StoredDoc, TableDef } from "../storage/types";
 import { record } from "../lib/record";
 import type { Disclosure } from "../schema/disclosure";
 import type { Meter } from "./meter";
-import { Points } from "./points";
 import { Query, type QueryOverlay, type ReadTracker, typed } from "./query";
 import { assertNoSystemFieldConflict, type Ids, known, hosted, localized, owner } from "./doc";
 import type { Shim } from "../device/shim";
@@ -63,7 +62,6 @@ export type Aliases = Pick<Shim, "alias">;
 /** `ctx.db` for a query: reads through the store, recording each read with the tracker. */
 export class Reader<DM extends GenericDataModel> implements GenericDatabaseReader<DM> {
   private readonly bases = new Map<string, Promise<StoredDoc | undefined>>();
-  private readonly points: Points;
 
   constructor(
     protected readonly store: StoreBinding,
@@ -72,12 +70,17 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     protected readonly view: StoreView = "replicated",
     protected readonly disclosure?: Disclosure,
     protected readonly meter?: Meter,
-  ) {
-    this.points = new Points(
-      store,
-      (table, docs) => this.holding(table, docs),
-      disclosure !== undefined,
-    );
+  ) {}
+
+  /** The row of `table` that `id` names with the collaborative `fields` built; a handler's own read builds them `early`. */
+  private async point(
+    table: string,
+    id: string,
+    fields: readonly string[] | undefined,
+  ): Promise<StoredDoc | undefined> {
+    const doc = await this.store.doc.point.read(table, id, fields, this.disclosure !== undefined);
+    this.holding(table, [doc]);
+    return doc;
   }
 
   /** The rows one point read answered, asked of the store at once which fields each holds. */
@@ -211,7 +214,7 @@ export class Reader<DM extends GenericDataModel> implements GenericDatabaseReade
     const key = `${def.name}${SEP}${id}${selected === undefined ? "" : `${SEP}${selected.join(SEP)}`}`;
     let base = this.bases.get(key);
     if (base === undefined) {
-      base = this.points.read(def.name, id, selected);
+      base = this.point(def.name, id, selected);
       this.bases.set(key, base);
       // A read that fails is not kept: the next read of the row asks the store again.
       base.catch(() => this.bases.delete(key));
