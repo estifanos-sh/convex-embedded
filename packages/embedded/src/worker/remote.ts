@@ -251,7 +251,6 @@ export class WorkerRemote {
     // The holder re-claiming keeps the session at the higher of its standings.
     if (attached.post === post && this.standing !== undefined) {
       if (RANKS[standing] > RANKS[this.standing]) this.standing = standing;
-      if (!this.held) return true;
     } else if (this.standing !== undefined && RANKS[standing] < RANKS[this.standing]) {
       return false;
     } else {
@@ -502,15 +501,14 @@ export class WorkerRemote {
       if (!pending) return;
       this.authPending?.delete(request.authRequestId);
       if (request.replaced) {
-        // The page replaced the provider this session authenticates with: the session never
-        // takes another's token, and replication starts again under the new one.
+        // The session never takes another provider's token; the page's next claim, which names
+        // the provider installed now, starts it again under that one.
         pending.reject(
           new EmbeddedError(
             "EMBEDDED_REPLICATION",
             "Remote replication auth provider was replaced.",
           ),
         );
-        void this.reset();
         return;
       }
       if (request.error) pending.reject(deserializeError(request.error));

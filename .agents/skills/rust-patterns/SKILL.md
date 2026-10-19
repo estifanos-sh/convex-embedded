@@ -67,7 +67,7 @@ erases its arguments and calls one `#[inline(never)]` body.
 **Canonical: `crates/remote/src/store.rs`:**
 
 ```rust
-impl Fenced {
+impl dyn RemoteStore + Send {
     #[inline(never)]
     fn run_erased(&self, write: bool, work: Work) -> Result<Erased, StorageError> { ... }
 
