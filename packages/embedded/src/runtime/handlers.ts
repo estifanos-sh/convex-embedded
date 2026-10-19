@@ -1,5 +1,6 @@
 import type { StoreBinding } from "../storage/binding";
 import type { Stand } from "../storage/call";
+import type { Grant } from "../storage/types";
 import type {
   RemoteIdentity,
   ScheduledFunctionKind,
@@ -53,6 +54,7 @@ export class Handlers implements Runner {
   private readonly jobs: Jobs;
   private readonly wakes = new Signal<void>(undefined);
   private readonly partitions = new Signal<string>("");
+  private readonly entered: () => void;
 
   constructor(
     modules: ModuleMap,
@@ -69,11 +71,12 @@ export class Handlers implements Runner {
     this.changes = this.watches.changes;
     const rows = new Rows(core, this.watches);
     this.rows = {
-      read: (table, cursor, { auth, signal } = {}) =>
-        core.store.calls.shared(core.stand(auth), () => rows.read(table, cursor), signal),
-      write: (table, id, fields, { auth } = {}) => rows.write(table, id, fields, core.stand(auth)),
-      delete: (table, id, { auth } = {}) => rows.delete(table, id, core.stand(auth)),
-      clear: ({ auth } = {}) => rows.clear(core.stand(auth)),
+      read: (table, cursor, { provider, signal } = {}) =>
+        core.store.calls.shared(core.stand(provider), () => rows.read(table, cursor), signal),
+      write: (table, id, fields, { provider } = {}) =>
+        rows.write(table, id, fields, core.stand(provider)),
+      delete: (table, id, { provider } = {}) => rows.delete(table, id, core.stand(provider)),
+      clear: ({ provider } = {}) => rows.clear(core.stand(provider)),
     };
     this.schema = { read: async () => [...core.scope.schema.values()] };
     this.mutations = new Mutations(core, {
@@ -87,19 +90,25 @@ export class Handlers implements Runner {
     const calls = this.calls(core.scope, { allowInternal: true, auth: null });
     this.jobs = new Jobs(core, calls);
     this.partitions.subscribe(() => core.ids.renew());
-    void core.store.calls.exclusive(ANY, () => this.enter());
+    this.entered = core.store.calls.entered((key) => {
+      this.enter(key);
+      this.partitions.write(key);
+    });
+    void core.store.calls.exclusive(ANY, async () => {
+      this.enter((await this.partition().read()).identityKey);
+    });
   }
 
-  /** Tells the core where the store stands and reruns every watch against it. */
-  private async enter(): Promise<void> {
-    const { identity, identityKey } = await this.partition().read();
-    if (identityKey !== this.core.partition) this.leave(identityKey);
-    await this.core.store.calls.enter(identityKey, identity?.tokenIdentifier);
-    this.watches.admit();
-    this.invalidate(
-      this.storeSchema.tables.map((table) => table.name),
-      "local",
-    );
+  /**
+   * The store stands in partition `key`: what the runtime scoped to the partition it left is let
+   * go, and every watch, which the core runs again, reads against this one.
+   */
+  private enter(key: string): void {
+    if (key !== this.core.partition) this.leave(key);
+    this.watches.entered();
+    const tables = this.storeSchema.tables.map((table) => table.name);
+    this.core.trace.change("local", tables);
+    this.watches.announce(Change.wholesale(tables), "local");
   }
 
   /**
@@ -125,13 +134,8 @@ export class Handlers implements Runner {
 
   readonly identity: Runner["identity"] = {
     read: () => this.partition().read(),
-    write: (identityKey) =>
-      this.core.store.calls.exclusive(ANY, async () => {
-        const left = (await this.partition().read())?.identityKey;
-        await this.partition().write(identityKey);
-        await this.enter();
-        if (left !== identityKey) this.partitions.write(identityKey);
-      }),
+    install: async (provider, source, replaces, hosted) =>
+      this.partition().install(provider, source, replaces, hosted),
   };
 
   readonly remote: NonNullable<Runner["remote"]> = {
@@ -151,20 +155,12 @@ export class Handlers implements Runner {
 
   close(): void {
     this.jobs.stop();
+    this.entered();
     this.watches.close();
   }
 
   private negotiate(): Promise<RemoteIdentity> {
-    return this.core.store.calls.exclusive(ANY, async () => {
-      const left = (await this.store.identity.read()).identityKey;
-      const accepted = await this.store.remote.identity();
-      const entered = (await this.store.identity.read()).identityKey;
-      if (entered !== undefined && entered !== left) {
-        await this.enter();
-        this.partitions.write(entered);
-      }
-      return accepted;
-    });
+    return this.store.remote.identity();
   }
 
   /** A route maps ids beside every other call: one whose mapping spanned a move routes again. */
@@ -175,7 +171,7 @@ export class Handlers implements Runner {
     options: RunOptions = {},
   ): Promise<RunnerRoute> {
     return this.core.store.calls.shared(
-      this.core.stand(options.auth),
+      this.core.stand(options.provider),
       () => this.place(ref, args, kind),
       options.signal,
     );
@@ -234,8 +230,9 @@ export class Handlers implements Runner {
   /** A query runs beside every other call: one whose run spanned a move runs again. */
   query(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
     return this.core.store.calls.shared(
-      this.core.stand(options.auth),
-      () => this.queries.run(ref, args, { ...options, argsChecked: true }),
+      this.core.stand(options.provider),
+      ({ identity }) =>
+        this.queries.run(ref, args, { ...options, auth: identity, argsChecked: true }),
       options.signal,
     );
   }
@@ -245,8 +242,10 @@ export class Handlers implements Runner {
     args = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    const result = await this.core.store.calls.exclusive(this.core.stand(options.auth), () =>
-      this.mutations.run(ref, args, { ...options, argsChecked: true }),
+    const result = await this.core.store.calls.exclusive(
+      this.core.stand(options.provider),
+      ({ identity }) =>
+        this.mutations.run(ref, args, { ...options, auth: identity, argsChecked: true }),
     );
     // A write resolves only once every watch it changed has answered at or after it.
     await this.watches.fresh();
@@ -254,14 +253,21 @@ export class Handlers implements Runner {
   }
 
   async action(ref: FunctionReference, args = {}, options: RunOptions = {}): Promise<unknown> {
-    const stand = this.core.stand(options.auth);
-    do await this.core.store.calls.wait(stand, options.signal);
-    while (!this.core.store.calls.serves(stand));
-    return this.act(ref, args, this.core.scope, { ...options, partition: this.core.partition });
+    const stand = this.core.stand(options.provider);
+    let stood: Grant & { serves: boolean };
+    do {
+      await this.core.store.calls.wait(stand, options.signal);
+      stood = this.core.store.calls.stood(stand);
+    } while (!stood.serves);
+    return this.act(ref, args, this.core.scope, {
+      ...options,
+      auth: stood.identity,
+      partition: this.core.partition,
+    });
   }
 
   async upload(url: string, blob: Blob, options: RunOptions = {}): Promise<{ storageId: string }> {
-    const stored = await this.core.store.calls.exclusive(this.core.stand(options.auth), () =>
+    const stored = await this.core.store.calls.exclusive(this.core.stand(options.provider), () =>
       new FileWriter(this.core)._handleUpload(url, blob, blob.type),
     );
     this.watches.invalidate(Change.wholesale(STORAGE_TABLES));

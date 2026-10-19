@@ -83,8 +83,8 @@ impl Schedule {
 
     /// What was read of the schedule is the partition left's once the store stands in another.
     fn sync(&mut self, calls: &Calls) {
-        if self.seen.as_deref() != calls.partition() {
-            self.seen = calls.partition().map(str::to_owned);
+        if self.seen.as_deref() != Some(calls.partition()) {
+            self.seen = Some(calls.partition().to_owned());
             self.next = Next::Stale;
         }
     }
@@ -119,9 +119,10 @@ impl Schedule {
                 }
             }
         }
-        let (Some(local), None, Some(key)) = (self.local, &self.leased, calls.partition()) else {
+        let (Some(local), None) = (self.local, &self.leased) else {
             return Ok(());
         };
+        let key = calls.partition();
         let Some(due) = self.due(store, local)? else {
             return Ok(());
         };
@@ -155,9 +156,8 @@ impl Schedule {
         &mut self,
         now: Time,
         store: &EmbeddedStore,
-        calls: &Calls,
     ) -> Result<Option<f64>, StorageError> {
-        let (Some(local), None, Some(_)) = (self.local, &self.leased, calls.partition()) else {
+        let (Some(local), None) = (self.local, &self.leased) else {
             return Ok(None);
         };
         Ok(self

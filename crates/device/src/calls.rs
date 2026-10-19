@@ -2,18 +2,36 @@
 //! they do (sans-IO §2.2, lane P4a). Their handlers run on the host until lane Q moves them into
 //! the core; the core decides when a call may begin and the host ends it. An exclusive call (a
 //! write, or anything that moves the store) runs alone, in the order it arrived; a shared one (a
-//! query) runs beside every other. A call that needs the store in a partition waits for the host
-//! to enter it, so a call never runs against the identity it was not made as.
+//! query) runs beside every other. A call made as a token provider waits until the core admits
+//! the identity that provider names, so a call never runs against an identity it was not made as.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use binding::{CoreAnswer, CoreInput, Stand};
+use value::Value;
 
 use crate::outbox::Outbox;
 
-struct Standing {
-    key: String,
-    token: Option<String>,
+/// Where the store stands: the partition it holds, and the identity that partition was accepted for.
+pub(crate) struct Standing {
+    pub(crate) key: String,
+    pub(crate) identity: Option<Value>,
+}
+
+/// Whether the identity a token provider names is admitted: its calls wait for it, run, or are
+/// refused offline.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gate {
+    Waiting,
+    Admitted,
+    Offline,
+}
+
+enum Verdict {
+    Serve,
+    Wait,
+    Left,
+    Offline,
 }
 
 struct Waiting {
@@ -22,13 +40,13 @@ struct Waiting {
     stand: Stand,
 }
 
-#[derive(Default)]
 pub(crate) struct Calls {
-    stands: Option<Standing>,
+    stands: Standing,
     /// How many times the store has moved to another partition: a shared call that spans a move
     /// read two partitions and runs again.
     moves: u32,
-    /// Calls whose partition the store is not in, until the host enters it.
+    gates: BTreeMap<u32, Gate>,
+    /// Calls whose provider's identity is not admitted yet.
     blocked: Vec<Waiting>,
     /// Exclusive calls whose partition holds, in arrival order, for the one running.
     queued: VecDeque<Waiting>,
@@ -37,6 +55,18 @@ pub(crate) struct Calls {
 }
 
 impl Calls {
+    pub(crate) const fn new(stands: Standing) -> Self {
+        Self {
+            stands,
+            moves: 0,
+            gates: BTreeMap::new(),
+            blocked: Vec::new(),
+            queued: VecDeque::new(),
+            exclusive: None,
+            shared: BTreeSet::new(),
+        }
+    }
+
     /// Takes one of the host's inputs that concerns the calls; any other is not theirs. A call
     /// after the store began to close is refused: what the application asked before it still runs.
     pub(crate) fn take(&mut self, input: CoreInput, open: bool, outbox: &mut Outbox) {
@@ -76,10 +106,6 @@ impl Calls {
                     self.blocked.remove(at);
                 }
             }
-            CoreInput::Enter { call, key, token } => {
-                self.enter(key, token, outbox);
-                outbox.settle(call, CoreAnswer::Done);
-            }
             _ => {}
         }
     }
@@ -91,13 +117,14 @@ impl Calls {
             let Some(waiting) = self.queued.pop_front() else {
                 break;
             };
-            if self.serves(&waiting.stand) {
-                self.exclusive = Some(waiting.call);
-                outbox.settle(waiting.call, self.granted());
-            } else if matches!(waiting.stand, Stand::Partition { .. }) {
-                outbox.settle(waiting.call, CoreAnswer::Left);
-            } else {
-                self.blocked.push(waiting);
+            match self.verdict(&waiting.stand) {
+                Verdict::Serve => {
+                    self.exclusive = Some(waiting.call);
+                    outbox.settle(waiting.call, self.granted());
+                }
+                Verdict::Wait => self.blocked.push(waiting),
+                Verdict::Left => outbox.settle(waiting.call, CoreAnswer::Left),
+                Verdict::Offline => outbox.settle(waiting.call, offline()),
             }
         }
         if !open && self.exclusive.is_none() && self.queued.is_empty() {
@@ -117,64 +144,111 @@ impl Calls {
         self.exclusive.is_none()
     }
 
-    /// The partition the store stands in, once the host entered one.
-    pub(crate) fn partition(&self) -> Option<&str> {
-        self.stands.as_ref().map(|standing| standing.key.as_str())
+    /// The partition the store stands in.
+    pub(crate) fn partition(&self) -> &str {
+        self.stands.key.as_str()
+    }
+
+    /// Lets go of every call: the core is freed without them.
+    pub(crate) fn clear(&mut self) {
+        self.blocked.clear();
+        self.queued.clear();
+        self.exclusive = None;
+        self.shared.clear();
+    }
+
+    /// Whether an exclusive call is granted and not yet done: nothing may move the store under it.
+    pub(crate) const fn exclusive_busy(&self) -> bool {
+        self.exclusive.is_some()
     }
 
     pub(crate) fn serves(&self, stand: &Stand) -> bool {
-        match stand {
-            Stand::Any => true,
-            Stand::Identity { token } => self
-                .stands
-                .as_ref()
-                .is_some_and(|standing| standing.token == *token),
-            Stand::Partition { key } => self
-                .stands
-                .as_ref()
-                .is_some_and(|standing| standing.key == *key),
-        }
-    }
-
-    /// The partition the store stands in, once the host entered one.
-    pub(crate) fn key(&self) -> Option<&str> {
-        self.stands.as_ref().map(|standing| standing.key.as_str())
+        matches!(self.verdict(stand), Verdict::Serve)
     }
 
     pub(crate) const fn moves(&self) -> u32 {
         self.moves
     }
 
+    pub(crate) const fn standing(&self) -> &Standing {
+        &self.stands
+    }
+
+    /// The identity the store stands in, as the partition it holds was accepted for.
+    pub(crate) fn identity(&self) -> Option<Value> {
+        self.stands.identity.clone()
+    }
+
+    /// The store stands in `stands`; whether that is another partition than it stood in.
+    pub(crate) fn stood(&mut self, stands: Standing) -> bool {
+        let moved = self.stands.key != stands.key;
+        if moved {
+            self.moves = self.moves.wrapping_add(1);
+        }
+        self.stands = stands;
+        moved
+    }
+
+    /// Sets whether `provider`'s identity is admitted, and lets the calls waiting on it begin or
+    /// be refused.
+    pub(crate) fn gate(&mut self, provider: u32, gate: Gate, outbox: &mut Outbox) {
+        self.gates.insert(provider, gate);
+        if gate == Gate::Waiting {
+            return;
+        }
+        for waiting in std::mem::take(&mut self.blocked) {
+            self.arrive(waiting, outbox);
+        }
+    }
+
+    /// `old` is replaced by `new`: what waited on one waits on the other.
+    pub(crate) fn replace(&mut self, old: u32, new: u32) {
+        self.gates.remove(&old);
+        for waiting in self.blocked.iter_mut().chain(self.queued.iter_mut()) {
+            if let Stand::Provider { provider } = &mut waiting.stand {
+                if *provider == old {
+                    *provider = new;
+                }
+            }
+        }
+    }
+
+    fn verdict(&self, stand: &Stand) -> Verdict {
+        match stand {
+            Stand::Any => Verdict::Serve,
+            Stand::Provider { provider } => match self.gates.get(provider) {
+                Some(Gate::Admitted) => Verdict::Serve,
+                Some(Gate::Waiting) => Verdict::Wait,
+                Some(Gate::Offline) => Verdict::Offline,
+                None => Verdict::Left,
+            },
+            Stand::Partition { key } => {
+                if self.stands.key == *key {
+                    Verdict::Serve
+                } else {
+                    Verdict::Left
+                }
+            }
+        }
+    }
+
     fn granted(&self) -> CoreAnswer {
-        CoreAnswer::Granted { moves: self.moves }
+        CoreAnswer::Granted {
+            moves: self.moves,
+            identity: self.identity(),
+        }
     }
 
     fn arrive(&mut self, waiting: Waiting, outbox: &mut Outbox) {
-        if !self.serves(&waiting.stand) {
-            if matches!(waiting.stand, Stand::Partition { .. }) {
-                outbox.settle(waiting.call, CoreAnswer::Left);
-            } else {
-                self.blocked.push(waiting);
+        match self.verdict(&waiting.stand) {
+            Verdict::Serve if waiting.exclusive => self.queued.push_back(waiting),
+            Verdict::Serve => {
+                self.shared.insert(waiting.call);
+                outbox.settle(waiting.call, self.granted());
             }
-        } else if waiting.exclusive {
-            self.queued.push_back(waiting);
-        } else {
-            self.shared.insert(waiting.call);
-            outbox.settle(waiting.call, self.granted());
-        }
-    }
-
-    fn enter(&mut self, key: String, token: Option<String>, outbox: &mut Outbox) {
-        if self
-            .stands
-            .as_ref()
-            .is_some_and(|standing| standing.key != key)
-        {
-            self.moves = self.moves.wrapping_add(1);
-        }
-        self.stands = Some(Standing { key, token });
-        for waiting in std::mem::take(&mut self.blocked) {
-            self.arrive(waiting, outbox);
+            Verdict::Wait => self.blocked.push(waiting),
+            Verdict::Left => outbox.settle(waiting.call, CoreAnswer::Left),
+            Verdict::Offline => outbox.settle(waiting.call, offline()),
         }
     }
 }
@@ -183,4 +257,15 @@ impl Calls {
 #[inline(never)]
 fn ended() -> CoreAnswer {
     crate::failed(&binding::Failure::from(storage::StorageError::Ended))
+}
+
+/// A call made as a provider naming an identity this device has not accepted, with no deployment
+/// configured to accept it, is refused as any work that needs the deployment is.
+#[cold]
+#[inline(never)]
+pub(crate) fn offline() -> CoreAnswer {
+    crate::failed(&binding::Failure(
+        "[convex-embedded:EMBEDDED_OFFLINE] The token provider names an identity this device has not accepted, and no deployment is configured to accept it."
+            .to_owned(),
+    ))
 }

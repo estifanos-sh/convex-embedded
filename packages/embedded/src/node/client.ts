@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { EmbeddedAuthState, EmbeddedClient } from "../runtime/client";
+import { EmbeddedClient } from "../runtime/client";
 import type { OpenTelemetry } from "../runtime/otel";
 import { Application } from "./application";
 import type { ThreadData } from "./host";
@@ -40,7 +40,6 @@ export interface ConvexEmbeddedClientOptions {
  */
 export class ThreadClient extends EmbeddedClient {
   constructor(options: ConvexEmbeddedClientOptions, entry: URL) {
-    const authState = new EmbeddedAuthState();
     const remote = options.url === undefined ? undefined : { url: options.url };
     const { application, path } = options;
     const href = (
@@ -52,19 +51,15 @@ export class ThreadClient extends EmbeddedClient {
     ).href;
     const data: ThreadData = { application: href, path };
     super({
-      authState,
       hosted: remote,
       otel: options.otel,
-      runner: new ThreadRunner(
-        {
-          application: () => Application.open(href),
-          entry,
-          path,
-          remote,
-          start: () => ({ data }),
-        },
-        remote === undefined ? undefined : authState,
-      ),
+      runner: new ThreadRunner({
+        application: () => Application.open(href),
+        entry,
+        path,
+        remote,
+        start: () => ({ data }),
+      }),
     });
   }
 }

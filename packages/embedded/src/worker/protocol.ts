@@ -1,5 +1,4 @@
 import { Failure } from "../runtime/failure";
-import type { UserIdentity } from "convex/server";
 import { ConvexError, type Value as ConvexValue } from "convex/values";
 
 import {
@@ -58,7 +57,6 @@ export interface RuntimeIdentity {
 }
 
 export interface RemoteInit {
-  authFetchToken: boolean;
   convexClientHeader?: string;
   moduleGraphHash: string;
   contractId: string;
@@ -91,10 +89,11 @@ export type WorkerRequest =
   | { args: unknown[]; id: number; op: "call"; path: RunnerPath }
   | {
       args: Record<string, unknown>;
-      auth?: UserIdentity | null;
       id: number;
       name: string;
       op: "watch.open";
+      /** The token provider the page made the watch as, in the page's numbers. */
+      provider?: number;
       watchId: number;
     }
   | { id: number; op: "watch.close"; watchId: number }
@@ -105,11 +104,24 @@ export type WorkerRequest =
       error?: SerializedError;
       id: number;
       op: "auth";
-      /** The page's token provider the token came from, counted by its auth state. */
+      /** The page's token provider the token came from, in the page's numbers. */
       provider?: number;
       /** Set when the session is bound to a provider the page has since replaced. */
       replaced?: true;
       token?: string | null;
+    }
+  /**
+   * The page installed the token provider it numbered `provider`, which replaces `replaces`;
+   * `source` when the page answers its token requests, `hosted` when a deployment can accept the
+   * identity it names.
+   */
+  | {
+      hosted: boolean;
+      id: number;
+      op: "install";
+      provider: number;
+      replaces?: number;
+      source: boolean;
     }
   /** `compiling`: the page compiles the artifact's module and posts it in a `program` frame. */
   | { compiling?: true; id: number; op: "owner" }
@@ -128,12 +140,12 @@ export type WorkerResponse =
   | { error: SerializedError; op: "watch.error"; watchId: number }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
-  /** The store moved to the identity partition `key`; every page judges whether it still runs. */
-  | { key: string; op: "partition" }
   /** `runner` holds the replication session of `leader`'s term; none until a page claims it. */
   | { leader: string; op: "owner"; runner?: string }
-  /** `provider`: the token provider the session is bound to, once its first token bound it. */
+  /** The core reads the token of the page's provider `provider`. */
   | { authRequestId: number; forceRefreshToken: boolean; op: "auth"; provider: number }
+  /** The provider's `onChange`: whether it names an identity, once. */
+  | { authenticated: boolean; op: "identity"; provider: number }
   /** The worker holds its own lock from now until it dies; the page watches it for that death. */
   | { op: "leased" }
   | { error: SerializedError; op: "terminal" };

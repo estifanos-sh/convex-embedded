@@ -1,5 +1,5 @@
 import { failed } from "../runtime/connection";
-import type { ConvexEmbeddedRemoteOptions, EmbeddedAuthState } from "../runtime/client";
+import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
 import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
 import { randomId } from "../lib/random";
 import { storageOwnerLockName, workerName } from "./coordinator/protocol";
@@ -82,11 +82,8 @@ export class WorkerRunner extends PortRunner<Link> {
   private compiled: Promise<Program | undefined> | undefined;
   private readonly global: BrowserGlobal = globalThis;
 
-  constructor(
-    private readonly init: WorkerRunnerInit,
-    auth?: EmbeddedAuthState,
-  ) {
-    super(auth);
+  constructor(private readonly init: WorkerRunnerInit) {
+    super();
     // The worker starts with the client, so an open finds its script loaded; it touches no origin
     // storage. A worker that cannot start is reported by `open`.
     try {
@@ -272,7 +269,7 @@ export class WorkerRunner extends PortRunner<Link> {
     };
     worker.start?.();
     link.posted.promise.catch(() => undefined);
-    const { init, auth } = this;
+    const { init } = this;
     link.ready = link.claim.promise.then(async (storageOwner) => {
       link.owner = storageOwner;
       const compiling = storageOwner ? this.program() : undefined;
@@ -282,7 +279,6 @@ export class WorkerRunner extends PortRunner<Link> {
         runnerId: link.runnerId,
         remote: init.remote
           ? {
-              authFetchToken: auth !== undefined,
               convexClientHeader: init.remote.convexClientHeader,
               moduleGraphHash: identity.moduleGraphHash,
               contractId: identity.contractId,
@@ -301,6 +297,7 @@ export class WorkerRunner extends PortRunner<Link> {
       if (this.observed) this.observe(link);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
+    this.reinstate(link);
     // The session this page's replaced worker held passed to another page when it ended.
     if (held)
       void link.ready.then(

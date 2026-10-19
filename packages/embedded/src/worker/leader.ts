@@ -1,5 +1,4 @@
 import { Value } from "../runtime/value";
-import type { UserIdentity } from "convex/server";
 import { record } from "../lib/record";
 import { EmbeddedError, EmbeddedInvariantError, storeReopen } from "../lib/error";
 import { convexToJson } from "convex/values";
@@ -7,7 +6,9 @@ import type { ConnectionFrame } from "../runtime/connection";
 import type { Span } from "../runtime/trace";
 import { Patch, type WatchPatch } from "../runtime/patch";
 import { assertSameRuntimeIdentity } from "./identity";
+import type { AuthSource } from "../storage/types";
 import {
+  deserializeError,
   serializeError,
   type RemoteInit,
   type RuntimeIdentity,
@@ -31,6 +32,8 @@ export interface RunnerState {
   /** Told which of the runner's acknowledged answers had their receipts deleted. */
   confirm: (mutationIds: readonly string[]) => void;
   id: string;
+  /** The token providers the page installed, in its numbers, which a new store installs again. */
+  installs: Map<number, { hosted: boolean; source: boolean }>;
   /** Whether the page behind this runner asked for spans. */
   observed: boolean;
   peer?: Peer;
@@ -53,10 +56,11 @@ export interface LeaderAddress {
 
 interface SharedWatch {
   args: Record<string, unknown>;
-  auth: UserIdentity | null | undefined;
   error: SerializedError | undefined;
   hasValue: boolean;
   name: string;
+  /** The core's number for the token provider the watch reads as. */
+  provider: number | undefined;
   retiring?: boolean;
   /** The commit `value` was read at. */
   at?: Committed;
@@ -95,7 +99,15 @@ export class Leader {
   private readonly failed = new Map<string, Set<string>>();
   private acking: Promise<void> | undefined;
   private readonly watches = new Map<string, SharedWatch>();
-  private readonly partitionStop: (() => void) | undefined;
+  /** The core's number for each token provider a page installed, by runner and the page's number. */
+  private readonly provided = new Map<string, number>();
+  private providers = 0;
+  /** The token requests a page has yet to answer, by id. */
+  private readonly tokens = new Map<
+    number,
+    { reject(error: unknown): void; resolve(token: string | null): void; runner: RunnerState }
+  >();
+  private tokenRequests = 0;
   /** The runner whose page the replication session takes its tokens from, once one claimed it. */
   private owner: string | undefined;
   private readonly closing = new Once();
@@ -110,10 +122,6 @@ export class Leader {
   ) {
     this.identity = address.identity;
     this.storagePath = address.storagePath;
-    // Every page judges for itself whether the partition the store moved to is its identity's.
-    this.partitionStop = runtime.runner.remote?.partition?.subscribe((key) => {
-      for (const runner of this.runners.values()) runner.post({ key, op: "partition" });
-    });
     runtime.page = {
       frame: (frame) => this.frame(frame),
       observed: () => {
@@ -135,6 +143,7 @@ export class Leader {
   attach(runner: RunnerState): void {
     if (runner.gone.signal.aborted) runner.gone = new AbortController();
     this.runners.set(runner.id, runner);
+    for (const provider of runner.installs.keys()) this.provide(runner, provider);
     this.snapshot(runner);
   }
 
@@ -163,6 +172,7 @@ export class Leader {
       gone: new AbortController(),
       confirm: (mutationIds) => peer.send({ mutationIds, op: "acked", term: this.term }),
       id: message.workerId,
+      installs: new Map(),
       observed: false,
       peer,
       pending: new Set(),
@@ -191,37 +201,47 @@ export class Leader {
     try {
       switch (request.op) {
         case "call": {
-          if (request.path === "remote.identity.claim" && runner.remoteConfigured) {
-            const standing = decodeStanding(request.args[0]);
-            if (standing === undefined)
+          const call = { ...request, args: this.named(runner, request.args) };
+          if (call.path === "remote.identity.claim" && runner.remoteConfigured) {
+            const requested = decodeStanding(call.args[0]);
+            if (requested === undefined)
               throw new EmbeddedInvariantError("A replication claim carried no standing.");
-            const provider = request.args[1];
+            const provider = call.args[1];
             if (typeof provider !== "number")
               throw new EmbeddedInvariantError("A replication claim carried no provider.");
+            // A page re-asserting an identity the store has left offers itself as a standby.
+            const standing =
+              requested === "held" &&
+              !this.runtime.store.calls.stood({ kind: "provider", provider }).serves
+                ? "standby"
+                : requested;
             if (!(await this.runtime.remote.own(runner.post, standing, provider)))
               throw Leader.outranked();
             this.own(runner.id);
           }
-          if (request.path === "mutation" && !this.runtime.abandoned) {
+          if (call.path === "mutation" && !this.runtime.abandoned) {
             const owner = runner.peer !== undefined || replayed ? runner.id : undefined;
-            const { result, at } = await this.mutation(runner, request.id, request.args, owner);
+            const { result, at } = await this.mutation(runner, call.id, call.args, owner);
             runner.post({
-              id: request.id,
+              id: call.id,
               op: "result",
               result,
               ...(at === undefined ? {} : { at }),
             });
             return;
           }
-          const result = await this.call(request, runner.gone.signal);
-          if (request.path === "remote.identity.claim" && !this.runtime.remote.owns(runner.post)) {
+          const result = await this.call(call, runner.gone.signal);
+          if (call.path === "remote.identity.claim" && !this.runtime.remote.owns(runner.post)) {
             // Another page claimed the session while this one negotiated: what it answered may be
             // that page's identity.
             throw Leader.outranked();
           }
-          runner.post({ id: request.id, op: "result", result });
+          runner.post({ id: call.id, op: "result", result });
           return;
         }
+        case "install":
+          this.install(runner, request);
+          break;
         case "watch.open":
           return this.openWatch(runner, request);
         case "watch.close":
@@ -234,7 +254,7 @@ export class Leader {
           this.runtime.remote.network.write(request.online);
           break;
         case "auth":
-          this.runtime.remote.auth.result(request);
+          this.relayed(request);
           break;
         case "close":
           this.disconnect(runner);
@@ -252,18 +272,81 @@ export class Leader {
     }
   }
 
+  /**
+   * A page installed a token provider. The core numbers its own: the page's number for it is the
+   * runner's, and a store opened again installs it again from what the runner holds.
+   */
+  private install(runner: RunnerState, request: Extract<WorkerRequest, { op: "install" }>): void {
+    const { hosted, provider, replaces, source } = request;
+    runner.installs.set(provider, { hosted, source });
+    this.provide(runner, provider, replaces);
+    if (replaces !== undefined) runner.installs.delete(replaces);
+  }
+
+  private provide(runner: RunnerState, local: number, replaces?: number): void {
+    const key = `${runner.id}:${local}`;
+    const install = runner.installs.get(local);
+    if (this.provided.has(key) || install === undefined) return;
+    const old = replaces === undefined ? undefined : this.provided.get(`${runner.id}:${replaces}`);
+    if (replaces !== undefined) this.provided.delete(`${runner.id}:${replaces}`);
+    this.providers += 1;
+    this.provided.set(key, this.providers);
+    this.runtime.store.identity.install(
+      this.providers,
+      install.source ? this.source(runner, local) : undefined,
+      old,
+      install.hosted,
+    );
+  }
+
+  /** The page's provider as the core reads its tokens and reports `onChange`. */
+  private source(runner: RunnerState, provider: number): AuthSource {
+    return {
+      token: (forceRefreshToken) =>
+        new Promise<string | null>((resolve, reject) => {
+          const authRequestId = ++this.tokenRequests;
+          this.tokens.set(authRequestId, { reject, resolve, runner });
+          runner.post({ authRequestId, forceRefreshToken, op: "auth", provider });
+        }),
+      change: (authenticated) => runner.post({ authenticated, op: "identity", provider }),
+    };
+  }
+
+  /** A page answered a token request: with its token, its provider's failure, or `replaced`. */
+  private relayed(request: Extract<WorkerRequest, { op: "auth" }>): void {
+    const pending = this.tokens.get(request.authRequestId);
+    if (pending === undefined) return;
+    this.tokens.delete(request.authRequestId);
+    if (request.replaced) {
+      pending.reject(
+        new EmbeddedError("EMBEDDED_REPLICATION", "The page replaced the token provider."),
+      );
+    } else if (request.error) pending.reject(deserializeError(request.error));
+    else pending.resolve(request.token ?? null);
+  }
+
+  /** The call's options name the token provider in the page's number; the core has its own. */
+  private named(runner: RunnerState, args: unknown[]): unknown[] {
+    const options = record(args.at(-1));
+    const provider = options?.provider;
+    if (options === undefined || provider === undefined) return args;
+    const core =
+      typeof provider === "number" ? this.provided.get(`${runner.id}:${provider}`) : undefined;
+    if (core === undefined) throw Leader.uninstalled();
+    return [...args.slice(0, -1), { ...options, provider: core }];
+  }
+
+  private static uninstalled(): EmbeddedError {
+    return new EmbeddedError(
+      "EMBEDDED_RUNTIME",
+      "The token provider this work was made as is not installed on this runtime.",
+    );
+  }
+
   /** The remote snapshot for a runner that configured replication. */
   private snapshot(runner: RunnerState): void {
-    // A page that attaches after a move or a claim learns the partition and the session's page
-    // as one that was attached did.
+    // A page that attaches after a claim learns the session's page as one that was attached did.
     runner.post({ leader: this.term.leaderId, op: "owner", runner: this.owner });
-    void this.runtime.runner.identity.read().then(
-      (state) => {
-        if (state !== undefined && this.runners.get(runner.id) === runner)
-          runner.post({ key: state.identityKey, op: "partition" });
-      },
-      () => undefined,
-    );
     const frame = this.runtime.remote.frame;
     if (!runner.remoteConfigured || frame === undefined) return;
     runner.post({ frame, op: "connection" });
@@ -319,6 +402,12 @@ export class Leader {
 
   disconnect(runner: RunnerState): void {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
+    for (const local of runner.installs.keys()) this.provided.delete(`${runner.id}:${local}`);
+    for (const [id, pending] of this.tokens) {
+      if (pending.runner !== runner) continue;
+      this.tokens.delete(id);
+      pending.reject(new EmbeddedError("EMBEDDED_REPLICATION", "The page of the provider left."));
+    }
     this.runners.delete(runner.id);
     runner.gone.abort();
     this.succeed(runner);
@@ -375,7 +464,9 @@ export class Leader {
   }
 
   private async shutdown(): Promise<void> {
-    this.partitionStop?.();
+    for (const pending of this.tokens.values())
+      pending.reject(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));
+    this.tokens.clear();
     for (const watch of this.watches.values()) watch.stop();
     this.watches.clear();
     for (const runner of this.runners.values()) runner.peer?.close();
@@ -491,7 +582,12 @@ export class Leader {
     request: Extract<WorkerRequest, { op: "watch.open" }>,
   ): void {
     this.stopRunnerWatch(runner, request.watchId);
-    const key = watchKey(request.name, { ...request.args, __auth: request.auth ?? null });
+    const provider =
+      request.provider === undefined
+        ? undefined
+        : this.provided.get(`${runner.id}:${request.provider}`);
+    if (request.provider !== undefined && provider === undefined) throw Leader.uninstalled();
+    const key = watchKey(request.name, { ...request.args, __provider: provider ?? 0 });
     const subscriber: WatchSubscriber = {
       runner,
       remoteConfigured: runner.remoteConfigured,
@@ -503,10 +599,10 @@ export class Leader {
       // Subscribed before it starts, so its first run already asks the scope it keeps.
       watch = {
         args: request.args,
-        auth: request.auth,
         error: undefined,
         hasValue: false,
         name: request.name,
+        provider,
         stop: () => undefined,
         subscribers: new Map([[`${runner.id}:${request.watchId}`, subscriber]]),
         value: undefined,
@@ -576,7 +672,7 @@ export class Leader {
         }
       },
       {
-        auth: watch.auth,
+        ...(watch.provider === undefined ? {} : { provider: watch.provider }),
         remoteScope: () => hasRemoteSubscriber(watch.subscribers) || watch.retiring === true,
       },
     );

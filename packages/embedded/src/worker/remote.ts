@@ -17,20 +17,13 @@ import {
 import { Trace } from "../runtime/trace";
 import { EmbeddedError, remoteClosed, remoteDeploymentMismatch, storeReopen } from "../lib/error";
 import type {
-  RemoteStartOptions,
   RemotePending,
   RemoteTick,
   RemoteTransportHost,
   RemoteTransportIngress,
 } from "../storage/types";
 import { getWallTime } from "../lib/time";
-import {
-  deserializeError,
-  type RemoteInit,
-  type WorkerFrame,
-  type WorkerRequest,
-  type WorkerResponse,
-} from "./protocol";
+import { type RemoteInit, type WorkerFrame, type WorkerResponse } from "./protocol";
 import type { Performers, Worker } from "./runtime";
 
 /** The driver reading this socket's frames has ended, so nothing reads them any more. */
@@ -62,11 +55,6 @@ export type RemoteSocketState =
 const RANKS: Readonly<Record<Standing, number>> = { standby: 0, held: 1, fresh: 2 };
 
 type Post = (message: WorkerResponse) => void;
-
-interface RemoteAuthPending {
-  reject(error: unknown): void;
-  resolve(token: string | null): void;
-}
 
 type RemoteStatus =
   | "starting"
@@ -132,9 +120,7 @@ export class WorkerRemote {
   private startImmediate = false;
   private starts = new Retry();
   private startTimer?: ReturnType<typeof setTimeout>;
-  private authPending?: Map<number, RemoteAuthPending>;
-  private authRequestId = 0;
-  /** The token provider of the page the session takes its tokens from. */
+  /** The core's number for the token provider of the page the session takes its tokens from. */
   private provider = 0;
 
   private readonly dialer: Dialer;
@@ -161,7 +147,6 @@ export class WorkerRemote {
   /** Adopts `init` as the configuration; `false` when a different one is already adopted. */
   adopt(init: RemoteInit): boolean {
     const key = JSON.stringify({
-      authFetchToken: init.authFetchToken,
       moduleGraphHash: init.moduleGraphHash,
       contractId: init.contractId,
       schemaHash: init.schemaHash,
@@ -203,7 +188,7 @@ export class WorkerRemote {
       });
       const span = host.trace.open("remote.attach", { attempt: this.starts.failures });
       try {
-        await this.start(attached.init, attached.post, eventGeneration);
+        await this.start(attached.init, eventGeneration);
         host.trace.close(span);
         if (this.stale(eventGeneration)) return;
         this.starts.reset();
@@ -296,43 +281,14 @@ export class WorkerRemote {
     return this.eventGeneration !== eventGeneration || this.host.state !== "open";
   }
 
-  private async start(init: RemoteInit, post: Post, eventGeneration: number): Promise<void> {
+  private async start(init: RemoteInit, eventGeneration: number): Promise<void> {
     const host = this.host;
     const { remote } = host.store;
     const { remoteIngress: ingress } = host.store.binding;
-    this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication restarting."));
-    const pendingAuth = new Map<number, RemoteAuthPending>();
-    this.authPending = pendingAuth;
-    const auth: RemoteStartOptions["auth"] | undefined = init.authFetchToken
-      ? ({ forceRefreshToken, provider }) =>
-          new Promise<string | null>((resolve, reject) => {
-            if (this.authPending !== pendingAuth) {
-              reject(
-                new EmbeddedError(
-                  "EMBEDDED_REPLICATION",
-                  "Remote replication auth request is stale.",
-                ),
-              );
-              return;
-            }
-            const authRequestId = ++this.authRequestId;
-            pendingAuth.set(authRequestId, {
-              reject,
-              resolve,
-            });
-            post({
-              authRequestId,
-              forceRefreshToken,
-              op: "auth",
-              provider,
-            });
-          })
-      : undefined;
     this.ingress = ingress;
     this.pullDiagnostic = undefined;
     await remote.start({
-      auth,
-      ...(auth === undefined ? {} : { provider: this.provider }),
+      ...(this.provider === 0 ? {} : { provider: this.provider }),
       convexClientHeader: init.convexClientHeader,
       moduleGraphHash: init.moduleGraphHash,
       contractId: init.contractId,
@@ -457,7 +413,6 @@ export class WorkerRemote {
     this.startImmediate = false;
     this.key = undefined;
     this.pullDiagnostic = undefined;
-    this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication closed."));
     if (closeRemote) await this.closeResident();
     this.clock.stop();
   }
@@ -494,28 +449,6 @@ export class WorkerRemote {
         if (this.ready) this.startImmediate = true;
         else if (this.attached) void this.ensure(this.attached.init, this.attached.post);
       }
-    },
-  };
-
-  readonly auth = {
-    pending: (authRequestId: number): boolean => this.authPending?.has(authRequestId) === true,
-    result: (request: Extract<WorkerRequest, { op: "auth" }>): void => {
-      const pending = this.authPending?.get(request.authRequestId);
-      if (!pending) return;
-      this.authPending?.delete(request.authRequestId);
-      if (request.replaced) {
-        // The session never takes another provider's token; the page's next claim, which names
-        // the provider installed now, starts it again under that one.
-        pending.reject(
-          new EmbeddedError(
-            "EMBEDDED_REPLICATION",
-            "Remote replication auth provider was replaced.",
-          ),
-        );
-        return;
-      }
-      if (request.error) pending.reject(deserializeError(request.error));
-      else pending.resolve(request.token ?? null);
     },
   };
 
@@ -677,14 +610,6 @@ export class WorkerRemote {
 
   private get open(): boolean {
     return this.socket.kind === "open";
-  }
-
-  private rejectAuth(error: unknown): void {
-    const pending = this.authPending;
-    if (!pending) return;
-    this.authPending = undefined;
-    for (const request of pending.values()) request.reject(error);
-    pending.clear();
   }
 
   emit(status: RemoteStatus, detail: RemoteEventDetail = {}): void {

@@ -9,6 +9,7 @@ import type {
   QueuePolicyState,
 } from "./call";
 import type {
+  AuthSource,
   BlobSurface,
   CallSurface,
   ClockSurface,
@@ -63,7 +64,18 @@ export interface StoreBinding {
 
 export interface IdentitySurface {
   read(): Promise<{ identity: UserIdentity | null; identityKey: string }>;
-  write(identityKey: string): Promise<void>;
+  /**
+   * Installs the token provider numbered `provider`, which replaces `replaces`: the core reads its
+   * token, admits the identity it names and reports it through `source.change`. A provider with
+   * no source is Convex's `clearAuth`: the application runs signed out. `hosted`: a deployment
+   * can accept an identity the store does not hold.
+   */
+  install(
+    provider: number,
+    source: AuthSource | undefined,
+    replaces: number | undefined,
+    hosted: boolean,
+  ): void;
 }
 
 export interface MigrationSurface {

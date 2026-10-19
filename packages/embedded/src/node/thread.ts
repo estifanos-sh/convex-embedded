@@ -152,6 +152,7 @@ export class Thread {
       gone: new AbortController(),
       confirm: () => undefined,
       id: init.runnerId,
+      installs: new Map(),
       observed: false,
       pending: new Set(),
       post,

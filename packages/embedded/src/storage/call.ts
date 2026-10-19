@@ -288,6 +288,7 @@ export interface ReadCounts {
   steps: number;
   hits: number;
   misses: number;
+  rereads: number;
 }
 export type ReadAnswer =
   | { kind: "page"; page: Page }
@@ -303,7 +304,7 @@ export type ReadAnswer =
   | { kind: "files"; files: FileMetadata[] }
   | { kind: "uploads"; uploads: PendingUpload[] }
   | { kind: "counts"; counts: ReadCounts }
-  | { kind: "standing"; serves: boolean; moves: number }
+  | { kind: "standing"; serves: boolean; moves: number; identity?: ConvexValue }
   | { kind: "job"; job?: ScheduledJob }
   | { kind: "jobs"; jobs: ScheduledJob[] }
   | { kind: "failed"; error: string };
@@ -563,7 +564,7 @@ export interface QueryRefusal {
 }
 export type Stand =
   | { kind: "any" }
-  | { kind: "identity"; token?: string }
+  | { kind: "provider"; provider: number }
   | { kind: "partition"; key: string };
 export interface Cause {
   code?: string;
@@ -645,7 +646,7 @@ export type CoreInput =
   | { kind: "pull"; call: number; localProgress: boolean }
   | { kind: "identity"; call: number }
   | { kind: "scope"; call: number; scope: Scope }
-  | { kind: "watch"; watch: number }
+  | { kind: "watch"; watch: number; provider: number }
   | { kind: "unwatch"; watch: number }
   | { kind: "rerun"; watches: number[] }
   | { kind: "ran"; watch: number; run: number; reads: ReadSet; answered: boolean }
@@ -653,7 +654,7 @@ export type CoreInput =
   | { kind: "call"; call: number; exclusive: boolean; stand: Stand }
   | { kind: "done"; call: number }
   | { kind: "abandon"; call: number }
-  | { kind: "enter"; call: number; key: string; token?: string }
+  | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
   | { kind: "jobs"; local: boolean }
   | { kind: "scheduled" }
   | { kind: "schedule"; call: number; edit: ScheduleEdit }
@@ -679,7 +680,7 @@ export type CoreAnswer =
   | { kind: "fenced"; fence: string }
   | { kind: "canceled"; canceled: boolean }
   | { kind: "committed"; at: number }
-  | { kind: "granted"; moves: number }
+  | { kind: "granted"; moves: number; identity?: ConvexValue }
   | { kind: "left" }
   | { kind: "url"; url: string }
   | { kind: "transfer"; transfer?: Transfer }
@@ -695,6 +696,8 @@ export type CoreEffect =
   | { kind: "auth"; op: number; provider: number; forceRefreshToken: boolean }
   | { kind: "upload"; op: number; upload: Upload }
   | { kind: "download"; op: number; url: string; chunk: number }
+  | { kind: "identity"; provider: number; authenticated: boolean }
+  | { kind: "moved"; key: string }
   | { kind: "rerun"; watch: number; run: number }
   | { kind: "publish"; watch: number; run: number; at: number }
   | { kind: "job"; job: ScheduledJob; partition: string }
@@ -1638,6 +1641,7 @@ function readReadCounts(input: Reader): ReadCounts {
   const $steps = input.i64();
   const $hits = input.i64();
   const $misses = input.i64();
+  const $rereads = input.i64();
   const result: ReadCounts = {
     reads: $reads,
     pages: $pages,
@@ -1646,6 +1650,7 @@ function readReadCounts(input: Reader): ReadCounts {
     steps: $steps,
     hits: $hits,
     misses: $misses,
+    rereads: $rereads,
   };
   return result;
 }
@@ -1726,11 +1731,13 @@ function readReadAnswer(input: Reader): ReadAnswer {
     case 13: {
       const $serves = input.bool();
       const $moves = input.u32();
+      const $identity = input.bool() ? input.value() : undefined;
       const result: Extract<ReadAnswer, { kind: "standing" }> = {
         kind: "standing",
         serves: $serves,
         moves: $moves,
       };
+      if ($identity !== undefined) result.identity = $identity;
       return result;
     }
     case 14: {
@@ -2310,13 +2317,9 @@ function writeStand(out: Writer, value: Stand): void {
       out.u32(0);
 
       return;
-    case "identity":
+    case "provider":
       out.u32(1);
-      if (value.token === undefined || value.token === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.str(value.token);
-      }
+      out.u32(value.provider);
       return;
     case "partition":
       out.u32(2);
@@ -2568,6 +2571,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
     case "watch":
       out.u32(9);
       out.u32(value.watch);
+      out.u32(value.provider);
       return;
     case "unwatch":
       out.u32(10);
@@ -2610,15 +2614,16 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(16);
       out.u32(value.call);
       return;
-    case "enter":
+    case "auth":
       out.u32(17);
-      out.u32(value.call);
-      out.str(value.key);
-      if (value.token === undefined || value.token === null) out.byte(0);
+      out.u32(value.provider);
+      out.bool(value.source);
+      if (value.replaces === undefined || value.replaces === null) out.byte(0);
       else {
         out.byte(1);
-        out.str(value.token);
+        out.u32(value.replaces);
       }
+      out.bool(value.hosted);
       return;
     case "jobs":
       out.u32(18);
@@ -2777,7 +2782,9 @@ function readCoreAnswer(input: Reader): CoreAnswer {
     }
     case 5: {
       const $moves = input.u32();
+      const $identity = input.bool() ? input.value() : undefined;
       const result: Extract<CoreAnswer, { kind: "granted" }> = { kind: "granted", moves: $moves };
+      if ($identity !== undefined) result.identity = $identity;
       return result;
     }
     case 6: {
@@ -2816,7 +2823,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(15)) {
+  switch (input.tag(17)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2893,6 +2900,21 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 8: {
+      const $provider = input.u32();
+      const $authenticated = input.bool();
+      const result: Extract<CoreEffect, { kind: "identity" }> = {
+        kind: "identity",
+        provider: $provider,
+        authenticated: $authenticated,
+      };
+      return result;
+    }
+    case 9: {
+      const $key = input.str();
+      const result: Extract<CoreEffect, { kind: "moved" }> = { kind: "moved", key: $key };
+      return result;
+    }
+    case 10: {
       const $watch = input.u32();
       const $run = input.u32();
       const result: Extract<CoreEffect, { kind: "rerun" }> = {
@@ -2902,7 +2924,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 9: {
+    case 11: {
       const $watch = input.u32();
       const $run = input.u32();
       const $at = input.i64();
@@ -2914,7 +2936,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 10: {
+    case 12: {
       const $job = readScheduledJob(input);
       const $partition = input.str();
       const result: Extract<CoreEffect, { kind: "job" }> = {
@@ -2924,15 +2946,15 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 11: {
+    case 13: {
       const result: Extract<CoreEffect, { kind: "backoff" }> = { kind: "backoff" };
       return result;
     }
-    case 12: {
+    case 14: {
       const result: Extract<CoreEffect, { kind: "synced" }> = { kind: "synced" };
       return result;
     }
-    case 13: {
+    case 15: {
       const $op = input.u32();
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "notify" }> = {
@@ -2977,60 +2999,51 @@ function requestIdentityRead(out: Writer): void {
 function requestDeploymentRead(out: Writer): void {
   out.u32(4);
 }
-function requestIdentityWrite(out: Writer, identityKey: string, identity?: ConvexValue): void {
-  out.u32(5);
-  out.str(identityKey);
-  if (identity === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(identity);
-  }
-}
 function requestMigrationPrepare(out: Writer, schema: Schema): void {
-  out.u32(6);
+  out.u32(5);
   writeSchema(out, schema);
 }
 function requestMigrationCopy(out: Writer, generation: number): void {
-  out.u32(7);
+  out.u32(6);
   out.i64(generation);
 }
 function requestMigrationBind(out: Writer, schema: Schema, generation: number): void {
-  out.u32(8);
+  out.u32(7);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationMaterialize(out: Writer, generation: number): void {
-  out.u32(9);
+  out.u32(8);
   out.i64(generation);
 }
 function requestMigrationUnbind(out: Writer): void {
-  out.u32(10);
+  out.u32(9);
 }
 function requestMigrationFinalize(out: Writer, schema: Schema, generation: number): void {
-  out.u32(11);
+  out.u32(10);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationCutover(out: Writer, schema: Schema, generation: number): void {
-  out.u32(12);
+  out.u32(11);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationDelete(out: Writer, generation: number): void {
-  out.u32(13);
+  out.u32(12);
   out.i64(generation);
 }
 function requestMigrationPolicyRead(out: Writer, generation: number): void {
-  out.u32(14);
+  out.u32(13);
   out.i64(generation);
 }
 function requestMigrationPolicyWrite(out: Writer, generation: number, policy: QueuePolicy): void {
-  out.u32(15);
+  out.u32(14);
   out.i64(generation);
   writeQueuePolicy(out, policy);
 }
 function requestMigrationDispositionWrite(out: Writer, write: DispositionWrite): void {
-  out.u32(16);
+  out.u32(15);
   writeDispositionWrite(out, write);
 }
 function requestOriginPageRead(
@@ -3039,7 +3052,7 @@ function requestOriginPageRead(
   cursor: OriginCursor | undefined,
   pageSize: number,
 ): void {
-  out.u32(17);
+  out.u32(16);
   out.i64(generation);
   if (cursor === undefined || cursor === null) out.byte(0);
   else {
@@ -3053,7 +3066,7 @@ function requestMutationReceiptDelete(
   owner: string,
   mutationIds: readonly string[],
 ): void {
-  out.u32(18);
+  out.u32(17);
   out.str(owner);
   out.count(mutationIds.length);
   for (const v0 of mutationIds) {
@@ -3061,52 +3074,52 @@ function requestMutationReceiptDelete(
   }
 }
 function requestMutationReceiptClear(out: Writer, owner: string): void {
-  out.u32(19);
+  out.u32(18);
   out.str(owner);
 }
 function requestMutationOwnersRead(out: Writer): void {
-  out.u32(20);
+  out.u32(19);
 }
 function requestRead(out: Writer, reads: readonly Read[]): void {
-  out.u32(21);
+  out.u32(20);
   out.count(reads.length);
   for (const v0 of reads) {
     writeRead(out, v0);
   }
 }
 function requestRunStart(out: Writer, start: RunStart): void {
-  out.u32(22);
+  out.u32(21);
   writeRunStart(out, start);
 }
 function requestRunRead(out: Writer, table: string, id: string, tracked?: boolean): void {
-  out.u32(23);
+  out.u32(22);
   out.str(table);
   out.str(id);
   out.bool(tracked === true);
 }
 function requestRunWrite(out: Writer, write: RunWrite, room: RunRoom, value: Uint8Array): void {
-  out.u32(24);
+  out.u32(23);
   writeRunWrite(out, write);
   writeRunRoom(out, room);
   out.count(value.length);
 }
 function requestRunMark(out: Writer): void {
-  out.u32(25);
+  out.u32(24);
 }
 function requestRunRewind(out: Writer, mark: number): void {
-  out.u32(26);
+  out.u32(25);
   out.u32(mark);
 }
 function requestRunFinish(out: Writer, finish: RunFinish): void {
-  out.u32(27);
+  out.u32(26);
   writeRunFinish(out, finish);
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(28);
+  out.u32(27);
   out.str(key);
 }
 function requestResultSince(out: Writer, key: string, known?: Uint8Array): void {
-  out.u32(29);
+  out.u32(28);
   out.str(key);
   if (known === undefined || known === null) out.byte(0);
   else {
@@ -3115,43 +3128,43 @@ function requestResultSince(out: Writer, key: string, known?: Uint8Array): void 
   }
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(30);
+  out.u32(29);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(31);
+  out.u32(30);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(32);
+  out.u32(31);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(33);
+  out.u32(32);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(34);
+  out.u32(33);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
-  out.u32(35);
+  out.u32(34);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedAny(out: Writer, table: string): void {
-  out.u32(36);
+  out.u32(35);
   out.str(table);
 }
 function requestIdHostedLength(out: Writer, table: string): void {
-  out.u32(37);
+  out.u32(36);
   out.str(table);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(38);
+  out.u32(37);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -3161,21 +3174,21 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(39);
+  out.u32(38);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(40);
+  out.u32(39);
   out.u32(op);
   out.count(piece.length);
 }
 function requestCoreGive(out: Writer, inputs: Uint8Array): void {
-  out.u32(41);
+  out.u32(40);
   out.count(inputs.length);
 }
 function requestCoreNext(out: Writer): void {
-  out.u32(42);
+  out.u32(41);
 }
 
 export interface NativeClock {
@@ -3199,7 +3212,6 @@ class ClockCalls implements NativeClock {
 
 export interface NativeIdentity {
   read(): Promise<IdentityState>;
-  write(identityKey: string, identity?: ConvexValue): Promise<void>;
 }
 
 class IdentityCalls implements NativeIdentity {
@@ -3210,11 +3222,6 @@ class IdentityCalls implements NativeIdentity {
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       readIdentityState(input),
     );
-  }
-  async write(identityKey: string, identity?: ConvexValue): Promise<void> {
-    const out = new Writer();
-    requestIdentityWrite(out, identityKey, identity);
-    return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
 }
 

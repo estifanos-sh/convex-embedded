@@ -1,3 +1,4 @@
+import type { UserIdentity } from "convex/server";
 import { Value } from "./value";
 import { randomId } from "../lib/random";
 import { record } from "../lib/record";
@@ -201,8 +202,10 @@ export class Watch {
    */
   private connected: boolean;
   /**
-   * A watcher made as another identity neither runs nor answers until the store stands in its
-   * partition, and `admit` runs every watcher again when the partition moves. Counts `admit`s: a run that spans one read across a partition move and answers nothing. */
+   * A watcher made as a token provider neither runs nor answers until the core admits the
+   * identity that provider names, and the core runs every watcher again when the partition
+   * moves. Counts the moves: a run that spans one read across a partition move and answers
+   * nothing. */
   private admissions = 0;
 
   constructor(
@@ -232,7 +235,7 @@ export class Watch {
   ): Stop {
     const { watchers } = this;
     const detached = Value.object(args, 1);
-    const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
+    const key = watchKey(functionName(ref), { ...detached, __provider: options.provider ?? 0 });
     const subscriber: Subscriber = { callback, onError };
     let watcher = watchers.get(key);
     if (watcher) {
@@ -249,10 +252,13 @@ export class Watch {
     } else {
       watcher = new Watcher(key, ref, detached, options, this.core.remoteEnabled, subscriber);
       const opened = watcher;
-      watcher.id = this.core.store.watch.open({
-        rerun: (run) => void this.execute(opened, run),
-        publish: (run, at) => this.release(opened, run, at),
-      });
+      watcher.id = this.core.store.watch.open(
+        {
+          rerun: (run) => void this.execute(opened, run),
+          publish: (run, at) => this.release(opened, run, at),
+        },
+        options.provider,
+      );
       watchers.set(key, watcher);
       this.byId.set(watcher.id, watcher);
     }
@@ -337,10 +343,14 @@ export class Watch {
     return running;
   }
 
-  /** Installs the partition judge and runs every watcher again under it. */
-  admit(): void {
+  /** The store moved to another partition: a run in flight spanned it, and reads again. */
+  entered(): void {
     this.admissions += 1;
-    this.again(this.watchers.values());
+  }
+
+  /** Publishes a change to the listeners of `changes`, without running any watcher for it. */
+  announce(change: Change, source: CommitSource): void {
+    if (!change.empty) this.changes.write({ change, source });
   }
 
   /** Asks the core to run these watchers' queries again. */
@@ -363,13 +373,15 @@ export class Watch {
     if (!this.live(watcher)) return;
     watcher.held = undefined;
     await core.trace.span("watch.rerun", { watch: watcher.key }, async () => {
-      if (!core.store.calls.serves(core.stand(watcher.options.auth))) {
-        this.ran(watcher, run, new Reads(), undefined);
+      const stood = core.store.calls.stood(core.stand(watcher.options.provider));
+      if (!stood.serves) {
+        const loading = watcher.last?.kind !== "value" || watcher.last.value !== undefined;
+        this.ran(watcher, run, new Reads(), loading ? { kind: "loading" } : undefined);
         return;
       }
       let reported = false;
       try {
-        reported = await this.evaluate(watcher, run);
+        reported = await this.evaluate(watcher, run, stood.identity);
       } finally {
         // The core settles no commit that reached the watch until its run ends.
         if (!reported) this.ran(watcher, run, new Reads(), undefined);
@@ -378,7 +390,11 @@ export class Watch {
   }
 
   /** One run's evaluation; whether it ended the run with the core. */
-  private async evaluate(watcher: Watcher, run: number): Promise<boolean> {
+  private async evaluate(
+    watcher: Watcher,
+    run: number,
+    identity: UserIdentity | null,
+  ): Promise<boolean> {
     const { core, query } = this;
     const reads = new Reads(core.objects.lease());
     reads.ends = watcher.ends;
@@ -392,6 +408,7 @@ export class Watch {
     try {
       const value = await query.run(watcher.ref, watcher.args, {
         ...watcher.options,
+        auth: identity,
         tracker: reads,
         built: watcher.reads.disclosed,
       });

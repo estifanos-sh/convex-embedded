@@ -3,7 +3,7 @@ import type { StoreBinding } from "../storage/binding";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import { EmbeddedError, remoteDeploymentMismatch, storeReopen } from "../lib/error";
+import { remoteDeploymentMismatch, storeReopen } from "../lib/error";
 import {
   EmbeddedClient,
   type ClientState,
@@ -92,15 +92,18 @@ export class ProcessClient extends EmbeddedClient {
     let stopPartition: (() => void) | undefined;
     let restart: (() => void) | undefined;
     try {
-      this.identify(runner, false);
+      await this.reinstall(runner);
       if (hosted !== undefined) {
         const remote = store.remote;
         opening.event("remote-attach");
-        // The provider generation the attached session authenticates with. A session authenticates
-        // as one identity: one that took a new provider's token would push the pending writes of
-        // the partition it was started for under another identity, and an identity it negotiates
-        // is admitted only for its own generation.
-        let attached: { generation: number } | undefined;
+        // A store holding a signed-in identity replicates only once the application installs or
+        // clears a provider: a session started before would negotiate no token and sign the store
+        // out, where the client runs as the identity the store last accepted.
+        const held = ((await runner.identity.read())?.identity ?? null) !== null;
+        // The provider the attached session authenticates with. A session authenticates as one
+        // identity: one that took a new provider's token would push the pending writes of the
+        // partition it was started for under another identity.
+        let attached: { provider: number } | undefined;
         let moved = false;
         // A store that moved to another identity partition replicates it from a fresh attach, as
         // an open on that partition would.
@@ -115,7 +118,7 @@ export class ProcessClient extends EmbeddedClient {
           remote,
           runner,
           async () => {
-            if (attached && (moved || attached.generation !== this.authGeneration)) {
+            if (attached && (moved || attached.provider !== this.provider)) {
               await remote.close();
               attached = undefined;
             }
@@ -124,13 +127,10 @@ export class ProcessClient extends EmbeddedClient {
             // again here would leave a session the close never stops.
             if (loop?.state === "stopped") return;
             if (attached === undefined) {
-              const generation = this.authGeneration;
-              const token = this.authState.fetchToken;
+              const { provider } = this;
               try {
                 await remote.start({
-                  auth: async (request) =>
-                    (await token?.({ forceRefreshToken: request.forceRefreshToken })) ?? null,
-                  provider: generation,
+                  ...(provider === 0 ? {} : { provider }),
                   contractId: CURRENT_WIRE_CONTRACT_ID,
                   convexClientHeader: hosted.convexClientHeader,
                   moduleGraphHash,
@@ -138,13 +138,13 @@ export class ProcessClient extends EmbeddedClient {
                   schemaHash: schema.hash ?? "local",
                   url: hosted.url,
                 });
-                await this.refreshRunnerIdentity(runner, generation, undefined);
+                await runner.remote?.identity.read();
                 await runner.remote?.scope.write();
               } catch (error) {
                 await remote.close().catch(() => undefined);
                 throw error;
               }
-              attached = { generation };
+              attached = { provider };
             }
           },
           (frame) => {
@@ -152,30 +152,17 @@ export class ProcessClient extends EmbeddedClient {
             this.apply(frame);
           },
           {
-            // A store holding a signed-in identity replicates only once the application installs
-            // or clears a provider: a session started before would negotiate no token and sign
-            // the store out, where the client runs as the identity the store last accepted.
-            paused: () =>
-              this.authGeneration === 0 &&
-              (this.acceptedAuthGeneration !== 0 || this.authState.identity !== null),
+            paused: () => this.provider === 0 && held,
             admit: async () => {
-              if (attached === undefined) return;
-              if (!(await this.refreshIdentity(attached.generation, undefined))) {
-                throw new EmbeddedError(
-                  "EMBEDDED_REPLICATION",
-                  "Remote replication is waiting for identity negotiation.",
-                );
-              }
+              if (attached === undefined || this.provider === 0) return;
+              if (!store.calls.stood({ kind: "provider", provider: this.provider }).serves)
+                await runner.remote?.identity.read();
             },
             terminal: (error) => remoteDeploymentMismatch(error) || storeReopen(error),
             ended: (error) => {
               if (storeReopen(error)) this.reopen();
             },
           },
-        );
-        void this.identityReady.then(
-          () => loop?.wake(true),
-          () => undefined,
         );
       }
     } catch (error) {

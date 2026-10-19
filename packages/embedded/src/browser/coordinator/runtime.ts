@@ -87,6 +87,8 @@ export class Coordinator {
    */
   private readonly unconfirmed = new Set<string>();
   private readonly desired = new Map<number, WatchOpen>();
+  /** The token providers the page installed, which every next leader is told. */
+  private readonly installs = new Map<number, Extract<WorkerRequest, { op: "install" }>>();
   private readonly ready = Promise.withResolvers<void>();
   private readonly lease = Promise.withResolvers<void>();
   /** The module the owner page compiled, once its `program` frame arrives. */
@@ -173,6 +175,7 @@ export class Coordinator {
       gone: new AbortController(),
       confirm: (mutationIds) => this.confirmed(mutationIds),
       id: this.workerId,
+      installs: new Map(),
       observed: false,
       pending: new Set(),
       post: (response) => this.answer(response),
@@ -232,6 +235,10 @@ export class Coordinator {
     // A reopen or failover hands the next leader every watch the page holds.
     if (request.op === "watch.open") this.desired.set(request.watchId, request);
     if (request.op === "watch.close") this.desired.delete(request.watchId);
+    if (request.op === "install") {
+      if (request.replaces !== undefined) this.installs.delete(request.replaces);
+      this.installs.set(request.provider, request);
+    }
     if (this.state.kind === "leader") {
       void this.state.leader.handle(this.runner, request);
       return;
@@ -358,10 +365,11 @@ export class Coordinator {
 
   /** What a new leader must see: every wanted watch, and every request whose replay is safe. */
   private replay(): void {
-    const requests: WorkerRequest[] = [...this.desired.values()];
+    const requests: WorkerRequest[] = [...this.installs.values(), ...this.desired.values()];
     for (const [id, entry] of this.inflight) {
       const { request } = entry;
       if (request.op === "watch.open" && this.desired.has(request.watchId)) continue;
+      if (request.op === "install" && this.installs.get(request.provider) === request) continue;
       if (entry.sent && !replaySafe(request)) {
         this.inflight.delete(id);
         this.post({ error: serializeError(indeterminate()), id, op: "result" });

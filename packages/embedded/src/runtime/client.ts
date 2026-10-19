@@ -6,15 +6,14 @@ import type {
   FunctionReference_future,
   FunctionReturnType,
   OptionalRestArgs,
-  UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
 import type { Runner, RunnerRoute, Standing } from "./runner";
+import type { AuthSource } from "../storage/types";
 import type { LocalModuleMap, ModuleMap } from "./registry";
 import type { RunMutationOptions } from "./mutation";
-import type { RunOptions } from "./execute";
 import type { StopOnUpdate } from "./watch";
 import type {
   LocalFunctionArgs,
@@ -45,8 +44,6 @@ import { randomId } from "../lib/random";
 import { handle } from "./handle";
 import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Signal } from "../lib/signal";
-import { decodeTokenSubject } from "./token";
-import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import {
   connectionError,
   type ConnectionFrame,
@@ -108,19 +105,6 @@ export type LocalArgs<Fn> =
     ? [args?: Record<string, never>]
     : [args: LocalFunctionArgs<Fn>];
 
-/** The hosted identity a client negotiated, shared with the runtime that owns the store. @internal */
-export class EmbeddedAuthState {
-  fetchToken?: AuthTokenFetcher;
-  /**
-   * Which token provider `fetchToken` is: every `set` and `clear` installs a new one. A
-   * replication session is bound to the provider of its first token and is refused any other's,
-   * so it never authenticates as an identity it was not started for.
-   */
-  provider = 0;
-  onChange?: (isAuthenticated: boolean) => void;
-  identity: UserIdentity | null = null;
-}
-
 /** @internal */
 export interface ConvexEmbeddedRemoteOptions {
   /** Value sent in the Convex-Client request header. */
@@ -143,7 +127,6 @@ export interface EmbeddedRunner extends Runner {
 export interface EmbeddedClientOptions {
   /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
   otel?: OpenTelemetry;
-  authState?: EmbeddedAuthState;
   hosted?: ConvexEmbeddedRemoteOptions;
   /** The device-only modules the client bundles. */
   localModules?: ConvexLocalModules;
@@ -194,22 +177,21 @@ export class EmbeddedClient {
   private readonly watches = new Set<QueryWatch>();
   private started!: Promise<ClientState>;
   protected readonly options: EmbeddedClientOptions;
-  protected readonly authState: EmbeddedAuthState;
   protected readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
   private hostedClient: ConvexClient | undefined;
-  protected authGeneration = 0;
-  /** The generation whose identity the client runs as; -1 while none is settled. */
-  protected acceptedAuthGeneration = -1;
-  /** The generation whose page has yet to make its provider the shared session's; -1 for none. */
-  private claiming = -1;
-  /** The generation whose provider named no one, or whose token the deployment refused. */
-  private refused = -1;
-  /** What `onChange` last reported for the provider installed now. */
-  private reported: boolean | undefined;
-  /** Written on every provider change and every admission, so a wait on either can end. */
-  private readonly identities = new Signal<void>(undefined);
-  protected identityReady: Promise<void> = Promise.resolve();
-  private identityRefresh: { generation: number; promise: Promise<boolean> } | undefined;
+  /**
+   * The token provider installed now, numbered by the installs so far: zero until the application
+   * first calls `set` or `clear`, when the client runs as the identity the store last accepted.
+   */
+  protected provider = 0;
+  /** What the provider installed now reads its tokens from, and reports `onChange` through. */
+  private authSource: AuthSource | undefined;
+  private fetchToken: AuthTokenFetcher | undefined;
+  private change: ((authenticated: boolean) => void) | undefined;
+  /** The provider whose page has yet to make it the shared session's; zero for none. */
+  private claiming = 0;
+  /** The runner has been handed every install up to the latest. */
+  private installing: Promise<void> = Promise.resolve();
   private readonly state = new Signal<EmbeddedConnectionState>(
     Object.freeze({
       local: Object.freeze({ status: "idle" } as const),
@@ -256,18 +238,13 @@ export class EmbeddedClient {
   } = {
     set: (fetchToken, onChange) => {
       this.ensureNotClosed();
-      this.authState.fetchToken = fetchToken;
-      this.authState.onChange = onChange;
       this.hostedClient?.setAuth(fetchToken);
-      this.transition();
+      this.install(fetchToken, onChange);
     },
     clear: () => {
       this.ensureNotClosed();
-      this.authState.fetchToken = undefined;
-      this.authState.onChange?.(false);
-      this.authState.onChange = undefined;
       this.hostedClient?.setAuth(async () => null);
-      this.transition();
+      this.install(undefined, undefined);
     },
   };
 
@@ -281,12 +258,12 @@ export class EmbeddedClient {
     store: {
       schema: () => this.ready((runner) => runner.schema.read()),
       rows: (table: string, cursor: string | null) =>
-        this.ready(async (runner) => runner.rows.read(table, cursor, await this.admitted())),
+        this.ready(async (runner) => runner.rows.read(table, cursor, this.madeAs)),
       write: (table: string, id: string, fields: Record<string, unknown>) =>
-        this.ready(async (runner) => runner.rows.write(table, id, fields, await this.admitted())),
+        this.ready(async (runner) => runner.rows.write(table, id, fields, this.madeAs)),
       remove: (table: string, id: string) =>
-        this.ready(async (runner) => runner.rows.delete(table, id, await this.admitted())),
-      clear: () => this.ready(async (runner) => runner.rows.clear(await this.admitted())),
+        this.ready(async (runner) => runner.rows.delete(table, id, this.madeAs)),
+      clear: () => this.ready(async (runner) => runner.rows.clear(this.madeAs)),
     },
   };
 
@@ -308,7 +285,6 @@ export class EmbeddedClient {
 
   constructor(options: EmbeddedClientOptions) {
     this.options = options;
-    this.authState = options.authState ?? new EmbeddedAuthState();
     this.hosted = options.hosted;
     if (options.otel) {
       const mirror = new OtelMirror(options.otel);
@@ -378,7 +354,7 @@ export class EmbeddedClient {
         );
       }
       try {
-        return await runner.query(target, checked, { auth: await this.currentAuth() });
+        return await runner.query(target, checked, this.madeAs);
       } catch (error) {
         if (!fieldPending(error)) throw error;
         return await this.loaded(query, checked);
@@ -462,7 +438,7 @@ export class EmbeddedClient {
           "mutation",
         );
       }
-      const options: RunMutationOptions = { auth: await this.currentAuth(), parent: live.id };
+      const options: RunMutationOptions = { ...this.madeAs, parent: live.id };
       if (route.placement === "replicated") {
         options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
         options.pushCall = { fn: name, rngSeed: randomId("rng") };
@@ -500,7 +476,7 @@ export class EmbeddedClient {
       const route = await this.route(runner, name, checked, "action");
       live.set({ route: route.execution });
       if (route.execution === "local") {
-        return runner.action(target, checked, { auth: await this.currentAuth() });
+        return runner.action(target, checked, this.madeAs);
       }
       return this.runHosted(
         (client) => client.action(Reference.make<FunctionReference<"action">>(name), route.args),
@@ -514,7 +490,7 @@ export class EmbeddedClient {
     const runner = await this.runner();
     return this.record("upload", "storage.upload", { url }, async (live) => {
       live.set({ size: blob.size, content_type: blob.type || undefined });
-      const result = await runner.upload(url, blob, { auth: await this.currentAuth() });
+      const result = await runner.upload(url, blob, this.madeAs);
       live.set({ storage_id: result.storageId });
       return result;
     });
@@ -610,7 +586,7 @@ export class EmbeddedClient {
     this.ensureOpen();
     this.watches.add(watch);
     return this.current().then(async ({ runner }) => {
-      const auth = await this.currentAuth();
+      await this.installing;
       const target = reference(query, runner.local.configured);
       const name = functionName(target);
       const route = await this.route(runner, name, args, "query");
@@ -627,7 +603,7 @@ export class EmbeddedClient {
               args,
               (value) => publish(value, undefined),
               (error) => publish(undefined, error),
-              { auth },
+              this.madeAs,
             );
       return () => {
         this.watches.delete(watch);
@@ -784,28 +760,19 @@ export class EmbeddedClient {
     this.forward(this.tracer.observed);
     // A page's runner negotiates in its worker's session, which takes only the provider installed
     // now: a claim that failed (offline, or against the session of a replaced provider) is made
-    // again once replication runs. Every move of the shared store's partition is judged here.
+    // again once replication runs.
     const stops = [
       runner.connection?.subscribe((frame) => {
         this.apply(frame);
         if (
-          this.hosted !== undefined &&
           frame.replication?.status === "online" &&
-          this.claiming === this.authGeneration
+          this.claiming !== 0 &&
+          this.claiming === this.provider
         )
-          void this.refreshIdentity(this.authGeneration, "fresh");
+          this.claim("fresh");
       }),
-      runner.remote?.partition?.subscribe(() => void this.verify().catch(() => undefined)),
       runner.remote?.handoff?.subscribe((handoff) => {
-        const generation = this.authGeneration;
-        if (handoff === undefined || this.hosted === undefined || generation === 0) return;
-        const standing =
-          handoff === "owned"
-            ? "fresh"
-            : this.acceptedAuthGeneration === generation
-              ? "held"
-              : "standby";
-        void this.refreshIdentity(generation, standing);
+        if (handoff !== undefined) this.claim(handoff === "owned" ? "fresh" : "held");
       }),
     ];
     const stop = (): void => {
@@ -816,9 +783,7 @@ export class EmbeddedClient {
     };
     try {
       if (this.closed) throw new EmbeddedClosedError();
-      this.identify(runner, this.hosted !== undefined);
-      if (this.hosted !== undefined && this.authGeneration === 0)
-        void this.refreshRunnerIdentity(runner, 0, undefined);
+      await this.reinstall(runner);
       return {
         close: async () => {
           stop();
@@ -901,7 +866,7 @@ export class EmbeddedClient {
   private async runner(): Promise<Runner> {
     this.ensureOpen();
     const { runner } = await this.current();
-    await this.currentAuth();
+    await this.installing;
     return runner;
   }
 
@@ -938,7 +903,7 @@ export class EmbeddedClient {
       const stopTurns = runner.turns.subscribe(() => wake?.());
       const stopChanges = runner.changes.subscribe(() => wake?.());
       try {
-        const route = await runner.route(name, args, kind, await this.admitted());
+        const route = await runner.route(name, args, kind, this.madeAs);
         if (route.execution === "local") this.localRoutes.set(key, route);
         if (route.execution === "unmapped") throw new EmbeddedHostedDependencyError();
         if (route.execution !== "blocked") return route;
@@ -989,239 +954,98 @@ export class EmbeddedClient {
       logger: false,
       unsavedChangesWarning: false,
     });
-    if (this.authState.fetchToken) client.setAuth(this.authState.fetchToken);
+    if (this.fetchToken) client.setAuth(this.fetchToken);
     this.hostedClient = client;
     return client;
   }
 
   /**
-   * One path for `set` and `clear`. The identity the client ran as is withdrawn at once: every
-   * call, upload and watch waits for the next to be admitted, every watch drops what it answered,
-   * and the session bound to the replaced provider is restarted.
+   * Installs the token provider `fetchToken` names (Convex's `setAuth`), or none (`clearAuth`),
+   * under the next number. The core reads its token, admits the identity it names and reports
+   * `onChange` once; every call and watch made as it waits for that. What the client ran as is
+   * withdrawn the moment this is called.
    */
-  private transition(): void {
-    this.authState.provider += 1;
-    this.authState.identity = null;
-    this.acceptedAuthGeneration = -1;
-    this.reported = undefined;
-    const generation = ++this.authGeneration;
-    this.identities.write(undefined);
-    if (!this.opened) return;
-    const settling = this.current().then(({ restart, runner }) => {
-      restart?.();
-      return this.settle(runner, generation, restart === undefined && this.hosted !== undefined);
-    });
-    this.identityReady = this.admission(generation, settling);
+  private install(
+    fetchToken: AuthTokenFetcher | undefined,
+    change: ((authenticated: boolean) => void) | undefined,
+  ): void {
+    const replaces = this.provider === 0 ? undefined : this.provider;
+    const previous = this.change;
+    const provider = this.provider + 1;
+    this.provider = provider;
+    this.fetchToken = fetchToken;
+    this.change = change;
+    this.authSource =
+      fetchToken === undefined
+        ? undefined
+        : {
+            token: async (forceRefreshToken) => (await fetchToken({ forceRefreshToken })) ?? null,
+            change: (authenticated) => {
+              try {
+                change?.(authenticated);
+              } catch (error) {
+                reportListenerError(error);
+              }
+            },
+          };
+    if (!this.opened) {
+      if (fetchToken === undefined) previous?.(false);
+      return;
+    }
+    this.claiming = provider;
+    const source = this.authSource;
+    const installed = this.installing
+      .catch(() => undefined)
+      .then(async () => {
+        const { restart, runner } = await this.current();
+        await runner.identity.install(provider, source, replaces, this.hosted !== undefined);
+        restart?.();
+      });
+    this.installing = installed;
+    installed.then(
+      () => this.claim("fresh"),
+      () => undefined,
+    );
     for (const watch of this.watches) watch.restart();
   }
 
   /**
-   * The identity a launched store runs as: the one it last accepted until the application
-   * installs or clears a provider, and after that, the one the change settles.
+   * Installs the provider the application set before the runtime launched, on the runtime it
+   * launched: a new store has installed none.
    */
-  protected identify(runner: Runner, direct: boolean): void {
-    const generation = this.authGeneration;
-    this.authState.identity = null;
-    this.acceptedAuthGeneration = -1;
-    const settling =
-      generation === 0
-        ? runner.identity.read().then((cached) => {
-            this.admit(generation, cached?.identity ?? null);
-          })
-        : this.settle(runner, generation, direct);
-    this.identityReady = this.admission(generation, settling);
+  protected async reinstall(runner: Runner): Promise<void> {
+    if (this.provider === 0) return;
+    await runner.identity.install(
+      this.provider,
+      this.authSource,
+      undefined,
+      this.hosted !== undefined,
+    );
+    this.claiming = this.provider;
+    this.claim("fresh");
   }
 
   /**
-   * Settles the identity `generation` runs as. A provider whose token names no one, as Convex's
-   * client judges it (a null token, then a null forced refresh), is signed out, and signed out is
-   * the unauthenticated partition, known offline. Any other provider's identity is the
-   * deployment's answer, which moves the store to its partition; before it comes, the identity the
-   * store holds stands only when the provider's token names that identity's issuer and subject, so
-   * a start under the same user runs offline and any other provider waits for the deployment.
-   * `direct` negotiates here, in a page's claim on its worker's shared session; an in-process
-   * session negotiates when it attaches.
+   * Makes this page's provider the one the replication session of a store several pages share
+   * authenticates with, where the runner is a page's over a worker: the session negotiates the
+   * identity, which the core admits. A claim another page outranks, or a session that cannot
+   * reach the deployment, is made again once replication runs.
    */
-  private async settle(runner: Runner, generation: number, direct: boolean): Promise<void> {
-    const { fetchToken } = this.authState;
-    if (generation !== this.authGeneration) return;
-    // A page's `clear` claims the shared session too, or it would go on negotiating the identity
-    // of the page that held it.
-    if (direct) {
-      this.claiming = generation;
-      void this.refreshIdentity(generation, "fresh");
-    }
-    if (fetchToken !== undefined) {
-      const token = await this.token(fetchToken);
-      if (generation !== this.authGeneration) return;
-      if (token !== null) {
-        const identity = (await runner.identity.read())?.identity ?? null;
-        if (identity !== null && EmbeddedClient.names(token, identity)) {
-          this.admit(generation, identity);
-          return;
-        }
-        if (this.hosted === undefined && generation === this.authGeneration) {
-          throw new EmbeddedOfflineError(
-            "The token provider names an identity this device has not accepted, and no deployment is configured to accept it.",
-          );
-        }
-        return;
-      }
-      this.refused = generation;
-    }
-    await runner.identity.write(EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
-    this.admit(generation, null);
+  private claim(standing: Standing): void {
+    const provider = this.provider;
+    if (this.hosted === undefined || provider === 0 || this.closed) return;
+    void this.current()
+      .then(async ({ restart, runner }) => {
+        if (restart !== undefined || runner.remote === undefined) return;
+        await runner.remote.identity.claim(standing, provider);
+        if (this.claiming === provider) this.claiming = 0;
+      })
+      .catch(() => undefined);
   }
 
-  /** The provider's token, `null` when it names no one, or `undefined` when it cannot say now. */
-  private async token(fetchToken: AuthTokenFetcher): Promise<string | null | undefined> {
-    try {
-      return (
-        (await fetchToken({ forceRefreshToken: false })) ??
-        (await fetchToken({ forceRefreshToken: true })) ??
-        null
-      );
-    } catch {
-      return undefined;
-    }
-  }
-
-  private static names(token: string | undefined, identity: UserIdentity): boolean {
-    const named = decodeTokenSubject(token);
-    return named?.issuer === identity.issuer && named.subject === identity.subject;
-  }
-
-  /**
-   * Judges a move of a store several pages share. Until it installs or clears a provider, a page
-   * runs as whatever identity the store holds; after, only while the store holds its own: the one
-   * its token names, signed out for no provider, or signed out once its provider was refused. A
-   * page whose identity the store left waits, its watches loading, until the store returns to it
-   * or its next provider change settles.
-   */
-  private async verify(): Promise<void> {
-    const generation = this.authGeneration;
-    const { runner } = await this.current();
-    const identity = (await runner.identity.read())?.identity ?? null;
-    if (generation !== this.authGeneration) return;
-    const { fetchToken } = this.authState;
-    const own =
-      generation === 0 ||
-      (identity === null
-        ? fetchToken === undefined || this.refused === generation
-        : fetchToken !== undefined &&
-          EmbeddedClient.names((await this.token(fetchToken)) ?? undefined, identity));
-    if (own) this.admit(generation, identity);
-    else this.withdraw(generation);
-  }
-
-  private withdraw(generation: number): void {
-    if (generation !== this.authGeneration || this.acceptedAuthGeneration !== generation) return;
-    this.acceptedAuthGeneration = -1;
-    this.authState.identity = null;
-    this.identityReady = this.admission(generation, new Promise<void>(() => undefined));
-    for (const watch of this.watches) watch.restart();
-  }
-
-  /** Resolves once `generation` is admitted or replaced, and rejects if settling it failed. */
-  private admission(generation: number, settling: Promise<void>): Promise<void> {
-    const ready = new Promise<void>((resolve, reject) => {
-      const settled = () =>
-        this.acceptedAuthGeneration === generation || this.authGeneration !== generation;
-      if (settled()) {
-        resolve();
-        return;
-      }
-      const stop = this.identities.subscribe(() => {
-        if (!settled()) return;
-        stop();
-        resolve();
-      });
-      settling.catch((error: unknown) => {
-        stop();
-        reject(error);
-      });
-    });
-    ready.catch(() => undefined);
-    return ready;
-  }
-
-  /**
-   * Runs the client as `identity` for `generation`. `onChange` reports as Convex's `setAuth` does:
-   * `true` once an identity is admitted, `false` once the provider is refused, each once per
-   * provider; a provider still waiting for the deployment (offline) reports nothing.
-   */
-  private admit(generation: number, identity: UserIdentity | null): boolean {
-    if (generation !== this.authGeneration) return false;
-    const moved =
-      this.acceptedAuthGeneration === generation &&
-      this.authState.identity?.tokenIdentifier !== identity?.tokenIdentifier;
-    this.authState.identity = identity;
-    this.acceptedAuthGeneration = generation;
-    this.identities.write(undefined);
-    if (moved) for (const watch of this.watches) watch.restart();
-    const authenticated = identity !== null;
-    if (this.reported !== authenticated) {
-      this.reported = authenticated;
-      this.authState.onChange?.(authenticated);
-    }
-    return true;
-  }
-
-  /** `claim`: the standing a page claims its worker's shared session with, or none to read. */
-  protected refreshIdentity(generation: number, claim: Standing | undefined): Promise<boolean> {
-    if (claim === undefined && this.acceptedAuthGeneration === generation)
-      return Promise.resolve(true);
-    if (this.identityRefresh?.generation === generation) return this.identityRefresh.promise;
-    const promise = this.current()
-      .then(({ runner }) => this.refreshRunnerIdentity(runner, generation, claim))
-      .finally(() => {
-        if (this.identityRefresh?.promise === promise) this.identityRefresh = undefined;
-      });
-    this.identityRefresh = { generation, promise };
-    return promise;
-  }
-
-  /**
-   * Admits the identity a session negotiated under this client's own provider: its in-process
-   * session, or the shared one a page's `claim` made its own. One that names no one while a
-   * provider is installed is the deployment refusing that provider's token.
-   */
-  protected async refreshRunnerIdentity(
-    runner: Runner,
-    generation: number,
-    claim: Standing | undefined,
-  ): Promise<boolean> {
-    if (generation !== this.authGeneration) return false;
-    try {
-      const identity =
-        claim === undefined
-          ? runner.remote?.identity.read()
-          : runner.remote?.identity.claim(claim, this.authState.provider);
-      const accepted = await identity;
-      if (accepted === undefined || generation !== this.authGeneration) return false;
-      if (accepted.identity === null && this.authState.fetchToken !== undefined)
-        this.refused = generation;
-      if (!this.admit(generation, accepted.identity)) return false;
-      if (claim !== undefined && this.claiming === generation) this.claiming = -1;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /** What the store's devtools window runs as: the identity the client runs as. */
-  private async admitted(): Promise<RunOptions> {
-    return { auth: await this.currentAuth() };
-  }
-
-  /** The identity the client runs as, once the latest provider change is settled. */
-  private async currentAuth(): Promise<UserIdentity | null> {
-    let ready: Promise<void>;
-    do {
-      ready = this.identityReady;
-      await ready;
-    } while (ready !== this.identityReady);
-    return this.authState.identity;
+  /** What a call made now is made as: the provider installed, none before the first. */
+  protected get madeAs(): { provider?: number } {
+    return this.provider === 0 ? {} : { provider: this.provider };
   }
 }
 

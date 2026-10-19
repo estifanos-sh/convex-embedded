@@ -1,7 +1,7 @@
 import { MessageChannel, type MessagePort } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 
-import { EmbeddedAuthState, EmbeddedClient } from "../../src/runtime/client";
+import { EmbeddedClient } from "../../src/runtime/client";
 import { ThreadRunner, type ThreadStart } from "../../src/node/runner";
 import type { Counts } from "../ab/pairs";
 import { benchApplication } from "./application";
@@ -80,23 +80,18 @@ export class Threaded {
     private readonly build?: Build,
   ) {
     this.down = instruments.down === true;
-    const authState = new EmbeddedAuthState();
     const remote = url === undefined ? undefined : { url };
     const entry = process.argv[1];
     if (entry === undefined) throw new Error("the bench runs from an entry file");
     this.client = new EmbeddedClient({
-      authState,
       hosted: remote,
-      runner: new ThreadRunner(
-        {
-          application: () => Promise.resolve(benchApplication()),
-          entry: build?.entry ?? new URL("device-worker.mjs", pathToFileURL(entry)),
-          path,
-          remote,
-          start: () => this.start(path),
-        },
-        remote === undefined ? undefined : authState,
-      ),
+      runner: new ThreadRunner({
+        application: () => Promise.resolve(benchApplication()),
+        entry: build?.entry ?? new URL("device-worker.mjs", pathToFileURL(entry)),
+        path,
+        remote,
+        start: () => this.start(path),
+      }),
     });
   }
 

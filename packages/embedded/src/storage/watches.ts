@@ -12,9 +12,9 @@ export class CoreWatches implements WatchSurface {
     private readonly host: Host,
   ) {}
 
-  open(handler: WatchHandler): number {
+  open(handler: WatchHandler, provider = 0): number {
     const watch = this.host.watching(handler);
-    this.loop.give({ kind: "watch", watch });
+    this.loop.give({ kind: "watch", watch, provider });
     return watch;
   }
 

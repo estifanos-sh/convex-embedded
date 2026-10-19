@@ -60,8 +60,11 @@ interface RunMutationPushCall {
 
 export interface RunMutationOptions {
   allowInternal?: boolean;
+  /** The identity the mutation runs as: the one the core granted it. */
   auth?: UserIdentity | null;
   callerPlacement?: FunctionPlacement;
+  /** The token provider the mutation was made as, whose identity the core must admit first. */
+  provider?: number;
   mutationId?: string;
   /**
    * The worker that may replay this call under its id. Its answer is kept as that worker's

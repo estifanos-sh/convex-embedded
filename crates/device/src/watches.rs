@@ -22,6 +22,8 @@ use self::readers::{Reader, Readers};
 type Watch = u32;
 
 struct Watched {
+    /// The token provider whose identity the watch reads as; zero for the store's own.
+    provider: u32,
     run: u32,
     /// The run out with the host.
     flight: Option<u32>,
@@ -55,7 +57,7 @@ impl Watches {
     /// Takes one of the host's inputs that concerns the watches; any other is not theirs.
     pub(crate) fn take(&mut self, input: CoreInput, outbox: &mut Outbox) {
         match input {
-            CoreInput::Watch { watch } => self.watch(watch, outbox),
+            CoreInput::Watch { watch, provider } => self.watch(watch, provider, outbox),
             CoreInput::Unwatch { watch } => self.unwatch(watch, outbox),
             CoreInput::Rerun { watches } => self.rerun(&watches, outbox),
             CoreInput::Ran {
@@ -73,13 +75,14 @@ impl Watches {
         }
     }
 
-    fn watch(&mut self, watch: Watch, outbox: &mut Outbox) {
+    fn watch(&mut self, watch: Watch, provider: u32, outbox: &mut Outbox) {
         if self.watched.contains_key(&watch) {
             return;
         }
         self.watched.insert(
             watch,
             Watched {
+                provider,
                 run: 0,
                 flight: None,
                 dirty: false,
@@ -110,6 +113,19 @@ impl Watches {
                 self.dispatch(*watch, outbox);
             }
         }
+    }
+
+    /// Runs the watches of `provider`, or every watch, again: the identity they read as was
+    /// admitted or withdrawn, or the store moved to another partition. Answers how many.
+    pub(crate) fn reread(&mut self, provider: Option<u32>, outbox: &mut Outbox) -> u64 {
+        let rereads: Vec<Watch> = self
+            .watched
+            .iter()
+            .filter(|(_, entry)| provider.is_none_or(|provider| entry.provider == provider))
+            .map(|(watch, _)| *watch)
+            .collect();
+        self.rerun(&rereads, outbox);
+        rereads.len() as u64
     }
 
     /// A commit of the host's: the watches it reaches run again, and its call is answered once

@@ -13,7 +13,8 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   constructor(readonly binding: B) {
     this.identity = {
       read: () => binding.identity.read(),
-      write: (identityKey) => binding.identity.write(identityKey),
+      install: (provider, source, replaces, hosted) =>
+        binding.identity.install(provider, source, replaces, hosted),
     };
     this.doc = binding.doc;
     this.remote = {

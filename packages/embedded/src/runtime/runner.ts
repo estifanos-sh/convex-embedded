@@ -1,5 +1,5 @@
 import type { UserIdentity } from "convex/server";
-import type { RemoteIdentity, TableDef, RemoteQueryRefusal } from "../storage/types";
+import type { AuthSource, RemoteIdentity, TableDef, RemoteQueryRefusal } from "../storage/types";
 import type { Signal, Source } from "../lib/signal";
 import type { Commit, CommitSource } from "./change";
 import type { ConnectionFrame, EmbeddedReplicationConnectionState } from "./connection";
@@ -35,10 +35,20 @@ export function decodeStanding(input: unknown): Standing | undefined {
 export interface Runner {
   readonly identity: {
     read(): Promise<{ identity: UserIdentity | null; identityKey: string } | undefined>;
-    write(identityKey: string): Promise<void>;
+    /**
+     * Installs the token provider numbered `provider`, which replaces `replaces`: the core admits
+     * the identity it names, and every call and watch made as it waits until it does. A provider
+     * with no source is Convex's `clearAuth`. `hosted`: a deployment can accept the identity.
+     */
+    install(
+      provider: number,
+      source: AuthSource | undefined,
+      replaces: number | undefined,
+      hosted: boolean,
+    ): Promise<void>;
   };
   readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
-  /** Routes as `options.auth`: the ids it maps are those of that identity's partition. */
+  /** Routes as `options.provider`: the ids it maps are those of that identity's partition. */
   route(
     ref: FunctionReference,
     args: Record<string, unknown>,
@@ -61,11 +71,11 @@ export interface Runner {
     args?: Record<string, unknown>,
     options?: RunOptions,
   ): Promise<unknown>;
-  /** Stores a blob behind a local upload URL, as `options.auth`, in that identity's partition. */
+  /** Stores a blob behind a local upload URL, as `options.provider`, in that identity's partition. */
   upload(url: string, blob: Blob, options?: RunOptions): Promise<{ storageId: string }>;
   /** Devtools' window into the store: the app tables it may page, edit, erase, and wipe. */
   readonly schema: { read(): Promise<TableDef[]> };
-  /** Each runs as `options.auth`, in that identity's partition, as a call does. */
+  /** Each runs as `options.provider`, in that identity's partition, as a call does. */
   readonly rows: {
     read(table: string, cursor: string | null, options?: RunOptions): Promise<RowPage>;
     write(
@@ -156,6 +166,7 @@ export type RunnerPath = Paths<
   Required<
     Omit<
       Runner,
+      | "identity"
       | "local"
       | "trace"
       | "changes"
@@ -165,7 +176,7 @@ export type RunnerPath = Paths<
       | "invalidate"
       | "rerun"
       | "watch"
-    >
+    > & { identity: Pick<Runner["identity"], "read"> }
   >
 >;
 
@@ -189,7 +200,6 @@ export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
  */
 export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "identity.read",
-  "identity.write",
   "flush",
   "mutation",
   "query",

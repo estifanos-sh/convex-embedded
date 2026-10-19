@@ -10,6 +10,8 @@ import {
   type Upload,
 } from "./call";
 import type { Host } from "./host";
+import { decodeIdentity } from "./shape";
+import type { Grant } from "./types";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -27,10 +29,10 @@ type Request = {
   [Kind in Asked["kind"]]: Omit<Extract<Asked, { kind: Kind }>, "call">;
 }[Asked["kind"]];
 
-/** A call the core was asked to let run: its id, and the moves of the store once it may. */
+/** A call the core was asked to let run: its id, and what it is granted once it may. */
 export interface Hold {
   readonly call: number;
-  readonly granted: Promise<number | undefined>;
+  readonly granted: Promise<Grant | undefined>;
 }
 
 export interface Step {
@@ -65,8 +67,9 @@ export class Performer {
   }
 
   /**
-   * A call of the application: `granted` is the store's moves once the core lets it run, or
-   * `undefined` when the call needs a partition the store is not in. The host ends it with `done`.
+   * A call of the application: `granted` is the store's moves and the identity the call runs as
+   * once the core lets it run, or `undefined` when the call needs a partition the store is not
+   * in. The host ends it with `done`.
    */
   hold(exclusive: boolean, stand: Stand): Hold {
     const { call, answered } = this.open({ kind: "call", exclusive, stand });
@@ -76,7 +79,7 @@ export class Performer {
         if (answer.kind === "left") return undefined;
         if (answer.kind !== "granted")
           throw new EmbeddedInvariantError("the core answered another call");
-        return answer.moves;
+        return { moves: answer.moves, identity: decodeIdentity(answer.identity) };
       }),
     };
   }
@@ -208,6 +211,12 @@ export class Performer {
         return;
       case "download":
         void this.download(effect.op, effect.url, effect.chunk);
+        return;
+      case "identity":
+        this.host.change(effect.provider, effect.authenticated);
+        return;
+      case "moved":
+        this.host.enter(effect.key);
         return;
       case "backoff":
         void this.host.backoff().catch(() => undefined);

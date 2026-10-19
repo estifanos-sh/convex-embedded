@@ -4,7 +4,8 @@ import type { RunOptions } from "../runtime/execute";
 import type { Committed, StopOnUpdate } from "../runtime/watch";
 import { functionName } from "../runtime/service";
 import { failed, type ConnectionFrame } from "../runtime/connection";
-import type { EmbeddedAuthState, EmbeddedRunner } from "../runtime/client";
+import type { EmbeddedRunner } from "../runtime/client";
+import type { AuthSource } from "../storage/types";
 import type { FunctionReference } from "../runtime/functions";
 import {
   EmbeddedClosedError,
@@ -99,12 +100,17 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   protected memory = false;
   private readonly pending = new Map<number, PendingRequest>();
   protected readonly watches = new Map<number, Watch>();
-  /** The id of the watch each query is shared under, by name, arguments and auth. */
+  /** The id of the watch each query is shared under, by name, arguments and provider. */
   protected readonly shared = new Map<string, number>();
   /** The commit of the newest mutation resolved here: no later answer is read before it. */
   private written: Committed | undefined;
-
-  constructor(protected readonly auth?: EmbeddedAuthState) {}
+  /** What answers the worker's token requests, by the page's number for the provider. */
+  private readonly sources = new Map<number, AuthSource>();
+  /** The provider just replaced, which the worker may still report signed out. */
+  private retired: AuthSource | undefined;
+  private retiredProvider = 0;
+  /** The provider the page installed last, which a worker that replaces the one it told is told. */
+  private installed: { hosted: boolean; provider: number; source: boolean } | undefined;
 
   /**
    * One port call, answered by the worker's runner. The frame around the result crossed the
@@ -124,7 +130,25 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
 
   readonly identity: Runner["identity"] = {
     read: () => this.invoke("identity.read", []),
-    write: (identityKey) => this.invoke("identity.write", [identityKey]),
+    install: async (provider, source, replaces, hosted) => {
+      this.retired = undefined;
+      if (replaces !== undefined) {
+        this.retired = this.sources.get(replaces);
+        this.retiredProvider = replaces;
+        this.sources.delete(replaces);
+      }
+      if (source !== undefined) this.sources.set(provider, source);
+      this.installed = { hosted, provider, source: source !== undefined };
+      const link = this.current();
+      await link.ready;
+      await this.request(link, {
+        hosted,
+        op: "install",
+        provider,
+        source: source !== undefined,
+        ...(replaces === undefined ? {} : { replaces }),
+      });
+    },
   };
 
   readonly remote = {
@@ -133,7 +157,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       claim: (standing: Standing, provider: number) =>
         this.invoke("remote.identity.claim", [standing, provider]),
     },
-    partition: new Signal<string>(""),
     handoff: new Signal<Handoff | undefined>(undefined),
     scope: { write: () => this.invoke("remote.scope.write", []) },
   };
@@ -148,11 +171,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     kind: "query" | "mutation" | "action",
     options: RunOptions = {},
   ) {
-    return this.invoke("route", [functionName(ref), args, kind, { auth: options.auth }]);
+    return this.invoke("route", [functionName(ref), args, kind, provided(options)]);
   }
 
   query(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
-    return this.invoke("query", [functionName(ref), args, { auth: options.auth }]);
+    return this.invoke("query", [functionName(ref), args, provided(options)]);
   }
 
   async mutation(
@@ -165,7 +188,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       name,
       args,
       {
-        auth: options.auth,
+        ...provided(options),
         mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId++}`,
         ...(options.pushCall === undefined ? {} : { pushCall: options.pushCall }),
       },
@@ -173,23 +196,22 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   action(ref: FunctionReference, args: Record<string, unknown> = {}, options: RunOptions = {}) {
-    return this.invoke("action", [functionName(ref), args, { auth: options.auth }]);
+    return this.invoke("action", [functionName(ref), args, provided(options)]);
   }
 
   upload(url: string, blob: Blob, options: RunOptions = {}) {
-    return this.invoke("upload", [url, blob, { auth: options.auth }]);
+    return this.invoke("upload", [url, blob, provided(options)]);
   }
 
   readonly schema: Runner["schema"] = { read: () => this.invoke("schema.read", []) };
 
   readonly rows: Runner["rows"] = {
     read: (table, cursor, options = {}) =>
-      this.invoke("rows.read", [table, cursor, { auth: options.auth }]),
+      this.invoke("rows.read", [table, cursor, provided(options)]),
     write: (table, id, fields, options = {}) =>
-      this.invoke("rows.write", [table, id, fields, { auth: options.auth }]),
-    delete: (table, id, options = {}) =>
-      this.invoke("rows.delete", [table, id, { auth: options.auth }]),
-    clear: (options = {}) => this.invoke("rows.clear", [{ auth: options.auth }]),
+      this.invoke("rows.write", [table, id, fields, provided(options)]),
+    delete: (table, id, options = {}) => this.invoke("rows.delete", [table, id, provided(options)]),
+    clear: (options = {}) => this.invoke("rows.clear", [provided(options)]),
   };
 
   /** One trace across worker generations; the worker forwards its spans while anyone listens. */
@@ -225,8 +247,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
     const name = functionName(ref);
     const key = JSON.stringify({
       args: Value.json(Value.object(args, 1)),
-      auth: options.auth ?? null,
       name,
+      provider: options.provider ?? null,
     });
     const subscriber: Subscriber = { callback, onError };
     const sharedId = this.shared.get(key);
@@ -304,9 +326,9 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         watch.started = true;
         await this.request(link, {
           args: watch.args,
-          auth: watch.options.auth,
           name: watch.name,
           op: "watch.open",
+          ...(watch.options.provider === undefined ? {} : { provider: watch.options.provider }),
           watchId,
         });
         if (watch.stopped && this.link === link) this.closeWatch(link, watchId);
@@ -433,8 +455,11 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       }
       case "auth":
         return this.answerAuth(link, message);
-      case "partition":
-        return this.remote.partition.write(message.key);
+      case "identity":
+        return (
+          this.sources.get(message.provider) ??
+          (message.provider === this.retiredProvider ? this.retired : undefined)
+        )?.change(message.authenticated);
       case "owner":
         return this.owned(message.leader, message.runner);
       case "leased":
@@ -513,36 +538,52 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   }
 
   /**
-   * Answers a session's token request from the provider installed now, and refuses a session
-   * bound to an earlier one: a session authenticates only as the identity it was started for, so
-   * the writes its partition holds are never pushed under the next. Each request is answered once,
-   * by its id: with the token, the provider's failure, or `replaced`.
+   * Hands a new generation of the worker the provider this page installed: the one it replaces
+   * knew nothing of it.
+   */
+  protected reinstate(link: L): void {
+    const installed = this.installed;
+    if (installed === undefined) return;
+    void link.ready
+      .then(() => this.request(link, { op: "install", ...installed }))
+      .catch(() => undefined);
+  }
+
+  /**
+   * Answers a token request from the provider it names, and refuses one for a provider the page
+   * has since replaced: a session authenticates only as the identity it was started for, so the
+   * writes its partition holds are never pushed under the next. Each request is answered once, by
+   * its id: with the token, the provider's failure, or `replaced`.
    */
   private answerAuth(link: L, request: Extract<WorkerResponse, { op: "auth" }>): void {
-    const { authRequestId, forceRefreshToken } = request;
+    const { authRequestId, forceRefreshToken, provider } = request;
     const answer = (frame: Frame) =>
       link.port.postMessage({
         ...frame,
         id: this.nextId++,
       } satisfies WorkerRequest);
-    const provider = this.auth?.provider ?? 0;
-    const replaced = () => (this.auth?.provider ?? 0) !== provider;
-    if (request.provider !== provider) {
+    const source = this.sources.get(provider);
+    if (source === undefined) {
       answer({ authRequestId, op: "auth", replaced: true });
       return;
     }
     void Promise.resolve()
-      .then(async () => (await this.auth?.fetchToken?.({ forceRefreshToken })) ?? null)
+      .then(async () => await source.token(forceRefreshToken))
       .then(
         (token) =>
           answer(
-            replaced()
-              ? { authRequestId, op: "auth", replaced: true }
-              : { authRequestId, op: "auth", provider, token },
+            this.sources.get(provider) === source
+              ? { authRequestId, op: "auth", provider, token }
+              : { authRequestId, op: "auth", replaced: true },
           ),
         (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
       );
   }
+}
+
+/** The options a call crosses with: the token provider it was made as, when it was made as one. */
+function provided(options: { provider?: number }): { provider?: number } {
+  return options.provider === undefined ? {} : { provider: options.provider };
 }
 
 /** `error` as an `Error`, typed when it was not one. */

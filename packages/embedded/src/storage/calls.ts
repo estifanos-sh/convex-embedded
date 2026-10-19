@@ -1,8 +1,10 @@
 import { EmbeddedError } from "../lib/error";
 import type { Stand } from "./call";
+import type { Host } from "./host";
+import { decodeIdentity } from "./shape";
 import type { Hold, Performer } from "./performer";
 import type { StoreReads } from "./reads";
-import type { CallSurface } from "./types";
+import type { CallSurface, Grant } from "./types";
 
 /**
  * The application's calls over a host's loop (`crates/device/src/calls.rs`): the core decides
@@ -13,12 +15,14 @@ export class CoreCalls implements CallSurface {
   constructor(
     private readonly loop: Performer,
     private readonly reads: StoreReads,
+    private readonly host: Host,
   ) {}
 
-  async exclusive<T>(stand: Stand, work: () => Promise<T>): Promise<T> {
+  async exclusive<T>(stand: Stand, work: (grant: Grant) => Promise<T>): Promise<T> {
     const hold = this.loop.hold(true, stand);
-    if ((await hold.granted) === undefined) throw CoreCalls.left();
-    return this.run(hold, work);
+    const grant = await hold.granted;
+    if (grant === undefined) throw CoreCalls.left();
+    return this.run(hold, () => work(grant));
   }
 
   async fenced<T>(
@@ -30,15 +34,19 @@ export class CoreCalls implements CallSurface {
     return { value: await this.run(hold, work) };
   }
 
-  async shared<T>(stand: Stand, work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async shared<T>(
+    stand: Stand,
+    work: (grant: Grant) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     for (;;) {
       const hold = this.loop.hold(false, stand);
-      const moves = await this.granted(hold, signal);
+      const grant = await this.granted(hold, signal);
       try {
-        const value = await work();
-        if (this.moves(stand) === moves) return value;
+        const value = await work(grant);
+        if (this.moves(stand) === grant.moves) return value;
       } catch (error) {
-        if (this.moves(stand) === moves) throw error;
+        if (this.moves(stand) === grant.moves) throw error;
       } finally {
         this.loop.give({ kind: "done", call: hold.call });
       }
@@ -48,11 +56,11 @@ export class CoreCalls implements CallSurface {
   async held<T>(partition: string | undefined, work: () => Promise<T>): Promise<T> {
     const stand = CoreCalls.partition(partition);
     const hold = this.loop.hold(false, stand);
-    const moves = await hold.granted;
-    if (moves === undefined) throw CoreCalls.left();
+    const grant = await hold.granted;
+    if (grant === undefined) throw CoreCalls.left();
     try {
       const value = await work();
-      if (this.moves(stand) !== moves) throw CoreCalls.left();
+      if (this.moves(stand) !== grant.moves) throw CoreCalls.left();
       return value;
     } finally {
       this.loop.give({ kind: "done", call: hold.call });
@@ -65,12 +73,13 @@ export class CoreCalls implements CallSurface {
     this.loop.give({ kind: "done", call: hold.call });
   }
 
-  async enter(key: string, token: string | undefined): Promise<void> {
-    await this.loop.ask({ kind: "enter", key, ...(token === undefined ? {} : { token }) });
+  entered(listener: (key: string) => void): () => void {
+    return this.host.entered(listener);
   }
 
-  serves(stand: Stand): boolean {
-    return this.reads.one({ kind: "stand", stand }, "standing").serves;
+  stood(stand: Stand): Grant & { serves: boolean } {
+    const { serves, moves, identity } = this.reads.one({ kind: "stand", stand }, "standing");
+    return { serves, moves, identity: decodeIdentity(identity) };
   }
 
   private async run<T>(hold: Hold, work: () => Promise<T>): Promise<T> {
@@ -86,22 +95,22 @@ export class CoreCalls implements CallSurface {
   }
 
   /**
-   * The moves at the grant. A caller that is gone before it is told the core, which never runs
+   * What the call is granted. A caller that is gone before it is told the core, which never runs
    * the call, and rejects with its reason.
    */
-  private async granted(hold: Hold, signal: AbortSignal | undefined): Promise<number> {
-    const moves = await CoreCalls.until(hold, signal, () => {
+  private async granted(hold: Hold, signal: AbortSignal | undefined): Promise<Grant> {
+    const grant = await CoreCalls.until(hold, signal, () => {
       this.loop.give({ kind: "abandon", call: hold.call });
     });
-    if (moves === undefined) throw CoreCalls.left();
-    return moves;
+    if (grant === undefined) throw CoreCalls.left();
+    return grant;
   }
 
   private static async until(
     hold: Hold,
     signal: AbortSignal | undefined,
     abandon: () => void,
-  ): Promise<number | undefined> {
+  ): Promise<Grant | undefined> {
     if (signal === undefined) return hold.granted;
     const gone = new Promise<never>((_, reject) => {
       const abandoned = () => {

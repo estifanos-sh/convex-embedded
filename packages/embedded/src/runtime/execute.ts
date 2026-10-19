@@ -17,8 +17,11 @@ import type { Transaction } from "./transaction";
 
 export interface RunOptions {
   allowInternal?: boolean;
+  /** The identity the work runs as: the one the core granted it. */
   auth?: UserIdentity | null;
   callerPlacement?: FunctionPlacement;
+  /** The token provider the work was made as, whose identity the core must admit first. */
+  provider?: number;
   remoteScope?: () => boolean;
   /** The identity partition the work began in; each store operation it makes is fenced to it. */
   partition?: string;

@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload, UploadReply};
 use remote::{
-    Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver, RemoteExit,
-    RemoteScope,
+    AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
+    RemoteExit, RemoteScope,
 };
 use storage::EmbeddedStore;
 use value::{Entropy, Time};
@@ -27,6 +27,10 @@ pub(crate) struct Client {
     waiting: VecDeque<(u64, Input)>,
     frames: VecDeque<(u64, u32, String)>,
     state: State,
+    /// The token provider the session authenticates with.
+    provider: Option<u32>,
+    /// The identities the deployment accepted since the core last took them.
+    accepted: Vec<AcceptedIdentity>,
 }
 
 /// Where the driver stands: running, asked to stop by the host's call, ended on its own (its calls
@@ -47,6 +51,7 @@ impl Client {
         now: Time,
         operations: &mut Operations,
     ) -> Result<Self, Failure> {
+        let provider = options.provider;
         let config = RemoteConfig::try_from(options)?;
         Ok(Self {
             driver: RemoteDriver::open(
@@ -60,7 +65,18 @@ impl Client {
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
             state: State::Running,
+            provider,
+            accepted: Vec::new(),
         })
+    }
+
+    pub(crate) const fn provider(&self) -> Option<u32> {
+        self.provider
+    }
+
+    /// The identities the deployment accepted since the last call.
+    pub(crate) fn accepted(&mut self) -> Vec<AcceptedIdentity> {
+        std::mem::take(&mut self.accepted)
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -150,6 +166,7 @@ impl Client {
             | CoreInput::Fence { .. }
             | CoreInput::Reset { .. }
             | CoreInput::Close { .. }
+            | CoreInput::Auth { .. }
             | CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
             | CoreInput::Rerun { .. }
@@ -158,7 +175,6 @@ impl Client {
             | CoreInput::Call { .. }
             | CoreInput::Done { .. }
             | CoreInput::Abandon { .. }
-            | CoreInput::Enter { .. }
             | CoreInput::Jobs { .. }
             | CoreInput::Scheduled
             | CoreInput::Schedule { .. }
@@ -283,8 +299,10 @@ impl Client {
                 let Ok(call) = u32::try_from(call) else {
                     return self.unaddressable(outbox, watches);
                 };
-                if let Ok(Answered::Tick(tick)) = &answer {
-                    watches.remote(&tick.events, outbox);
+                match &answer {
+                    Ok(Answered::Tick(tick)) => watches.remote(&tick.events, outbox),
+                    Ok(Answered::Identity(accepted)) => self.accepted.push(accepted.clone()),
+                    _ => {}
                 }
                 outbox.settle(call, answered(answer));
                 return;

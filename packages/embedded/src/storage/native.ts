@@ -7,6 +7,7 @@ import { Lifecycle } from "./lifecycle";
 import { CoreRemote } from "./remote";
 import { CoreCalls } from "./calls";
 import { CoreFiles } from "./files";
+import { CoreIdentity } from "./identity";
 import { CoreWatches } from "./watches";
 import { CoreSchedule } from "./schedule";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
@@ -115,6 +116,7 @@ export class NativeStore implements StoreBinding {
     calls: CoreCalls,
     schedule: CoreSchedule,
     files: CoreFiles,
+    installs: CoreIdentity,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
@@ -140,7 +142,8 @@ export class NativeStore implements StoreBinding {
           identity: decodeIdentity(state.identity),
         };
       },
-      write: async (identityKey) => identity.write(identityKey),
+      install: (provider, source, replaces, hosted) =>
+        installs.install(provider, source, replaces, hosted),
     };
     this.migration = {
       prepare: async (schema) => decodeCandidate(await migration.prepare(encodeSchema(schema))),
@@ -377,9 +380,7 @@ export class NativeStore implements StoreBinding {
             ...(options.convexClientHeader === undefined
               ? {}
               : { convexClientHeader: options.convexClientHeader }),
-            ...(options.auth === undefined || options.provider === undefined
-              ? {}
-              : { provider: options.provider }),
+            ...(options.provider === undefined ? {} : { provider: options.provider }),
           });
         } catch (error) {
           this.stopRemote();
@@ -444,9 +445,10 @@ export class NativeStore implements StoreBinding {
         new CoreRemote(loop.client),
         new Lifecycle(loop.client),
         new CoreWatches(loop.client, host),
-        new CoreCalls(loop.client, new StoreReads(binding)),
+        new CoreCalls(loop.client, new StoreReads(binding), host),
         new CoreSchedule(loop.client, host, new StoreReads(binding)),
         new CoreFiles(loop.client),
+        new CoreIdentity(loop.client, host),
       );
     } catch (error) {
       throw storageError(error);

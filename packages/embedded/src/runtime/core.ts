@@ -1,4 +1,3 @@
-import type { UserIdentity } from "convex/server";
 import { Paths } from "./paths";
 import type { Stand } from "../storage/call";
 import { Objects } from "./objects";
@@ -80,9 +79,9 @@ export class Core {
     return Math.trunc(getWallTime());
   }
 
-  /** What a call run as `auth` needs of the store: its identity's partition. */
-  stand(auth: UserIdentity | null | undefined): Stand {
-    return { kind: "identity", ...(auth ? { token: auth.tokenIdentifier } : {}) };
+  /** What a call made as the token provider `provider` needs of the store: its identity admitted. */
+  stand(provider: number | undefined): Stand {
+    return provider === undefined ? { kind: "any" } : { kind: "provider", provider };
   }
 
   entropy<T>(time: number, seed: string, run: () => T | Promise<T>): Promise<T> {

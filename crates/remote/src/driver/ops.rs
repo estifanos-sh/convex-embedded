@@ -41,6 +41,11 @@ pub(crate) enum Host {
     Identity {
         call: u64,
     },
+    /// The token the core reads from `provider` to admit the identity it names, outside any
+    /// session. It belongs to the core, so a driver ending leaves it.
+    Admission {
+        provider: u32,
+    },
     /// The upload lane's POST, holding all its answer may settle. It outlives the driver that
     /// issued it: only its answer ends it.
     Post(Posted),
@@ -121,8 +126,9 @@ impl Operations {
     /// Lets go of every wait of the driver that ended but its POSTs, whose answers settle their
     /// uploads whichever driver, if any, takes them.
     pub(crate) fn retire(&mut self) {
-        self.host
-            .retain(|_, host| matches!(host, Host::Post(_) | Host::Lent(_)));
+        self.host.retain(|_, host| {
+            matches!(host, Host::Post(_) | Host::Lent(_) | Host::Admission { .. })
+        });
         self.queries.clear();
         self.mutations.clear();
     }
@@ -197,6 +203,21 @@ impl Operations {
                 _ => None,
             })
             .collect();
+    }
+
+    /// Issues the read of the token `provider` gives, which no session asks for.
+    pub fn admission(&mut self, provider: u32) -> RemoteResult<OpId> {
+        self.issue(Host::Admission { provider })
+    }
+
+    /// The provider whose token read `op` was, once; `None` when `op` is no read of the core's.
+    pub fn admitted(&mut self, op: OpId) -> Option<u32> {
+        let Some(Host::Admission { provider }) = self.host.get(&op) else {
+            return None;
+        };
+        let provider = *provider;
+        self.host.remove(&op);
+        Some(provider)
     }
 
     /// The answer to a POST no driver holds a lane for: its receipt kept on its upload in the
@@ -277,8 +298,10 @@ impl Operations {
         };
         if !matches!(
             (completion, host),
-            (Completion::Token, Host::Link | Host::Identity { .. })
-                | (Completion::Upload, Host::Post(_))
+            (
+                Completion::Token,
+                Host::Link | Host::Identity { .. } | Host::Admission { .. }
+            ) | (Completion::Upload, Host::Post(_))
                 | (Completion::Download, Host::Fetch { .. })
                 | (Completion::Notify, Host::Notify)
         ) {

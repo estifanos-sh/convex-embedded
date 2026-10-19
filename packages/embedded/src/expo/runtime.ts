@@ -167,6 +167,7 @@ export class ExpoRuntime {
           binding.calls,
           binding.schedule,
           binding.files,
+          binding.installs,
           new ExpoBlobs(native, binding.files),
         ),
       );

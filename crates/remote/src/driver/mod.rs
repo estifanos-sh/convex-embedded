@@ -545,7 +545,8 @@ impl RemoteDriver {
                         | Host::Post(_)
                         | Host::Fetch { .. }
                         | Host::Notify
-                        | Host::Lent(_),
+                        | Host::Lent(_)
+                        | Host::Admission { .. },
                     )
                     | None => {}
                 }

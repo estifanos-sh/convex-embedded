@@ -11,6 +11,7 @@ mod calls;
 mod client;
 mod direct;
 mod files;
+mod identity;
 mod outbox;
 mod reads;
 mod schedule;
@@ -27,9 +28,10 @@ use value::Entropy;
 
 pub use value::Time;
 
-use crate::calls::Calls;
+use crate::calls::{Calls, Standing};
 use crate::client::{Client, NOBODY};
 use crate::files::Urls;
+use crate::identity::{Identity, Stage};
 use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
 use crate::schedule::Schedule;
@@ -57,6 +59,7 @@ pub struct Core {
     calls: Calls,
     schedule: Schedule,
     urls: Urls,
+    identity: Identity,
     watches: Watches,
     tally: Tally,
     /// The answers of the read call in hand, kept empty between calls so each call reuses their room.
@@ -107,6 +110,31 @@ impl Default for ClientState {
     }
 }
 
+fn operations(client: &mut ClientState) -> &mut Operations {
+    match client {
+        ClientState::Idle(operations) => operations,
+        ClientState::Active(client) => client.operations_mut(),
+    }
+}
+
+fn stage<'a>(
+    store: &'a EmbeddedStore,
+    client: &'a mut ClientState,
+    calls: &'a mut Calls,
+    outbox: &'a mut Outbox,
+    watches: &'a mut Watches,
+    tally: &'a Tally,
+) -> Stage<'a> {
+    Stage {
+        store,
+        operations: operations(client),
+        calls,
+        outbox,
+        watches,
+        tally,
+    }
+}
+
 impl Core {
     /// Opens the store at `path` on the calling thread, the one that will own the core.
     pub fn open(
@@ -127,6 +155,9 @@ impl Core {
             entropy.read(),
             now,
         )?);
+        let mut standing = Err(StorageError::Ended);
+        store.job(&mut |store| standing = store.identity().read())?;
+        let (key, identity) = standing?;
         Ok(Self {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
@@ -135,7 +166,8 @@ impl Core {
             client: ClientState::default(),
             posted: VecDeque::new(),
             outbox: Outbox::default(),
-            calls: Calls::default(),
+            calls: Calls::new(Standing { key, identity }),
+            identity: Identity::new(default_identity_key.to_owned()),
             schedule: Schedule::default(),
             urls: Urls::default(),
             tally: Tally::default(),
@@ -276,6 +308,9 @@ impl Core {
         for input in decoded {
             self.take(now, input);
         }
+        if let Err(error) = self.admit() {
+            self.failure.get_or_insert_with(|| error.into());
+        }
         self.calls
             .serve(self.phase == Phase::Open, &mut self.outbox);
         // A run holds the gate from its start to its finish: nothing the client does lands
@@ -283,6 +318,8 @@ impl Core {
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
             Step::Idle { schedule: None }
         } else {
+            let mut accepted = Vec::new();
+            let mut session = None;
             let closed = match &mut self.client {
                 ClientState::Idle(operations) => {
                     if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
@@ -292,10 +329,19 @@ impl Core {
                     false
                 }
                 ClientState::Active(client) => {
-                    client.run(now, &mut self.outbox, &mut self.watches);
+                    // Nothing the deployment says moves the store under a call that holds it.
+                    if !self.calls.exclusive_busy() {
+                        client.run(now, &mut self.outbox, &mut self.watches);
+                    }
+                    accepted = client.accepted();
+                    session = client.provider();
                     client.closed()
                 }
             };
+            self.negotiated(session, &accepted);
+            if let Err(error) = self.admit() {
+                self.failure.get_or_insert_with(|| error.into());
+            }
             if closed {
                 if let ClientState::Active(client) = std::mem::take(&mut self.client) {
                     self.client = ClientState::Idle(client.retire());
@@ -320,7 +366,7 @@ impl Core {
             }
             match self.advance() {
                 Ok(Step::Idle { .. }) if self.phase == Phase::Open => {
-                    match self.schedule.wake(now, &self.store, &self.calls) {
+                    match self.schedule.wake(now, &self.store) {
                         Ok(schedule) => Step::Idle { schedule },
                         Err(error) => {
                             self.failure.get_or_insert_with(|| error.into());
@@ -370,7 +416,7 @@ impl Core {
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
         self.store.clock().write(now);
         self.client = ClientState::default();
-        self.calls = Calls::default();
+        self.calls.clear();
         if self.phase == Phase::Closed {
             return Ok(());
         }
@@ -424,10 +470,27 @@ impl Core {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
                 self.outbox.settle(call, done(answer));
             }
+            CoreInput::Auth {
+                provider,
+                source,
+                replaces,
+                hosted,
+            } => {
+                let mut stage = stage(
+                    &self.store,
+                    &mut self.client,
+                    &mut self.calls,
+                    &mut self.outbox,
+                    &mut self.watches,
+                    &self.tally,
+                );
+                self.identity
+                    .install(provider, source, replaces, hosted, &mut stage);
+            }
+            input @ CoreInput::Token { .. } => self.token(input),
             input @ (CoreInput::Call { .. }
             | CoreInput::Done { .. }
-            | CoreInput::Abandon { .. }
-            | CoreInput::Enter { .. }) => {
+            | CoreInput::Abandon { .. }) => {
                 self.order(input);
             }
             input @ (CoreInput::Jobs { .. }
@@ -469,6 +532,34 @@ impl Core {
             {
                 self.outbox.settle(call, absent());
             }
+            input => self.give(input),
+        }
+    }
+
+    /// A token the host read: the core's own read of a provider, or the session's.
+    fn token(&mut self, input: CoreInput) {
+        let CoreInput::Token { op, token, failure } = input else {
+            return;
+        };
+        let Some(provider) = operations(&mut self.client).admitted(op) else {
+            return self.give(CoreInput::Token { op, token, failure });
+        };
+        let mut stage = stage(
+            &self.store,
+            &mut self.client,
+            &mut self.calls,
+            &mut self.outbox,
+            &mut self.watches,
+            &self.tally,
+        );
+        self.identity
+            .token(provider, op, failure.map_or(Ok(token), Err), &mut stage);
+    }
+
+    /// Hands the client an input that answers one of its own effects, or keeps what a client that
+    /// ended left behind: a POST's answer is kept for its receipt, the rest is stale.
+    fn give(&mut self, input: CoreInput) {
+        match input {
             input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {
                 self.posted.push_back(input);
             }
@@ -492,20 +583,62 @@ impl Core {
         }
     }
 
-    /// Takes one of the application's calls; a move to another partition spends the upload URLs
-    /// minted in the one left, and drops the stages lent when a call ends or the store moves.
+    /// The identities the deployment accepted for the session of `session`.
+    fn negotiated(&mut self, session: Option<u32>, accepted: &[remote::AcceptedIdentity]) {
+        for accepted in accepted {
+            let mut stage = stage(
+                &self.store,
+                &mut self.client,
+                &mut self.calls,
+                &mut self.outbox,
+                &mut self.watches,
+                &self.tally,
+            );
+            if let Err(error) = self.identity.negotiated(session, accepted, &mut stage) {
+                self.failure.get_or_insert_with(|| error.into());
+            }
+        }
+    }
+
+    /// Takes one of the application's calls.
     fn order(&mut self, input: CoreInput) {
         let before = self.calls.moves();
         let running = !self.calls.alone();
         self.calls
             .take(input, self.phase == Phase::Open, &mut self.outbox);
+        self.entered(before, running);
+    }
+
+    /// A move to another partition spends the upload URLs minted in the one left, and the stages
+    /// lent are dropped when a call ends or the store moves.
+    fn entered(&mut self, before: u32, running: bool) {
         let entered = self.calls.moves() != before;
         if entered {
-            self.urls.keep(self.calls.key());
+            self.urls.keep(Some(self.calls.partition()));
         }
         if entered || (running && self.calls.alone()) {
             self.drop_stages();
         }
+    }
+
+    /// Notices a move of the store and writes the identity a provider that names no one moves it
+    /// to.
+    fn admit(&mut self) -> Result<(), StorageError> {
+        let before = self.calls.moves();
+        let mut stage = stage(
+            &self.store,
+            &mut self.client,
+            &mut self.calls,
+            &mut self.outbox,
+            &mut self.watches,
+            &self.tally,
+        );
+        let admitted = self
+            .identity
+            .sync(false, &mut stage)
+            .and_then(|()| self.identity.progress(&mut stage));
+        self.entered(before, false);
+        admitted
     }
 
     /// Answers the store's own calls the unit holds: the leader fences and resets in order, then

@@ -15,9 +15,15 @@ pub(crate) struct Tally {
     reads: Cell<u64>,
     pages: Cell<u64>,
     decoded: Cell<u64>,
+    rereads: Cell<u64>,
 }
 
 impl Tally {
+    /// Watches run again because an identity was admitted, withdrawn, or the store moved.
+    pub(crate) fn reread(&self, count: u64) {
+        self.rereads.set(self.rereads.get() + count);
+    }
+
     fn page(&self, page: &binding::Page) {
         self.pages.set(self.pages.get() + 1);
         self.decoded
@@ -187,6 +193,7 @@ impl Reads<'_> {
             Read::Stand { stand } => ReadAnswer::Standing {
                 serves: self.calls.serves(&stand),
                 moves: self.calls.moves(),
+                identity: self.calls.identity(),
             },
             Read::Counts => {
                 let engine = store.maintenance().counters();
@@ -199,6 +206,7 @@ impl Reads<'_> {
                         steps: count(engine.steps),
                         hits: count(engine.hits),
                         misses: count(engine.misses),
+                        rereads: count(tally.rereads.get()),
                     },
                 }
             }

@@ -1,7 +1,7 @@
 import { Worker as Thread, type Transferable } from "node:worker_threads";
 
 import { failed } from "../runtime/connection";
-import type { ConvexEmbeddedRemoteOptions, EmbeddedAuthState } from "../runtime/client";
+import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
 import { EmbeddedClosedError, EmbeddedError, EmbeddedNotOpenError } from "../lib/error";
 import { Once } from "../lib/once";
 import { randomId } from "../lib/random";
@@ -51,11 +51,8 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
   private application: Promise<Application> | undefined;
   private readonly closing = new Once();
 
-  constructor(
-    private readonly init: ThreadRunnerInit,
-    auth?: EmbeddedAuthState,
-  ) {
-    super(auth);
+  constructor(private readonly init: ThreadRunnerInit) {
+    super();
   }
 
   /**
@@ -207,7 +204,6 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
         remote === undefined
           ? undefined
           : {
-              authFetchToken: this.auth !== undefined,
               convexClientHeader: remote.convexClientHeader,
               contractId: runtime.contractId,
               moduleGraphHash: runtime.moduleGraphHash,
@@ -221,6 +217,7 @@ export class ThreadRunner extends PortRunner<ThreadLink> {
       if (this.observed) this.observe(link);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
+    this.reinstate(link);
     return link;
   }
 

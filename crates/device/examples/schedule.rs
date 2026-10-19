@@ -1,10 +1,8 @@
 //! `schedule` (sans-IO lane P4b): the core's scheduler counted at `n` and `10n` queued jobs, and
-//! the partition invariant. A host loop stands in for the real one: it enters a partition, queues
+//! a host loop stands in for the real one: it queues
 //! `n` due jobs, and exchanges until none is left, ending each job the core hands out. Counted: the
 //! jobs one exchange runs and the store's engine operations it takes, which are flat when the
-//! queue is ten times longer. Then a job leased in one partition is ended after the store moved to
-//! another: the core settles nothing.
-
+//! queue is ten times longer.
 #![allow(
     clippy::expect_used,
     clippy::print_stdout,
@@ -14,7 +12,7 @@
 
 use binding::{
     CoreAnswer, CoreEffect, CoreInput, FunctionKind, JobOutcome, Read, Reply, ScheduleEdit,
-    ScheduledJob, ScheduledState, Stand, Value, Writer,
+    ScheduledJob, ScheduledState, Value, Writer,
 };
 use device::{Core, Time};
 
@@ -120,20 +118,10 @@ impl Host {
             },
         }
     }
-
-    fn enter(&mut self, key: &str) {
-        let call = self.call();
-        self.turn(vec![CoreInput::Enter {
-            call,
-            key: key.to_owned(),
-            token: None,
-        }]);
-    }
 }
 
 fn drain(n: usize) -> (usize, f64) {
     let mut host = Host::open(&format!("drain{n}"));
-    host.enter("a");
     let writes = (0..n).map(|at| host.job(at)).collect();
     host.turn(writes);
     let mut leased = host.turn(vec![CoreInput::Jobs { local: false }]).jobs;
@@ -156,45 +144,9 @@ fn drain(n: usize) -> (usize, f64) {
     (jobs + 1, operations as f64 / f64::from(exchanges))
 }
 
-fn partition() {
-    let mut host = Host::open("partition");
-    host.enter("a");
-    let write = host.job(0);
-    let leased = host
-        .turn(vec![write, CoreInput::Jobs { local: false }])
-        .jobs;
-    assert_eq!(leased.len(), 1, "the job is leased in partition a");
-    host.enter("b");
-    let call = host.call();
-    let turn = host.turn(vec![
-        CoreInput::Finished {
-            job: leased[0].clone(),
-            outcome: JobOutcome::Failed {
-                error: "left".to_owned(),
-            },
-        },
-        CoreInput::Call {
-            call,
-            exclusive: true,
-            stand: Stand::Partition {
-                key: "a".to_owned(),
-            },
-        },
-    ]);
-    assert!(turn.jobs.is_empty(), "no job runs in partition b");
-    assert!(
-        turn.answers
-            .iter()
-            .any(|(at, answer)| *at == call && matches!(answer, CoreAnswer::Left)),
-        "a call fenced to partition a finds the store left"
-    );
-}
-
 fn main() {
     for n in [200, 2_000] {
         let (jobs, operations) = drain(n);
         println!("gate schedule n={n} jobs={jobs} operations_per_exchange={operations:.1}");
     }
-    partition();
-    println!("gate schedule partition ok");
 }

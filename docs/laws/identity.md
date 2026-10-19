@@ -81,7 +81,11 @@ unplace's target), and applies only where they hold, so no op lands by position 
   application first calls `set` or `clear`, the client runs as the identity the store last
   accepted, and a store holding a signed-in identity starts no replication session, on every host,
   since a session with no provider would sign it out; a signed-out store replicates at once. With no deployment configured, a provider naming any other identity refuses every
-  call `EMBEDDED_OFFLINE`. `onChange` reports as Convex's `setAuth` does, once per provider:
+  call `EMBEDDED_OFFLINE`. The core admits the identity (`crates/device/src/identity.rs`): the host
+  installs a token provider (`Input::Auth`, numbered by the host, replacing the one before it), the
+  core asks for its token (`Effect::Auth`, answered by `Input::Token`) and reads who it names, the
+  calls and watches made as the provider wait on that (`Stand::Provider`), and `onChange` is
+  `Effect::Identity`. `onChange` reports as Convex's `setAuth` does, once per provider:
   `true` when an identity is admitted, `false` when the provider names no one (a null token,
   then a null forced refresh, which signs the device out) or the deployment refuses its token
   (after Convex's two fresh-token confirmation attempts the session runs unauthenticated, and the
@@ -93,16 +97,22 @@ unplace's target), and applies only where they hold, so no op lands by position 
   one store write that crosses a move: it keeps its receipt only on its own upload, in the
   partition that upload was claimed in and under that claim, and lets the claim go there
   ("Files", Durable). A session is started for
-  one token provider (`RemoteOptions.provider`), every `Effect::Auth` names it, and the page that
-  holds another provider refuses the token, so the session never authenticates as another
+  one token provider (`RemoteOptions.provider`), every `Effect::Auth` names it, and a provider the
+  application has replaced answers no token, so the session never authenticates as another
   identity. The core answers a call or watch only
   while its store stands in the partition of the identity it was made as: a call waits, and a
   watch neither runs nor answers, until it does. The core orders the calls (`crates/device/src/calls.rs`):
   a write, and anything that moves the store, is an exclusive call, which runs alone in the order it
   arrived, the grant checking the partition again; a query is a shared call, which runs beside every
-  other and runs again if the store moved while it ran. The host tells the core where the store
-  stands (`enter`) once it has read it, so a call is never granted against a partition the host has
-  not entered. Every entry point is fenced the same way, each check and the store work it guards
+  other and runs again if the store moved while it ran. The core itself notices where the store
+  stands, comparing the partition it holds with the one it last judged at every exchange, so a call
+  is never granted against a partition the core has not judged: a move, whoever made it (a
+  negotiation, a provider that names no one), judges every installed provider again (admitted when
+  the store holds the identity its token names or, for a provider that names no one, is signed
+  out; otherwise waiting), runs every watch again, and is told to the host (`Effect::Moved`) so what
+  the runtime scoped to the partition it left is let go. The deployment's negotiation never lands
+  under a call that holds the store: the core feeds the driver only while no exclusive call is
+  granted. Every entry point is fenced the same way, each check and the store work it guards
   under one grant: an upload (its URL keeps the partition it
   was minted in, and a move spends every URL of the partition left and revokes its files' object
   URLs), devtools' rows, a local action's `runMutation`, `runQuery`, `ctx.storage` and
@@ -125,12 +135,14 @@ unplace's target), and applies only where they hold, so no op lands by position 
   successor, so no claim of a page that is gone outranks one that is not, and a holder
   re-claiming keeps the higher of its standings; so after a failover the
   latest claimant, or a page of the identity it left the store in, holds the session again, and
-  a page that attaches learns the partition and the session's page as an attached one did. Every
-  move of the partition reaches every page, and a page that has installed or cleared a provider runs only
-  while the store holds its own identity (its token's, or signed out), waiting with its watches
-  loading otherwise, so no tab is served another identity's data. In the browser
+  a page that attaches learns the session's page as an attached one did. Every
+  move of the partition judges every page's provider, and a page that has installed or cleared a
+  provider runs only while the store holds its own identity (its token's, or signed out), waiting
+  with its watches loading otherwise, so no tab is served another identity's data. A page's
+  provider is its own number in the leader, which numbers it for the core and installs it again on
+  every store it opens. In the browser
   the worker's session takes its tokens from the page: each `set` and `clear` installs a new
-  token provider, a session is bound to the provider of its first token, and the page refuses it
+  token provider, a session is bound to the provider of its first token, and the leader refuses it
   any later provider's, so it never authenticates past an identity change and restarts under the
   new provider instead.
 - Row deletion: deleting a row detaches its fields, leaving them to nothing that reads them: no

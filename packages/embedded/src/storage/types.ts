@@ -618,8 +618,11 @@ export interface WatchHandler {
  * and the order the answers to a commit leave in (`settlement.md`).
  */
 export interface WatchSurface {
-  /** Opens a watch; the core hands `handler` its first run at once. */
-  open(handler: WatchHandler): number;
+  /**
+   * Opens a watch that reads as the identity token provider `provider` names (none for the
+   * store's own); the core hands `handler` its first run at once.
+   */
+  open(handler: WatchHandler, provider?: number): number;
   close(watch: number): void;
   /** The watches run again. */
   rerun(watches: readonly number[]): void;
@@ -642,22 +645,38 @@ export interface WatchSurface {
  * in rejects `EMBEDDED_RUNTIME`. `signal` ends a shared call that has not begun.
  */
 export interface CallSurface {
-  /** Runs `work` alone, once the store stands where `stand` says. */
-  exclusive<T>(stand: Stand, work: () => Promise<T>): Promise<T>;
+  /** Runs `work` alone, once the store stands where `stand` says; it runs as the `grant`'s identity. */
+  exclusive<T>(stand: Stand, work: (grant: Grant) => Promise<T>): Promise<T>;
   /** Runs `work` alone in `partition`; `undefined`, and `work` never begun, once the store left it. */
   fenced<T>(
     partition: string | undefined,
     work: () => Promise<T>,
   ): Promise<{ value: T } | undefined>;
   /** Runs `work` beside every other call, again if the store moved partitions while it ran. */
-  shared<T>(stand: Stand, work: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+  shared<T>(stand: Stand, work: (grant: Grant) => Promise<T>, signal?: AbortSignal): Promise<T>;
   /** Runs `work` beside every other call in `partition`, rejecting if the store left it. */
   held<T>(partition: string | undefined, work: () => Promise<T>): Promise<T>;
   /** Resolves once the store stands where `stand` says. */
   wait(stand: Stand, signal?: AbortSignal): Promise<void>;
-  /** The store stands in partition `key`, held by the identity with this token identifier. */
-  enter(key: string, token: string | undefined): Promise<void>;
-  serves(stand: Stand): boolean;
+  /** Where the store stands now, as `stand` needs it. */
+  stood(stand: Stand): Grant & { serves: boolean };
+  /** Told the partition the store moved to, ahead of the work that waits behind the move. */
+  entered(listener: (key: string) => void): () => void;
+}
+
+/** What a call that began was granted: the store's moves so far, and the identity it runs as. */
+export interface Grant {
+  moves: number;
+  identity: UserIdentity | null;
+}
+
+/**
+ * What the application installs as its token provider (Convex's `setAuth`): the core reads its
+ * token, and reports `change` once, as `onChange` does.
+ */
+export interface AuthSource {
+  token(forceRefreshToken: boolean): Promise<string | null>;
+  change(authenticated: boolean): void;
 }
 
 export interface DeploymentSurface {
@@ -803,11 +822,7 @@ export type RemoteMutationSettlement =
     };
 
 export interface RemoteStartOptions {
-  auth?: (args: {
-    forceRefreshToken: boolean;
-    provider: number;
-  }) => Promise<string | null> | string | null;
-  /** The token provider the session authenticates with, which `auth` answers for. */
+  /** The token provider the session authenticates with. */
   provider?: number;
   convexClientHeader?: string;
   moduleGraphHash: string;

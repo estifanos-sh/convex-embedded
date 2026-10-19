@@ -111,11 +111,7 @@ impl Core {
     }
 
     fn mint(&mut self, now: Time) -> Result<CoreAnswer, Failure> {
-        let Some(partition) = self.calls.key().map(str::to_owned) else {
-            return Err(Failure::from(StorageError::Invariant(
-                "the store stands in no identity partition".to_owned(),
-            )));
-        };
+        let partition = self.calls.partition().to_owned();
         let mut token = String::with_capacity(32);
         for byte in self.entropy.uuid() {
             write!(token, "{byte:02x}")
@@ -130,7 +126,7 @@ impl Core {
         if let Some(token) = url {
             if !self
                 .urls
-                .spend(&token, self.calls.key(), now.monotonic_ms())
+                .spend(&token, Some(self.calls.partition()), now.monotonic_ms())
             {
                 return Err(Failure::from(StorageError::InvalidArgument(
                     "Embedded upload URL is expired or already used.".to_owned(),

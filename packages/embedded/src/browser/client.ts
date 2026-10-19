@@ -1,4 +1,4 @@
-import { EmbeddedAuthState, EmbeddedClient } from "../runtime/client";
+import { EmbeddedClient } from "../runtime/client";
 import type { BundleIdentity } from "../worker/identity";
 import type { LocalModuleMap } from "../runtime/registry";
 import { WorkerRunner } from "./proxy";
@@ -28,14 +28,12 @@ export class BrowserClient extends EmbeddedClient {
     bundle: BundleIdentity,
     localModules: LocalModuleMap | undefined,
   ) {
-    const authState = new EmbeddedAuthState();
     const remote = options.url === undefined ? undefined : { url: options.url };
     super({
-      authState,
       hosted: remote,
       localModules,
       moduleGraphHash: bundle.moduleGraphHash,
-      runner: new WorkerRunner({ bundle, remote }, remote === undefined ? undefined : authState),
+      runner: new WorkerRunner({ bundle, remote }),
     });
   }
 }

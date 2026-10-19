@@ -1,17 +1,29 @@
 import { EmbeddedOfflineError } from "../lib/error";
 import type { ScheduledJob, Tick, Upload, UploadReply } from "./call";
 import { decodeTick } from "./shape";
-import type { JobHandler, RemoteStartOptions, RemoteTransportHost, WatchHandler } from "./types";
+import type {
+  AuthSource,
+  JobHandler,
+  RemoteStartOptions,
+  RemoteTransportHost,
+  WatchHandler,
+} from "./types";
 
 /**
- * What a store calls back on its host: the auth, notify and transport of the remote client it was
- * started with. Before a start, and after its client stops, each call answers as having nothing.
+ * What a store calls back on its host: the token providers the application installed, and the
+ * notify and transport of the remote client it was started with. Before a start, and after its
+ * client stops, a transport call answers as having nothing.
  */
 export class Host {
   private options: RemoteStartOptions | undefined;
   #token: string | null = null;
   private readonly watched = new Map<number, WatchHandler>();
   private readonly moves = new Set<(tables: ReadonlySet<string>) => void>();
+  private readonly enters = new Set<(key: string) => void>();
+  /** The providers not replaced: a cleared one has no source, and its token is none. */
+  private readonly sources = new Map<number, AuthSource | undefined>();
+  /** The providers just replaced, which the core may still report signed out. */
+  private readonly retired = new Map<number, AuthSource>();
   private watches = 0;
   private jobs: JobHandler | undefined;
 
@@ -58,6 +70,32 @@ export class Host {
     return () => this.moves.delete(listener);
   }
 
+  entered(listener: (key: string) => void): () => void {
+    this.enters.add(listener);
+    return () => this.enters.delete(listener);
+  }
+
+  /** The store moved to the identity partition `key`. */
+  enter(key: string): void {
+    for (const enter of this.enters) enter(key);
+  }
+
+  /** Files the token provider `provider`, which replaces `replaces`. */
+  provide(provider: number, source: AuthSource | undefined, replaces: number | undefined): void {
+    this.retired.clear();
+    if (replaces !== undefined) {
+      const old = this.sources.get(replaces);
+      this.sources.delete(replaces);
+      if (old !== undefined) this.retired.set(replaces, old);
+    }
+    this.sources.set(provider, source);
+  }
+
+  /** The provider's `onChange`. */
+  change(provider: number, authenticated: boolean): void {
+    (this.sources.get(provider) ?? this.retired.get(provider))?.change(authenticated);
+  }
+
   /** A tick's changed tables reach the listeners before the runs the tick owes begin. */
   tap(tick: Tick): void {
     if (this.moves.size === 0) return;
@@ -75,13 +113,17 @@ export class Host {
     return this.#token;
   }
 
+  /**
+   * The provider's token: none for a provider that was cleared. A provider the application has
+   * since replaced answers no token, so a session bound to it never authenticates as another.
+   */
   async auth(forceRefreshToken: boolean, provider: number): Promise<string | null> {
     const options = this.options;
-    const auth = options?.auth;
-    if (auth === undefined)
-      throw new EmbeddedOfflineError("the remote client was started without auth");
-    const token = (await auth({ forceRefreshToken, provider })) ?? null;
-    if (this.options === options) this.#token = token;
+    if (!this.sources.has(provider))
+      throw new EmbeddedOfflineError("the token provider was replaced");
+    const token = (await this.sources.get(provider)?.token(forceRefreshToken)) ?? null;
+    if (options !== undefined && this.options === options && options.provider === provider)
+      this.#token = token;
     return token;
   }
 
