@@ -3,6 +3,7 @@ package dev.convex.embedded
 import dev.convex.embedded.mobile.Native
 import dev.convex.embedded.mobile.closed
 import dev.convex.embedded.mobile.opened
+import dev.convex.embedded.mobile.placed
 import dev.convex.embedded.mobile.Performer
 import dev.convex.embedded.mobile.Settle
 import dev.convex.embedded.wire.CallKind
@@ -26,12 +27,15 @@ import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.writeInput
 import android.util.Log
+import dev.convex.android.EmbeddedStore
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -79,13 +83,14 @@ internal interface Watching {
  * state of the class is touched from another thread.
  */
 internal class Device private constructor(
-  private val app: EmbeddedApp,
   val deployment: Deployment?,
 ) : Transport {
   var handle: Long = 0L
     private set
 
-  val schemaHash: String get() = app.schema.hash
+  private lateinit var app: EmbeddedApp
+
+  val schemaHash: String get() = app.schemaHash
   val moduleGraphHash: String get() = app.moduleGraphHash
 
   private val executor = Executors.newSingleThreadExecutor { Thread(it, "convex-embedded-host") }
@@ -330,11 +335,19 @@ internal class Device private constructor(
   }
 
   private suspend fun start() {
-    calls.setup(app.schema)
+    setup()
     ask { CoreInput.Install(it, app.root) }
     functions = describe(calls.read(listOf(Read.Functions)))
     give(CoreInput.Jobs(local = deployment != null))
     replicate()
+  }
+
+  /** Sets the store up with the application's schema, its encoding passed through as the pack holds it. */
+  private suspend fun setup() {
+    val out = Writer()
+    out.u32(SETUP)
+    out.raw(app.schema)
+    Reply.read(call(out.finish())) { }
   }
 
   private fun describe(answers: List<ReadAnswer>): Map<String, Described> {
@@ -355,28 +368,38 @@ internal class Device private constructor(
   }
 
   companion object {
-    /** Opens the store at `path` and installs the application's functions in its core. */
-    suspend fun open(path: String, app: EmbeddedApp, deployment: Deployment?): Device {
+    /**
+     * Opens the store `store` names and installs the application's functions in its core, its pack
+     * placed while the store opens.
+     */
+    suspend fun open(store: EmbeddedStore, deployment: Deployment?): Device = coroutineScope {
       require(
         Native.bridgeContractId() == Contract.BRIDGE &&
           Native.wireContractId() == Contract.WIRE &&
           Native.storageBindingContractId() == Contract.STORAGE,
       ) { "the native library was not built from this package" }
-      val device = Device(app, deployment)
+      // Held as a result, so a failed placing leaves the open it runs beside to finish and be closed.
+      val placing = async { runCatching { Native.placed(store.assets, store.pack, store.placed) } }
+      val device = Device(deployment)
       try {
-        device.handle = Native.opened(path, path, UNAUTHENTICATED, device.performer)
+        device.handle = Native.opened(store.path, store.path, UNAUTHENTICATED, device.performer)
       } catch (error: Exception) {
+        placing.cancel()
         device.release()
         throw error
       }
       try {
+        device.app = placing.await().getOrThrow()
         device.start()
       } catch (error: Exception) {
         device.close()
         throw error
       }
-      return device
+      device
     }
+
+    /** The index of the store's `setup` call, as the generated `requestSetup` writes it. */
+    private const val SETUP = 0L
 
     private const val UNAUTHENTICATED = "unauthenticated"
     private val ENDED = Failure(code = "EMBEDDED_STORE_ENDED", message = "the store was closed")

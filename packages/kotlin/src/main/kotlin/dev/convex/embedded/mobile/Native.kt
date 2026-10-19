@@ -1,6 +1,9 @@
 package dev.convex.embedded.mobile
 
+import android.content.res.AssetManager
+import dev.convex.embedded.EmbeddedApp
 import dev.convex.embedded.StoreFailure
+import java.io.File
 import java.nio.ByteBuffer
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -22,6 +25,14 @@ fun interface Performer {
 /** Where an open, close or delete answers: once, on a thread the library owns; `error` is null on success. */
 fun interface Settled {
   fun settled(handle: Long, error: String?)
+}
+
+/**
+ * Where a placing answers: once, on a thread the library owns, with the manifest's hashes and the
+ * store's encoded schema, or with `error` and nothing else.
+ */
+fun interface Placed {
+  fun placed(graph: String?, schema: String?, store: ByteArray?, error: String?)
 }
 
 /**
@@ -49,6 +60,12 @@ object Native {
     performer: Performer,
     settled: Settled,
   )
+
+  /**
+   * Places the application's pack the assets hold under `from` in the directory `dir`, each section
+   * verified as it is copied, once; `placed` receives its hashes and schema.
+   */
+  external fun place(assets: AssetManager, from: String, dir: String, placed: Placed)
 
   /** Deletes the store at `path`, refused while any store holds it open. */
   external fun delete(path: String, settled: Settled)
@@ -91,6 +108,22 @@ internal suspend fun Native.opened(
   defaultIdentityKey: String,
   performer: Performer,
 ): Long = settling { open(path, selectorKey, defaultIdentityKey, performer, it) }
+
+/** The application the assets hold under `from`, placed in the directory `dir`, whose manifest the core installs. */
+internal suspend fun Native.placed(assets: AssetManager, from: String, dir: String): EmbeddedApp =
+  suspendCancellableCoroutine { continuation ->
+    try {
+      place(assets, from, dir) { graph, schema, store, error ->
+        if (error != null || graph == null || schema == null || store == null) {
+          continuation.resumeWithException(StoreFailure.bridge(error ?: "the pack was not placed"))
+        } else {
+          continuation.resume(EmbeddedApp(File(dir, "manifest").path, schema, graph, store))
+        }
+      }
+    } catch (error: IllegalStateException) {
+      continuation.resumeWithException(StoreFailure(error.message ?: "the pack was not placed"))
+    }
+  }
 
 /** Returns once the store at `handle` has released its files. */
 internal suspend fun Native.closed(handle: Long) {

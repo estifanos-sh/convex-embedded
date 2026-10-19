@@ -72,8 +72,6 @@ export interface Packed {
    * is the package's own data file (`ICU_DATA`), which a host places from the package.
    */
   readonly files: Record<string, { readonly file: string; readonly size: number }>;
-  /** The store's schema as the core's binding encodes it, which a native host sets its store up with. */
-  readonly schema: Uint8Array;
 }
 
 /**
@@ -142,7 +140,7 @@ export class Packer {
     }
     await copyFile(path.join(dir, "manifest"), path.join(dir, named));
     placed[named] = { file: path.join(dir, named), size: manifest.length };
-    return { dir, root: named, files: placed, schema: store };
+    return { dir, root: named, files: placed };
   }
 }
 

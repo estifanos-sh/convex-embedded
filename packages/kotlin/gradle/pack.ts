@@ -1,4 +1,4 @@
-import { cp, mkdir, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,8 +42,4 @@ if (pack === undefined) {
 const placed = path.join(out, `${name}.pack`);
 await rm(placed, { force: true, recursive: true });
 await mkdir(out, { recursive: true });
-await Promise.all([
-  cp(pack.dir, placed, { recursive: true }),
-  writeFile(path.join(out, `${name}.schema`), pack.schema),
-  writeFile(path.join(out, `${name}.hash`), bundle.moduleGraphHash),
-]);
+await cp(pack.dir, placed, { recursive: true });

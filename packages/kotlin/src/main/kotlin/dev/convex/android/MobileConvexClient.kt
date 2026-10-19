@@ -49,7 +49,7 @@ class MobileConvexClient(
     private suspend fun open(): Device {
         val deployment = deploymentUrl.takeIf { it.isNotEmpty() }?.let { Deployment(it, clientId) }
         val opened = try {
-            Device.open(store.path, store.application, deployment)
+            Device.open(store, deployment)
         } catch (error: StoreFailure) {
             throw internal(error.failure)
         }
