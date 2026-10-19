@@ -17,6 +17,9 @@ use value::{Entropy, Time};
 use crate::direct::Direct;
 use crate::outbox::Outbox;
 
+/// The call id of a stop no host asked: its answer settles nothing.
+pub(crate) const NOBODY: u64 = u64::MAX;
+
 pub(crate) struct Client {
     driver: RemoteDriver,
     arrived: u64,
@@ -247,6 +250,7 @@ impl Client {
                 op,
                 tick: tick.into(),
             },
+            Effect::Answer { call, .. } if call == NOBODY => return,
             Effect::Answer { call, answer } => {
                 let Ok(call) = u32::try_from(call) else {
                     return self.unaddressable(outbox);

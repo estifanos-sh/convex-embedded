@@ -22,7 +22,7 @@ use value::Entropy;
 
 pub use value::Time;
 
-use crate::client::Client;
+use crate::client::{Client, NOBODY};
 use crate::outbox::Outbox;
 
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
@@ -52,9 +52,14 @@ pub struct Core {
 #[derive(Default)]
 struct Asked {
     flushes: Vec<u32>,
-    fences: VecDeque<(u32, Option<String>)>,
-    resets: VecDeque<u32>,
+    stored: VecDeque<Stored>,
     closes: Vec<u32>,
+}
+
+/// A call that writes the store, answered in the order the host gave it.
+enum Stored {
+    Fence { call: u32, floor: Option<String> },
+    Reset { call: u32 },
 }
 
 /// Where the store stands in its life: open, waiting for the client and the run in flight to end
@@ -339,9 +344,23 @@ impl Core {
                     self.outbox.settle(call, CoreAnswer::Done);
                 }
             },
+            CoreInput::Flush { call }
+            | CoreInput::Reset { call }
+            | CoreInput::Fence { call, .. }
+                if self.phase == Phase::Closed =>
+            {
+                self.outbox
+                    .settle(call, failed(&Failure::from(StorageError::Ended)));
+            }
+            CoreInput::Close { call } if self.phase == Phase::Closed => {
+                let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
+                self.outbox.settle(call, done(answer));
+            }
             CoreInput::Flush { call } => self.asked.flushes.push(call),
-            CoreInput::Fence { call, floor } => self.asked.fences.push_back((call, floor)),
-            CoreInput::Reset { call } => self.asked.resets.push_back(call),
+            CoreInput::Fence { call, floor } => {
+                self.asked.stored.push_back(Stored::Fence { call, floor });
+            }
+            CoreInput::Reset { call } => self.asked.stored.push_back(Stored::Reset { call }),
             CoreInput::Close { call } => {
                 self.asked.closes.push(call);
                 if self.phase == Phase::Open {
@@ -385,27 +404,29 @@ impl Core {
     /// every flush behind one sync, since a sync covers each commit before it.
     fn serve(&mut self) {
         let ended = matches!(self.phase, Phase::Closing | Phase::Closed);
-        while let Some((call, floor)) = self.asked.fences.pop_front() {
-            let answer = if ended {
-                Err(StorageError::Ended)
-            } else {
-                self.stored(&mut |store| store.fence().write(floor.as_deref()))
+        while let Some(ask) = self.asked.stored.pop_front() {
+            let (call, answer) = match ask {
+                Stored::Fence { call, floor } => (
+                    call,
+                    if ended {
+                        Err(StorageError::Ended)
+                    } else {
+                        self.stored(&mut |store| store.fence().write(floor.as_deref()))
+                    }
+                    .map(|fence| CoreAnswer::Fenced { fence }),
+                ),
+                Stored::Reset { call } => (
+                    call,
+                    if ended {
+                        Err(StorageError::Ended)
+                    } else {
+                        self.stored(&mut |store| store.identity().clear())
+                    }
+                    .map(|()| CoreAnswer::Done),
+                ),
             };
-            self.outbox.settle(
-                call,
-                match answer {
-                    Ok(fence) => CoreAnswer::Fenced { fence },
-                    Err(error) => failed(&error.into()),
-                },
-            );
-        }
-        while let Some(call) = self.asked.resets.pop_front() {
-            let answer = if ended {
-                Err(StorageError::Ended)
-            } else {
-                self.stored(&mut |store| store.identity().clear())
-            };
-            self.outbox.settle(call, stored(answer));
+            self.outbox
+                .settle(call, answer.unwrap_or_else(|error| failed(&error.into())));
         }
         if !self.asked.flushes.is_empty() {
             let answer = match self.phase {
@@ -483,13 +504,6 @@ impl Core {
         })?;
         Ok(if stepped? { Step::Busy } else { Step::Idle })
     }
-}
-
-/// The client's call id for a stop no host asked: its answer settles nothing.
-const NOBODY: u64 = u64::MAX;
-
-fn stored(answer: Result<(), StorageError>) -> CoreAnswer {
-    done(answer.map_err(Failure::from))
 }
 
 fn done(answer: Result<(), Failure>) -> CoreAnswer {

@@ -129,7 +129,7 @@ when the close begins, and refuses every later commit `EMBEDDED_STORE_ENDED`. It
 commit up to the target in its first unit, then folds the log to the target, never past it, and
 finishes the merges under way, one bounded step (`lsm::STEP`) per unit of `Core::exchange`, so a
 close holds the core no longer than a maintenance step; its `Settle` answers once the store has
-closed, and rejects rather than drops a failure. The host frees the core only after that `Settle`. A failed
+closed, and rejects rather than drops a failure. A `flush`, fence or `reset` given after the close answers `EMBEDDED_STORE_ENDED`, and a second `close` answers as the first did. The host frees the core only after that `Settle`. A failed
 durable sync ends the store instance: that call answers `EMBEDDED_COMMIT_INDETERMINATE`, every
 later call answers `EMBEDDED_STORE_ENDED`, and the owner reopens the same path. A panic inside a
 store job ends it the same way, on every host: that call answers `EMBEDDED_INVARIANT` naming the
