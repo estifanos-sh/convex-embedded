@@ -136,7 +136,8 @@ export class EmbeddedError extends Error {
 /**
  * The error a failure the core reported is: its lexicon code's class, an application's
  * `ConvexError` for data without a code (as the deployment's query refused it when it names that
- * query's `path`), or the application's own error by its `name`.
+ * query's `path`), or the application's own error by its `name`. A coded failure that names the
+ * error a handler threw keeps that `name`, which is Convex's where Convex throws plain `Error`.
  *
  * @internal
  */
@@ -153,6 +154,13 @@ export function embeddedFailure(failure: Failure, cause?: unknown): Error {
     error.name = name;
     return error;
   }
+  const error = coded(failure, code, cause);
+  if (name !== undefined) error.name = name;
+  return error;
+}
+
+function coded(failure: Failure, code: EmbeddedErrorCode, cause: unknown): EmbeddedError {
+  const { message, data } = failure;
   const refusal = [...ADMISSION_CODES, ...CAPABILITY_CODES].find(
     (known) => known === failure.refusal,
   );
@@ -318,9 +326,10 @@ export class EmbeddedUnsupportedError extends EmbeddedError {
  * @internal
  */
 export class EmbeddedInvalidArgumentError extends EmbeddedError {
-  constructor(message: string) {
+  /** @param convex Convex refuses this input with a plain `Error`, whose name this error then has. */
+  constructor(message: string, convex = false) {
     super("EMBEDDED_INVALID_ARGUMENT", message);
-    this.name = "ConvexEmbeddedInvalidArgumentError";
+    this.name = convex ? "Error" : "ConvexEmbeddedInvalidArgumentError";
   }
 }
 

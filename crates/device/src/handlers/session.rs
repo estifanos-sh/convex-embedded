@@ -1393,8 +1393,10 @@ fn rejected(failure: &Failure) -> Rejected<'_> {
     }
 }
 
-/// The failure a handler's throw is: an application's `ConvexError` by its data, one of the
-/// device's own by the code its error carries, else the application's plain error by its name.
+/// The failure a handler's throw is: an application's `ConvexError` by its data, else the error's
+/// own `name` beside the code its error carries (one of the device's own) or beside none (the
+/// application's plain error). The name is the thrown error's, which is Convex's where Convex
+/// throws the same error.
 fn thrown_failure(thrown: &Thrown<'_>) -> Failure {
     if let Some(data) = thrown.data.and_then(|data| Value::decode(data).ok()) {
         return Failure {
@@ -1402,20 +1404,22 @@ fn thrown_failure(thrown: &Thrown<'_>) -> Failure {
             ..Failure::plain(thrown.message)
         };
     }
+    let name = Some(
+        if thrown.name.is_empty() {
+            "Error"
+        } else {
+            thrown.name
+        }
+        .to_owned(),
+    );
     match thrown.code {
         Some(code) => Failure {
             refusal: thrown.refusal.map(str::to_owned),
+            name,
             ..Failure::coded(code, thrown.message)
         },
         None => Failure {
-            name: Some(
-                if thrown.name.is_empty() {
-                    "Error"
-                } else {
-                    thrown.name
-                }
-                .to_owned(),
-            ),
+            name,
             ..Failure::plain(thrown.message)
         },
     }

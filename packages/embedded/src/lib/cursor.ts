@@ -95,10 +95,11 @@ export class Cursor {
     if (text === null || text === undefined) return undefined;
     const cursor = Cursor.decode(text);
     if (cursor === undefined)
-      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${text}`);
+      throw new EmbeddedInvalidArgumentError(`invalid pagination cursor: ${text}`, true);
     if (cursor.scope !== scope)
       throw new EmbeddedInvalidArgumentError(
         "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
+        true,
       );
     return cursor;
   }

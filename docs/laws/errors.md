@@ -39,6 +39,13 @@ storage, replication and settlement codes, three name who is at fault:
   document, an ID of another table, a system field written, a value its validator or its
   collaborative kind refuses. Where Convex answers the same input with a documented
   error, the message keeps Convex's text.
+  A typed error that surfaces from an API Convex itself refuses with a plain `Error` (a value
+  or a page's options a `ctx.db` call refuses, a cursor, a limit) keeps its class and its `code`,
+  so `instanceof` and `error.code` work, but its `name` is Convex's, `Error`: `error.name`,
+  `String(error)` and the stack header read exactly as on Convex. A failure the core reports
+  from a handler carries the thrown error's `name`, which the host's typed error takes; one the
+  host raises itself on such input names `Error` at the throw. An error the host raises with no
+  Convex counterpart (a closed client, a store's) keeps its `ConvexEmbedded...` name.
 - `EMBEDDED_INVARIANT`: an engine or binding assumption broke; no caller can reach it, and its
   message names what broke. It is a bug to report, never a condition to handle.
 - `EMBEDDED_DEFINITION`: a schema or function definition the runtime cannot use, or an

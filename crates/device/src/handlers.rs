@@ -268,11 +268,14 @@ fn record(failure: &Failure) -> String {
     out
 }
 
+/// A limit's refusal, whose text is Convex's: Convex raises it as a plain `Error`.
 fn exceeded(message: &str) -> Fault {
-    typed(StorageError::Inadmissible(
+    let mut fault = typed(StorageError::Inadmissible(
         Refusal::LimitExceeded,
         message.to_owned(),
-    ))
+    ));
+    fault.name = Some("Error".to_owned());
+    fault
 }
 
 fn reads_of(state: &State) -> Reads {

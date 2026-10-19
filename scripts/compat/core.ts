@@ -42,6 +42,10 @@ export const core = async (
   const directory = mkdtempSync(join(tmpdir(), "convex-embedded-gate-"));
   const path = join(directory, "store");
   const host = new NativeHost(NativeHost.artifact(), { application: "", path });
+  // The store's loop holds only unreferenced handles, so that a dropped store can be finalized;
+  // a script that does nothing but await a call would otherwise exit with its await unsettled.
+  const hold = new MessageChannel();
+  hold.port1.onmessage = () => {};
   const store = await host.open(path);
   try {
     const { EmbeddedSchema } = await load<
@@ -71,6 +75,7 @@ export const core = async (
     return answers;
   } finally {
     await store.close();
+    hold.port1.close();
     rmSync(directory, { recursive: true, force: true });
   }
 };

@@ -74,6 +74,7 @@ export class Value {
       if (key.startsWith("$"))
         throw new EmbeddedInvalidArgumentError(
           `Field name ${key} starts with a '$', which is reserved.`,
+          true,
         );
       const entry = json[key];
       if (entry !== undefined) Value.put(out, key, Value.convex(entry));
@@ -366,6 +367,7 @@ class Walk {
   static crowded(count: number): never {
     throw new EmbeddedInvalidArgumentError(
       `Object has too many fields (${count} > maximum number ${LIMITS.objectFields})`,
+      true,
     );
   }
 
@@ -373,6 +375,7 @@ class Walk {
   private static nested(path: string): never {
     throw new EmbeddedInvalidArgumentError(
       `${path}: Value is too nested (nested ${LIMITS.valueNesting + 1} levels deep > maximum nesting ${LIMITS.valueNesting})`,
+      true,
     );
   }
 
@@ -385,6 +388,7 @@ class Walk {
     const shown = value instanceof Set || value instanceof Map ? [...value] : value;
     throw new EmbeddedInvalidArgumentError(
       `${name}${Walk.shown(shown)} is not a supported Convex type (present at path ${path}). To learn about Convex's supported types, see https://docs.convex.dev/using/types.`,
+      true,
     );
   }
 
@@ -440,6 +444,7 @@ class Walk {
         if (!Value.wellFormed(value)) {
           throw new EmbeddedInvalidArgumentError(
             `${this.#path()}: string is not valid Unicode (contains an unpaired surrogate).`,
+            true,
           );
         }
         return value;
@@ -450,6 +455,7 @@ class Walk {
         if (value < MIN_INT64 || value > MAX_INT64) {
           throw new EmbeddedInvalidArgumentError(
             `${this.#path()}: BigInt ${value} does not fit into a 64-bit signed integer.`,
+            true,
           );
         }
         return value;

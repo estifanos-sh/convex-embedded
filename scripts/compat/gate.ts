@@ -229,7 +229,7 @@ const convexAnswer = (body: unknown): Answer => {
     .join("\n")
     .trim();
   const data = fields.errorData === undefined ? "" : ` ${canonical(fields.errorData)}`;
-  return { error: `${text.replace(/^Uncaught /, "")}${data}`, logs };
+  return { error: `${text.replace(/^Uncaught /, "").replace(/^Error: /, "")}${data}`, logs };
 };
 
 /** Each index's fields by `table.index`, from the functions directory's schema, if it has one. */
@@ -338,7 +338,7 @@ const engineAnswer = (settled: Record<string, unknown>): Answer => {
   const data =
     settled.data === null || settled.data === undefined ? "" : ` ${canonical(settled.data)}`;
   const name = String(settled.name ?? "");
-  return { error: `${name === "" ? "" : `${name}: `}${message}${data}`, logs };
+  return { error: `${name === "" || name === "Error" ? "" : `${name}: `}${message}${data}`, logs };
 };
 
 /** The rows' verdicts, printed; the rows that differ. */

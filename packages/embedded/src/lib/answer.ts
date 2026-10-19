@@ -58,15 +58,19 @@ export class Answer {
     if (typeof numItems !== "number" || numItems < 0)
       throw new EmbeddedInvalidArgumentError(
         `\`options.numItems\` must be a positive number. Received \`${String(numItems)}\`.`,
+        true,
       );
     if (!Number.isSafeInteger(numItems))
-      throw new EmbeddedInvalidArgumentError("paginate: n must be a non-negative integer");
+      throw new EmbeddedInvalidArgumentError("paginate: n must be a non-negative integer", true);
     if (numItems === 0)
-      throw new EmbeddedInvalidArgumentError("Must request at least 1 document while paginating");
+      throw new EmbeddedInvalidArgumentError(
+        "Must request at least 1 document while paginating",
+        true,
+      );
     if (numItems > LIMITS.documentsRead)
-      throw new EmbeddedInvalidArgumentError(`Requested too many items: ${numItems}`);
+      throw new EmbeddedInvalidArgumentError(`Requested too many items: ${numItems}`, true);
     const refusal = Scan.refusal(options);
-    if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal);
+    if (refusal !== undefined) throw new EmbeddedInvalidArgumentError(refusal, true);
   }
 
   /** The name a paginated read's end is pinned under, wherever a cursor names it. */

@@ -286,11 +286,7 @@ export const misc = query(() =>
     matrix("FinalizationRegistry", FinalizationRegistry, () => new FinalizationRegistry(() => {})),
     construct("WeakRef", WeakRef as never),
     construct("FinalizationRegistry", FinalizationRegistry as never),
-    matrix(
-      "AsyncLocalStorage",
-      AsyncLocalStorage as never,
-      () => new AsyncLocalStorage(),
-    ),
+    matrix("AsyncLocalStorage", AsyncLocalStorage as never, () => new AsyncLocalStorage()),
     staticMatrix("AsyncLocalStorage", AsyncLocalStorage as never),
     construct("AsyncLocalStorage", AsyncLocalStorage as never),
     construct("AsyncResource", AsyncResource as never),
@@ -325,7 +321,7 @@ export const functions = query(() =>
         ["fetch", fetch as never],
         [
           "crypto.getRandomValues",
-          (...args) => crypto.getRandomValues(args[0] as never).constructor.name,
+          (...args) => Object(crypto.getRandomValues(args[0] as never)).constructor.name,
         ],
         [
           "crypto.subtle.digest",
