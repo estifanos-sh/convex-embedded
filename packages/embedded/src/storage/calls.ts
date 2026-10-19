@@ -45,8 +45,8 @@ export class CoreCalls implements CallSurface {
     return this.host.entered(listener);
   }
 
-  stood(stand: Stand): Grant & { serves: boolean } {
-    const { serves, moves, identity } = this.reads.one({ kind: "stand", stand }, "standing");
+  async stood(stand: Stand): Promise<Grant & { serves: boolean }> {
+    const { serves, moves, identity } = await this.reads.one({ kind: "stand", stand }, "standing");
     return { serves, moves, identity: decodeIdentity(identity) };
   }
 

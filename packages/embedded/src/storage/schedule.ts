@@ -14,6 +14,6 @@ export class CoreSchedule implements ScheduleSurface {
   }
 
   async read(walk: Parameters<ScheduleSurface["read"]>[0]) {
-    return this.reads.one({ kind: "jobs", walk }, "jobs").jobs;
+    return (await this.reads.one({ kind: "jobs", walk }, "jobs")).jobs;
   }
 }

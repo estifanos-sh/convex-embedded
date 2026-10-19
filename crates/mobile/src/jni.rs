@@ -11,13 +11,13 @@ use jni::{
     objects::{JByteArray, JByteBuffer, JClass, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
-    sys::{jboolean, jbyte, jdouble, jint, jlong, jobject, jstring},
+    sys::{jboolean, jbyte, jint, jlong, jobject, jstring},
     Env, EnvUnowned, Outcome,
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, file_chunks, frame, open_path,
-    transfer_append, transfer_chunk, BridgeError,
+    close_handle, delete_path, export_file, file_chunks, frame, open_path, transfer_append,
+    transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -162,20 +162,6 @@ fn direct<'local>(env: &mut Env<'local>, bytes: &[u8]) -> jni::errors::Result<JB
     // nothing else holds yet.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len()) };
     Ok(buffer)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_clockRead<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-) -> jdouble {
-    let mut value = f64::NAN;
-    bridge(&mut env, "clock read", &mut |_| {
-        value = clock_read(store(handle)).map_err(|error| error.marker())?;
-        Ok(())
-    });
-    value
 }
 
 #[unsafe(no_mangle)]

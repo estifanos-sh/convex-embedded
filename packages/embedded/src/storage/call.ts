@@ -12,7 +12,6 @@ import { Writer } from "../lib/writer";
  */
 export interface Transport {
   call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array>;
-  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array;
   close(): Promise<void>;
 }
 
@@ -2786,63 +2785,57 @@ function requestSetup(out: Writer, schema: Schema): void {
   out.u32(0);
   writeSchema(out, schema);
 }
-function requestClockRead(out: Writer): void {
+function requestIdentityRead(out: Writer): void {
   out.u32(1);
 }
-function requestClockCommitRead(out: Writer): void {
+function requestDeploymentRead(out: Writer): void {
   out.u32(2);
 }
-function requestIdentityRead(out: Writer): void {
-  out.u32(3);
-}
-function requestDeploymentRead(out: Writer): void {
-  out.u32(4);
-}
 function requestMigrationPrepare(out: Writer, schema: Schema): void {
-  out.u32(5);
+  out.u32(3);
   writeSchema(out, schema);
 }
 function requestMigrationCopy(out: Writer, generation: number): void {
-  out.u32(6);
+  out.u32(4);
   out.i64(generation);
 }
 function requestMigrationBind(out: Writer, schema: Schema, generation: number): void {
-  out.u32(7);
+  out.u32(5);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationMaterialize(out: Writer, generation: number): void {
-  out.u32(8);
+  out.u32(6);
   out.i64(generation);
 }
 function requestMigrationUnbind(out: Writer): void {
-  out.u32(9);
+  out.u32(7);
 }
 function requestMigrationFinalize(out: Writer, schema: Schema, generation: number): void {
-  out.u32(10);
+  out.u32(8);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationCutover(out: Writer, schema: Schema, generation: number): void {
-  out.u32(11);
+  out.u32(9);
   writeSchema(out, schema);
   out.i64(generation);
 }
 function requestMigrationDelete(out: Writer, generation: number): void {
-  out.u32(12);
+  out.u32(10);
   out.i64(generation);
 }
 function requestMigrationPolicyRead(out: Writer, generation: number): void {
-  out.u32(13);
+  out.u32(11);
   out.i64(generation);
 }
 function requestMigrationPolicyWrite(out: Writer, generation: number, policy: QueuePolicy): void {
-  out.u32(14);
+  out.u32(12);
   out.i64(generation);
   writeQueuePolicy(out, policy);
 }
 function requestMigrationDispositionWrite(out: Writer, write: DispositionWrite): void {
-  out.u32(15);
+  out.u32(13);
   writeDispositionWrite(out, write);
 }
 function requestOriginPageRead(
@@ -2851,7 +2844,7 @@ function requestOriginPageRead(
   cursor: OriginCursor | undefined,
   pageSize: number,
 ): void {
-  out.u32(16);
+  out.u32(14);
   out.i64(generation);
   if (cursor === undefined || cursor === null) out.byte(0);
   else {
@@ -2865,7 +2858,7 @@ function requestMutationReceiptDelete(
   owner: string,
   mutationIds: readonly string[],
 ): void {
-  out.u32(17);
+  out.u32(15);
   out.str(owner);
   out.count(mutationIds.length);
   for (const v0 of mutationIds) {
@@ -2873,25 +2866,25 @@ function requestMutationReceiptDelete(
   }
 }
 function requestMutationReceiptClear(out: Writer, owner: string): void {
-  out.u32(18);
+  out.u32(16);
   out.str(owner);
 }
 function requestMutationOwnersRead(out: Writer): void {
-  out.u32(19);
+  out.u32(17);
 }
 function requestRead(out: Writer, reads: readonly Read[]): void {
-  out.u32(20);
+  out.u32(18);
   out.count(reads.length);
   for (const v0 of reads) {
     writeRead(out, v0);
   }
 }
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(21);
+  out.u32(19);
   out.str(key);
 }
 function requestResultSince(out: Writer, key: string, known?: Uint8Array): void {
-  out.u32(22);
+  out.u32(20);
   out.str(key);
   if (known === undefined || known === null) out.byte(0);
   else {
@@ -2900,43 +2893,30 @@ function requestResultSince(out: Writer, key: string, known?: Uint8Array): void 
   }
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(23);
+  out.u32(21);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(24);
+  out.u32(22);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(25);
+  out.u32(23);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(26);
+  out.u32(24);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(27);
+  out.u32(25);
   out.str(table);
   out.str(convexId);
-}
-function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
-  out.u32(28);
-  out.str(table);
-  out.str(convexId);
-}
-function requestIdHostedAny(out: Writer, table: string): void {
-  out.u32(29);
-  out.str(table);
-}
-function requestIdHostedLength(out: Writer, table: string): void {
-  out.u32(30);
-  out.str(table);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(31);
+  out.u32(26);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -2946,40 +2926,21 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(32);
+  out.u32(27);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(33);
+  out.u32(28);
   out.u32(op);
   out.count(piece.length);
 }
 function requestCoreGive(out: Writer, inputs: Uint8Array): void {
-  out.u32(34);
+  out.u32(29);
   out.count(inputs.length);
 }
 function requestCoreNext(out: Writer): void {
-  out.u32(35);
-}
-
-export interface NativeClock {
-  read(): number;
-  commitRead(): bigint;
-}
-
-class ClockCalls implements NativeClock {
-  constructor(private readonly transport: Transport) {}
-  read(): number {
-    const out = new Writer();
-    requestClockRead(out);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) => input.f64());
-  }
-  commitRead(): bigint {
-    const out = new Writer();
-    requestClockCommitRead(out);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) => input.bigint());
-  }
+  out.u32(30);
 }
 
 export interface NativeIdentity {
@@ -3177,9 +3138,6 @@ export interface NativeId {
   read(table: string, localId: string): Promise<IdMapping | null>;
   pending(table: string, localId: string): Promise<boolean>;
   hostedRead(table: string, convexId: string): Promise<IdMapping | null>;
-  hostedPeek(table: string, convexId: string): IdMapping | null;
-  hostedAny(table: string): string | null;
-  hostedLength(table: string): number;
   list(table: string, after: string | undefined, limit: number): Promise<IdMapping[]>;
 }
 
@@ -3208,25 +3166,6 @@ class IdCalls implements NativeId {
     return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.bool() ? readIdMapping(input) : null,
     );
-  }
-  hostedPeek(table: string, convexId: string): IdMapping | null {
-    const out = new Writer();
-    requestIdHostedPeek(out, table, convexId);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
-      input.bool() ? readIdMapping(input) : null,
-    );
-  }
-  hostedAny(table: string): string | null {
-    const out = new Writer();
-    requestIdHostedAny(out, table);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
-      input.bool() ? input.str() : null,
-    );
-  }
-  hostedLength(table: string): number {
-    const out = new Writer();
-    requestIdHostedLength(out, table);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) => input.u32());
   }
   async list(table: string, after: string | undefined, limit: number): Promise<IdMapping[]> {
     const out = new Writer();
@@ -3282,9 +3221,8 @@ class CoreCalls implements NativeCore {
 /** The receiver table an artifact answers: one receiver per port noun. */
 export interface NativeBinding {
   setup(schema: Schema): Promise<void>;
-  read(reads: readonly Read[]): ReadAnswer[];
+  read(reads: readonly Read[]): Promise<ReadAnswer[]>;
   close(): Promise<void>;
-  clock(): NativeClock;
   identity(): NativeIdentity;
   deployment(): NativeDeployment;
   migration(): NativeMigration;
@@ -3304,18 +3242,15 @@ export class CallBinding implements NativeBinding {
     requestSetup(out, schema);
     return Reader.reply(await this.transport.call(out.finish()), () => undefined);
   }
-  read(reads: readonly Read[]): ReadAnswer[] {
+  async read(reads: readonly Read[]): Promise<ReadAnswer[]> {
     const out = new Writer();
     requestRead(out, reads);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
+    return Reader.reply(await this.transport.call(out.finish()), (input) =>
       input.list(() => readReadAnswer(input)),
     );
   }
   close(): Promise<void> {
     return this.transport.close();
-  }
-  clock(): NativeClock {
-    return new ClockCalls(this.transport);
   }
   identity(): NativeIdentity {
     return new IdentityCalls(this.transport);

@@ -16,10 +16,10 @@ export class Shapes {
     private readonly source: StoreReads,
   ) {}
 
-  decode(shape: number, bytes: Uint8Array): Rows {
+  async decode(shape: number, bytes: Uint8Array): Promise<Rows> {
     let held = this.#held.get(shape);
     if (held === undefined) {
-      held = new RowShape(this.source.one({ kind: "names", shape }, "names").names);
+      held = new RowShape((await this.source.one({ kind: "names", shape }, "names")).names);
       this.#held.set(shape, held);
     }
     return this.decoder.decode(held, bytes);

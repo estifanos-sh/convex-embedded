@@ -4,11 +4,6 @@ use crate::store::StorageError;
 scoped! { Clock }
 
 impl Clock<'_> {
-    /// Creation times share the host's latest reading and the store's recovered ordering floor.
-    pub fn read(&self) -> f64 {
-        self.store.clock.lock().next()
-    }
-
     pub fn write(&self, now: value::Time) {
         self.store.clock.lock().reading = now;
     }

@@ -34,8 +34,6 @@ import {
   encodeSchema,
   encodeScope,
   encodeSearchSpec,
-  encodeDocData,
-  encodeFilter,
   encodePlanSpec,
   encodeSpec,
 } from "./shape";
@@ -61,7 +59,6 @@ const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
 
 /** The port over any artifact: the nested receiver tree composed once over the call table. */
 export class NativeStore implements StoreBinding {
-  readonly clock: StoreBinding["clock"];
   readonly deployment: StoreBinding["deployment"];
   readonly identity: StoreBinding["identity"];
   readonly migration: StoreBinding["migration"];
@@ -130,9 +127,7 @@ export class NativeStore implements StoreBinding {
     const id = native.id();
     const transfer = native.transfer();
     const remote = client;
-    const clock = native.clock();
 
-    this.clock = { read: () => clock.read(), commit: { read: () => clock.commitRead() } };
     const deployment = native.deployment();
     this.deployment = { read: async () => decodeDeployment(await deployment.read()) };
     this.identity = {
@@ -175,81 +170,72 @@ export class NativeStore implements StoreBinding {
       },
     };
     this.doc = {
-      read: (table, ids, merge, early) =>
+      read: async (table, ids, merge, early) =>
         decodeRows(
           shapes,
-          reads.one(
-            {
-              kind: "doc",
-              table,
-              ids: [...ids],
-              ...(merge === undefined ? {} : { merge: [...merge] }),
-              ...(early === undefined ? {} : { early }),
-            },
-            "page",
+          (
+            await reads.one(
+              {
+                kind: "doc",
+                table,
+                ids: [...ids],
+                ...(merge === undefined ? {} : { merge: [...merge] }),
+                ...(early === undefined ? {} : { early }),
+              },
+              "page",
+            )
           ).page,
           ids,
         ),
-      held: (table, ids, fields) =>
-        reads.one({ kind: "held", table, ids: [...ids], fields: [...fields] }, "flags").flags,
-      rows: {
-        read: (table, ids, times, fields) =>
-          decodePage(
-            shapes,
-            reads.one(
-              { kind: "rows", table, ids: [...ids], times: [...times], merge: [...fields] },
-              "page",
-            ).page,
-          ).docs,
-      },
       point: {
         read: async (table, id, merge, early) =>
-          decodeRows(
-            shapes,
-            StoreReads.kind(
-              await reads.turn({
-                kind: "doc",
-                table,
-                ids: [id],
-                ...(merge === undefined ? {} : { merge: [...merge] }),
-                ...(early === undefined ? {} : { early }),
-              }),
-              "page",
-            ).page,
-            [id],
+          (
+            await decodeRows(
+              shapes,
+              StoreReads.kind(
+                await reads.turn({
+                  kind: "doc",
+                  table,
+                  ids: [id],
+                  ...(merge === undefined ? {} : { merge: [...merge] }),
+                  ...(early === undefined ? {} : { early }),
+                }),
+                "page",
+              ).page,
+              [id],
+            )
           )[0],
       },
-      step: () => reads.one({ kind: "step" }, "number").value ?? 0,
-      counts: () => reads.one({ kind: "counts" }, "counts").counts,
+      counts: async () => (await reads.one({ kind: "counts" }, "counts")).counts,
       batch: {
         read: async (requests) =>
-          decodeDocAnswers(shapes, reads.many(requests.map(encodeDocRead)), requests),
+          decodeDocAnswers(shapes, await reads.many(requests.map(encodeDocRead)), requests),
       },
       version: {
-        read: async (table, id) => reads.one({ kind: "version", table, id }, "number").value,
+        read: async (table, id) =>
+          (await reads.one({ kind: "version", table, id }, "number")).value,
       },
       page: {
         read: async (spec) =>
-          decodePage(shapes, reads.one({ kind: "page", spec: encodeSpec(spec) }, "page").page),
+          decodePage(
+            shapes,
+            (await reads.one({ kind: "page", spec: encodeSpec(spec) }, "page")).page,
+          ),
       },
       plan: {
         read: async (spec) =>
-          decodePlan(shapes, reads.one({ kind: "plan", spec: encodePlanSpec(spec) }, "plan").plan),
-      },
-      filter: {
-        read: (filters, rows) =>
-          reads.one(
-            { kind: "filter", filters: filters.map(encodeFilter), rows: rows.map(encodeDocData) },
-            "flags",
-          ).flags,
+          decodePlan(
+            shapes,
+            (await reads.one({ kind: "plan", spec: encodePlanSpec(spec) }, "plan")).plan,
+          ),
       },
       count: {
         read: async (spec) =>
-          reads.one({ kind: "count", spec: encodeCountSpec(spec) }, "number").value ?? null,
+          (await reads.one({ kind: "count", spec: encodeCountSpec(spec) }, "number")).value ?? null,
       },
       search: {
         read: async (spec, rows, merge) => {
-          const { ranked } = reads.one(
+          const { ranked } = await reads.one(
             {
               kind: "search",
               spec: encodeSearchSpec(spec),
@@ -258,11 +244,11 @@ export class NativeStore implements StoreBinding {
             },
             "ranked",
           );
-          return { ...ranked, page: decodePage(shapes, ranked.page) };
+          return { ...ranked, page: await decodePage(shapes, ranked.page) };
         },
         rows: {
           read: async (table, ids, times, version, merge) => {
-            const { page } = reads.one(
+            const { page } = await reads.one(
               {
                 kind: "searchRows",
                 table,
@@ -278,14 +264,16 @@ export class NativeStore implements StoreBinding {
         },
       },
       base: {
-        read: async (table, id) => decodeDoc(reads.one({ kind: "base", table, id }, "value").value),
+        read: async (table, id) =>
+          decodeDoc((await reads.one({ kind: "base", table, id }, "value")).value),
       },
     };
     this.field = {
       read: async (table, id, name, seq) =>
-        reads.one({ kind: "field", table, id, field: name, seq }, "value").value,
+        (await reads.one({ kind: "field", table, id, field: name, seq }, "value")).value,
       ahead: async (places) =>
-        reads.one({ kind: "ahead", places: places.map((place) => ({ ...place })) }, "flag").flag,
+        (await reads.one({ kind: "ahead", places: places.map((place) => ({ ...place })) }, "flag"))
+          .flag,
     };
     this.result = {
       read: async (key) => maybe(await result.read(key)),
@@ -304,12 +292,6 @@ export class NativeStore implements StoreBinding {
           const mapping = await id.hostedRead(table, convexId);
           return mapping === null ? undefined : decodeMapping(mapping);
         },
-        peek: (table, convexId) => {
-          const mapping = id.hostedPeek(table, convexId);
-          return mapping === null ? undefined : decodeMapping(mapping);
-        },
-        any: (table) => maybe(id.hostedAny(table)),
-        length: (table) => id.hostedLength(table),
       },
       page: {
         read: async (table, after, limit) =>
@@ -321,15 +303,19 @@ export class NativeStore implements StoreBinding {
       write: (op, input) => files.write(op, input),
       open: async (sha256) => files.open(sha256),
       release: (op) => files.release(op),
-      read: async (storageId) => reads.one({ kind: "file", storageId }, "file").file,
+      read: async (storageId) => (await reads.one({ kind: "file", storageId }, "file")).file,
       delete: (storageId) => files.delete(storageId),
-      page: { read: async (walk) => reads.one({ kind: "files", walk }, "files").files },
-      waiting: { read: async () => reads.one({ kind: "waiting" }, "flag").flag },
+      page: { read: async (walk) => (await reads.one({ kind: "files", walk }, "files")).files },
+      waiting: { read: async () => (await reads.one({ kind: "waiting" }, "flag")).flag },
     };
     this.upload = {
       read: async (after, limit) =>
-        reads.one({ kind: "uploads", ...(after === null ? {} : { after }), limit }, "uploads")
-          .uploads,
+        (
+          await reads.one(
+            { kind: "uploads", ...(after === null ? {} : { after }), limit },
+            "uploads",
+          )
+        ).uploads,
       url: { write: () => files.mint() },
     };
     this.transfer = {

@@ -148,7 +148,7 @@ export class ProcessClient extends EmbeddedClient {
             paused: () => this.provider === 0 && held,
             admit: async () => {
               if (attached === undefined || this.provider === 0) return;
-              if (!store.calls.stood({ kind: "provider", provider: this.provider }).serves)
+              if (!(await store.calls.stood({ kind: "provider", provider: this.provider })).serves)
                 await runner.remote?.identity.read();
             },
             terminal: (error) => remoteDeploymentMismatch(error) || storeReopen(error),

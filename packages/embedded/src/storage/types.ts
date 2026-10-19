@@ -288,7 +288,7 @@ export type DocAnswer =
 export interface DocSurface {
   /**
    * The rows of `table` that `ids` names, one answer for each id in its order (`undefined` where
-   * no row holds it), read from one snapshot on the calling thread, building the collaborative
+   * no row holds it), read from one snapshot, building the collaborative
    * fields `merge` names, every one the device holds when `merge` is absent. A field the device
    * has not caught up on refuses the read (`EMBEDDED_FIELD_PENDING`), unless the read builds it
    * `early`, ahead of a handler's first read of it, which then asks for it.
@@ -298,28 +298,9 @@ export interface DocSurface {
     ids: readonly string[],
     merge?: readonly string[],
     early?: boolean,
-  ): readonly (StoredDoc | undefined)[];
-  /**
-   * Whether each row `ids` names holds each of `fields`, collaborative fields of `table`, row by
-   * row in their order, on the calling thread.
-   */
-  held(table: string, ids: readonly string[], fields: readonly string[]): boolean[];
-  rows: {
-    /**
-     * The rows of `table` that `ids` names with their creation `times`, in that order, with the
-     * collaborative `fields` built, on the calling thread; a row gone is left out.
-     */
-    read(
-      table: string,
-      ids: readonly string[],
-      times: readonly number[],
-      fields: readonly string[],
-    ): readonly StoredDoc[];
-  };
+  ): Promise<readonly (StoredDoc | undefined)[]>;
   /** Every read answered in order, from one snapshot, in one call. */
   batch: { read(requests: readonly DocRead[]): Promise<DocAnswer[]> };
-  /** Bytes one bounded step of store work moves, which a reader of many rows pages by. */
-  step(): number;
   point: {
     /**
      * The row of `table` that `id` names, built as `read` builds it, asked with the turn's other
@@ -333,15 +314,10 @@ export interface DocSurface {
     ): Promise<StoredDoc | undefined>;
   };
   /** What the core's reads have cost so far: plain integers (`crates/device/src/reads.rs`). */
-  counts(): ReadCounts;
+  counts(): Promise<ReadCounts>;
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   plan: { read(spec: PlanSpec): Promise<PlanRead> };
-  /**
-   * Which of `rows` pass every filter, as the store's port of Convex's evaluator answers: the rows
-   * the executor does not walk, a search's and a virtual system table's.
-   */
-  filter: { read(filters: readonly JSONValue[], rows: readonly StoredDoc[]): readonly boolean[] };
   count: { read(spec: CountSpec): Promise<number | null> };
   search: {
     read(spec: SearchSpec, rows: number, merge?: readonly string[]): Promise<SearchRanked>;
@@ -432,15 +408,6 @@ export interface IdSurface {
   /** The mapping hosted id `convexId` names: its live mapping, else the deleted one created last. */
   hosted: {
     read(table: string, convexId: string): Promise<IdMapping | undefined>;
-    /** `read`, answered on the calling thread, for a read that cannot wait. */
-    peek(table: string, convexId: string): IdMapping | undefined;
-    /** A hosted id of `table` some mapping names: it carries the table's number. */
-    any(table: string): string | undefined;
-    /**
-     * The length of the hosted ids `table`'s rows hold on the deployment, answered on the calling
-     * thread (`crates/storage/src/store/views/id.rs` `Hosted::length`).
-     */
-    length(table: string): number;
   };
   /** Up to `limit` of `table`'s mappings past the local id `after`, by local id. */
   page: { read(table: string, after: string | null, limit: number): Promise<IdMapping[]> };
@@ -593,7 +560,7 @@ export interface WatchSurface {
 export interface CallSurface {
   call(request: CallRequest, signal?: AbortSignal): Promise<CoreAnswer>;
   /** Where the store stands now, as `stand` needs it. */
-  stood(stand: Stand): Grant & { serves: boolean };
+  stood(stand: Stand): Promise<Grant & { serves: boolean }>;
   /** Told the partition the store moved to, ahead of the work that waits behind the move. */
   entered(listener: (key: string) => void): () => void;
 }
@@ -603,7 +570,7 @@ export interface FunctionsSurface {
   /** Installs the application's pack, the QuickJS bytecode the core runs every handler from. */
   install(pack: Uint8Array, schemaHash: string, moduleGraphHash: string): Promise<void>;
   /** Every function of the pack: its path, kind, visibility, placement and validators. */
-  read(): unknown[];
+  read(): Promise<unknown[]>;
 }
 
 /** What a call that began was granted: the store's moves so far, and the identity it runs as. */
@@ -805,14 +772,4 @@ export interface RemoteTransportHost {
    * fills, in appends of at most `chunk` bytes; answers the status.
    */
   download(args: { op: number; url: string; chunk: number }): Promise<number>;
-}
-
-export interface ClockSurface {
-  read(): number;
-  /**
-   * The newest commit timestamp the store has allocated or seen the deployment answer at, in
-   * nanoseconds: every row it holds carries a `db.vars.commitTs` at or below it, and every later
-   * commit allocates one past it.
-   */
-  commit: { read(): bigint };
 }

@@ -16,7 +16,7 @@ public final class ConvexEmbeddedNativeModule: Module {
   #endif
 
   // The module's JSI host functions: sets on `target` `docs`, which builds a page's documents in
-  // the runtime (`src/expo/decoder.ts`), and `call` and `callSync`, the store's calls
+  // the runtime (`src/expo/decoder.ts`), and `call`, the store's calls
   // (`src/expo/store.ts`).
   @JS
   func install(target: borrowing JavaScriptValue) throws {
@@ -120,9 +120,6 @@ public final class ConvexEmbeddedNativeModule: Module {
       }
       Function("socketClose") { (store: ConvexEmbeddedNativeStore, id: Int, code: Int, reason: String) in
         store.sockets.close(id, code: code, reason: reason)
-      }
-      Function("clockRead") { (store: ConvexEmbeddedNativeStore) in
-        try store.clockRead()
       }
       AsyncFunction("exportFile") {
         (store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Int, contentType: String?) in
@@ -413,19 +410,6 @@ public final class ConvexEmbeddedNativeStore: SharedObject {
     }
     cem_buffer_free(error)
     return accepted
-  }
-
-  func clockRead() throws -> Double {
-    var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-    let value = cem_clock_read_value(try openHandle(), &error)
-    guard value.isFinite else {
-      throw NativeStoreException(ConvexEmbeddedNativeModule.consume(
-        &error,
-        fallback: "Rust storage clock is unavailable."
-      ))
-    }
-    cem_buffer_free(error)
-    return value
   }
 
   func close() throws {

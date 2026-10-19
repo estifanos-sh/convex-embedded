@@ -6,7 +6,7 @@
 
 using namespace facebook;
 
-/// Installs the module's host functions (`docs`, `call`, `callSync`) in the runtime `runtime`
+/// Installs the module's host functions (`docs`, `call`) in the runtime `runtime`
 /// points to, on an object set as `globalThis` property `name`, for the module to hand on: Expo's
 /// Kotlin API hands C++ no JSI object.
 extern "C" JNIEXPORT void JNICALL Java_dev_convex_embedded_mobile_Jsi_install(

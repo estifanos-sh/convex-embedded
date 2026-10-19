@@ -27,7 +27,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
       network: (online) => binding.remote.network(online),
       token: binding.remote.token,
     };
-    this.clock = binding.clock;
     this.deployment = binding.deployment;
     this.migration = binding.migration;
     this.origin = binding.origin;
@@ -46,7 +45,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.leader = binding.leader;
   }
 
-  readonly clock: StoreBinding["clock"];
   readonly deployment: StoreBinding["deployment"];
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];

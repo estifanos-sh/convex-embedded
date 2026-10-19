@@ -52,7 +52,6 @@ const TRANSPORT = `
  */
 export interface Transport {
   call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array>;
-  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array;
   close(): Promise<void>;
 }
 `;
@@ -289,12 +288,7 @@ export class TypeScript {
 
   returns(operation: Operation): string {
     const value = operation.returns === undefined ? "void" : this.type(operation.returns);
-    return TypeScript.sync(operation) ? value : `Promise<${value}>`;
-  }
-
-  /** Whether the operation answers on the calling thread. */
-  static sync(operation: Operation): boolean {
-    return operation.mode === "sync" || operation.mode === "read";
+    return `Promise<${value}>`;
   }
 
   /** The last argument when it is bytes, which the call hands its transport apart. */
@@ -329,14 +323,12 @@ export class TypeScript {
       operation.returns === undefined
         ? "() => undefined"
         : `(input) => ${this.read(operation.returns)}`;
-    const sync = TypeScript.sync(operation);
-    const reply = sync ? "this.transport.callSync" : "await this.transport.call";
     const tail = TypeScript.tail(operation);
     const request = tail === undefined ? "out.finish()" : `out.finish(), ${tail}`;
     return (
-      `${sync ? "" : "async "}${this.signature(operation)}: ${this.returns(operation)} {\n` +
+      `async ${this.signature(operation)}: ${this.returns(operation)} {\n` +
       `const out = new Writer();\nrequest${pascal(operation.path)}(${names});\n` +
-      `return Reader.reply(${reply}(${request}), ${read});\n}\n`
+      `return Reader.reply(await this.transport.call(${request}), ${read});\n}\n`
     );
   }
 

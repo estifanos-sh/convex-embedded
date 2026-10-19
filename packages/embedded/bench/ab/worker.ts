@@ -76,7 +76,8 @@ class AbWorker {
           watch: (name, args) =>
             client.watch(makeFunctionReference<"query">(name), args).onUpdate(() => undefined),
         },
-        read: async (table, id) => store.doc.read(table, [id], ["doc"], false)[0]?.doc ?? null,
+        read: async (table, id) =>
+          (await store.doc.read(table, [id], ["doc"], false))[0]?.doc ?? null,
         schema: tables(embeddedSchema.runtimeStoreSchema),
         meter,
         items: ask.items,

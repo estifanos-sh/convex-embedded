@@ -14,7 +14,6 @@ import type { NativeStoreObject } from "./runtime";
 /** Replies retain the library's buffers until the JavaScript runtime collects them. */
 export interface NativeCalls {
   call(handle: number, request: Uint8Array): Promise<ArrayBuffer>;
-  callSync(handle: number, request: Uint8Array): ArrayBuffer;
 }
 
 type State =
@@ -46,11 +45,6 @@ export class ExpoLoop implements Transport {
     return new Uint8Array(await this.calls.call(this.handle, Writer.join(request, tail)));
   }
 
-  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
-    this.ensure();
-    return new Uint8Array(this.calls.callSync(this.handle, Writer.join(request, tail)));
-  }
-
   async close(): Promise<void> {
     if (this.state.kind === "closed") return this.state.done;
     const reading = this.state.kind === "idle" ? undefined : this.state.read;
@@ -61,7 +55,7 @@ export class ExpoLoop implements Transport {
     await done;
   }
 
-  ensure(): void {
+  private ensure(): void {
     if (this.client.state.kind === "closed") throw this.client.state.error;
   }
 

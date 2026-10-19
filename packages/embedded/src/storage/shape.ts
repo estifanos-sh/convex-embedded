@@ -144,12 +144,12 @@ export function decodeDoc(value: ConvexValue | undefined): StoredDoc | undefined
  * The documents a read of `ids` answered, one for each id in its order: the page holds the rows
  * found in that order, so a row stands at its id and an id it skips holds none.
  */
-export function decodeRows(
+export async function decodeRows(
   rows: Shapes,
   page: Call.Page,
   ids: readonly string[],
-): (StoredDoc | undefined)[] {
-  const { docs } = rows.decode(page.shape, page.records);
+): Promise<(StoredDoc | undefined)[]> {
+  const { docs } = await rows.decode(page.shape, page.records);
   let at = 0;
   return ids.map((id) => {
     const doc = docs[at];
@@ -171,8 +171,8 @@ export function encodeDocData(data: unknown): ConvexValue {
  * A page as its rows decode: every document frozen, and the page with them, costed so the read
  * cache holds it without walking it again.
  */
-export function decodePage(shapes: Shapes, page: Call.Page): DocPage {
-  const rows = shapes.decode(page.shape, page.records);
+export async function decodePage(shapes: Shapes, page: Call.Page): Promise<DocPage> {
+  const rows = await shapes.decode(page.shape, page.records);
   const sidecars = {
     next: page.next?.map((value) => column(value)) ?? null,
     versions: page.versions,
@@ -323,10 +323,10 @@ function column(value: Call.Scalar): ColValue {
   }
 }
 
-export function decodePlan(shapes: Shapes, read: Call.PlanPage): PlanRead {
+export async function decodePlan(shapes: Shapes, read: Call.PlanPage): Promise<PlanRead> {
   const key = (values: Call.Scalar[] | undefined) => values?.map(column);
   return {
-    docs: decodePage(shapes, read.page).docs,
+    docs: (await decodePage(shapes, read.page)).docs,
     order: read.order,
     staged: read.staged,
     read: read.read,
@@ -515,21 +515,23 @@ export function decodeDocAnswers(
   rows: Shapes,
   answers: readonly Call.ReadAnswer[],
   requests: readonly DocRead[],
-): DocAnswer[] {
-  return requests.map((request, index): DocAnswer => {
-    const answer = answers[index];
-    if (answer?.kind === "failed") return { kind: "error", error: storageError(answer.error) };
-    if (request.kind === "doc" && answer?.kind === "page")
-      return { kind: "doc", doc: decodeRows(rows, answer.page, [request.id])[0] };
-    if (request.kind === "page" && answer?.kind === "page")
-      return { kind: "page", page: decodePage(rows, answer.page) };
-    if (request.kind === "version" && answer?.kind === "number")
-      return { kind: "version", version: answer.value };
-    return {
-      kind: "error",
-      error: new EmbeddedInvariantError(
-        `the core answered a ${answer?.kind} for a ${request.kind} read`,
-      ),
-    };
-  });
+): Promise<DocAnswer[]> {
+  return Promise.all(
+    requests.map(async (request, index): Promise<DocAnswer> => {
+      const answer = answers[index];
+      if (answer?.kind === "failed") return { kind: "error", error: storageError(answer.error) };
+      if (request.kind === "doc" && answer?.kind === "page")
+        return { kind: "doc", doc: (await decodeRows(rows, answer.page, [request.id]))[0] };
+      if (request.kind === "page" && answer?.kind === "page")
+        return { kind: "page", page: await decodePage(rows, answer.page) };
+      if (request.kind === "version" && answer?.kind === "number")
+        return { kind: "version", version: answer.value };
+      return {
+        kind: "error",
+        error: new EmbeddedInvariantError(
+          `the core answered a ${answer?.kind} for a ${request.kind} read`,
+        ),
+      };
+    }),
+  );
 }

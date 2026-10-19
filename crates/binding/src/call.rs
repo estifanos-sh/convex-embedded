@@ -4199,9 +4199,9 @@ impl CoreEffect {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=19 | 21..=31 => Mode::Store,
-        20 => Mode::Read,
-        32..=35 => Mode::Core,
+        0..=17 | 19..=26 => Mode::Store,
+        18 => Mode::Read,
+        27..=30 => Mode::Core,
         _ => return None,
     })
 }
@@ -4209,8 +4209,6 @@ pub fn mode(op: u64) -> Option<Mode> {
 /// What answers the store calls: one method per operation, its arguments decoded.
 pub trait Handler {
     fn setup(&self, schema: Schema) -> Result<(), Failure>;
-    fn clock_read(&self) -> Result<f64, Failure>;
-    fn clock_commit_read(&self) -> Result<i64, Failure>;
     fn identity_read(&self) -> Result<IdentityState, Failure>;
     fn deployment_read(&self) -> Result<Option<Value>, Failure>;
     fn migration_prepare(&self, schema: Schema) -> Result<MigrationCandidate, Failure>;
@@ -4253,13 +4251,6 @@ pub trait Handler {
         table: String,
         convex_id: String,
     ) -> Result<Option<IdMapping>, Failure>;
-    fn id_hosted_peek(
-        &self,
-        table: String,
-        convex_id: String,
-    ) -> Result<Option<IdMapping>, Failure>;
-    fn id_hosted_any(&self, table: String) -> Result<Option<String>, Failure>;
-    fn id_hosted_length(&self, table: String) -> Result<u32, Failure>;
     fn id_list(
         &self,
         table: String,
@@ -4275,36 +4266,31 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
         Err(refusal) => Err(refusal),
         Ok(op) => match op {
             0 => answer_setup(handler, &mut input),
-            1 => answer_clock_read(handler, &mut input),
-            2 => answer_clock_commit_read(handler, &mut input),
-            3 => answer_identity_read(handler, &mut input),
-            4 => answer_deployment_read(handler, &mut input),
-            5 => answer_migration_prepare(handler, &mut input),
-            6 => answer_migration_copy(handler, &mut input),
-            7 => answer_migration_bind(handler, &mut input),
-            8 => answer_migration_materialize(handler, &mut input),
-            9 => answer_migration_unbind(handler, &mut input),
-            10 => answer_migration_finalize(handler, &mut input),
-            11 => answer_migration_cutover(handler, &mut input),
-            12 => answer_migration_delete(handler, &mut input),
-            13 => answer_migration_policy_read(handler, &mut input),
-            14 => answer_migration_policy_write(handler, &mut input),
-            15 => answer_migration_disposition_write(handler, &mut input),
-            16 => answer_origin_page_read(handler, &mut input),
-            17 => answer_mutation_receipt_delete(handler, &mut input),
-            18 => answer_mutation_receipt_clear(handler, &mut input),
-            19 => answer_mutation_owners_read(handler, &mut input),
-            21 => answer_result_read(handler, &mut input),
-            22 => answer_result_since(handler, &mut input),
-            23 => answer_result_delete(handler, &mut input),
-            24 => answer_id_write(handler, &mut input),
-            25 => answer_id_read(handler, &mut input),
-            26 => answer_id_pending(handler, &mut input),
-            27 => answer_id_hosted_read(handler, &mut input),
-            28 => answer_id_hosted_peek(handler, &mut input),
-            29 => answer_id_hosted_any(handler, &mut input),
-            30 => answer_id_hosted_length(handler, &mut input),
-            31 => answer_id_list(handler, &mut input),
+            1 => answer_identity_read(handler, &mut input),
+            2 => answer_deployment_read(handler, &mut input),
+            3 => answer_migration_prepare(handler, &mut input),
+            4 => answer_migration_copy(handler, &mut input),
+            5 => answer_migration_bind(handler, &mut input),
+            6 => answer_migration_materialize(handler, &mut input),
+            7 => answer_migration_unbind(handler, &mut input),
+            8 => answer_migration_finalize(handler, &mut input),
+            9 => answer_migration_cutover(handler, &mut input),
+            10 => answer_migration_delete(handler, &mut input),
+            11 => answer_migration_policy_read(handler, &mut input),
+            12 => answer_migration_policy_write(handler, &mut input),
+            13 => answer_migration_disposition_write(handler, &mut input),
+            14 => answer_origin_page_read(handler, &mut input),
+            15 => answer_mutation_receipt_delete(handler, &mut input),
+            16 => answer_mutation_receipt_clear(handler, &mut input),
+            17 => answer_mutation_owners_read(handler, &mut input),
+            19 => answer_result_read(handler, &mut input),
+            20 => answer_result_since(handler, &mut input),
+            21 => answer_result_delete(handler, &mut input),
+            22 => answer_id_write(handler, &mut input),
+            23 => answer_id_read(handler, &mut input),
+            24 => answer_id_pending(handler, &mut input),
+            25 => answer_id_hosted_read(handler, &mut input),
+            26 => answer_id_list(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -4316,45 +4302,6 @@ fn answer_setup<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Messa
     let schema = Schema::decode(input)?;
     input.finish()?;
     Ok(Reply::done(handler.setup(schema)).into())
-}
-
-#[inline(never)]
-fn answer_clock_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(match handler.clock_read() {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.f64(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_clock_commit_read<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(match handler.clock_commit_read() {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.i64(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
 }
 
 #[inline(never)]
@@ -4787,77 +4734,6 @@ fn answer_id_hosted_read<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_id_hosted_peek<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let convex_id = input.str()?;
-    input.finish()?;
-    Ok(match handler.id_hosted_peek(table, convex_id) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_id_hosted_any<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    input.finish()?;
-    Ok(match handler.id_hosted_any(table) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    out.str(v1);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_id_hosted_length<H: Handler>(
-    handler: &H,
-    input: &mut Reader<'_>,
-) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    input.finish()?;
-    Ok(match handler.id_hosted_length(table) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.u32(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
 fn answer_id_list<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let table = input.str()?;
     let after = input.option(&mut |input| input.str())?;
@@ -4897,7 +4773,7 @@ pub fn answer_reads<H: Readings>(
     let answered = match input.u64() {
         Err(refusal) => Err(refusal),
         Ok(op) => match op {
-            20 => answer_read(handler, answers, &mut input),
+            18 => answer_read(handler, answers, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -4953,18 +4829,18 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            32 => Self::TransferChunk {
+            27 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            33 => Self::TransferAppend {
+            28 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
-            34 => Self::CoreGive {
+            29 => Self::CoreGive {
                 inputs: input.bytes()?,
             },
-            35 => Self::CoreNext,
+            30 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -5052,29 +4928,11 @@ fn reply_core_next(result: Result<Option<Vec<u8>>, Failure>) -> Message {
     }
 }
 
-/// The host call `clock.read`, encoded.
-#[must_use]
-pub fn store_clock_read() -> Vec<u8> {
-    let encode = |out: &mut Writer| {
-        out.u64(1);
-    };
-    let mut size = Writer::measure();
-    encode(&mut size);
-    let mut writer = Writer::with_capacity(size.size() + FRAME);
-    encode(&mut writer);
-    writer.finish()
-}
-
-/// What the host answered its call `clock.read`.
-pub fn read_store_clock_read(reply: &[u8]) -> Result<f64, Failure> {
-    Reply::decode(reply, &mut |input| input.f64())
-}
-
 /// The host call `read`, encoded.
 #[must_use]
 pub fn store_read(reads: &[Read<'_>]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(20);
+        out.u64(18);
         out.list(reads, &mut |out, v0| {
             v0.encode(out);
         });
@@ -5097,7 +4955,7 @@ pub fn read_store_read(reply: &[u8]) -> Result<Vec<ReadAnswer>, Failure> {
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(32);
+        out.u64(27);
         out.u32(op);
         out.u32(index);
     };
@@ -5117,7 +4975,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(33);
+        out.u64(28);
         out.u32(op);
         out.bytes(piece);
     };

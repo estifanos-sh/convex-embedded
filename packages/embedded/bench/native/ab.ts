@@ -74,7 +74,7 @@ export class DeviceAb {
             client.watch(makeFunctionReference<"query">(name), args).onUpdate(() => undefined),
         },
         read: async (table: string, id: string) =>
-          opened.doc.read(table, [id], ["doc"], false)[0]?.doc ?? null,
+          (await opened.doc.read(table, [id], ["doc"], false))[0]?.doc ?? null,
         schema: tables(embeddedSchema.runtimeStoreSchema),
         meter,
         items: this.items,

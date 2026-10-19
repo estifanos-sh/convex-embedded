@@ -70,17 +70,6 @@ jsi::Value promise(jsi::Runtime &runtime, Pending &pending) {
 void ConvexEmbeddedCallsInstall(void *runtimePointer, const void *targetPointer) {
   jsi::Runtime &runtime = *static_cast<jsi::Runtime *>(runtimePointer);
   jsi::Object target = static_cast<const jsi::Value *>(targetPointer)->asObject(runtime);
-  target.setProperty(
-      runtime, "callSync",
-      jsi::Function::createFromHostFunction(
-          runtime, jsi::PropNameID::forAscii(runtime, "callSync"), 2,
-          [](jsi::Runtime &runtime, const jsi::Value &, const jsi::Value *args,
-             size_t) -> jsi::Value {
-            auto handle = static_cast<uint64_t>(args[0].asNumber());
-            auto [bytes, length] = convex_embedded::viewed(runtime, args[1]);
-            return jsi::ArrayBuffer(runtime,
-                                    std::make_shared<Reply>(cem_request(handle, bytes, length)));
-          }));
   auto binding = react::RuntimeSchedulerBinding::getBinding(runtime);
   if (!binding) throw jsi::JSError(runtime, "the runtime has no scheduler to settle calls through");
   auto invoker = std::make_shared<react::RuntimeSchedulerCallInvoker>(

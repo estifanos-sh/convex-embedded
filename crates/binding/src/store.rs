@@ -553,14 +553,6 @@ impl Handler for EmbeddedStore {
         Ok(EmbeddedStore::setup(self, &schema.try_into()?)?)
     }
 
-    fn clock_read(&self) -> Result<f64, Failure> {
-        Ok(self.clock().read())
-    }
-
-    fn clock_commit_read(&self) -> Result<i64, Failure> {
-        Ok(self.clock().commit()?)
-    }
-
     fn deployment_read(&self) -> Result<Option<Value>, Failure> {
         Ok(self.deployment().read()?)
     }
@@ -736,23 +728,6 @@ impl Handler for EmbeddedStore {
         convex_id: String,
     ) -> Result<Option<IdMapping>, Failure> {
         Ok(self.id().hosted().read(&table, &convex_id)?.map(Into::into))
-    }
-
-    fn id_hosted_peek(
-        &self,
-        table: String,
-        convex_id: String,
-    ) -> Result<Option<IdMapping>, Failure> {
-        self.id_hosted_read(table, convex_id)
-    }
-
-    fn id_hosted_any(&self, table: String) -> Result<Option<String>, Failure> {
-        Ok(self.id().hosted().any(&table)?)
-    }
-
-    fn id_hosted_length(&self, table: String) -> Result<u32, Failure> {
-        let length = self.id().hosted().length(&table)?;
-        u32::try_from(length).map_err(|_| invalid("hosted id length"))
     }
 
     fn id_list(

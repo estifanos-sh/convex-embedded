@@ -5,9 +5,9 @@
 extern "C" {
 #endif
 
-/// Sets `call` and `callSync` on the object the JSI value `target` points to holds, in the JSI
-/// runtime `runtime` points to: the host functions that hand the store one encoded call
-/// (`src/expo/store.ts`, `ExpoTransport`).
+/// Sets `call` on the object the JSI value `target` points to holds, in the JSI
+/// runtime `runtime` points to: the host function that posts the core's thread one encoded call
+/// (`src/expo/store.ts`, `ExpoLoop`).
 void ConvexEmbeddedCallsInstall(void *runtime, const void *target);
 
 #ifdef __cplusplus

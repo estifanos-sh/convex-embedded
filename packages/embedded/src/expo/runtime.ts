@@ -15,7 +15,6 @@ import { JsiDecoder, type NativeRows } from "./decoder";
 export interface NativeStoreObject {
   /** The library's handle of the store, which the JSI calls (`NativeCalls`) name it by. */
   handle(): number;
-  clockRead(): number;
   /**
    * Opens the replication client's socket `id`, resolving once it is open; the module hands each
    * frame it reads to the client itself, reading the next only once the client took it.
@@ -90,7 +89,7 @@ export interface NativeModule {
   delete(path: string): Promise<void>;
   /**
    * Sets the module's JSI host functions on `target`: `docs`, the row builder
-   * (`cpp/ConvexEmbeddedRows.cpp`, `JsiDecoder`), and `call` and `callSync`, the store's calls
+   * (`cpp/ConvexEmbeddedRows.cpp`, `JsiDecoder`), and `call`, the store's calls
    * (`cpp/ConvexEmbeddedCalls.cpp`, `NativeCalls`).
    */
   install(target: Partial<NativeRows & NativeCalls>): void;
@@ -110,12 +109,11 @@ export class ExpoRuntime {
   private constructor(private readonly native: NativeModule) {
     const target: Partial<NativeRows & NativeCalls> = {};
     native.install(target);
-    const { docs, call, callSync } = target;
+    const { docs, call } = target;
     if (docs === undefined) throw new EmbeddedInvariantError("the module installed no row builder");
-    if (call === undefined || callSync === undefined)
-      throw new EmbeddedInvariantError("the module installed no calls");
+    if (call === undefined) throw new EmbeddedInvariantError("the module installed no calls");
     this.rows = new JsiDecoder({ docs });
-    this.calls = { call, callSync };
+    this.calls = { call };
   }
 
   static open(native: NativeModule | null): ExpoRuntime {

@@ -132,7 +132,7 @@ export class Shape {
   }
 }
 
-const MODES = new Set(["store", "sync", "read", "core"]);
+const MODES = new Set(["store", "read", "core"]);
 
 /** One operation of the call table: its receiver path, mode, arguments and return type. */
 export class Operation {

@@ -17,10 +17,9 @@ mod rows;
 mod runner;
 
 pub use ffi::{
-    cem_bridge_contract_id, cem_buffer_free, cem_call, cem_clock_read_value, cem_close,
-    cem_delete_path, cem_export_file, cem_frame, cem_open_path, cem_request, cem_rows_walk,
-    cem_storage_binding_contract_id, cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id,
-    CemBuffer, CemRowSink, CemSettle,
+    cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
+    cem_frame, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id, cem_transfer_append,
+    cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemRowSink, CemSettle,
 };
 
 use thiserror::Error;
@@ -77,10 +76,6 @@ pub(crate) fn delete_path(path: &str) -> BridgeResult<()> {
     Ok(storage::EmbeddedStore::delete(path)?)
 }
 
-pub(crate) fn clock_read(handle: u64) -> BridgeResult<f64> {
-    host::read(handle)?.clock_read()
-}
-
 pub(crate) fn export_file(handle: u64, op: u32, size: u64, path: &str) -> BridgeResult<bool> {
     host::read(handle)?.export(op, size, path)
 }
@@ -114,13 +109,6 @@ pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResul
 
 pub(crate) fn close_handle(handle: u64) -> BridgeResult<()> {
     host::close(handle)
-}
-
-pub(crate) fn request_bytes(handle: u64, bytes: &[u8]) -> Vec<u8> {
-    match host::read(handle) {
-        Ok(host) => host.call(bytes),
-        Err(error) => binding::Reply::failed(binding::Failure(error.marker())),
-    }
 }
 
 /// Answers the call `bytes` encodes through `answer` (`StoreHost::post`).

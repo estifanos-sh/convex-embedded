@@ -169,12 +169,12 @@ class DeviceHost implements ThreadHost {
       case "holds":
         return this.reply(
           asked.id,
-          this.opened.doc.read(asked.table, [asked.row])[0] !== undefined,
+          (await this.opened.doc.read(asked.table, [asked.row]))[0] !== undefined,
         );
       case "read":
         return this.reply(
           asked.id,
-          this.opened.doc.read(asked.table, [asked.row], ["doc"], false)[0]?.doc ?? null,
+          (await this.opened.doc.read(asked.table, [asked.row], ["doc"], false))[0]?.doc ?? null,
         );
       case "ahead":
         return this.reply(asked.id, await this.opened.field.ahead(asked.places));
@@ -183,7 +183,7 @@ class DeviceHost implements ThreadHost {
       case "calls":
         return this.reply(asked.id, this.calls.read());
       case "reads":
-        return this.reply(asked.id, { ...this.opened.doc.counts() });
+        return this.reply(asked.id, { ...(await this.opened.doc.counts()) });
       case "loaded":
         return this.reply(asked.id, this.data.addon ?? process.env.CONVEX_EMBEDDED_NATIVE);
       case "count": {

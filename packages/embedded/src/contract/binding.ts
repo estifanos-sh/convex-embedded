@@ -11,13 +11,9 @@
  * value the JavaScript side holds parsed; a `flag` is a
  * boolean JavaScript may leave out for false. A struct is `fields`; a union is `variants` under the
  * discriminant `tag`; an enum is `values`. An operation's `mode` is `store` (a store job, the
- * default), `sync` (answered on the calling thread, never queued behind a store job), `read`
- * (answered on the calling thread by the core's reads, `crates/device/src/reads.rs`, many reads
- * to a call) or `core` (the core pipe's). `remote.next` and `remote.answer` carry the host's calls over a
- * transport that cannot call its host (the mobile bridge), which polls for them instead;
- * `remote.frame`, `remote.closed`, `remote.wake` and `remote.online` hand the client what its
- * host's socket, timers and network produced. `host` operations run the other way: the artifact calls the host and
- * awaits its answer.
+ * default), `read` (answered by the core's reads, `crates/device/src/reads.rs`, many reads to a
+ * call) or `core` (the core pipe's). Every call answers asynchronously: a host whose caller is
+ * not the thread that owns the core posts it there and takes the answer back as an event.
  *
  * `core` is the one exchange a host whose thread owns the core makes each turn: its queued inputs
  * (`CoreInput`, each encoded in turn) in, and the effects the core released (`CoreEffect`) out,
@@ -752,8 +748,6 @@ export const BINDING_DECLARATION = {
   core: { input: "CoreInput", effect: "CoreEffect" },
   operations: {
     setup: { args: { schema: "Schema" } },
-    "clock.read": { mode: "sync", returns: "f64" },
-    "clock.commitRead": { mode: "sync", returns: "bigint" },
     "identity.read": { returns: "IdentityState" },
     "deployment.read": { returns: "value?" },
     "migration.prepare": { args: { schema: "Schema" }, returns: "MigrationCandidate" },
@@ -785,13 +779,6 @@ export const BINDING_DECLARATION = {
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
     "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },
     "id.hostedRead": { args: { table: "str", convexId: "str" }, returns: "IdMapping?" },
-    "id.hostedPeek": {
-      mode: "sync",
-      args: { table: "str", convexId: "str" },
-      returns: "IdMapping?",
-    },
-    "id.hostedAny": { mode: "sync", args: { table: "str" }, returns: "str?" },
-    "id.hostedLength": { mode: "sync", args: { table: "str" }, returns: "u32" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
     // A transfer reads and writes by its operation, which names the content a POST sends or a host
     // reads and the stage a download or a host's write appends to while the operation is

@@ -33,7 +33,7 @@ import okio.BufferedSink
 private const val JSI = "__convexEmbeddedJsi"
 
 /** The host functions `Jsi.install` makes (`cpp/ConvexEmbeddedRows.cpp`, `ConvexEmbeddedCalls.cpp`). */
-private val INSTALLED = listOf("docs", "call", "callSync")
+private val INSTALLED = listOf("docs", "call")
 
 class ConvexEmbeddedNativeModule : Module() {
   private val hold = Hold()
@@ -54,7 +54,7 @@ class ConvexEmbeddedNativeModule : Module() {
     }
 
     // The module's JSI host functions: sets on `target` `docs`, which builds a page's documents
-    // in the runtime (`src/expo/decoder.ts`), and `call` and `callSync`, the store's calls
+    // in the runtime (`src/expo/decoder.ts`), and `call`, the store's calls
     // (`src/expo/store.ts`). The module hands C++ no JSI object and returns none to JavaScript,
     // so they pass through a global.
     Function("install") { target: JavaScriptObject ->
@@ -148,9 +148,6 @@ class ConvexEmbeddedNativeModule : Module() {
       Function("socketClose") { store: ConvexEmbeddedNativeStore, id: Long, code: Int, reason: String ->
         store.sockets.close(id, code, reason)
       }
-      Function("clockRead") { store: ConvexEmbeddedNativeStore ->
-        store.clockRead()
-      }
       AsyncFunction("exportFile") { store: ConvexEmbeddedNativeStore, key: String, op: Int, size: Long, contentType: String? ->
         store.exportFile(key, op, size, contentType)
       }.runOnQueue(appContext.backgroundCoroutineScope)
@@ -221,8 +218,6 @@ class ConvexEmbeddedNativeStore(
    * whether it still reads. Only a socket's reader thread calls it.
    */
   fun frame(socket: Long, message: String): Boolean = Native.frame(openHandle(), socket, message)
-
-  fun clockRead(): Double = Native.clockRead(openHandle())
 
   /**
    * A `file://` URL of the file `key` names, whose `size` bytes the transfer `op` reads, or null

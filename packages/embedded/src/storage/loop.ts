@@ -43,10 +43,6 @@ export class Loop implements Transport {
   }
 
   async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
-    return this.callSync(request, tail);
-  }
-
-  callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
     if (this.client.state.kind === "closed") throw this.client.state.error;
     const reply = this.addon.call(getTimerTime(), getWallTime(), request, tail);
     this.schedule();

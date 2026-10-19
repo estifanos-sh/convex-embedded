@@ -86,7 +86,7 @@ export class CoreRunner implements Runner {
     await store.functions.install(pack, schema.hash ?? "local", moduleGraphHash);
     const runner = new CoreRunner(
       store,
-      new Functions(store.functions.read(), manifest),
+      new Functions(await store.functions.read(), manifest),
       schema,
       rest,
     );

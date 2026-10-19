@@ -49,8 +49,6 @@ uint64_t cem_open_path(const char *path,
                        const char *default_identity_key,
                        struct CemBuffer *error);
 
-struct CemBuffer cem_request(uint64_t handle, const uint8_t *bytes, uintptr_t len);
-
 void cem_call(uint64_t handle,
               const uint8_t *bytes,
               uintptr_t len,
@@ -62,8 +60,6 @@ bool cem_frame(uint64_t handle,
                const uint8_t *bytes,
                uintptr_t len,
                struct CemBuffer *error);
-
-double cem_clock_read_value(uint64_t handle, struct CemBuffer *error);
 
 struct CemBuffer cem_delete_path(const char *path);
 

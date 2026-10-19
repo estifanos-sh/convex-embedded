@@ -57,17 +57,6 @@ impl StoreHost {
         self.inbox.send(event).map_err(|_| closed())
     }
 
-    pub(crate) fn call(&self, request: &[u8]) -> Vec<u8> {
-        let (sent, answer) = mpsc::sync_channel(1);
-        self.post(
-            request,
-            Answer::new(Box::new(move |reply| {
-                sent.send(reply).ok();
-            })),
-        );
-        answer.recv().unwrap_or_else(|_| Answer::closed())
-    }
-
     /// Hands `request` to the core's own `call` on its thread, which answers the calls a
     /// transfer makes by its operation as it answers the store's.
     fn run(&self, request: Vec<u8>, answer: Answer) {
@@ -89,10 +78,6 @@ impl StoreHost {
             }
             None => answer.send(Reply::refused(binding::Refusal::operation())),
         }
-    }
-
-    pub(crate) fn clock_read(&self) -> BridgeResult<f64> {
-        binding::read_store_clock_read(&self.call(&binding::store_clock_read())).map_err(host_error)
     }
 
     pub(crate) fn chunk(&self, op: u32, index: u32, out: &mut Vec<u8>) -> BridgeResult<bool> {

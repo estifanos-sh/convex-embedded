@@ -13,8 +13,8 @@ export class CoreFunctions implements FunctionsSurface {
     await this.loop.ask({ kind: "install", pack, schemaHash, moduleGraphHash });
   }
 
-  read(): unknown[] {
-    const { value } = this.reads.one({ kind: "functions" }, "value");
+  async read(): Promise<unknown[]> {
+    const { value } = await this.reads.one({ kind: "functions" }, "value");
     return Array.isArray(value) ? value : [];
   }
 }

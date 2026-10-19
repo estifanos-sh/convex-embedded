@@ -1,4 +1,4 @@
-import { CallBinding, type NativeClock } from "../storage/call";
+import { CallBinding } from "../storage/call";
 import type { Host } from "../storage/host";
 import { Lifecycle } from "../storage/lifecycle";
 import { CoreRemote } from "../storage/remote";
@@ -21,16 +21,10 @@ export class ExpoBinding extends CallBinding {
   readonly functions: CoreFunctions;
   readonly files: CoreFiles;
   readonly installs: CoreIdentity;
-  private readonly loop: ExpoLoop;
 
-  constructor(
-    private readonly native: NativeStoreObject,
-    calls: NativeCalls,
-    host: Host,
-  ) {
+  constructor(native: NativeStoreObject, calls: NativeCalls, host: Host) {
     const loop = new ExpoLoop(native, calls, host);
     super(loop);
-    this.loop = loop;
     this.client = new CoreRemote(loop.client);
     this.lifecycle = new Lifecycle(loop.client);
     this.watches = new CoreWatches(loop.client, host);
@@ -47,16 +41,5 @@ export class ExpoBinding extends CallBinding {
     } finally {
       await super.close();
     }
-  }
-
-  override clock(): NativeClock {
-    const calls = super.clock();
-    return {
-      read: () => {
-        this.loop.ensure();
-        return this.native.clockRead();
-      },
-      commitRead: () => calls.commitRead(),
-    };
   }
 }

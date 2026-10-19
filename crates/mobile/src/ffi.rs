@@ -5,9 +5,9 @@ use std::{
 };
 
 use crate::{
-    clock_read, close_handle, delete_path, export_file, frame,
+    close_handle, delete_path, export_file, frame,
     host::Answer,
-    open_path, post_bytes, request_bytes,
+    open_path, post_bytes,
     rows::{Mark, Rows, Sink},
     transfer_append, transfer_chunk, BridgeError,
 };
@@ -104,30 +104,6 @@ pub unsafe extern "C" fn cem_open_path(
     .unwrap_or(0)
 }
 
-/// Dispatch one encoded call and return its encoded reply, waiting for it on this thread.
-///
-/// # Safety
-///
-/// When `len` is non-zero, `bytes` must point to at least `len` initialized bytes for this
-/// synchronous call; the core's input queue owns a copy after this function returns.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) -> CemBuffer {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: this exported function's contract requires `bytes` to describe `len`
-        // initialized bytes for this synchronous call, and nothing keeps the borrow past it.
-        unsafe { borrowed(bytes, len) }.map(|bytes| request_bytes(handle, bytes))
-    }));
-    match result {
-        Ok(Ok(bytes)) => CemBuffer::from_vec(bytes),
-        Ok(Err(error)) => {
-            CemBuffer::from_vec(binding::Reply::failed(binding::Failure(error.marker())))
-        }
-        Err(_) => CemBuffer::from_vec(binding::Reply::failed(binding::Failure(
-            "[convex-embedded:EMBEDDED_INVARIANT] mobile request panicked".to_owned(),
-        ))),
-    }
-}
-
 /// Where a posted call's reply goes: `settle(context, reply)`, called once by the core's thread,
 /// or by the caller when the input cannot be queued. The reply is the host's to free with
 /// `cem_buffer_free`.
@@ -207,18 +183,6 @@ pub unsafe extern "C" fn cem_frame(
         frame(handle, socket, message)
     })
     .unwrap_or(false)
-}
-
-/// Read the in-memory monotonic clock without posting database I/O.
-///
-/// On failure this returns `NaN` and writes a UTF-8 error into `error` when it is non-null.
-///
-/// # Safety
-///
-/// A non-null `error` must point to writable `CemBuffer` storage.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_clock_read_value(handle: u64, error: *mut CemBuffer) -> f64 {
-    ffi_result(error, || clock_read(handle)).unwrap_or(f64::NAN)
 }
 
 /// Delete the store at `path`, refused while any store holds it open. The returned UTF-8 buffer

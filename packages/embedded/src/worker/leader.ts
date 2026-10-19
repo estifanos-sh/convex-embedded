@@ -212,7 +212,7 @@ export class Leader {
             // A page re-asserting an identity the store has left offers itself as a standby.
             const standing =
               requested === "held" &&
-              !this.runtime.store.calls.stood({ kind: "provider", provider }).serves
+              !(await this.runtime.store.calls.stood({ kind: "provider", provider })).serves
                 ? "standby"
                 : requested;
             if (!(await this.runtime.remote.own(runner.post, standing, provider)))

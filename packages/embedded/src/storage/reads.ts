@@ -8,8 +8,8 @@ interface Queued {
 }
 
 /**
- * The core's reads (`crates/device/src/reads.rs`): each crosses as one `read` call, answered on
- * the calling thread; a call of several answers them in order, one failing alone.
+ * The core's reads (`crates/device/src/reads.rs`): each crosses as one `read` call; a call of
+ * several answers them in order, one failing alone.
  */
 export class StoreReads {
   private queued: Queued[] = [];
@@ -22,16 +22,16 @@ export class StoreReads {
    */
   turn(read: Read): Promise<ReadAnswer> {
     return new Promise((resolve, reject) => {
-      if (this.queued.length === 0) queueMicrotask(() => this.flush());
+      if (this.queued.length === 0) queueMicrotask(() => void this.flush());
       this.queued.push({ read, resolve, reject });
     });
   }
 
-  private flush(): void {
+  private async flush(): Promise<void> {
     const queued = this.queued;
     this.queued = [];
     try {
-      const answers = this.many(queued.map((entry) => entry.read));
+      const answers = await this.many(queued.map((entry) => entry.read));
       for (const [at, entry] of queued.entries()) {
         const answer = answers[at];
         if (answer === undefined)
@@ -44,16 +44,19 @@ export class StoreReads {
   }
 
   /** The answers to `reads`, in order. */
-  many(reads: readonly Read[]): ReadAnswer[] {
-    const answers = this.native.read(reads);
+  async many(reads: readonly Read[]): Promise<ReadAnswer[]> {
+    const answers = await this.native.read(reads);
     if (answers.length !== reads.length)
       throw new EmbeddedInvariantError("the core answered a different number of reads");
     return answers;
   }
 
   /** The answer to `read`, of the kind it asks for. */
-  one<K extends ReadAnswer["kind"]>(read: Read, kind: K): Extract<ReadAnswer, { kind: K }> {
-    const [answer] = this.many([read]);
+  async one<K extends ReadAnswer["kind"]>(
+    read: Read,
+    kind: K,
+  ): Promise<Extract<ReadAnswer, { kind: K }>> {
+    const [answer] = await this.many([read]);
     return StoreReads.kind(answer, kind);
   }
 
