@@ -122,12 +122,15 @@ impl<S: Source> Pack for Dat<S> {
     }
 }
 
-/// A file mapped read-only into memory: a lease is a range of the mapping, which stays mapped
-/// until the pack and every lease are dropped. The installed file is immutable: one that shrinks
-/// under the mapping is a packaging bug that faults the process.
+/// A range of a file mapped read-only into memory: a lease is a range of the mapping, which stays
+/// mapped until the pack and every lease are dropped. The installed file is immutable: one that
+/// shrinks under the mapping is a packaging bug that faults the process.
 #[cfg(unix)]
 pub struct Mapped {
     map: Arc<Mapping>,
+    /// The range's first byte within the mapping, which starts on a page.
+    skew: usize,
+    length: usize,
 }
 
 #[cfg(unix)]
@@ -169,35 +172,49 @@ impl Held for Range {
 
 #[cfg(unix)]
 impl Mapped {
-    /// The file at `path`, mapped.
-    pub fn open(path: &str) -> Result<Self, Error> {
+    /// The `length` bytes at `offset` of the file at `path`, mapped. An Android asset is such a
+    /// range of the application's package.
+    pub fn open(path: &str, offset: u64, length: u64) -> Result<Self, Error> {
         use std::os::fd::AsRawFd;
-        let missing = || Error::Malformed(path.to_owned());
-        let file = std::fs::File::open(path).map_err(|_| missing())?;
-        let length = usize::try_from(file.metadata().map_err(|_| missing())?.len())
-            .map_err(|_| missing())?;
-        if length == 0 {
-            return Err(missing());
+        let malformed = || Error::Malformed(path.to_owned());
+        let file = std::fs::File::open(path).map_err(|_| malformed())?;
+        let end = offset.checked_add(length).ok_or_else(malformed)?;
+        if length == 0 || file.metadata().map_err(|_| malformed())?.len() < end {
+            return Err(malformed());
         }
-        // SAFETY: a read-only private mapping of a file this holds open; the answer is checked.
+        // SAFETY: `sysconf` reads a constant.
+        let page = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .ok()
+            .filter(|page| *page > 0)
+            .ok_or_else(malformed)?;
+        let skew = offset % page;
+        let (from, length, mapped) = (
+            libc::off_t::try_from(offset - skew).map_err(|_| malformed())?,
+            usize::try_from(length).map_err(|_| malformed())?,
+            usize::try_from(end - offset + skew).map_err(|_| malformed())?,
+        );
+        // SAFETY: a read-only private mapping of a file this holds open, whose range the file
+        // holds; the answer is checked.
         let base = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
-                length,
+                mapped,
                 libc::PROT_READ,
                 libc::MAP_PRIVATE,
                 file.as_raw_fd(),
-                0,
+                from,
             )
         };
         if base == libc::MAP_FAILED {
-            return Err(missing());
+            return Err(malformed());
         }
         Ok(Self {
             map: Arc::new(Mapping {
                 base: base.cast_const().cast(),
-                length,
+                length: mapped,
             }),
+            skew: usize::try_from(skew).map_err(|_| malformed())?,
+            length,
         })
     }
 }
@@ -205,20 +222,17 @@ impl Mapped {
 #[cfg(unix)]
 impl Source for Mapped {
     fn size(&self) -> Result<u64, Error> {
-        Ok(self.map.length as u64)
+        Ok(self.length as u64)
     }
 
     fn lease(&self, at: u64, length: usize) -> Result<Lease, Error> {
         let range = usize::try_from(at)
             .ok()
-            .filter(|at| {
-                at.checked_add(length)
-                    .is_some_and(|end| end <= self.map.length)
-            })
+            .filter(|at| at.checked_add(length).is_some_and(|end| end <= self.length))
             .ok_or_else(|| Error::Malformed("a range past the ICU data file".to_owned()))?;
         Ok(Lease::new(Range {
             map: Arc::clone(&self.map),
-            at: range,
+            at: self.skew + range,
             length,
         }))
     }

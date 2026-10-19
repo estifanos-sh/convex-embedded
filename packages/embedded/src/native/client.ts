@@ -10,8 +10,6 @@ import { MobileCrypto } from "./crypto";
 import { MobileRuntime } from "./runtime";
 
 const DEFAULT_PATH = "convex-embedded.sqlite3";
-/** The ICU data file the platform installs beside the store. */
-const ICU_DATA = "icu.dat";
 
 /**
  * React Native client configuration for the device-local store and optional replication.
@@ -59,7 +57,7 @@ export class ConvexEmbeddedClient extends ProcessClient {
       store: {
         manifest: embeddedManifest,
         pack: unbase64(pack),
-        data: ICU_DATA,
+        data: runtime.icu(),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
         open: () => runtime.store(path),

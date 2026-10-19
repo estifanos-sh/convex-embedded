@@ -55,6 +55,9 @@ class Platform {
 
   /// The path `path` names for the database, its directory made; throws `std::runtime_error`.
   virtual std::string resolve(const std::string &path) = 0;
+  /// The ICU data the platform ships, as the file, the offset and the length of its bytes, one to
+  /// a line; throws `std::runtime_error`.
+  virtual std::string icu() = 0;
   /// The store `handle` was opened: its files directory is made.
   virtual void opened(uint64_t handle) = 0;
   /// The store `handle` closes: its downloads, sockets and files go, before the library closes it.

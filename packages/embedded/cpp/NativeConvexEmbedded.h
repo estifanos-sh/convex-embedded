@@ -28,6 +28,7 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   ~NativeConvexEmbedded() override;
 
   std::string bridgeContractId(jsi::Runtime &rt);
+  std::string icu(jsi::Runtime &rt);
   std::string wireContractId(jsi::Runtime &rt);
   std::string storageBindingContractId(jsi::Runtime &rt);
   jsi::Value open(jsi::Runtime &rt, std::string path, std::string selectorKey,

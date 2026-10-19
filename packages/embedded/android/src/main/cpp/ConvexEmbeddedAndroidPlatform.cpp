@@ -81,7 +81,7 @@ jlong token(Settled settled) { return reinterpret_cast<jlong>(new Settled(std::m
 
 class AndroidPlatform final : public Platform {
   struct Ids {
-    jmethodID resolve, opened, closing, socketOpen, socketGone, socketSend, socketClose,
+    jmethodID resolve, icu, opened, closing, socketOpen, socketGone, socketSend, socketClose,
         exportFile, releaseFile, importBlob, exportBlob, upload, download, abortDownloads, memory,
         hold;
   };
@@ -95,6 +95,7 @@ class AndroidPlatform final : public Platform {
     jclass type = env->GetObjectClass(platform);
     Ids &found = ids_;
     found.resolve = env->GetMethodID(type, "resolve", "([B)[B");
+    found.icu = env->GetMethodID(type, "icu", "()[B");
     found.opened = env->GetMethodID(type, "opened", "(J)V");
     found.closing = env->GetMethodID(type, "closing", "(J)V");
     found.socketOpen = env->GetMethodID(type, "socketOpen", "(JI[B[[B[[BJ)V");
@@ -122,6 +123,14 @@ class AndroidPlatform final : public Platform {
         static_cast<jbyteArray>(env->CallObjectMethod(platform, ids(env).resolve, bytes(env, path)));
     fail(env);
     return text(env, resolved);
+  }
+
+  std::string icu() override {
+    Scope scope;
+    JNIEnv *env = scope.env();
+    jbyteArray located = static_cast<jbyteArray>(env->CallObjectMethod(platform, ids(env).icu));
+    fail(env);
+    return text(env, located);
   }
 
   void opened(uint64_t handle) override {

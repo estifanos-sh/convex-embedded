@@ -318,6 +318,8 @@ jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi:
   return convex_embedded::docs(rt, names, rows, commitTs);
 }
 
+std::string NativeConvexEmbedded::icu(jsi::Runtime &) { return platform_->icu(); }
+
 void NativeConvexEmbedded::random(jsi::Runtime &rt, jsi::Object view) {
   auto [bytes, length] = convex_embedded::viewed(rt, view);
   std::random_device source;

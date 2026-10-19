@@ -3,6 +3,7 @@ import { CoreRunner } from "../runtime/core-runner";
 import type { RuntimeFunctionManifest } from "../runtime/described";
 import type { Runner } from "../runtime/runner";
 import type { Span, Trace } from "../runtime/trace";
+import type { DataFile } from "../storage/call";
 import { Setup } from "../storage/setup";
 import type { Dialer } from "../storage/socket";
 import type { NativeStore } from "../storage/native";
@@ -16,8 +17,8 @@ import { WorkerRemote } from "./remote";
 export interface WorkerBundle {
   /** The application's functions as the QuickJS bytecode the core runs. */
   pack: Uint8Array;
-  /** The ICU data file the host installed: a path natively, an OPFS file's name in a browser. */
-  data: string;
+  /** Where the host installed the ICU data. */
+  data: DataFile;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   storeSchema: StoreSchema;

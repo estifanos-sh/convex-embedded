@@ -45,7 +45,7 @@ export class DeviceAb {
       store: {
         manifest: embeddedManifest,
         pack: unbase64(pack),
-        data: "icu.dat",
+        data: runtime.icu(),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
         open: async () => (store = await runtime.store(path)),

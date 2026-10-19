@@ -1,5 +1,6 @@
 import type { Value } from "convex/values";
 import type { StoreBinding } from "../storage/binding";
+import type { DataFile } from "../storage/call";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -16,8 +17,8 @@ export interface EmbeddedStore {
   manifest?: RuntimeFunctionManifest;
   /** The application's functions as the QuickJS bytecode the core runs. */
   pack: Uint8Array;
-  /** The ICU data file the host installed: a path natively. */
-  data: string;
+  /** Where the host installed the ICU data. */
+  data: DataFile;
   schema: StoreSchema;
   open(): Promise<StoreBinding>;
   /** Deletes the store `open` opens; called only while no store of it is open. */

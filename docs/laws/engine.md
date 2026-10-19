@@ -61,15 +61,16 @@ nothing reruns it.
 
 The ICU data is one installed file, Convex's `icudtl.dat` as the package ships it
 (`dist/icu/icu.dat`, written by `node scripts/build.ts icu`), and its items are the entries
-`icu/<name>`: `Dat` reads the file's table once and an item's range at its first use. The host
-installs the file and names it in `CoreInput::Install`'s `data`: a path natively (a relative one
-is read beside the store), which the core maps read-only, so a lease is a range of the mapping and
-the operating system pages in what an item touches; in a browser's worker the OPFS file's name,
-downloaded into OPFS once, held by a read-only synchronous access handle, a lease being one
-allocation filled from it. Node and Bun name the package's file; Android's platform and the Kotlin
-library copy the application's `icu.dat` asset beside the store; the iOS platform copies the pod's
-resource. A store that fell back to memory because OPFS is unavailable installs none, and its first
-use of `Intl` fails.
+`icu/<name>`: `Dat` reads the file's table once, and an item's range at its first use, never the
+whole file. The host installs the file and names its bytes in `CoreInput::Install`'s `data`: the
+`length` bytes at `offset` of `file`. Natively `file` is a path, which the core maps read-only, so a
+lease is a range of the mapping and the operating system pages in what an item touches, and no
+copy of the file is made: Node and Bun name the package's file, iOS the resource in the
+application's bundle, Android the application's package file and the range of the uncompressed
+`icu.dat` asset in it (`AssetManager.openFd`). In a browser's worker `file` is the OPFS file's
+name, downloaded into OPFS once and held by a read-only synchronous access handle, a lease being
+one allocation filled from it by range. A browser without OPFS has no store to hold the file in,
+and its open is refused as any store's is.
 
 ## Intl
 

@@ -28,7 +28,7 @@ android {
         getByName("main") {
             // `node scripts/build.ts mobile android` writes `libconvex_embedded_mobile.so` per ABI.
             jniLibs.directories.add("../embedded/native/android")
-            // `node scripts/build.ts icu` writes the ICU data file the core reads beside the store.
+            // `node scripts/build.ts icu` writes the ICU data file the core maps in place from the APK.
             assets.directories.add("../embedded/dist/icu")
         }
     }

@@ -1,6 +1,7 @@
 import type { DeploymentMetadata, UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/values";
 
+import type { DataFile } from "./call";
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
@@ -571,7 +572,7 @@ export interface FunctionsSurface {
     pack: Uint8Array,
     schemaHash: string,
     moduleGraphHash: string,
-    data: string,
+    data: DataFile,
   ): Promise<void>;
   /** Every function of the pack: its path, kind, visibility, placement and validators. */
   read(): Promise<unknown[]>;

@@ -2,7 +2,7 @@
 // through the Node host, the packaged addon over the device pack and the installed ICU data, as an
 // application's call does. The core delivers no logged lines to a host, so the rows compare their
 // values and failures only.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -55,7 +55,7 @@ export const core = async (
     runner: async ({ schema: target, remote }) =>
       await CoreRunner.open(store, target, {
         pack: packed,
-        data,
+        data: { file: data, offset: 0, length: statSync(data).size },
         moduleGraphHash: "gate",
         remote,
       }),

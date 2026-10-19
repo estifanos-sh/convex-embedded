@@ -116,6 +116,11 @@ export interface SearchSpec {
   query: string;
   overlay: ConvexValue;
 }
+export interface DataFile {
+  file: string;
+  offset: number;
+  length: number;
+}
 export type IdState = "local" | "mapped" | "deleted";
 export interface IdMapping {
   table: string;
@@ -613,7 +618,7 @@ export type CoreInput =
       pack: Uint8Array;
       schemaHash: string;
       moduleGraphHash: string;
-      data: string;
+      data: DataFile;
     }
   | { kind: "fetched"; op: number; reply?: FetchReply; failure?: string }
   | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
@@ -1039,6 +1044,11 @@ function writeSearchSpec(out: Writer, value: SearchSpec): void {
   out.str(value.index);
   out.str(value.query);
   out.value(value.overlay);
+}
+function writeDataFile(out: Writer, value: DataFile): void {
+  out.str(value.file);
+  out.i64(value.offset);
+  out.i64(value.length);
 }
 function writeIdState(out: Writer, value: IdState): void {
   switch (value) {
@@ -2393,7 +2403,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bytes(value.pack);
       out.str(value.schemaHash);
       out.str(value.moduleGraphHash);
-      out.str(value.data);
+      writeDataFile(out, value.data);
       return;
     case "fetched":
       out.u32(18);

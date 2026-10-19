@@ -1,5 +1,6 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedError, storageError } from "../lib/error";
+import type { DataFile } from "../storage/call";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
@@ -51,6 +52,20 @@ export class MobileRuntime {
   /** The randomness the module serves Hermes, which has no Web Crypto of its own. */
   random(bytes: Uint8Array): void {
     this.native.random(bytes);
+  }
+
+  /** Where the platform holds the ICU data it ships: a file, and the range of it the data is. */
+  icu(): DataFile {
+    const [file, offset, length] = this.native.icu().split("\n");
+    const data = { file: file ?? "", offset: Number(offset), length: Number(length) };
+    if (
+      data.file === "" ||
+      !Number.isSafeInteger(data.offset) ||
+      !Number.isSafeInteger(data.length)
+    ) {
+      throw new EmbeddedError("EMBEDDED_RUNTIME", "The native module named no ICU data.");
+    }
+    return data;
   }
 
   /** Deletes the store at `path`, refused while a store holds it open. */

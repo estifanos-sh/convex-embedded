@@ -117,27 +117,49 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
     Ok(Arc::new(pool))
 }
 
-/// The ICU data file the worker registered under `name`, read by range from its handle.
-pub fn data(name: &str) -> Result<Data, pack::Error> {
+/// The `length` bytes at `offset` of the ICU data file the worker registered under `name`, read by
+/// range from its handle.
+pub fn data(name: &str, offset: u64, length: u64) -> Result<Data, pack::Error> {
     // SAFETY: the name is valid for its length for this call; the import copies it.
     let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
     if handle < 0 {
         return Err(pack::Error::Malformed(name.to_owned()));
     }
-    Ok(Data(Handle(handle)))
+    let data = Data {
+        handle: Handle(handle),
+        offset,
+        length,
+    };
+    let held = lsm::File::size(&data.handle).ok();
+    if held.is_none_or(|held| offset.checked_add(length).is_none_or(|end| held < end)) {
+        return Err(pack::Error::Malformed(name.to_owned()));
+    }
+    Ok(data)
 }
 
-pub struct Data(Handle);
+pub struct Data {
+    handle: Handle,
+    offset: u64,
+    length: u64,
+}
 
 impl pack::Source for Data {
     fn size(&self) -> Result<u64, pack::Error> {
-        lsm::File::size(&self.0).map_err(|_| pack::Error::Malformed("the ICU data file".to_owned()))
+        Ok(self.length)
     }
 
     fn lease(&self, at: u64, length: usize) -> Result<pack::Lease, pack::Error> {
-        pack::Lease::filled(length, |bytes| match lsm::File::read(&self.0, at, bytes) {
-            Ok(read) if read == bytes.len() => Ok(()),
-            _ => Err(pack::Error::Malformed("the ICU data file".to_owned())),
+        let past = || pack::Error::Malformed("a range past the ICU data file".to_owned());
+        u64::try_from(length)
+            .ok()
+            .and_then(|length| at.checked_add(length))
+            .filter(|end| *end <= self.length)
+            .ok_or_else(past)?;
+        pack::Lease::filled(length, |bytes| {
+            match lsm::File::read(&self.handle, self.offset + at, bytes) {
+                Ok(read) if read == bytes.len() => Ok(()),
+                _ => Err(pack::Error::Malformed("the ICU data file".to_owned())),
+            }
         })
     }
 }

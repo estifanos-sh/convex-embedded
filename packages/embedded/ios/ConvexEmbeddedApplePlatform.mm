@@ -32,6 +32,13 @@ class ApplePlatform final : public Platform {
     return text(resolved);
   }
 
+  std::string icu() override {
+    NSError *error = nil;
+    NSString *located = [swift_ icuAndReturnError:&error];
+    if (located == nil) throw std::runtime_error(text(error.localizedDescription));
+    return text(located);
+  }
+
   void opened(uint64_t handle) override {
     NSError *error = nil;
     if (![swift_ opened:handle error:&error]) {

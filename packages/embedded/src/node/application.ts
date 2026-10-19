@@ -1,5 +1,6 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record, text } from "../lib/record";
+import { ICU_DATA } from "../lib/icu";
 import { packaged } from "../lib/packaged";
 import { stampLocal } from "../local/internal";
 import { readFile } from "node:fs/promises";
@@ -65,7 +66,8 @@ export class Application {
         "The ICU data (dist/icu/icu.dat) is not part of this installation of the package; run `node scripts/build.ts icu` in a checkout.",
       );
     }
-    if (application !== undefined && data !== undefined) application.bundle.data = data;
+    if (application !== undefined && data !== undefined)
+      application.bundle.data = { file: data, offset: 0, length: ICU_DATA.size };
     if (application === undefined) {
       throw new EmbeddedDefinitionError(
         `ConvexEmbeddedClient's application ${url} is not the bundler's embedded.generated module; regenerate it.`,
@@ -100,7 +102,7 @@ export class Application {
         moduleGraphHash,
         modules,
         pack: new Uint8Array(0),
-        data: "",
+        data: { file: "", offset: 0, length: 0 },
         storeSchema,
       },
       schemaHash,

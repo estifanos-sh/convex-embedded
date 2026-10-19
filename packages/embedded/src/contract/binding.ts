@@ -131,6 +131,9 @@ export const BINDING_DECLARATION = {
         overlay: "document",
       },
     },
+    // Where the host installed the ICU data file (Convex's \`icudtl.dat\`): the \`length\` bytes at
+    // \`offset\` of \`file\`, a path natively and the OPFS file's name in a browser.
+    DataFile: { fields: { file: "str", offset: "i64", length: "i64" } },
     IdState: { values: ["local", "mapped", "deleted"] },
     IdMapping: {
       fields: {
@@ -640,15 +643,14 @@ export const BINDING_DECLARATION = {
         call: { call: "u32", request: "CallRequest" },
         abandon: { call: "u32" },
         // The application's pack (its functions as QuickJS bytecode), which the core runs every
-        // handler from, the hashes its calls' pushes name, and \`data\`, the ICU data file the host
-        // installed (Convex's \`icudtl.dat\`): a path natively, read beside the store when it is
-        // relative, and the OPFS file's name in a browser.
+        // handler from, the hashes its calls' pushes name, and \`data\`, the ICU data the host
+        // installed.
         install: {
           call: "u32",
           pack: "bytes",
           schemaHash: "str",
           moduleGraphHash: "str",
-          data: "str",
+          data: "DataFile",
         },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "str?" },

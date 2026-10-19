@@ -120,7 +120,12 @@ impl Harness {
         let entries = Box::new(
             data.to_str()
                 .ok_or_else(|| pack::Error::Malformed("the data path".to_owned()))
-                .and_then(pack::Mapped::open)
+                .and_then(|path| {
+                    let length = std::fs::metadata(path)
+                        .map_err(|_| pack::Error::Malformed(path.to_owned()))?
+                        .len();
+                    pack::Mapped::open(path, 0, length)
+                })
                 .and_then(pack::Dat::open)
                 .unwrap_or_else(|error| fail("icu", &error.to_string())),
         );

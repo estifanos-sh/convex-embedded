@@ -69,6 +69,8 @@ data class PlanPage(val page: dev.convex.embedded.wire.Page, val order: List<Lon
 
 data class SearchSpec(val table: String, val index: String, val query: String, val overlay: dev.convex.embedded.wire.Value)
 
+data class DataFile(val file: String, val offset: Long, val length: Long)
+
 enum class IdState(val text: String) {
   Local("local"),
   Mapped("mapped"),
@@ -351,7 +353,7 @@ sealed interface CoreInput {
   data class Commit(val call: Long, val change: dev.convex.embedded.wire.WatchChange) : CoreInput
   data class Call(val call: Long, val request: dev.convex.embedded.wire.CallRequest) : CoreInput
   data class Abandon(val call: Long) : CoreInput
-  data class Install(val call: Long, val pack: ByteArray, val schemaHash: String, val moduleGraphHash: String, val data: String) : CoreInput
+  data class Install(val call: Long, val pack: ByteArray, val schemaHash: String, val moduleGraphHash: String, val data: dev.convex.embedded.wire.DataFile) : CoreInput
   data class Fetched(val op: Long, val reply: dev.convex.embedded.wire.FetchReply? = null, val failure: String? = null) : CoreInput
   data class Auth(val provider: Long, val source: Boolean, val hosted: Boolean, val replaces: Long? = null) : CoreInput
   data class Retire(val provider: Long) : CoreInput
@@ -718,6 +720,19 @@ internal fun readSearchSpec(input: Reader): SearchSpec {
   val f_query = input.str()
   val f_overlay = input.value()
   return SearchSpec(table = f_table, index = f_index, query = f_query, overlay = f_overlay)
+}
+
+internal fun writeDataFile(out: Writer, value: DataFile) {
+  out.str(value.file)
+  out.i64(value.offset)
+  out.i64(value.length)
+}
+
+internal fun readDataFile(input: Reader): DataFile {
+  val f_file = input.str()
+  val f_offset = input.i64()
+  val f_length = input.i64()
+  return DataFile(file = f_file, offset = f_offset, length = f_length)
 }
 
 internal fun writeIdState(out: Writer, value: IdState) {
@@ -2418,7 +2433,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.bytes(value.pack)
       out.str(value.schemaHash)
       out.str(value.moduleGraphHash)
-      out.str(value.data)
+      writeDataFile(out, value.data)
     }
     is CoreInput.Fetched -> {
       out.u32(18L)
@@ -2603,7 +2618,7 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_pack = input.bytes()
       val f_schemaHash = input.str()
       val f_moduleGraphHash = input.str()
-      val f_data = input.str()
+      val f_data = readDataFile(input)
       CoreInput.Install(call = f_call, pack = f_pack, schemaHash = f_schemaHash, moduleGraphHash = f_moduleGraphHash, data = f_data)
     }
     18 -> {

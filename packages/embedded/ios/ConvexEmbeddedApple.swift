@@ -56,25 +56,18 @@ public final class ConvexEmbeddedApple: NSObject {
     }
     let directory = url.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    try Self.icu(into: directory)
     return url.path
   }
 
-  /// The ICU data the pod carries as a resource, installed beside the store the core reads it
-  /// from (`icu.dat`), once: a file of another size is replaced.
-  private static func icu(into directory: URL) throws {
-    guard let source = Bundle.main.url(forResource: "icu", withExtension: "dat") else {
+  /// The ICU data the pod carries as a resource: the file in the application's bundle, which the
+  /// core maps in place, whole.
+  @objc public func icu() throws -> String {
+    guard let source = Bundle.main.url(forResource: "icu", withExtension: "dat"),
+      let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize
+    else {
       throw NativeStoreException("The application carries no ICU data (icu.dat).")
     }
-    let target = directory.appendingPathComponent("icu.dat", isDirectory: false)
-    let size = { (url: URL) in
-      (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
-    }
-    if size(target) == size(source) { return }
-    let part = directory.appendingPathComponent("icu.dat.part", isDirectory: false)
-    try? FileManager.default.removeItem(at: part)
-    try FileManager.default.copyItem(at: source, to: part)
-    _ = try FileManager.default.replaceItemAt(target, withItemAt: part)
+    return "\(source.path)\n0\n\(size)"
   }
 
   @objc public func opened(_ handle: UInt64) throws {

@@ -62,7 +62,7 @@ class AbWorker {
       store: {
         manifest: embeddedManifest,
         pack: unbase64(pack),
-        data: ICU_DATA.file,
+        data: { file: ICU_DATA.file, offset: 0, length: ICU_DATA.size },
         schema: embeddedSchema.runtimeStoreSchema,
         delete: async () => undefined,
         open: async () => store,

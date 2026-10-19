@@ -25,7 +25,7 @@ mod tracker;
 
 use std::collections::VecDeque;
 
-use binding::{Failure, ReadSet, WatchChange, WatchedDoc};
+use binding::{DataFile, Failure, ReadSet, WatchChange, WatchedDoc};
 use rustc_hash::FxHashMap;
 use script::{Kind, Now, Pack, Run, RunId};
 use storage::{
@@ -185,24 +185,25 @@ pub(crate) struct Handlers {
     sleeping: Vec<(u64, u64, f64)>,
 }
 
-/// The ICU data file the host installed: `data` is its path, which when relative is read beside
-/// the store at `store`; in a browser's worker it is the OPFS file's name.
-fn entries(store: &str, data: &str) -> Result<Box<dyn pack::Pack>, pack::Error> {
+/// The ICU data the host installed: `data.length` bytes at `data.offset` of the file `data.file`,
+/// which is a path natively and the OPFS file's name in a browser's worker.
+fn entries(data: &DataFile) -> Result<Box<dyn pack::Pack>, pack::Error> {
+    let bad = || pack::Error::Malformed(data.file.clone());
+    let (offset, length) = (
+        u64::try_from(data.offset).map_err(|_| bad())?,
+        u64::try_from(data.length).map_err(|_| bad())?,
+    );
     #[cfg(unix)]
     {
-        let beside = std::path::Path::new(store)
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new(""));
-        let file = beside.join(data);
-        let file = file
-            .to_str()
-            .ok_or_else(|| pack::Error::Malformed(data.to_owned()))?;
-        Ok(Box::new(pack::Dat::open(pack::Mapped::open(file)?)?))
+        Ok(Box::new(pack::Dat::open(pack::Mapped::open(
+            &data.file, offset, length,
+        )?)?))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = store;
-        Ok(Box::new(pack::Dat::open(storage::opfs::data(data)?)?))
+        Ok(Box::new(pack::Dat::open(storage::opfs::data(
+            &data.file, offset, length,
+        )?)?))
     }
 }
 
@@ -314,13 +315,13 @@ impl Handlers {
     /// Loads the application's pack into a warm engine.
     pub(crate) fn open(
         app: Vec<u8>,
-        data: (&str, &str),
+        data: &DataFile,
         hashes: (String, String),
         entropy: &mut Entropy,
         now: Time,
     ) -> Result<Self, Failure> {
         let pack = Pack::decode(app).map_err(|error| definition(&error.to_string()))?;
-        let entries = entries(data.0, data.1).map_err(|error| definition(&error.to_string()))?;
+        let entries = entries(data).map_err(|error| definition(&error.to_string()))?;
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);

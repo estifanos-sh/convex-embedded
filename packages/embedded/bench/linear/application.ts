@@ -9,6 +9,7 @@ import {
 import { unbase64 } from "../../src/lib/base64";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
+import { ICU_DATA } from "../../src/lib/icu";
 import { packaged } from "../../src/lib/packaged";
 import { Application } from "../../src/node/application";
 
@@ -22,7 +23,7 @@ export function benchApplication(): Application {
     throw new Error("the bench needs dist/icu/icu.dat: node scripts/build.ts icu");
   return new Application(
     {
-      data,
+      data: { file: data, offset: 0, length: ICU_DATA.size },
       localModules,
       manifest: embeddedManifest,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,

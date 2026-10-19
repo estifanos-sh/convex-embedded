@@ -279,7 +279,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "b6b3df691f35cd66e04003082b344af311484b5ca537c0560ccacb158822dc92";
+export const moduleGraphHash = "3d4161ead7d9dd5c761e023e030280d8089b385b46f09ad4b73b185f8f3542dd";
 
 export const modules = {
   attachments: () => import("./attachments.js"),

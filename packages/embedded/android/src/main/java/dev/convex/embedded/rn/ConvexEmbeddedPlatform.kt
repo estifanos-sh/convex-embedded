@@ -48,13 +48,14 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
         throw IllegalStateException("Could not create the native storage directory.")
       }
     }
-    resolved.parentFile?.let { icu(it) }
     return resolved.absolutePath.utf8()
   }
 
-  /** The ICU data the library carries as an asset, installed beside the store (`icu.dat`), once. */
-  private fun icu(directory: File) {
-    val target = File(directory, "icu.dat")
+  /**
+   * The ICU data the library carries as an uncompressed asset: the application's package file, and
+   * the range of it the asset is, which the core maps in place.
+   */
+  fun icu(): ByteArray {
     val asset = try {
       context.assets.openFd("icu.dat")
     } catch (error: java.io.FileNotFoundException) {
@@ -63,12 +64,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
         error,
       )
     }
-    asset.use { file ->
-      if (target.length() == file.length) return
-      val part = File(directory, "icu.dat.part")
-      file.createInputStream().use { input -> part.outputStream().use { input.copyTo(it) } }
-      check(part.renameTo(target)) { "Could not install the ICU data." }
-    }
+    return asset.use { "${context.packageCodePath}\n${it.startOffset}\n${it.length}".utf8() }
   }
 
   fun opened(handle: Long) {

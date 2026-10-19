@@ -16,6 +16,8 @@ export interface Spec extends TurboModule {
   call(handle: number, request: UnsafeObject): Promise<UnsafeObject>;
   /** `[docs, marks, nested, nestedMarks]` of a page's rows (`Rows.built`); throws the walk's refusal. */
   docs(names: string, rows: UnsafeObject, commitTs: UnsafeObject): UnsafeObject;
+  /** The installed ICU data as `file`, `offset` and `length`, one to a line. */
+  icu(): string;
   /** Fills the bytes `view`, a `Uint8Array`, from the system's random source. */
   random(view: UnsafeObject): void;
   socketOpen(handle: number, id: number, url: string, headers: UnsafeObject): Promise<void>;

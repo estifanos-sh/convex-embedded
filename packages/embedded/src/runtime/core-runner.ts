@@ -1,5 +1,5 @@
 import type { StoreBinding } from "../storage/binding";
-import type { CallRequest } from "../storage/call";
+import type { CallRequest, DataFile } from "../storage/call";
 import type { RemoteIdentity, RemoteQueryRefusal, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
@@ -20,8 +20,8 @@ import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./wa
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
   /** The application's pack: its functions as QuickJS bytecode. */
   pack: Uint8Array;
-  /** The ICU data file the host installed: a path natively, an OPFS file's name in a browser. */
-  data: string;
+  /** Where the host installed the ICU data. */
+  data: DataFile;
   manifest?: ConstructorParameters<typeof Functions>[1];
 }
 

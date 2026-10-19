@@ -297,7 +297,7 @@ internal class Device private constructor(
       }
     }
     calls.setup(app.schema)
-    ask { CoreInput.Install(it, app.pack, app.schema.hash, app.moduleGraphHash, ICU) }
+    ask { CoreInput.Install(it, app.pack, app.schema.hash, app.moduleGraphHash, app.data) }
     functions = describe(calls.read(listOf(Read.Functions)))
     give(CoreInput.Jobs(local = deployment != null))
     replication?.start()
@@ -339,8 +339,6 @@ internal class Device private constructor(
       return device
     }
 
-    /** The ICU data file the host installs beside the store (`EmbeddedStore.open`). */
-    const val ICU = "icu.dat"
     private const val UNAUTHENTICATED = "unauthenticated"
     private const val ENDED = "[convex-embedded:EMBEDDED_STORE_ENDED] the store was closed"
   }
