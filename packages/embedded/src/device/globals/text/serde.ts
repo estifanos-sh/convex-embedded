@@ -37,6 +37,21 @@ const branded = (method: unknown, value: unknown): boolean => {
   }
 };
 
+/** The typed arrays V8's `type_repr` names; any other is a `TypedArray`. */
+const TYPED_ARRAYS: ReadonlySet<string> = new Set([
+  "BigUint64Array",
+  "BigInt64Array",
+  "Float64Array",
+  "Float32Array",
+  "Int32Array",
+  "Uint32Array",
+  "Int16Array",
+  "Uint16Array",
+  "Int8Array",
+  "Uint8ClampedArray",
+  "Uint8Array",
+]);
+
 export const typeName = (value: unknown): string => {
   if (value === null) return "null";
   switch (typeof value) {
@@ -58,7 +73,8 @@ export const typeName = (value: unknown): string => {
   if (branded(getter(SharedArrayBuffer.prototype, "byteLength"), value)) return "SharedArrayBuffer";
   if (ArrayBuffer.isView(value)) {
     const typed = brand(getter(prototypeOf(Uint8Array.prototype), Symbol.toStringTag), value);
-    return typeof typed === "string" ? typed : "DataView";
+    if (typeof typed !== "string") return "DataView";
+    return TYPED_ARRAYS.has(typed) ? typed : "TypedArray";
   }
   if (branded(getter(ArrayBuffer.prototype, "byteLength"), value)) return "ArrayBuffer";
   const has = (prototype: object): boolean => {

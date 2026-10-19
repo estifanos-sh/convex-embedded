@@ -8,8 +8,8 @@
  */
 
 /** A filter expression: the serialized tree it stands for. */
-export class Expression {
-  constructor(readonly tree: unknown) {}
+export class Expression<T = unknown> {
+  constructor(readonly tree: T) {}
 
   static serialize(this: void, operand: unknown): unknown {
     if (operand instanceof Expression) return operand.tree;
@@ -18,29 +18,47 @@ export class Expression {
 }
 
 /** The `q` a `.filter(q => ...)` predicate receives; `encode` serializes one operand. */
-export class FilterBuilder {
-  constructor(private readonly encode: (operand: unknown) => unknown = Expression.serialize) {}
+export class FilterBuilder<T = unknown> {
+  constructor(private readonly encode: (operand: unknown) => T) {}
 
-  eq = (left: unknown, right: unknown): Expression => this.binary("$eq", left, right);
-  neq = (left: unknown, right: unknown): Expression => this.binary("$neq", left, right);
-  lt = (left: unknown, right: unknown): Expression => this.binary("$lt", left, right);
-  lte = (left: unknown, right: unknown): Expression => this.binary("$lte", left, right);
-  gt = (left: unknown, right: unknown): Expression => this.binary("$gt", left, right);
-  gte = (left: unknown, right: unknown): Expression => this.binary("$gte", left, right);
-  add = (left: unknown, right: unknown): Expression => this.binary("$add", left, right);
-  sub = (left: unknown, right: unknown): Expression => this.binary("$sub", left, right);
-  mul = (left: unknown, right: unknown): Expression => this.binary("$mul", left, right);
-  div = (left: unknown, right: unknown): Expression => this.binary("$div", left, right);
-  mod = (left: unknown, right: unknown): Expression => this.binary("$mod", left, right);
-  neg = (operand: unknown): Expression => new Expression({ $neg: this.encode(operand) });
-  and = (...operands: unknown[]): Expression =>
+  eq = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$eq", left, right);
+  neq = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$neq", left, right);
+  lt = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$lt", left, right);
+  lte = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$lte", left, right);
+  gt = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$gt", left, right);
+  gte = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$gte", left, right);
+  add = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$add", left, right);
+  sub = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$sub", left, right);
+  mul = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$mul", left, right);
+  div = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$div", left, right);
+  mod = (left: unknown, right: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    this.binary("$mod", left, right);
+  neg = (operand: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    new Expression({ $neg: this.encode(operand) });
+  and = (...operands: unknown[]): Expression<{ [operator: string]: T | T[] }> =>
     new Expression({ $and: operands.map((operand) => this.encode(operand)) });
-  or = (...operands: unknown[]): Expression =>
+  or = (...operands: unknown[]): Expression<{ [operator: string]: T | T[] }> =>
     new Expression({ $or: operands.map((operand) => this.encode(operand)) });
-  not = (operand: unknown): Expression => new Expression({ $not: this.encode(operand) });
-  field = (fieldPath: string): Expression => new Expression({ $field: fieldPath });
+  not = (operand: unknown): Expression<{ [operator: string]: T | T[] }> =>
+    new Expression({ $not: this.encode(operand) });
+  field = (fieldPath: string): Expression<{ $field: string }> =>
+    new Expression({ $field: fieldPath });
 
-  private binary(operator: string, left: unknown, right: unknown): Expression {
+  private binary(
+    operator: string,
+    left: unknown,
+    right: unknown,
+  ): Expression<{ [operator: string]: T | T[] }> {
     return new Expression({ [operator]: [this.encode(left), this.encode(right)] });
   }
 }

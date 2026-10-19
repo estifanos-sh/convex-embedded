@@ -22,7 +22,7 @@ import { Op, type Port } from "./port";
  */
 
 const MAX_QUERY_OPERATORS = 256;
-const FILTERS = new FilterBuilder();
+const FILTERS = new FilterBuilder(Expression.serialize);
 
 type Source =
   | { type: "FullTableScan"; tableName: string; order: "asc" | "desc" | null }

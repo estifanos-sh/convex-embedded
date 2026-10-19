@@ -18,7 +18,7 @@ export class Filter {
 
   /** convex-js `serializeExpression`: a value that is no term is its literal. */
   private static term(this: void, value: unknown): JSONValue {
-    if (value instanceof Expression) return value.tree as JSONValue;
+    if (value instanceof Expression) return value.tree;
     if (value === undefined) return { $literal: { $undefined: null } };
     RuntimeValue.settled(value, "a filter value");
     try {
