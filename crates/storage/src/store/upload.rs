@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use super::{Lease, PendingUpload, StorageError, Txn, UploadClaim, UploadPlace, UploadReceipt};
 
 impl Txn<'_> {
@@ -21,16 +19,8 @@ impl Txn<'_> {
     ) -> Result<Option<PendingUpload>, StorageError> {
         let identity = self.identity_key.read();
         let owner = self.store().owner();
-        let posted: BTreeMap<&str, &UploadClaim> = posting
-            .iter()
-            .filter(|claim| *claim.identity == *identity)
-            .map(|claim| (claim.local_storage_id.as_str(), claim))
-            .collect();
         let claimable = |upload: &PendingUpload| {
-            !upload.lease.held(owner)
-                && !posted
-                    .get(upload.local_storage_id.as_str())
-                    .is_some_and(|claim| claim.holds(&identity, upload))
+            !upload.lease.held(owner) && !posting.iter().any(|claim| claim.holds(&identity, upload))
         };
         let candidate = self.driver.keys(&mut |keys| match keys
             .upload_first(&identity, after, &claimable)?

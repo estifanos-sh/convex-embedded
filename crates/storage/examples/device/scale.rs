@@ -222,7 +222,7 @@ fn claim(
         .write(UploadLeaseWrite::Claimed {
             now_ms: 1,
             after,
-            posting: Vec::new(),
+            posting: std::sync::Arc::from([]),
         })?
         .map(|upload| upload.place()))
 }

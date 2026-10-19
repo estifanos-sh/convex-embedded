@@ -4,6 +4,7 @@
 //! counted (`stale`): one table decides it for every kind.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use storage::{EmbeddedStore, UploadClaim};
 
@@ -95,6 +96,8 @@ pub struct Operations {
     /// Each lane holds at most one round trip, so this is as long as the lanes are many.
     queries: Vec<(SubscriberId, Waiter)>,
     mutations: BTreeMap<SessionRequestSeqNumber, Waiter>,
+    /// The claims of the POSTs unanswered, kept whole so a walk's step shares them.
+    posts: Arc<[UploadClaim]>,
     /// Completions dropped because their context was gone or they answered nothing issued.
     pub(crate) stale: usize,
 }
@@ -115,7 +118,7 @@ impl Operations {
     /// Whether a POST is unanswered.
     #[must_use]
     pub fn posting(&self) -> bool {
-        self.host.values().any(|host| matches!(host, Host::Post(_)))
+        !self.posts.is_empty()
     }
 
     /// The content the unanswered POST `op` sends, which the host reads it from.
@@ -137,14 +140,19 @@ impl Operations {
     }
 
     /// The claims of the POSTs unanswered, which no walk claims again until their answers come.
-    pub(crate) fn posts(&self) -> Vec<UploadClaim> {
-        self.host
+    pub(crate) fn posts(&self) -> Arc<[UploadClaim]> {
+        Arc::clone(&self.posts)
+    }
+
+    fn sync_posts(&mut self) {
+        self.posts = self
+            .host
             .values()
             .filter_map(|host| match host {
                 Host::Post(posted) => Some(posted.claim.clone()),
                 _ => None,
             })
-            .collect()
+            .collect();
     }
 
     /// The answer to a POST no driver holds a lane for: its receipt kept on its upload in the
@@ -188,7 +196,11 @@ impl Operations {
     /// Issues a host operation whose completion continues `host`.
     pub(crate) fn issue(&mut self, host: Host) -> RemoteResult<OpId> {
         let op = self.mint()?;
+        let post = matches!(host, Host::Post(_));
         self.host.insert(op, host);
+        if post {
+            self.sync_posts();
+        }
         Ok(op)
     }
 
@@ -222,7 +234,11 @@ impl Operations {
         ) {
             return Err(wrong_kind());
         }
-        Ok(self.host.remove(&op))
+        let host = self.host.remove(&op);
+        if matches!(host, Some(Host::Post(_))) {
+            self.sync_posts();
+        }
+        Ok(host)
     }
 
     /// Lets go of `op`: its completion, when it comes, is stale.

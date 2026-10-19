@@ -120,7 +120,7 @@ pub enum UploadLeaseWrite {
     Claimed {
         now_ms: i64,
         after: Option<UploadPlace>,
-        posting: Vec<UploadClaim>,
+        posting: std::sync::Arc<[UploadClaim]>,
     },
     Pending {
         local_storage_id: String,
