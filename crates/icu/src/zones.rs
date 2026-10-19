@@ -40,13 +40,11 @@ impl Zones {
 
     /// The provider, reading the rules at the first call.
     pub fn provider(&mut self) -> Result<&Provider, Error> {
-        if self.held.is_none() {
-            self.held = Some(self.read()?);
-        }
-        self.held
-            .as_ref()
-            .map(|held| &held.provider)
-            .ok_or_else(|| failed(-1))
+        let held = match self.held.take() {
+            Some(held) => held,
+            None => self.read()?,
+        };
+        Ok(&self.held.insert(held).provider)
     }
 
     fn read(&self) -> Result<Held, Error> {

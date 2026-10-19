@@ -108,6 +108,7 @@ impl Drop for Reader {
     }
 }
 
+#[cfg_attr(target_family = "wasm", link(wasm_import_module = "icu"))]
 unsafe extern "C" {
     fn icu_close();
 }

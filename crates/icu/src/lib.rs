@@ -149,6 +149,19 @@ impl Drop for Bytes {
 
 struct Strings<'a>(&'a [u8]);
 
+impl<'a> Strings<'a> {
+    /// The strings in groups of `N`, a short group at the end dropped.
+    fn rows<const N: usize>(mut self) -> impl Iterator<Item = [&'a str; N]> {
+        std::iter::from_fn(move || {
+            let mut row = [""; N];
+            for slot in &mut row {
+                *slot = self.next()?;
+            }
+            Some(row)
+        })
+    }
+}
+
 impl<'a> Iterator for Strings<'a> {
     type Item = &'a str;
 

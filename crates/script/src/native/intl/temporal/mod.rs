@@ -68,12 +68,12 @@ fn ns(text: &str) -> Result<i128, Fault> {
         .map_err(|_| range("Nanoseconds out of range."))
 }
 
+/// `temporalMake(kind, record)`: a value built from fields the shim converted: a constructor's
+/// arguments, or a property bag's fields with its options.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm per kind of value a record builds"
 )]
-/// `temporalMake(kind, record)`: a value built from fields the shim converted: a constructor's
-/// arguments, or a property bag's fields with its options.
 pub(crate) fn make(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let kind = super::text(call, 0)?;
     let value = call.value(1)?;

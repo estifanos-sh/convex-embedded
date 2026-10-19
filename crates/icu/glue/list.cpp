@@ -24,12 +24,13 @@ UErrorCode icu_list_open(const char *tag, int32_t type, int32_t style, void **ha
     UErrorCode status = U_ZERO_ERROR;
     icu::Locale locale = icu::Locale::forLanguageTag(tag, status);
     if (U_FAILURE(status)) return status;
+    if (type < 0 || type > 2 || style < 0 || style > 2) return U_ILLEGAL_ARGUMENT_ERROR;
     static const UListFormatterType TYPES[] = {ULISTFMT_TYPE_AND, ULISTFMT_TYPE_OR,
                                                ULISTFMT_TYPE_UNITS};
     static const UListFormatterWidth WIDTHS[] = {ULISTFMT_WIDTH_WIDE, ULISTFMT_WIDTH_SHORT,
                                                  ULISTFMT_WIDTH_NARROW};
     std::unique_ptr<icu::ListFormatter> formatter(icu::ListFormatter::createInstance(
-        locale, TYPES[type < 3 ? type : 0], WIDTHS[style < 3 ? style : 0], status));
+        locale, TYPES[type], WIDTHS[style], status));
     if (U_FAILURE(status) || formatter == nullptr) {
         return U_FAILURE(status) ? status : U_INTERNAL_PROGRAM_ERROR;
     }

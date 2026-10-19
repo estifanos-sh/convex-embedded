@@ -1,6 +1,6 @@
 //! `Intl.RelativeTimeFormat`.
 
-use super::{fault, index, small, text};
+use super::{fault, flat, index, small, text};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
@@ -33,11 +33,15 @@ pub(super) fn format(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .relative
         .format(at, value, unit, automatic)
         .map_err(fault)?;
-    let mut out = Vec::with_capacity(parts.len() * 3);
-    for part in &parts {
-        out.push(call.string(&part.kind));
-        out.push(call.string(&part.value));
-        out.push(call.string(&part.unit));
-    }
-    Ok(call.array(&out))
+    let rows: Vec<_> = parts
+        .iter()
+        .map(|part| {
+            (
+                part.kind.as_str(),
+                part.value.as_str(),
+                Some(part.unit.as_str()),
+            )
+        })
+        .collect();
+    Ok(flat(call, &rows))
 }

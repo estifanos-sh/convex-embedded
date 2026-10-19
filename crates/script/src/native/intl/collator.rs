@@ -29,14 +29,14 @@ pub(super) fn collator(call: &mut Call<'_>) -> Result<JSValue, Fault> {
 /// `compare(collator, left, right)`: `-1`, `0` or `1`.
 pub(super) fn compare(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let at = index(call, 0)?;
-    let left = text(call, 1)?;
-    let right = text(call, 2)?;
+    let left = call.text(1)?;
+    let right = call.text(2)?;
     let order = call
         .state()
         .natives
         .intl
         .collator
-        .compare(at, &left, &right)
+        .compare(at, left.str(), right.str())
         .map_err(fault)?;
     Ok(JSValue::number(f64::from(order)))
 }

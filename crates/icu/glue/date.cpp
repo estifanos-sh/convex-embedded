@@ -406,6 +406,7 @@ UErrorCode icu_date_open(const char *tag, const char *skeleton, int32_t date_sty
         pattern = replaceCycle(pattern, hc);
         format.reset(new icu::SimpleDateFormat(pattern, locale, status));
     } else {
+        if (date_style > 3 || time_style > 3) return U_ILLEGAL_ARGUMENT_ERROR;
         icu::DateFormat::EStyle date = static_cast<icu::DateFormat::EStyle>(date_style);
         icu::DateFormat::EStyle time = static_cast<icu::DateFormat::EStyle>(time_style);
         std::unique_ptr<icu::DateFormat> made;

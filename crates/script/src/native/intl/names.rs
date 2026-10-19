@@ -9,19 +9,15 @@ use crate::sys::JSValue;
 /// `names(locale, style, dialect, substitute)`: the index of the names in the resolved locale.
 pub(super) fn names(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let locale = text(call, 0)?;
-    let style = call.number(1)?;
+    let style = small(call, 1)?;
     let dialect = call.boolean(2);
     let substitute = call.boolean(3);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "the shim's index of a style"
-    )]
     let at = call
         .state()
         .natives
         .intl
         .names
-        .open(&locale, style as i32, dialect, substitute)
+        .open(&locale, style, dialect, substitute)
         .map_err(fault)?;
     Ok(JSValue::number(f64::from(at)))
 }

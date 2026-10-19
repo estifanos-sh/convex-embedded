@@ -74,14 +74,13 @@ impl Lists {
                 )
             }
         })?;
-        let mut strings = answer.strings();
-        let mut out = Vec::new();
-        while let (Some(kind), Some(value)) = (strings.next(), strings.next()) {
-            out.push(Part {
+        Ok(answer
+            .strings()
+            .rows()
+            .map(|[kind, value]| Part {
                 kind: kind.to_owned(),
                 value: value.to_owned(),
-            });
-        }
-        Ok(out)
+            })
+            .collect())
     }
 }

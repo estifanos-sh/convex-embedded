@@ -158,16 +158,15 @@ impl Dates {
             // SAFETY: the handle is the glue's live formatter.
             unsafe { icu_date_format(handle, ms, answer) }
         })?;
-        let mut strings = answer.strings();
-        let mut out = Vec::new();
-        while let (Some(kind), Some(value)) = (strings.next(), strings.next()) {
-            out.push(Part {
+        Ok(answer
+            .strings()
+            .rows()
+            .map(|[kind, value]| Part {
                 kind: kind.to_owned(),
                 value: value.to_owned(),
                 source: None,
-            });
-        }
-        Ok(out)
+            })
+            .collect())
     }
 
     /// `formatRangeToParts` from `start` to `end`.
@@ -177,17 +176,14 @@ impl Dates {
             // SAFETY: the handle is the glue's live formatter, which owns the interval format.
             unsafe { icu_date_range(handle, start, end, answer) }
         })?;
-        let mut strings = answer.strings();
-        let mut out = Vec::new();
-        while let (Some(kind), Some(value), Some(source)) =
-            (strings.next(), strings.next(), strings.next())
-        {
-            out.push(Part {
+        Ok(answer
+            .strings()
+            .rows()
+            .map(|[kind, value, source]| Part {
                 kind: kind.to_owned(),
                 value: value.to_owned(),
                 source: Some(source.to_owned()),
-            });
-        }
-        Ok(out)
+            })
+            .collect())
     }
 }

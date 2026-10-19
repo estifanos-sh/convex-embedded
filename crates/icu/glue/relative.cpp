@@ -49,10 +49,11 @@ UErrorCode icu_relative_open(const char *tag, int32_t style, void **handle) {
     if (number->getDynamicClassID() == icu::DecimalFormat::getStaticClassID()) {
         static_cast<icu::DecimalFormat *>(number.get())->setMinimumGroupingDigits(-2);
     }
+    if (style < 0 || style > 2) return U_ILLEGAL_ARGUMENT_ERROR;
     static const UDateRelativeDateTimeFormatterStyle STYLES[] = {
         UDAT_STYLE_LONG, UDAT_STYLE_SHORT, UDAT_STYLE_NARROW};
     std::unique_ptr<icu::RelativeDateTimeFormatter> formatter(new icu::RelativeDateTimeFormatter(
-        locale, number.release(), STYLES[style < 3 ? style : 0], UDISPCTX_CAPITALIZATION_NONE,
+        locale, number.release(), STYLES[style], UDISPCTX_CAPITALIZATION_NONE,
         status));
     if (U_FAILURE(status)) return status;
     *handle = new Relative{std::move(formatter)};
@@ -63,6 +64,7 @@ UErrorCode icu_relative_open(const char *tag, int32_t style, void **handle) {
  * has a word for. */
 UErrorCode icu_relative_format(const void *handle, double value, int32_t unit, uint8_t automatic,
                                IcuBytes *answer) {
+    if (unit < 0 || unit > 7) return U_ILLEGAL_ARGUMENT_ERROR;
     const Relative *held = static_cast<const Relative *>(handle);
     UErrorCode status = U_ZERO_ERROR;
     icu::FormattedRelativeDateTime formatted =

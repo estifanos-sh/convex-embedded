@@ -70,17 +70,14 @@ impl Relatives {
             // SAFETY: the handle is the glue's live formatter.
             unsafe { icu_relative_format(handle, value, unit, u8::from(automatic), answer) }
         })?;
-        let mut strings = answer.strings();
-        let mut out = Vec::new();
-        while let (Some(kind), Some(value), Some(unit)) =
-            (strings.next(), strings.next(), strings.next())
-        {
-            out.push(Part {
+        Ok(answer
+            .strings()
+            .rows()
+            .map(|[kind, value, unit]| Part {
                 kind: kind.to_owned(),
                 value: value.to_owned(),
                 unit: unit.to_owned(),
-            });
-        }
-        Ok(out)
+            })
+            .collect())
     }
 }
