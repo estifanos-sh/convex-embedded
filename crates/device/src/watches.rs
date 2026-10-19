@@ -1,10 +1,4 @@
 //! The watched queries: which commit reaches which watch, which watch owes a run, and the order
-//! the answers to a commit leave in (sans-IO §2.4). A watch's query runs on its host until
-//! handlers move into the core: the core hands the host a run (`Rerun`), takes its reads back
-//! (`Ran`), and releases the answer through the outbox, behind which the commit's own `Settle`
-//! waits.
-
-//! The watched queries: which commit reaches which watch, which watch owes a run, and the order
 //! the answers to a commit leave in (sans-IO §2.4). The core runs a watch's query itself and
 //! hands each run's answer to the host (`Evaluated`), which ends the run (`Ran`) once it knows
 //! whether the run holds an answer for the watch's subscribers; the core then releases the

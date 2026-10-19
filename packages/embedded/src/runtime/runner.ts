@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 import type { AuthSource, RemoteIdentity, TableDef, RemoteQueryRefusal } from "../storage/types";
 import type { Signal, Source } from "../lib/signal";
-import type { Commit, CommitSource } from "./change";
+import type { Commit } from "./change";
 import type { ConnectionFrame, EmbeddedReplicationConnectionState } from "./connection";
 import type { FunctionReference } from "./functions";
 import type { RowPage } from "./rows";
@@ -112,7 +112,6 @@ export interface Runner {
   close?(): void;
   /** Syncs the store's log: every write committed before it is durable once it resolves. */
   flush(): Promise<void>;
-  invalidate(changedTables: string[], source: CommitSource): void;
   rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
@@ -195,7 +194,6 @@ export type RunnerPath = Paths<
       | "turns"
       | "connection"
       | "close"
-      | "invalidate"
       | "rerun"
       | "watch"
     > & { identity: Pick<Runner["identity"], "read"> }

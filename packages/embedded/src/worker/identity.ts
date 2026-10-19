@@ -1,6 +1,7 @@
 import type { RuntimeIdentity } from "./protocol";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { EmbeddedError } from "../lib/error";
 import { record, text } from "../lib/record";
 
 declare const __EMBEDDED_PACKAGE_VERSION__: string | undefined;
@@ -78,10 +79,11 @@ const IDENTITY_FIELD_LABEL: Record<keyof RuntimeIdentity, string> = {
   storageId: "storage",
 };
 
-export class RuntimeIdentityMismatchError extends Error {
+export class RuntimeIdentityMismatchError extends EmbeddedError {
   constructor(readonly mismatches: Array<keyof RuntimeIdentity>) {
     const fields = mismatches.map((field) => IDENTITY_FIELD_LABEL[field]).join(", ");
     super(
+      "EMBEDDED_RUNTIME",
       `Another tab is running a different version of this embedded app (${fields}). Close or reload all tabs for this site, then reopen the app.`,
     );
     this.name = "ConvexEmbeddedDeploymentMismatchError";

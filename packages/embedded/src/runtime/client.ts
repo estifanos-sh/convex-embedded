@@ -719,7 +719,6 @@ export class EmbeddedClient {
     return await this.started;
   }
 
-  /** Opens the runtime the client calls: here the runner another owner built. */
   /**
    * A call's arguments as this client hands them on: checked, every absent field left out. A page
    * posts them to its worker, whose structured clone is the copy the handler runs on, so they are

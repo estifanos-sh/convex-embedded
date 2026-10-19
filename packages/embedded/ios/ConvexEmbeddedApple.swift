@@ -3,6 +3,17 @@ import Foundation
 import UniformTypeIdentifiers
 import ConvexEmbeddedMobile
 
+/// URLSession has no way to switch its request and resource timeouts off: the largest value the
+/// framework converts to milliseconds stands for none, so a transfer or a socket ends on its event.
+private let unbounded = TimeInterval(Int32.max)
+
+private func unboundedConfiguration() -> URLSessionConfiguration {
+  let configuration = URLSessionConfiguration.default
+  configuration.timeoutIntervalForRequest = unbounded
+  configuration.timeoutIntervalForResource = unbounded
+  return configuration
+}
+
 /// What the platform performs for the C++ TurboModule (`cpp/ConvexEmbeddedPlatform.h`): sockets,
 /// transfers, files and React Native's blob module, over the store the library opened under each
 /// handle. Every completion is called exactly once, from whichever queue finished.
@@ -269,6 +280,7 @@ final class Store {
       throw NativeStoreException("The upload URL is invalid.")
     }
     var request = URLRequest(url: url)
+    request.timeoutInterval = unbounded
     request.httpMethod = "POST"
     request.setValue(String(size), forHTTPHeaderField: "Content-Length")
     if let contentType { request.setValue(contentType, forHTTPHeaderField: "Content-Type") }
@@ -289,7 +301,9 @@ final class Store {
     guard let target = URL(string: url), let op = UInt32(exactly: op) else {
       throw NativeStoreException("The download URL is invalid.")
     }
-    return try transfers.run(URLRequest(url: target), piece: max(chunk, 1), sink: { piece in
+    var request = URLRequest(url: target)
+    request.timeoutInterval = unbounded
+    return try transfers.run(request, piece: max(chunk, 1), sink: { piece in
       try piece.withUnsafeBytes { try Self.transfer(handle, op: op, piece: $0) }
     }).status
   }
@@ -645,7 +659,7 @@ final class Transfers {
     let transfer = Transfer(body: body, piece: piece, sink: sink)
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = 1
-    let session = URLSession(configuration: .default, delegate: transfer, delegateQueue: queue)
+    let session = URLSession(configuration: unboundedConfiguration(), delegate: transfer, delegateQueue: queue)
     defer { session.finishTasksAndInvalidate() }
     let task = body == nil
       ? session.dataTask(with: request)
@@ -867,6 +881,7 @@ final class Sockets {
       return opened("The websocket URL is invalid.")
     }
     var request = URLRequest(url: target)
+    request.timeoutInterval = unbounded
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     let socket = Socket(request: request, frame: frame)
     socket.ended = { [weak self, weak socket] in
@@ -939,7 +954,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     // A queue of its own: its receive handler blocks until the client takes each frame.
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = 1
-    session = URLSession(configuration: .default, delegate: self, delegateQueue: queue)
+    session = URLSession(configuration: unboundedConfiguration(), delegate: self, delegateQueue: queue)
     task = session.webSocketTask(with: request)
     // A frame is as large as the deployment makes it (a transition chunk is at most 5 MB of
     // JSON, and an unsplit transition is bounded by its own size); only one is held at a time.

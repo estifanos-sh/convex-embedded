@@ -12,7 +12,6 @@ import { pendingColumn } from "../storage/types";
 import { DocumentSize } from "../lib/size";
 import { LIMITS } from "../lib/limits";
 import { Stored } from "../lib/stored";
-import { Writer } from "../lib/writer";
 
 // convex-backend `crates/convex/sync_types/src/identifier.rs`, `crates/value/src/{array,object,size}.rs`
 // and `crates/common/src/document.rs`; convex-js `src/values/value.ts`.
@@ -125,26 +124,6 @@ export class Value {
   }
 
   /**
-   * A write's document, checked as Convex checks a value and encoded once, as the run that stages
-   * it reads it (\`Writer.document\`): nothing is copied, and a value a page answered is carried as
-   * the page's records (\`Stored\`). A collaborative field's value (\`merged\`) is held to the
-   * field bounds its write law measures (\`fits\`), not to a document's count of array items and
-   * object fields. The store holds the row to a document's bounds and its table's validator.
-   */
-  static write(fields: Record<string, unknown>, merged: ReadonlySet<string>): Uint8Array {
-    const walk: Walk = new Walk(undefined, "share", merged);
-    walk.visit(fields, "value", 0, false);
-    for (const key of Object.keys(fields)) {
-      if (fields[key] !== undefined && key.startsWith("_")) {
-        throw new EmbeddedInvalidArgumentError(
-          `Field '${key}' starts with an underscore, which is only allowed for system fields like '_id'`,
-        );
-      }
-    }
-    return Writer.encode((out) => out.document(fields, merged), 64);
-  }
-
-  /**
    * A stored document's size but its `_id`, and its nesting, as Convex measures them, for one
    * whose values are already Convex values.
    */
@@ -245,21 +224,6 @@ export class Value {
       `${surface} cannot contain db.vars.commitTs: Convex takes it only in a mutation's writes, ` +
         "its index ranges, and the arguments of the functions it calls.",
     );
-  }
-
-  /** The tree with every pending commit timestamp replaced by the one the commit assigned. */
-  static resolve<T extends Record<string, unknown>>(value: T, timestamp: bigint): T;
-  static resolve(value: unknown, timestamp: bigint): unknown;
-  static resolve(value: unknown, timestamp: bigint): unknown {
-    if (value === commitTsPlaceholder) return timestamp;
-    if (Array.isArray(value)) return value.map((entry) => Value.resolve(entry, timestamp));
-    const fields = Value.plain(value);
-    if (fields === undefined) return value;
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(fields)) {
-      Value.put(out, key, Value.resolve(entry, timestamp));
-    }
-    return out;
   }
 
   /**

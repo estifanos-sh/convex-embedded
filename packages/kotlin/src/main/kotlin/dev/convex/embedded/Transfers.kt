@@ -8,6 +8,7 @@ import dev.convex.embedded.wire.Header
 import dev.convex.embedded.wire.Upload
 import dev.convex.embedded.wire.UploadReply
 import java.nio.ByteBuffer
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -28,7 +29,12 @@ import okio.BufferedSink
  * went; an upload ends by its answer alone.
  */
 internal class Transfers(private val device: Device) {
-  private val client = OkHttpClient.Builder().build()
+  // OkHttp ends a connect, read or write after 10 s by default; a wait here ends on its event.
+  private val client = OkHttpClient.Builder()
+    .connectTimeout(0, TimeUnit.MILLISECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .writeTimeout(0, TimeUnit.MILLISECONDS)
+    .build()
   private val plain = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
   private val downloads: MutableSet<Call> = ConcurrentHashMap.newKeySet()
 

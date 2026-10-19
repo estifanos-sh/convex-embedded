@@ -257,12 +257,6 @@ export class CoreRunner implements Runner {
     return stored;
   }
 
-  invalidate(changedTables: string[], source: Parameters<Runner["invalidate"]>[1]): void {
-    if (!changedTables.length) return;
-    this.core.trace.change(source, changedTables);
-    this.watches.invalidate(Change.wholesale(changedTables), source);
-  }
-
   rerun(keys: string[], refusals: readonly RemoteQueryRefusal[] = []): void {
     void this.watches.rerunResults(keys, refusals);
   }

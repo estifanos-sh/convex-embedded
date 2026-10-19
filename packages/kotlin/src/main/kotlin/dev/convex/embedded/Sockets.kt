@@ -3,6 +3,7 @@ package dev.convex.embedded
 import dev.convex.embedded.mobile.Native
 import dev.convex.embedded.wire.Backoff
 import dev.convex.embedded.wire.CoreInput
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -51,7 +52,12 @@ private val SERVER_CLOSE_MS = listOf(
  * for: its first wait follows how the last connection ended.
  */
 internal class Sockets(private val device: Device) {
-  private val client = OkHttpClient.Builder().build()
+  // OkHttp ends a connect, read or write after 10 s by default; a wait here ends on its event.
+  private val client = OkHttpClient.Builder()
+    .connectTimeout(0, TimeUnit.MILLISECONDS)
+    .readTimeout(0, TimeUnit.MILLISECONDS)
+    .writeTimeout(0, TimeUnit.MILLISECONDS)
+    .build()
   private var line: Line? = null
   private var timer: Job? = null
   private var failures = 0
