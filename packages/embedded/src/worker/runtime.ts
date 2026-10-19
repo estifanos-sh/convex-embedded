@@ -1,7 +1,8 @@
 import type { ConvexModules } from "../runtime/client";
 import type { ConnectionFrame } from "../runtime/connection";
 import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
-import { LocalRunner, type Runner } from "../runtime/runner";
+import { Handlers } from "../runtime/handlers";
+import type { Runner } from "../runtime/runner";
 import type { Span, Trace } from "../runtime/trace";
 import { Setup } from "../storage/setup";
 import type { Dialer } from "../storage/socket";
@@ -87,10 +88,10 @@ export class Worker {
     trace: Trace,
     remote: boolean,
     progress: () => void,
-  ): Promise<LocalRunner> {
-    return await new Setup<LocalRunner>(store, {
+  ): Promise<Handlers> {
+    return await new Setup<Handlers>(store, {
       runner: async ({ schema, remote: attached }) =>
-        new LocalRunner(bundle.modules, store, schema, {
+        new Handlers(bundle.modules, store, schema, {
           localModules: bundle.localModules,
           moduleGraphHash: bundle.moduleGraphHash,
           manifest: bundle.manifest,

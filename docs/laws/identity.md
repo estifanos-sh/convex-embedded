@@ -95,15 +95,21 @@ unplace's target), and applies only where they hold, so no op lands by position 
   ("Files", Durable). A session is started for
   one token provider (`RemoteOptions.provider`), every `Effect::Auth` names it, and the page that
   holds another provider refuses the token, so the session never authenticates as another
-  identity. The runtime answers a call or watch only
+  identity. The core answers a call or watch only
   while its store stands in the partition of the identity it was made as: a call waits, and a
-  watch neither runs nor answers, until it does. Every entry point is fenced the same way, each check and the
-  store work it guards in one store-queue operation: an upload (its URL keeps the partition it
+  watch neither runs nor answers, until it does. The core orders the calls (`crates/device/src/calls.rs`):
+  a write, and anything that moves the store, is an exclusive call, which runs alone in the order it
+  arrived, the grant checking the partition again; a query is a shared call, which runs beside every
+  other and runs again if the store moved while it ran. The host tells the core where the store
+  stands (`enter`) once it has read it, so a call is never granted against a partition the host has
+  not entered. Every entry point is fenced the same way, each check and the store work it guards
+  under one grant: an upload (its URL keeps the partition it
   was minted in, and a move spends every URL of the partition left and revokes its files' object
   URLs), devtools' rows, a local action's `runMutation`, `runQuery`, `ctx.storage` and
   `ctx.scheduler` (fenced to the partition the action began in), and a scheduled job, whose run,
-  completion and failure are fenced to the partition it was leased in; a query or watch run that
-  spans a move is read again. The tabs of one origin share one store and so
+  completion and failure are fenced to the partition it was leased in, a fenced call whose
+  store has left that partition refused before it begins; a query or watch run that spans a move is
+  read again. The tabs of one origin share one store and so
   one partition: the session takes its tokens from the page that last installed or cleared a
   provider (its `claim`), or, once that page is gone, another replicating page; a session no page
   has claimed starts only while the store stands signed out, so a leader never authenticates the

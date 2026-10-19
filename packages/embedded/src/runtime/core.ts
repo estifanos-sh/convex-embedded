@@ -1,4 +1,6 @@
+import type { UserIdentity } from "convex/server";
 import { Paths } from "./paths";
+import type { Stand } from "../storage/call";
 import { Objects } from "./objects";
 import type { StoreBinding } from "../storage/binding";
 import type { Ids } from "./doc";
@@ -29,7 +31,7 @@ export interface CoreOptions {
 
 /**
  * Everything the executors share: the store, the schema, the function registry, diagnostics, and
- * the two runner-wide serialization points (the mutation queue and the entropy span). Built once
+ * the runner-wide entropy span. Built once
  * by the runner and handed to each executor whole.
  */
 export class Core {
@@ -49,7 +51,6 @@ export class Core {
   partition: string | undefined;
   readonly objects: Objects;
   readonly trace: Trace;
-  private queued: Promise<void> | null = null;
   // The store clock read once and advanced by the timer, so schedule times stay monotonic.
   private readonly anchor: { absolute: number; timer: number };
 
@@ -81,18 +82,9 @@ export class Core {
     return Math.trunc(this.anchor.absolute + (getTimerTime() - this.anchor.timer));
   }
 
-  queue<T>(task: () => Promise<T>): Promise<T> {
-    const previous = this.queued;
-    const run = previous ? previous.then(task, task) : Promise.resolve().then(task);
-    const next = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.queued = next;
-    void next.then(() => {
-      if (this.queued === next) this.queued = null;
-    });
-    return run;
+  /** What a call run as `auth` needs of the store: its identity's partition. */
+  stand(auth: UserIdentity | null | undefined): Stand {
+    return { kind: "identity", ...(auth ? { token: auth.tokenIdentifier } : {}) };
   }
 
   entropy<T>(time: number, seed: string, run: () => T | Promise<T>): Promise<T> {

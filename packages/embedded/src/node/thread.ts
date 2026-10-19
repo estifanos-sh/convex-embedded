@@ -149,6 +149,7 @@ export class Thread {
     const post = (response: WorkerResponse) => this.post(response);
     this.runner = {
       activeMutations: 0,
+      gone: new AbortController(),
       confirm: () => undefined,
       id: init.runnerId,
       observed: false,

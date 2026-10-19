@@ -7,6 +7,7 @@
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 
+mod calls;
 mod client;
 mod direct;
 mod outbox;
@@ -24,6 +25,7 @@ use value::Entropy;
 
 pub use value::Time;
 
+use crate::calls::Calls;
 use crate::client::{Client, NOBODY};
 use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
@@ -45,6 +47,7 @@ pub struct Core {
     /// for the store's gate as a client's store work does.
     posted: VecDeque<CoreInput>,
     outbox: Outbox,
+    calls: Calls,
     watches: Watches,
     tally: Tally,
     /// The answers of the read call in hand, kept empty between calls so each call reuses their room.
@@ -123,6 +126,7 @@ impl Core {
             client: ClientState::default(),
             posted: VecDeque::new(),
             outbox: Outbox::default(),
+            calls: Calls::default(),
             tally: Tally::default(),
             answers: Vec::new(),
             failure: None,
@@ -169,6 +173,7 @@ impl Core {
         let reads = Reads {
             store: &self.store,
             tally: &self.tally,
+            calls: &self.calls,
         };
         let answers = &mut self.answers;
         let mut reply = Message::default();
@@ -273,6 +278,8 @@ impl Core {
         for input in decoded {
             self.take(now, input);
         }
+        self.calls
+            .serve(self.phase == Phase::Open, &mut self.outbox);
         // A run holds the gate from its start to its finish: nothing the client does lands
         // between its reads, and the call that finishes it is the host's cue to exchange again.
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
@@ -300,6 +307,7 @@ impl Core {
             // The store closes only once every POST the client left has kept its receipt: the
             // answer is the event that ends the wait (docs/laws/files.md, Durable).
             if self.phase == Phase::Stopping
+                && self.calls.quiet()
                 && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
             {
                 self.phase = Phase::Closing;
@@ -335,6 +343,7 @@ impl Core {
     pub fn close(&mut self, now: Time) -> Result<(), StorageError> {
         self.store.clock().write(now);
         self.client = ClientState::default();
+        self.calls = Calls::default();
         if self.phase == Phase::Closed {
             return Ok(());
         }
@@ -386,6 +395,13 @@ impl Core {
             CoreInput::Close { call } if self.phase == Phase::Closed => {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
                 self.outbox.settle(call, done(answer));
+            }
+            input @ (CoreInput::Call { .. }
+            | CoreInput::Done { .. }
+            | CoreInput::Abandon { .. }
+            | CoreInput::Enter { .. }) => {
+                self.calls
+                    .take(input, self.phase == Phase::Open, &mut self.outbox);
             }
             input @ (CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }

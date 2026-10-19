@@ -33,7 +33,7 @@ interface SchedulerOptions {
   /** A mutation's transaction meter, which bounds what it schedules. */
   meter?: Meter;
   /**
-   * An action's: runs a write in the store queue only while the store stands in the partition
+   * An action's: runs a write only while the store stands in the partition
    * the action began in.
    */
   fenced?: <T>(work: () => Promise<T>) => Promise<T>;
@@ -245,15 +245,13 @@ export class Pump {
       // A job belongs to the identity partition it is leased in: its run, completion and failure
       // are fenced to that partition, and a move away ends the drain as a crash would, leaving
       // the job to its partition's next lease.
-      const { job, partition } = await core.queue(async () => ({
+      const { job, partition } = await core.store.calls.exclusive({ kind: "any" }, async () => ({
         job: await schedule.lease.write(core.now(), this.local),
         partition: core.partition,
       }));
       if (!job) break;
       const fenced = <T>(work: () => Promise<T>): Promise<{ value: T } | undefined> =>
-        core.queue(async () =>
-          core.partition === partition ? { value: await work() } : undefined,
-        );
+        core.store.calls.fenced(partition, work);
       jobSpan(core.trace);
       try {
         const args = Value.plain(job.args);

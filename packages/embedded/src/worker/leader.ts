@@ -26,6 +26,8 @@ import { Once } from "../lib/once";
 /** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
   activeMutations: number;
+  /** Aborted when the page behind the runner is gone: its calls that have not begun never run. */
+  gone: AbortController;
   /** Told which of the runner's acknowledged answers had their receipts deleted. */
   confirm: (mutationIds: readonly string[]) => void;
   id: string;
@@ -131,6 +133,7 @@ export class Leader {
   }
 
   attach(runner: RunnerState): void {
+    if (runner.gone.signal.aborted) runner.gone = new AbortController();
     this.runners.set(runner.id, runner);
     this.snapshot(runner);
   }
@@ -157,6 +160,7 @@ export class Leader {
     const existing = this.runners.get(message.workerId);
     const runner: RunnerState = existing ?? {
       activeMutations: 0,
+      gone: new AbortController(),
       confirm: (mutationIds) => peer.send({ mutationIds, op: "acked", term: this.term }),
       id: message.workerId,
       observed: false,
@@ -209,7 +213,7 @@ export class Leader {
             });
             return;
           }
-          const result = await this.call(request);
+          const result = await this.call(request, runner.gone.signal);
           if (request.path === "remote.identity.claim" && !this.runtime.remote.owns(runner.post)) {
             // Another page claimed the session while this one negotiated: what it answered may be
             // that page's identity.
@@ -316,6 +320,7 @@ export class Leader {
   disconnect(runner: RunnerState): void {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     this.runners.delete(runner.id);
+    runner.gone.abort();
     this.succeed(runner);
     runner.peer?.close();
     this.stopRemoteIfIdle();
@@ -383,7 +388,11 @@ export class Leader {
    * path the transport says more about: its acceptance is an event, and one id runs once across
    * every runner that asks for it.
    */
-  private async call({ args, path }: Extract<WorkerRequest, { op: "call" }>): Promise<unknown> {
+  private async call(
+    { args: given, path }: Extract<WorkerRequest, { op: "call" }>,
+    gone: AbortSignal,
+  ): Promise<unknown> {
+    const args = abandonable(path, given, gone);
     if (this.runtime.abandoned) {
       throw (
         this.deadError ??
@@ -629,6 +638,18 @@ function watchKey(name: string, args: Record<string, unknown>): string {
 }
 
 /** Calls the receiver `path` names on the runner. */
+/**
+ * The arguments of a call that has not begun, with the signal that ends it when its page is gone:
+ * the options a query, route, action or devtools read carries last. A mutation takes none, for a
+ * write the app made runs and commits with its answer dropped.
+ */
+function abandonable(path: RunnerPath, args: unknown[], signal: AbortSignal): unknown[] {
+  if (path !== "query" && path !== "route" && path !== "action" && path !== "rows.read")
+    return args;
+  const options = record(args.at(-1));
+  return options === undefined ? args : [...args.slice(0, -1), { ...options, signal }];
+}
+
 function walk(root: unknown, path: RunnerPath, args: unknown[]): unknown {
   let receiver: unknown = root;
   let target: unknown = root;

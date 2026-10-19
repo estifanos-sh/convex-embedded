@@ -12,7 +12,8 @@ import {
 } from "./client";
 import type { RuntimeFunctionManifest } from "./registry";
 import { Replication } from "./replicate";
-import { LocalRunner, type Runner } from "./runner";
+import { Handlers } from "./handlers";
+import type { Runner } from "./runner";
 import { Value as RuntimeValue } from "./value";
 
 /** A store the client builds its local runtime over; `open` is the platform's one act of I/O. @internal */
@@ -66,9 +67,9 @@ export class ProcessClient extends EmbeddedClient {
     let runner: Runner;
     try {
       opening.event("store-open");
-      runner = await new Setup<LocalRunner>(store, {
+      runner = await new Setup<Handlers>(store, {
         runner: async ({ schema: runnerSchema, remote }) => {
-          const candidateRunner = new LocalRunner(source.modules, store, runnerSchema, {
+          const candidateRunner = new Handlers(source.modules, store, runnerSchema, {
             trace: this.tracer,
             localModules: this.options.localModules,
             manifest: source.manifest,

@@ -5,6 +5,7 @@ import { CallBinding, type NativeBinding } from "./call";
 import { Loop, type CoreAddon } from "./loop";
 import { Lifecycle } from "./lifecycle";
 import { CoreRemote } from "./remote";
+import { CoreCalls } from "./calls";
 import { CoreWatches } from "./watches";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
@@ -75,6 +76,7 @@ export class NativeStore implements StoreBinding {
   readonly schedule: StoreBinding["schedule"];
   readonly remote: StoreBinding["remote"];
   readonly watch: StoreBinding["watch"];
+  readonly calls: StoreBinding["calls"];
   readonly leader: StoreBinding["leader"];
   /**
    * Where a host that drives the replication client's socket itself (a worker host's remote)
@@ -108,6 +110,7 @@ export class NativeStore implements StoreBinding {
     private readonly client: CoreRemote,
     private readonly lifecycle: Lifecycle,
     watches: CoreWatches,
+    calls: CoreCalls,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
@@ -405,6 +408,7 @@ export class NativeStore implements StoreBinding {
       token: { read: () => this.host.token },
     };
     this.watch = watches;
+    this.calls = calls;
     this.leader = { fence: { write: (floor) => lifecycle.fence(floor) } };
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
@@ -435,8 +439,9 @@ export class NativeStore implements StoreBinding {
         ),
         host,
       );
+      const binding = new CallBinding(loop);
       return new NativeStore(
-        new CallBinding(loop),
+        binding,
         host,
         transfer,
         dialer,
@@ -444,6 +449,7 @@ export class NativeStore implements StoreBinding {
         new CoreRemote(loop.client),
         new Lifecycle(loop.client),
         new CoreWatches(loop.client, host),
+        new CoreCalls(loop.client, new StoreReads(binding)),
       );
     } catch (error) {
       throw storageError(error);

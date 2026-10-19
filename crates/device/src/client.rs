@@ -150,7 +150,11 @@ impl Client {
             | CoreInput::Unwatch { .. }
             | CoreInput::Rerun { .. }
             | CoreInput::Ran { .. }
-            | CoreInput::Commit { .. } => return,
+            | CoreInput::Commit { .. }
+            | CoreInput::Call { .. }
+            | CoreInput::Done { .. }
+            | CoreInput::Abandon { .. }
+            | CoreInput::Enter { .. } => return,
         };
         self.wait(input);
     }

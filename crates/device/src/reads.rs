@@ -7,6 +7,8 @@ use std::cell::Cell;
 use binding::{Failure, Read, ReadAnswer, ReadCounts, Readings};
 use storage::{EmbeddedStore, StorageError};
 
+use crate::calls::Calls;
+
 /// What the core's reads cost so far, as plain integers the bench reads.
 #[derive(Default)]
 pub(crate) struct Tally {
@@ -26,6 +28,7 @@ impl Tally {
 pub(crate) struct Reads<'a> {
     pub(crate) store: &'a EmbeddedStore,
     pub(crate) tally: &'a Tally,
+    pub(crate) calls: &'a Calls,
 }
 
 fn count(value: u64) -> i64 {
@@ -160,6 +163,10 @@ impl Reads<'_> {
             },
             Read::Waiting => ReadAnswer::Flag {
                 flag: store.file().waiting()?,
+            },
+            Read::Stand { stand } => ReadAnswer::Standing {
+                serves: self.calls.serves(&stand),
+                moves: self.calls.moves(),
             },
             Read::Counts => {
                 let engine = store.maintenance().counters();

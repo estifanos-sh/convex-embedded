@@ -276,7 +276,8 @@ export type Read =
   | { kind: "body"; sha256: string }
   | { kind: "files"; walk: Walk }
   | { kind: "waiting" }
-  | { kind: "counts" };
+  | { kind: "counts" }
+  | { kind: "stand"; stand: Stand };
 export interface ReadCounts {
   reads: number;
   pages: number;
@@ -300,6 +301,7 @@ export type ReadAnswer =
   | { kind: "body"; body?: FileBody }
   | { kind: "files"; files: FileMetadata[] }
   | { kind: "counts"; counts: ReadCounts }
+  | { kind: "standing"; serves: boolean; moves: number }
   | { kind: "failed"; error: string };
 export interface ColumnDef {
   name: string;
@@ -559,6 +561,10 @@ export interface QueryRefusal {
   refusal?: string;
   data?: ConvexValue;
 }
+export type Stand =
+  | { kind: "any" }
+  | { kind: "identity"; token?: string }
+  | { kind: "partition"; key: string };
 export interface Cause {
   code?: string;
   message: string;
@@ -637,6 +643,10 @@ export type CoreInput =
   | { kind: "rerun"; watches: number[] }
   | { kind: "ran"; watch: number; run: number; reads: ReadSet; answered: boolean }
   | { kind: "commit"; call: number; change: WatchChange; running: Running[] }
+  | { kind: "call"; call: number; exclusive: boolean; stand: Stand }
+  | { kind: "done"; call: number }
+  | { kind: "abandon"; call: number }
+  | { kind: "enter"; call: number; key: string; token?: string }
   | { kind: "connected"; socket: number; failure?: string }
   | { kind: "frame"; socket: number; text: string }
   | { kind: "closed"; socket: number; reason: string }
@@ -651,6 +661,8 @@ export type CoreAnswer =
   | { kind: "tick"; tick: Tick }
   | { kind: "fenced"; fence: string }
   | { kind: "committed"; at: number }
+  | { kind: "granted"; moves: number }
+  | { kind: "left" }
   | { kind: "identity"; identity: RemoteIdentity }
   | { kind: "failed"; message: string };
 export type CoreEffect =
@@ -1577,6 +1589,10 @@ function writeRead(out: Writer, value: Read): void {
       out.u32(19);
 
       return;
+    case "stand":
+      out.u32(20);
+      writeStand(out, value.stand);
+      return;
   }
 }
 function readReadCounts(input: Reader): ReadCounts {
@@ -1599,7 +1615,7 @@ function readReadCounts(input: Reader): ReadCounts {
   return result;
 }
 function readReadAnswer(input: Reader): ReadAnswer {
-  switch (input.tag(14)) {
+  switch (input.tag(15)) {
     case 0: {
       const $page = readPage(input);
       const result: Extract<ReadAnswer, { kind: "page" }> = { kind: "page", page: $page };
@@ -1668,6 +1684,16 @@ function readReadAnswer(input: Reader): ReadAnswer {
     case 12: {
       const $counts = readReadCounts(input);
       const result: Extract<ReadAnswer, { kind: "counts" }> = { kind: "counts", counts: $counts };
+      return result;
+    }
+    case 13: {
+      const $serves = input.bool();
+      const $moves = input.u32();
+      const result: Extract<ReadAnswer, { kind: "standing" }> = {
+        kind: "standing",
+        serves: $serves,
+        moves: $moves,
+      };
       return result;
     }
     default: {
@@ -2236,6 +2262,26 @@ function readQueryRefusal(input: Reader): QueryRefusal {
   if ($data !== undefined) result.data = $data;
   return result;
 }
+function writeStand(out: Writer, value: Stand): void {
+  switch (value.kind) {
+    case "any":
+      out.u32(0);
+
+      return;
+    case "identity":
+      out.u32(1);
+      if (value.token === undefined || value.token === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.token);
+      }
+      return;
+    case "partition":
+      out.u32(2);
+      out.str(value.key);
+      return;
+  }
+}
 function readCause(input: Reader): Cause {
   const $code = input.bool() ? input.str() : undefined;
   const $message = input.str();
@@ -2479,8 +2525,32 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         writeRunning(out, v0);
       }
       return;
-    case "connected":
+    case "call":
       out.u32(14);
+      out.u32(value.call);
+      out.bool(value.exclusive);
+      writeStand(out, value.stand);
+      return;
+    case "done":
+      out.u32(15);
+      out.u32(value.call);
+      return;
+    case "abandon":
+      out.u32(16);
+      out.u32(value.call);
+      return;
+    case "enter":
+      out.u32(17);
+      out.u32(value.call);
+      out.str(value.key);
+      if (value.token === undefined || value.token === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.token);
+      }
+      return;
+    case "connected":
+      out.u32(18);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2489,17 +2559,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(15);
+      out.u32(19);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(16);
+      out.u32(20);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(17);
+      out.u32(21);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -2513,7 +2583,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(18);
+      out.u32(22);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -2527,7 +2597,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(19);
+      out.u32(23);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -2541,21 +2611,21 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "notified":
-      out.u32(20);
+      out.u32(24);
       out.u32(value.op);
       return;
     case "network":
-      out.u32(21);
+      out.u32(25);
       out.bool(value.online);
       return;
     case "retry":
-      out.u32(22);
+      out.u32(26);
 
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(6)) {
+  switch (input.tag(8)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -2576,6 +2646,15 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 4: {
+      const $moves = input.u32();
+      const result: Extract<CoreAnswer, { kind: "granted" }> = { kind: "granted", moves: $moves };
+      return result;
+    }
+    case 5: {
+      const result: Extract<CoreAnswer, { kind: "left" }> = { kind: "left" };
+      return result;
+    }
+    case 6: {
       const $identity = readRemoteIdentity(input);
       const result: Extract<CoreAnswer, { kind: "identity" }> = {
         kind: "identity",

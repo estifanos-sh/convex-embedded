@@ -128,7 +128,10 @@ the `flush` or `close` it serves is released only after the sync returns. One sy
 `flush` of the inputs a call took, since a sync covers each commit before it. On a Durable Object
 the output gate is the fence: nothing the object sends leaves before the writes ahead of it are
 durable. `close` is idempotent and terminal; it stops issuing work (the replication client is
-stopped and the run in flight finishes), then a store's close captures its target, the log's end
+stopped, the run in flight finishes, and so does every write the application had already asked
+for, which the core grants in the order it arrived; a call asked after the close, a write
+included, is refused `EMBEDDED_STORE_ENDED` as Convex's client takes no call once closed, so a
+close never waits behind new work), then a store's close captures its target, the log's end
 when the close begins, and refuses every later commit `EMBEDDED_STORE_ENDED`. It fences every
 commit up to the target in its first unit, then folds the log to the target, never past it, and
 finishes the merges under way, one bounded step (`lsm::STEP`) per unit of `Core::exchange`, so a

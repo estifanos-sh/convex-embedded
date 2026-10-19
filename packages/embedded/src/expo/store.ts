@@ -2,6 +2,8 @@ import { CallBinding, type NativeClock } from "../storage/call";
 import type { Host } from "../storage/host";
 import { Lifecycle } from "../storage/lifecycle";
 import { CoreRemote } from "../storage/remote";
+import { CoreCalls } from "../storage/calls";
+import { StoreReads } from "../storage/reads";
 import { CoreWatches } from "../storage/watches";
 import { ExpoLoop, type NativeCalls } from "./loop";
 import type { NativeStoreObject } from "./runtime";
@@ -10,6 +12,7 @@ export class ExpoBinding extends CallBinding {
   readonly client: CoreRemote;
   readonly lifecycle: Lifecycle;
   readonly watches: CoreWatches;
+  readonly calls: CoreCalls;
   private readonly loop: ExpoLoop;
 
   constructor(
@@ -23,6 +26,7 @@ export class ExpoBinding extends CallBinding {
     this.client = new CoreRemote(loop.client);
     this.lifecycle = new Lifecycle(loop.client);
     this.watches = new CoreWatches(loop.client, host);
+    this.calls = new CoreCalls(loop.client, new StoreReads(this));
   }
 
   override async close(): Promise<void> {

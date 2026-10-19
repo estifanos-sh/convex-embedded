@@ -170,6 +170,7 @@ export class Coordinator {
     this.compiling = init.compiling === true;
     this.runner = {
       activeMutations: 0,
+      gone: new AbortController(),
       confirm: (mutationIds) => this.confirmed(mutationIds),
       id: this.workerId,
       observed: false,

@@ -1,4 +1,3 @@
-import type { UserIdentity } from "convex/server";
 import { Value } from "./value";
 import { randomId } from "../lib/random";
 import { record } from "../lib/record";
@@ -202,12 +201,8 @@ export class Watch {
    */
   private connected: boolean;
   /**
-   * Whether the store stands in the partition of the identity a watcher runs as. A watcher made as
-   * another identity neither runs nor answers until it does, and `admit` runs every watcher again
-   * when the partition moves.
-   */
-  private serves: (auth: UserIdentity | null | undefined) => boolean = () => false;
-  /** Counts `admit`s: a run that spans one read across a partition move and answers nothing. */
+   * A watcher made as another identity neither runs nor answers until the store stands in its
+   * partition, and `admit` runs every watcher again when the partition moves. Counts `admit`s: a run that spans one read across a partition move and answers nothing. */
   private admissions = 0;
 
   constructor(
@@ -343,8 +338,7 @@ export class Watch {
   }
 
   /** Installs the partition judge and runs every watcher again under it. */
-  admit(serves: (auth: UserIdentity | null | undefined) => boolean): void {
-    this.serves = serves;
+  admit(): void {
     this.admissions += 1;
     this.again(this.watchers.values());
   }
@@ -369,7 +363,7 @@ export class Watch {
     if (!this.live(watcher)) return;
     watcher.held = undefined;
     await core.trace.span("watch.rerun", { watch: watcher.key }, async () => {
-      if (!this.serves(watcher.options.auth)) {
+      if (!core.store.calls.serves(core.stand(watcher.options.auth))) {
         this.ran(watcher, run, new Reads(), undefined);
         return;
       }

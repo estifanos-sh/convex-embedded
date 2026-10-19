@@ -1329,6 +1329,9 @@ pub enum Read<'a> {
     },
     Waiting,
     Counts,
+    Stand {
+        stand: Stand,
+    },
 }
 
 impl<'a> Read<'a> {
@@ -1488,11 +1491,15 @@ impl<'a> Read<'a> {
             Self::Counts => {
                 out.u64(19);
             }
+            Self::Stand { stand } => {
+                out.u64(20);
+                stand.encode(out);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(20)? {
+        Ok(match input.tag(21)? {
             0 => Self::Doc {
                 table: input.str()?,
                 ids: input.list(&mut |input| input.str())?,
@@ -1566,7 +1573,10 @@ impl<'a> Read<'a> {
                 walk: Walk::decode(input)?,
             },
             18 => Self::Waiting,
-            _ => Self::Counts,
+            19 => Self::Counts,
+            _ => Self::Stand {
+                stand: Stand::decode(input)?,
+            },
         })
     }
 }
@@ -1621,6 +1631,7 @@ pub enum ReadAnswer {
     Body { body: Option<FileBody> },
     Files { files: Vec<FileMetadata> },
     Counts { counts: ReadCounts },
+    Standing { serves: bool, moves: u32 },
     Failed { error: String },
 }
 
@@ -1695,15 +1706,20 @@ impl ReadAnswer {
                 out.u64(12);
                 counts.encode(out);
             }
-            Self::Failed { error } => {
+            Self::Standing { serves, moves } => {
                 out.u64(13);
+                out.bool(*serves);
+                out.u32(*moves);
+            }
+            Self::Failed { error } => {
+                out.u64(14);
                 out.str(error);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(14)? {
+        Ok(match input.tag(15)? {
             0 => Self::Page {
                 page: Page::decode(input)?,
             },
@@ -1742,6 +1758,10 @@ impl ReadAnswer {
             },
             12 => Self::Counts {
                 counts: ReadCounts::decode(input)?,
+            },
+            13 => Self::Standing {
+                serves: input.bool()?,
+                moves: input.u32()?,
             },
             _ => Self::Failed {
                 error: input.str()?,
@@ -2895,6 +2915,43 @@ impl QueryRefusal {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Stand {
+    Any,
+    Identity { token: Option<String> },
+    Partition { key: String },
+}
+
+impl Stand {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Any => {
+                out.u64(0);
+            }
+            Self::Identity { token } => {
+                out.u64(1);
+                out.option(token.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Partition { key } => {
+                out.u64(2);
+                out.str(key);
+            }
+        }
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(match input.tag(3)? {
+            0 => Self::Any,
+            1 => Self::Identity {
+                token: input.option(&mut |input| input.str())?,
+            },
+            _ => Self::Partition { key: input.str()? },
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Cause {
     pub code: Option<String>,
     pub message: String,
@@ -3276,6 +3333,22 @@ pub enum CoreInput {
         change: WatchChange,
         running: Vec<Running>,
     },
+    Call {
+        call: u32,
+        exclusive: bool,
+        stand: Stand,
+    },
+    Done {
+        call: u32,
+    },
+    Abandon {
+        call: u32,
+    },
+    Enter {
+        call: u32,
+        key: String,
+        token: Option<String>,
+    },
     Connected {
         socket: u32,
         failure: Option<String>,
@@ -3398,25 +3471,51 @@ impl CoreInput {
                     v0.encode(out);
                 });
             }
-            Self::Connected { socket, failure } => {
+            Self::Call {
+                call,
+                exclusive,
+                stand,
+            } => {
                 out.u64(14);
+                out.u32(*call);
+                out.bool(*exclusive);
+                stand.encode(out);
+            }
+            Self::Done { call } => {
+                out.u64(15);
+                out.u32(*call);
+            }
+            Self::Abandon { call } => {
+                out.u64(16);
+                out.u32(*call);
+            }
+            Self::Enter { call, key, token } => {
+                out.u64(17);
+                out.u32(*call);
+                out.str(key);
+                out.option(token.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+            }
+            Self::Connected { socket, failure } => {
+                out.u64(18);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(15);
+                out.u64(19);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(16);
+                out.u64(20);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(17);
+                out.u64(21);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -3426,7 +3525,7 @@ impl CoreInput {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(18);
+                out.u64(22);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -3440,7 +3539,7 @@ impl CoreInput {
                 status,
                 failure,
             } => {
-                out.u64(19);
+                out.u64(23);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -3450,21 +3549,21 @@ impl CoreInput {
                 });
             }
             Self::Notified { op } => {
-                out.u64(20);
+                out.u64(24);
                 out.u32(*op);
             }
             Self::Network { online } => {
-                out.u64(21);
+                out.u64(25);
                 out.bool(*online);
             }
             Self::Retry => {
-                out.u64(22);
+                out.u64(26);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(23)? {
+        Ok(match input.tag(27)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -3506,35 +3605,47 @@ impl CoreInput {
                 change: WatchChange::decode(input)?,
                 running: input.list(&mut |input| Running::decode(input))?,
             },
-            14 => Self::Connected {
+            14 => Self::Call {
+                call: input.u32()?,
+                exclusive: input.bool()?,
+                stand: Stand::decode(input)?,
+            },
+            15 => Self::Done { call: input.u32()? },
+            16 => Self::Abandon { call: input.u32()? },
+            17 => Self::Enter {
+                call: input.u32()?,
+                key: input.str()?,
+                token: input.option(&mut |input| input.str())?,
+            },
+            18 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            15 => Self::Frame {
+            19 => Self::Frame {
                 socket: input.u32()?,
                 text: input.str()?,
             },
-            16 => Self::Closed {
+            20 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            17 => Self::Token {
+            21 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            18 => Self::Uploaded {
+            22 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            19 => Self::Downloaded {
+            23 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            20 => Self::Notified { op: input.u32()? },
-            21 => Self::Network {
+            24 => Self::Notified { op: input.u32()? },
+            25 => Self::Network {
                 online: input.bool()?,
             },
             _ => Self::Retry,
@@ -3548,6 +3659,8 @@ pub enum CoreAnswer {
     Tick { tick: Tick },
     Fenced { fence: String },
     Committed { at: i64 },
+    Granted { moves: u32 },
+    Left,
     Identity { identity: RemoteIdentity },
     Failed { message: String },
 }
@@ -3570,19 +3683,26 @@ impl CoreAnswer {
                 out.u64(3);
                 out.i64(*at);
             }
-            Self::Identity { identity } => {
+            Self::Granted { moves } => {
                 out.u64(4);
+                out.u32(*moves);
+            }
+            Self::Left => {
+                out.u64(5);
+            }
+            Self::Identity { identity } => {
+                out.u64(6);
                 identity.encode(out);
             }
             Self::Failed { message } => {
-                out.u64(5);
+                out.u64(7);
                 out.str(message);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(6)? {
+        Ok(match input.tag(8)? {
             0 => Self::Done,
             1 => Self::Tick {
                 tick: Tick::decode(input)?,
@@ -3591,7 +3711,11 @@ impl CoreAnswer {
                 fence: input.str()?,
             },
             3 => Self::Committed { at: input.i64()? },
-            4 => Self::Identity {
+            4 => Self::Granted {
+                moves: input.u32()?,
+            },
+            5 => Self::Left,
+            6 => Self::Identity {
                 identity: RemoteIdentity::decode(input)?,
             },
             _ => Self::Failed {

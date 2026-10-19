@@ -10,6 +10,7 @@ import type {
 } from "./call";
 import type {
   BlobSurface,
+  CallSurface,
   ClockSurface,
   DeploymentSurface,
   DocSurface,
@@ -56,6 +57,7 @@ export interface StoreBinding {
   readonly schedule: ScheduleSurface;
   readonly remote: RemoteSurface;
   readonly watch: WatchSurface;
+  readonly calls: CallSurface;
   readonly leader: LeaderSurface;
 }
 

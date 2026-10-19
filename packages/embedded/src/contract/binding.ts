@@ -293,6 +293,8 @@ export const BINDING_DECLARATION = {
         files: { walk: "Walk" },
         waiting: {},
         counts: {},
+        // Whether the store stands where a call needs it, and how many times it has moved.
+        stand: { stand: "Stand" },
       },
     },
     ReadCounts: {
@@ -322,6 +324,7 @@ export const BINDING_DECLARATION = {
         body: { body: "FileBody?" },
         files: { files: "FileMetadata[]" },
         counts: { counts: "ReadCounts" },
+        standing: { serves: "bool", moves: "u32" },
         failed: { error: "str" },
       },
     },
@@ -534,6 +537,17 @@ export const BINDING_DECLARATION = {
         data: "value?",
       },
     },
+    // What a call needs of the store before it runs: nothing; the partition of an identity (a
+    // token identifier, absent for the unauthenticated one), which it waits for the host to
+    // enter; or one partition by its key, which it is refused for \`left\` if the store is not in.
+    Stand: {
+      tag: "kind",
+      variants: {
+        any: {},
+        identity: { token: "str?" },
+        partition: { key: "str" },
+      },
+    },
     Cause: { fields: { code: "str?", message: "str" } },
     Outcome: { values: ["applied", "rejected"] },
     Settlement: {
@@ -635,6 +649,17 @@ export const BINDING_DECLARATION = {
         rerun: { watches: "u32[]" },
         ran: { watch: "u32", run: "u32", reads: "ReadSet", answered: "bool" },
         commit: { call: "u32", change: "WatchChange", running: "Running[]" },
+        // The application's calls. A \`call\` waits for the store to stand where its \`stand\` says
+        // and, if \`exclusive\`, for the one exclusive call before it; it is answered \`granted\`
+        // with the store's moves so far, and the host runs it and ends it with \`done\`. A
+        // \`call\` after a \`close\` is refused. \`abandon\`: its caller is gone, so a shared call
+        // not yet granted never runs; an exclusive one runs, for a write is never lost. \`enter\`:
+        // the store stands in the partition \`key\` of the identity \`token\`, answered once the
+        // core stands there.
+        call: { call: "u32", exclusive: "bool", stand: "Stand" },
+        done: { call: "u32" },
+        abandon: { call: "u32" },
+        enter: { call: "u32", key: "str", token: "str?" },
         connected: { socket: "u32", failure: "str?" },
         frame: { socket: "u32", text: "str" },
         closed: { socket: "u32", reason: "str" },
@@ -653,6 +678,9 @@ export const BINDING_DECLARATION = {
         tick: { tick: "Tick" },
         fenced: { fence: "str" },
         committed: { at: "i64" },
+        granted: { moves: "u32" },
+        // A call that needs one partition found the store in another.
+        left: {},
         identity: { identity: "RemoteIdentity" },
         failed: { message: "str" },
       },

@@ -16,6 +16,7 @@ import type {
   RunWrite,
   RunWritten,
   Running,
+  Stand,
   WatchChange,
 } from "./call";
 
@@ -620,6 +621,32 @@ export interface WatchSurface {
   commit(change: WatchChange, running: readonly Running[]): Promise<number>;
   /** Told the tables a remote turn changed, ahead of the runs it owes. */
   moved(listener: (tables: ReadonlySet<string>) => void): () => void;
+}
+
+/**
+ * The application's calls the core orders (`settlement.md`, `identity.md`): an exclusive call runs
+ * alone, in the order it arrived, once the store stands where its `stand` says; a shared one runs
+ * beside every other, and runs again if the store moved partitions while it ran. A call after the
+ * store began to close rejects `EMBEDDED_STORE_ENDED`; one that needs a partition the store is not
+ * in rejects `EMBEDDED_RUNTIME`. `signal` ends a shared call that has not begun.
+ */
+export interface CallSurface {
+  /** Runs `work` alone, once the store stands where `stand` says. */
+  exclusive<T>(stand: Stand, work: () => Promise<T>): Promise<T>;
+  /** Runs `work` alone in `partition`; `undefined`, and `work` never begun, once the store left it. */
+  fenced<T>(
+    partition: string | undefined,
+    work: () => Promise<T>,
+  ): Promise<{ value: T } | undefined>;
+  /** Runs `work` beside every other call, again if the store moved partitions while it ran. */
+  shared<T>(stand: Stand, work: () => Promise<T>, signal?: AbortSignal): Promise<T>;
+  /** Runs `work` beside every other call in `partition`, rejecting if the store left it. */
+  held<T>(partition: string | undefined, work: () => Promise<T>): Promise<T>;
+  /** Resolves once the store stands where `stand` says. */
+  wait(stand: Stand, signal?: AbortSignal): Promise<void>;
+  /** The store stands in partition `key`, held by the identity with this token identifier. */
+  enter(key: string, token: string | undefined): Promise<void>;
+  serves(stand: Stand): boolean;
 }
 
 export interface DeploymentSurface {

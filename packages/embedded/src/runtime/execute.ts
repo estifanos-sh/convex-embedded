@@ -24,6 +24,8 @@ export interface RunOptions {
   partition?: string;
   /** The request the run serves, which every function it calls shares. */
   request?: RunRequest;
+  /** Ends the call before it begins: its caller is gone. */
+  signal?: AbortSignal;
 }
 
 /** What Convex's nested `runQuery` and `runMutation` take beside the arguments. */

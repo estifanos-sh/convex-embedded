@@ -40,6 +40,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.transfer = binding.transfer;
     this.schedule = binding.schedule;
     this.watch = binding.watch;
+    this.calls = binding.calls;
     this.leader = binding.leader;
   }
 
@@ -58,6 +59,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly transfer: StoreBinding["transfer"];
   readonly schedule: StoreBinding["schedule"];
   readonly watch: StoreBinding["watch"];
+  readonly calls: StoreBinding["calls"];
   readonly leader: StoreBinding["leader"];
 
   setup(schema: StoreSchema): Promise<void> {

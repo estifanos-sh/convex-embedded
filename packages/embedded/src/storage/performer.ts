@@ -5,6 +5,7 @@ import {
   type CoreAnswer,
   type CoreEffect,
   type CoreInput,
+  type Stand,
   type Tick,
   type Upload,
 } from "./call";
@@ -21,10 +22,16 @@ interface Answer {
   reject(error: unknown): void;
 }
 
-type Asked = Extract<CoreInput, { call: number }>;
+type Asked = Exclude<Extract<CoreInput, { call: number }>, { kind: "done" | "abandon" }>;
 type Request = {
   [Kind in Asked["kind"]]: Omit<Extract<Asked, { kind: Kind }>, "call">;
 }[Asked["kind"]];
+
+/** A call the core was asked to let run: its id, and the moves of the store once it may. */
+export interface Hold {
+  readonly call: number;
+  readonly granted: Promise<number | undefined>;
+}
 
 interface Ending {
   resolve(): void;
@@ -49,16 +56,46 @@ export class Performer {
   }
 
   ask(request: Request): Promise<CoreAnswer> {
-    if (this.state.kind === "closed") return Promise.reject(this.state.error);
+    return this.open(request).answered;
+  }
+
+  /**
+   * A call of the application: `granted` is the store's moves once the core lets it run, or
+   * `undefined` when the call needs a partition the store is not in. The host ends it with `done`.
+   */
+  hold(exclusive: boolean, stand: Stand): Hold {
+    const { call, answered } = this.open({ kind: "call", exclusive, stand });
+    return {
+      call,
+      granted: answered.then((answer) => {
+        if (answer.kind === "left") return undefined;
+        if (answer.kind !== "granted")
+          throw new EmbeddedInvariantError("the core answered another call");
+        return answer.moves;
+      }),
+    };
+  }
+
+  private open(request: Request): { call: number; answered: Promise<CoreAnswer> } {
+    if (this.state.kind === "closed")
+      return { call: 0, answered: Promise.reject(this.state.error) };
     if (this.calls === 0xffff_ffff)
-      return Promise.reject(new EmbeddedInvariantError("the core's call id space is exhausted"));
+      return {
+        call: 0,
+        answered: Promise.reject(
+          new EmbeddedInvariantError("the core's call id space is exhausted"),
+        ),
+      };
     const call = ++this.calls;
     const given: Asked = { ...request, call };
     if (given.kind === "start") {
       if (this.ending !== undefined)
-        return Promise.reject(
-          new EmbeddedInvariantError("the replication client is already started"),
-        );
+        return {
+          call,
+          answered: Promise.reject(
+            new EmbeddedInvariantError("the replication client is already started"),
+          ),
+        };
       const running = new Promise<void>((resolve, reject) => {
         this.ending = { resolve, reject };
       });
@@ -69,12 +106,15 @@ export class Performer {
       this.answers.set(call, { resolve, reject });
       this.inputs.give(given);
     });
-    if (given.kind !== "start") return answered;
-    return answered.catch((error: unknown) => {
-      this.ending?.reject(error);
-      this.release();
-      throw error;
-    });
+    if (given.kind !== "start") return { call, answered };
+    return {
+      call,
+      answered: answered.catch((error: unknown) => {
+        this.ending?.reject(error);
+        this.release();
+        throw error;
+      }),
+    };
   }
 
   /** A socket that can stop reading waits until the core takes its frame. */
