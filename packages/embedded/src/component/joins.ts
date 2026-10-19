@@ -1,6 +1,7 @@
 import { convexToJson, type Infer, jsonToConvex, v } from "convex/values";
 
 import { revisionValidator } from "../contract/revision";
+import { EmbeddedInvariantError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
 import type { Meter } from "./meter";
 import type { Doc, Id, MutationCtx, QueryCtx } from "./server";
@@ -118,9 +119,6 @@ export const joinDrainValidator = v.object({
  */
 const PART = LIMITS.documentBytes / 2;
 
-/** The rows one range of a sweep step reads. */
-const SWEEP = 256;
-
 type Reader = QueryCtx["db"];
 type Writer = MutationCtx["db"];
 
@@ -172,6 +170,7 @@ export class Joins {
     join: Id<"joins">,
     ordinal: number,
   ): Promise<Checkpoint | null> {
+    await Joins.#live(db, join);
     const row = await db
       .query("joinCheckpoints")
       .withIndex("by_join_and_ordinal", (q) => q.eq("join", join).eq("ordinal", ordinal))
@@ -186,6 +185,7 @@ export class Joins {
     join: Id<"joins">,
     rows: readonly { table: string; rowId: string }[],
   ): Promise<JoinHead[]> {
+    await Joins.#live(db, join);
     const out: JoinHead[] = [];
     for (const { table, rowId } of rows)
       for (const head of await db
@@ -205,6 +205,7 @@ export class Joins {
     join: Id<"joins">,
     ids: readonly Id<"joinValues">[],
   ): Promise<unknown[]> {
+    await Joins.#live(db, join);
     const out = [];
     for (const id of ids) {
       let json = "";
@@ -223,6 +224,7 @@ export class Joins {
     db: Reader,
     join: Id<"joins">,
   ): Promise<Infer<typeof joinDrainValidator>> {
+    await Joins.#live(db, join);
     const rows = (
       await db
         .query("joinRows")
@@ -242,6 +244,15 @@ export class Joins {
         .collect()
     ).map(Joins.#head);
     return { rows, effects, heads };
+  }
+
+  /**
+   * Refuses a join no transaction holds: its rows stand from its run's commit until the `sweep`
+   * pass deletes them, and they hold values only that run's reads disclosed.
+   */
+  static async #live(this: void, db: Reader, join: Id<"joins">): Promise<void> {
+    if ((await db.get(join)) === null)
+      throw new EmbeddedInvariantError("A join read or written outside the run that holds it.");
   }
 
   static #head(this: void, head: Doc<"joinValues">): JoinHead {
@@ -278,6 +289,7 @@ export class Joins {
    */
   async flush(join: Id<"joins">, flush: Infer<typeof joinFlushValidator>): Promise<void> {
     const { db } = this;
+    await Joins.#live(db, join);
     for (const row of flush.rows) {
       const held = await db
         .query("joinRows")
@@ -358,7 +370,7 @@ export class Joins {
     ];
     for (const query of tables)
       for (;;) {
-        const room = await meter.room(SWEEP);
+        const room = await meter.room(Number.POSITIVE_INFINITY);
         if (room === 0) return true;
         const held = await query.take(room);
         for (const { _id } of held) await db.delete(_id);
