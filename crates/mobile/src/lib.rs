@@ -19,7 +19,7 @@ mod runner;
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
     cem_frame, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id, cem_transfer_append,
-    cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemRowSink, CemSettle,
+    cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened, CemRowSink, CemSettle,
 };
 
 use thiserror::Error;
@@ -64,6 +64,7 @@ impl From<storage::StorageError> for BridgeError {
     }
 }
 
+#[cfg(any(target_os = "android", feature = "abi"))]
 pub(crate) fn open_path(
     path: String,
     selector_key: Option<String>,
@@ -72,8 +73,27 @@ pub(crate) fn open_path(
     host::open(path, selector_key, default_identity_key)
 }
 
+pub(crate) fn open_path_with(
+    path: String,
+    selector_key: Option<String>,
+    default_identity_key: Option<String>,
+    opened: runner::Settled<u64>,
+) {
+    host::open_with(path, selector_key, default_identity_key, opened);
+}
+
 pub(crate) fn delete_path(path: &str) -> BridgeResult<()> {
     Ok(storage::EmbeddedStore::delete(path)?)
+}
+
+/// Deletes on a thread of its own, since removing a store's files blocks; `deleted` settles from it.
+pub(crate) fn delete_path_with(path: String, deleted: runner::Settled<()>) {
+    std::thread::Builder::new()
+        .name("convex-embedded-mobile-delete".to_owned())
+        .spawn(move || {
+            deleted.send(delete_path(&path).map_err(|error| binding::Failure(error.marker())));
+        })
+        .ok();
 }
 
 pub(crate) fn export_file(handle: u64, op: u32, size: u64, path: &str) -> BridgeResult<bool> {
@@ -97,8 +117,13 @@ pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResul
     host::read(handle)?.transfer(op, piece)
 }
 
+#[cfg(any(target_os = "android", feature = "abi"))]
 pub(crate) fn close_handle(handle: u64) -> BridgeResult<()> {
     host::close(handle)
+}
+
+pub(crate) fn close_handle_with(handle: u64, stopped: runner::Settled<()>) {
+    host::close_with(handle, stopped);
 }
 
 /// Answers the call `bytes` encodes through `answer` (`StoreHost::post`).

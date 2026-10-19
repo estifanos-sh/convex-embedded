@@ -14,6 +14,8 @@ typedef struct CemBuffer {
   uintptr_t capacity;
 } CemBuffer;
 
+typedef void (*CemOpened)(void*, uint64_t, struct CemBuffer);
+
 typedef void (*CemSettle)(void*, struct CemBuffer);
 
 typedef struct CemRowSink {
@@ -44,10 +46,15 @@ const char *cem_wire_contract_id(void);
 
 const char *cem_storage_binding_contract_id(void);
 
-uint64_t cem_open_path(const char *path,
-                       const char *selector_key,
-                       const char *default_identity_key,
-                       struct CemBuffer *error);
+void cem_open_path(const char *path,
+                   const char *selector_key,
+                   const char *default_identity_key,
+                   void *context,
+                   CemOpened settle);
+
+void cem_delete_path(const char *path, void *context, CemSettle settle);
+
+void cem_close(uint64_t handle, void *context, CemSettle settle);
 
 void cem_call(uint64_t handle,
               const uint8_t *bytes,
@@ -60,8 +67,6 @@ bool cem_frame(uint64_t handle,
                const uint8_t *bytes,
                uintptr_t len,
                struct CemBuffer *error);
-
-struct CemBuffer cem_delete_path(const char *path);
 
 bool cem_export_file(uint64_t handle,
                      uint32_t op,
@@ -79,8 +84,6 @@ struct CemBuffer cem_transfer_append(uint64_t handle,
                                      uint32_t op,
                                      const uint8_t *bytes,
                                      uintptr_t len);
-
-struct CemBuffer cem_close(uint64_t handle);
 
 void cem_buffer_free(struct CemBuffer buffer);
 

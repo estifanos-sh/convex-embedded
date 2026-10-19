@@ -5,10 +5,11 @@ use std::{
 };
 
 use crate::{
-    close_handle, delete_path, export_file, frame,
+    close_handle_with, delete_path_with, export_file, frame,
     host::Answer,
-    open_path, post_bytes,
+    open_path_with, post_bytes,
     rows::{Mark, Rows, Sink},
+    runner::{closed, Settled as Settle},
     transfer_append, transfer_chunk, BridgeError,
 };
 
@@ -76,34 +77,6 @@ pub extern "C" fn cem_storage_binding_contract_id() -> *const c_char {
     STORAGE.as_ptr().cast()
 }
 
-/// Open a store and return its opaque registry handle.
-///
-/// On failure this returns `0` and writes a UTF-8 error into `error` when it is non-null.
-///
-/// # Safety
-///
-/// `path` must be a valid NUL-terminated C string. Each non-null optional string must also be a
-/// valid NUL-terminated C string. A non-null `error` must point to writable `CemBuffer` storage.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_open_path(
-    path: *const c_char,
-    selector_key: *const c_char,
-    default_identity_key: *const c_char,
-    error: *mut CemBuffer,
-) -> u64 {
-    ffi_result(error, || {
-        // SAFETY: this exported function's contract requires each non-null input to be a valid,
-        // NUL-terminated C string for the duration of this synchronous call.
-        let path = unsafe { required_string(path, "path")? };
-        // SAFETY: same foreign-caller contract as above; null represents `None`.
-        let selector_key = unsafe { optional_string(selector_key)? };
-        // SAFETY: same foreign-caller contract as above; null represents `None`.
-        let default_identity_key = unsafe { optional_string(default_identity_key)? };
-        open_path(path, selector_key, default_identity_key)
-    })
-    .unwrap_or(0)
-}
-
 /// Where a posted call's reply goes: `settle(context, reply)`, called once by the core's thread,
 /// or by the caller when the input cannot be queued. The reply is the host's to free with
 /// `cem_buffer_free`.
@@ -123,6 +96,132 @@ impl Settled {
     fn send(self, reply: Vec<u8>) {
         (self.settle)(self.context, CemBuffer::from_vec(reply));
     }
+}
+
+impl Settled {
+    fn finish(self, result: Result<(), binding::Failure>) {
+        let reply = match result {
+            Ok(()) => CemBuffer::empty(),
+            Err(failure) => CemBuffer::from_vec(failure.0.into_bytes()),
+        };
+        (self.settle)(self.context, reply);
+    }
+
+    fn once(self) -> Settle<()> {
+        Settle::new(
+            Box::new(move |result| self.finish(result)),
+            || Err(closed()),
+        )
+    }
+}
+
+/// Where an open's outcome goes: `settle(context, handle, error)`, called once from the core's own
+/// thread, or by the caller when the input is refused. `handle` is `0` and `error` holds a UTF-8
+/// error on failure; otherwise `error` is empty. The error is the host's to free with
+/// `cem_buffer_free`.
+pub type CemOpened = extern "C" fn(*mut c_void, u64, CemBuffer);
+
+struct Opened {
+    context: *mut c_void,
+    settle: CemOpened,
+}
+
+// SAFETY: `cem_open_path`'s contract requires `context` to be usable by `settle` on any thread.
+unsafe impl Send for Opened {}
+
+impl Opened {
+    fn finish(self, result: Result<u64, binding::Failure>) {
+        match result {
+            Ok(handle) => (self.settle)(self.context, handle, CemBuffer::empty()),
+            Err(failure) => {
+                (self.settle)(self.context, 0, CemBuffer::from_vec(failure.0.into_bytes()));
+            }
+        }
+    }
+
+    fn once(self) -> Settle<u64> {
+        Settle::new(
+            Box::new(move |result| self.finish(result)),
+            || Err(closed()),
+        )
+    }
+}
+
+/// Open a store without waiting: the core's own thread opens it and answers through
+/// `settle(context, handle, error)` exactly once.
+///
+/// # Safety
+///
+/// `path` must be a valid NUL-terminated C string. Each non-null optional string must also be a
+/// valid NUL-terminated C string. They are copied before this returns. `settle` must accept
+/// `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_open_path(
+    path: *const c_char,
+    selector_key: *const c_char,
+    default_identity_key: *const c_char,
+    context: *mut c_void,
+    settle: CemOpened,
+) {
+    let opened = Opened { context, settle }.once();
+    catch_unwind(AssertUnwindSafe(move || {
+        let parsed = (|| {
+            // SAFETY: this exported function's contract requires each non-null input to be a
+            // valid, NUL-terminated C string for the duration of this call.
+            let path = unsafe { required_string(path, "path")? };
+            // SAFETY: same foreign-caller contract as above; null represents `None`.
+            let selector_key = unsafe { optional_string(selector_key)? };
+            // SAFETY: same foreign-caller contract as above; null represents `None`.
+            let default_identity_key = unsafe { optional_string(default_identity_key)? };
+            Ok::<_, BridgeError>((path, selector_key, default_identity_key))
+        })();
+        match parsed {
+            Ok((path, selector_key, default_identity_key)) => {
+                open_path_with(path, selector_key, default_identity_key, opened);
+            }
+            Err(error) => opened.send(Err(binding::Failure(error.marker()))),
+        }
+    }))
+    .ok();
+}
+
+/// Delete the store at `path` without waiting, refused while any store holds it open. A thread
+/// the library owns answers through `settle(context, error)` exactly once; `error` is empty on
+/// success and holds a UTF-8 error otherwise.
+///
+/// # Safety
+///
+/// `path` must be a valid NUL-terminated C string, copied before this returns. `settle` must
+/// accept `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_delete_path(
+    path: *const c_char,
+    context: *mut c_void,
+    settle: CemSettle,
+) {
+    let deleted = Settled { context, settle }.once();
+    catch_unwind(AssertUnwindSafe(move || {
+        // SAFETY: this exported function's contract requires `path` to be a valid,
+        // NUL-terminated C string for the duration of this call.
+        match unsafe { required_string(path, "path") } {
+            Ok(path) => delete_path_with(path, deleted),
+            Err(error) => deleted.send(Err(binding::Failure(error.marker()))),
+        }
+    }))
+    .ok();
+}
+
+/// Close a store without waiting: the core thread's last act answers through
+/// `settle(context, error)` exactly once, after the store has released its files; `error` is empty
+/// on success and holds a UTF-8 error otherwise.
+///
+/// # Safety
+///
+/// `settle` must accept `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_close(handle: u64, context: *mut c_void, settle: CemSettle) {
+    let stopped = Settled { context, settle }.once();
+    catch_unwind(AssertUnwindSafe(move || close_handle_with(handle, stopped))).ok();
 }
 
 /// Dispatch one encoded call without waiting on its reply. The core owns its run and answers
@@ -183,29 +282,6 @@ pub unsafe extern "C" fn cem_frame(
         frame(handle, socket, message)
     })
     .unwrap_or(false)
-}
-
-/// Delete the store at `path`, refused while any store holds it open. The returned UTF-8 buffer
-/// is empty on success and contains an error otherwise.
-///
-/// # Safety
-///
-/// `path` must be a valid NUL-terminated C string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_delete_path(path: *const c_char) -> CemBuffer {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: this exported function's contract requires `path` to be a valid,
-        // NUL-terminated C string for the duration of this synchronous call.
-        let path = unsafe { required_string(path, "path")? };
-        delete_path(&path)
-    }));
-    match result {
-        Ok(Ok(())) => CemBuffer::empty(),
-        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(
-            b"[convex-embedded:EMBEDDED_INVARIANT] mobile delete panicked".to_vec(),
-        ),
-    }
 }
 
 /// Write the `size` bytes the transfer `op` reads to `path`, answering whether the store held them
@@ -291,18 +367,6 @@ pub unsafe extern "C" fn cem_transfer_append(
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(b"mobile append panicked".to_vec()),
-    }
-}
-
-/// Close a store. The returned UTF-8 buffer is empty on success and contains an error otherwise.
-#[unsafe(no_mangle)]
-pub extern "C" fn cem_close(handle: u64) -> CemBuffer {
-    match catch_unwind(AssertUnwindSafe(|| close_handle(handle))) {
-        Ok(Ok(())) => CemBuffer::empty(),
-        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(
-            b"[convex-embedded:EMBEDDED_INVARIANT] mobile close panicked".to_vec(),
-        ),
     }
 }
 

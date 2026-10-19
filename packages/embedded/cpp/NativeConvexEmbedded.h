@@ -9,6 +9,9 @@
 
 namespace facebook::react {
 
+struct Pending;
+struct Stores;
+
 /// The pure C++ TurboModule (`specs/NativeConvexEmbedded.ts`) over the mobile library's C ABI. The
 /// core and QuickJS run on the library's serial thread; each method here posts to it or to the
 /// platform and settles its promise through the JavaScript call invoker.
@@ -21,6 +24,8 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   /// application's `ConvexEmbeddedPackage` attached.
   explicit NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker);
 #endif
+  /// Closes the stores JavaScript left open and releases the pending promises' functions.
+  ~NativeConvexEmbedded() override;
 
   std::string bridgeContractId(jsi::Runtime &rt);
   std::string wireContractId(jsi::Runtime &rt);
@@ -53,6 +58,8 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
 
  private:
   std::shared_ptr<convex_embedded::Platform> platform_;
+  std::shared_ptr<Pending> pending_;
+  std::shared_ptr<Stores> stores_;
 };
 
 }  // namespace facebook::react

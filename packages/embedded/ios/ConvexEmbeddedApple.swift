@@ -61,7 +61,7 @@ public final class ConvexEmbeddedApple: NSObject {
     lock.lock()
     let store = stores.removeValue(forKey: handle)
     lock.unlock()
-    try? store?.close()
+    store?.release()
   }
 
   /// The replication client's socket, owned here so its frames reach the client with no
@@ -428,23 +428,16 @@ final class Store {
     return accepted
   }
 
-  func close() throws {
+  /// Ends what the platform holds for the store; the library closes the store itself.
+  func release() {
     lock.lock()
     let current = handle
     handle = nil
     lock.unlock()
-    guard let current else { return }
+    guard current != nil else { return }
     transfers.abortDownloads()
     sockets.closeAll()
     files.clear()
-    var error = cem_close(current)
-    guard error.len == 0 else {
-      throw NativeStoreException(consume(
-        &error,
-        fallback: "Rust storage could not close the database."
-      ))
-    }
-    cem_buffer_free(error)
   }
 
   func openHandle() throws -> UInt64 {

@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <vector>
@@ -22,6 +23,10 @@ jobject platform = nullptr;
 class Scope {
  public:
   Scope() {
+    if (vm == nullptr || platform == nullptr) {
+      throw std::runtime_error(
+          "ConvexEmbeddedPackage did not run; rebuild the application so autolinking includes it.");
+    }
     if (vm->GetEnv(reinterpret_cast<void **>(&env_), JNI_VERSION_1_6) == JNI_EDETACHED) {
       vm->AttachCurrentThread(&env_, nullptr);
       attached_ = true;
@@ -75,53 +80,62 @@ using Settled = std::function<void(bool ok, std::string text, double number)>;
 jlong token(Settled settled) { return reinterpret_cast<jlong>(new Settled(std::move(settled))); }
 
 class AndroidPlatform final : public Platform {
+  struct Ids {
+    jmethodID resolve, opened, closing, socketOpen, socketGone, socketSend, socketClose,
+        exportFile, releaseFile, importBlob, exportBlob, upload, download, abortDownloads, memory,
+        hold;
+  };
+
  public:
-  AndroidPlatform() {
-    if (platform == nullptr) {
-      throw std::runtime_error(
-          "ConvexEmbeddedPackage did not run; rebuild the application so autolinking includes it.");
-    }
-    Scope scope;
-    JNIEnv *env = scope.env();
+  /// Binds the Kotlin platform's methods on first use, since `ConvexEmbeddedPackage.attach` may
+  /// run after the module is constructed.
+  const Ids &ids(JNIEnv *env) {
+    std::lock_guard<std::mutex> guard(binding_);
+    if (bound_) return ids_;
     jclass type = env->GetObjectClass(platform);
-    resolve_ = env->GetMethodID(type, "resolve", "([B)[B");
-    opened_ = env->GetMethodID(type, "opened", "(J)V");
-    closing_ = env->GetMethodID(type, "closing", "(J)V");
-    socketOpen_ = env->GetMethodID(type, "socketOpen", "(JI[B[[B[[BJ)V");
-    socketGone_ = env->GetMethodID(type, "socketGone", "(JIJ)V");
-    socketSend_ = env->GetMethodID(type, "socketSend", "(JI[B)V");
-    socketClose_ = env->GetMethodID(type, "socketClose", "(JII[B)V");
-    exportFile_ = env->GetMethodID(type, "exportFile", "(J[BIJ[BJ)V");
-    releaseFile_ = env->GetMethodID(type, "releaseFile", "(J[B)V");
-    importBlob_ = env->GetMethodID(type, "importBlob", "(J[BJJIIJ)V");
-    exportBlob_ = env->GetMethodID(type, "exportBlob", "(J[BIJJ)V");
-    upload_ = env->GetMethodID(type, "upload", "(J[B[BIJJ)V");
-    download_ = env->GetMethodID(type, "download", "(J[BIIJ)V");
-    abortDownloads_ = env->GetMethodID(type, "abortDownloads", "(J)V");
-    memory_ = env->GetMethodID(type, "memory", "()[D");
-    hold_ = env->GetMethodID(type, "hold", "(Z)V");
+    Ids &found = ids_;
+    found.resolve = env->GetMethodID(type, "resolve", "([B)[B");
+    found.opened = env->GetMethodID(type, "opened", "(J)V");
+    found.closing = env->GetMethodID(type, "closing", "(J)V");
+    found.socketOpen = env->GetMethodID(type, "socketOpen", "(JI[B[[B[[BJ)V");
+    found.socketGone = env->GetMethodID(type, "socketGone", "(JIJ)V");
+    found.socketSend = env->GetMethodID(type, "socketSend", "(JI[B)V");
+    found.socketClose = env->GetMethodID(type, "socketClose", "(JII[B)V");
+    found.exportFile = env->GetMethodID(type, "exportFile", "(J[BIJ[BJ)V");
+    found.releaseFile = env->GetMethodID(type, "releaseFile", "(J[B)V");
+    found.importBlob = env->GetMethodID(type, "importBlob", "(J[BJJIIJ)V");
+    found.exportBlob = env->GetMethodID(type, "exportBlob", "(J[BIJJ)V");
+    found.upload = env->GetMethodID(type, "upload", "(J[B[BIJJ)V");
+    found.download = env->GetMethodID(type, "download", "(J[BIIJ)V");
+    found.abortDownloads = env->GetMethodID(type, "abortDownloads", "(J)V");
+    found.memory = env->GetMethodID(type, "memory", "()[D");
+    found.hold = env->GetMethodID(type, "hold", "(Z)V");
     env->DeleteLocalRef(type);
+    bound_ = true;
+    return ids_;
   }
 
   std::string resolve(const std::string &path) override {
     Scope scope;
     JNIEnv *env = scope.env();
     jbyteArray resolved =
-        static_cast<jbyteArray>(env->CallObjectMethod(platform, resolve_, bytes(env, path)));
+        static_cast<jbyteArray>(env->CallObjectMethod(platform, ids(env).resolve, bytes(env, path)));
     fail(env);
     return text(env, resolved);
   }
 
   void opened(uint64_t handle) override {
     Scope scope;
-    scope.env()->CallVoidMethod(platform, opened_, static_cast<jlong>(handle));
-    fail(scope.env());
+    JNIEnv *env = scope.env();
+    env->CallVoidMethod(platform, ids(env).opened, static_cast<jlong>(handle));
+    fail(env);
   }
 
   void closing(uint64_t handle) override {
     Scope scope;
-    scope.env()->CallVoidMethod(platform, closing_, static_cast<jlong>(handle));
-    fail(scope.env());
+    JNIEnv *env = scope.env();
+    env->CallVoidMethod(platform, ids(env).closing, static_cast<jlong>(handle));
+    fail(env);
   }
 
   void socketOpen(uint64_t handle, uint32_t id, const std::string &url, const Headers &headers,
@@ -137,7 +151,7 @@ class AndroidPlatform final : public Platform {
       env->SetObjectArrayElement(values, static_cast<jsize>(index),
                                  bytes(env, headers[index].second));
     }
-    env->CallVoidMethod(platform, socketOpen_, static_cast<jlong>(handle), static_cast<jint>(id),
+    env->CallVoidMethod(platform, ids(env).socketOpen, static_cast<jlong>(handle), static_cast<jint>(id),
                         bytes(env, url), names, values,
                         token([opened](bool ok, std::string error, double) {
                           opened(ok ? std::string() : error);
@@ -147,16 +161,17 @@ class AndroidPlatform final : public Platform {
 
   void socketGone(uint64_t handle, uint32_t id, std::function<void(std::string)> gone) override {
     Scope scope;
-    scope.env()->CallVoidMethod(platform, socketGone_, static_cast<jlong>(handle),
+    JNIEnv *env = scope.env();
+    env->CallVoidMethod(platform, ids(env).socketGone, static_cast<jlong>(handle),
                                 static_cast<jint>(id),
                                 token([gone](bool, std::string reason, double) { gone(reason); }));
-    fail(scope.env());
+    fail(env);
   }
 
   void socketSend(uint64_t handle, uint32_t id, const std::string &message) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    env->CallVoidMethod(platform, socketSend_, static_cast<jlong>(handle), static_cast<jint>(id),
+    env->CallVoidMethod(platform, ids(env).socketSend, static_cast<jlong>(handle), static_cast<jint>(id),
                         bytes(env, message));
     fail(env);
   }
@@ -164,7 +179,7 @@ class AndroidPlatform final : public Platform {
   void socketClose(uint64_t handle, uint32_t id, int code, const std::string &reason) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    env->CallVoidMethod(platform, socketClose_, static_cast<jlong>(handle), static_cast<jint>(id),
+    env->CallVoidMethod(platform, ids(env).socketClose, static_cast<jlong>(handle), static_cast<jint>(id),
                         static_cast<jint>(code), bytes(env, reason));
     fail(env);
   }
@@ -175,7 +190,7 @@ class AndroidPlatform final : public Platform {
     Scope scope;
     JNIEnv *env = scope.env();
     env->CallVoidMethod(
-        platform, exportFile_, static_cast<jlong>(handle), bytes(env, key), static_cast<jint>(op),
+        platform, ids(env).exportFile, static_cast<jlong>(handle), bytes(env, key), static_cast<jint>(op),
         static_cast<jlong>(size), contentType ? bytes(env, *contentType) : nullptr,
         token([done](bool ok, std::string url, double) {
           if (!ok) return done(url, std::nullopt);
@@ -187,7 +202,7 @@ class AndroidPlatform final : public Platform {
   void releaseFile(uint64_t handle, const std::string &url) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    env->CallVoidMethod(platform, releaseFile_, static_cast<jlong>(handle), bytes(env, url));
+    env->CallVoidMethod(platform, ids(env).releaseFile, static_cast<jlong>(handle), bytes(env, url));
     fail(env);
   }
 
@@ -195,7 +210,7 @@ class AndroidPlatform final : public Platform {
                   uint32_t op, uint32_t chunk, Done done) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    env->CallVoidMethod(platform, importBlob_, static_cast<jlong>(handle), bytes(env, blobId),
+    env->CallVoidMethod(platform, ids(env).importBlob, static_cast<jlong>(handle), bytes(env, blobId),
                         static_cast<jlong>(offset), static_cast<jlong>(size),
                         static_cast<jint>(op), static_cast<jint>(chunk),
                         token([done](bool ok, std::string error, double) {
@@ -209,7 +224,7 @@ class AndroidPlatform final : public Platform {
     Scope scope;
     JNIEnv *env = scope.env();
     env->CallVoidMethod(
-        platform, exportBlob_, static_cast<jlong>(handle), bytes(env, key), static_cast<jint>(op),
+        platform, ids(env).exportBlob, static_cast<jlong>(handle), bytes(env, key), static_cast<jint>(op),
         static_cast<jlong>(size), token([done](bool ok, std::string answer, double length) {
           if (!ok) return done(answer, Blob{});
           Blob blob;
@@ -229,7 +244,7 @@ class AndroidPlatform final : public Platform {
               uint32_t op, uint64_t size, Answer<Upload> done) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    env->CallVoidMethod(platform, upload_, static_cast<jlong>(handle), bytes(env, url),
+    env->CallVoidMethod(platform, ids(env).upload, static_cast<jlong>(handle), bytes(env, url),
                         contentType ? bytes(env, *contentType) : nullptr, static_cast<jint>(op),
                         static_cast<jlong>(size),
                         token([done](bool ok, std::string body, double status) {
@@ -243,7 +258,7 @@ class AndroidPlatform final : public Platform {
                 Answer<int> done) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    env->CallVoidMethod(platform, download_, static_cast<jlong>(handle), bytes(env, url),
+    env->CallVoidMethod(platform, ids(env).download, static_cast<jlong>(handle), bytes(env, url),
                         static_cast<jint>(op), static_cast<jint>(chunk),
                         token([done](bool ok, std::string error, double status) {
                           if (!ok) return done(error, 0);
@@ -254,14 +269,15 @@ class AndroidPlatform final : public Platform {
 
   void abortDownloads(uint64_t handle) override {
     Scope scope;
-    scope.env()->CallVoidMethod(platform, abortDownloads_, static_cast<jlong>(handle));
-    fail(scope.env());
+    JNIEnv *env = scope.env();
+    env->CallVoidMethod(platform, ids(env).abortDownloads, static_cast<jlong>(handle));
+    fail(env);
   }
 
   Memory memory() override {
     Scope scope;
     JNIEnv *env = scope.env();
-    jdoubleArray read = static_cast<jdoubleArray>(env->CallObjectMethod(platform, memory_));
+    jdoubleArray read = static_cast<jdoubleArray>(env->CallObjectMethod(platform, ids(env).memory));
     fail(env);
     jdouble values[2];
     env->GetDoubleArrayRegion(read, 0, 2, values);
@@ -270,8 +286,9 @@ class AndroidPlatform final : public Platform {
 
   void hold(bool closed) override {
     Scope scope;
-    scope.env()->CallVoidMethod(platform, hold_, static_cast<jboolean>(closed));
-    fail(scope.env());
+    JNIEnv *env = scope.env();
+    env->CallVoidMethod(platform, ids(env).hold, static_cast<jboolean>(closed));
+    fail(env);
   }
 
  private:
@@ -292,9 +309,9 @@ class AndroidPlatform final : public Platform {
     throw std::runtime_error(reason);
   }
 
-  jmethodID resolve_, opened_, closing_, socketOpen_, socketGone_, socketSend_, socketClose_,
-      exportFile_, releaseFile_, importBlob_, exportBlob_, upload_, download_, abortDownloads_,
-      memory_, hold_;
+  std::mutex binding_;
+  bool bound_ = false;
+  Ids ids_{};
 };
 
 }  // namespace
