@@ -197,8 +197,8 @@ public final class ConvexEmbeddedApple: NSObject {
     }
   }
 
-  @objc public func abortDownloads(_ handle: UInt64) {
-    try? find(handle).transfers.abortDownloads()
+  @objc public func cancelDownload(_ handle: UInt64, op: UInt32) {
+    try? find(handle).transfers.cancel(op)
   }
 
   /// An action's fetch, redirects not followed: the action's `fetch` follows them itself, as
@@ -358,7 +358,7 @@ final class Store {
     }
     var request = URLRequest(url: target)
     request.timeoutInterval = unbounded
-    return try transfers.run(request, sink: { piece in
+    return try transfers.run(request, download: op, sink: { piece in
       try piece.withUnsafeBytes { try Self.transfer(handle, op: op, piece: $0) }
     }).status
   }
@@ -702,12 +702,14 @@ final class Files {
 /// held to cancel: an upload ends by its answer alone.
 final class Transfers {
   private let lock = NSLock()
-  private var downloads: [ObjectIdentifier: URLSessionTask] = [:]
+  private var downloads: [UInt32: URLSessionTask] = [:]
 
-  /// Runs `request` to its end: an upload's body read from `body` a chunk at a time, a download's
-  /// pieces handed to `sink` as they arrive. Answers the status and, without a sink, the body.
+  /// Runs `request` to its end: an upload's body read from `body` a chunk at a time, the pieces of
+  /// the download `download` handed to `sink` as they arrive. Answers the status and, without a
+  /// sink, the body.
   func run(
     _ request: URLRequest,
+    download: UInt32? = nil,
     body: ((UInt32) throws -> Data?)? = nil,
     sink: ((Data) throws -> Void)? = nil
   ) throws -> (status: Int, body: Data) {
@@ -719,22 +721,31 @@ final class Transfers {
     let task = body == nil
       ? session.dataTask(with: request)
       : session.uploadTask(withStreamedRequest: request)
-    let key = ObjectIdentifier(task)
-    if body == nil {
+    if let download {
       lock.lock()
-      downloads[key] = task
+      downloads[download] = task
       lock.unlock()
     }
     defer {
-      lock.lock()
-      downloads[key] = nil
-      lock.unlock()
+      if let download {
+        lock.lock()
+        if downloads[download] === task { downloads[download] = nil }
+        lock.unlock()
+      }
     }
     task.resume()
     return try transfer.wait()
   }
 
-  /// Cancels every download in flight: the core abandoned its one transfer, or the store closed.
+  /// Cancels the download the core abandoned; its answer still follows.
+  func cancel(_ op: UInt32) {
+    lock.lock()
+    let task = downloads[op]
+    lock.unlock()
+    task?.cancel()
+  }
+
+  /// Cancels every download in flight: the store closed.
   func abortDownloads() {
     lock.lock()
     let tasks = Array(downloads.values)

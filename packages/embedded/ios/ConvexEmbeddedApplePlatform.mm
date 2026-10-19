@@ -150,7 +150,9 @@ class ApplePlatform final : public Platform {
                 }];
   }
 
-  void abortDownloads(uint64_t handle) override { [swift_ abortDownloads:handle]; }
+  void cancelDownload(uint64_t handle, uint32_t op) override {
+    [swift_ cancelDownload:handle op:op];
+  }
 
   void fetch(const std::string &method, const std::string &url, const Headers &headers,
              std::optional<std::string> body, Answer<Fetched> done) override {

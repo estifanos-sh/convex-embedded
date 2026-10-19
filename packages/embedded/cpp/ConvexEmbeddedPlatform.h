@@ -91,7 +91,8 @@ class Platform {
                       Answer<Upload> done) = 0;
   virtual void download(uint64_t handle, const std::string &url, uint32_t op, uint32_t chunk,
                         Answer<int> done) = 0;
-  virtual void abortDownloads(uint64_t handle) = 0;
+  /// Cancels the download `op`, which still answers.
+  virtual void cancelDownload(uint64_t handle, uint32_t op) = 0;
   /// An action's fetch, redirects not followed: the action's `fetch` follows them itself, as
   /// Convex's runtime does.
   virtual void fetch(const std::string &method, const std::string &url, const Headers &headers,

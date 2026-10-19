@@ -41,7 +41,7 @@ struct Pending {
 };
 
 /// The stores this module opened and JavaScript has not closed, by the number JavaScript names
-/// each by: a library handle is a pointer, which a JavaScript number cannot hold whole. Opens
+/// each by: a library handle is a 64-bit number, which a JavaScript number cannot hold whole. Opens
 /// settle from the library's thread, so it is locked; `ended` is set once the module is gone.
 struct Stores {
   std::mutex mutex;
@@ -345,11 +345,11 @@ void startDownload(void *context, const CemDownloadEffect *effect) noexcept {
   }
 }
 
-/// The core abandoned its one download: the platform stops it, and still answers it.
-void cancelDownload(void *context, const CemCancelEffect *) noexcept {
+/// The core abandoned a download: the platform stops it, and still answers it.
+void cancelDownload(void *context, const CemCancelEffect *effect) noexcept {
   std::shared_ptr<Performing> self = performing(context);
   try {
-    self->platform->abortDownloads(self->handle);
+    self->platform->cancelDownload(self->handle, effect->op);
   } catch (const std::exception &) {
   }
 }

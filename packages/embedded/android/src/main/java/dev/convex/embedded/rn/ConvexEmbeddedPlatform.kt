@@ -173,8 +173,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     Native.settle(token, true, null, open(handle).download(url.text(), op, chunk).toDouble())
   }
 
-  fun abortDownloads(handle: Long) {
-    stores[handle]?.abortDownloads()
+  fun cancelDownload(handle: Long, op: Int) {
+    stores[handle]?.cancelDownload(op)
   }
 
   /**
@@ -282,7 +282,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 
   private class Store(val handle: Long, val files: Files, private val connectivity: ConnectivityManager) {
-    private val downloads: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+    private val downloads = ConcurrentHashMap<Int, Call>()
     val sockets = Sockets()
 
     /**
@@ -376,7 +376,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
      */
     fun download(url: String, op: Int, chunk: Int): Int {
       val call = OkHttpClientProvider.getOkHttpClient().newCall(Request.Builder().url(url).build())
-      downloads.add(call)
+      downloads[op] = call
       try {
         return call.execute().use { response ->
           val source = response.body?.source()
@@ -391,21 +391,18 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
           response.code
         }
       } finally {
-        downloads.remove(call)
+        downloads.remove(op, call)
       }
     }
 
-    /**
-     * Cancels every download in flight: the core abandoned its one transfer, or the store closed.
-     * An upload ends by its answer alone.
-     */
-    fun abortDownloads() {
-      for (call in downloads) call.cancel()
+    /** Cancels the download the core abandoned; its answer still follows. An upload ends by its answer alone. */
+    fun cancelDownload(op: Int) {
+      downloads[op]?.cancel()
     }
 
     fun close() {
       connectivity.unregisterNetworkCallback(reachability)
-      abortDownloads()
+      for (call in downloads.values) call.cancel()
       sockets.closeAll()
       files.clear()
     }

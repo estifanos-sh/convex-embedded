@@ -140,7 +140,7 @@ std::vector<std::string> texts(JNIEnv *env, jobjectArray array) {
 class AndroidPlatform final : public Platform {
   struct Ids {
     jmethodID resolve, icu, opened, closing, socketOpen, socketGone, socketSend, socketClose,
-        exportFile, releaseFile, importBlob, exportBlob, upload, download, abortDownloads, fetch,
+        exportFile, releaseFile, importBlob, exportBlob, upload, download, cancelDownload, fetch,
         memory, hold;
   };
 
@@ -175,7 +175,7 @@ class AndroidPlatform final : public Platform {
     found.exportBlob = method("exportBlob", "(J[BIJJ)V");
     found.upload = method("upload", "(J[B[BIJJ)V");
     found.download = method("download", "(J[BIIJ)V");
-    found.abortDownloads = method("abortDownloads", "(J)V");
+    found.cancelDownload = method("cancelDownload", "(JI)V");
     found.fetch = method("fetch", "([B[B[[B[[B[BJ)V");
     found.memory = method("memory", "()[D");
     found.hold = method("hold", "(Z)V");
@@ -342,10 +342,11 @@ class AndroidPlatform final : public Platform {
     fail(env);
   }
 
-  void abortDownloads(uint64_t handle) override {
+  void cancelDownload(uint64_t handle, uint32_t op) override {
     Scope scope;
     JNIEnv *env = scope.env();
-    env->CallVoidMethod(platform, ids(env).abortDownloads, static_cast<jlong>(handle));
+    env->CallVoidMethod(platform, ids(env).cancelDownload, static_cast<jlong>(handle),
+                        static_cast<jint>(op));
     fail(env);
   }
 
