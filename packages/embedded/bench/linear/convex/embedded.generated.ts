@@ -79,6 +79,11 @@ export const embeddedManifest = {
       placement: "replicated",
       visibility: "public",
     },
+    bound: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "public",
+    },
     edit: {
       kind: "mutation",
       placement: "replicated",
@@ -98,6 +103,16 @@ export const embeddedManifest = {
       kind: "mutation",
       placement: "replicated",
       visibility: "public",
+    },
+    spoil: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "internal",
+    },
+    write: {
+      kind: "mutation",
+      placement: "replicated",
+      visibility: "internal",
     },
   },
   notes: {
@@ -279,7 +294,7 @@ export const embeddedManifest = {
   },
 } as const;
 
-export const moduleGraphHash = "560ae9f0877a23d64fe56ee0df1cddada96e9b2ac7b87ebdd4cb32c22a9c9f4d";
+export const moduleGraphHash = "e6f1cf24cc14143696e426ed2b6f7c097ddc7eec3332924f8f62108bfa8d1191";
 
 export const modules = {
   attachments: () => import("./attachments.js"),
