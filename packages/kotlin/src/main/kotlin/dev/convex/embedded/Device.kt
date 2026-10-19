@@ -3,6 +3,7 @@ package dev.convex.embedded
 import dev.convex.embedded.mobile.Native
 import dev.convex.embedded.mobile.closed
 import dev.convex.embedded.mobile.opened
+import dev.convex.embedded.mobile.Performer
 import dev.convex.embedded.mobile.Settle
 import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CallRequest
@@ -23,7 +24,6 @@ import dev.convex.embedded.wire.Transport
 import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
-import dev.convex.embedded.wire.requestCoreGive
 import dev.convex.embedded.wire.writeInput
 import android.util.Log
 import java.nio.ByteBuffer
@@ -73,16 +73,18 @@ internal interface Watching {
 }
 
 /**
- * A store opened on this device: its core, which runs on a thread the library owns, and the one
- * serial thread of this class's host code, which performs the core's effects and takes every event
- * that reaches it (sockets, transfers, the network, the application's calls). No state of the
- * class is touched from another thread.
+ * A store opened on this device: its core, which runs on a thread the library owns and hands this
+ * class each turn's effects, and the one serial thread of this class's host code, which performs
+ * them and takes every event that reaches it (sockets, transfers, the application's calls). No
+ * state of the class is touched from another thread.
  */
 internal class Device private constructor(
-  val handle: Long,
   private val app: EmbeddedApp,
   val deployment: Deployment?,
 ) : Transport {
+  var handle: Long = 0L
+    private set
+
   val schemaHash: String get() = app.schema.hash
   val moduleGraphHash: String get() = app.moduleGraphHash
 
@@ -91,8 +93,6 @@ internal class Device private constructor(
   val scope = CoroutineScope(SupervisorJob() + host)
 
   private val calls = Calls(this)
-  private var inputs = Writer()
-  private var queued = false
   private var issued = 0L
   private val answers = HashMap<Long, CompletableDeferred<CoreAnswer>>()
   private val watches = HashMap<Long, Watching>()
@@ -140,26 +140,29 @@ internal class Device private constructor(
       }
     }
 
-  /** Queues `input` for the core with every other input of this turn. */
+  /** Queues `input` for the core's next turn. */
   fun give(input: CoreInput) {
     if (state != State.Open) return
-    writeInput(inputs, input)
-    if (queued) return
-    queued = true
-    scope.launch {
-      queued = false
-      val bytes = inputs.finish()
-      inputs = Writer()
-      post(bytes)
+    val out = Writer()
+    writeInput(out, input)
+    val bytes = out.finish()
+    val buffer = ByteBuffer.allocateDirect(bytes.size)
+    buffer.put(bytes)
+    buffer.flip()
+    try {
+      Native.give(handle, buffer, bytes.size)
+    } catch (error: IllegalStateException) {
+      fail(StoreFailure.bridge(error.message ?: "the store failed"))
     }
   }
 
-  private fun post(bytes: ByteArray) {
-    val out = Writer()
-    requestCoreGive(out, bytes)
+  /** Where the core's thread hands each turn's effects: performed in order on this class's thread. */
+  private val performer = Performer { turn ->
+    val reply = ByteArray(turn.remaining())
+    turn.get(reply)
     scope.launch {
       try {
-        Reply.read(call(out.finish())) {}
+        for (effect in effects(reply)) perform(effect)
       } catch (error: Exception) {
         fail(error)
       }
@@ -223,14 +226,6 @@ internal class Device private constructor(
   /** What the core describes of a function: absent for one the pack does not register. */
   fun described(name: String): Described? =
     functions[if (name.endsWith(":default")) name.dropLast(8) else name]
-
-  /** Takes the effects the core released, in order. */
-  private suspend fun serve() {
-    while (state == State.Open) {
-      val reply = calls.core.next() ?: return
-      for (effect in effects(reply)) perform(effect)
-    }
-  }
 
   /** The effects a turn released, behind the byte that says whether more is owed and the instant the core next wakes at. */
   private fun effects(reply: ByteArray): List<CoreEffect> {
@@ -326,18 +321,15 @@ internal class Device private constructor(
     }
     if (!closing) return
     Native.closed(handle)
+    release()
+  }
+
+  private fun release() {
     scope.cancel()
     executor.shutdown()
   }
 
   private suspend fun start() {
-    scope.launch {
-      try {
-        serve()
-      } catch (error: Exception) {
-        fail(error)
-      }
-    }
     calls.setup(app.schema)
     ask { CoreInput.Install(it, app.root) }
     functions = describe(calls.read(listOf(Read.Functions)))
@@ -370,8 +362,13 @@ internal class Device private constructor(
           Native.wireContractId() == Contract.WIRE &&
           Native.storageBindingContractId() == Contract.STORAGE,
       ) { "the native library was not built from this package" }
-      val handle = Native.opened(path, path, UNAUTHENTICATED)
-      val device = Device(handle, app, deployment)
+      val device = Device(app, deployment)
+      try {
+        device.handle = Native.opened(path, path, UNAUTHENTICATED, device.performer)
+      } catch (error: Exception) {
+        device.release()
+        throw error
+      }
       try {
         device.start()
       } catch (error: Exception) {

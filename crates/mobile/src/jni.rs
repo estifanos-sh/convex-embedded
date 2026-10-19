@@ -15,13 +15,13 @@ use jni::{
     Env, EnvUnowned, Outcome,
 };
 
-use binding::Failure;
+use binding::{Failure, Reply};
 
-use host::{Answer, Once, Settled};
+use host::{Answer, Once, Performer, Settled, Turn};
 
 use crate::{
-    close_handle_with, delete_path_with, frame, open_path_with, post_bytes, transfer_append,
-    transfer_chunk, BridgeError,
+    close_handle_with, delete_path_with, frame, give_encoded, open_path_with, post_bytes,
+    transfer_append, transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -56,9 +56,51 @@ fn contract(mut env: EnvUnowned<'_>, id: &str) -> jstring {
     })
 }
 
-// Handles count up from one, so a negative or zero jlong is the unknown handle 0.
-fn store(handle: jlong) -> u64 {
-    u64::try_from(handle).unwrap_or(0)
+/// A store's handle carried in a `jlong` bit for bit: an address, which a tagged pointer can put
+/// past `i64::MAX`.
+const fn store(handle: jlong) -> u64 {
+    u64::from_ne_bytes(handle.to_ne_bytes())
+}
+
+const fn java_handle(handle: u64) -> jlong {
+    i64::from_ne_bytes(handle.to_ne_bytes())
+}
+
+/// The application's performer: every effect of a turn, in the turn's reply, handed to its
+/// `perform(turn)` in a direct buffer on the store's thread, which it attaches once; a failed
+/// reply once the store failed.
+struct Kotlin {
+    vm: jni::JavaVM,
+    target: jni::refs::Global<JObject<'static>>,
+}
+
+impl Kotlin {
+    fn deliver(&self, reply: &[u8]) {
+        self.vm
+            .attach_current_thread(|env| -> jni::errors::Result<()> {
+                let buffer = direct(env, reply)?;
+                env.call_method(
+                    &self.target,
+                    jni_str!("perform"),
+                    jni_sig!("(Ljava/nio/ByteBuffer;)V"),
+                    &[JValue::Object(&buffer)],
+                )?;
+                Ok(())
+            })
+            .ok();
+    }
+}
+
+impl Performer for Kotlin {
+    fn perform(&mut self, turn: Turn) {
+        if let Some(reply) = turn.reply(&mut |_| true) {
+            self.deliver(&reply);
+        }
+    }
+
+    fn failed(&mut self, failure: &Failure) {
+        self.deliver(&Reply::failed(failure));
+    }
 }
 
 /// A settle that calls `settled.settled(handle, error)` of the Java object `target` on whichever
@@ -104,7 +146,8 @@ fn settle_into<T: Send + 'static>(
 }
 
 /// Opens the store at `path` on a core thread of its own and returns at once: that thread calls
-/// `settled.settled(handle, null)`, or `settled.settled(0, error)`, exactly once.
+/// `settled.settled(handle, null)`, or `settled.settled(0, error)`, exactly once. Each turn's
+/// effects reach `performer.perform(turn)` on that thread.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
     mut env: EnvUnowned<'local>,
@@ -112,15 +155,20 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
     path: JString<'local>,
     selector_key: JString<'local>,
     default_identity_key: JString<'local>,
+    performer: JObject<'local>,
     settled: JObject<'local>,
 ) {
     bridge(&mut env, "open", &mut |env| {
-        let settle = settle_into(env, &settled, |handle: u64| {
-            jlong::try_from(handle).map_err(|_| {
-                BridgeError::Protocol("mobile store handle space exhausted".to_owned()).failure()
-            })
-        })
-        .map_err(|error| error.marker())?;
+        let settle = settle_into(env, &settled, |handle: u64| Ok(java_handle(handle)))
+            .map_err(|error| error.marker())?;
+        let performer = Kotlin {
+            vm: env
+                .get_java_vm()
+                .map_err(|error| host_error(format!("no JVM: {error}")).marker())?,
+            target: env
+                .new_global_ref(&performer)
+                .map_err(|error| host_error(format!("no performer reference: {error}")).marker())?,
+        };
         let parsed = (|| {
             let path = java_string(env, &path, "path")?
                 .ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))?;
@@ -131,7 +179,13 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
         })();
         match parsed {
             Ok((path, selector_key, default_identity_key)) => {
-                open_path_with(path, selector_key, default_identity_key, None, settle);
+                open_path_with(
+                    path,
+                    selector_key,
+                    default_identity_key,
+                    Some(Box::new(performer)),
+                    settle,
+                );
             }
             Err(error) => settle.send(Err(error.failure())),
         }
@@ -205,6 +259,24 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_post<'local>(
             })),
         );
         Ok(())
+    });
+}
+
+/// Queues the inputs encoded in the first `len` bytes of the direct buffer `inputs`, each a
+/// `CoreInput` in turn, for the core's next turn.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_give<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    inputs: JByteBuffer<'local>,
+    len: jint,
+) {
+    bridge(&mut env, "give", &mut |env| {
+        let len = usize::try_from(len)
+            .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
+        let bytes = direct_bytes(env, &inputs, Some(len)).map_err(|error| error.marker())?;
+        give_encoded(store(handle), bytes).map_err(|error| error.marker())
     });
 }
 

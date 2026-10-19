@@ -729,6 +729,7 @@ const JNI_SYMBOLS = [
   "open",
   "delete",
   "post",
+  "give",
   "frame",
   "transferChunk",
   "transferAppend",

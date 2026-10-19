@@ -170,7 +170,8 @@ pub unsafe extern "C" fn cem_open_path(
     // SAFETY: the caller's contract above; the table is copied out once and owned from here.
     let performer = unsafe { performer.as_ref() }.map(|table| {
         // SAFETY: as above: `table` is a valid `CemPerformer`, read once.
-        unsafe { std::ptr::from_ref(table).read() }
+        let table: Box<dyn host::Performer> = Box::new(unsafe { std::ptr::from_ref(table).read() });
+        table
     });
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {

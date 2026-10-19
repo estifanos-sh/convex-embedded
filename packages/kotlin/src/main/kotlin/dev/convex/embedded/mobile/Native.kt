@@ -11,6 +11,14 @@ fun interface Settle {
   fun settle(reply: ByteBuffer)
 }
 
+/**
+ * What performs a store's effects: each turn's reply, every effect the core released in order (a
+ * failed reply once the store failed), on the store's own thread, in a direct buffer the JVM owns.
+ */
+fun interface Performer {
+  fun perform(turn: ByteBuffer)
+}
+
 /** Where an open, close or delete answers: once, on a thread the library owns; `error` is null on success. */
 fun interface Settled {
   fun settled(handle: Long, error: String?)
@@ -19,8 +27,8 @@ fun interface Settled {
 /**
  * The library's C ABI through JNI (`crates/mobile/src/jni.rs`): one handle per store, whose core
  * runs on a thread of its own. Every call but `frame`, `transferChunk` and `transferAppend`
- * returns at once and answers through its callback; those three wait on the core's thread and are
- * called from threads that serve nothing else.
+ * returns at once and answers through its callback, or queues its input; those three wait on the
+ * core's thread and are called from threads that serve nothing else.
  */
 object Native {
   init {
@@ -33,14 +41,23 @@ object Native {
 
   external fun storageBindingContractId(): String
 
-  /** Opens the store at `path`; `settled` receives its handle. */
-  external fun open(path: String, selectorKey: String, defaultIdentityKey: String, settled: Settled)
+  /** Opens the store at `path`, its effects reaching `performer`; `settled` receives its handle. */
+  external fun open(
+    path: String,
+    selectorKey: String,
+    defaultIdentityKey: String,
+    performer: Performer,
+    settled: Settled,
+  )
 
   /** Deletes the store at `path`, refused while any store holds it open. */
   external fun delete(path: String, settled: Settled)
 
   /** Posts the first `length` bytes of the direct buffer `request` and answers through `settle`. */
   external fun post(handle: Long, request: ByteBuffer, length: Int, settle: Settle)
+
+  /** Queues the inputs the first `length` bytes of the direct buffer `inputs` encode for the core's next turn. */
+  external fun give(handle: Long, inputs: ByteBuffer, length: Int)
 
   /** Hands the replication driver one frame of `socket`, waiting until it took it; whether it still reads. */
   external fun frame(handle: Long, socket: Long, message: String): Boolean
@@ -67,9 +84,13 @@ private suspend fun settling(start: (Settled) -> Unit): Long =
     }
   }
 
-/** The handle of the store opened at `path`. */
-internal suspend fun Native.opened(path: String, selectorKey: String, defaultIdentityKey: String): Long =
-  settling { open(path, selectorKey, defaultIdentityKey, it) }
+/** The handle of the store opened at `path`, whose effects reach `performer`. */
+internal suspend fun Native.opened(
+  path: String,
+  selectorKey: String,
+  defaultIdentityKey: String,
+  performer: Performer,
+): Long = settling { open(path, selectorKey, defaultIdentityKey, performer, it) }
 
 /** Returns once the store at `handle` has released its files. */
 internal suspend fun Native.closed(handle: Long) {

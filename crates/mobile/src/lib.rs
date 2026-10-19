@@ -91,16 +91,13 @@ pub(crate) fn open_path_with(
     path: String,
     selector_key: Option<String>,
     default_identity_key: Option<String>,
-    performer: Option<CemPerformer>,
+    performer: Option<Box<dyn Performer>>,
     opened: Settled<u64>,
 ) {
     let selector_key = selector_key.unwrap_or_default();
     let identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
     let pipe = Pipe::default();
-    let performer: Box<dyn Performer> = match performer {
-        Some(table) => Box::new(table),
-        None => Box::new(pipe.performer()),
-    };
+    let performer = performer.unwrap_or_else(|| Box::new(pipe.performer()));
     Host::open(
         path,
         selector_key,
@@ -147,6 +144,13 @@ pub(crate) fn frame(handle: u64, socket: u32, message: String) -> BridgeResult<b
 /// Queues `input` for the core of the store `handle` names.
 fn give(handle: u64, input: CoreInput) -> BridgeResult<()> {
     Ok(store(handle)?.host.give(vec![input])?)
+}
+
+/// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, for the core of the store
+/// `handle` names.
+#[cfg(any(target_os = "android", feature = "abi"))]
+pub(crate) fn give_encoded(handle: u64, bytes: &[u8]) -> BridgeResult<()> {
+    Ok(store(handle)?.host.give_encoded(bytes)?)
 }
 
 pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResult<()> {
