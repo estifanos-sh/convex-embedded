@@ -228,25 +228,30 @@ impl Data {
         fields.push(("_id", Held::Id));
         fields.push(("_creationTime", Held::Time));
         fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
-        let mut out = Writer::with_capacity(size + id.len());
-        out.byte(Tag::OBJECT);
-        out.count(fields.len());
-        for (name, held) in fields {
-            out.str(name);
-            match held {
-                Held::Stored(value) => out.raw(value),
-                Held::Set(value) => value.write(&mut out),
-                Held::Id => {
-                    if let Some(minted) = Minted::decode(id) {
-                        minted.write(&mut out);
-                    } else {
-                        out.byte(Tag::STRING);
-                        out.str(id);
+        let write = |out: &mut Writer| {
+            out.byte(Tag::OBJECT);
+            out.count(fields.len());
+            for (name, held) in &fields {
+                out.str(name);
+                match held {
+                    Held::Stored(value) => out.raw(value),
+                    Held::Set(value) => value.write(out),
+                    Held::Id => {
+                        if let Some(minted) = Minted::decode(id) {
+                            minted.write(out);
+                        } else {
+                            out.byte(Tag::STRING);
+                            out.str(id);
+                        }
                     }
+                    Held::Time => Value::Float64(creation_time).write(out),
                 }
-                Held::Time => Value::Float64(creation_time).write(&mut out),
             }
-        }
+        };
+        let mut measured = Writer::measure();
+        write(&mut measured);
+        let mut out = Writer::with_capacity(measured.size());
+        write(&mut out);
         Ok((out.finish(), size))
     }
 

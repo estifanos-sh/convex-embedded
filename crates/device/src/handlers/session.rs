@@ -470,25 +470,32 @@ impl<'a, 'e> Session<'a, 'e> {
     /// `db.get`'s answer, encoded: `{ row, unbuilt }`, the row and what `hand` says of it. A
     /// mutation's row is written as the store read it, never built.
     fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
-        let mut out = Writer::new();
-        out.byte(Tag::OBJECT);
-        out.count(2);
-        out.str("row");
         let mut handed = Buffer::default();
-        match self.locate(argument)? {
-            Located::Row(def, local) if self.state.mutation => match self.written(&def, &local)? {
-                Some(row) => out.raw(&row),
-                None => out.byte(Tag::NULL),
-            },
+        let row = match self.locate(argument)? {
+            Located::Row(def, local) if self.state.mutation => self
+                .written(&def, &local)?
+                .map_or(Cow::Borrowed(&[Tag::NULL][..]), Cow::Owned),
             Located::Row(def, local) => {
-                handed.row(&self.row_of(&def, &local)?.encode());
+                let row = self.row_of(&def, &local)?.encode();
+                let end = row.len();
+                handed.replace(row, vec![end]);
                 self.hand(&def, &mut handed)?;
-                out.raw(handed.last().unwrap_or_default());
+                Cow::Borrowed(handed.last().unwrap_or_default())
             }
-            Located::Answered(value) => value.write(&mut out),
-        }
-        out.str("unbuilt");
-        handed.write_unbuilt(&mut out);
+            Located::Answered(value) => Cow::Owned(value.encode()),
+        };
+        let write = |out: &mut Writer| {
+            out.byte(Tag::OBJECT);
+            out.count(2);
+            out.str("row");
+            out.raw(&row);
+            out.str("unbuilt");
+            handed.write_unbuilt(out);
+        };
+        let mut measured = Writer::measure();
+        write(&mut measured);
+        let mut out = Writer::with_capacity(measured.size());
+        write(&mut out);
         Ok(out.finish())
     }
 
