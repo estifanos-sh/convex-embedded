@@ -1,19 +1,21 @@
-//! The device's query executor: one call walks a plan's index range, lays a mutation's staged rows
-//! over the store's, counts each row as the index yields it (`maximumRowsRead`, `maximumBytesRead`
+//! The device's query executor: one call walks a plan's index range, lays the open run's staged
+//! rows over the store's, counts each row as the index yields it (`maximumRowsRead`, `maximumBytesRead`
 //! and the transaction's read limits, before any filter, as convex-backend's `index_range.rs`
 //! `start_next` counts), evaluates Convex's filter expression on it, and hands on only the rows
 //! every filter passes. A rejected row never leaves the store.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
-
-use rustc_hash::FxHashSet;
+use std::collections::btree_map;
+use std::ops::Bound as Edge;
 
 use super::documents::{doc_scan, doc_scan_run, reading, TableRuntime};
+use super::run::{no_run, Ordered, Run};
 use super::{Arc, ColValue, StorageError, Txn, DEFAULT_READ_PAGE, READ_CAP};
 use crate::data::{Data, Fields, Records};
 use crate::keyspace::documents::Found;
 use crate::query::Filters;
-use crate::types::{Order, Page, Plan, PlanAnswer};
+use crate::types::{Bound, Order, Page, Plan, PlanAnswer, StagedRow};
 
 /// The collaborative fields a read renders: those its filters read, as a filter reads them,
 /// waiting on one the device has not caught up on; besides them, those the run builds, for the
@@ -109,12 +111,136 @@ enum Next {
 struct Reading<'r> {
     runtime: &'r TableRuntime,
     rendering: &'r Rendering,
-    shadowed: &'r FxHashSet<&'r str>,
+    /// The open run a read of its handler lays over the store's rows, and the buffer its row
+    /// lookups key into.
+    run: Option<(&'r Run, &'r RefCell<String>)>,
     replicated: bool,
 }
 
-/// Where a row the walk reads stands: a staged row by its index, or a store row by its chunk and
-/// its place in it, which a page splitting at its middle row reads the key of once the walk ends.
+impl Reading<'_> {
+    /// Whether the open run wrote or deleted the store's row `id`, which the walk passes over.
+    fn shadowed(&self, id: &str) -> bool {
+        self.run.is_some_and(|(run, probe)| {
+            run.stands_in(&mut probe.borrow_mut(), &self.runtime.def.name, id)
+        })
+    }
+}
+
+/// A staged row's key in an order, one key a column.
+type Key = Vec<Vec<u8>>;
+
+/// The edges of the keys of an order a read walks: inside its bounds, over the first of the
+/// order's columns, and past `after` in its direction; `None` when no key lies between them.
+fn span(
+    bounds: &[Bound],
+    after: Option<&[ColValue]>,
+    order: Order,
+) -> Option<(Edge<Key>, Edge<Key>)> {
+    let mut prefix: Key = Vec::new();
+    let (mut low, mut high) = (Edge::Unbounded, Edge::Unbounded);
+    // A key past every key holding `value` in its column, and below every key past `value`.
+    let beyond = |prefix: &[Vec<u8>], value: &ColValue| {
+        let mut key = prefix.to_vec();
+        let mut column = value.encode_key();
+        column.push(0);
+        key.push(column);
+        key
+    };
+    for bound in bounds {
+        match bound {
+            Bound::Eq { value } => prefix.push(value.encode_key()),
+            Bound::Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            } => {
+                if let Some(lower) = lower {
+                    low = Edge::Included(if *lower_inclusive {
+                        let mut key = prefix.clone();
+                        key.push(lower.encode_key());
+                        key
+                    } else {
+                        beyond(&prefix, lower)
+                    });
+                }
+                if let Some(upper) = upper {
+                    high = Edge::Excluded(if *upper_inclusive {
+                        beyond(&prefix, upper)
+                    } else {
+                        let mut key = prefix.clone();
+                        key.push(upper.encode_key());
+                        key
+                    });
+                }
+            }
+        }
+    }
+    if let (Edge::Unbounded, false) = (&low, prefix.is_empty()) {
+        low = Edge::Included(prefix.clone());
+    }
+    if let (Edge::Unbounded, Some((last, before))) = (&high, prefix.split_last()) {
+        let mut key = before.to_vec();
+        let mut column = last.clone();
+        column.push(0);
+        key.push(column);
+        high = Edge::Excluded(key);
+    }
+    if let Some(after) = after {
+        let after: Key = after.iter().map(ColValue::encode_key).collect();
+        match order {
+            Order::Asc => {
+                if !matches!(&low, Edge::Included(key) | Edge::Excluded(key) if *key > after) {
+                    low = Edge::Excluded(after);
+                }
+            }
+            Order::Desc => {
+                if !matches!(&high, Edge::Excluded(key) if *key <= after) {
+                    high = Edge::Excluded(after);
+                }
+            }
+        }
+    }
+    if let (Edge::Included(low) | Edge::Excluded(low), Edge::Excluded(high)) = (&low, &high) {
+        if low >= high {
+            return None;
+        }
+    }
+    Some((low, high))
+}
+
+/// The rows the open run staged of a read's table, in the read's order, inside its range and past
+/// where it resumes, looked at one at a time.
+struct Staging<'r> {
+    run: &'r Run,
+    order: &'r Ordered,
+    rows: btree_map::Range<'r, Key, usize>,
+    descending: bool,
+    /// The next row's key and its place in the run, once looked at.
+    next: Option<(Vec<ColValue>, usize)>,
+}
+
+impl Staging<'_> {
+    /// The next row's key, looked at.
+    fn peek(&mut self) -> Result<Option<&[ColValue]>, StorageError> {
+        if self.next.is_none() {
+            let entry = if self.descending {
+                self.rows.next_back()
+            } else {
+                self.rows.next()
+            };
+            if let Some((_, &index)) = entry {
+                if let Some((id, creation_time, data)) = self.run.staged(index) {
+                    self.next = Some((self.order.key(id, creation_time, data)?, index));
+                }
+            }
+        }
+        Ok(self.next.as_ref().map(|(key, _)| key.as_slice()))
+    }
+}
+
+/// Where a row the walk reads stands: a staged row by its place among those it read, or a store
+/// row by its chunk and its place in it, which a page splitting at its middle row reads the key of once the walk ends.
 #[derive(Clone, Copy)]
 enum Place {
     Staged(usize),
@@ -124,6 +250,9 @@ enum Place {
 /// The walk's running tally.
 struct Walk<'p> {
     plan: &'p Plan,
+    staging: Option<Staging<'p>>,
+    /// The key of each staged row the walk read, in order.
+    staged: Vec<Vec<ColValue>>,
     filters: Filters<'p>,
     answer: PlanAnswer,
     rows: Records,
@@ -145,9 +274,11 @@ struct Walk<'p> {
 }
 
 impl<'p> Walk<'p> {
-    fn new(plan: &'p Plan) -> Self {
+    fn new(plan: &'p Plan, staging: Option<Staging<'p>>) -> Self {
         Self {
             plan,
+            staging,
+            staged: Vec::new(),
             filters: Filters::new(&plan.filters, &plan.declared),
             answer: PlanAnswer::default(),
             rows: Records::default(),
@@ -165,8 +296,16 @@ impl<'p> Walk<'p> {
 
     /// Whether a row's key decides anything: the walk compares it with its end, or with the
     /// staged rows still ahead. A key nothing compares is never built.
-    fn compares(&self) -> bool {
-        self.plan.end.is_some() || self.answer.staged < self.plan.staged.len()
+    fn compares(&mut self) -> Result<bool, StorageError> {
+        Ok(self.plan.end.is_some() || self.ahead()?.is_some())
+    }
+
+    /// The key of the next staged row ahead of the walk.
+    fn ahead(&mut self) -> Result<Option<&[ColValue]>, StorageError> {
+        match &mut self.staging {
+            Some(staging) => staging.peek(),
+            None => Ok(None),
+        }
     }
 
     /// Whether the page's limits stop it before another row.
@@ -252,27 +391,41 @@ impl<'p> Walk<'p> {
 
     /// Visits the next staged row.
     fn staged(&mut self) -> Result<Next, StorageError> {
-        let plan = self.plan;
-        let at = self.answer.staged;
-        let Some(row) = plan.staged.get(at) else {
+        let Some(staging) = &mut self.staging else {
+            return Ok(Next::Go);
+        };
+        staging.peek()?;
+        let run = staging.run;
+        let Some((key, index)) = staging.next.take() else {
+            return Ok(Next::Go);
+        };
+        let Some((id, creation_time, fields)) = run.staged(index) else {
             return Ok(Next::Go);
         };
         let read = self.answer.read;
-        self.at = Place::Staged(at);
+        self.at = Place::Staged(self.staged.len());
         let next = self.visit(
-            Some(&row.key),
-            &row.id,
-            row.creation_time,
-            row.fields.size(),
-            Some(&row.fields),
+            Some(&key),
+            id,
+            creation_time,
+            fields.size(),
+            Some(fields),
             |walk| {
+                walk.answer.staged.push(StagedRow {
+                    id: id.to_owned(),
+                    creation_time,
+                    fields: fields.clone(),
+                    key: key.clone(),
+                });
                 walk.answer
                     .order
-                    .push(u32::try_from(at + 1).unwrap_or(u32::MAX));
+                    .push(u32::try_from(walk.answer.staged.len()).unwrap_or(u32::MAX));
             },
         )?;
         if self.answer.read > read {
-            self.answer.staged = at + 1;
+            self.staged.push(key);
+        } else if let Some(staging) = &mut self.staging {
+            staging.next = Some((key, index));
         }
         Ok(next)
     }
@@ -280,8 +433,9 @@ impl<'p> Walk<'p> {
     /// Visits every staged row before `key` in walk order; `key` is the row's whenever a staged
     /// row is ahead.
     fn staged_before(&mut self, key: Option<&[ColValue]>) -> Result<Next, StorageError> {
-        while let Some(row) = self.plan.staged.get(self.answer.staged) {
-            if key.is_none_or(|key| compare_keys(&row.key, key, self.plan.order).is_ge()) {
+        let order = self.plan.order;
+        while let Some(next) = self.ahead()? {
+            if key.is_none_or(|key| compare_keys(next, key, order).is_ge()) {
                 break;
             }
             if let Next::Stop = self.staged()? {
@@ -305,18 +459,38 @@ impl Txn<'_> {
         )?;
         scan.budget = lsm::STEP;
         let rendering = Rendering::new(&runtime.def, plan);
-        let shadowed: FxHashSet<&str> = plan.shadowed.iter().map(String::as_str).collect();
+        // The run is held for the whole read: nothing the walk reaches takes it again.
+        let mut held = plan.run.as_ref().map(|_| self.store().run.lock());
+        let run = match (&plan.run, held.as_deref_mut()) {
+            (Some(fields), Some(Some(run))) => Some((run.ordered(&plan.table, fields)?, &*run)),
+            (Some(_), _) => return Err(no_run()),
+            (None, _) => None,
+        };
+        let probe = RefCell::new(String::new());
         let reading = Reading {
             runtime: &runtime,
             rendering: &rendering,
-            shadowed: &shadowed,
+            run: run.map(|(_, run)| (run, &probe)),
             replicated: runtime.def.placement == crate::types::TablePlacement::Replicated,
         };
-        let mut walk = Walk::new(plan);
-        let mut chunk = plan
-            .take
-            .saturating_add(shadowed.len())
-            .clamp(1, DEFAULT_READ_PAGE);
+        let staging = match run {
+            Some((at, run)) => match (
+                run.order(at),
+                span(bounds, plan.after.as_deref(), plan.order),
+            ) {
+                (Some(order), Some(edges)) => Some(Staging {
+                    run,
+                    order,
+                    rows: order.rows.range(edges),
+                    descending: plan.order == Order::Desc,
+                    next: None,
+                }),
+                _ => None,
+            },
+            None => None,
+        };
+        let mut walk = Walk::new(plan, staging);
+        let mut chunk = plan.take.clamp(1, DEFAULT_READ_PAGE);
         // What each chunk found, without its bodies, kept for the keys the answer names.
         let mut kept: Vec<Found> = Vec::new();
         loop {
@@ -339,7 +513,7 @@ impl Txn<'_> {
                 break;
             }
             if !more {
-                while walk.answer.staged < plan.staged.len() {
+                while walk.ahead()?.is_some() {
                     if let Next::Stop = walk.staged()? {
                         break;
                     }
@@ -371,10 +545,7 @@ impl Txn<'_> {
         place: usize,
     ) -> Result<(Found, bool), StorageError> {
         let Reading {
-            runtime,
-            rendering,
-            shadowed,
-            ..
+            runtime, rendering, ..
         } = *reading;
         let data = &runtime.layout.data;
         let filtered = !walk.plan.filters.is_empty();
@@ -391,7 +562,7 @@ impl Txn<'_> {
                 chunk + 1,
                 chunk,
                 &mut |found, index, stored| {
-                    let picked = if filtered && !shadowed.contains(found.id(&found.hits[index])) {
+                    let picked = if filtered && !reading.shadowed(found.id(&found.hits[index])) {
                         Some(data.pick(stored, &read)?)
                     } else {
                         None
@@ -415,7 +586,7 @@ impl Txn<'_> {
             chunk + 1,
             chunk,
             &mut |found, index, bytes| {
-                if !shadowed.contains(found.id(&found.hits[index])) {
+                if !reading.shadowed(found.id(&found.hits[index])) {
                     stored.push((index, bytes.to_vec()));
                 }
                 Ok(true)
@@ -477,18 +648,21 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let Reading {
             runtime,
-            shadowed,
             replicated,
             ..
         } = *reading;
         let data = &runtime.layout.data;
         let hit = &found.hits[index];
         let id = found.id(hit);
-        let key = walk.compares().then(|| found.columns(hit)).transpose()?;
+        let key = if walk.compares()? {
+            Some(found.columns(hit)?)
+        } else {
+            None
+        };
         if let Next::Stop = walk.staged_before(key.as_deref())? {
             return Ok(true);
         }
-        if shadowed.contains(id) {
+        if reading.shadowed(id) {
             walk.after_at = Some(index);
             return Ok(false);
         }
@@ -555,6 +729,7 @@ impl Txn<'_> {
     ) -> Result<PlanAnswer, StorageError> {
         let Walk {
             plan,
+            staged,
             filters,
             mut answer,
             rows,
@@ -569,7 +744,7 @@ impl Txn<'_> {
         // The key of the row at `place`, which the walk read.
         let key = |place: Place| -> Result<Option<Vec<ColValue>>, StorageError> {
             match place {
-                Place::Staged(at) => Ok(plan.staged.get(at).map(|row| row.key.clone())),
+                Place::Staged(at) => Ok(staged.get(at).cloned()),
                 Place::Store(chunk, at) => kept
                     .get(chunk)
                     .and_then(|found| Some((found, found.hits.get(at)?)))
@@ -598,7 +773,14 @@ impl Txn<'_> {
                     .flatten();
             }
         }
-        answer.after = after;
+        // The walk stands past the last staged row it read when that row lies past its store's.
+        answer.after = match (after, staged.last()) {
+            (Some(after), Some(read)) if compare_keys(&after, read, plan.order).is_ge() => {
+                Some(after)
+            }
+            (_, Some(read)) => Some(read.clone()),
+            (after, None) => after,
+        };
         answer.disclosed = filters.disclosed();
         let held: Vec<&str> = ids
             .iter()

@@ -315,7 +315,10 @@ export class Capture implements HostedWriter {
           ...Capture.#sync(this.#syncs.get(key)),
         });
       }
-      return this.disclosure?.watch(table, materialized, watched) ?? materialized;
+      if (this.disclosure === undefined) return materialized;
+      const handed = { ...materialized };
+      this.disclosure.watch(table, [handed], watched);
+      return handed;
     });
   }
 

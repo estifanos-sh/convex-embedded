@@ -30,12 +30,11 @@ impl Unencodable {
     }
 }
 
-/// The buffers a build keeps between values: one stack of the values and keys every open array
-/// and object holds, innermost last, which `JS_NewArrayFrom` and `JS_NewObjectFrom` take whole.
+/// The buffers a build keeps between values: one stack of the values every open array holds,
+/// innermost last, which `JS_NewArrayFrom` takes whole.
 #[derive(Default)]
 pub(crate) struct Builder {
     values: Vec<JSValue>,
-    keys: Vec<JSAtom>,
     text: String,
 }
 
@@ -115,13 +114,13 @@ impl Builder {
             match self.value(ctx, input, placeholder, depth + 1) {
                 Ok(item) => self.values.push(item),
                 Err(refusal) => {
-                    self.unwind(ctx, base, self.keys.len());
+                    self.unwind(ctx, base);
                     return Err(refusal);
                 }
             }
         }
         let Ok(count) = c_int::try_from(count) else {
-            self.unwind(ctx, base, self.keys.len());
+            self.unwind(ctx, base);
             return Err(input.refusal_at(at, "an array QuickJS can hold"));
         };
         // SAFETY: the values from `base` are `count` values this build owns, which
@@ -131,6 +130,8 @@ impl Builder {
         Ok(array)
     }
 
+    /// An object, each field defined on it as it is built: a define adds an own property, as
+    /// `JSON.parse` does, where a set would reach a setter on `Object.prototype` (`__proto__`).
     fn object(
         &mut self,
         ctx: *mut JSContext,
@@ -138,60 +139,65 @@ impl Builder {
         placeholder: JSValue,
         depth: usize,
     ) -> Result<JSValue, Refusal> {
-        let at = input.at();
         let count = input.count()?;
-        let base = (self.values.len(), self.keys.len());
-        for _ in 0..count {
-            let field = input.text().and_then(|name| {
-                // SAFETY: `name` is live UTF-8 text of `len` bytes, which QuickJS interns.
-                let key = unsafe { sys::JS_NewAtomLen(ctx, name.as_ptr().cast(), name.len()) };
-                if key == 0 {
-                    return Err(input.refusal_at(at, "a key QuickJS could allocate"));
-                }
-                self.keys.push(key);
-                self.value(ctx, input, placeholder, depth + 1)
-            });
-            match field {
-                Ok(value) => self.values.push(value),
-                Err(refusal) => {
-                    self.unwind(ctx, base.0, base.1);
-                    return Err(refusal);
-                }
-            }
+        // SAFETY: `ctx` is the engine's live context; the result is checked by the caller.
+        let object = unsafe { sys::JS_NewObject(ctx) };
+        if object.is_exception() {
+            return Ok(object);
         }
-        let Ok(count) = c_int::try_from(count) else {
-            self.unwind(ctx, base.0, base.1);
-            return Err(input.refusal_at(at, "an object QuickJS can hold"));
-        };
-        // SAFETY: from their bases, `count` keys and `count` values this build owns; the object
-        // takes the values whether it succeeds or not, and the keys stay ours to free.
-        let object = unsafe {
-            sys::JS_NewObjectFrom(
-                ctx,
-                count,
-                self.keys[base.1..].as_ptr(),
-                self.values[base.0..].as_ptr(),
-            )
-        };
-        self.values.truncate(base.0);
-        for key in self.keys.drain(base.1..) {
-            // SAFETY: each key is an atom this build created.
-            unsafe { sys::JS_FreeAtom(ctx, key) };
+        for _ in 0..count {
+            if let Err(refusal) = self.field(ctx, input, placeholder, depth, object) {
+                // SAFETY: the object this build created, with the fields defined on it so far.
+                unsafe { sys::JS_FreeValue(ctx, object) };
+                return Err(refusal);
+            }
         }
         Ok(object)
     }
 
-    /// Frees what a refused array or object had built above its bases.
+    fn field(
+        &mut self,
+        ctx: *mut JSContext,
+        input: &mut Reader<'_>,
+        placeholder: JSValue,
+        depth: usize,
+        object: JSValue,
+    ) -> Result<(), Refusal> {
+        let at = input.at();
+        let name = input.text()?;
+        // SAFETY: `name` is live UTF-8 text of `len` bytes, which QuickJS interns.
+        let key = unsafe { sys::JS_NewAtomLen(ctx, name.as_ptr().cast(), name.len()) };
+        if key == 0 {
+            return Err(input.refusal_at(at, "a key QuickJS could allocate"));
+        }
+        let defined = self.value(ctx, input, placeholder, depth + 1).map(|value| {
+            // SAFETY: `object` is a live object this build created; the define takes `value`
+            // whether it succeeds or not.
+            unsafe {
+                sys::JS_DefinePropertyValue(
+                    ctx,
+                    object,
+                    key,
+                    value,
+                    sys::JS_PROP_CONFIGURABLE_WRITABLE_ENUMERABLE,
+                )
+            }
+        });
+        // SAFETY: the atom this field created.
+        unsafe { sys::JS_FreeAtom(ctx, key) };
+        if defined? < 0 {
+            return Err(input.refusal_at(at, "a field QuickJS could define"));
+        }
+        Ok(())
+    }
+
+    /// Frees what a refused array had built above its base.
     #[cold]
     #[inline(never)]
-    fn unwind(&mut self, ctx: *mut JSContext, values: usize, keys: usize) {
+    fn unwind(&mut self, ctx: *mut JSContext, values: usize) {
         for value in self.values.drain(values..) {
             // SAFETY: each is a value this build created and still owns.
             unsafe { sys::JS_FreeValue(ctx, value) };
-        }
-        for key in self.keys.drain(keys..) {
-            // SAFETY: each is an atom this build created.
-            unsafe { sys::JS_FreeAtom(ctx, key) };
         }
     }
 }

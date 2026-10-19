@@ -37,7 +37,7 @@ fn decoded_time() -> StorageError {
 
 #[cold]
 #[inline(never)]
-fn unindexable() -> StorageError {
+pub(crate) fn unindexable() -> StorageError {
     StorageError::InvalidArgument(
         "indexed column value is not supported: bytes, an array or an object".to_owned(),
     )

@@ -14,7 +14,7 @@ doctest = false
 [features]
 # The counting allocator and its exports, for `scripts/build.ts wasm --heap` and
 # `scripts/build.ts native --heap`; never packed.
-heap = ["dep:heap"]
+heap = ["dep:heap", "device/heap"]
 
 [dependencies]
 binding = { workspace = true }

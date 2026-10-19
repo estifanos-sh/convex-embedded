@@ -9,6 +9,9 @@
 //! - `drain` (audit 1): one push window (`batch` of 256 and its `send`) with `n` records pending.
 //! - `page` (2): a 32-entry feed page of another writer's entries with `n` records pending.
 //! - `refusal` (3): one record refused with `n` records pending, and on a text `n` long.
+//! - `staged` (8, 9): a mutation's write and then its read of one table, once it staged `n` rows
+//!   there and read them in that order before: rows it inserted read by position
+//!   (`order("desc").first()`), stored rows it patched read by one key (`withIndex` `eq`, `first`).
 //! - `place` (10): where a pending record writes a field, with `n` records pending.
 //! - `fields` (14): one mutation writing `n` fields (each as it holds it, so the record stays
 //!   within its command bound), a field's share.
@@ -19,8 +22,13 @@
 
 use std::path::Path;
 
-use storage::{EmbeddedStore, Field, FieldAt, FileStoreInput, StorageError, Value};
+use storage::{
+    Bound, Budget, ColValue, ColumnDef, EmbeddedStore, Field, FieldAt, FileStoreInput, IndexDef,
+    Order, Plan, RunEffects, RunFinish, RunRoom, RunStart, RunWrite, StorageError, StoreSchema,
+    TableDef, TablePlacement, Value,
+};
 use storage::{ScheduledFunctionKind, ScheduledJob, ScheduledState, UploadLeaseWrite, UploadPlace};
+use value::Object;
 
 use super::deployment::{Deployment, Intent};
 use super::device::{schema, Device};
@@ -143,6 +151,174 @@ fn written(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (usage, wrote) = HEAP.measure(|| device.store.fields().author(counter, "m", &values));
     wrote?;
     Ok(usage.blocks / u64::try_from(n).unwrap_or(1).max(1))
+}
+
+const ITEMS: &str = "items";
+
+const ROOM: RunRoom = RunRoom {
+    read: usize::MAX,
+    written: usize::MAX,
+};
+
+/// What a mutation staged before its write and read.
+#[derive(Clone, Copy)]
+enum Staged {
+    Inserts,
+    Patches,
+}
+
+/// A device table of rows each holding a `rank`, which `by_rank` orders.
+fn items() -> StoreSchema {
+    StoreSchema {
+        hash: "0".repeat(64),
+        tables: vec![TableDef {
+            name: ITEMS.to_owned(),
+            placement: TablePlacement::Device,
+            columns: vec![ColumnDef {
+                name: "rank".to_owned(),
+                field: Some("rank".to_owned()),
+            }],
+            merge_fields: Vec::new(),
+            document: None,
+            indexes: vec![IndexDef {
+                name: "by_rank".to_owned(),
+                fields: vec!["rank".to_owned()],
+                columns: None,
+            }],
+            search_indexes: Vec::new(),
+        }],
+    }
+}
+
+fn item(at: usize) -> String {
+    format!("{ITEMS}|{at:032x}")
+}
+
+fn number(at: usize) -> Value {
+    Value::Float64(f64::from(u32::try_from(at).unwrap_or(u32::MAX)))
+}
+
+fn stage(
+    store: &EmbeddedStore,
+    write: &RunWrite,
+    field: &str,
+    at: usize,
+) -> Result<(), StorageError> {
+    let mut row = Object::new();
+    row.insert(field, number(at));
+    store
+        .run()
+        .write(write, ROOM, &Value::Object(row).encode())?;
+    Ok(())
+}
+
+fn insert(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
+    let write = RunWrite::Insert {
+        table: ITEMS.to_owned(),
+        id: item(at),
+        root: true,
+    };
+    stage(store, &write, "rank", at)
+}
+
+fn patch(store: &EmbeddedStore, at: usize) -> Result<(), StorageError> {
+    let write = RunWrite::Patch {
+        table: ITEMS.to_owned(),
+        id: item(at),
+        unset: Vec::new(),
+        time: None,
+        root: true,
+    };
+    stage(store, &write, "value", at)
+}
+
+fn start(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.run().start(RunStart {
+        device: true,
+        args: None,
+        call: None,
+        push: None,
+    })?;
+    Ok(())
+}
+
+/// The mutation's read of one row: the last by position, or the row of one key.
+fn read(store: &EmbeddedStore, staged: Staged, n: usize) -> Result<(), StorageError> {
+    let (index, bounds, order, fields) = match staged {
+        Staged::Inserts => (None, None, Order::Desc, vec!["_creationTime", "_id"]),
+        Staged::Patches => (
+            Some("by_rank".to_owned()),
+            Some(vec![Bound::Eq {
+                value: ColValue::Real(f64::from(u32::try_from(n / 2).unwrap_or(u32::MAX))),
+            }]),
+            Order::Asc,
+            vec!["rank", "_creationTime", "_id"],
+        ),
+    };
+    store.doc().plan().read(&Plan {
+        table: ITEMS.to_owned(),
+        index,
+        bounds,
+        order,
+        after: None,
+        merge: None,
+        filters: Vec::new(),
+        declared: Vec::new(),
+        run: Some(fields.into_iter().map(str::to_owned).collect()),
+        take: 1,
+        page: None,
+        end: None,
+        budget: Budget::default(),
+        hosted: 0,
+    })?;
+    Ok(())
+}
+
+fn staged(dir: &Path, staged: Staged, n: usize) -> Result<u64, StorageError> {
+    let label = match staged {
+        Staged::Inserts => "inserts",
+        Staged::Patches => "patches",
+    };
+    let inputs = crate::inputs::Inputs::open()?;
+    let store = EmbeddedStore::open(
+        &fresh(dir, &format!("scale-staged-{label}-{n}")),
+        "selector",
+        "identity",
+        inputs.entropy,
+        inputs.now,
+    )?;
+    store.setup(&items())?;
+    if let Staged::Patches = staged {
+        start(&store)?;
+        for at in 0..n {
+            insert(&store, at)?;
+        }
+        store.run().finish(RunFinish::Returned {
+            result: None,
+            commit_ts: false,
+            effects: RunEffects::default(),
+            changes: false,
+        })?;
+    }
+    start(&store)?;
+    let write = |at: usize| match staged {
+        Staged::Inserts => insert(&store, at),
+        Staged::Patches => patch(&store, at),
+    };
+    for at in 0..n {
+        write(at)?;
+    }
+    read(&store, staged, n)?;
+    let (usage, ran) = HEAP.measure(|| {
+        write(match staged {
+            Staged::Inserts => n,
+            Staged::Patches => n / 2,
+        })?;
+        read(&store, staged, n)
+    });
+    ran?;
+    store.run().finish(RunFinish::Threw { error: None })?;
+    Ok(usage.blocks)
 }
 
 fn job(at: usize) -> ScheduledJob {
@@ -290,6 +466,19 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         refusal(dir, 1_000, 200)?,
         refusal(dir, 10_000, 200)?,
     );
+    for (item, shape, name) in [
+        (9, Staged::Inserts, "staged inserts"),
+        (8, Staged::Patches, "staged patches"),
+    ] {
+        flat &= report(
+            item,
+            name,
+            "allocations a write and read",
+            1_000,
+            staged(dir, shape, 1_000)?,
+            staged(dir, shape, 10_000)?,
+        );
+    }
     flat &= report(
         10,
         "place",

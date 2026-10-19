@@ -109,6 +109,43 @@ impl Value {
         Ok(input.since(start))
     }
 
+    /// Whether the value `bytes` encode holds a pending commit timestamp, read off the encoding
+    /// without building it.
+    pub fn pending(bytes: &[u8]) -> Result<bool, Refusal> {
+        let mut input = Reader::new(bytes);
+        if Self::pends(&mut input, 0)? {
+            return Ok(true);
+        }
+        input.finish()?;
+        Ok(false)
+    }
+
+    fn pends(input: &mut Reader<'_>, depth: usize) -> Result<bool, Refusal> {
+        let start = input.at();
+        let named = match input.clone().byte()? {
+            Tag::COMMIT_TS => return Ok(true),
+            Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
+                return Err(input.refusal_at(start, "a value nested within the depth limit"));
+            }
+            Tag::ARRAY => false,
+            Tag::OBJECT => true,
+            _ => {
+                Self::skip(input)?;
+                return Ok(false);
+            }
+        };
+        input.byte()?;
+        for _ in 0..input.count()? {
+            if named {
+                input.slice()?;
+            }
+            if Self::pends(input, depth + 1)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The value `bytes` encode with every pending commit timestamp in it written as `timestamp`,
     /// copied off the encoding without building it.
     pub fn resolve(bytes: &[u8], timestamp: i64) -> Result<Vec<u8>, Refusal> {

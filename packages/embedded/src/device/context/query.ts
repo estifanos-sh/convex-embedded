@@ -14,9 +14,11 @@ import { Op, type Port } from "./port";
 
 /**
  * A query as Convex's `QueryInitializerImpl` and `QueryImpl` run it (`convex/server/impl/
- * query_impl.ts`, convex 1.47, Apache-2.0), with their texts and their one-use chaining: `collect`,
- * `take`, `first` and `unique` read a row a port call, each awaited, as Convex reads a row a
- * `queryStreamNext`; `paginate` reads a page in one.
+ * query_impl.ts`, convex 1.47, Apache-2.0), with their texts and their one-use chaining. A port
+ * call answers every row the core has read for the stream, a chunk that doubles as an iteration
+ * asks past it, and `collect`, `take`, `first` and `unique` ask for the rest at once, as Convex's
+ * own executor reads ahead of its `queryStreamNext`: a row costs no crossing of its own, and the
+ * rows a call answered are disclosed together. `paginate` reads a page in one.
  */
 
 const MAX_QUERY_OPERATORS = 256;
@@ -39,9 +41,19 @@ interface Serialized {
   operators: Operator[];
 }
 
+/** A stream being read: the rows its last port call answered, how far the handler took them. */
+interface Executing {
+  readonly kind: "executing";
+  readonly stream: unknown;
+  rows: readonly unknown[];
+  at: number;
+  /** Whether the core answered the stream's last rows, and closed it. */
+  ended: boolean;
+}
+
 type QueryState =
   | { kind: "preparing"; query: Serialized }
-  | { kind: "executing"; stream: unknown }
+  | Executing
   | { kind: "closed" }
   | { kind: "consumed" };
 
@@ -187,13 +199,16 @@ export class Query implements AsyncIterableIterator<unknown> {
     if (this.state.kind === "closed" || this.state.kind === "consumed") {
       closed(this.state.kind);
     }
-    const stream = this.state.kind === "preparing" ? this.start() : this.state.stream;
-    const answer = record(await this.port.read(Op.next, { stream }));
-    const done = answer?.done === true;
-    if (done) this.close();
-    if (done) return { done: true, value: undefined };
-    const value = answer?.value;
-    return { done: false, value: this.hand(value) };
+    const executing = this.state.kind === "preparing" ? this.start() : this.state;
+    if (executing.at === executing.rows.length && !executing.ended)
+      await this.read(executing, false);
+    if (executing.at === executing.rows.length) {
+      this.close();
+      return { done: true, value: undefined };
+    }
+    const value = executing.rows[executing.at];
+    executing.at += 1;
+    return { done: false, value };
   }
 
   return(): Promise<IteratorResult<unknown>> {
@@ -224,15 +239,20 @@ export class Query implements AsyncIterableIterator<unknown> {
       maximumRowsRead: fields.maximumRowsRead ?? null,
       maximumBytesRead: fields.maximumBytesRead,
     });
-    const held = record(page);
-    if (this.disclosing === undefined || held === undefined || !Array.isArray(held.page))
-      return page;
-    return { ...held, page: this.disclosing.rows(this.table, held.page) };
+    const { unbuilt, ...held } = record(page) ?? {};
+    if (this.disclosing === undefined || !Array.isArray(held.page)) return held;
+    return { ...held, page: this.disclosing.rows(this.table, held.page, unbuilt) };
   }
 
   async collect(): Promise<unknown[]> {
+    if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
+    const executing = this.start();
     const out: unknown[] = [];
-    for await (const item of this) out.push(item);
+    while (!executing.ended) {
+      await this.read(executing, true);
+      for (const row of executing.rows) out.push(row);
+    }
+    this.close();
     return out;
   }
 
@@ -258,10 +278,19 @@ export class Query implements AsyncIterableIterator<unknown> {
     return first;
   }
 
-  /** A row as the handler receives it: its collaborative fields built on first read. */
-  private hand(row: unknown): unknown {
-    if (this.disclosing === undefined) return row;
-    return this.disclosing.rows(this.table, [row])[0];
+  /**
+   * The stream's next rows, as the handler receives them: each holding its collaborative fields
+   * built on first read, in every row the call answered.
+   */
+  private async read(executing: Executing, all: boolean): Promise<void> {
+    const answer = record(await this.port.read(Op.next, { stream: executing.stream, all }));
+    const rows = Array.isArray(answer?.rows) ? answer.rows : [];
+    executing.rows =
+      this.disclosing === undefined
+        ? rows
+        : this.disclosing.rows(this.table, rows, answer?.unbuilt);
+    executing.at = 0;
+    executing.ended = answer?.done === true;
   }
 
   private take_(): Serialized {
@@ -275,18 +304,20 @@ export class Query implements AsyncIterableIterator<unknown> {
     return query;
   }
 
-  private start(): unknown {
+  private start(): Executing {
     if (this.state.kind === "executing") {
       throw new Error("Iteration can only begin on a query once.");
     }
     if (this.state.kind === "closed" || this.state.kind === "consumed") closed(this.state.kind);
     const stream = this.port.sync(Op.stream, { query: this.state.query });
-    this.state = { kind: "executing", stream };
-    return stream;
+    const executing: Executing = { kind: "executing", stream, rows: [], at: 0, ended: false };
+    this.state = executing;
+    return executing;
   }
 
   private close(): void {
-    if (this.state.kind === "executing") this.port.sync(Op.cleanup, { stream: this.state.stream });
+    if (this.state.kind === "executing" && !this.state.ended)
+      this.port.sync(Op.cleanup, { stream: this.state.stream });
     this.state = { kind: "consumed" };
   }
 }

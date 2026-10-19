@@ -29,11 +29,8 @@ export class Script {
     globalThis.__script = {
       run: (name, args) => {
         const registered = registry.resolve(name);
-        const disclosing = context.begin(registered);
-        const result = registered.handler(context.for(registered), args);
-        return disclosing === undefined
-          ? result
-          : Promise.resolve(result).then((value) => disclosing.settled(value));
+        context.begin(registered);
+        return registered.handler(context.for(registered), args);
       },
       describe: () => registry.describe(),
       invalid: (value) => refusal(value)?.message ?? "",

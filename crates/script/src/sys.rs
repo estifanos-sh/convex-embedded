@@ -285,12 +285,6 @@ unsafe extern "C" {
     pub(crate) fn JS_ToFloat64(ctx: *mut JSContext, out: *mut f64, v: JSValue) -> c_int;
     pub(crate) fn JS_ToBool(ctx: *mut JSContext, v: JSValue) -> c_int;
     pub(crate) fn JS_NewObject(ctx: *mut JSContext) -> JSValue;
-    pub(crate) fn JS_NewObjectFrom(
-        ctx: *mut JSContext,
-        count: c_int,
-        keys: *const JSAtom,
-        values: *const JSValue,
-    ) -> JSValue;
     pub(crate) fn JS_GetPrototype(ctx: *mut JSContext, v: JSValue) -> JSValue;
     pub(crate) fn JS_IsStrictEqual(ctx: *mut JSContext, a: JSValue, b: JSValue) -> bool;
     pub(crate) fn JS_NewArrayFrom(
@@ -322,6 +316,13 @@ unsafe extern "C" {
         v: JSValue,
         name: *const c_char,
     ) -> JSValue;
+    pub(crate) fn JS_DefinePropertyValue(
+        ctx: *mut JSContext,
+        v: JSValue,
+        atom: JSAtom,
+        value: JSValue,
+        flags: c_int,
+    ) -> c_int;
     pub(crate) fn JS_DefinePropertyValueStr(
         ctx: *mut JSContext,
         v: JSValue,

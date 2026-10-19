@@ -147,6 +147,10 @@ impl TryFrom<PlanSpec> for storage::Plan {
 
     fn try_from(spec: PlanSpec) -> Result<Self, Failure> {
         let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
+        // Only the core's own runs stage rows, and its reads take them from the run.
+        if !spec.staged.is_empty() || !spec.shadowed.is_empty() {
+            return Err(invalid("staged row"));
+        }
         Ok(Self {
             table: spec.table,
             index: spec.index,
@@ -163,20 +167,7 @@ impl TryFrom<PlanSpec> for storage::Plan {
                 .map(expression)
                 .collect::<Result<_, _>>()?,
             declared: spec.declared,
-            staged: spec
-                .staged
-                .into_iter()
-                .map(|row| match row.fields {
-                    Value::Object(fields) => Ok(storage::StagedRow {
-                        id: row.id,
-                        creation_time: row.creation_time,
-                        fields,
-                        key: key(row.key),
-                    }),
-                    _ => Err(invalid("staged row")),
-                })
-                .collect::<Result<_, _>>()?,
-            shadowed: spec.shadowed,
+            run: None,
             take: count(spec.take),
             page: spec.page.map(|limits| storage::PageLimits {
                 rows: limits.rows.map(count),
@@ -770,7 +761,7 @@ impl TryFrom<storage::PlanAnswer> for PlanPage {
         Ok(Self {
             page: answer.page.try_into()?,
             order: answer.order,
-            staged: count(answer.staged),
+            staged: count(answer.staged.len()),
             read: count(answer.read),
             bytes: count(answer.bytes),
             scanned: count(answer.scanned),

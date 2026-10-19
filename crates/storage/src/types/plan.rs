@@ -3,10 +3,9 @@ use crate::query::Expression;
 use super::{Bound, ColValue, Order, Page};
 
 /// One execution of a query's plan: an index range in an order, its filters, and how much of it
-/// to read. The executor walks the range past `after`, laying the mutation's `staged` rows over
-/// the store's (a store row whose id `shadowed` names is the staged row's, or deleted), counts
-/// each row as the index yields it, before any filter, and hands on only the rows every filter
-/// passes.
+/// to read. The executor walks the range past `after`, laying the open run's staged rows over the
+/// store's for a read of its handler (`run`), counts each row as the index yields it, before any
+/// filter, and hands on only the rows every filter passes.
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
     pub table: String,
@@ -20,11 +19,11 @@ pub struct Plan {
     pub filters: Vec<Expression>,
     /// The collaborative field paths the table declares, which a filter reading one discloses.
     pub declared: Vec<String>,
-    /// The mutation's staged rows of the table inside the range and past `after`, in its order.
-    /// The native transaction overlay replaces them once the mutation stages there.
-    pub staged: Vec<StagedRow>,
-    /// The ids of the store's rows a staged row or delete stands in for.
-    pub shadowed: Vec<String>,
+    /// For a read of the open run's handler, the field paths the read orders its rows by: the
+    /// index's fields, then `_creationTime` and `_id`, the bounds over the first of them. The rows
+    /// the run staged of the table are laid over the store's in that order, each standing in for
+    /// the stored row of its id, and a row it deleted is gone.
+    pub run: Option<Vec<String>>,
     /// The most rows to hand on.
     pub take: usize,
     /// A page's read limits, `None` for a read without them.
@@ -37,7 +36,8 @@ pub struct Plan {
     pub hosted: usize,
 }
 
-/// A row a mutation staged: its id, creation time, fields, and its key in the walk's order.
+/// A row the open run staged that a read handed on: its id, creation time, fields, and its key
+/// in the read's order.
 #[derive(Debug, Clone)]
 pub struct StagedRow {
     pub id: String,
@@ -77,8 +77,8 @@ pub struct PlanAnswer {
     pub page: Page,
     /// The order rows are handed on in: `0` the page's next row, `k + 1` the `k`th staged row.
     pub order: Vec<u32>,
-    /// The staged rows the walk read, kept or not.
-    pub staged: usize,
+    /// The staged rows the walk handed on, which `order` names.
+    pub staged: Vec<StagedRow>,
     /// The rows the walk read, before any filter, and their bytes as the deployment holds them.
     pub read: usize,
     pub bytes: usize,

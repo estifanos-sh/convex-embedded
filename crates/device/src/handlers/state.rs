@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rustc_hash::FxHashMap;
 use script::RunId;
 use storage::push::Checkpoint;
-use storage::{Bound, ColValue, JobCompletion, Order, ScheduledJob, StagedRow, TableDef};
+use storage::{Bound, ColValue, JobCompletion, Order, ScheduledJob, TableDef};
 use value::Value;
 
 use super::meter::{Mark, Meter};
@@ -86,8 +86,6 @@ pub(crate) struct Stream {
     pub(crate) after: Option<Vec<ColValue>>,
     pub(crate) last: Option<Vec<ColValue>>,
     pub(crate) buffer: VecDeque<Value>,
-    pub(crate) staged: Option<Vec<StagedRow>>,
-    pub(crate) shadowed: Vec<String>,
     pub(crate) hint: usize,
     pub(crate) emitted: usize,
     pub(crate) exhausted: bool,

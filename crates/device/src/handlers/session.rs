@@ -10,7 +10,7 @@ use storage::{
     EmbeddedStore, IdMappingContent, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
     ScheduledJob, StorageError, TableDef, TablePlacement,
 };
-use value::{Entropy, Limits, Object, Time, Value};
+use value::{Entropy, Limits, Object, Reader, Tag, Time, Value, Writer};
 
 use crate::files::Urls;
 
@@ -76,10 +76,85 @@ pub(crate) mod op {
     pub(crate) const REWIND: u32 = 26;
     pub(crate) const LOG: u32 = 27;
     pub(crate) const TABLES: u32 = 28;
-    pub(crate) const HELD: u32 = 29;
     pub(crate) const BUILT: u32 = 30;
     pub(crate) const DISCLOSE: u32 = 31;
     pub(crate) const REVISION: u32 = 32;
+}
+
+/// A page the store answered that is not its rows.
+#[cold]
+#[inline(never)]
+fn page_fault(refusal: &value::Refusal) -> String {
+    fault(
+        "EMBEDDED_INVARIANT",
+        &format!(
+            "the store answered a page that is not its rows: {}",
+            refusal.expected
+        ),
+    )
+}
+
+/// A port operation's answer: a value, or its encoding already written.
+enum Reply {
+    Value(Value),
+    Encoded(Vec<u8>),
+}
+
+/// A write's document as it arrived: each top-level field's name and its value's bytes, nothing
+/// built. A write that carries no object carries no fields, as Convex refuses a non-object.
+struct Document<'a> {
+    fields: Vec<(&'a str, &'a [u8])>,
+}
+
+impl<'a> Document<'a> {
+    fn read(bytes: &'a [u8]) -> Self {
+        let mut input = Reader::new(bytes);
+        let mut fields = Vec::new();
+        let mut read = || -> Result<(), value::Refusal> {
+            if input.byte()? != Tag::OBJECT {
+                return Err(input.refusal_at(0, "an object"));
+            }
+            for _ in 0..input.count()? {
+                let name = input.text()?;
+                fields.push((name, Value::span(&mut input)?));
+            }
+            input.finish()
+        };
+        if read().is_err() {
+            fields.clear();
+        }
+        Self { fields }
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.fields.iter().any(|(held, _)| *held == name)
+    }
+
+    fn first(&self) -> Option<&str> {
+        self.fields.first().map(|(name, _)| *name)
+    }
+
+    fn remove(&mut self, name: &str) -> Option<&'a [u8]> {
+        let at = self.fields.iter().position(|(held, _)| *held == name)?;
+        Some(self.fields.remove(at).1)
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Writer::new();
+        out.byte(Tag::OBJECT);
+        out.count(self.fields.len());
+        for (name, value) in &self.fields {
+            out.str(name);
+            out.raw(value);
+        }
+        out.finish()
+    }
+}
+
+/// Where `db.get` reads: a row of a table, or what it answers without reading one.
+enum Located {
+    Row(Arc<TableDef>, String),
+    Answered(Value),
 }
 
 /// A refusal in the lexicon's words: the code, then the message.
@@ -190,15 +265,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// The documents a page holds, as the handler receives them.
     pub(crate) fn documents(&self, page: &Page) -> Result<Vec<Object>, String> {
         let names = self.env.store.doc().names(page.shape).map_err(typed)?;
-        rows::documents(&names, page).map_err(|refusal| {
-            fault(
-                "EMBEDDED_INVARIANT",
-                &format!(
-                    "the store answered a page that is not its rows: {}",
-                    refusal.expected
-                ),
-            )
-        })
+        rows::documents(&names, page).map_err(|refusal| page_fault(&refusal))
     }
 
     /// A document's size as Convex counts it, its `_id` the hosted id its table's rows hold.
@@ -226,16 +293,7 @@ impl<'a, 'e> Session<'a, 'e> {
         minted.is_some_and(|minted| minted == table || minted == def.name)
     }
 
-    fn row(&self, row: &storage::Row) -> Result<Option<Object>, String> {
-        let page = Page {
-            shape: row.shape,
-            rows: row.row.clone(),
-            ..Page::default()
-        };
-        Ok(self.documents(&page)?.into_iter().next())
-    }
-
-    fn op(&mut self, op: u32, argument: &Value) -> Result<Value, String> {
+    fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Reply, String> {
         let embedded = self
             .state
             .top()
@@ -247,8 +305,10 @@ impl<'a, 'e> Session<'a, 'e> {
         } else {
             argument
         };
-        Ok(match op {
-            op::GET => self.get(argument)?,
+        if op == op::GET {
+            return self.got(argument).map(Reply::Encoded);
+        }
+        Ok(Reply::Value(match op {
             op::STREAM => self.stream(argument)?,
             op::NEXT => self.next(argument)?,
             op::CLEANUP => self.cleanup(argument)?,
@@ -264,9 +324,9 @@ impl<'a, 'e> Session<'a, 'e> {
             op::DEPLOYMENT_METADATA => self.deployment_metadata()?,
             op::SNAPSHOT => self.snapshot()?,
             op::REQUEST_METADATA => self.request_metadata(),
-            op::INSERT => self.insert(argument)?,
-            op::PATCH => self.patch(argument)?,
-            op::REPLACE => self.replace(argument)?,
+            op::INSERT => self.insert(argument, document)?,
+            op::PATCH => self.patch(argument, document)?,
+            op::REPLACE => self.replace(argument, document)?,
             op::DELETE => self.delete(argument)?,
             op::SCHEDULE => self.schedule(argument)?,
             op::CANCEL => self.cancel(argument)?,
@@ -280,7 +340,6 @@ impl<'a, 'e> Session<'a, 'e> {
                 Value::Null
             }
             op::TABLES => self.tables(),
-            op::HELD => self.held(argument)?,
             op::BUILT => self.built(argument)?,
             op::DISCLOSE => self.disclose(argument),
             op::REVISION => self.revision(argument)?,
@@ -290,7 +349,7 @@ impl<'a, 'e> Session<'a, 'e> {
                     &format!("no port operation {op}"),
                 ))
             }
-        })
+        }))
     }
 
     /// Whether the running function is the application's, whose rows a push names; the embedded
@@ -342,10 +401,14 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     fn answer_with(&mut self, op: u32, args: &[u8]) -> Answer<'_> {
-        let argument = Value::decode(args).unwrap_or(Value::Null);
-        match self.op(op, &argument) {
-            Ok(value) => {
+        let (argument, document) = Self::argument(op, args);
+        match self.op(op, &argument, document) {
+            Ok(Reply::Value(value)) => {
                 self.answer = value.encode();
+                Ok(&self.answer)
+            }
+            Ok(Reply::Encoded(answer)) => {
+                self.answer = answer;
                 Ok(&self.answer)
             }
             Err(message) => {
@@ -355,7 +418,76 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
+    /// A port operation's argument, decoded but for a write's document, its `value`, which stays
+    /// the bytes it arrived in: it crosses into the store as them, never built.
+    fn argument(op: u32, args: &[u8]) -> (Value, &[u8]) {
+        if !matches!(op, op::INSERT | op::PATCH | op::REPLACE) {
+            return (Value::decode(args).unwrap_or(Value::Null), &[]);
+        }
+        let mut input = Reader::new(args);
+        let mut argument = Object::new();
+        let mut document: &[u8] = &[];
+        let mut read = || -> Result<(), value::Refusal> {
+            if input.byte()? != Tag::OBJECT {
+                return Err(input.refusal_at(0, "an object"));
+            }
+            for _ in 0..input.count()? {
+                let name = input.text()?;
+                if name == "value" {
+                    document = Value::span(&mut input)?;
+                } else {
+                    argument.insert(name, Value::read(&mut input)?);
+                }
+            }
+            input.finish()
+        };
+        match read() {
+            Ok(()) => (Value::Object(argument), document),
+            Err(_) => (Value::Null, &[]),
+        }
+    }
+
     pub(super) fn get(&mut self, argument: &Value) -> Result<Value, String> {
+        match self.locate(argument)? {
+            Located::Answered(value) => Ok(value),
+            Located::Row(def, local) => self.row_of(&def, &local),
+        }
+    }
+
+    /// `db.get`'s answer, encoded: `{ row, unbuilt }`, the row and what `hand` says of it. A
+    /// mutation's row is written as the store read it, never built.
+    fn got(&mut self, argument: &Value) -> Result<Vec<u8>, String> {
+        let mut out = Writer::new();
+        out.byte(Tag::OBJECT);
+        out.count(2);
+        out.str("row");
+        let unbuilt = match self.locate(argument)? {
+            Located::Row(def, local) if self.state.mutation => {
+                match self.written(&def, &local)? {
+                    Some(row) => out.raw(&row),
+                    None => out.byte(Tag::NULL),
+                }
+                Value::Array(Vec::new())
+            }
+            Located::Row(def, local) => {
+                let mut row = [self.row_of(&def, &local)?];
+                let unbuilt = self.hand(&def, &mut row)?;
+                let [row] = row;
+                row.write(&mut out);
+                unbuilt
+            }
+            Located::Answered(value) => {
+                value.write(&mut out);
+                Value::Array(Vec::new())
+            }
+        };
+        out.str("unbuilt");
+        unbuilt.write(&mut out);
+        Ok(out.finish())
+    }
+
+    /// The row `db.get` names, or what it answers without one.
+    fn locate(&mut self, argument: &Value) -> Result<Located, String> {
         let id = text(argument, "id").ok_or_else(|| invalid("get names an id"))?;
         let given_system = argument.get("system").and_then(Value::as_bool) == Some(true);
         let minted = ids::owner(id);
@@ -370,12 +502,12 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let named = given(argument, "table").and_then(Value::as_str);
         if given_system {
-            return self.system_get(named, id);
+            return self.system_get(named, id).map(Located::Answered);
         }
         let table = named.or(minted).unwrap_or("");
         if table.is_empty() {
             self.state.tracker.read_point(false, None);
-            return Ok(Value::Null);
+            return Ok(Located::Answered(Value::Null));
         }
         if system(table) {
             return Err(fault(
@@ -390,7 +522,7 @@ impl<'a, 'e> Session<'a, 'e> {
             let Some(local) = self.mapped(&def.name, id)? else {
                 self.state.tracker.table(&def.name);
                 self.state.tracker.read_point(false, None);
-                return Ok(Value::Null);
+                return Ok(Located::Answered(Value::Null));
             };
             local
         } else if Self::belongs(table, minted, &def) {
@@ -401,29 +533,16 @@ impl<'a, 'e> Session<'a, 'e> {
                 &format!("get: id does not belong to table {table}"),
             ));
         };
-        self.row_of(&def, &local)
+        Ok(Located::Row(def, local))
     }
 
     /// The row `id` of `def` as this run reads it, charged: a mutation reads through what it
     /// staged, with every collaborative field built.
     fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Value, String> {
         if self.state.mutation {
-            let root = self.root();
-            let Some(read) = self
-                .env
-                .store
-                .run()
-                .read(&def.name, id, root)
-                .map_err(typed)?
-            else {
-                return Ok(Value::Null);
-            };
-            let size = read.size;
-            let Some(document) = self.row(&read.row)? else {
-                return Ok(Value::Null);
-            };
-            self.state.meter.rows(&def.name, 1, size).map_err(typed)?;
-            return Ok(Value::Object(document));
+            return self.written(def, id)?.map_or(Ok(Value::Null), |row| {
+                Value::decode(&row).map_err(|refusal| page_fault(&refusal))
+            });
         }
         self.state.tracker.doc(&def.name, id);
         let stored = self.stored(def, id)?;
@@ -434,6 +553,36 @@ impl<'a, 'e> Session<'a, 'e> {
         let size = self.measure(def, &document)?;
         self.state.meter.read(&def.name, size).map_err(typed)?;
         Ok(Value::Object(document))
+    }
+
+    /// The row `id` of `def` as a mutation reads it, through what it staged, with every
+    /// collaborative field built, charged, in the value encoding.
+    fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, String> {
+        let root = self.root();
+        let Some(read) = self
+            .env
+            .store
+            .run()
+            .read(&def.name, id, root)
+            .map_err(typed)?
+        else {
+            return Ok(None);
+        };
+        let names = self.env.store.doc().names(read.row.shape).map_err(typed)?;
+        let page = Page {
+            shape: read.row.shape,
+            rows: read.row.row,
+            ..Page::default()
+        };
+        let Some(row) = rows::encoded(&names, &page).map_err(|refusal| page_fault(&refusal))?
+        else {
+            return Ok(None);
+        };
+        self.state
+            .meter
+            .rows(&def.name, 1, read.size)
+            .map_err(typed)?;
+        Ok(Some(row))
     }
 
     fn normalize(&mut self, argument: &Value) -> Result<Value, String> {
@@ -545,51 +694,106 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
-    /// Whether the store holds each of `fields` of each row `ids` names, row by row.
-    fn held(&self, argument: &Value) -> Result<Value, String> {
-        let table = text(argument, "table").unwrap_or("");
-        let strings = |name: &str| -> Vec<String> {
-            argument
-                .get(name)
-                .and_then(Value::as_array)
-                .map_or_else(Vec::new, |items| {
-                    items
-                        .iter()
-                        .filter_map(|item| item.as_str().map(str::to_owned))
-                        .collect()
-                })
-        };
-        let flags = self
-            .env
-            .store
-            .doc()
-            .held(table, &strings("ids"), &strings("fields"))
-            .map_err(typed)?;
+    /// Hands `rows` of `def` to a query's handler (`Disclosure.watch`): each collaborative key a
+    /// row holds unbuilt, a required field's always and an optional one's where the store holds
+    /// it, which it answers for all of `rows` in one read, stands in the row as `null`, where a row
+    /// holding the field holds it. Answers which keys stand so, row by row, each row's keys in
+    /// name order. A mutation's rows carry every field built, and the store's own tables declare
+    /// none to the handler (`tables`).
+    pub(crate) fn hand(&self, def: &TableDef, rows: &mut [Value]) -> Result<Value, String> {
+        if self.state.mutation || def.merge_fields.is_empty() || def.name.starts_with('_') {
+            return Ok(Value::Array(Vec::new()));
+        }
+        let mut roots: Vec<(&str, Vec<&str>, bool)> = Vec::new();
+        for field in &def.merge_fields {
+            let key = field.field.split('.').next().unwrap_or_default();
+            match roots.binary_search_by(|(root, _, _)| (*root).cmp(key)) {
+                Ok(at) => {
+                    roots[at].1.push(&field.field);
+                    roots[at].2 &= field.optional;
+                }
+                Err(at) => roots.insert(at, (key, vec![field.field.as_str()], field.optional)),
+            }
+        }
+        let width = roots.len();
+        let mut unbuilt = vec![false; rows.len() * width];
+        let mut asked = Vec::new();
+        let mut ids = Vec::new();
+        let mut unsure: Vec<String> = Vec::new();
+        for (index, row) in rows.iter_mut().enumerate() {
+            let Value::Object(row) = row else { continue };
+            let mut lacking = false;
+            for (place, (key, names, optional)) in roots.iter().enumerate() {
+                if row.get(key).is_some() {
+                    continue;
+                }
+                if !optional {
+                    row.insert(*key, Value::Null);
+                    unbuilt[index * width + place] = true;
+                    continue;
+                }
+                lacking = true;
+                for name in names {
+                    if !unsure.iter().any(|held| held == name) {
+                        unsure.push((*name).to_owned());
+                    }
+                }
+            }
+            if let (true, Some(id)) = (lacking, row.get("_id").and_then(Value::as_str)) {
+                asked.push(index);
+                ids.push(id.to_owned());
+            }
+        }
+        if !asked.is_empty() {
+            let held = self
+                .env
+                .store
+                .doc()
+                .held(&def.name, &ids, &unsure)
+                .map_err(typed)?;
+            for (at, index) in asked.into_iter().enumerate() {
+                let Some(Value::Object(row)) = rows.get_mut(index) else {
+                    continue;
+                };
+                for (place, (key, names, optional)) in roots.iter().enumerate() {
+                    if !optional || row.get(key).is_some() {
+                        continue;
+                    }
+                    let holds = unsure.iter().enumerate().any(|(field, name)| {
+                        names.contains(&name.as_str())
+                            && held.get(at * unsure.len() + field) == Some(&true)
+                    });
+                    if holds {
+                        row.insert(*key, Value::Null);
+                        unbuilt[index * width + place] = true;
+                    }
+                }
+            }
+        }
         Ok(Value::Array(
-            flags.into_iter().map(Value::Boolean).collect(),
+            unbuilt.into_iter().map(Value::Boolean).collect(),
         ))
     }
 
-    /// The rows `at` names with `fields` built, a row gone since left out.
+    /// The rows `ids` and `times` name with `fields` built, a row gone since left out.
     fn built(&self, argument: &Value) -> Result<Value, String> {
         let table = text(argument, "table").unwrap_or("");
-        let at: Vec<(String, f64)> =
-            argument
-                .get("at")
-                .and_then(Value::as_array)
-                .map_or_else(Vec::new, |items| {
-                    items
-                        .iter()
-                        .filter_map(|item| {
-                            let id = text(item, "id")?.to_owned();
-                            let time = match item.get("time")? {
-                                Value::Float64(time) => *time,
-                                _ => return None,
-                            };
-                            Some((id, time))
-                        })
-                        .collect()
-                });
+        let ids = argument
+            .get("ids")
+            .and_then(Value::as_array)
+            .unwrap_or_default();
+        let times = argument
+            .get("times")
+            .and_then(Value::as_array)
+            .unwrap_or_default();
+        let at: Vec<(String, f64)> = ids
+            .iter()
+            .zip(times)
+            .filter_map(|(id, time)| match (id, time) {
+                (Value::String(id), Value::Float64(time)) => Some((id.clone(), *time)),
+                _ => None,
+            })
+            .collect();
         let fields: Vec<String> = argument
             .get("fields")
             .and_then(Value::as_array)
@@ -661,15 +865,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.state.meter.write(written.written).map_err(typed)
     }
 
-    /// The document a write carries, refused as Convex refuses a non-object.
-    fn fields(argument: &Value, name: &str) -> Object {
-        match argument.get(name) {
-            Some(Value::Object(fields)) => fields.clone(),
-            _ => Object::new(),
-        }
-    }
-
-    fn insert(&mut self, argument: &Value) -> Result<Value, String> {
+    fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, String> {
         let table = text(argument, "table").unwrap_or("");
         if system(table) {
             return Err(fault(
@@ -679,14 +875,14 @@ impl<'a, 'e> Session<'a, 'e> {
         }
         let def = self.def(table)?;
         self.view(&def)?;
-        let fields = Self::fields(argument, "value");
-        if fields.contains_key("_id") {
+        let fields = Document::read(document);
+        if fields.has("_id") {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 "insert: document must not contain the system field \"_id\"",
             ));
         }
-        if fields.contains_key("_creationTime") {
+        if fields.has("_creationTime") {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 "insert: document must not contain the system field \"_creationTime\"",
@@ -703,7 +899,7 @@ impl<'a, 'e> Session<'a, 'e> {
             id: id.clone(),
             root: self.root(),
         };
-        self.stage(&def, &write, &Value::Object(fields).encode(), false)?;
+        self.stage(&def, &write, &fields.encode(), false)?;
         Ok(Value::String(id))
     }
 
@@ -725,10 +921,11 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok((table, id))
     }
 
-    /// A write's fields without the system fields, which name the row it writes: `_id` here,
-    /// `_creationTime` as the time it must match.
-    fn system(method: &str, mut fields: Object, id: &str) -> Result<(Object, Option<f64>), String> {
+    /// Takes the system fields out of a write's fields, which name the row it writes: `_id` here,
+    /// answering `_creationTime` as the time it must match.
+    fn system(method: &str, fields: &mut Document<'_>, id: &str) -> Result<Option<f64>, String> {
         if let Some(named) = fields.remove("_id") {
+            let named = Value::decode(named).unwrap_or(Value::Null);
             if named.as_str() != Some(id) {
                 let shown = named.as_str().unwrap_or("");
                 return Err(fault(
@@ -737,20 +934,17 @@ impl<'a, 'e> Session<'a, 'e> {
                 ));
             }
         }
-        let time = match fields.remove("_creationTime") {
-            None => None,
-            Some(Value::Float64(time)) => Some(time),
-            Some(_) => {
-                return Err(fault(
-                    "EMBEDDED_INVALID_ARGUMENT",
-                    &format!("{method}: \"_creationTime\" does not match the stored document"),
-                ))
-            }
-        };
-        Ok((fields, time))
+        match fields.remove("_creationTime").map(Value::decode) {
+            None => Ok(None),
+            Some(Ok(Value::Float64(time))) => Ok(Some(time)),
+            Some(_) => Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("{method}: \"_creationTime\" does not match the stored document"),
+            )),
+        }
     }
 
-    fn patch(&mut self, argument: &Value) -> Result<Value, String> {
+    fn patch(&mut self, argument: &Value, document: &[u8]) -> Result<Value, String> {
         let (table, named) = Self::named(argument)?;
         let table = table.to_owned();
         if system(&table) {
@@ -773,9 +967,10 @@ impl<'a, 'e> Session<'a, 'e> {
                 &format!("patch: id does not belong to table {table}"),
             ));
         }
-        let (fields, time) = Self::system("patch", Self::fields(argument, "value"), &id)?;
+        let mut fields = Document::read(document);
+        let time = Self::system("patch", &mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
-            let field = fields.keys().next().unwrap_or("");
+            let field = fields.first().unwrap_or("");
             return Err(unsupported(&format!(
                 "Local functions cannot write replicated field {}.{field}.",
                 def.name
@@ -799,11 +994,11 @@ impl<'a, 'e> Session<'a, 'e> {
             time,
             root: self.root(),
         };
-        self.stage(&def, &write, &Value::Object(fields).encode(), true)?;
+        self.stage(&def, &write, &fields.encode(), true)?;
         Ok(Value::Null)
     }
 
-    fn replace(&mut self, argument: &Value) -> Result<Value, String> {
+    fn replace(&mut self, argument: &Value, document: &[u8]) -> Result<Value, String> {
         let (table, named) = Self::named(argument)?;
         let table = table.to_owned();
         let def = self.def(&table)?;
@@ -820,7 +1015,8 @@ impl<'a, 'e> Session<'a, 'e> {
                 &format!("replace: id does not belong to table {table}"),
             ));
         }
-        let (fields, time) = Self::system("replace", Self::fields(argument, "value"), &id)?;
+        let mut fields = Document::read(document);
+        let time = Self::system("replace", &mut fields, &id)?;
         if self.state.device && def.placement == TablePlacement::Replicated {
             return Err(unsupported(&format!(
                 "Local functions cannot replace replicated table {table}."
@@ -833,7 +1029,7 @@ impl<'a, 'e> Session<'a, 'e> {
             time,
             root: self.root(),
         };
-        self.stage(&def, &write, &Value::Object(fields).encode(), true)?;
+        self.stage(&def, &write, &fields.encode(), true)?;
         Ok(Value::Null)
     }
 

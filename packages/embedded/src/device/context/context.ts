@@ -101,13 +101,12 @@ export class Context {
   }
 
   /** Begins a run of `registered`: a query's rows disclose the fields its handler reads. */
-  begin(registered: Registered): Disclosing | undefined {
+  begin(registered: Registered): void {
     this.disclosing = undefined;
-    if (registered.kind !== "query") return undefined;
+    if (registered.kind !== "query") return;
     this.declared ??= Disclosing.declared(this.port);
-    if (this.declared.size === 0) return undefined;
+    if (this.declared.size === 0) return;
     this.disclosing = new Disclosing(this.port, this.declared);
-    return this.disclosing;
   }
 
   for(registered: Registered): object {

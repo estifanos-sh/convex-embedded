@@ -6,15 +6,26 @@ import type { EnginePort } from "../engine";
  * the numbers are the port surface the core answers and the `script` contract digests.
  */
 export const Op = {
-  /** `1.0/get`: `{ id, table?, system }` to a document or `null`. */
+  /**
+   * `1.0/get`: `{ id, table?, system }` to `{ row, unbuilt }`, the document or `null`, and in a
+   * query which of its collaborative keys it holds unbuilt (`unbuilt` of `next`).
+   */
   get: 0,
   /** `1.0/queryStream`, synchronous: `{ query }` to a stream's number. */
   stream: 1,
-  /** `1.0/queryStreamNext`: `{ stream }` to `{ value, done }`. */
+  /**
+   * `1.0/queryStreamNext`: `{ stream, all }` to `{ rows, done, unbuilt }`, every row the core read
+   * for the stream, the rest of it with `all`; `done` once the stream has ended, which closes it.
+   * In a query each collaborative key a row holds unbuilt stands in it as `null`, and `unbuilt`
+   * says which, row by row, each row's keys in name order (`Disclosure.watch`).
+   */
   next: 2,
   /** `1.0/queryCleanup`, synchronous: `{ stream }`. */
   cleanup: 3,
-  /** `1.0/queryPage`: `{ query, cursor, endCursor, pageSize, maximumRowsRead, maximumBytesRead }`. */
+  /**
+   * `1.0/queryPage`: `{ query, cursor, endCursor, pageSize, maximumRowsRead, maximumBytesRead }`
+   * to the page, with `unbuilt` of its rows as `next` answers it.
+   */
   page: 4,
   /** `1.0/count`: `{ table }` to a number. */
   count: 5,
@@ -64,9 +75,7 @@ export const Op = {
   log: 27,
   /** The collaborative fields each table declares, synchronous: `{ table: [{ field, optional }] }`. */
   tables: 28,
-  /** Whether each row holds each field, synchronous: `{ table, ids, fields }` to row-major flags. */
-  held: 29,
-  /** The rows `at` names with `fields` built, synchronous: `{ table, at: [{ id, time }], fields }`. */
+  /** The rows `ids` and `times` name with `fields` built, synchronous: `{ table, ids, times, fields }`. */
   built: 30,
   /** Records a collaborative field the handler read, synchronous: `{ table, field }`. */
   disclose: 31,

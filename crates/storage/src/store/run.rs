@@ -4,6 +4,7 @@
 //! runs between them (`docs/laws/search.md`).
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -11,12 +12,13 @@ use value::{Limits, Minted, Object, Value};
 
 use super::documents::TableRuntime;
 use super::{
-    CommitMutation, CommitOptions, CommitSource, DeleteIn, DocWrite, EmbeddedStore, IdMapping,
-    IdMappingContent, MutationCall, MutationRecord, MutationStatus, RowChangeOp, RowKey,
+    ColValue, CommitMutation, CommitOptions, CommitSource, DeleteIn, DocWrite, EmbeddedStore,
+    IdMapping, IdMappingContent, MutationCall, MutationRecord, MutationStatus, RowChangeOp, RowKey,
     StorageError, TablePlacement, Txn, WriteBatch,
 };
 use crate::data::Data;
 use crate::keyspace::ledger::MutationRow;
+use crate::query::FieldPath;
 use crate::types::{
     CommitChanges, CommitPush, DocumentSize, FieldWrite, MergeFieldDef, MergeFieldKind, RunChange,
     RunEffects, RunFinish, RunFinished, RunRoom, RunRow, RunStart, RunStarted, RunWrite,
@@ -77,6 +79,93 @@ struct Built {
     images_pending: bool,
 }
 
+/// Where an order reads one of its columns in a staged row.
+enum Column {
+    Id,
+    CreationTime,
+    At(Option<FieldPath>),
+}
+
+/// One table's staged rows in one read order, each by its order fields' keys column by column,
+/// built when a read first walks that order and kept in step with every later write: a read costs
+/// a seek and the rows it walks, never every row the run staged. A rewind drops them all.
+pub(super) struct Ordered {
+    table: String,
+    fields: Vec<String>,
+    columns: Vec<Column>,
+    pub(super) rows: BTreeMap<Vec<Vec<u8>>, usize>,
+    keys: FxHashMap<usize, Vec<Vec<u8>>>,
+}
+
+impl Ordered {
+    fn new(table: &str, fields: &[String]) -> Self {
+        Self {
+            table: table.to_owned(),
+            fields: fields.to_vec(),
+            columns: fields
+                .iter()
+                .map(|field| match field.as_str() {
+                    "_id" => Column::Id,
+                    "_creationTime" => Column::CreationTime,
+                    path => Column::At(FieldPath::decode(path).ok()),
+                })
+                .collect(),
+            rows: BTreeMap::new(),
+            keys: FxHashMap::default(),
+        }
+    }
+
+    /// The key of the staged row `id`, created at `creation_time` and holding `data`, in this
+    /// order: one column for each of its fields, as an index keys it.
+    pub(super) fn key(
+        &self,
+        id: &str,
+        creation_time: f64,
+        data: &Object,
+    ) -> Result<Vec<ColValue>, StorageError> {
+        self.columns
+            .iter()
+            .map(|column| match column {
+                Column::Id => Ok(ColValue::Text(id.to_owned())),
+                Column::CreationTime => Ok(ColValue::Real(creation_time)),
+                Column::At(path) => indexed(path.as_ref().and_then(|path| path.within(data))),
+            })
+            .collect()
+    }
+
+    /// Puts the row at `index` where the run now stages it, or out of the order once deleted.
+    fn place(&mut self, index: usize, row: &Touched) -> Result<(), StorageError> {
+        if let Some(key) = self.keys.remove(&index) {
+            self.rows.remove(&key);
+        }
+        let Some(write) = &row.write else {
+            return Ok(());
+        };
+        let key: Vec<Vec<u8>> = self
+            .key(&row.id, write.creation_time, &write.data)?
+            .iter()
+            .map(ColValue::encode_key)
+            .collect();
+        self.rows.insert(key.clone(), index);
+        self.keys.insert(index, key);
+        Ok(())
+    }
+}
+
+/// A value at an indexed field as the index keys it.
+fn indexed(value: Option<&Value>) -> Result<ColValue, StorageError> {
+    Ok(match value {
+        None => ColValue::Undefined,
+        Some(Value::Null) => ColValue::Null,
+        Some(Value::String(text)) => ColValue::Text(text.clone()),
+        Some(Value::Float64(number)) => ColValue::Real(*number),
+        Some(Value::Int64(number)) => ColValue::Integer(*number),
+        Some(Value::Boolean(flag)) => ColValue::Bool(*flag),
+        Some(Value::CommitTs) => ColValue::PendingCommitTs,
+        Some(_) => return Err(crate::data::unindexable()),
+    })
+}
+
 /// The inverse of one staged change, kept once a nested run marks a point to roll back to.
 enum Undo {
     Row(usize, Touched),
@@ -105,6 +194,7 @@ pub(crate) struct Run {
     /// Each table's hosted id length, read once a run.
     hosted: FxHashMap<String, usize>,
     undo: Option<Vec<Undo>>,
+    orders: Vec<Ordered>,
 }
 
 fn key(table: &str, id: &str) -> String {
@@ -123,7 +213,7 @@ fn refused(message: String) -> StorageError {
 
 #[cold]
 #[inline(never)]
-fn no_run() -> StorageError {
+pub(super) fn no_run() -> StorageError {
     StorageError::Invariant("no mutation run is open".to_owned())
 }
 
@@ -209,7 +299,65 @@ impl Run {
             read: FxHashSet::default(),
             hosted: FxHashMap::default(),
             undo: None,
+            orders: Vec::new(),
         }
+    }
+
+    /// The order of `table`'s staged rows by `fields`, built from every row the run staged the
+    /// first time a read asks for it.
+    pub(super) fn ordered(
+        &mut self,
+        table: &str,
+        fields: &[String],
+    ) -> Result<usize, StorageError> {
+        if let Some(at) =
+            (self.orders.iter()).position(|order| order.table == table && order.fields == fields)
+        {
+            return Ok(at);
+        }
+        let mut order = Ordered::new(table, fields);
+        for (index, row) in self.rows.iter().enumerate() {
+            if row.table == table {
+                order.place(index, row)?;
+            }
+        }
+        self.orders.push(order);
+        Ok(self.orders.len() - 1)
+    }
+
+    pub(super) fn order(&self, at: usize) -> Option<&Ordered> {
+        self.orders.get(at)
+    }
+
+    /// The row at `index` as the run stages it: its id, creation time and fields; `None` once
+    /// deleted.
+    pub(super) fn staged(&self, index: usize) -> Option<(&str, f64, &Object)> {
+        let row = self.rows.get(index)?;
+        let write = row.write.as_ref()?;
+        Some((&row.id, write.creation_time, &write.data))
+    }
+
+    /// Whether the run wrote or deleted the stored row `id` of `table`, which its staged row
+    /// stands in for; `probe` is the key's buffer.
+    pub(super) fn stands_in(&self, probe: &mut String, table: &str, id: &str) -> bool {
+        probe.clear();
+        probe.push_str(table);
+        probe.push('\0');
+        probe.push_str(id);
+        self.at
+            .get(probe.as_str())
+            .and_then(|&index| self.rows.get(index))
+            .is_some_and(|row| !row.fresh)
+    }
+
+    /// Keeps every built order of the row at `index` in step with it as the run now stages it; an
+    /// order the row cannot be keyed in is dropped, for the next read of it to build and refuse.
+    fn reorder(&mut self, index: usize) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        self.orders
+            .retain_mut(|order| order.table != row.table || order.place(index, row).is_ok());
     }
 
     fn touched(&self, table: &str, id: &str) -> Option<&Touched> {
@@ -297,6 +445,7 @@ impl Run {
             return;
         };
         let mark = usize::try_from(mark).unwrap_or(usize::MAX);
+        self.orders.clear();
         while undo.len() > mark {
             let Some(step) = undo.pop() else { break };
             match step {
@@ -625,14 +774,20 @@ impl Txn<'_> {
             runtime: &runtime,
             room,
         };
-        match write {
+        let written = match write {
             RunWrite::Insert { .. } => self.run_insert(run, &target, decode(value)?),
             RunWrite::Patch { unset, time, .. } => {
                 self.run_patch(run, &target, unset, *time, decode(value)?)
             }
             RunWrite::Replace { time, .. } => self.run_replace(run, &target, *time, decode(value)?),
             RunWrite::Delete { .. } => self.run_delete(run, &target),
+        }?;
+        if !run.orders.is_empty() {
+            if let Some(&index) = run.at.get(&key(table, id)) {
+                run.reorder(index);
+            }
         }
+        Ok(written)
     }
 
     fn run_insert(

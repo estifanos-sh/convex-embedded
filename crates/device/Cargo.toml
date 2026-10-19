@@ -10,6 +10,9 @@ workspace = true
 [lib]
 doctest = false
 
+[features]
+heap = ["script/heap"]
+
 [dependencies]
 base64 = { workspace = true }
 binding = { workspace = true }

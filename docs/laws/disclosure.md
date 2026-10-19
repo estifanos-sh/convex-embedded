@@ -7,8 +7,9 @@ plain object whose collaborative fields are accessors until their first read and
 after it, so a property read, a spread, `JSON.stringify`, `structuredClone` and the row returned
 each read the fields they touch, and see what a plain row holding them would. An `in` test or an
 enumeration of the row's keys reads only which fields the row holds, which no field's value
-decides, and builds none; which optional ones each row holds the store answers for every row a
-read answered together in one read (`Disclosure.holding`), before any is handed out. A first read records the field as read and builds it; the handler runs
+decides, and builds none; which optional ones each row holds the store answers with the read
+itself, for every row it answered together (`unbuilt`, beside the read's rows), before any is
+handed out. A first read records the field as read and builds it; the handler runs
 once. A run that fails on a field the device has not caught up on still read it, whether its handler
 read it or the row it returned, so its watch runs again when the field lands. On the device that read builds the field from the store on the calling thread, in one read,
 in every row the store answered with it that holds it unread (a page's rows, a search's), so a

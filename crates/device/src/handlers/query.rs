@@ -50,6 +50,14 @@ fn key_of(document: &Object, fields: &[String]) -> Result<Vec<ColValue>, String>
         .collect()
 }
 
+/// A row the run staged as a handler reads it.
+fn staged_document(row: StagedRow) -> Object {
+    let mut document = row.fields;
+    document.insert("_id", Value::String(row.id));
+    document.insert("_creationTime", Value::Float64(row.creation_time));
+    document
+}
+
 fn compare_keys(a: &[ColValue], b: &[ColValue], order: Order) -> Ordering {
     for (left, right) in a.iter().zip(b) {
         let ordered = left.encode_key().cmp(&right.encode_key());
@@ -333,8 +341,6 @@ impl Session<'_, '_> {
             after: None,
             last: None,
             buffer: VecDeque::new(),
-            staged: None,
-            shadowed: Vec::new(),
             hint: 1,
             emitted: 0,
             exhausted: false,
@@ -478,6 +484,9 @@ impl Session<'_, '_> {
         Ok(Value::Float64(id as f64))
     }
 
+    /// The stream's next rows: every row it holds read, a chunk read first when it holds none,
+    /// and whether it has ended. With `all`, the chunk is the rest of the stream, as a `collect`
+    /// consumes it.
     pub(super) fn next(&mut self, argument: &Value) -> Result<Value, String> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
         let mut stream = self
@@ -485,21 +494,23 @@ impl Session<'_, '_> {
             .streams
             .remove(&id)
             .ok_or_else(|| invalid("This query is closed and can't emit any more values."))?;
-        let row = self.take_row(&mut stream);
-        let done = matches!(row, Ok(None));
-        if done || row.is_err() {
+        if argument.get("all").and_then(Value::as_bool) == Some(true) {
+            stream.hint = usize::MAX;
+        }
+        let rows = self.take_rows(&mut stream);
+        let done = rows.is_err() || (stream.exhausted && stream.buffer.is_empty());
+        let def = Arc::clone(&stream.def);
+        if done {
             self.finish_stream(&stream)?;
         } else {
             self.state.streams.insert(id, stream);
         }
+        let mut rows = rows?;
+        let unbuilt = self.hand(&def, &mut rows)?;
         let mut out = Object::new();
-        if let Some(row) = row? {
-            out.insert("value", row);
-            out.insert("done", Value::Boolean(false));
-        } else {
-            out.insert("value", Value::Null);
-            out.insert("done", Value::Boolean(true));
-        }
+        out.insert("done", Value::Boolean(done));
+        out.insert("rows", Value::Array(rows));
+        out.insert("unbuilt", unbuilt);
         Ok(Value::Object(out))
     }
 
@@ -543,6 +554,19 @@ impl Session<'_, '_> {
             .map_err(typed)
     }
 
+    fn take_rows(&mut self, stream: &mut Stream) -> Result<Vec<Value>, String> {
+        loop {
+            if !stream.buffer.is_empty() {
+                return Ok(stream.buffer.drain(..).collect());
+            }
+            if stream.exhausted || stream.limit == Some(0) {
+                stream.exhausted = true;
+                return Ok(Vec::new());
+            }
+            self.fetch(stream)?;
+        }
+    }
+
     fn take_row(&mut self, stream: &mut Stream) -> Result<Option<Value>, String> {
         loop {
             if let Some(row) = stream.buffer.pop_front() {
@@ -556,50 +580,7 @@ impl Session<'_, '_> {
         }
     }
 
-    /// The staged rows of the stream's table inside its range and past `after`, in its order.
-    fn staged(&self, stream: &mut Stream) -> Result<(), String> {
-        if stream.staged.is_some() {
-            return Ok(());
-        }
-        let mut staged = Vec::new();
-        if self.state.mutation && !stream.system {
-            let overlay = self
-                .env
-                .store
-                .run()
-                .overlay(&stream.def.name)
-                .map_err(typed)?;
-            let fields = order_fields(&stream.index_fields);
-            for row in overlay.rows {
-                let mut document = row.fields.clone();
-                document.insert("_id", Value::String(row.id.clone()));
-                document.insert("_creationTime", Value::Float64(row.creation_time));
-                if !matches_bounds(&document, &stream.index_fields, &stream.bounds) {
-                    continue;
-                }
-                let key = key_of(&document, &fields).map_err(|message| invalid(&message))?;
-                staged.push(StagedRow {
-                    id: row.id,
-                    creation_time: row.creation_time,
-                    fields: row.fields,
-                    key,
-                });
-            }
-            let order = stream.order;
-            staged.sort_by(|a, b| compare_keys(&a.key, &b.key, order));
-            stream.shadowed = overlay.shadowed;
-            stream.shadowed.extend(overlay.deleted);
-        }
-        stream.staged = Some(staged);
-        Ok(())
-    }
-
-    fn plan_of(
-        &self,
-        stream: &Stream,
-        take: usize,
-        staged: Vec<StagedRow>,
-    ) -> Result<Plan, String> {
+    fn plan_of(&self, stream: &Stream, take: usize) -> Result<Plan, String> {
         let (rows, bytes) = self.state.meter.residual();
         Ok(Plan {
             table: stream.def.name.clone(),
@@ -619,8 +600,10 @@ impl Session<'_, '_> {
                 .iter()
                 .map(|field| field.field.clone())
                 .collect(),
-            staged,
-            shadowed: stream.shadowed.clone(),
+            run: self
+                .state
+                .mutation
+                .then(|| order_fields(&stream.index_fields)),
             take,
             page: None,
             end: None,
@@ -637,11 +620,9 @@ impl Session<'_, '_> {
         if stream.search.is_some() {
             return self.fetch_search(stream);
         }
-        self.staged(stream)?;
         let limit = stream.limit.unwrap_or(usize::MAX);
         let take = stream.hint.min(limit - stream.emitted).max(1);
-        let handed: Vec<StagedRow> = stream.staged.clone().unwrap_or_default();
-        let plan = self.plan_of(stream, take, handed.clone())?;
+        let plan = self.plan_of(stream, take)?;
         let answer = self.env.store.doc().plan().read(&plan).map_err(typed)?;
         let documents = self.documents(&answer.page)?;
         self.state
@@ -653,17 +634,13 @@ impl Session<'_, '_> {
             self.state.tracker.read(&stream.def.name, field);
         }
         let mut stored = documents.into_iter();
+        let mut staged = answer.staged.into_iter().map(staged_document);
         let mut rows = 0;
         for source in &answer.order {
             let document = if *source == 0 {
                 stored.next()
             } else {
-                handed.get(*source as usize - 1).map(|row| {
-                    let mut document = row.fields.clone();
-                    document.insert("_id", Value::String(row.id.clone()));
-                    document.insert("_creationTime", Value::Float64(row.creation_time));
-                    document
-                })
+                staged.next()
             };
             let Some(document) = document else {
                 return Err(fault(
@@ -681,9 +658,6 @@ impl Session<'_, '_> {
             }
             stream.buffer.push_back(Value::Object(document));
             rows += 1;
-        }
-        if let Some(staged) = &mut stream.staged {
-            staged.drain(..answer.staged.min(staged.len()));
         }
         if answer.after.is_some() {
             stream.after.clone_from(&answer.after);
@@ -720,14 +694,15 @@ impl Session<'_, '_> {
             .unwrap_or(0);
         if self.state.mutation {
             let overlay = self.env.store.run().overlay(&def.name).map_err(typed)?;
+            let shadowed: rustc_hash::FxHashSet<&str> =
+                overlay.shadowed.iter().map(String::as_str).collect();
             for row in &overlay.rows {
                 if row.fresh {
                     total += 1;
                 }
             }
             for id in &overlay.deleted {
-                let held = overlay.shadowed.contains(id);
-                if held {
+                if shadowed.contains(id.as_str()) {
                     total -= 1;
                 }
             }
@@ -962,7 +937,14 @@ impl Session<'_, '_> {
                 .clone()
                 .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
             paged(self, &continue_cursor, true);
-            return Ok(page_value(Vec::new(), true, &continue_cursor, None, None));
+            return Ok(page_value(
+                Vec::new(),
+                Value::Array(Vec::new()),
+                true,
+                &continue_cursor,
+                None,
+                None,
+            ));
         }
         let after = match &answer.start {
             None => None,
@@ -978,24 +960,12 @@ impl Session<'_, '_> {
             .is_none_or(|bound| !matches!(bound, Bound::Eq { .. }));
         self.track(&stream, windowed);
         stream.after.clone_from(&after);
-        self.staged(&mut stream)?;
         let take = if answer.end.is_none() {
             size.min(stream.limit.unwrap_or(usize::MAX))
         } else {
             stream.limit.unwrap_or(usize::MAX)
         };
-        let handed: Vec<StagedRow> = stream
-            .staged
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|row| {
-                after.as_ref().is_none_or(|after| {
-                    compare_keys(&row.key, after, stream.order) == Ordering::Greater
-                })
-            })
-            .collect();
-        let mut plan = self.plan_of(&stream, take, handed.clone())?;
+        let mut plan = self.plan_of(&stream, take)?;
         plan.page = Some(PageLimits {
             rows: options.rows,
             bytes: options.bytes,
@@ -1007,7 +977,7 @@ impl Session<'_, '_> {
         } else {
             Some(self.env.store.doc().plan().read(&plan).map_err(typed)?)
         };
-        let (rows, last, middle, cut, exhausted, scanned) = match &read {
+        let (rows, last, middle, cut, exhausted, scanned) = match read {
             None => (Vec::new(), None, None, false, true, (0, 0)),
             Some(read) => {
                 self.state
@@ -1019,17 +989,13 @@ impl Session<'_, '_> {
                     self.state.tracker.read(&stream.def.name, field);
                 }
                 let mut stored = self.documents(&read.page)?.into_iter();
+                let mut staged = read.staged.into_iter().map(staged_document);
                 let mut rows = Vec::new();
                 for source in &read.order {
                     let document = if *source == 0 {
                         stored.next()
                     } else {
-                        handed.get(*source as usize - 1).map(|row| {
-                            let mut document = row.fields.clone();
-                            document.insert("_id", Value::String(row.id.clone()));
-                            document.insert("_creationTime", Value::Float64(row.creation_time));
-                            document
-                        })
+                        staged.next()
                     };
                     if let Some(document) = document {
                         if *source == 0 {
@@ -1042,8 +1008,8 @@ impl Session<'_, '_> {
                 }
                 (
                     rows,
-                    read.last.clone(),
-                    read.middle.clone(),
+                    read.last,
+                    read.middle,
                     read.cut,
                     read.exhausted,
                     (read.read, read.scanned),
@@ -1097,8 +1063,11 @@ impl Session<'_, '_> {
         let status = options.status(cut, scanned.0, scanned.1, returned);
         paged(self, &continue_cursor, done);
         let split = entries(middle).map(|position| Cursor::at(&scope, position).encode());
+        let mut rows: Vec<Value> = rows.into_iter().map(Value::Object).collect();
+        let unbuilt = self.hand(&stream.def, &mut rows)?;
         Ok(page_value(
-            rows.into_iter().map(Value::Object).collect(),
+            rows,
+            unbuilt,
             done,
             &continue_cursor,
             split,
@@ -1200,7 +1169,14 @@ impl Session<'_, '_> {
                 .end_cursor
                 .clone()
                 .unwrap_or_else(|| Answer::provisional(&scope, &answer.key));
-            return Ok(page_value(Vec::new(), true, &continue_cursor, None, None));
+            return Ok(page_value(
+                Vec::new(),
+                Value::Array(Vec::new()),
+                true,
+                &continue_cursor,
+                None,
+                None,
+            ));
         }
         let skip = answer
             .start
@@ -1236,8 +1212,10 @@ impl Session<'_, '_> {
             .encode()
         };
         let _ = fields;
+        let unbuilt = self.hand(&stream.def, &mut rows)?;
         Ok(page_value(
             rows,
+            unbuilt,
             answer.is_done(exhausted),
             &answer.end_cursor.unwrap_or(continue_cursor),
             None,
@@ -1469,6 +1447,7 @@ fn system_key(table: &str) -> String {
 
 fn page_value(
     rows: Vec<Value>,
+    unbuilt: Value,
     done: bool,
     continue_cursor: &str,
     split: Option<String>,
@@ -1476,6 +1455,7 @@ fn page_value(
 ) -> Value {
     let mut out = Object::new();
     out.insert("page", Value::Array(rows));
+    out.insert("unbuilt", unbuilt);
     out.insert("isDone", Value::Boolean(done));
     out.insert("continueCursor", Value::String(continue_cursor.to_owned()));
     out.insert("splitCursor", split.map_or(Value::Null, Value::String));

@@ -1,3 +1,4 @@
+import { record } from "../../lib/record";
 import { required } from "./expression";
 import { checked } from "./values";
 import { Op, type Port } from "./port";
@@ -73,10 +74,11 @@ export class Database {
         `Invalid argument \`id\` for \`db.get\`, expected string but got '${typeof id}': ${String(id)}`,
       );
     }
-    const row = await this.port.read(Op.get, { id, table, system: this.isSystem });
+    const answer = record(await this.port.read(Op.get, { id, table, system: this.isSystem }));
+    const row = answer?.row ?? null;
     const disclosed = typeof table === "string" ? table : Disclose.table(id);
     if (this.disclosing === undefined || row === null || disclosed === undefined) return row;
-    return this.disclosing.rows(disclosed, [row])[0];
+    return this.disclosing.rows(disclosed, [row], answer?.unbuilt)[0];
   }
 }
 

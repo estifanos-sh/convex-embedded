@@ -688,23 +688,34 @@ impl Handlers {
 
     /// What a function returned, held to its declared validator and Convex's size bound.
     fn returned(&self, name: &str, bytes: Vec<u8>, allow_pending: bool) -> Done {
-        let Ok(value) = Value::decode(&bytes) else {
-            return Done::Failed(fault(
+        let invariant = || {
+            Done::Failed(fault(
                 "EMBEDDED_INVARIANT",
                 "the handler returned bytes that are not a value",
-            ));
+            ))
         };
-        if !allow_pending && pending(&value) {
-            return Done::Failed(fault(
-                "EMBEDDED_INVALID_ARGUMENT",
-                "function return value contains a pending commit timestamp",
-            ));
-        }
-        if let Some(function) = self.registry.get(name) {
-            if let Some((validator, _)) = &function.returns {
-                if let Some(refusal) = validator.refusal(&value, "return value") {
-                    return Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+        if !allow_pending {
+            match Value::pending(&bytes) {
+                Ok(false) => {}
+                Ok(true) => {
+                    return Done::Failed(fault(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        "function return value contains a pending commit timestamp",
+                    ))
                 }
+                Err(_) => return invariant(),
+            }
+        }
+        let returns = self
+            .registry
+            .get(name)
+            .and_then(|function| function.returns.as_ref());
+        if let Some((validator, _)) = returns {
+            let Ok(value) = Value::decode(&bytes) else {
+                return invariant();
+            };
+            if let Some(refusal) = validator.refusal(&value, "return value") {
+                return Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }
         if bytes.len() > Limits::FUNCTION_RESULT_BYTES {

@@ -14,13 +14,9 @@ export class Disclosing {
   constructor(port: Port, declared: Map<string, readonly Declared[]>) {
     this.#declared = declared;
     const rows: Rows = {
-      read: (table, at, fields) => {
-        const built = port.sync(Op.built, { table, at, fields });
+      read: (table, ids, times, fields) => {
+        const built = port.sync(Op.built, { table, ids, times, fields });
         return Array.isArray(built) ? built.map((row) => record(row) ?? {}) : [];
-      },
-      held: (table, ids, fields) => {
-        const flags = port.sync(Op.held, { table, ids, fields });
-        return Array.isArray(flags) ? flags.map((flag) => flag === true) : [];
       },
       disclose: (table, field) => {
         port.sync(Op.disclose, { table, field });
@@ -47,26 +43,15 @@ export class Disclosing {
     return out;
   }
 
-  /** `rows` of `table` as the handler receives them, their held fields asked of the core at once. */
-  rows(table: string, rows: readonly unknown[]): unknown[] {
+  /**
+   * `rows`, one read's, as the handler receives them, in place: each collaborative key the core
+   * answered `unbuilt` built in all of them on its first read.
+   */
+  rows<T>(table: string, rows: readonly T[], unbuilt: unknown): readonly T[] {
     const declared = this.#declared.get(table);
-    if (declared === undefined || declared.length === 0) return [...rows];
-    const documents = rows.filter(
-      (row): row is Record<string, unknown> => record(row) !== undefined,
-    );
-    this.#disclosure.holding(table, documents, declared);
-    const handed: object[] = [];
-    return rows.map((row) => {
-      const document = record(row);
-      return document === undefined
-        ? row
-        : this.#disclosure.watch(table, document, declared, handed);
-    });
-  }
-
-  /** The result as the handler's caller receives it. */
-  settled(value: unknown): unknown {
-    return this.#disclosure.settled(value);
+    if (declared !== undefined)
+      this.#disclosure.watch(table, rows, declared, Array.isArray(unbuilt) ? unbuilt : []);
+    return rows;
   }
 
   /** The table a row's id was minted for. */

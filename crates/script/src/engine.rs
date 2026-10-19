@@ -680,13 +680,13 @@ impl Engine {
             });
             return;
         }
-        self.settle(run, result);
+        self.settle(run, kind, result);
     }
 
     /// Hands `result`, a settled promise or a value, to the port as the run's outcome: what it
     /// returned, unless a promise it rejected was left unhandled, which fails the run with its
     /// reason, as Convex fails it.
-    fn settle(&mut self, run: RunId, result: JSValue) {
+    fn settle(&mut self, run: RunId, kind: Kind, result: JSValue) {
         let ctx = self.ctx();
         // SAFETY: `result` is a live value owned here.
         let (fulfilled, value) = unsafe {
@@ -711,7 +711,7 @@ impl Engine {
             self.threw(run, reason);
             return;
         }
-        self.returned(run, value);
+        self.returned(run, kind, value);
     }
 
     /// Settles every held run whose promise is no longer pending, and fails every held run whose
@@ -720,7 +720,7 @@ impl Engine {
         let ctx = self.ctx();
         let mut at = 0;
         while let Some(held) = state(ctx).pending.get(at) {
-            let (run, promise) = (held.run, held.promise);
+            let (run, kind, promise) = (held.run, held.kind, held.promise);
             // SAFETY: each pending promise is a live value the state owns.
             let pending = unsafe { sys::JS_PromiseState(ctx, promise) } == sys::JS_PROMISE_PENDING;
             let awaits = state(ctx).effects.iter().any(|waiting| waiting.run == run);
@@ -735,7 +735,7 @@ impl Engine {
                 self.forget_rejections();
                 self.failed(run, NEVER);
             } else {
-                self.settle(run, promise);
+                self.settle(run, kind, promise);
             }
         }
     }
@@ -782,9 +782,29 @@ impl Engine {
         }
     }
 
-    fn returned(&mut self, run: RunId, value: JSValue) {
+    /// Hands the port what `run` returned, encoded: a getter the encode reads (a row's
+    /// collaborative field built on first read) runs there, and what it throws is the run's
+    /// failure, as Convex's serialization of the result throws it.
+    fn returned(&mut self, run: RunId, kind: Kind, value: JSValue) {
         let ctx = self.ctx();
         let (encoder, written) = encode(ctx, value);
+        if written == Err(Unencodable::Thrown) {
+            state(ctx).encoder = encoder;
+            // SAFETY: `value` is owned here; the encode left the exception a getter threw.
+            let thrown = unsafe {
+                sys::JS_FreeValue(ctx, value);
+                sys::JS_GetException(ctx)
+            };
+            if state(ctx).segment.ended() {
+                // SAFETY: the interrupt's or the developer error's exception, dropped.
+                unsafe { sys::JS_FreeValue(ctx, thrown) };
+                self.exceeded(run, kind);
+            } else {
+                self.forget_rejections();
+                self.threw(run, thrown);
+            }
+            return;
+        }
         let refused = written
             .err()
             .map(|unencodable| self.invalid(value, unencodable));
