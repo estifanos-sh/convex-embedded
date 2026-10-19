@@ -6,7 +6,7 @@ import type { StoreBinding } from "../storage/binding";
 import type { Ids } from "./doc";
 import type { StoreSchema } from "../storage/types";
 import { Entropy } from "../lib/entropy";
-import { getTimerTime } from "../lib/time";
+import { getWallTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
 import {
   Registry,
@@ -49,8 +49,6 @@ export class Core {
   partition: string | undefined;
   readonly objects: Objects;
   readonly trace: Trace;
-  // The store clock read once and advanced by the timer, so schedule times stay monotonic.
-  private readonly anchor: { absolute: number; timer: number };
 
   constructor(
     modules: ModuleMap,
@@ -72,12 +70,14 @@ export class Core {
     );
     this.trace = options.trace ?? new Trace("runner");
     this.objects = new Objects(store.blob.url);
-    this.anchor = { absolute: store.clock.read(), timer: getTimerTime() };
   }
 
-  /** The store clock as the scheduler reads it: anchored once, advanced by the timer. */
+  /**
+   * The wall clock the core is handed with every exchange, which it compares a job's due time
+   * with: an anchor advanced by the monotonic timer would drift from it across a sleep.
+   */
   now(): number {
-    return Math.trunc(this.anchor.absolute + (getTimerTime() - this.anchor.timer));
+    return Math.trunc(getWallTime());
   }
 
   /** What a call run as `auth` needs of the store: its identity's partition. */

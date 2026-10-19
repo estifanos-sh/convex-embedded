@@ -98,6 +98,7 @@ impl Schedule {
         calls: &Calls,
         outbox: &mut Outbox,
     ) -> Result<(), StorageError> {
+        self.sync(calls);
         if !calls.alone() {
             return Ok(());
         }
@@ -156,7 +157,6 @@ impl Schedule {
         store: &EmbeddedStore,
         calls: &Calls,
     ) -> Result<Option<f64>, StorageError> {
-        self.sync(calls);
         let (Some(local), None, Some(_)) = (self.local, &self.leased, calls.partition()) else {
             return Ok(None);
         };
