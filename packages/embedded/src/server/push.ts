@@ -38,6 +38,7 @@ import { Identities } from "./identities";
 import type { Installation } from "./installation";
 import { REPLAY_FIELD } from "./mutation";
 import { assertReplicated } from "./query";
+import { JOIN_FIELD } from "./run";
 
 const pushRequestValidator = v.union(
   batchValidator,
@@ -272,11 +273,12 @@ export class Push {
       try {
         assertReplicated(manifest, pushed.functionName, "mutation");
         const authored = recordOf(args) ?? {};
-        if (Object.hasOwn(authored, REPLAY_FIELD))
-          throw hostedError(
-            "EMBEDDED_INVALID_ARGUMENT",
-            `Embedded mutation argument ${REPLAY_FIELD} is reserved.`,
-          );
+        for (const reserved of [REPLAY_FIELD, JOIN_FIELD])
+          if (Object.hasOwn(authored, reserved))
+            throw hostedError(
+              "EMBEDDED_INVALID_ARGUMENT",
+              `Embedded mutation argument ${reserved} is reserved.`,
+            );
         const answer = Push.#answer(
           await ctx.runMutation(
             makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
