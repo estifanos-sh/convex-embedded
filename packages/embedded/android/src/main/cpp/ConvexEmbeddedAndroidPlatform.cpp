@@ -64,8 +64,8 @@ class Scope {
       throw std::runtime_error("the Java VM does not give this thread an environment");
     }
     if (env_->PushLocalFrame(kLocals) != JNI_OK) {
-      if (attached_) vm->DetachCurrentThread();
       env_->ExceptionClear();
+      if (attached_) vm->DetachCurrentThread();
       throw std::runtime_error("the Java VM has no room for local references");
     }
   }
@@ -132,25 +132,33 @@ class AndroidPlatform final : public Platform {
     if (bound_) return ids_;
     jclass type = env->GetObjectClass(platform);
     Ids &found = ids_;
-    found.resolve = env->GetMethodID(type, "resolve", "([B)[B");
-    found.icu = env->GetMethodID(type, "icu", "()[B");
-    found.opened = env->GetMethodID(type, "opened", "(J)V");
-    found.closing = env->GetMethodID(type, "closing", "(J)V");
-    found.socketOpen = env->GetMethodID(type, "socketOpen", "(JI[B[[B[[BJ)V");
-    found.socketGone = env->GetMethodID(type, "socketGone", "(JIJ)V");
-    found.socketSend = env->GetMethodID(type, "socketSend", "(JI[B)V");
-    found.socketClose = env->GetMethodID(type, "socketClose", "(JII[B)V");
-    found.exportFile = env->GetMethodID(type, "exportFile", "(J[BIJ[BJ)V");
-    found.releaseFile = env->GetMethodID(type, "releaseFile", "(J[B)V");
-    found.importBlob = env->GetMethodID(type, "importBlob", "(J[BJJIIJ)V");
-    found.exportBlob = env->GetMethodID(type, "exportBlob", "(J[BIJJ)V");
-    found.upload = env->GetMethodID(type, "upload", "(J[B[BIJJ)V");
-    found.download = env->GetMethodID(type, "download", "(J[BIIJ)V");
-    found.abortDownloads = env->GetMethodID(type, "abortDownloads", "(J)V");
-    found.memory = env->GetMethodID(type, "memory", "()[D");
-    found.hold = env->GetMethodID(type, "hold", "(Z)V");
+    auto method = [&](const char *name, const char *signature) {
+      jmethodID id = env->GetMethodID(type, name, signature);
+      if (id == nullptr) {
+        env->DeleteLocalRef(type);
+        fail(env);
+        throw std::runtime_error(std::string("the Android platform has no ") + name);
+      }
+      return id;
+    };
+    found.resolve = method("resolve", "([B)[B");
+    found.icu = method("icu", "()[B");
+    found.opened = method("opened", "(J)V");
+    found.closing = method("closing", "(J)V");
+    found.socketOpen = method("socketOpen", "(JI[B[[B[[BJ)V");
+    found.socketGone = method("socketGone", "(JIJ)V");
+    found.socketSend = method("socketSend", "(JI[B)V");
+    found.socketClose = method("socketClose", "(JII[B)V");
+    found.exportFile = method("exportFile", "(J[BIJ[BJ)V");
+    found.releaseFile = method("releaseFile", "(J[B)V");
+    found.importBlob = method("importBlob", "(J[BJJIIJ)V");
+    found.exportBlob = method("exportBlob", "(J[BIJJ)V");
+    found.upload = method("upload", "(J[B[BIJJ)V");
+    found.download = method("download", "(J[BIIJ)V");
+    found.abortDownloads = method("abortDownloads", "(J)V");
+    found.memory = method("memory", "()[D");
+    found.hold = method("hold", "(Z)V");
     env->DeleteLocalRef(type);
-    fail(env);
     bound_ = true;
     return ids_;
   }
@@ -191,9 +199,12 @@ class AndroidPlatform final : public Platform {
     Scope scope;
     JNIEnv *env = scope.env();
     jclass bytesType = env->FindClass("[B");
+    fail(env);
     jobjectArray names = env->NewObjectArray(static_cast<jsize>(headers.size()), bytesType, nullptr);
+    fail(env);
     jobjectArray values =
         env->NewObjectArray(static_cast<jsize>(headers.size()), bytesType, nullptr);
+    fail(env);
     for (size_t index = 0; index < headers.size(); index++) {
       jbyteArray name = bytes(env, headers[index].first);
       jbyteArray value = bytes(env, headers[index].second);
@@ -330,6 +341,7 @@ class AndroidPlatform final : public Platform {
     JNIEnv *env = scope.env();
     jdoubleArray read = static_cast<jdoubleArray>(env->CallObjectMethod(platform, ids(env).memory));
     fail(env);
+    if (read == nullptr) throw std::runtime_error("the Android platform reported no memory");
     jdouble values[2] = {0, 0};
     env->GetDoubleArrayRegion(read, 0, 2, values);
     fail(env);
@@ -447,6 +459,7 @@ JNIEXPORT jobject JNICALL Java_dev_convex_embedded_rn_Native_transferChunk(
     buffer = reuse;
   } else {
     jclass type = env->FindClass("java/nio/ByteBuffer");
+    if (type == nullptr) return nullptr;
     jmethodID allocate = env->GetStaticMethodID(type, "allocateDirect", "(I)Ljava/nio/ByteBuffer;");
     buffer = env->CallStaticObjectMethod(type, allocate, static_cast<jint>(length));
   }
@@ -458,9 +471,11 @@ JNIEXPORT jobject JNICALL Java_dev_convex_embedded_rn_Native_transferChunk(
     }
     if (length > 0) std::memcpy(target, data, length);
     jclass type = env->GetObjectClass(buffer);
-    env->CallObjectMethod(buffer, env->GetMethodID(type, "clear", "()Ljava/nio/Buffer;"));
-    env->CallObjectMethod(buffer, env->GetMethodID(type, "limit", "(I)Ljava/nio/Buffer;"),
-                          static_cast<jint>(length));
+    jmethodID clear = env->GetMethodID(type, "clear", "()Ljava/nio/Buffer;");
+    jmethodID limit = clear == nullptr ? nullptr : env->GetMethodID(type, "limit", "(I)Ljava/nio/Buffer;");
+    if (limit == nullptr) return nullptr;
+    env->CallObjectMethod(buffer, clear);
+    env->CallObjectMethod(buffer, limit, static_cast<jint>(length));
   }
   return buffer;
 }
@@ -512,7 +527,7 @@ JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_fileImport(
 /// absent.
 JNIEXPORT jboolean JNICALL Java_dev_convex_embedded_rn_Native_fileFill(
     JNIEnv *env, jclass, jlong handle, jint op, jlong size, jbyteArray target) noexcept {
-  if (static_cast<jlong>(env->GetArrayLength(target)) != size) {
+  if (target == nullptr || static_cast<jlong>(env->GetArrayLength(target)) != size) {
     convex_embedded::throwState(env, "the array cannot hold the file's bytes");
     return JNI_FALSE;
   }
