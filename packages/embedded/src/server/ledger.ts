@@ -49,6 +49,8 @@ const key = (table: string, id: string): string => `${table}\u0000${id}`;
 export class Ledger {
   readonly #rows = new Map<string, Touched>();
   readonly #values = new Map<string, Written>();
+  /** The values written since the last flush, by row and field. */
+  readonly #unflushed = new Map<string, { table: string; id: string; field: string }>();
   /** The rows whose values a read took from the join since the last nested call. */
   readonly #checked = new Set<string>();
   #held: Held | undefined;
@@ -82,6 +84,7 @@ export class Ledger {
   write(table: string, id: string, field: string, value: unknown): void {
     const { fields } = this.#written(table, id);
     fields.set(field, { value, order: fields.get(field)?.order ?? this.#order++ });
+    this.#unflushed.set(`${key(table, id)}\u0000${field}`, { table, id, field });
   }
 
   #written(table: string, id: string): Written {
@@ -177,13 +180,13 @@ export class Ledger {
       ...(insert === undefined ? {} : { insert }),
     }));
     const stamp = this.#flushes;
-    const values = [...this.#values.values()].flatMap(({ table, id, fields }) =>
-      [...fields].flatMap(([field, entry]) => {
-        if (entry.stamp !== undefined) return [];
-        entry.stamp = stamp;
-        return [{ table, rowId: id, field, order: entry.order, value: entry.value }];
-      }),
-    );
+    const values = [...this.#unflushed.values()].flatMap(({ table, id, field }) => {
+      const entry = this.#values.get(key(table, id))?.fields.get(field);
+      if (entry === undefined) return [];
+      entry.stamp = stamp;
+      return [{ table, rowId: id, field, order: entry.order, value: entry.value }];
+    });
+    this.#unflushed.clear();
     if (values.length > 0) this.#flushes++;
     return { rows, values, stamp };
   }
