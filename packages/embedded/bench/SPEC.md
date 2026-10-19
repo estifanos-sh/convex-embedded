@@ -191,11 +191,11 @@ sequential editing traces (`automerge-paper`, MIT, from automerge-perf; `seph-bl
 `sveltecomponent`, CC BY 4.0), fetched once at a pinned commit of `josephg/editing-traces`, verified
 by sha256 and kept decompressed in `target/bench/traces` (`--traces` names some), are replayed
 one transaction per patch through our engine, the v2 engine (`v2`: `crates/sequence`'s v2 text
-driven by `crates/race`, each patch a record resolved at the head and placed there as the sequencer
+driven by `crates/bench`, each patch a record resolved at the head and placed there as the sequencer
 places a record whose base is the head, its update the record's resolved edits) and through Diamond
-Types, Loro, Yjs and Automerge, natively (`crates/race/examples/race.rs`, yrs for Yjs, memory
+Types, Loro, Yjs and Automerge, natively (`crates/bench/src/merge/race.rs`, yrs for Yjs, memory
 counted by the allocator) and then in each of `--browsers` (Chromium by default; ours as a
-`release-wasm` module of `crates/race`, which takes its jumprope's entropy from the page, theirs as
+`release-wasm` module of `crates/bench`, which takes its jumprope's entropy from the page, theirs as
 their npm builds, each engine in a worker of its own, memory as Chromium's
 `measureUserAgentSpecificMemory`), unless `--host node`. Each host writes `merge.<host>.json`, shown
 as a table of µs per op, µs per op with each update encoded, wire bytes per op, resident MiB, and
@@ -204,11 +204,11 @@ beside it as `v2-ts`. Eg-walker's concurrent traces (`C1`, `C2`, `A1`, `A2` from
 `josephg/egwalker-paper`, fetched and verified the same way) are not raced, since their transactions
 stand on branches no record the deployment sequences stands on; the engine parity types them as
 records. Between the hosts the v2 engine's ports (Rust natively and under Node's WASI, and
-TypeScript, `crates/sequence/examples/parity.rs` and `bench/walker.ts`) are held to one output
+TypeScript, `crates/bench/src/merge/parity.rs` and `bench/walker.ts`) are held to one output
 (`bench/runner/merge.ts`): each types every trace and 40 generated histories (`parity generate`) as
 records of several devices with some in flight, and any digest they part on fails the bench. The
-engines it races are its dependencies alone: npm devDependencies of the bench and dev-dependencies
-of `crates/race`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
+engines it races are its dependencies alone: npm devDependencies of the bench and the `rivals` feature
+of `crates/bench`, which oxlint `no-restricted-imports` and the `engines` task refuse anywhere else.
 `--host node --venue backend` (or `--host bun`) races the replication workloads (`remote-edits`, `catch-up`, `push`)
 against a private local backend, and writes beside its report what the backend ran over each timed
 part: every function's executions, time and documents read and written, from `convex logs --jsonl`
@@ -232,7 +232,7 @@ its records stand on the oldest version kept, where every one is an intended Hea
 device whose store first opens with no deployment URL inserts its note and types into it, then
 starts replicating), `hosted` (two devices type while the deployment
 types through the same mutation, run by no device), `kinds`
-(`crates/sequence/examples/kinds/apps.rs`'s edit mix on a row of every kind), `files` (one device
+(`crates/bench/src/merge/apps.rs`'s edit mix on a row of every kind), `files` (one device
 stores files offline and names each in a row, comes back, then stores a large file and names it at
 once, posting it over an uplink paced to 10 MiB/s while another device types into a note it watches,
 which it must keep showing while the POST is in flight, its longest gap reported; every device and

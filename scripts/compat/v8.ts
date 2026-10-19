@@ -29,7 +29,7 @@ const canonical = (value: unknown): string =>
     );
   });
 
-/** A Convex value as Convex JSON, as the probe prints QuickJS-ng's: `$integer`, `$bytes`, `$float`. */
+/** A Convex value as Convex JSON, as the bench gate prints QuickJS-ng's: `$integer`, `$bytes`, `$float`. */
 export const json = (value: unknown): unknown => {
   if (typeof value === "bigint") {
     const bytes = Buffer.alloc(8);
@@ -183,7 +183,7 @@ const nodeText = (): Record<string, unknown> => {
  */
 const installEngine = (port: Replay): { begin(): void } => {
   const wall = 1_792_238_400_000;
-  // The probe opens the engine at a monotonic 0 and runs every step at 1234.5 (`probe/main.rs`).
+  // The bench gate opens the engine at a monotonic 0 and runs every step at 1234.5 (`crates/bench/src/gate.rs`).
   let mono = 0;
   const seed = Buffer.from("sixteen seed bit");
   let state = [seed.readBigUInt64LE(0), seed.readBigUInt64LE(8)];

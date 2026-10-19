@@ -134,25 +134,15 @@ const read = (command: string, args: string[], options: ExecFileSyncOptions): st
 export const surfaces = (root: string, target: string): Surfaces => {
   // Its own target directory, so rustdoc never waits on cargo's lock behind another build.
   const cargo = { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: join(target, "contract") } };
-  const records = read(
-    "cargo",
-    ["run", "-q", "--locked", "-p", "storage", "--example", "records"],
-    cargo,
-  );
-  const frames = createHash("sha256")
-    .update(
-      read("cargo", ["run", "-q", "--locked", "-p", "sequence", "--example", "frames"], cargo),
-    )
-    .digest("hex");
-  const bytecode = createHash("sha256")
-    .update(
-      read(
-        "cargo",
-        ["run", "-q", "--locked", "-p", "script", "--features", "compile", "--example", "bytecode"],
-        cargo,
-      ),
-    )
-    .digest("hex");
+  const derive = (what: string): string =>
+    read(
+      "cargo",
+      ["run", "-q", "--locked", "-p", "bench", "--features", "script", "--", "derive", what],
+      cargo,
+    );
+  const records = derive("records");
+  const frames = createHash("sha256").update(derive("frames")).digest("hex");
+  const bytecode = createHash("sha256").update(derive("bytecode")).digest("hex");
   return { rust: crates(cargo), typescript: declarations(root), records, frames, bytecode };
 };
 

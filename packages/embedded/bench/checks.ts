@@ -88,7 +88,7 @@ import { Verdict } from "./verdict";
  *   follows it, which must take the store and keep its writes, docs/laws/tabs.md (Failover,
  *   Handoff). A promotion whose open failed is counted with its error, and the device opens again
  *   in fresh tabs so the rest still run.
- * - `kinds`: three devices apply `crates/sequence/examples/kinds/apps.rs`'s edit mix to one row holding every
+ * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
  *   row ids, and a page of blocks.
  *

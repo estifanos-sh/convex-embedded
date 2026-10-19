@@ -17,7 +17,3 @@ storage = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 value = { workspace = true }
-
-[dev-dependencies]
-getrandom04 = { workspace = true }
-heap = { workspace = true }

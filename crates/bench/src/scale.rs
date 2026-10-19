@@ -1,0 +1,104 @@
+//! The quadratics gates and cost laws, each counted at `n` and `10n` and printed as the `gate`
+//! lines `packages/embedded/bench/run.ts --race scale` reads:
+//!
+//! - `store`: the device store's paths (`store.rs`), with `<dir>` to keep its stores in;
+//! - `engine`, `g9`, `g19`, `g20`, `g21`: the v2 engine's paths and cost laws (`engine.rs`,
+//!   `chains.rs`, `costs.rs`);
+//! - `lsm`: the LSM's memtable range deletions (`lsm.rs`);
+//! - `driver`: the replication driver's sessions, scopes and owners (`driver.rs`).
+
+mod chains;
+mod costs;
+#[cfg(not(target_arch = "wasm32"))]
+mod driver;
+mod engine;
+mod lsm;
+#[cfg(not(target_arch = "wasm32"))]
+mod store;
+
+use std::fmt::Display;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+/// One gate's line, as `run.ts --race scale` reads it: `gate` and its JSON, the gate's audit
+/// item, name and unit, the sizes `n` and `m` it ran at (`10n`, or the larger size its own law
+/// names), its count at each, the bound it is held to and whether it holds.
+pub(crate) fn gate<T: Display>(
+    item: impl Display,
+    name: &str,
+    unit: &str,
+    (n, m): (u64, u64),
+    (at, at_m): (T, T),
+    bound: &str,
+    pass: bool,
+) -> String {
+    format!(
+        "gate {{\"item\":\"{item}\",\"gate\":\"{name}\",\"unit\":\"{unit}\",\"n\":{n},\"m\":{m},\"at\":{at},\"atM\":{at_m},\"bound\":\"{bound}\",\"pass\":{pass}}}"
+    )
+}
+
+/// A gate flat when its count at `10n` is at most twice its count at `n`; prints its line.
+pub(crate) fn flat(
+    item: impl Display,
+    name: &str,
+    unit: &str,
+    n: u64,
+    small: u64,
+    large: u64,
+) -> bool {
+    let pass = large <= 2 * small.max(1);
+    println!(
+        "{}",
+        gate(item, name, unit, (n, 10 * n), (small, large), "<= 2x", pass)
+    );
+    pass
+}
+
+fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
+    match lines {
+        Ok(lines) => {
+            for line in lines {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("store") => {
+            let dir = args.get(1).map_or_else(
+                || std::env::temp_dir().join("device-harness"),
+                PathBuf::from,
+            );
+            match store::run(&dir) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Some("engine") => lines(engine::run()),
+        Some("g9") => lines(chains::chains()),
+        Some("g19") => lines(costs::lists()),
+        Some("g20") => lines(costs::trees()),
+        Some("g21") => lines(costs::churn()),
+        Some("lsm") => lsm::run(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("driver") => driver::run(),
+        _ => {
+            eprintln!(
+                "usage: bench scale store [dir] | engine | g9 | g19 | g20 | g21 | lsm | driver"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}

@@ -157,6 +157,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bench"
+version = "0.0.0"
+dependencies = [
+ "automerge",
+ "diamond-types",
+ "getrandom 0.2.17",
+ "getrandom 0.4.3",
+ "heap",
+ "jumprope",
+ "loro",
+ "lsm",
+ "pack",
+ "remote",
+ "script",
+ "sequence",
+ "serde_json",
+ "storage",
+ "value",
+ "yrs",
+]
+
+[[package]]
 name = "binding"
 version = "0.0.0"
 dependencies = [
@@ -1716,7 +1738,6 @@ dependencies = [
 name = "lsm"
 version = "0.0.0"
 dependencies = [
- "heap",
  "libc",
  "thiserror 2.0.21",
  "value",
@@ -2312,23 +2333,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "race"
-version = "0.0.0"
-dependencies = [
- "automerge",
- "diamond-types",
- "getrandom 0.2.17",
- "heap",
- "jumprope",
- "loro",
- "lsm",
- "sequence",
- "serde_json",
- "value",
- "yrs",
-]
-
-[[package]]
 name = "rand"
 version = "0.8.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2415,8 +2419,6 @@ name = "remote"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "getrandom 0.4.3",
- "heap",
  "sequence",
  "storage",
  "thiserror 2.0.21",
@@ -2541,11 +2543,9 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "ghash",
- "heap",
  "hkdf",
  "hmac",
  "icu",
- "libc",
  "mime",
  "multer",
  "p256",
@@ -2558,11 +2558,9 @@ dependencies = [
  "rsa",
  "rustc-hash",
  "sec1",
- "serde_json",
  "sha1",
  "sha2",
  "spki",
- "storage",
  "temporal_rs",
  "url",
  "value",
@@ -2593,9 +2591,7 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 name = "sequence"
 version = "0.0.0"
 dependencies = [
- "heap",
  "rustc-hash",
- "serde_json",
  "value",
 ]
 
@@ -2855,8 +2851,6 @@ name = "storage"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "getrandom 0.4.3",
- "heap",
  "lsm",
  "pack",
  "rustc-hash",

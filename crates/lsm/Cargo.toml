@@ -20,10 +20,3 @@ value = { workspace = true }
 [target.'cfg(target_vendor = "apple")'.dependencies]
 libc = { workspace = true }
 
-[dev-dependencies]
-heap = { workspace = true }
-
-[[example]]
-name = "browser"
-path = "examples/browser/main.rs"
-crate-type = ["cdylib"]

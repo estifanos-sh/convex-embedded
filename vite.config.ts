@@ -179,11 +179,11 @@ export default defineConfig({
       lint: { command: "vp check" },
       generated: { command: "node scripts/generate.ts --check" },
       rustfmt: { command: "cargo fmt --check" },
-      // Diamond Types, Loro, Automerge and yrs are dev-dependencies of `crates/race` alone, which
+      // Diamond Types, Loro, Automerge and yrs are `crates/bench`'s `rivals` feature alone, which
       // runs ours beside them (`bench/run.ts --race merge`); no shipped crate may depend on them.
       engines: {
         command:
-          "! cargo tree --workspace --exclude race --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs) '",
+          "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs) '",
       },
       clippy: {
         command: [

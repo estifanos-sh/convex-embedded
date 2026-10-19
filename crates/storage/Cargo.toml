@@ -24,7 +24,3 @@ uuid = { workspace = true }
 # The browser reads the ICU data file through the OPFS handle the worker registered.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 pack = { workspace = true }
-
-[dev-dependencies]
-getrandom04 = { workspace = true }
-heap = { workspace = true }

@@ -3,7 +3,7 @@ import { type GenericId, type Value, v } from "convex/values";
 import { Apps } from "../../walker/apps";
 import { replicated, revisions } from "./embedded";
 
-// The `kinds` product check (`bench/checks.ts`): `crates/sequence/examples/kinds/apps.rs`'s edit mix, each edit
+// The `kinds` product check (`bench/checks.ts`): `crates/bench/src/merge/apps.rs`'s edit mix, each edit
 // a replicated mutation that reads one field of the run's row, applies the mix's mutation to it
 // and writes it back, as an application's handler is a function of its base and arguments.
 

@@ -1,0 +1,43 @@
+//! The merge race and the engine parity it holds (`packages/embedded/bench/run.ts --race merge`):
+//!
+//! - `kinds`: model A's concurrent histories through every collaborative kind (`kinds.rs`);
+//! - `parity`: the v2 engine over editing traces and generated histories, and the overrides
+//!   gate's traces (`parity.rs`, `v2.rs`), whose output `bench/walker.ts` prints again from the
+//!   TypeScript port;
+//! - `race`: editing traces through ours and the published text CRDTs (`race.rs`, built with the
+//!   `rivals` feature).
+
+pub(crate) mod apps;
+pub(crate) mod kinds;
+mod parity;
+#[cfg(feature = "rivals")]
+mod race;
+pub(crate) mod sim;
+mod v2;
+
+use std::process::ExitCode;
+
+fn exit(result: Result<(), String>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("{failure}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(crate) fn run(args: &[String]) -> ExitCode {
+    match args.split_first() {
+        Some((measure, rest)) if measure == "kinds" => kinds::run(rest),
+        Some((measure, rest)) if measure == "parity" => exit(parity::run(rest)),
+        #[cfg(feature = "rivals")]
+        Some((measure, rest)) if measure == "race" => exit(race::run(rest)),
+        _ => {
+            eprintln!(
+                "usage: bench merge kinds ... | parity ... | race <report.json> <trace.json>..."
+            );
+            ExitCode::FAILURE
+        }
+    }
+}

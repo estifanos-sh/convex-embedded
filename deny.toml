@@ -5,9 +5,10 @@
 # `cargo deny check bans` (AGENTS.md checks).
 [graph]
 all-features = true
-# What ships: the Node and Bun addon, the browser module, and the iOS and Android libraries. The
-# bench's rival engines are `crates/race`'s dev-dependencies, outside every shipped graph.
+# What ships: the Node and Bun addon, the browser module, and the iOS and Android libraries.
+# `crates/bench` never ships, and its rival engines (the `rivals` feature) reach no shipped graph.
 exclude-dev = true
+exclude = ["bench"]
 targets = [
   "aarch64-apple-darwin",
   "x86_64-unknown-linux-gnu",

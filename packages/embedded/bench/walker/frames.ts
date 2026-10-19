@@ -1,5 +1,5 @@
 /**
- * The sequenced protocol's wire fixtures in TypeScript (`crates/sequence/examples/frames.rs` is
+ * The sequenced protocol's wire fixtures in TypeScript (`crates/bench/src/derive/frames.rs` is
  * the Rust half): fixed messages of every form written by the shipped codec, and the digests both
  * languages derive, one line each as `name hex`. The two halves print the same lines.
  */

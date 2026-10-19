@@ -54,22 +54,9 @@ temporal_rs = { workspace = true }
 url = { workspace = true }
 value = { workspace = true }
 
-[dev-dependencies]
-heap = { workspace = true }
-libc = { workspace = true }
-serde_json = { workspace = true }
-storage = { workspace = true }
-
 [build-dependencies]
 cc = { workspace = true }
 
 [[bin]]
 name = "pack"
 required-features = ["compile"]
-
-[[example]]
-name = "bytecode"
-required-features = ["compile"]
-
-[[example]]
-name = "probe"

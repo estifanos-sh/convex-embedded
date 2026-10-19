@@ -1,5 +1,5 @@
 /**
- * The TypeScript half of the kinds harness (`crates/sequence/examples/kinds` is the Rust half):
+ * The TypeScript half of the kinds harness (`crates/bench/src/merge/kinds.rs` is the Rust half):
  * `run` replays a history the Rust half wrote through model A on the v2 field (`sim.ts`): a
  * deployment and its devices, the deployment expiring each writer's overrides at its pin,
  * collecting at the floor and opening its head again from its pages every eighth push. It prints

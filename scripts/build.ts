@@ -1,7 +1,7 @@
 // Builds a shipped Rust artifact and proves it was built as its profile says: the browser module
-// (`wasm`), the Node addon (`native`), the engine module the browser bench loads (`lsm`), the
-// mobile libraries (`mobile`), QuickJS-ng's pack compiler and its probes (`script`), or everything
-// `npm pack` ships (`all`). Cargo can silently drop a
+// (`wasm`), the Node addon (`native`), the module the browser benches load (`bench`), the
+// mobile libraries (`mobile`), QuickJS-ng's pack compiler and the bench binary (`script`), or
+// everything `npm pack` ships (`all`). Cargo can silently drop a
 // profile setting (it dropped `lto` while the root crate also had an `rlib` crate type), so each
 // setting is read back from the root rustc invocation in cargo's verbose log, never inferred from
 // the artifact's size. It imports nothing outside Node: an EAS builder runs it before install.
@@ -595,18 +595,20 @@ const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   return artifact;
 };
 
-/** The log-structured engine's module, through the shipped browser module's pipeline. */
-const lsm = (): string => {
+/**
+ * The browser benches' module (`crates/bench`: the merge race's replay and the log-structured
+ * engine's C ABI), through the shipped browser module's pipeline.
+ */
+const bench = (): string => {
   const name = "release-wasm";
   const target = join(TARGET, name);
   const log = cargo(
-    "wasm-lsm",
+    "wasm-bench",
     [
       "rustc",
       "-p",
-      "lsm",
-      "--example",
-      "browser",
+      "bench",
+      "--lib",
       "--verbose",
       "--crate-type",
       "cdylib",
@@ -629,9 +631,9 @@ const lsm = (): string => {
   delete settings.strip;
   // The root is one of the profile's overridden packages, which cargo builds by its override and
   // strips of debuginfo alone; no other one is in its graph.
-  verify(log, "lsm", "browser", { ...settings, ...overrides.lsm }, "optimize_for_size");
-  const artifact = join(PACKAGE, "dist/lsm/lsm.wasm");
-  place(join(target, `wasm32-unknown-unknown/${name}/examples/browser.wasm`), artifact);
+  verify(log, "bench", "bench", { ...settings, ...overrides.bench }, "optimize_for_size");
+  const artifact = join(PACKAGE, "dist/bench/bench.wasm");
+  place(join(target, `wasm32-unknown-unknown/${name}/bench.wasm`), artifact);
   wasmOpt(artifact);
   return artifact;
 };
@@ -639,18 +641,18 @@ const lsm = (): string => {
 const SCRIPT_PROFILE = "release-native";
 const EXECUTABLE = process.platform === "win32" ? "pack.exe" : "pack";
 
-const scriptBuild = (crate: string, args: string[]): void => {
+const scriptBuild = (pkg: string, crate: string, args: string[]): void => {
   const log = cargo(
     `script-${crate}`,
-    ["build", "-p", "script", ...args, "--profile", SCRIPT_PROFILE, "--locked", "--verbose"],
+    ["build", "-p", pkg, ...args, "--profile", SCRIPT_PROFILE, "--locked", "--verbose"],
     { CARGO_TARGET_DIR: join(TARGET, "script") },
   );
-  verify(log, "script", crate, profile(SCRIPT_PROFILE));
+  verify(log, pkg, crate, profile(SCRIPT_PROFILE));
 };
 
 /** The pack compiler (`crates/script`, the `compile` feature) in `target/script`. */
 const compiler = (): string => {
-  scriptBuild("pack", ["--features", "compile", "--bin", "pack"]);
+  scriptBuild("script", "pack", ["--features", "compile", "--bin", "pack"]);
   return join(TARGET, "script", SCRIPT_PROFILE, EXECUTABLE);
 };
 
@@ -669,11 +671,11 @@ const packer = (): string => {
 };
 
 /**
- * QuickJS-ng's pack compiler (`crates/script`, the `compile` feature) and the engine's probe
- * harness, through the native profile into `target/script`; then the compatibility gate
+ * QuickJS-ng's pack compiler (`crates/script`, the `compile` feature) and the bench binary
+ * (`crates/bench`, the `script` feature), through the native profile into `target/script`; then the compatibility gate
  * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
- * `--gate` fails on. The probe reads ICU's data from the file a device installs, placed beside the
+ * `--gate` fails on. The bench gate reads ICU's data from the file a device installs, placed beside the
  * gate's pack. The gate imports the bundler and the backend, which an EAS builder never
  * reaches, so it loads only here.
  */
@@ -685,14 +687,14 @@ const script = async (
 ): Promise<string> => {
   const target = join(TARGET, "script");
   compiler();
-  scriptBuild("probe", ["--example", "probe"]);
+  scriptBuild("bench", "bench", ["--features", "script", "--bin", "bench"]);
   place(Dataset.file(ROOT), join(TARGET, "script/gate/icu.dat"));
   const compat = await import("./compat/gate.ts");
   const paths = {
     root: ROOT,
     target: TARGET,
     pack: join(target, SCRIPT_PROFILE, "pack"),
-    probe: join(target, SCRIPT_PROFILE, "examples/probe"),
+    bench: join(target, SCRIPT_PROFILE, "bench"),
     core,
   };
   if (smoke) {
@@ -1296,12 +1298,12 @@ const built = (artifact: string): void => {
 const USAGE = `usage: node scripts/build.ts <artifact>
   wasm [--names|--heap]  the browser module into dist/wasm (--names, --heap: target/names, target/heap; never packed)
   native [--heap]        the Node addon into dist/native/<target> (--heap: target/heap/native)
-  lsm                    the engine's module the browser bench loads, into dist/lsm
+  bench                  the browser benches' module (merge replay, LSM engine), into dist/bench
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
   packer                 the pack compiler into dist/native/<target>, beside the Node addon
   icu                    the ICU data file every host installs, into dist/icu
   script [--gate] [--core] [--smoke] [--rows a,b]
-                         QuickJS-ng's pack compiler and probes into target/script, and the
+                         QuickJS-ng's pack compiler and the bench binary into target/script, and the
                          compatibility gate's rows (--gate: fail while a row blocks lane Q;
                          --rows: only the rows whose names start with these prefixes;
                          --core: run each row in the product's core through the Node host, over
@@ -1318,7 +1320,7 @@ try {
   } else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "packer") built(packer());
   else if (artifact === "icu") built(icuData());
-  else if (artifact === "lsm") built(lsm());
+  else if (artifact === "bench") built(bench());
   else if (artifact === "script") {
     const at = rest.indexOf("--rows");
     const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];

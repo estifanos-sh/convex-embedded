@@ -1,5 +1,5 @@
 /**
- * The v2 engine's per-op cost in TypeScript, the TS half of `crates/race` `V2` (`v2`): each
+ * The v2 engine's per-op cost in TypeScript, the TS half of `crates/bench` `V2` (`v2`): each
  * patch of a sequential trace is a record of one writer resolved at the head (its `B`) and placed
  * there, as the deployment's sequencer places a record whose base is the head. One JSON line per
  * trace: the time per patch, the record bytes, and whether the text reached the trace's end.

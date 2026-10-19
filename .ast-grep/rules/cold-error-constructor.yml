@@ -10,8 +10,7 @@ note: |
 files:
   - crates/**/*.rs
 ignores:
-  - crates/*/examples/**
-  - crates/race/**
+  - crates/bench/**
 rule:
   kind: function_item
   any:

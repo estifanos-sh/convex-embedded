@@ -6,7 +6,7 @@
  * places the record as authored when the compile is its edits byte for byte and the run's own
  * compile as a Head otherwise, expires each writer's overrides at its pin and collects at the
  * floor. Devices apply the feed: their own records and Heads on their branch, every other entry by
- * its ids, each checked against the entry's root. `crates/sequence/examples/kinds/sim.rs` is the
+ * its ids, each checked against the entry's root. `crates/bench/src/merge/sim.rs` is the
  * same.
  */
 import type { Value } from "convex/values";

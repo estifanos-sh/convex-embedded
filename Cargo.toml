@@ -10,7 +10,7 @@ members = [
   "crates/device",
   "crates/value",
   "crates/heap",
-  "crates/race",
+  "crates/bench",
   "crates/sequence",
   "crates/script",
   "crates/icu",
@@ -48,7 +48,7 @@ rc_buffer = "deny"
 mem_forget = "deny"
 large_include_file = "deny"
 # Errors are returned, never panicked (AGENTS.md "Shape"): a panic in a store job ends its store.
-# A harness (an example, `crates/race`) waives the ones it uses at its crate root.
+# The bench crate (`crates/bench`) waives the ones it uses at its crate and module roots.
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
@@ -96,7 +96,7 @@ missing_panics_doc = "allow"
 # The one source of dependency versions (pnpm-workspace.yaml's catalog is the other half); a
 # crate names `workspace = true` and adds only its features.
 [workspace.dependencies]
-# The engines `bench/run.ts --race merge` races, linked only by its native example.
+# The engines `bench/run.ts --race merge` races, linked only by `crates/bench`'s `rivals` feature.
 automerge = "0.12"
 base64 = "0.23"
 # The device engine's `atob` and `btoa`: the base64 release Convex's runtime decodes with, whose
@@ -213,6 +213,9 @@ lto = "fat"
 inherits = "release"
 lto = "fat"
 opt-level = "z"
+
+[profile.release-wasm.package.bench]
+opt-level = 3
 
 [profile.release-wasm.package.lsm]
 opt-level = 3

@@ -1,4 +1,4 @@
-// The engine bench's functions (`crates/script/examples/probe`): the engines spike's micro
+// The engine bench's functions (`bench:page` is the gate's smoke query, `crates/bench/src/gate.rs`): the engines spike's micro
 // operations and the bench's notes and cards handlers (`packages/embedded/bench/linear/convex`),
 // a keystroke, a list append and a page of cards, as plain Convex functions.
 import { mutationGeneric, queryGeneric } from "convex/server";

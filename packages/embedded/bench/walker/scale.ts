@@ -1,7 +1,7 @@
 /**
  * The quadratics audit's gates on the TypeScript side: each runs one shape at `n` and `10n` and is
  * flat when what it counts at `10n` is at most twice what it counts at `n`. The overrides gate
- * reads the traces `crates/sequence/examples/parity.rs scale <dir>` writes into `dir`. Each gate
+ * reads the traces `crates/bench/src/merge/parity.rs scale <dir>` writes into `dir`. Each gate
  * is one `gate` line, its JSON as `run.ts --race scale` reads it.
  */
 import { Simulation } from "./component";

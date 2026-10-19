@@ -1,6 +1,6 @@
 /**
  * The v2 engine's parity driver (G14), the TypeScript half of
- * `crates/sequence/examples/parity.rs v2`: a trace's transactions are typed by `writers` devices in
+ * `crates/bench/src/merge/parity.rs v2`: a trace's transactions are typed by `writers` devices in
  * turn, each a record resolved on its device's `B` (its canonical copy with its in-flight records
  * folded), and the sequencer places a device's oldest record at the head whenever it holds `k` in
  * flight, after which that device learns the head. Every entry's canonical ops, the head's view

@@ -32,8 +32,8 @@ How Rust turns source into bytes decides the size; this is advice for writing it
   `simd128` on the root and `core`), and fails if `wasm-opt` left the module unchanged. Those
   settings shape each function but cannot merge copies or split a large one, so the code's shape
   decides what is left.
-  The LSM benchmark ABI is only the `browser` example (`crates/lsm/examples/browser/main.rs`),
-  built by `scripts/build.ts lsm` as its own module. It is not linked into the shipped browser
+  The LSM benchmark ABI is only `crates/bench`'s browser module (`src/wasm/lsm.rs`, beside the
+  merge race's replay), built by `scripts/build.ts bench` as its own module. It is not linked into the shipped browser
   module or exported by the engine library.
 - Monomorphization. A generic function is compiled once per distinct type argument, and a closure
   is its own type, so a method taking `F: FnOnce` is copied at every call site. A generic function

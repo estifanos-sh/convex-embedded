@@ -197,9 +197,10 @@ class Store {
     const started = performance.now();
     const memory = () => new Uint8Array(this.wasm().memory.buffer);
     const { instance } = await WebAssembly.instantiateStreaming(
-      fetch(new URL("../../../dist/lsm/lsm.wasm", import.meta.url)),
+      fetch(new URL("../../../dist/bench/bench.wasm", import.meta.url)),
       {
         env: {
+          race_entropy: () => {},
           opfs_read: (handle: number, pointer: number, length: number, at: number) => {
             const begun = performance.now();
             const read = this.handles[handle]!.read(memory().subarray(pointer, pointer + length), {

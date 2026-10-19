@@ -14,7 +14,7 @@ text is `docs/laws/shape.md` and `docs/laws/size.md`; this page shows them in ou
 lints in the root `Cargo.toml`, `clippy.toml`), `vp run shape` (the `.ast-grep/rules` Rust rules) or
 `cargo fmt --check` fails on it. The per-edit hook runs rustfmt and the ast-grep rules on the file
 you save, so those are reported as you write; clippy needs the crate graph and runs only in the
-checks. A harness (an example, `crates/race`) waives a lint it needs at its crate root with
+checks. A harness (`crates/bench`) waives a lint it needs at its crate or module root with
 `#![expect(lint, reason = "...")]`; shipped code waives one only at the item, with its reason.
 
 ## Where this overrides `rust-best-practices`
@@ -187,7 +187,7 @@ first-class cost.
   verifies every rustc invocation against them (`docs/laws/size.md`). Build shipped artifacts only
   through it: `cargo build` beside the `rlib` crate type silently drops LTO.
 - A crate earns its bytes: the host already provides sockets, HTTP, TLS, timers and randomness.
-  Merge engines the race compares are dev-dependencies of `crates/race` alone (**enforced**:
+  Merge engines the race compares are optional dependencies of `crates/bench` alone, behind its `rivals` feature (**enforced**:
   the `engines` task). `cargo machete` finds unused crates.
 - Speed is never bought with size without a measurement (brotli bytes beside the bench).
 - Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound, and no such comment

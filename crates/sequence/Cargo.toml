@@ -16,7 +16,3 @@ doctest = false
 rustc-hash = { workspace = true }
 
 value = { workspace = true }
-
-[dev-dependencies]
-serde_json = { workspace = true }
-heap = { workspace = true }

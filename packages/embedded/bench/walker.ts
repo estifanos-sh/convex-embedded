@@ -3,13 +3,13 @@
  * (`bench/walker.config.ts` bundles it):
  *
  * - `v2 <writers> <k> <trace.json>...` replays each trace through the v2 engine's text, as
- *   `crates/sequence/examples/parity.rs v2` does: writers typing records in turn, `k` in flight
+ *   `crates/bench/src/merge/parity.rs v2` does: writers typing records in turn, `k` in flight
  *   each (`walker/v2.ts`), one JSON line per trace whose digests must match; `v2 rich <writers> <k>
  *   <trace.json>...` replays them into a rich text, marking spans as it goes; `v2 reclaims <every>
  *   [rich] <writers> <k> <trace.json>...` reclaims the device about to type every `every`-th
  *   transaction first, as `parity.rs v2 reclaims` does;
  * - `v2 head <none|op|batch> <trace.json>...` times each patch of a sequential trace placed as a record at the head,
- *   as `crates/race` `V2` does (`walker/head.ts`);
+ *   as `crates/bench` `V2` does (`walker/head.ts`);
  * - `v2 marks` counts the pages one rich text batch loads from a head reopened with every page
  *   unloaded, at 10³ to 10⁵ scalars and a mark every tenth (`walker/markcost.ts`);
  * - `v2 component <writers> <k> <patches|all> <trace.json>...` types each trace through the
@@ -32,7 +32,7 @@
  * - `v2 drain <online> <records> <every> <call,...> <trace.json>...` types `online` records, then
  *   `records` offline pushed in calls of each size, every `every`-th written otherwise (G13, G5);
  * - `v2 scale <dir>` runs the quadratics audit's gates, each at `n` and `10n`, over the traces
- *   `crates/sequence/examples/parity.rs scale <dir>` wrote (`walker/scale.ts`);
+ *   `crates/bench/src/merge/parity.rs scale <dir>` wrote (`walker/scale.ts`);
  * - `v2 transitive` pushes a record whose `B` folds one standing on a floor below its own base,
  *   after that one resolved, and answers whether it merged (docs/laws/retention.md, pins);
  * - `v2 replace <records> <call> <trace.json>...` replaces a writer's fold cursor mid-drain and
@@ -49,13 +49,14 @@
  *   v2 `Field`; every device must end on the head (`walker/composite.ts`); with `EMBEDDED_RECLAIM=n`
  *   a device takes a fresh writer under its root after every `n`-th of its pushes;
  * - `v2 chains` counts the nodes a read through a dropped chain and a `named` raise over it walk, at
- *   chains of 0 to 10⁴ runs, as `crates/sequence/examples/kinds` `chains` does (G9,
+ *   chains of 0 to 10⁴ runs, as `crates/bench/src/scale/chains.rs` does (G9,
  *   `walker/chains.ts`);
  * - `kinds run <script.json>...` runs each kinds history through model A on the v2 field, as
- *   `crates/sequence/examples/kinds run` does (`walker/kinds.ts`): every line must match;
- * - `frames` prints the wire fixtures, as `crates/sequence/examples/frames.rs` does;
- * - `wasi <parity.wasm> <argument>...` runs the Rust half built for `wasm32-wasip1`, so the walker
- *   compiled for a 32-bit WebAssembly target is held to the same digests as the native build.
+ *   `crates/bench/src/merge/kinds.rs run` does (`walker/kinds.ts`): every line must match;
+ * - `frames` prints the wire fixtures, as `crates/bench/src/derive/frames.rs` does;
+ * - `wasi <bench.wasm> <argument>...` runs the Rust half (`bench merge parity <argument>...`) built
+ *   for `wasm32-wasip1`, so the walker compiled for a 32-bit WebAssembly target is held to the same
+ *   digests as the native build.
  */
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -189,7 +190,11 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   const preopens = Object.fromEntries(
     args.filter((arg) => arg.startsWith("/")).map((arg) => [dirname(arg), dirname(arg)]),
   );
-  const wasi = new WASI({ version: "preview1", args: ["parity", ...args], preopens });
+  const wasi = new WASI({
+    version: "preview1",
+    args: ["bench", "merge", "parity", ...args],
+    preopens,
+  });
   const compiled = await WebAssembly.compile(readFileSync(module));
   const instance = await WebAssembly.instantiate(compiled, {
     wasi_snapshot_preview1: wasi.wasiImport,
@@ -197,7 +202,7 @@ if (command === "v2" && rest[0] === "head" && rest[1] !== undefined) {
   process.exitCode = wasi.start(instance);
 } else {
   process.stderr.write(
-    "usage: walker v2 … | walker kinds run <script.json>... | walker frames | walker wasi <parity.wasm> <argument>...\n",
+    "usage: walker v2 … | walker kinds run <script.json>... | walker frames | walker wasi <bench.wasm> <argument>...\n",
   );
   process.exitCode = 1;
 }

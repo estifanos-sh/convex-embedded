@@ -1,7 +1,7 @@
 import type { Subject } from "./subject";
 import type { Patch } from "./trace";
 
-/** The C ABI `crates/race/src/wasm.rs` exports. */
+/** The C ABI `crates/bench/src/wasm/race.rs` exports, in the module beside the LSM's. */
 interface Exports {
   memory: WebAssembly.Memory;
   race_alloc(length: number): number;
@@ -21,7 +21,7 @@ const decoder = new TextDecoder();
 /**
  * The v2 engine in Rust (`crates/sequence`), built as the browser store's module is
  * (`release-wasm`): each patch a record resolved at the head and placed there, as the deployment
- * places a device's text records (`crates/race` `V2`). Its update is the record's bytes.
+ * places a device's text records (`crates/bench` `V2`). Its update is the record's bytes.
  */
 export class OursSubject implements Subject {
   readonly name = "v2";
@@ -34,9 +34,14 @@ export class OursSubject implements Subject {
   static async open(): Promise<OursSubject> {
     let memory: WebAssembly.Memory | undefined;
     const { instance } = await WebAssembly.instantiateStreaming(
-      fetch(new URL("../../dist/race/race.wasm", import.meta.url)),
+      fetch(new URL("../../dist/bench/bench.wasm", import.meta.url)),
       {
         env: {
+          opfs_read: () => -1,
+          opfs_write: () => -1,
+          opfs_sync: () => -1,
+          opfs_size: () => -1,
+          opfs_truncate: () => -1,
           race_entropy(pointer: number, length: number): void {
             if (memory === undefined) throw new Error("ours asked for entropy before it opened");
             crypto.getRandomValues(new Uint8Array(memory.buffer, pointer, length));

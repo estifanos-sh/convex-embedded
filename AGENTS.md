@@ -48,7 +48,9 @@ it; never work around the check.
   (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
   Bun addon and the browser module), `mobile` (the iOS and Android library), `heap` (the counting
-  allocator, never shipped), `race` (the merge trace race, bench only).
+  allocator, never shipped), `bench` (every Rust bench and gate, never shipped: scale gates, the
+  merge race and parity, memory rows, the compatibility gate's engine runner, the contract
+  derivations).
 - `demos/notes`: one notes app. `convex/` (its backend, which the root `convex.json` names),
   `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app).
 - `scripts/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`,

@@ -83,7 +83,7 @@ export default defineEmbeddedSchema({
     run: v.string(),
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.array(v.number()) }))) })),
   }).index("by_run", ["run"]),
-  // One row holding every kind, which `kinds` edits as `crates/sequence/examples/kinds/apps.rs` mixes them.
+  // One row holding every kind, which `kinds` edits as `crates/bench/src/merge/apps.rs` mixes them.
   kinds: replicatedTable({
     run: v.string(),
     text: e.text(),

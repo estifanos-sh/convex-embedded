@@ -1,0 +1,49 @@
+[package]
+name = "bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Every Rust bench and gate, never shipped: the scale gates, the merge trace race and engine parity, the memory rows, the browser bench module, the compatibility gate's engine runner and the contract derivations, driven by `packages/embedded/bench/run.ts` and `scripts/`"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+# The browser benches load the race replay and the LSM's C ABI as one WASM module.
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# The engines the merge race runs ours beside; only that race links them.
+rivals = ["dep:automerge", "dep:diamond-types", "dep:jumprope", "dep:loro", "dep:yrs"]
+# QuickJS-ng's engine: the compatibility gate's runner and the bytecode contract derivation.
+script = ["dep:pack", "dep:script", "script/compile"]
+
+[dependencies]
+lsm = { workspace = true }
+sequence = { workspace = true }
+value = { workspace = true }
+
+# `sequence`'s jumprope seeds its skip lists from getrandom 0.2, which a wasm32-unknown-unknown
+# module reaches only through a custom backend: the page's `crypto.getRandomValues`.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom02 = { workspace = true, features = ["custom"] }
+
+# The parity driver also runs as `wasm32-wasip1` under Node's WASI, where the store's OPFS imports
+# have no host: only the engine's measures build there.
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+heap = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+automerge = { workspace = true, optional = true }
+diamond-types = { workspace = true, optional = true }
+getrandom04 = { workspace = true }
+jumprope = { workspace = true, optional = true }
+loro = { workspace = true, optional = true }
+pack = { workspace = true, optional = true }
+remote = { workspace = true }
+script = { workspace = true, optional = true }
+storage = { workspace = true }
+yrs = { workspace = true, optional = true }

@@ -34,10 +34,11 @@ import { Table } from "./ab/table.ts";
 
 const HELP = `node packages/embedded/bench/run.ts [options]   (lists are comma-separated)
 
-  --race linear|merge|scale|ab
+  --race linear|merge|scale|memory|ab
                             stores on Linear data (default), merge engines on editing traces,
                             every scale gate (the quadratics audit's and the G-series cost
-                            laws), one table, failing on any red, or the A/B harness: each
+                            laws), one table, failing on any red, a device's resident and peak
+                            memory (crates/bench, printed), or the A/B harness: each
                             case's two sides interleaved operation by operation in one process
                             (bench/ab; iOS and Android: native/diagnose.ts --ab)
   --host browser|node|bun   browsers (default), or Node or Bun processes on the addon
@@ -566,7 +567,7 @@ const browserRace = async (prefix: string): Promise<void> => {
       copyFileSync(join(workspace.target, "names/wasm", name), join(served, name));
     }
   }
-  await workspace.build("lsm");
+  await workspace.build("bench");
   await deviceArtifacts();
   if (subjects.includes("embedded-heap")) {
     await workspace.build("wasm", "--heap");
@@ -799,14 +800,22 @@ const backendRace = async (
  * types the generated histories into a rich text, marking spans as it goes.
  */
 const engineParity = (runner: string, named: readonly string[], prefix: string): void => {
-  const harness = join(workspace.target, "release/examples/parity");
-  const wasm = join(workspace.target, "wasm32-wasip1/release/examples/parity.wasm");
+  const harness = join(workspace.target, "release/bench");
+  const wasm = join(workspace.target, "wasm32-wasip1/release/bench.wasm");
   const histories = join(workspace.scratch, "histories");
   mkdirSync(histories, { recursive: true });
   const generated = HISTORIES.map(([seed, events, writers]) => {
     const history = join(histories, `seed-${seed}.json`);
     if (!existsSync(history)) {
-      workspace.read(harness, ["generate", String(seed), String(events), String(writers), history]);
+      workspace.read(harness, [
+        "merge",
+        "parity",
+        "generate",
+        String(seed),
+        String(events),
+        String(writers),
+        history,
+      ]);
     }
     return history;
   });
@@ -826,7 +835,7 @@ const engineParity = (runner: string, named: readonly string[], prefix: string):
   for (const { name, flags: given, traced } of configurations) {
     const paths = [...(traced ? named : []), ...generated];
     const outputs = [
-      workspace.read(harness, [...given, ...paths]),
+      workspace.read(harness, ["merge", "parity", ...given, ...paths]),
       workspace.read("node", ["--no-warnings", runner, "wasi", wasm, ...given, ...paths]),
       workspace.read("node", [runner, ...given, ...paths]),
     ];
@@ -843,7 +852,7 @@ const engineParity = (runner: string, named: readonly string[], prefix: string):
  * must match, every device must converge on the deployment's root and no check may fail.
  */
 const kindsParity = (runner: string, prefix: string): void => {
-  const harness = join(workspace.target, "release/examples/kinds");
+  const harness = join(workspace.target, "release/bench");
   const histories = join(workspace.scratch, "kinds");
   mkdirSync(histories, { recursive: true });
   const paths = Kinds.SCHEMAS.flatMap((schema) =>
@@ -851,6 +860,8 @@ const kindsParity = (runner: string, prefix: string): void => {
       const history = join(histories, `${schema}-${seed}.json`);
       if (!existsSync(history)) {
         workspace.read(harness, [
+          "merge",
+          "kinds",
           "script",
           schema,
           String(seed),
@@ -862,7 +873,7 @@ const kindsParity = (runner: string, prefix: string): void => {
       return history;
     }),
   );
-  const rust = workspace.read(harness, ["run", ...paths], { check: false });
+  const rust = workspace.read(harness, ["merge", "kinds", "run", ...paths], { check: false });
   const typescript = workspace.read("node", [runner, "kinds", "run", ...paths], { check: false });
   writeFileSync(at(prefix, "kinds.txt"), rust);
   const kinds = new Kinds(rust, typescript);
@@ -871,15 +882,17 @@ const kindsParity = (runner: string, prefix: string): void => {
 };
 
 /**
- * Editing traces through each merge engine natively (`crates/race/examples/race.rs`), the engine
+ * Editing traces through each merge engine natively (`crates/bench/src/merge/race.rs`), the engine
  * and kinds parity between the Rust and TypeScript ports, then each browser (`bench/merge.ts`).
  */
 const mergeRace = async (prefix: string): Promise<void> => {
   const browsers = values.host !== "browser" ? [] : (list(values.browsers) ?? ["chromium"]);
   const named = await traces(join(workspace.scratch, "traces"), list(values.traces) ?? SEQUENTIAL);
   const before = Monitor.others(ours);
-  await workspace.cargo("-p", "race", "--release", "--example", "race");
-  await workspace.must(join(workspace.target, "release/examples/race"), [
+  await workspace.cargo("-p", "bench", "--release", "--features", "rivals");
+  await workspace.must(join(workspace.target, "release/bench"), [
+    "merge",
+    "race",
     at(prefix, "native.json"),
     ...named,
   ]);
@@ -887,34 +900,11 @@ const mergeRace = async (prefix: string): Promise<void> => {
     cwd: workspace.package,
   });
   const runner = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
-  await workspace.cargo("-p", "sequence", "--release", "--example", "parity");
-  await workspace.cargo(
-    "-p",
-    "sequence",
-    "--release",
-    "--example",
-    "parity",
-    "--target",
-    "wasm32-wasip1",
-  );
-  await workspace.cargo("-p", "sequence", "--release", "--example", "kinds");
+  await workspace.cargo("-p", "bench", "--release", "--bin", "bench", "--target", "wasm32-wasip1");
   engineParity(runner, named, prefix);
   kindsParity(runner, prefix);
   if (browsers.length > 0) {
-    await workspace.cargo(
-      "-p",
-      "race",
-      "--profile",
-      "release-wasm",
-      "--target",
-      "wasm32-unknown-unknown",
-    );
-    const output = join(workspace.package, "dist/race");
-    mkdirSync(output, { recursive: true });
-    copyFileSync(
-      join(workspace.target, "wasm32-unknown-unknown/release-wasm/race.wasm"),
-      join(output, "race.wasm"),
-    );
+    await workspace.build("bench");
   }
   for (const browser of browsers) {
     const code = await workspace.run(
@@ -947,35 +937,30 @@ const mergeRace = async (prefix: string): Promise<void> => {
 };
 
 /**
- * Every scale gate, each harness built as the merge race builds it and run in turn: the device
- * store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, the
- * replication driver's, and the G9,
- * G19, G20 and G21 cost laws. One table; any red gate, or a harness that broke, fails the bench.
+ * Every scale gate, each a measure of the one bench binary (`crates/bench`) run in turn: the
+ * device store's, the engine's in Rust (kinds, parity) and TypeScript (walker), the LSM's, the
+ * replication driver's, and the G9, G19, G20 and G21 cost laws. One table; any red gate, or a
+ * harness that broke, fails the bench.
  */
 const scaleRace = async (prefix: string): Promise<void> => {
   const before = Monitor.others(ours);
-  await workspace.cargo("-p", "storage", "--release", "--example", "device");
-  await workspace.cargo("-p", "sequence", "--release", "--example", "kinds");
-  await workspace.cargo("-p", "sequence", "--release", "--example", "parity");
-  await workspace.cargo("-p", "lsm", "--release", "--example", "scale");
-  await workspace.cargo("-p", "remote", "--release", "--example", "driver");
+  await workspace.cargo("-p", "bench", "--release");
   await workspace.must(workspace.vp, ["build", "--config", "bench/walker.config.ts"], {
     cwd: workspace.package,
   });
-  const examples = join(workspace.target, "release/examples");
   const walker = join(workspace.package, "node_modules/.cache/walker-build/walker.mjs");
   const stores = mkdtempSync(join(workspace.scratch, "scale-"));
-  const kinds = join(examples, "kinds");
+  const bench = join(workspace.target, "release/bench");
   const runs = [
-    ["device scale", join(examples, "device"), ["scale", stores]],
-    ["kinds scale", kinds, ["scale"]],
-    ["kinds g21", kinds, ["g21"]],
-    ["kinds chains (g9)", kinds, ["chains"]],
-    ["kinds g19", kinds, ["g19"]],
-    ["kinds g20", kinds, ["g20"]],
-    ["parity scale", join(examples, "parity"), ["scale", stores]],
-    ["lsm scale", join(examples, "scale"), []],
-    ["driver scale", join(examples, "driver"), []],
+    ["device scale", bench, ["scale", "store", stores]],
+    ["kinds scale", bench, ["scale", "engine"]],
+    ["kinds g21", bench, ["scale", "g21"]],
+    ["kinds chains (g9)", bench, ["scale", "g9"]],
+    ["kinds g19", bench, ["scale", "g19"]],
+    ["kinds g20", bench, ["scale", "g20"]],
+    ["parity scale", bench, ["merge", "parity", "scale", stores]],
+    ["lsm scale", bench, ["scale", "lsm"]],
+    ["driver scale", bench, ["scale", "driver"]],
     // After parity scale, whose traces its overrides gate reads.
     ["walker v2 scale", "node", ["--no-warnings", walker, "v2", "scale", stores]],
     ["walker v2 chains (g9)", "node", ["--no-warnings", walker, "v2", "chains"]],
@@ -990,6 +975,18 @@ const scaleRace = async (prefix: string): Promise<void> => {
   console.log(scale.table.text);
   quiet(before);
   fail("scale gates are red", scale.failures);
+};
+
+/** What a device holds resident and peaks at, per store, printed by `bench memory`. */
+const memoryRows = async (prefix: string): Promise<void> => {
+  const before = Monitor.others(ours);
+  await workspace.cargo("-p", "bench", "--release");
+  const stores = mkdtempSync(join(workspace.scratch, "memory-"));
+  const rows = workspace.read(join(workspace.target, "release/bench"), ["memory", stores]);
+  rmSync(stores, { recursive: true, force: true });
+  writeFileSync(at(prefix, "memory.txt"), rows);
+  console.log(rows);
+  quiet(before);
 };
 
 const main = async (): Promise<void> => {
@@ -1013,12 +1010,16 @@ const main = async (): Promise<void> => {
     await scaleRace(out("scale"));
     return;
   }
+  if (values.race === "memory") {
+    await memoryRows(out("memory"));
+    return;
+  }
   if (values.race === "ab") {
     await abRace(out("ab"));
     return;
   }
   if (values.race !== "linear")
-    throw new Error(`--race is linear, merge, scale or ab, not ${values.race}`);
+    throw new Error(`--race is linear, merge, scale, memory or ab, not ${values.race}`);
   const heap = list(values.subjects)?.includes("embedded-heap") ?? false;
   if (values.host === "node" || values.host === "bun") {
     if (values.trace !== undefined)

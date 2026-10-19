@@ -1,8 +1,8 @@
 // The compatibility gate (`node scripts/build.ts script --gate`, lane Q0b): every function of the
 // gate application (`crates/script/gate/convex`) runs twice, once in Convex's own runtime, a
 // private local backend (`scripts/backend.ts`), and once in QuickJS-ng through the device pack
-// (the bundler's device output over `src/device`, compiled by `pack`) against the probe's stub
-// core (`crates/script/examples/probe`, `gate`). A row is its function's answer, logged lines
+// (the bundler's device output over `src/device`, compiled by `pack`) against the bench gate's stub
+// core (`crates/bench/src/gate.rs`, `bench gate`). A row is its function's answer, logged lines
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
 // that differs blocks lane Q.
 import { execFileSync, spawn } from "node:child_process";
@@ -46,9 +46,9 @@ export interface Paths {
   target: string;
   /** The pack compiler. */
   pack: string;
-  /** The probe harness, whose `gate` mode runs a function through the engine. */
-  probe: string;
-  /** Run each row in the product's core through the Node host instead of the probe. */
+  /** The bench binary, whose `gate` measure runs a function through the engine. */
+  bench: string;
+  /** Run each row in the product's core through the Node host instead of the bench gate. */
   core?: boolean;
 }
 
@@ -144,11 +144,11 @@ export const pack = async (paths: Paths, sources: Record<string, string>): Promi
 export const smoke = async (paths: Paths): Promise<void> => {
   const packed = await pack(paths, modules(join(paths.root, GATE)));
   const run = { run: { name: "bench:page", kind: "query", args: { limit: 1 }, trace: false } };
-  const out = execFileSync(paths.probe, ["gate", packed], {
+  const out = execFileSync(paths.bench, ["gate", packed], {
     encoding: "utf8",
     input: `${JSON.stringify(run)}\n`,
   });
-  if (!out.includes('"outcome":"returned"')) throw new Error(`the probe's gate run: ${out}`);
+  if (!out.includes('"outcome":"returned"')) throw new Error(`the bench gate's run: ${out}`);
 };
 
 /** Each row's answer in Convex's own runtime: a private local backend the gate deploys to. */
@@ -234,13 +234,13 @@ const indexes = async (dir: string): Promise<Record<string, string[]>> => {
   return out;
 };
 
-/** Each row's answer in QuickJS-ng: the probe's `gate` mode over the device pack. */
+/** Each row's answer in QuickJS-ng: the bench binary's `gate` measure over the device pack. */
 export const engine = async (
   paths: Paths,
   packed: string,
   rows: Row[],
 ): Promise<Map<string, Answer>> => {
-  const child = spawn(paths.probe, ["gate", packed], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(paths.bench, ["gate", packed], { stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const send = (line: unknown): void => {
     child.stdin.write(`${JSON.stringify(line)}\n`);
@@ -252,7 +252,7 @@ export const engine = async (
       send({ run: { name: row.name, kind: row.kind, args: {} } });
       for (;;) {
         const next = await lines.next();
-        if (next.done === true) throw new Error(`the probe ended during ${row.name}`);
+        if (next.done === true) throw new Error(`the bench gate ended during ${row.name}`);
         const line = record(JSON.parse(next.value));
         const fetching = line?.fetch;
         if (fetching !== undefined) {

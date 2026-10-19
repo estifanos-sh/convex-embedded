@@ -1,5 +1,5 @@
 /**
- * G9 (docs/laws/retention.md), the TypeScript half of `crates/sequence/examples/kinds/gates.rs`
+ * G9 (docs/laws/retention.md), the TypeScript half of `crates/bench/src/scale/chains.rs`
  * `chains`: a pinned chain of 0, 10², 10³ and 10⁴ dropped tombstone runs after one item. The
  * read-through of a right origin into it and the `named` raise over its gap each walk a number of
  * nodes flat in the chain's length, at most two a level of height.

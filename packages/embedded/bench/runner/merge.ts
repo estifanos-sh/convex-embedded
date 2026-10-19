@@ -92,7 +92,7 @@ const MEASURES: readonly [string, (row: Json) => number | undefined][] = [
 ];
 
 /**
- * One host's merge trace race report (`crates/race/examples/race.rs` natively, `bench/merge.ts`
+ * One host's merge trace race report (`crates/bench/src/merge/race.rs` natively, `bench/merge.ts`
  * in a browser): a row per engine and trace, each patch replayed as its own transaction, then
  * replayed again encoding each update, the memory the document held, and a save and a load.
  */
@@ -161,7 +161,7 @@ const lines = (output: string): Json[] =>
 
 /**
  * The v2 engine's ports driving the same traces, one JSON line per trace each: Rust native and
- * for `wasm32-wasip1` under Node's WASI (`crates/sequence/examples/parity.rs v2`) and TypeScript
+ * for `wasm32-wasip1` under Node's WASI (`crates/bench/src/merge/parity.rs v2`) and TypeScript
  * (`bench/walker.ts v2`). A trace agrees when every port placed the same canonical ops and
  * reached the same text and roots, no device parted from the head, every device converged, and
  * the TypeScript head reopened from its pages parted on nothing (`lazy`).
@@ -235,7 +235,7 @@ export class Engine {
 }
 
 /**
- * Model A on the v2 field ported twice (`crates/sequence/examples/kinds`, `bench/walker.ts
+ * Model A on the v2 field ported twice (`crates/bench/src/merge/kinds.rs`, `bench/walker.ts
  * kinds`), run over the same concurrent histories. Each prints one line per event of a history
  * and ends with whether every device converged and how many checks failed. A history agrees
  * when both ports printed the same lines, it converged, no check failed and every reopen matched.

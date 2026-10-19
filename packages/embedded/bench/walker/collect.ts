@@ -1,6 +1,6 @@
 /**
  * Collection in the v2 parity race (docs/laws/retention.md), as `walker/v2.ts` and
- * `crates/sequence/examples/parity/v2.rs` run it at the head: a tombstone whose delete and `named`
+ * `crates/bench/src/merge/v2.rs` run it at the head: a tombstone whose delete and `named`
  * watermark the floor (every device's pin) has passed is dropped by an entry of its own, which
  * every device applies, unless a record still in flight names it (an origin or a delete's end) or
  * it lies in the gap after an in-flight insert's left, where that insert's derived right origin can

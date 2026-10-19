@@ -1,5 +1,5 @@
 // The gate's V8 half for an application's own functions (`scripts/compat/gate.ts`): the
-// application's device output runs in QuickJS-ng through the probe, against the stub core, each
+// application's device output runs in QuickJS-ng through the bench binary, against the stub core, each
 // step recording every port call and its answer; then the same modules run in Node's V8, each
 // port call answered with the answer QuickJS-ng's run got, and checked to be the same call. A
 // step passes when both engines make the same calls and answer the same value. What the engine
@@ -52,7 +52,7 @@ export interface Paths {
   root: string;
   target: string;
   pack: string;
-  probe: string;
+  bench: string;
 }
 
 interface Traced {
@@ -134,8 +134,8 @@ export const replay = async (
   const packed = join(out, "device.pack");
   execFileSync(paths.pack, [packed, "entry.js", js], { stdio: "inherit" });
 
-  // QuickJS-ng: each step through the probe's gate mode, its port calls traced.
-  const child = spawn(paths.probe, ["gate", packed], { stdio: ["pipe", "pipe", "inherit"] });
+  // QuickJS-ng: each step through the bench binary's gate mode, its port calls traced.
+  const child = spawn(paths.bench, ["gate", packed], { stdio: ["pipe", "pipe", "inherit"] });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const declared = { ...(await indexes(paths, application.schema)), ...application.indexes };
   child.stdin.write(`${JSON.stringify({ indexes: declared })}\n`);
@@ -148,7 +148,7 @@ export const replay = async (
         `${JSON.stringify({ run: { name: step.name, kind: step.kind, args, trace: true } })}\n`,
       );
       const next = await lines.next();
-      if (next.done === true) throw new Error(`the probe ended during ${step.name}`);
+      if (next.done === true) throw new Error(`the bench gate ended during ${step.name}`);
       const settled = record(record(JSON.parse(next.value))?.settled) ?? {};
       const trace = Array.isArray(settled.trace) ? settled.trace.map(traced) : [];
       runs.push({ args, settled, trace });
