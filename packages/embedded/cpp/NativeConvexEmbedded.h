@@ -14,7 +14,13 @@ namespace facebook::react {
 /// platform and settles its promise through the JavaScript call invoker.
 class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbedded> {
  public:
+  NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker,
+                       std::shared_ptr<convex_embedded::Platform> platform);
+#ifdef __ANDROID__
+  /// The constructor autolinking's generated provider calls; Android's platform is the one the
+  /// application's `ConvexEmbeddedPackage` attached.
   explicit NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker);
+#endif
 
   std::string bridgeContractId(jsi::Runtime &rt);
   std::string wireContractId(jsi::Runtime &rt);

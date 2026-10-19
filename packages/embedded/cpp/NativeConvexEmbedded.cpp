@@ -1,8 +1,9 @@
 #include "NativeConvexEmbedded.h"
 
-#include <stdlib.h>
-
+#include <algorithm>
+#include <cstring>
 #include <exception>
+#include <random>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -141,8 +142,14 @@ convex_embedded::Headers headersOf(jsi::Runtime &rt, const jsi::Object &object) 
 
 }  // namespace
 
+NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker,
+                                           std::shared_ptr<Platform> platform)
+    : NativeConvexEmbeddedCxxSpec(std::move(jsInvoker)), platform_(std::move(platform)) {}
+
+#ifdef __ANDROID__
 NativeConvexEmbedded::NativeConvexEmbedded(std::shared_ptr<CallInvoker> jsInvoker)
-    : NativeConvexEmbeddedCxxSpec(std::move(jsInvoker)), platform_(Platform::open()) {}
+    : NativeConvexEmbedded(std::move(jsInvoker), Platform::open()) {}
+#endif
 
 std::string NativeConvexEmbedded::bridgeContractId(jsi::Runtime &) {
   return cem_bridge_contract_id();
@@ -212,7 +219,11 @@ jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi:
 
 void NativeConvexEmbedded::random(jsi::Runtime &rt, jsi::Object view) {
   auto [bytes, length] = convex_embedded::viewed(rt, view);
-  arc4random_buf(bytes, length);
+  std::random_device source;
+  for (size_t offset = 0; offset < length; offset += sizeof(uint32_t)) {
+    uint32_t word = source();
+    std::memcpy(bytes + offset, &word, std::min(sizeof word, length - offset));
+  }
 }
 
 jsi::Value NativeConvexEmbedded::socketOpen(jsi::Runtime &rt, double handle, double id,

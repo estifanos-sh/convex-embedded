@@ -1,15 +1,8 @@
 #import <Foundation/Foundation.h>
-#import <React/RCTBridge.h>
 
 #include <stdexcept>
 
 #include "ConvexEmbeddedPlatform.h"
-
-/// `RCTBridge`'s current bridge, which bridgeless mode keeps as its bridge proxy: the one way to
-/// reach a module by name from a C++ TurboModule, which is handed none.
-@interface RCTBridge (ConvexEmbeddedCurrent)
-+ (instancetype)currentBridge;
-@end
 
 #if __has_include("ConvexEmbeddedNative/ConvexEmbeddedNative-Swift.h")
 #import "ConvexEmbeddedNative/ConvexEmbeddedNative-Swift.h"
@@ -29,10 +22,8 @@ std::string text(NSString *value) { return value == nil ? std::string() : std::s
 /// (`ConvexEmbeddedApple.swift`), which this wraps for the C++ module.
 class ApplePlatform final : public Platform {
  public:
-  ApplePlatform()
-      : swift_([[ConvexEmbeddedApple alloc] initWithBlobs:^NSObject * {
-          return (NSObject *)[[RCTBridge currentBridge] moduleForName:@"BlobModule"];
-        }]) {}
+  explicit ApplePlatform(NSObject *(^blobs)(void))
+      : swift_([[ConvexEmbeddedApple alloc] initWithBlobs:blobs]) {}
 
   std::string resolve(const std::string &path) override {
     NSError *error = nil;
@@ -157,6 +148,8 @@ class ApplePlatform final : public Platform {
 
 }  // namespace
 
-std::shared_ptr<Platform> Platform::open() { return std::make_shared<ApplePlatform>(); }
+std::shared_ptr<Platform> applePlatform(NSObject *(^blobs)(void)) {
+  return std::make_shared<ApplePlatform>(blobs);
+}
 
 }  // namespace convex_embedded
