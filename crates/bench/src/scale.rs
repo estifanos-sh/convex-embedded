@@ -55,6 +55,32 @@ pub(crate) fn flat(
     pass
 }
 
+/// A gate linear when its count at `10n` is at most twenty times its count at `n`, for a path its
+/// law costs by the value it is handed: a quadratic takes a hundred times. Prints its line.
+pub(crate) fn linear(
+    item: impl Display,
+    name: &str,
+    unit: &str,
+    n: u64,
+    small: u64,
+    large: u64,
+) -> bool {
+    let pass = large <= 20 * small.max(1);
+    println!(
+        "{}",
+        gate(
+            item,
+            name,
+            unit,
+            (n, 10 * n),
+            (small, large),
+            "<= 20x",
+            pass
+        )
+    );
+    pass
+}
+
 fn lines(lines: Result<Vec<String>, String>) -> ExitCode {
     match lines {
         Ok(lines) => {

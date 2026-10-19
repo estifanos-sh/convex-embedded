@@ -19,6 +19,10 @@
 //!   engine's scans step onto.
 //! - `uploads`: the next upload claimed past a walk's place once the walk holds the `n` before it,
 //!   as a drain holds those the deployment refused, counted in the entries stepped onto.
+//! - `append`: one item appended to a list of `n` as a handler appends it, reading the list whole
+//!   and writing it back with the item after it. The write law costs a write by the value it is
+//!   handed (`docs/laws/fields.md`), so its allocations are held linear, not flat; the record it
+//!   authors, what the store persists and the replica sends, is held flat.
 
 use std::path::Path;
 
@@ -152,6 +156,41 @@ fn written(dir: &Path, n: usize) -> Result<u64, StorageError> {
     let (usage, wrote) = HEAP.measure(|| device.store.fields().author(counter, "m", &values));
     wrote?;
     Ok(usage.blocks / u64::try_from(n).unwrap_or(1).max(1))
+}
+
+static LIST: std::sync::LazyLock<sequence::Kind> =
+    std::sync::LazyLock::new(|| sequence::Kind::List(Box::new(sequence::Kind::Map(Vec::new()))));
+
+/// One append to a list of `n` items held pending: the allocations of the read and the write,
+/// and the bytes of the record the write authors.
+fn append(dir: &Path, n: usize) -> Result<(u64, u64), StorageError> {
+    let device = Device::open(&fresh(dir, &format!("scale-append-{n}")))?;
+    let fields = device.store.fields();
+    let field = Field::new(
+        FieldAt::new("notes", "notes|list", "items"),
+        b"notes-list-items",
+        &LIST,
+    );
+    fields.create(&field)?;
+    let mut counter = fields.replica()?.next;
+    let mut append = |at: usize| -> Result<Vec<u8>, StorageError> {
+        let mut items = match fields.read(&field)? {
+            Value::Array(items) => items,
+            _ => Vec::new(),
+        };
+        items.push(Value::Object(Object::from([("n", number(at))])));
+        let record = fields.author(counter, "m", &[(field, Value::Array(items))])?;
+        counter += 1;
+        Ok(record.encode())
+    };
+    for at in 0..n {
+        append(at)?;
+    }
+    let (usage, record) = HEAP.measure(|| append(n));
+    Ok((
+        usage.blocks,
+        u64::try_from(record?.len()).unwrap_or(u64::MAX),
+    ))
 }
 
 const ITEMS: &str = "items";
@@ -500,6 +539,23 @@ pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
         2_000,
         uploads(dir, 2_000)?,
         uploads(dir, 20_000)?,
+    );
+    let (small, large) = (append(dir, 500)?, append(dir, 5_000)?);
+    flat &= super::linear(
+        "append",
+        "list append",
+        "allocations a read and write",
+        500,
+        small.0,
+        large.0,
+    );
+    flat &= super::flat(
+        "append",
+        "list append record",
+        "record bytes",
+        500,
+        small.1,
+        large.1,
     );
     if flat {
         Ok(())
