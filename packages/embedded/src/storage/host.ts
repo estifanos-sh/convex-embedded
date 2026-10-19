@@ -48,7 +48,7 @@ export class Host {
     return this.transport().send({ socket, message });
   }
 
-  close(socket: number): Promise<void> {
+  async close(socket: number): Promise<void> {
     return this.transport().close({ socket });
   }
 
@@ -61,11 +61,7 @@ export class Host {
   }
 
   upload(upload: Upload): Promise<UploadReply> {
-    const { contentType, ...rest } = upload;
-    return this.transport().upload({
-      ...rest,
-      ...(contentType === undefined ? {} : { contentType }),
-    });
+    return this.transport().upload(upload);
   }
 
   download(url: string, stage: number, chunk: number): Promise<number> {

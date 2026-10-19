@@ -9,6 +9,7 @@ import type { Counts } from "./pairs";
  */
 export class Crossings {
   private calls = 0;
+  private exchanges = 0;
   private waits = 0;
   private bytes = 0;
 
@@ -43,6 +44,7 @@ export class Crossings {
   read(): Counts {
     return {
       calls: this.calls,
+      exchanges: this.exchanges,
       waits: this.waits,
       bytes: this.bytes,
       ...(this.heap === undefined ? {} : { native: this.heap() }),
@@ -58,7 +60,8 @@ export class Crossings {
         if (typeof value !== "function") return value;
         if (property === "call" || property === "exchange")
           return (...args: unknown[]) => {
-            this.calls += 1;
+            if (property === "call") this.calls += 1;
+            else this.exchanges += 1;
             for (const arg of args) {
               if (arg instanceof Uint8Array) this.bytes += arg.byteLength;
               else if (typeof arg === "number") this.bytes += 8;

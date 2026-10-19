@@ -582,8 +582,6 @@ export interface RemoteTransportIngress {
   frame(socket: number, message: string): Promise<boolean>;
   /** The reconnect clock fired. */
   retry(): void;
-  /** Resolves once every `closed` and `retry` given so far reached the driver, in order. */
-  settled(): Promise<void>;
 }
 
 export interface RemoteIdentity {

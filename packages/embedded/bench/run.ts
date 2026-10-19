@@ -599,11 +599,16 @@ const deploy = async (backend: Backend): Promise<string> => {
       functions: relative(project, join(workspace.package, "bench/linear/convex")),
     }),
   );
-  await workspace.must(
-    workspace.bin("convex"),
-    ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"],
-    { cwd: project, env: workspace.environment(backend.env) },
-  );
+  try {
+    await workspace.must(
+      workspace.bin("convex"),
+      ["dev", "--once", "--typecheck", "disable", "--codegen", "disable"],
+      { cwd: project, env: workspace.environment(backend.env) },
+    );
+  } catch (error) {
+    rmSync(project, { recursive: true, force: true });
+    throw error;
+  }
   return project;
 };
 

@@ -129,6 +129,13 @@ export class NodeAb {
     });
   }
 
+  /** Throws unless this build's store thread loaded `addon`, as a build that cannot say did not. */
+  async verify(addon: string): Promise<void> {
+    const loaded = await this.device.loaded();
+    if (loaded !== addon)
+      throw new Error(`a build loaded ${loaded ?? "an addon it cannot name"}, not ${addon}`);
+  }
+
   /** The store calls this build's store thread has made, and its addon's allocated bytes. */
   calls(): Promise<Counts> {
     return this.device.calls();
@@ -237,6 +244,8 @@ async function main(): Promise<void> {
     built === undefined || other === undefined
       ? undefined
       : await built.NodeAb.open(runtime, other, join(stores, "theirs"), items);
+  await ours.verify(addon);
+  if (theirs !== undefined && other !== undefined) await theirs.verify(other);
   const ourHeap = counting ? HeapCounter.open(addon) : undefined;
   const theirHeap = counting && other !== undefined ? HeapCounter.open(other) : undefined;
   const ourCounter = ours.counter(main, ourHeap);

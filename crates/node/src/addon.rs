@@ -120,7 +120,7 @@ fn time(mono_ms: f64, wall_ms: f64) -> napi::Result<Time> {
 #[cold]
 #[inline(never)]
 fn closed() -> napi::Error {
-    napi::Error::from_reason("Store is closed")
+    failed(StorageError::Ended)
 }
 
 #[expect(

@@ -9,7 +9,7 @@ export class Table {
     const both = (x: number | undefined, y: number | undefined) =>
       `${Math.round(x ?? 0)}→${Math.round(y ?? 0)}`;
     return [
-      ` calls ${both(a.calls, b.calls)} (later ${both(a.waits, b.waits)})`,
+      ` calls ${both(a.calls, b.calls)} exchanges ${both(a.exchanges, b.exchanges)} (later ${both(a.waits, b.waits)})`,
       ` bytes ${both(a.bytes, b.bytes)}`,
       a.js === undefined ? "" : ` js ${both(a.js, b.js)} B`,
       a.native === undefined ? "" : ` native ${both(a.native, b.native)} B`,

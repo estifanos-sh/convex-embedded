@@ -343,7 +343,7 @@ export class WorkerRemote {
     if (this.stale(eventGeneration)) return;
     // A client that ends on its own fails every call to it from here on: a fresh one is started
     // in its place, backing off like a start that failed.
-    void remoteEnded().then(
+    void remoteEnded.then(
       () => {
         if (this.stale(eventGeneration)) return;
         void this.restart(
@@ -555,7 +555,6 @@ export class WorkerRemote {
    */
   private async connect(id: number, url: string, convexClientHeader: string): Promise<void> {
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
-    await this.ingress?.settled();
     return new Promise<void>((resolve, reject) => {
       let socket: Line | undefined;
       let settled = false;

@@ -74,20 +74,21 @@ export class NativeStore implements StoreBinding {
   readonly leader: StoreBinding["leader"];
   /**
    * Where a host that drives the replication client's socket itself (a worker host's remote)
-   * hands it the socket's frames, closes and the clock's retries. A close and a retry go one at a
-   * time, in the order they happened, since the addon answers its calls concurrently.
+   * hands it the socket's frames, closes and the clock's retries.
    */
   readonly remoteIngress: RemoteTransportIngress;
   /**
    * Settles once the replication client the last start started has ended, with the error it
    * ended with, for an artifact whose core runs it.
    */
-  readonly remoteEnded: () => Promise<void>;
+  get remoteEnded(): Promise<void> {
+    return this.client.ended;
+  }
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
-  private ingressTail: Promise<void> = Promise.resolve();
 
   /**
+   * @param client The replication client over the store's loop.
    * @param transfer How the host moves a file's bytes between the store and the deployment.
    * @param dialer How the host opens the socket replication runs over.
    * @param decoder How the host's engine turns a page's rows into documents.
@@ -100,7 +101,7 @@ export class NativeStore implements StoreBinding {
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
     decoder: RowDecoder,
-    client: CoreRemote,
+    private readonly client: CoreRemote,
     blob?: BlobSurface,
   ) {
     const identity = native.identity();
@@ -118,7 +119,6 @@ export class NativeStore implements StoreBinding {
     const upload = native.upload();
     const schedule = native.schedule();
     const remote = client;
-    this.remoteEnded = () => client.ended();
     const clock = native.clock();
 
     this.clock = { read: () => clock.read(), commit: { read: () => clock.commitRead() } };
@@ -163,7 +163,7 @@ export class NativeStore implements StoreBinding {
     };
     this.doc = {
       // A point read and a plan read are answered on the calling thread under the store's lock:
-      // a sequential run of gets or pages never waits on the store thread's queue.
+      // a sequential run of gets or pages never waits behind another call.
       read: (table, ids, merge, early) =>
         decodeRows(shapes, doc.read(table, ids, merge, early), ids),
       held: (table, ids, fields) => doc.held(table, ids, fields),
@@ -276,7 +276,7 @@ export class NativeStore implements StoreBinding {
     this.remote = {
       start: async (options) => {
         // An open socket and its clock are held from outside the garbage collector, so its
-        // ingress reaches the client weakly, for the reason the addon's host function does.
+        // ingress reaches the client weakly.
         const held = new WeakRef(remote);
         const socket =
           options.transport === undefined
@@ -284,8 +284,8 @@ export class NativeStore implements StoreBinding {
                 {
                   frame: async (socket, message) =>
                     (await held.deref()?.frame(socket, message)) ?? false,
-                  closed: async (socket, reason) => held.deref()?.closed(socket, reason),
-                  retry: async () => held.deref()?.retry(),
+                  closed: (socket, reason) => held.deref()?.closed(socket, reason),
+                  retry: () => held.deref()?.retry(),
                 },
                 this.file,
                 this.transfer,
@@ -294,24 +294,30 @@ export class NativeStore implements StoreBinding {
             : undefined;
         this.socket = socket;
         this.host.start({ ...options, transport: options.transport ?? socket });
-        await remote.start({
-          url: options.url,
-          schemaHash: options.schemaHash,
-          moduleGraphHash: options.moduleGraphHash,
-          contractId: options.contractId,
-          ...(options.convexClientHeader === undefined
-            ? {}
-            : { convexClientHeader: options.convexClientHeader }),
-          ...(options.auth === undefined || options.provider === undefined
-            ? {}
-            : { provider: options.provider }),
-        });
+        try {
+          await remote.start({
+            url: options.url,
+            schemaHash: options.schemaHash,
+            moduleGraphHash: options.moduleGraphHash,
+            contractId: options.contractId,
+            ...(options.convexClientHeader === undefined
+              ? {}
+              : { convexClientHeader: options.convexClientHeader }),
+            ...(options.auth === undefined || options.provider === undefined
+              ? {}
+              : { provider: options.provider }),
+          });
+        } catch (error) {
+          this.stopRemote();
+          throw error;
+        }
       },
       close: async () => {
-        await remote.close();
-        this.host.stop();
-        this.socket?.stop();
-        this.socket = undefined;
+        try {
+          await remote.close();
+        } finally {
+          this.stopRemote();
+        }
       },
       pull: async (localProgress) => decodeTick(await remote.pull(localProgress)),
       identity: async () => {
@@ -323,14 +329,10 @@ export class NativeStore implements StoreBinding {
       token: { read: () => this.host.token },
     };
     this.leader = { fence: native.fence() };
-    const deliver = (call: () => Promise<void>): void => {
-      this.ingressTail = this.ingressTail.then(call).catch(() => undefined);
-    };
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
-      closed: (socket, reason) => deliver(() => remote.closed(socket, reason)),
-      retry: () => deliver(() => remote.retry()),
-      settled: () => this.ingressTail,
+      closed: (socket, reason) => remote.closed(socket, reason),
+      retry: () => remote.retry(),
     };
   }
 
@@ -367,6 +369,12 @@ export class NativeStore implements StoreBinding {
     } catch (error) {
       throw storageError(error);
     }
+  }
+
+  private stopRemote(): void {
+    this.host.stop();
+    this.socket?.stop();
+    this.socket = undefined;
   }
 
   async setup(schema: StoreSchema): Promise<void> {

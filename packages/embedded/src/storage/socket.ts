@@ -10,9 +10,9 @@ const ACTOR_ENDED = "the replication actor ended";
 export interface SocketIngress {
   /** Queues a frame as it is called; resolves once the driver took it, `false` once it ended. */
   frame(socket: number, message: string): Promise<boolean>;
-  closed(socket: number, reason: string): Promise<void>;
+  closed(socket: number, reason: string): void;
   /** The reconnect clock fired. */
-  retry(): Promise<void>;
+  retry(): void;
 }
 
 /** One open socket a `Dialer` made. */
@@ -45,16 +45,12 @@ export interface Dialer {
  * The replication driver's transport over a host's sockets (its `Dialer`) and `fetch`, for every
  * host but a worker's (React Native, and a store opened outside one), and its reconnect clock. The
  * driver drives it through the store's host calls. A frame is queued as `frame` is called, so
- * frames land in the order they arrived; a close and a retry return through the ingress in the
- * order they happened, each waiting for the one before it since a bridge may answer calls
- * concurrently, and a connect waits for them, so nothing a superseded socket said lands after the
- * driver asked for its successor. A connect ends when its socket opens or goes, never by how long
+ * frames, closes and retries reach the ingress in the order they happened. A connect ends when its socket opens or goes, never by how long
  * the handshake takes, as Convex's client waits on its `WebSocket`.
  */
 export class SocketTransport implements RemoteTransportHost {
   private socket?: { id: number; line: Line };
   private pending?: (error: Error) => void;
-  private tail: Promise<void> = Promise.resolve();
   /**
    * Aborts the uploads and downloads in flight when the socket they ride beside goes: a transfer
    * ends by its answer or that event, never by how long it takes, so a large file on a slow link
@@ -69,7 +65,7 @@ export class SocketTransport implements RemoteTransportHost {
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
   ) {
-    this.clock = new Backoff(() => this.deliver(() => this.ingress.retry()));
+    this.clock = new Backoff(() => this.ingress.retry());
   }
 
   async connect({
@@ -82,7 +78,6 @@ export class SocketTransport implements RemoteTransportHost {
     convexClientHeader: string;
   }): Promise<void> {
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket connect superseded"));
-    await this.tail;
     await new Promise<void>((resolve, reject) => {
       let line: Line | undefined;
       this.pending = (error) => {
@@ -106,7 +101,7 @@ export class SocketTransport implements RemoteTransportHost {
             this.abort(new EmbeddedError("EMBEDDED_REPLICATION", reason));
             if (this.pending !== undefined)
               this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));
-            else this.deliver(() => this.ingress.closed(socket, reason));
+            else this.ingress.closed(socket, reason);
           },
           // A frame is queued for the driver as it arrives, in order, and answers once the
           // driver took it; it rides no delivery chain, so a connect never waits on a frame.
@@ -115,7 +110,7 @@ export class SocketTransport implements RemoteTransportHost {
             if (await this.ingress.frame(socket, text)) return;
             if (live())
               this.drop(new EmbeddedError("EMBEDDED_CLOSED", ACTOR_ENDED), 1000, ACTOR_ENDED);
-            this.deliver(() => this.ingress.closed(socket, ACTOR_ENDED));
+            this.ingress.closed(socket, ACTOR_ENDED);
           },
         },
       );
@@ -156,11 +151,6 @@ export class SocketTransport implements RemoteTransportHost {
 
   download(args: Incoming): Promise<number> {
     return this.transfer.download(this.file, args, this.transfers.signal);
-  }
-
-  /** The ingress calls run one at a time, in order; one that fails is the client's to report. */
-  private deliver(call: () => Promise<void>): void {
-    this.tail = this.tail.then(call).catch(() => undefined);
   }
 
   /** Aborts the transfers in flight beside the socket that went. */

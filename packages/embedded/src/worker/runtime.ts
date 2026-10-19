@@ -39,9 +39,9 @@ export interface Performers {
  * The worker's runtime over one opened store, on every host that runs the device in a worker (the
  * browser's dedicated worker, Node's and Bun's `worker_threads` Worker): its runner, its trace,
  * its page, and its remote. Each host opens its store its own way and hands it here with
- * `release`, which lets go of what the host holds beside the store (OPFS handles). The leader attaches its page after the store opens, so the trace reads
- * `page` at each span rather than holding one. `abandoned` is a store instance the host gave up
- * on: closing skips the store.
+ * `release`, which lets go of what the host holds beside the store (OPFS handles). The leader
+ * attaches its page after the store opens, so the trace reads `page` at each span rather than
+ * holding one. `abandoned` is a store instance the host gave up on: closing skips the store.
  */
 export class Worker {
   state: "open" | "abandoned" | "closed" = "open";

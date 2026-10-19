@@ -26,7 +26,10 @@ export class Loop implements Transport {
     host: Host,
   ) {
     this.client = new Performer(this, host);
-    this.channel.port1.onmessage = () => this.turn();
+    // A started port is rooted by the runtime: a strong handler would pin the store past its
+    // finalizer, which closes a store the application dropped.
+    const weak = new WeakRef(this);
+    this.channel.port1.onmessage = () => weak.deref()?.turn();
     const unref: unknown = Reflect.get(this.channel.port1, "unref");
     if (typeof unref === "function") Reflect.apply(unref, this.channel.port1, []);
   }
@@ -49,8 +52,7 @@ export class Loop implements Transport {
   async close(): Promise<void> {
     if (this.phase.kind === "closed") return this.phase.done;
     this.client.close(new EmbeddedClosedError("the store was closed"));
-    this.channel.port1.close();
-    this.channel.port2.close();
+    this.release();
     this.inputs = new Writer();
     const done = this.dispose();
     this.phase = { kind: "closed", done };
@@ -80,7 +82,13 @@ export class Loop implements Transport {
         this.schedule();
     } catch (error) {
       this.client.fail(error);
+      this.release();
     }
+  }
+
+  private release(): void {
+    this.channel.port1.close();
+    this.channel.port2.close();
   }
 
   private async dispose(): Promise<void> {

@@ -34,9 +34,10 @@ export interface Pair {
 
 /** What a side's operations have cost beside time, as running totals. */
 export interface Counts {
-  /** Calls into the store: each an encoded request and its reply. */
+  /** Store calls: each an encoded request and its reply. */
   readonly calls: number;
   /** The calls answered later, by ticket: a store job on the store's thread, two thread wakes. */
+  readonly exchanges: number;
   readonly waits: number;
   /** The bytes the calls carried: requests, their tails and replies. */
   readonly bytes: number;
@@ -47,6 +48,7 @@ export interface Counts {
 /** What one operation of a side costs beside time: the medians of its counted operations. */
 export interface Count {
   readonly calls: number;
+  readonly exchanges: number;
   readonly waits: number;
   readonly bytes: number;
   /** The bytes the operation left on the JavaScript heap, read between collections. */
@@ -314,11 +316,12 @@ export class Pairs {
     const { held, collect } = this.meter;
     const samples: {
       calls: number[];
+      exchanges: number[];
       waits: number[];
       bytes: number[];
       js: number[];
       native: number[];
-    } = { calls: [], waits: [], bytes: [], js: [], native: [] };
+    } = { calls: [], exchanges: [], waits: [], bytes: [], js: [], native: [] };
     for (let at = 0; at < COUNTED; at += 1) {
       collect?.();
       const heap = held?.();
@@ -328,6 +331,7 @@ export class Pairs {
       const after = await read();
       const left = held?.();
       samples.calls.push(after.calls - before.calls);
+      samples.exchanges.push(after.exchanges - before.exchanges);
       samples.waits.push(after.waits - before.waits);
       samples.bytes.push(after.bytes - before.bytes);
       if (heap !== undefined && left !== undefined) samples.js.push(left - heap);
@@ -337,6 +341,7 @@ export class Pairs {
     const median = (values: readonly number[]) => Pairs.quantile(values, 0.5);
     return {
       calls: median(samples.calls),
+      exchanges: median(samples.exchanges),
       waits: median(samples.waits),
       bytes: median(samples.bytes),
       ...(samples.js.length === 0 ? {} : { js: median(samples.js) }),

@@ -36,21 +36,21 @@ export class CoreRemote {
     return this.loop.frame(socket, text);
   }
 
-  async closed(socket: number, reason: string): Promise<void> {
+  closed(socket: number, reason: string): void {
     this.loop.give({ kind: "closed", socket, reason });
   }
 
-  async retry(): Promise<void> {
+  retry(): void {
     this.loop.give({ kind: "retry" });
   }
 
-  async network(online: boolean): Promise<void> {
+  network(online: boolean): void {
     this.loop.give({ kind: "network", online });
   }
 
   /** Settles once the client the last `start` started has ended: closed, or by its error. */
-  ended(): Promise<void> {
-    return this.loop.ended();
+  get ended(): Promise<void> {
+    return this.loop.ended;
   }
 }
 

@@ -61,7 +61,7 @@ const DECLARATIONS: Record<string, string[]> = {
     "src/storage/loop.ts",
     "src/storage/artifact.ts",
   ],
-  mobile: ["src/expo/runtime.ts", "src/expo/store.ts"],
+  mobile: ["src/expo/runtime.ts", "src/expo/store.ts", "src/expo/loop.ts"],
   browser: [
     "src/browser/coordinator/protocol.ts",
     "src/worker/protocol.ts",

@@ -44,7 +44,7 @@ export class Performer {
     private readonly host: Host,
   ) {}
 
-  ended(): Promise<void> {
+  get ended(): Promise<void> {
     return this.running;
   }
 
@@ -173,11 +173,6 @@ export class Performer {
         return;
       }
     }
-    this.unsupported(effect);
-  }
-
-  private unsupported(_effect: never): void {
-    this.close(new EmbeddedInvariantError("the core released an effect without a host performer"));
   }
 
   private async connect(socket: number, url: string, header: string): Promise<void> {

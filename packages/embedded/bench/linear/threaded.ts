@@ -25,6 +25,7 @@ export type Asked =
     }
   | { readonly op: "allocations"; readonly id: number }
   | { readonly op: "calls"; readonly id: number }
+  | { readonly op: "loaded"; readonly id: number }
   /** Answers the crossings counted since the last `count`, and counts from now while `on`. */
   | { readonly op: "count"; readonly id: number; readonly on: boolean };
 
@@ -120,6 +121,13 @@ export class Threaded {
     );
   }
 
+  /** The addon path the store thread loaded. */
+  loaded(): Promise<string | undefined> {
+    return this.ask((id) => ({ id, op: "loaded" })).then((addon) =>
+      typeof addon === "string" ? addon : undefined,
+    );
+  }
+
   /** The store calls the store thread's addon answered, as running totals. */
   calls(): Promise<Counts> {
     return this.ask((id) => ({ id, op: "calls" })).then((counted) => {
@@ -131,6 +139,7 @@ export class Threaded {
       const native: unknown = Reflect.get(fields, "native");
       return {
         calls: total("calls"),
+        exchanges: total("exchanges"),
         waits: total("waits"),
         bytes: total("bytes"),
         ...(typeof native === "number" ? { native } : {}),

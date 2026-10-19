@@ -182,6 +182,8 @@ class DeviceHost implements ThreadHost {
         return this.reply(asked.id, this.allocations.read());
       case "calls":
         return this.reply(asked.id, this.calls.read());
+      case "loaded":
+        return this.reply(asked.id, this.data.addon ?? process.env.CONVEX_EMBEDDED_NATIVE);
       case "count": {
         const { crossings } = this;
         this.reply(asked.id, { bytes: crossings.bytes, messages: crossings.messages });

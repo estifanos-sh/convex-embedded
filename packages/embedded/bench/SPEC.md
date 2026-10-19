@@ -125,7 +125,7 @@ its parts.
 - Isolation: every subject at every scale runs in a browser process and profile of its own (a
   fresh origin storage); its restart is a second process on that profile.
 - Order: each trial runs the subjects in an order drawn from a seed the report records.
-- Clock: `performance.now()` in a cross-origin isolated page, 5 µs in Chromium and 20 µs in WebKit;
+- Clock: `performance.now()` in a cross-origin isolated page (the product does not need isolation, so these pages do not exercise the non-isolated configuration real apps run), 5 µs in Chromium and 20 µs in WebKit;
   an operation faster than that reads as 0 or one tick, and a lead between such values is a tie in
   substance even when the table marks it.
 - Trials: 3 by default. A table cell is the median across the quiet trials with the trials' range.
