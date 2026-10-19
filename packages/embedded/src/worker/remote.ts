@@ -299,7 +299,7 @@ export class WorkerRemote {
   private async start(init: RemoteInit, post: Post, eventGeneration: number): Promise<void> {
     const host = this.host;
     const { remote } = host.store;
-    const { remoteIngress: ingress, remoteEnded } = host.store.binding;
+    const { remoteIngress: ingress } = host.store.binding;
     this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication restarting."));
     const pendingAuth = new Map<number, RemoteAuthPending>();
     this.authPending = pendingAuth;
@@ -342,6 +342,7 @@ export class WorkerRemote {
       url: init.url,
     });
     if (this.stale(eventGeneration)) return;
+    const { remoteEnded } = host.store.binding;
     // A client that ends on its own fails every call to it from here on: a fresh one is started
     // in its place, backing off like a start that failed.
     void remoteEnded.then(
