@@ -2043,6 +2043,7 @@ name = "pack"
 version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
+ "libc",
  "sha2",
 ]
 
@@ -2858,6 +2859,7 @@ dependencies = [
  "getrandom 0.4.3",
  "heap",
  "lsm",
+ "pack",
  "rustc-hash",
  "sequence",
  "serde",

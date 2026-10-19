@@ -6,7 +6,7 @@
 // included; it passes when both runtimes give the same one. Convex is the specification: a row
 // that differs blocks lane Q.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -48,6 +48,8 @@ export interface Paths {
   pack: string;
   /** The probe harness, whose `gate` mode runs a function through the engine. */
   probe: string;
+  /** Run each row in the product's core through the Node host instead of the probe. */
+  core?: boolean;
 }
 
 const GATE = "crates/script/gate/convex";
@@ -334,6 +336,7 @@ export const verdicts = (
 export const gate = async (paths: Paths, only: string[] = []): Promise<Row[]> => {
   const differ = await rowsGate(paths, only);
   if (
+    paths.core === true ||
     paths.app !== undefined ||
     (only.length > 0 && !only.some((prefix) => prefix.startsWith("notes")))
   ) {
@@ -364,6 +367,13 @@ const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
   const listed = (await rows(sources, output(paths))).filter(
     (row) => only.length === 0 || only.some((prefix) => row.name.startsWith(prefix)),
   );
+  if (paths.core === true) {
+    const { core } = await import("./core.ts");
+    const device = await core(paths, readFileSync(packed), listed, canonical);
+    const convex = await reference(paths, listed);
+    for (const answer of convex.values()) answer.logs = [];
+    return verdicts(listed, convex, device);
+  }
   const device = await engine(paths, packed, listed);
   const convex = await reference(paths, listed);
   return verdicts(listed, convex, device);

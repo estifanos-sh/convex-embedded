@@ -29,7 +29,13 @@ android {
   sourceSets {
     main {
       jniLibs.srcDirs = ["../native/android"]
+      // `node scripts/build.ts icu` writes the ICU data the platform installs beside the store.
+      assets.srcDirs = ["../dist/icu"]
     }
+  }
+
+  androidResources {
+    noCompress += "dat"
   }
 
   packagingOptions {

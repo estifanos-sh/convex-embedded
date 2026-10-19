@@ -9,8 +9,14 @@
 //!
 //! The port lives here, below every primitive that reads it, until the core crate holds it.
 
+mod dat;
+
 use std::fmt;
 use std::ops::Deref;
+
+#[cfg(unix)]
+pub use dat::Mapped;
+pub use dat::{Dat, Source};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest as _, Sha256};

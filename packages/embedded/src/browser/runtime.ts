@@ -1,4 +1,5 @@
 import { unbase64 } from "../lib/base64";
+import { ICU_DATA } from "../lib/icu";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes } from "../runtime/trace";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
@@ -106,10 +107,25 @@ export class BrowserWorker {
     }
     return {
       pack: unbase64(embedded.pack),
+      data: "",
       manifest: embedded.embeddedManifest,
       moduleGraphHash: request.identity?.moduleGraphHash,
       storeSchema: embedded.embeddedSchema.runtimeStoreSchema,
     };
+  }
+
+  /**
+   * The installed ICU data's name in OPFS. A store that fell back to memory because OPFS is
+   * unavailable holds none, and its first use of `Intl` fails.
+   */
+  private static async data(opfs: Opfs, durable: boolean): Promise<string> {
+    try {
+      await opfs.data(ICU_DATA, new URL("./icu/icu.dat", import.meta.url));
+      return ICU_DATA.file;
+    } catch (error) {
+      if (durable) throw error;
+      return "";
+    }
   }
 
   private static async boot(
@@ -186,6 +202,7 @@ export class BrowserWorker {
       store = opened;
       progress({ name: "store-setup" });
       const bundle = await loading;
+      bundle.data = await BrowserWorker.data(opfs, durable);
       const runner = await Worker.runner(opened, bundle, trace, options.deployment !== "", () =>
         progress({ name: "store-setup" }),
       );

@@ -1,5 +1,6 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record, text } from "../lib/record";
+import { packaged } from "../lib/packaged";
 import { stampLocal } from "../local/internal";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -58,6 +59,13 @@ export class Application {
         );
       }
     }
+    const data = packaged("icu", "icu.dat");
+    if (application !== undefined && data === undefined) {
+      throw new EmbeddedDefinitionError(
+        "The ICU data (dist/icu/icu.dat) is not part of this installation of the package; run `node scripts/build.ts icu` in a checkout.",
+      );
+    }
+    if (application !== undefined && data !== undefined) application.bundle.data = data;
     if (application === undefined) {
       throw new EmbeddedDefinitionError(
         `ConvexEmbeddedClient's application ${url} is not the bundler's embedded.generated module; regenerate it.`,
@@ -86,7 +94,15 @@ export class Application {
     const schemaHash = storeSchema.hash;
     if (schemaHash === undefined) return undefined;
     return new Application(
-      { localModules, manifest, moduleGraphHash, modules, pack: new Uint8Array(0), storeSchema },
+      {
+        localModules,
+        manifest,
+        moduleGraphHash,
+        modules,
+        pack: new Uint8Array(0),
+        data: "",
+        storeSchema,
+      },
       schemaHash,
     );
   }

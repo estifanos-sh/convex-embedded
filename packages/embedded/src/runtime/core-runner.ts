@@ -20,6 +20,8 @@ import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./wa
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
   /** The application's pack: its functions as QuickJS bytecode. */
   pack: Uint8Array;
+  /** The ICU data file the host installed: a path natively, an OPFS file's name in a browser. */
+  data: string;
   manifest?: ConstructorParameters<typeof Functions>[1];
 }
 
@@ -81,9 +83,9 @@ export class CoreRunner implements Runner {
     schema: StoreSchema,
     options: RunnerOptions,
   ): Promise<CoreRunner> {
-    const { pack, manifest, ...rest } = options;
+    const { pack, data, manifest, ...rest } = options;
     const moduleGraphHash = rest.moduleGraphHash ?? schema.hash ?? "local";
-    await store.functions.install(pack, schema.hash ?? "local", moduleGraphHash);
+    await store.functions.install(pack, schema.hash ?? "local", moduleGraphHash, data);
     const runner = new CoreRunner(
       store,
       new Functions(await store.functions.read(), manifest),

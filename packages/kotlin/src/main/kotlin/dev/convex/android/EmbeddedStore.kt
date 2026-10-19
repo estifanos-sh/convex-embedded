@@ -1,6 +1,7 @@
 package dev.convex.android
 
 import android.content.Context
+import dev.convex.embedded.Device
 import dev.convex.embedded.EmbeddedApp
 import java.io.File
 
@@ -24,7 +25,26 @@ class EmbeddedStore(val path: String, val application: EmbeddedApp) {
             val requested = File(path)
             val resolved = if (requested.isAbsolute) requested else File(File(context.filesDir, NAME), path)
             resolved.parentFile?.mkdirs()
+            install(context, File(resolved.parentFile, Device.ICU))
             return EmbeddedStore(resolved.absolutePath, application)
+        }
+
+        /** The ICU data the library carries as an asset, copied beside the store once. */
+        private fun install(context: Context, target: File) {
+            val asset = try {
+                context.assets.openFd(Device.ICU)
+            } catch (error: java.io.FileNotFoundException) {
+                throw IllegalStateException(
+                    "icu.dat is missing or compressed in the APK: add androidResources { noCompress += \"dat\" } to the application.",
+                    error,
+                )
+            }
+            asset.use { file ->
+                if (target.length() == file.length) return
+                val part = File(target.parentFile, "${target.name}.part")
+                file.createInputStream().use { input -> part.outputStream().use { input.copyTo(it) } }
+                check(part.renameTo(target)) { "[convex-embedded:EMBEDDED_STORAGE] could not install the ICU data" }
+            }
         }
 
         /** The store a client opens when its caller names none: the application's own context. */

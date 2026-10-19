@@ -28,7 +28,13 @@ android {
         getByName("main") {
             // `node scripts/build.ts mobile android` writes `libconvex_embedded_mobile.so` per ABI.
             jniLibs.srcDirs("../embedded/native/android")
+            // `node scripts/build.ts icu` writes the ICU data file the core reads beside the store.
+            assets.srcDirs("../embedded/dist/icu")
         }
+    }
+
+    androidResources {
+        noCompress += "dat"
     }
 
     packaging {

@@ -32,7 +32,7 @@ struct Rules {
 /// `Intl.PluralRules`' rules.
 pub struct Plurals {
     reader: Rc<Reader>,
-    cache: Cache<(String, bool, Options), Rules>,
+    cache: Cache<Rules>,
 }
 
 impl Plurals {
@@ -46,9 +46,8 @@ impl Plurals {
     /// The rules for the resolved `locale`, cardinal or `ordinal`, rounding as `options` says
     /// (their notation and digits; the rest is a number formatter's).
     pub fn open(&mut self, locale: &str, ordinal: bool, options: &Options) -> Result<u32, Error> {
-        let key = (locale.to_owned(), ordinal, *options);
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(locale, ordinal, options), || {
             let locale = c(locale);
             let mut handle = std::ptr::null_mut();
             let answer = call(reader, |answer| {

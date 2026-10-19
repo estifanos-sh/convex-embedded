@@ -22,7 +22,7 @@ unsafe extern "C" {
 /// `Intl.Segmenter`'s break iterators.
 pub struct Segmenters {
     reader: Rc<Reader>,
-    cache: Cache<(String, i32), Object>,
+    cache: Cache<Object>,
 }
 
 impl Segmenters {
@@ -35,9 +35,8 @@ impl Segmenters {
 
     /// The iterator for the resolved `locale`: granularity `0` grapheme, `1` word, `2` sentence.
     pub fn open(&mut self, locale: &str, granularity: i32) -> Result<u32, Error> {
-        let key = (locale.to_owned(), granularity);
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(locale, granularity), || {
             let locale = c(locale);
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {

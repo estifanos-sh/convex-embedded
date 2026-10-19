@@ -43,11 +43,27 @@ public final class ConvexEmbeddedApple: NSObject {
       url = root.appendingPathComponent("ConvexEmbedded", isDirectory: true)
         .appendingPathComponent(input, isDirectory: false)
     }
-    try FileManager.default.createDirectory(
-      at: url.deletingLastPathComponent(),
-      withIntermediateDirectories: true
-    )
+    let directory = url.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Self.icu(into: directory)
     return url.path
+  }
+
+  /// The ICU data the pod carries as a resource, installed beside the store the core reads it
+  /// from (`icu.dat`), once: a file of another size is replaced.
+  private static func icu(into directory: URL) throws {
+    guard let source = Bundle.main.url(forResource: "icu", withExtension: "dat") else {
+      throw NativeStoreException("The application carries no ICU data (icu.dat).")
+    }
+    let target = directory.appendingPathComponent("icu.dat", isDirectory: false)
+    let size = { (url: URL) in
+      (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+    }
+    if size(target) == size(source) { return }
+    let part = directory.appendingPathComponent("icu.dat.part", isDirectory: false)
+    try? FileManager.default.removeItem(at: part)
+    try FileManager.default.copyItem(at: source, to: part)
+    _ = try FileManager.default.replaceItemAt(target, withItemAt: part)
   }
 
   @objc public func opened(_ handle: UInt64) throws {

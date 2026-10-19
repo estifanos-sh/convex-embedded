@@ -29,7 +29,7 @@ pub struct Part {
 /// `Intl.RelativeTimeFormat`'s formatters.
 pub struct Relatives {
     reader: Rc<Reader>,
-    cache: Cache<(String, i32), Object>,
+    cache: Cache<Object>,
 }
 
 impl Relatives {
@@ -43,9 +43,8 @@ impl Relatives {
     /// The formatter for the resolved `tag` (its numbering system among its extensions) in a
     /// style: `0` long, `1` short, `2` narrow.
     pub fn open(&mut self, tag: &str, style: i32) -> Result<u32, Error> {
-        let key = (tag.to_owned(), style);
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(tag, style), || {
             let tag = c(tag);
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {

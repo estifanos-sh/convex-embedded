@@ -654,6 +654,13 @@ const compiler = (): string => {
   return join(TARGET, "script", SCRIPT_PROFILE, EXECUTABLE);
 };
 
+/** The ICU data file a device installs (`crates/pack`, `Dat`), into `dist/icu`. */
+const icuData = (): string => {
+  const destination = join(PACKAGE, "dist/icu/icu.dat");
+  place(Dataset.file(ROOT), destination);
+  return destination;
+};
+
 /** The pack compiler placed beside the Node addon, where the bundler resolves it from the package. */
 const packer = (): string => {
   const destination = join(PACKAGE, "dist/native", addonTarget(), EXECUTABLE);
@@ -666,15 +673,15 @@ const packer = (): string => {
  * harness, through the native profile into `target/script`; then the compatibility gate
  * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
- * `--gate` fails on. The probe reads ICU's data from the entries a device installs, written beside
- * the gate's pack. The gate imports the bundler and the backend, which an EAS builder never
+ * `--gate` fails on. The probe reads ICU's data from the file a device installs, placed beside the
+ * gate's pack. The gate imports the bundler and the backend, which an EAS builder never
  * reaches, so it loads only here.
  */
-const script = async (gate: boolean, only: string[]): Promise<string> => {
+const script = async (gate: boolean, only: string[], core: boolean): Promise<string> => {
   const target = join(TARGET, "script");
   compiler();
   scriptBuild("probe", ["--example", "probe"]);
-  Dataset.open(ROOT).write(join(TARGET, "script/gate/entries"));
+  place(Dataset.file(ROOT), join(TARGET, "script/gate/icu.dat"));
   const compat = await import("./compat/gate.ts");
   const differ = await compat.gate(
     {
@@ -682,6 +689,7 @@ const script = async (gate: boolean, only: string[]): Promise<string> => {
       target: TARGET,
       pack: join(target, SCRIPT_PROFILE, "pack"),
       probe: join(target, SCRIPT_PROFILE, "examples/probe"),
+      core,
     },
     only,
   );
@@ -1283,10 +1291,13 @@ const USAGE = `usage: node scripts/build.ts <artifact>
   lsm                    the engine's module the browser bench loads, into dist/lsm
   mobile <ios|android|eas|verify|verify:ios|verify:android> [--prepare] [--dry-run]
   packer                 the pack compiler into dist/native/<target>, beside the Node addon
-  script [--gate] [--rows a,b]
+  icu                    the ICU data file every host installs, into dist/icu
+  script [--gate] [--core] [--rows a,b]
                          QuickJS-ng's pack compiler and probes into target/script, and the
                          compatibility gate's rows (--gate: fail while a row blocks lane Q;
-                         --rows: only the rows whose names start with these prefixes)
+                         --rows: only the rows whose names start with these prefixes;
+                         --core: run each row in the product's core through the Node host, over
+                         dist/native and dist/icu, comparing values and failures)
   all                    everything npm pack ships`;
 
 const [artifact, ...rest] = process.argv.slice(2);
@@ -1297,11 +1308,12 @@ try {
     built(await wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "packer") built(packer());
+  else if (artifact === "icu") built(icuData());
   else if (artifact === "lsm") built(lsm());
   else if (artifact === "script") {
     const at = rest.indexOf("--rows");
     const only = at >= 0 ? (rest[at + 1] ?? "").split(",").filter((prefix) => prefix !== "") : [];
-    built(await script(flag("--gate"), only));
+    built(await script(flag("--gate"), only, flag("--core")));
   } else if (artifact === "mobile") {
     await mobile(
       rest.find((arg) => !arg.startsWith("--")) ?? "verify",
@@ -1314,6 +1326,7 @@ try {
     built(await wasm(false, false));
     built(native(false));
     built(packer());
+    built(icuData());
     ios();
     android();
   } else {

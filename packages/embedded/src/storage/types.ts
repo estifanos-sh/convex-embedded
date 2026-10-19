@@ -567,7 +567,12 @@ export interface CallSurface {
 /** The application's functions in the core. */
 export interface FunctionsSurface {
   /** Installs the application's pack, the QuickJS bytecode the core runs every handler from. */
-  install(pack: Uint8Array, schemaHash: string, moduleGraphHash: string): Promise<void>;
+  install(
+    pack: Uint8Array,
+    schemaHash: string,
+    moduleGraphHash: string,
+    data: string,
+  ): Promise<void>;
   /** Every function of the pack: its path, kind, visibility, placement and validators. */
   read(): Promise<unknown[]>;
 }

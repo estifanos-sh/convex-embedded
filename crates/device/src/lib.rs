@@ -53,6 +53,8 @@ pub enum Step {
 
 pub struct Core {
     owner: PhantomData<Cell<()>>,
+    /// Where the store lives, which a relative ICU data path is read beside.
+    path: String,
     entropy: Entropy,
     store: Arc<EmbeddedStore>,
     client: ClientState,
@@ -173,6 +175,7 @@ impl Core {
         let (key, identity) = standing?;
         Ok(Self {
             owner: PhantomData,
+            path: path.to_owned(),
             watches: Watches::new(Arc::clone(&store)),
             handlers: None,
             awaiting: BTreeMap::new(),
@@ -525,9 +528,11 @@ impl Core {
                 pack,
                 schema_hash,
                 module_graph_hash,
+                data,
             } => {
                 let answer = Handlers::open(
                     pack,
+                    (&self.path, &data),
                     (schema_hash, module_graph_hash),
                     &mut self.entropy,
                     now,

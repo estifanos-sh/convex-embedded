@@ -640,8 +640,16 @@ export const BINDING_DECLARATION = {
         call: { call: "u32", request: "CallRequest" },
         abandon: { call: "u32" },
         // The application's pack (its functions as QuickJS bytecode), which the core runs every
-        // handler from, and the hashes its calls' pushes name.
-        install: { call: "u32", pack: "bytes", schemaHash: "str", moduleGraphHash: "str" },
+        // handler from, the hashes its calls' pushes name, and \`data\`, the ICU data file the host
+        // installed (Convex's \`icudtl.dat\`): a path natively, read beside the store when it is
+        // relative, and the OPFS file's name in a browser.
+        install: {
+          call: "u32",
+          pack: "bytes",
+          schemaHash: "str",
+          moduleGraphHash: "str",
+          data: "str",
+        },
         // What the host's fetch answered for the action effect \`op\`.
         fetched: { op: "u32", reply: "FetchReply?", failure: "str?" },
         // A token provider the application installs (Convex's \`setAuth\`, or \`clearAuth\` when it

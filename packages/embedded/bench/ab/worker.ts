@@ -9,6 +9,7 @@ import { Opfs } from "../../src/browser/opfs";
 import { Program } from "../../src/browser/program";
 import { BrowserTransfer } from "../../src/browser/transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
+import { ICU_DATA } from "../../src/lib/icu";
 import { tables } from "../../src/runtime/tables";
 import { ProcessClient } from "../../src/runtime/process";
 import { NativeStore } from "../../src/storage/native";
@@ -44,6 +45,7 @@ class AbWorker {
     const opfs = new Opfs();
     const program = await Program.open(source);
     await opfs.database(path, program.metadata.files);
+    await opfs.data(ICU_DATA, new URL("../../dist/icu/icu.dat", import.meta.url));
     const wasm = await WasmArtifact.open(source, { opfs, program });
     const opened = await NativeStore.open(
       wasm.module.Store,
@@ -60,6 +62,7 @@ class AbWorker {
       store: {
         manifest: embeddedManifest,
         pack: unbase64(pack),
+        data: ICU_DATA.file,
         schema: embeddedSchema.runtimeStoreSchema,
         delete: async () => undefined,
         open: async () => store,

@@ -12,7 +12,7 @@ interface SyncAccessHandle {
 }
 
 interface FileHandle {
-  createSyncAccessHandle(options?: { mode: "readwrite" }): Promise<SyncAccessHandle>;
+  createSyncAccessHandle(options?: { mode: "readwrite" | "read-only" }): Promise<SyncAccessHandle>;
 }
 
 export interface DirectoryHandle {
@@ -125,6 +125,44 @@ export class Opfs {
     for (const result of acquired) {
       if (result.status === "fulfilled") this.hold(result.value.path, result.value.sync);
     }
+  }
+
+  /**
+   * Installs the ICU data file `data` names, downloaded from `source` once, and holds a read-only
+   * handle on it under that name, which the core opens it by. A file of another size is a
+   * download that did not finish, and is downloaded again.
+   */
+  async data(data: { file: string; size: number }, source: URL): Promise<void> {
+    if (this.byPath.has(data.file)) return;
+    const file = await fileHandle(await this.root(), data.file);
+    const writer = await exclusive(file);
+    try {
+      if (writer.getSize() !== data.size) {
+        const response = await fetch(source);
+        if (!response.ok || response.body === null) {
+          throw new EmbeddedError(
+            "EMBEDDED_STORAGE",
+            `The ICU data could not be downloaded from ${source.href}.`,
+          );
+        }
+        writer.truncate(0);
+        let at = 0;
+        const reader = response.body.getReader();
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+          at += writer.write(chunk.value, { at });
+        }
+        if (at !== data.size) {
+          throw new EmbeddedError(
+            "EMBEDDED_STORAGE",
+            "The ICU data download was not the data file.",
+          );
+        }
+        writer.flush();
+      }
+    } finally {
+      closeQuietly(writer);
+    }
+    this.hold(data.file, await file.createSyncAccessHandle({ mode: "read-only" }));
   }
 
   close(): void {

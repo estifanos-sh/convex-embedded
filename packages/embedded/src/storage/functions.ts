@@ -9,8 +9,13 @@ export class CoreFunctions implements FunctionsSurface {
     private readonly reads: StoreReads,
   ) {}
 
-  async install(pack: Uint8Array, schemaHash: string, moduleGraphHash: string): Promise<void> {
-    await this.loop.ask({ kind: "install", pack, schemaHash, moduleGraphHash });
+  async install(
+    pack: Uint8Array,
+    schemaHash: string,
+    moduleGraphHash: string,
+    data: string,
+  ): Promise<void> {
+    await this.loop.ask({ kind: "install", pack, schemaHash, moduleGraphHash, data });
   }
 
   async read(): Promise<unknown[]> {

@@ -1,7 +1,7 @@
 // ICU's data, an item at a time: the patched loader (`udata.cpp`, `convex-embedded.patch`) asks
 // here for every item of ICU's own data by its full name. The index (`items.inc`) says whether
 // Convex's dataset holds the item; the first open reads it from the device's pack as the entry
-// `icu/<tree>/<name>` (`convex_icu_read`, `src/data.rs`), and it stays resident until ICU is torn
+// `icu/<name>` (`convex_icu_read`, `src/data.rs`), and it stays resident until ICU is torn
 // down (`icu_close`), since ICU's caches keep pointers into it for as long as they live.
 
 #include <string.h>

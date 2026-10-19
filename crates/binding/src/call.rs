@@ -3348,6 +3348,7 @@ pub enum CoreInput {
         pack: Vec<u8>,
         schema_hash: String,
         module_graph_hash: String,
+        data: String,
     },
     Fetched {
         op: u32,
@@ -3527,12 +3528,14 @@ impl CoreInput {
                 pack,
                 schema_hash,
                 module_graph_hash,
+                data,
             } => {
                 out.u64(17);
                 out.u32(*call);
                 out.bytes(pack);
                 out.str(schema_hash);
                 out.str(module_graph_hash);
+                out.str(data);
             }
             Self::Fetched { op, reply, failure } => {
                 out.u64(18);
@@ -3719,6 +3722,7 @@ impl CoreInput {
                 pack: input.bytes()?,
                 schema_hash: input.str()?,
                 module_graph_hash: input.str()?,
+                data: input.str()?,
             },
             18 => Self::Fetched {
                 op: input.u32()?,

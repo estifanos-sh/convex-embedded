@@ -36,7 +36,7 @@ pub mod zones;
 
 use std::ffi::{c_char, c_void};
 use std::fmt;
-use std::hash::Hash;
+use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -211,27 +211,53 @@ impl Drop for Object {
 }
 
 /// Formatters of one kind, each built once for its key and found again by its index.
-struct Cache<K, T> {
-    keys: FxHashMap<K, u32>,
+///
+/// A key is the bytes its `Hash` feeds a writer, which are the same bytes for the same key: every
+/// key here is strings (each ended by a byte no UTF-8 holds), integers and `Copy` options, so
+/// unequal keys never feed equal bytes. A lookup writes them into a buffer the cache reuses, so a
+/// hit allocates nothing and a miss keeps one copy of them.
+struct Cache<T> {
+    keys: FxHashMap<Box<[u8]>, u32>,
+    key: Key,
     items: Vec<T>,
 }
 
-impl<K: Hash + Eq, T> Cache<K, T> {
+#[derive(Default)]
+struct Key(Vec<u8>);
+
+impl Hasher for Key {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        0
+    }
+}
+
+impl<T> Cache<T> {
     fn new() -> Self {
         Self {
             keys: FxHashMap::default(),
+            key: Key::default(),
             items: Vec::new(),
         }
     }
 
-    fn index(&mut self, key: K, build: impl FnOnce() -> Result<T, Error>) -> Result<u32, Error> {
-        if let Some(&at) = self.keys.get(&key) {
+    fn index(
+        &mut self,
+        key: &(impl Hash + ?Sized),
+        build: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<u32, Error> {
+        self.key.0.clear();
+        key.hash(&mut self.key);
+        if let Some(&at) = self.keys.get(self.key.0.as_slice()) {
             return Ok(at);
         }
         let item = build()?;
         let at = u32::try_from(self.items.len()).map_err(|_| failed(-1))?;
         self.items.push(item);
-        self.keys.insert(key, at);
+        self.keys.insert(self.key.0.as_slice().into(), at);
         Ok(at)
     }
 

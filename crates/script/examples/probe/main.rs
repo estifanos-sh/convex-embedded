@@ -22,7 +22,6 @@
     reason = "a measurement harness prints its report and casts its counts to report them"
 )]
 
-mod entries;
 mod gate;
 mod memory;
 mod stub;
@@ -117,7 +116,14 @@ impl Harness {
             wall_ms: WALL_MS,
             mono_ms: 0.0,
         };
-        let entries = Box::new(entries::Entries(path.with_file_name("entries")));
+        let data = path.with_file_name("icu.dat");
+        let entries = Box::new(
+            data.to_str()
+                .ok_or_else(|| pack::Error::Malformed("the data path".to_owned()))
+                .and_then(pack::Mapped::open)
+                .and_then(pack::Dat::open)
+                .unwrap_or_else(|error| fail("icu", &error.to_string())),
+        );
         let engine = Engine::open(pack, entries, now, SEED)
             .unwrap_or_else(|error| fail("open", &error.to_string()));
         let opened = ms(at);

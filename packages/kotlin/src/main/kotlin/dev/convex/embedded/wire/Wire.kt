@@ -351,7 +351,7 @@ sealed interface CoreInput {
   data class Commit(val call: Long, val change: dev.convex.embedded.wire.WatchChange) : CoreInput
   data class Call(val call: Long, val request: dev.convex.embedded.wire.CallRequest) : CoreInput
   data class Abandon(val call: Long) : CoreInput
-  data class Install(val call: Long, val pack: ByteArray, val schemaHash: String, val moduleGraphHash: String) : CoreInput
+  data class Install(val call: Long, val pack: ByteArray, val schemaHash: String, val moduleGraphHash: String, val data: String) : CoreInput
   data class Fetched(val op: Long, val reply: dev.convex.embedded.wire.FetchReply? = null, val failure: String? = null) : CoreInput
   data class Auth(val provider: Long, val source: Boolean, val hosted: Boolean, val replaces: Long? = null) : CoreInput
   data class Retire(val provider: Long) : CoreInput
@@ -2418,6 +2418,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.bytes(value.pack)
       out.str(value.schemaHash)
       out.str(value.moduleGraphHash)
+      out.str(value.data)
     }
     is CoreInput.Fetched -> {
       out.u32(18L)
@@ -2602,7 +2603,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_pack = input.bytes()
       val f_schemaHash = input.str()
       val f_moduleGraphHash = input.str()
-      CoreInput.Install(call = f_call, pack = f_pack, schemaHash = f_schemaHash, moduleGraphHash = f_moduleGraphHash)
+      val f_data = input.str()
+      CoreInput.Install(call = f_call, pack = f_pack, schemaHash = f_schemaHash, moduleGraphHash = f_moduleGraphHash, data = f_data)
     }
     18 -> {
       val f_op = input.u32()

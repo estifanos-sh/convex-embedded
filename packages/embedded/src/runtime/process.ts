@@ -16,6 +16,8 @@ export interface EmbeddedStore {
   manifest?: RuntimeFunctionManifest;
   /** The application's functions as the QuickJS bytecode the core runs. */
   pack: Uint8Array;
+  /** The ICU data file the host installed: a path natively. */
+  data: string;
   schema: StoreSchema;
   open(): Promise<StoreBinding>;
   /** Deletes the store `open` opens; called only while no store of it is open. */
@@ -67,6 +69,7 @@ export class ProcessClient extends EmbeddedClient {
         runner: async ({ schema: runnerSchema, remote }) =>
           await CoreRunner.open(store, runnerSchema, {
             pack: source.pack,
+            data: source.data,
             trace: this.tracer,
             manifest: source.manifest,
             moduleGraphHash,

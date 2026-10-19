@@ -42,7 +42,7 @@ struct Collation {
 /// `Intl.Collator`'s collators.
 pub struct Collators {
     reader: Rc<Reader>,
-    cache: Cache<(String, String, i32), Collation>,
+    cache: Cache<Collation>,
 }
 
 impl Collators {
@@ -56,9 +56,8 @@ impl Collators {
     /// The collator for `tag` (its `co`, `kn` and `kf` keywords resolved) at a sensitivity (or
     /// `""`), ignoring punctuation (`1`), not (`0`), or as the locale does (`-1`).
     pub fn open(&mut self, tag: &str, sensitivity: &str, punctuation: i32) -> Result<u32, Error> {
-        let key = (tag.to_owned(), sensitivity.to_owned(), punctuation);
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(tag, sensitivity, punctuation), || {
             let (tag, sensitivity) = (c(tag), c(sensitivity));
             let mut handle = std::ptr::null_mut();
             let answer = call(reader, |answer| {

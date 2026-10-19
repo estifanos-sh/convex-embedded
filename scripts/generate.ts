@@ -23,7 +23,7 @@ import { Backend } from "./backend.ts";
 import { Contract, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
 import { Header } from "./contract/header.ts";
-import { Dataset, ITEMS } from "./icu.ts";
+import { Dataset, FILE, ITEMS } from "./icu.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -137,14 +137,21 @@ const applications = (): string[] => {
   return contracts.filter((path, at) => read(path) !== before[at]);
 };
 
-/** Write the ICU index when it drifted from the pinned data, or with `check`, fail; answer its path when written. */
+/** Write the ICU index and the data file's name when they drifted from the pinned data, or with `check`, fail; answer the paths written. */
 const icu = (check: boolean): string[] => {
-  const path = join(root, ITEMS);
-  const index = Dataset.open(root).index;
-  if (existsSync(path) && readFileSync(path, "utf8") === index) return [];
-  if (check) throw new Error(`${ITEMS} drifted from the pinned icudtl.dat`);
-  writeFileSync(path, index);
-  return [path];
+  const dataset = Dataset.open(root);
+  const written: string[] = [];
+  for (const [file, text] of [
+    [ITEMS, dataset.index],
+    [FILE, dataset.module],
+  ]) {
+    const path = join(root, file);
+    if (existsSync(path) && readFileSync(path, "utf8") === text) continue;
+    if (check) throw new Error(`${file} drifted from the pinned icudtl.dat`);
+    writeFileSync(path, text);
+    written.push(path);
+  }
+  return written;
 };
 
 const derive = async (): Promise<Contract> =>

@@ -59,6 +59,7 @@
     "dist/internal/local.mjs",
     "dist/local.d.mts",
     "dist/local.mjs",
+    "dist/icu/icu.dat",
     "dist/native/index.d.mts",
     "dist/native/index.mjs",
     "dist/node.d.mts",

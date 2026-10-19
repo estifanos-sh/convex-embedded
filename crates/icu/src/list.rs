@@ -29,7 +29,7 @@ pub struct Part {
 /// `Intl.ListFormat`'s formatters.
 pub struct Lists {
     reader: Rc<Reader>,
-    cache: Cache<(String, i32, i32), Object>,
+    cache: Cache<Object>,
 }
 
 impl Lists {
@@ -43,9 +43,8 @@ impl Lists {
     /// The formatter for the resolved `locale`: type `0` conjunction, `1` disjunction, `2` unit;
     /// style `0` long, `1` short, `2` narrow.
     pub fn open(&mut self, locale: &str, kind: i32, style: i32) -> Result<u32, Error> {
-        let key = (locale.to_owned(), kind, style);
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(locale, kind, style), || {
             let locale = c(locale);
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {

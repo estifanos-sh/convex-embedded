@@ -607,7 +607,14 @@ export type CoreInput =
   | { kind: "commit"; call: number; change: WatchChange }
   | { kind: "call"; call: number; request: CallRequest }
   | { kind: "abandon"; call: number }
-  | { kind: "install"; call: number; pack: Uint8Array; schemaHash: string; moduleGraphHash: string }
+  | {
+      kind: "install";
+      call: number;
+      pack: Uint8Array;
+      schemaHash: string;
+      moduleGraphHash: string;
+      data: string;
+    }
   | { kind: "fetched"; op: number; reply?: FetchReply; failure?: string }
   | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
   | { kind: "retire"; provider: number }
@@ -2386,6 +2393,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bytes(value.pack);
       out.str(value.schemaHash);
       out.str(value.moduleGraphHash);
+      out.str(value.data);
       return;
     case "fetched":
       out.u32(18);

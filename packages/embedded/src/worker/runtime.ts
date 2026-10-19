@@ -16,6 +16,8 @@ import { WorkerRemote } from "./remote";
 export interface WorkerBundle {
   /** The application's functions as the QuickJS bytecode the core runs. */
   pack: Uint8Array;
+  /** The ICU data file the host installed: a path natively, an OPFS file's name in a browser. */
+  data: string;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   storeSchema: StoreSchema;
@@ -92,6 +94,7 @@ export class Worker {
       runner: async ({ schema, remote: attached }) =>
         await CoreRunner.open(store, schema, {
           pack: bundle.pack,
+          data: bundle.data,
           moduleGraphHash: bundle.moduleGraphHash,
           manifest: bundle.manifest,
           remote: attached,

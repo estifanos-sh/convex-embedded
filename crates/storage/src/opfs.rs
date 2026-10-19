@@ -116,3 +116,28 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
     })?;
     Ok(Arc::new(pool))
 }
+
+/// The ICU data file the worker registered under `name`, read by range from its handle.
+pub fn data(name: &str) -> Result<Data, pack::Error> {
+    // SAFETY: the name is valid for its length for this call; the import copies it.
+    let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
+    if handle < 0 {
+        return Err(pack::Error::Malformed(name.to_owned()));
+    }
+    Ok(Data(Handle(handle)))
+}
+
+pub struct Data(Handle);
+
+impl pack::Source for Data {
+    fn size(&self) -> Result<u64, pack::Error> {
+        lsm::File::size(&self.0).map_err(|_| pack::Error::Malformed("the ICU data file".to_owned()))
+    }
+
+    fn lease(&self, at: u64, length: usize) -> Result<pack::Lease, pack::Error> {
+        pack::Lease::filled(length, |bytes| match lsm::File::read(&self.0, at, bytes) {
+            Ok(read) if read == bytes.len() => Ok(()),
+            _ => Err(pack::Error::Malformed("the ICU data file".to_owned())),
+        })
+    }
+}

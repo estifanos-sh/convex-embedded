@@ -41,7 +41,7 @@ pub enum Kind {
 /// `Intl.DisplayNames`' name tables.
 pub struct Names {
     reader: Rc<Reader>,
-    cache: Cache<(String, i32, bool, bool), Object>,
+    cache: Cache<Object>,
 }
 
 impl Names {
@@ -61,9 +61,8 @@ impl Names {
         dialect: bool,
         substitute: bool,
     ) -> Result<u32, Error> {
-        let key = (locale.to_owned(), style, dialect, substitute);
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(locale, style, dialect, substitute), || {
             let locale = c(locale);
             let mut handle = std::ptr::null_mut();
             call(reader, |_| {

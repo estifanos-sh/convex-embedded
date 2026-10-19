@@ -193,7 +193,7 @@ struct Formatter {
 /// `Intl.NumberFormat`'s formatters.
 pub struct Numbers {
     reader: Rc<Reader>,
-    cache: Cache<(String, String, Options), Formatter>,
+    cache: Cache<Formatter>,
 }
 
 impl Numbers {
@@ -207,9 +207,8 @@ impl Numbers {
     /// The formatter for the resolved `locale`, the numbering system `system` the options chose
     /// (or `""`), and `options`.
     pub fn open(&mut self, locale: &str, system: &str, options: &Options) -> Result<u32, Error> {
-        let key = (locale.to_owned(), system.to_owned(), *options);
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(locale, system, options), || {
             let (locale, system) = (c(locale), c(system));
             let mut handle = std::ptr::null_mut();
             let answer = call(reader, |answer| {

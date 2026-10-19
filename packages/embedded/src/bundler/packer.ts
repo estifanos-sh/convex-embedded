@@ -1,27 +1,18 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { Plugin } from "esbuild";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import { packaged } from "../lib/packaged";
 import type { Bundle } from "./bundle";
 import { DEVICE_ENTRY, Device } from "./device";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
 
 const run = promisify(execFile);
-
-/** The package's own file at `parts` under `dist`, beside this module installed or from source. */
-function packaged(...parts: string[]): string | undefined {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  return [path.join(here, ...parts), path.join(here, "../../dist", ...parts)].find((candidate) =>
-    existsSync(candidate),
-  );
-}
 
 /** The directory name a packaged native artifact of this process's platform sits under. */
 function target(): string {

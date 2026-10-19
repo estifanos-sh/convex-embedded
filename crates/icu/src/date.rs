@@ -62,7 +62,7 @@ struct Format {
 /// `Intl.DateTimeFormat`'s formatters.
 pub struct Dates {
     reader: Rc<Reader>,
-    cache: Cache<(String, Spec), Format>,
+    cache: Cache<Format>,
 }
 
 impl Dates {
@@ -110,9 +110,8 @@ impl Dates {
     /// The formatter for the locale `tag` (its calendar, numbering system and hour cycle the
     /// ones V8 resolved) and `spec`.
     pub fn open(&mut self, tag: &str, spec: &Spec) -> Result<u32, Error> {
-        let key = (tag.to_owned(), spec.clone());
         let reader = &self.reader;
-        self.cache.index(key, || {
+        self.cache.index(&(tag, spec), || {
             let (tag, skeleton, cycle, zone) =
                 (c(tag), c(&spec.skeleton), c(&spec.cycle), c(&spec.zone));
             let mut handle = std::ptr::null_mut();

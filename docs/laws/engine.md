@@ -52,21 +52,31 @@ it writes anything. A function that needs WebAssembly belongs in an action or on
 ## Pack
 
 A device's immutable bytes beyond its code (Convex's ICU data today) are its pack: entries under
-`/`-separated names, installed by the build beside the engine before the device counts as ready,
-and named with their digests by a manifest the build signs (`crates/pack`, `Manifest`, Ed25519,
-its key baked into every build that reads one). The host owns the bytes and implements `Pack`:
-`pack.read(name)` answers synchronously a `Lease` (natively a range of a read-only mapping, in the
-browser's worker an allocation filled from the origin-private file system's synchronous access
-handle), and dropping the lease is the event that releases them. A read is never lazy over the
-network and never waits: an entry is installed or the pack is broken. A read that finds no entry
-is a packaging bug, `EMBEDDED_INVARIANT`, which ends the run past every catch; nothing reruns it.
+`/`-separated names, installed by the build beside the engine before the device counts as ready.
+The host owns the bytes and implements `Pack` (`crates/pack`): `pack.read(name)` answers
+synchronously a `Lease`, and dropping the lease is the event that releases the bytes. A read is
+never lazy over the network and never waits: an entry is installed or the pack is broken. A read
+that finds no entry is a packaging bug, `EMBEDDED_INVARIANT`, which ends the run past every catch;
+nothing reruns it.
+
+The ICU data is one installed file, Convex's `icudtl.dat` as the package ships it
+(`dist/icu/icu.dat`, written by `node scripts/build.ts icu`), and its items are the entries
+`icu/<name>`: `Dat` reads the file's table once and an item's range at its first use. The host
+installs the file and names it in `CoreInput::Install`'s `data`: a path natively (a relative one
+is read beside the store), which the core maps read-only, so a lease is a range of the mapping and
+the operating system pages in what an item touches; in a browser's worker the OPFS file's name,
+downloaded into OPFS once, held by a read-only synchronous access handle, a lease being one
+allocation filled from it. Node and Bun name the package's file; Android's platform and the Kotlin
+library copy the application's `icu.dat` asset beside the store; the iOS platform copies the pod's
+resource. A store that fell back to memory because OPFS is unavailable installs none, and its first
+use of `Intl` fails.
 
 ## Intl
 
 `Intl` is ICU4C 77.1 (`crates/icu`, vendored with `convex-embedded.patch`, its build checking
 every vendored file against the release) over the data Convex's runtime hands V8:
 `deno_core_icudata` 0.77.0's `icudtl.dat` (Chromium's filter, tz 2025b), whose every item but the
-conversion tables is the pack entry `icu/<tree>/<name>`. The glue (`crates/icu/glue`) makes ICU's
+conversion tables is the pack entry `icu/<name>`. The glue (`crates/icu/glue`) makes ICU's
 calls as V8 14.9's `src/objects/js-*.cc` make them; the shim reads options as V8 does and hands
 the natives resolved values.
 
