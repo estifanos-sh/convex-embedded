@@ -1,17 +1,16 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/native";
-import { Redirect, useLocalSearchParams } from "expo-router";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { client, clientReady } from "@/src/client";
-import { markMaterialized } from "@/src/perf";
-import { openQuerySubscription } from "@/src/subscription";
-import { documentStatus, type DocumentSaveState, type DocumentStatusTone } from "@/src/status";
-import { colors } from "@/src/theme";
+import { client, clientReady } from "./client";
+import { markMaterialized } from "./perf";
+import { openQuerySubscription } from "./subscription";
+import { documentStatus, type DocumentSaveState, type DocumentStatusTone } from "./status";
+import { colors } from "./theme";
 
-import { Title } from "../../../lib/title";
+import { Title } from "../../lib/title";
 
 type DocumentSnapshot = {
   id: string;
@@ -69,13 +68,6 @@ function documentOpen(
 
 function documentSnapshot(document: { _id: Id<"documents">; title: string }): DocumentSnapshot {
   return { id: document._id, title: document.title };
-}
-
-export default function DocumentRoute() {
-  const params = useLocalSearchParams<{ id?: string | string[] }>();
-  const id = Array.isArray(params.id) ? params.id[0] : params.id;
-  if (!id) return <Redirect href="/" />;
-  return <Redirect href={{ pathname: "/", params: { document: id } }} />;
 }
 
 export type DocumentScreenHandle = {

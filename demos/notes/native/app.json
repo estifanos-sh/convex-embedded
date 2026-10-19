@@ -13,13 +13,11 @@
     },
     "android": {
       "package": "dev.convex.embedded.demo",
-      "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false
     },
-    "plugins": ["expo-router", "expo-dev-client"],
+    "plugins": ["expo-dev-client"],
     "experiments": {
-      "autolinkingModuleResolution": true,
-      "typedRoutes": true
+      "autolinkingModuleResolution": true
     }
   }
 }

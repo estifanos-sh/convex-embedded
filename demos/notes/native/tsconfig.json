@@ -5,7 +5,6 @@
     "allowImportingTsExtensions": true,
     "types": ["node"],
     "paths": {
-      "@/*": ["./*"],
       "$convex/*": ["../convex/*"],
       "$local/*": ["../local/*"]
     }
@@ -14,7 +13,6 @@
     "**/*.ts",
     "**/*.tsx",
     "metro.config.mts",
-    ".expo/types/**/*.ts",
     "expo-env.d.ts",
     "../convex/**/*.ts",
     "../convex/**/*.d.ts",

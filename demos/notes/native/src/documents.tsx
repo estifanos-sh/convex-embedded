@@ -1,13 +1,12 @@
 import { api } from "$convex/_generated/api";
 import * as Haptics from "expo-haptics";
-import { router, useLocalSearchParams } from "expo-router";
-import { Stack } from "expo-router/stack";
 import * as React from "react";
 import {
   ActivityIndicator,
   BackHandler,
   FlatList,
   Keyboard,
+  Linking,
   type ListRenderItemInfo,
   Pressable,
   StyleSheet,
@@ -19,17 +18,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "$local/pins";
 import { Pages, type PagesSnapshot } from "../../lib/pages";
-import { client } from "@/src/client";
-import { DocumentRow, type DocumentRowProps, type DocumentSummary } from "@/src/list";
+import { client } from "./client";
+import { DocumentRow, type DocumentRowProps, type DocumentSummary } from "./list";
 import {
   markFirstRender,
   markListReady,
   markOpenReady,
   markOpenTap,
   usePerfSnapshot,
-} from "@/src/perf";
-import { colors, fontSize, radius, spacing } from "@/src/theme";
-import { DocumentScreen, type DocumentScreenHandle } from "./document/[id]";
+} from "./perf";
+import { colors, fontSize, radius, spacing } from "./theme";
+import { DocumentScreen, type DocumentScreenHandle } from "./document";
 
 type DocumentListItem = Pick<DocumentRowProps, "document" | "opening" | "pinned">;
 type ListState = { status: "loading" } | { status: "error"; error: Error } | { status: "ready" };
@@ -41,10 +40,15 @@ function documentKey({ document }: DocumentListItem): string {
   return document._id;
 }
 
-export default function DocumentsScreen() {
+/** The document a link names: `convex-embedded-demo://document/<id>` or `…?document=<id>`. */
+function linkedDocument(url: string | null | undefined): string | undefined {
+  if (url == null) return undefined;
+  const match = /[/?&]document[/=]([^/?&#]+)/.exec(url);
+  return match?.[1] === undefined ? undefined : decodeURIComponent(match[1]);
+}
+
+export function DocumentsScreen() {
   const insets = useSafeAreaInsets();
-  const params = useLocalSearchParams<{ document?: string | string[] }>();
-  const linkedDocumentId = Array.isArray(params.document) ? params.document[0] : params.document;
   const [creating, setCreating] = React.useState(false);
   const [createError, setCreateError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
@@ -94,14 +98,11 @@ export default function DocumentsScreen() {
     [pinnedDocuments],
   );
   const [openingDocumentId, setOpeningDocumentId] = React.useState<string | null>(null);
-  const [selectedDocumentId, setSelectedDocumentId] = React.useState<string | null>(
-    linkedDocumentId ?? null,
-  );
-  const [editorVisible, setEditorVisible] = React.useState(linkedDocumentId !== undefined);
-  const selectedDocumentIdRef = React.useRef<string | null>(linkedDocumentId ?? null);
+  const [selectedDocumentId, setSelectedDocumentId] = React.useState<string | null>(null);
+  const [editorVisible, setEditorVisible] = React.useState(false);
+  const selectedDocumentIdRef = React.useRef<string | null>(null);
   const readyDocumentIdRef = React.useRef<string | null>(null);
-  const requestedDocumentIdRef = React.useRef<string | null>(linkedDocumentId ?? null);
-  const previousLinkedDocumentIdRef = React.useRef<string | undefined>(linkedDocumentId);
+  const requestedDocumentIdRef = React.useRef<string | null>(null);
   const documentScreenRef = React.useRef<DocumentScreenHandle>(null);
 
   const openDocument = React.useCallback((id: string) => {
@@ -134,8 +135,7 @@ export default function DocumentsScreen() {
     requestedDocumentIdRef.current = null;
     setOpeningDocumentId(null);
     setEditorVisible(false);
-    if (linkedDocumentId !== undefined) router.setParams({ document: undefined });
-  }, [linkedDocumentId]);
+  }, []);
   const requestCloseDocument = React.useCallback(() => {
     const editor = documentScreenRef.current;
     if (editor) {
@@ -146,16 +146,14 @@ export default function DocumentsScreen() {
   }, [closeDocument]);
 
   React.useEffect(() => {
-    const previous = previousLinkedDocumentIdRef.current;
-    previousLinkedDocumentIdRef.current = linkedDocumentId;
-    if (linkedDocumentId !== undefined && linkedDocumentId !== previous) {
-      openDocument(linkedDocumentId);
-    } else if (linkedDocumentId === undefined && previous !== undefined) {
-      requestedDocumentIdRef.current = null;
-      setOpeningDocumentId(null);
-      setEditorVisible(false);
-    }
-  }, [linkedDocumentId, openDocument]);
+    const follow = (url: string | null | undefined) => {
+      const id = linkedDocument(url);
+      if (id !== undefined) openDocument(id);
+    };
+    void Linking.getInitialURL().then(follow);
+    const subscription = Linking.addEventListener("url", ({ url }) => follow(url));
+    return () => subscription.remove();
+  }, [openDocument]);
 
   const createDocument = React.useCallback(async () => {
     if (creating) return;
@@ -232,7 +230,6 @@ export default function DocumentsScreen() {
 
   return (
     <>
-      <Stack.Screen options={{ headerShown: false }} />
       <View style={styles.screen}>
         <View
           style={[
