@@ -44,6 +44,20 @@ export const CASES: readonly Case<Host>[] = [
     },
   },
   {
+    // The keystroke with a watch on the note: each operation commits, reruns the watch and
+    // resolves behind the watch's answer, so its counts hold one rerun and its commit.
+    name: "watched keystroke (a/a)",
+    workload: "text",
+    async open(host) {
+      const id = await note(host);
+      const stop = host.calls.watch("notes:text", { id });
+      let at = 0;
+      const type = () =>
+        host.calls.mutation("notes:type", { id, text: LETTERS[at++ % LETTERS.length] });
+      return { a: type, b: type, close: async () => stop() };
+    },
+  },
+  {
     name: "list append (a/a)",
     workload: "items",
     async open(host) {

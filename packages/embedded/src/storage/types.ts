@@ -4,6 +4,7 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
+  ReadSet,
   ResultEntry,
   ResultSince,
   RunFinish,
@@ -13,6 +14,7 @@ import type {
   RunStarted,
   RunWrite,
   RunWritten,
+  WatchChange,
 } from "./call";
 
 export type { ResultEntry, ResultRow } from "./call";
@@ -573,6 +575,35 @@ export interface RemoteSurface {
    * or once the session stops. It is held in memory alone: no store record or log carries it.
    */
   token: { read(): string | null };
+}
+
+/** What a watch asks of its host when the core wants its query run or has released its answer. */
+export interface WatchHandler {
+  /** Runs the watch's query as run `run`, and ends it with `ran`. */
+  rerun(run: number): void;
+  /** Releases the answer run `run` held, standing at the commit sequence `at`. */
+  publish(run: number, at: number): void;
+}
+
+/**
+ * The watched queries the core keeps: which commit reaches which watch, which watch owes a run,
+ * and the order the answers to a commit leave in (`settlement.md`).
+ */
+export interface WatchSurface {
+  /** Opens a watch; the core hands `handler` its first run at once. */
+  open(handler: WatchHandler): number;
+  close(watch: number): void;
+  /** The watches run again. */
+  rerun(watches: readonly number[]): void;
+  /** Run `run` of `watch` ended with these reads; `answered` when it holds an answer to release. */
+  ran(watch: number, run: number, reads: ReadSet, answered: boolean, failed: boolean): void;
+  /**
+   * Reports what a commit changed. Resolves with the commit sequence once every watch it reached
+   * has published its answer, never before.
+   */
+  commit(change: WatchChange): Promise<number>;
+  /** Told the tables a remote turn changed, ahead of the runs it owes. */
+  moved(listener: (tables: ReadonlySet<string>) => void): () => void;
 }
 
 export interface DeploymentSurface {

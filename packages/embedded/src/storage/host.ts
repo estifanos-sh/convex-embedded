@@ -1,7 +1,7 @@
 import { EmbeddedOfflineError } from "../lib/error";
 import type { Tick, Upload, UploadReply } from "./call";
 import { decodeTick } from "./shape";
-import type { RemoteStartOptions, RemoteTransportHost } from "./types";
+import type { RemoteStartOptions, RemoteTransportHost, WatchHandler } from "./types";
 
 /**
  * What a store calls back on its host: the auth, notify and transport of the remote client it was
@@ -10,6 +10,9 @@ import type { RemoteStartOptions, RemoteTransportHost } from "./types";
 export class Host {
   private options: RemoteStartOptions | undefined;
   #token: string | null = null;
+  private readonly watched = new Map<number, WatchHandler>();
+  private readonly moves = new Set<(tables: ReadonlySet<string>) => void>();
+  private watches = 0;
 
   start(options: RemoteStartOptions): void {
     this.options = options;
@@ -19,6 +22,42 @@ export class Host {
   stop(): void {
     this.options = undefined;
     this.#token = null;
+  }
+
+  /** Files a watch's handler under the id the core knows it by. */
+  watching(handler: WatchHandler): number {
+    this.watches += 1;
+    this.watched.set(this.watches, handler);
+    return this.watches;
+  }
+
+  unwatch(watch: number): void {
+    this.watched.delete(watch);
+  }
+
+  rerun(watch: number, run: number): void {
+    this.watched.get(watch)?.rerun(run);
+  }
+
+  publish(watch: number, run: number, at: number): void {
+    this.watched.get(watch)?.publish(run, at);
+  }
+
+  moved(listener: (tables: ReadonlySet<string>) => void): () => void {
+    this.moves.add(listener);
+    return () => this.moves.delete(listener);
+  }
+
+  /** A tick's changed tables reach the listeners before the runs the tick owes begin. */
+  tap(tick: Tick): void {
+    if (this.moves.size === 0) return;
+    const tables = new Set<string>();
+    for (const event of tick.events) {
+      if (event.kind === "row") tables.add(event.row.table);
+      else if (event.kind === "revision") tables.add(event.reroot.table);
+    }
+    if (tables.size === 0) return;
+    for (const move of this.moves) move(tables);
   }
 
   /** The token the provider last handed the running client, `null` before one or after it stops. */

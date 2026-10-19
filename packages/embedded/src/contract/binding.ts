@@ -431,6 +431,44 @@ export const BINDING_DECLARATION = {
       },
     },
     Scope: { fields: { hold: "Subscription[]", release: "Subscription[]" } },
+    // What a watched query's run read, in the terms a commit's rows are matched against: a table
+    // read whole, the rows read by id, the collaborative fields disclosed, the scans with a
+    // leading equality and the windows of index keys a page or range read covered. An end stands
+    // `after` every key extending its prefix, or before them all. A match holds the bounds a row
+    // must meet on the index fields to hit the read.
+    ReadEnd: { fields: { key: "Scalar[]", after: "bool" } },
+    ReadMatch: { fields: { fields: "str[]", bounds: "Bound[]" } },
+    ReadDocs: { fields: { table: "str", ids: "str[]" } },
+    ReadFields: { fields: { table: "str", fields: "str[]" } },
+    ReadPoint: {
+      fields: { table: "str", field: "str", value: "Scalar", match: "ReadMatch" },
+    },
+    ReadWindow: {
+      fields: {
+        table: "str",
+        index: "str",
+        fields: "str[]",
+        lower: "ReadEnd?",
+        upper: "ReadEnd?",
+        match: "ReadMatch",
+      },
+    },
+    ReadSet: {
+      fields: {
+        whole: "str[]",
+        docs: "ReadDocs[]",
+        disclosed: "ReadFields[]",
+        points: "ReadPoint[]",
+        windows: "ReadWindow[]",
+      },
+    },
+    // A row a commit changed: its after image when one is known, and the collaborative fields
+    // that alone changed when it moved none of its index keys.
+    WatchedDoc: {
+      fields: { table: "str", id: "str", doc: "value?", fields: "str[]?" },
+    },
+    // What one commit changed: the tables it changed wholesale, and the rows it changed.
+    WatchChange: { fields: { tables: "str[]", rows: "WatchedDoc[]" } },
     QueryRefusal: {
       fields: {
         resultCacheKey: "str",
@@ -531,6 +569,16 @@ export const BINDING_DECLARATION = {
         pull: { call: "u32", localProgress: "bool" },
         identity: { call: "u32" },
         scope: { call: "u32", scope: "Scope" },
+        // A watched query opens and closes. A host asks watches to run again with \`rerun\`; a
+        // run it was handed (\`rerun\` effect, by \`run\`) ends with \`ran\`, its reads and whether
+        // it holds an answer for the watch's subscribers (\`answered\`) or failed (\`failed\`).
+        // A \`commit\` reports what a write changed; its call is answered once every watch it
+        // changed has published, never before.
+        watch: { watch: "u32" },
+        unwatch: { watch: "u32" },
+        rerun: { watches: "u32[]" },
+        ran: { watch: "u32", run: "u32", reads: "ReadSet", answered: "bool", failed: "bool" },
+        commit: { call: "u32", change: "WatchChange" },
         connected: { socket: "u32", failure: "str?" },
         frame: { socket: "u32", text: "str" },
         closed: { socket: "u32", reason: "str" },
@@ -548,6 +596,7 @@ export const BINDING_DECLARATION = {
         done: {},
         tick: { tick: "Tick" },
         fenced: { fence: "str" },
+        committed: { at: "i64" },
         identity: { identity: "RemoteIdentity" },
         failed: { message: "str" },
       },
@@ -569,6 +618,10 @@ export const BINDING_DECLARATION = {
         // The host appends the response body by \`transfer.append\` of \`op\`, in appends of at
         // most \`chunk\` bytes.
         download: { op: "u32", url: "str", chunk: "u32" },
+        // The watch is to run its query again as run \`run\`; its answer, if it holds one, is
+        // released by \`publish\` of that run, at the commit sequence \`at\`.
+        rerun: { watch: "u32", run: "u32" },
+        publish: { watch: "u32", run: "u32", at: "i64" },
         // A wait on the reconnect clock began: arm it, unless it is armed; it fires as \`retry\`.
         backoff: {},
         // Everything that failed has succeeded since the clock last fired: its failures start over.

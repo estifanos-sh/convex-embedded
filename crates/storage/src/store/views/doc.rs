@@ -61,6 +61,12 @@ impl Doc<'_> {
         self.store.snapshot(|txn| txn.doc_rows(table, rows, fields))
     }
 
+    /// The plain fields of the document `id` of `table`, its id and creation time among them;
+    /// `None` when the table holds no such row.
+    pub fn image(&self, table: &str, id: &str) -> Result<Option<value::Value>, StorageError> {
+        self.store.snapshot(|txn| txn.doc_image(table, id))
+    }
+
     /// The names of the shape a page named by `shape`, in the order its rows hold them.
     pub fn names(&self, shape: u32) -> Result<Vec<String>, StorageError> {
         self.store.shape_names(shape)

@@ -24,6 +24,7 @@ import type {
   TransferSurface,
   UploadSurface,
   RunSurface,
+  WatchSurface,
 } from "./types";
 
 /**
@@ -54,6 +55,7 @@ export interface StoreBinding {
   readonly transfer: TransferSurface;
   readonly schedule: ScheduleSurface;
   readonly remote: RemoteSurface;
+  readonly watch: WatchSurface;
   readonly leader: LeaderSurface;
 }
 

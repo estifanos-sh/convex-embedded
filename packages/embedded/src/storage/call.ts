@@ -458,6 +458,53 @@ export interface Scope {
   hold: Subscription[];
   release: Subscription[];
 }
+export interface ReadEnd {
+  key: Scalar[];
+  after: boolean;
+}
+export interface ReadMatch {
+  fields: string[];
+  bounds: Bound[];
+}
+export interface ReadDocs {
+  table: string;
+  ids: string[];
+}
+export interface ReadFields {
+  table: string;
+  fields: string[];
+}
+export interface ReadPoint {
+  table: string;
+  field: string;
+  value: Scalar;
+  match: ReadMatch;
+}
+export interface ReadWindow {
+  table: string;
+  index: string;
+  fields: string[];
+  lower?: ReadEnd;
+  upper?: ReadEnd;
+  match: ReadMatch;
+}
+export interface ReadSet {
+  whole: string[];
+  docs: ReadDocs[];
+  disclosed: ReadFields[];
+  points: ReadPoint[];
+  windows: ReadWindow[];
+}
+export interface WatchedDoc {
+  table: string;
+  id: string;
+  doc?: ConvexValue;
+  fields?: string[];
+}
+export interface WatchChange {
+  tables: string[];
+  rows: WatchedDoc[];
+}
 export interface QueryRefusal {
   resultCacheKey: string;
   message?: string;
@@ -538,6 +585,11 @@ export type CoreInput =
   | { kind: "pull"; call: number; localProgress: boolean }
   | { kind: "identity"; call: number }
   | { kind: "scope"; call: number; scope: Scope }
+  | { kind: "watch"; watch: number }
+  | { kind: "unwatch"; watch: number }
+  | { kind: "rerun"; watches: number[] }
+  | { kind: "ran"; watch: number; run: number; reads: ReadSet; answered: boolean; failed: boolean }
+  | { kind: "commit"; call: number; change: WatchChange }
   | { kind: "connected"; socket: number; failure?: string }
   | { kind: "frame"; socket: number; text: string }
   | { kind: "closed"; socket: number; reason: string }
@@ -551,6 +603,7 @@ export type CoreAnswer =
   | { kind: "done" }
   | { kind: "tick"; tick: Tick }
   | { kind: "fenced"; fence: string }
+  | { kind: "committed"; at: number }
   | { kind: "identity"; identity: RemoteIdentity }
   | { kind: "failed"; message: string };
 export type CoreEffect =
@@ -562,6 +615,8 @@ export type CoreEffect =
   | { kind: "auth"; op: number; provider: number; forceRefreshToken: boolean }
   | { kind: "upload"; op: number; upload: Upload }
   | { kind: "download"; op: number; url: string; chunk: number }
+  | { kind: "rerun"; watch: number; run: number }
+  | { kind: "publish"; watch: number; run: number; at: number }
   | { kind: "backoff" }
   | { kind: "synced" }
   | { kind: "notify"; op: number; tick: Tick }
@@ -1804,6 +1859,111 @@ function writeScope(out: Writer, value: Scope): void {
     writeSubscription(out, v0);
   }
 }
+function writeReadEnd(out: Writer, value: ReadEnd): void {
+  out.count(value.key.length);
+  for (const v0 of value.key) {
+    writeScalar(out, v0);
+  }
+  out.bool(value.after);
+}
+function writeReadMatch(out: Writer, value: ReadMatch): void {
+  out.count(value.fields.length);
+  for (const v0 of value.fields) {
+    out.str(v0);
+  }
+  out.count(value.bounds.length);
+  for (const v0 of value.bounds) {
+    writeBound(out, v0);
+  }
+}
+function writeReadDocs(out: Writer, value: ReadDocs): void {
+  out.str(value.table);
+  out.count(value.ids.length);
+  for (const v0 of value.ids) {
+    out.str(v0);
+  }
+}
+function writeReadFields(out: Writer, value: ReadFields): void {
+  out.str(value.table);
+  out.count(value.fields.length);
+  for (const v0 of value.fields) {
+    out.str(v0);
+  }
+}
+function writeReadPoint(out: Writer, value: ReadPoint): void {
+  out.str(value.table);
+  out.str(value.field);
+  writeScalar(out, value.value);
+  writeReadMatch(out, value.match);
+}
+function writeReadWindow(out: Writer, value: ReadWindow): void {
+  out.str(value.table);
+  out.str(value.index);
+  out.count(value.fields.length);
+  for (const v0 of value.fields) {
+    out.str(v0);
+  }
+  if (value.lower === undefined || value.lower === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeReadEnd(out, value.lower);
+  }
+  if (value.upper === undefined || value.upper === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeReadEnd(out, value.upper);
+  }
+  writeReadMatch(out, value.match);
+}
+function writeReadSet(out: Writer, value: ReadSet): void {
+  out.count(value.whole.length);
+  for (const v0 of value.whole) {
+    out.str(v0);
+  }
+  out.count(value.docs.length);
+  for (const v0 of value.docs) {
+    writeReadDocs(out, v0);
+  }
+  out.count(value.disclosed.length);
+  for (const v0 of value.disclosed) {
+    writeReadFields(out, v0);
+  }
+  out.count(value.points.length);
+  for (const v0 of value.points) {
+    writeReadPoint(out, v0);
+  }
+  out.count(value.windows.length);
+  for (const v0 of value.windows) {
+    writeReadWindow(out, v0);
+  }
+}
+function writeWatchedDoc(out: Writer, value: WatchedDoc): void {
+  out.str(value.table);
+  out.str(value.id);
+  if (value.doc === undefined) out.byte(0);
+  else {
+    out.byte(1);
+    out.value(value.doc);
+  }
+  if (value.fields === undefined || value.fields === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.count(value.fields.length);
+    for (const v0 of value.fields) {
+      out.str(v0);
+    }
+  }
+}
+function writeWatchChange(out: Writer, value: WatchChange): void {
+  out.count(value.tables.length);
+  for (const v0 of value.tables) {
+    out.str(v0);
+  }
+  out.count(value.rows.length);
+  for (const v0 of value.rows) {
+    writeWatchedDoc(out, v0);
+  }
+}
 function readQueryRefusal(input: Reader): QueryRefusal {
   const $resultCacheKey = input.str();
   const $message = input.bool() ? input.str() : undefined;
@@ -2029,8 +2189,36 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(value.call);
       writeScope(out, value.scope);
       return;
-    case "connected":
+    case "watch":
       out.u32(9);
+      out.u32(value.watch);
+      return;
+    case "unwatch":
+      out.u32(10);
+      out.u32(value.watch);
+      return;
+    case "rerun":
+      out.u32(11);
+      out.count(value.watches.length);
+      for (const v0 of value.watches) {
+        out.u32(v0);
+      }
+      return;
+    case "ran":
+      out.u32(12);
+      out.u32(value.watch);
+      out.u32(value.run);
+      writeReadSet(out, value.reads);
+      out.bool(value.answered);
+      out.bool(value.failed);
+      return;
+    case "commit":
+      out.u32(13);
+      out.u32(value.call);
+      writeWatchChange(out, value.change);
+      return;
+    case "connected":
+      out.u32(14);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2039,17 +2227,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(10);
+      out.u32(15);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(11);
+      out.u32(16);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(12);
+      out.u32(17);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -2063,7 +2251,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(13);
+      out.u32(18);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -2077,7 +2265,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(14);
+      out.u32(19);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -2091,21 +2279,21 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "notified":
-      out.u32(15);
+      out.u32(20);
       out.u32(value.op);
       return;
     case "network":
-      out.u32(16);
+      out.u32(21);
       out.bool(value.online);
       return;
     case "retry":
-      out.u32(17);
+      out.u32(22);
 
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(5)) {
+  switch (input.tag(6)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -2121,6 +2309,11 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 3: {
+      const $at = input.i64();
+      const result: Extract<CoreAnswer, { kind: "committed" }> = { kind: "committed", at: $at };
+      return result;
+    }
+    case 4: {
       const $identity = readRemoteIdentity(input);
       const result: Extract<CoreAnswer, { kind: "identity" }> = {
         kind: "identity",
@@ -2136,7 +2329,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(12)) {
+  switch (input.tag(14)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2213,14 +2406,36 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 8: {
-      const result: Extract<CoreEffect, { kind: "backoff" }> = { kind: "backoff" };
+      const $watch = input.u32();
+      const $run = input.u32();
+      const result: Extract<CoreEffect, { kind: "rerun" }> = {
+        kind: "rerun",
+        watch: $watch,
+        run: $run,
+      };
       return result;
     }
     case 9: {
-      const result: Extract<CoreEffect, { kind: "synced" }> = { kind: "synced" };
+      const $watch = input.u32();
+      const $run = input.u32();
+      const $at = input.i64();
+      const result: Extract<CoreEffect, { kind: "publish" }> = {
+        kind: "publish",
+        watch: $watch,
+        run: $run,
+        at: $at,
+      };
       return result;
     }
     case 10: {
+      const result: Extract<CoreEffect, { kind: "backoff" }> = { kind: "backoff" };
+      return result;
+    }
+    case 11: {
+      const result: Extract<CoreEffect, { kind: "synced" }> = { kind: "synced" };
+      return result;
+    }
+    case 12: {
       const $op = input.u32();
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "notify" }> = {

@@ -37,7 +37,7 @@ import { fieldValue } from "../schema/field";
 import type { Disclosure, Handed } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
 import { Value } from "./value";
-import { type End, type Interval, Intervals } from "./intervals";
+import type { End, Interval } from "./intervals";
 import { column } from "./doc";
 import { Filter } from "./filter";
 import type { Meter } from "./meter";
@@ -58,17 +58,23 @@ export interface ScanPoint {
   value: unknown;
 }
 
+/** What a row must meet to hit a read: the bounds on the leading fields of the index it read. */
+export interface ScanMatch {
+  readonly fields: readonly string[];
+  readonly bounds: readonly Bound[];
+}
+
 export interface ReadTracker {
   doc?(table: string, id: string): void;
   table(table: string): void;
-  scan?(table: string, match: (doc: StoredDoc) => boolean, point: ScanPoint): void;
+  scan?(table: string, match: ScanMatch, point: ScanPoint): void;
   /** A read of the rows whose `fields` key on `index` lies inside `interval`. */
   range(
     table: string,
     index: string,
     fields: readonly string[],
     interval: Interval,
-    match: (doc: StoredDoc) => boolean,
+    match: ScanMatch,
   ): void;
   point?(base: BaseVersion): void;
   /** The end a watch pinned the paginated read `key` names at: Convex's query journal. */
@@ -1370,7 +1376,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
     const [first] = this.bounds ?? [];
     const field = this.indexFields[0];
     if (first?.kind === "eq" && field !== undefined && tracker.scan !== undefined) {
-      tracker.scan(this.def.name, (doc) => this.matchesBounds(doc), {
+      tracker.scan(this.def.name, this.matcher(), {
         field,
         value: first.value,
       });
@@ -1383,7 +1389,7 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
         this.indexName ?? CREATION_INDEX,
         this.orderFields(),
         this.boundInterval(),
-        (doc) => this.matchesBounds(doc),
+        this.matcher(),
       );
       return;
     }
@@ -1430,8 +1436,12 @@ export class Query<DM extends GenericDataModel, T extends TableNamesInDataModel<
       this.indexName ?? CREATION_INDEX,
       fields,
       interval,
-      (doc) => this.matchesBounds(doc) && Intervals.holds(interval, this.key(doc, fields)),
+      this.matcher(),
     );
+  }
+
+  private matcher(): ScanMatch {
+    return { fields: this.indexFields, bounds: this.bounds ?? [] };
   }
 
   private matchesBounds(doc: StoredDoc): boolean {

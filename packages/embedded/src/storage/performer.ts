@@ -127,7 +127,10 @@ export class Performer {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);
         if (effect.answer.kind === "failed") answer?.reject(storageError(effect.answer.message));
-        else answer?.resolve(effect.answer);
+        else {
+          if (effect.answer.kind === "tick") this.host.tap(effect.answer.tick);
+          answer?.resolve(effect.answer);
+        }
         return;
       }
       case "connect":
@@ -163,7 +166,14 @@ export class Performer {
         void this.host.synced().catch(() => undefined);
         return;
       case "notify":
+        this.host.tap(effect.tick);
         void this.notify(effect.op, effect.tick);
+        return;
+      case "rerun":
+        this.host.rerun(effect.watch, effect.run);
+        return;
+      case "publish":
+        this.host.publish(effect.watch, effect.run, effect.at);
         return;
       case "ended": {
         const ending = this.ending;

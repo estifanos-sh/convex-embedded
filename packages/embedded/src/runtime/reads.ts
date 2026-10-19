@@ -1,28 +1,22 @@
 import type { Lease } from "./objects";
-import type { StoredDoc } from "../storage/types";
+import type { ReadEnd, ReadMatch, ReadPoint, ReadSet, ReadWindow } from "../storage/call";
+import { encodeScalar } from "../storage/shape";
 import type { ReadAuthority } from "./cache";
 import type { InvalidationKey } from "./core";
-import type { Interval } from "./intervals";
-import type { Paged, ReadTracker, ScanPoint } from "./query";
-
-export type Matcher = (doc: StoredDoc) => boolean;
+import type { End, Interval } from "./intervals";
+import type { Paged, ReadTracker, ScanMatch, ScanPoint } from "./query";
 
 /** A read of the rows whose key on one index lies inside an interval, and its whole predicate. */
 export interface Window {
   readonly index: string;
   readonly fields: readonly string[];
   readonly interval: Interval;
-  readonly match: Matcher;
+  readonly match: ScanMatch;
 }
 
 /** A scan with a leading equality, and its whole predicate. */
 export interface Point extends ScanPoint {
-  readonly match: Matcher;
-}
-
-/** Where a run in flight files each table it touches, as it touches it. */
-export interface Flight {
-  touch(reads: Reads, key: InvalidationKey): void;
+  readonly match: ScanMatch;
 }
 
 /**
@@ -53,10 +47,7 @@ export class Reads implements ReadTracker {
   /** What holds the local URLs the evaluation was handed (`Objects.open`). */
   readonly lease: Lease | undefined;
 
-  constructor(
-    private readonly flight?: Flight,
-    lease?: Lease,
-  ) {
+  constructor(lease?: Lease) {
     this.lease = lease;
   }
 
@@ -87,12 +78,10 @@ export class Reads implements ReadTracker {
   }
 
   table(key: InvalidationKey): void {
-    this.flight?.touch(this, key);
     this.whole.add(key);
   }
 
   doc(key: InvalidationKey, id: string): void {
-    this.flight?.touch(this, key);
     let ids = this.docs.get(key);
     if (!ids) {
       ids = new Set();
@@ -101,8 +90,7 @@ export class Reads implements ReadTracker {
     ids.add(id);
   }
 
-  scan(key: InvalidationKey, match: Matcher, point: ScanPoint): void {
-    this.flight?.touch(this, key);
+  scan(key: InvalidationKey, match: ScanMatch, point: ScanPoint): void {
     let points = this.points.get(key);
     if (!points) {
       points = [];
@@ -116,15 +104,58 @@ export class Reads implements ReadTracker {
     index: string,
     fields: readonly string[],
     interval: Interval,
-    match: Matcher,
+    match: ScanMatch,
   ): void {
-    this.flight?.touch(this, key);
     let windows = this.windows.get(key);
     if (!windows) {
       windows = [];
       this.windows.set(key, windows);
     }
     windows.push({ index, fields, interval, match });
+  }
+
+  /**
+   * What the core matches commits against: a read it cannot name by index keys (an endpoint no
+   * column holds) reads its table whole.
+   */
+  wire(): ReadSet {
+    const whole = new Set(this.whole);
+    const points: ReadPoint[] = [];
+    const windows: ReadWindow[] = [];
+    for (const [table, scans] of this.points) {
+      for (const { field, value, match } of scans) {
+        const scalar = encodeScalar(value);
+        const matcher = encodeMatch(match);
+        if (scalar === undefined || matcher === undefined) whole.add(table);
+        else points.push({ table, field, value: scalar, match: matcher });
+      }
+    }
+    for (const [table, ranges] of this.windows) {
+      for (const { index, fields, interval, match } of ranges) {
+        const lower = encodeEnd(interval.lower);
+        const upper = encodeEnd(interval.upper);
+        const matcher = encodeMatch(match);
+        if (lower === null || upper === null || matcher === undefined) {
+          whole.add(table);
+          continue;
+        }
+        windows.push({
+          table,
+          index,
+          fields: [...fields],
+          ...(lower === undefined ? {} : { lower }),
+          ...(upper === undefined ? {} : { upper }),
+          match: matcher,
+        });
+      }
+    }
+    return {
+      whole: [...whole],
+      docs: [...this.docs].map(([table, ids]) => ({ table, ids: [...ids] })),
+      disclosed: [...this.disclosed].map(([table, fields]) => ({ table, fields: [...fields] })),
+      points,
+      windows,
+    };
   }
 
   get tables(): Set<InvalidationKey> {
@@ -135,4 +166,39 @@ export class Reads implements ReadTracker {
       ...this.windows.keys(),
     ]);
   }
+}
+
+/** An end as the core files it; `null` when a key part is no column value. */
+function encodeEnd(end: End | undefined): ReadEnd | undefined | null {
+  if (end === undefined) return undefined;
+  const key = end.key.map((part) => encodeScalar(part));
+  const scalars = key.filter((part) => part !== undefined);
+  return scalars.length === key.length ? { key: scalars, after: end.side === 1 } : null;
+}
+
+function encodeMatch(match: ScanMatch): ReadMatch | undefined {
+  const bounds: ReadMatch["bounds"] = [];
+  for (const bound of match.bounds) {
+    if (bound.kind === "eq") {
+      const value = encodeScalar(bound.value);
+      if (value === undefined) return undefined;
+      bounds.push({ kind: "eq", value });
+      continue;
+    }
+    const lower = bound.lowerInclusive === undefined ? undefined : encodeScalar(bound.lower);
+    const upper = bound.upperInclusive === undefined ? undefined : encodeScalar(bound.upper);
+    if (
+      (bound.lowerInclusive !== undefined && lower === undefined) ||
+      (bound.upperInclusive !== undefined && upper === undefined)
+    )
+      return undefined;
+    bounds.push({
+      kind: "range",
+      ...(lower === undefined ? {} : { lower }),
+      lowerInclusive: bound.lowerInclusive === true,
+      ...(upper === undefined ? {} : { upper }),
+      upperInclusive: bound.upperInclusive === true,
+    });
+  }
+  return { fields: [...match.fields], bounds };
 }

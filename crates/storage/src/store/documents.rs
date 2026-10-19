@@ -462,6 +462,27 @@ impl Txn<'_> {
         Ok(Some(value::Value::Object(fields)))
     }
 
+    /// The document's plain fields as the store holds them, its id and creation time among
+    /// them: the image a watch matches its reads against, which a collaborative field never
+    /// moves.
+    pub(super) fn doc_image(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<value::Value>, StorageError> {
+        let table = self.store().runtime(table)?;
+        let Some(doc) = self.documents(&table, |documents| documents.read(id))? else {
+            return Ok(None);
+        };
+        let mut fields = table.layout.data.decode(doc.data())?;
+        fields.insert("_id".to_owned(), value::Value::String(id.to_owned()));
+        fields.insert(
+            "_creationTime".to_owned(),
+            value::Value::Float64(doc.creation_time()),
+        );
+        Ok(Some(value::Value::Object(fields)))
+    }
+
     /// The document as the row its table stores, materialising only the merge `fields` the
     /// caller discloses (`None` keeps every declared one).
     pub(super) fn doc_row(

@@ -98,7 +98,11 @@ since its base, and one whose run writes otherwise is Head ("Fields"); nothing i
 Mutations resolve locally;
 nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and
-across a browser worker's leader and its followers. A write committed at any point before or during a remote's start, on
+across a browser worker's leader and its followers. The core holds the order (`outbox.rs`): a commit
+reaches the watches whose reads it hits, each reruns pinned at the commit or later, and a run a
+later commit reached while it ran is dropped and runs again; one queue releases every publication
+and every settlement, and a commit's settlement leaves only behind the publications of the watches
+it reached. A leader forwards a publication to each follower in that queue's order. A write committed at any point before or during a remote's start, on
 any leader the store passes to, is pushed exactly once after that start completes.
 
 A refused write is never lost, and it is recovered through revisions alone:

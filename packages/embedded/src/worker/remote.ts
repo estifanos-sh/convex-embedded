@@ -6,15 +6,16 @@ import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
 import { Retry } from "../lib/retry";
 import { Backoff } from "../storage/backoff";
 import { connectionError } from "../runtime/connection";
-import { describe, Replication } from "../runtime/replicate";
-import { Trace } from "../runtime/trace";
-import { EmbeddedError, remoteClosed, remoteDeploymentMismatch, storeReopen } from "../lib/error";
 import {
   consumeRemoteTick,
-  remotePendingIsEmpty,
+  describe,
   remoteDiagnostics,
+  remotePendingIsEmpty,
   remotePullError,
-} from "../runtime/rev";
+  Replication,
+} from "../runtime/replicate";
+import { Trace } from "../runtime/trace";
+import { EmbeddedError, remoteClosed, remoteDeploymentMismatch, storeReopen } from "../lib/error";
 import type {
   RemoteStartOptions,
   RemotePending,

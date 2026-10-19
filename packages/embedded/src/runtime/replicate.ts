@@ -1,7 +1,6 @@
 import { remoteClosed } from "../lib/error";
 import { Retry } from "../lib/retry";
 import { getTimerTime } from "../lib/time";
-import { consumeRemoteTick, remoteDiagnostics, remotePendingIsEmpty, remotePullError } from "./rev";
 import {
   connectionError,
   type ConnectionFrame,
@@ -9,7 +8,68 @@ import {
 } from "./connection";
 import type { Runner } from "./runner";
 import type { Attributes, Live, Trace } from "./trace";
-import type { RemoteSurface, RemoteTick } from "../storage/types";
+import type {
+  RemoteQueryRefusal,
+  RemoteSurface,
+  RemotePending,
+  RemoteTick,
+} from "../storage/types";
+
+export const REMOTE_PULL_DIAGNOSTIC_ERROR =
+  "Remote pull result could not be applied. Replication is blocked until the authoritative result changes.";
+
+/**
+ * Applies a tick's events: the core has already run the watches its rows and revisions reached,
+ * so what remains is the results and refusals the host's hosted subscriptions rerun by key.
+ */
+export function consumeRemoteTick(tick: RemoteTick, runner: Runner): void {
+  runner.turns.write(runner.turns.get() + 1);
+  const tables = new Set<string>();
+  const keys: string[] = [];
+  const refusals: RemoteQueryRefusal[] = [];
+  for (const event of tick.events) {
+    switch (event.kind) {
+      case "row":
+        tables.add(event.row.table);
+        break;
+      case "revision":
+        tables.add(event.reroot.table);
+        break;
+      case "result":
+        keys.push(event.key);
+        break;
+      case "refusal":
+        refusals.push(event.refusal);
+        break;
+      default:
+        break;
+    }
+  }
+  if (tables.size) runner.trace.change("remote", [...tables]);
+  if (keys.length || refusals.length) runner.rerun(keys, refusals);
+}
+
+/** The diagnostics `tick` reports, in order, those a later turn already cleared included. */
+export function remoteDiagnostics(tick: RemoteTick): string[] {
+  return tick.events.flatMap((event) => (event.kind === "diagnostic" ? [event.error] : []));
+}
+
+/** The diagnostic the latest turn of `tick` holds the connection in, if any. */
+export function remotePullError(tick: RemoteTick): string | undefined {
+  if (tick.pullDiagnostics === 0) return undefined;
+  return remoteDiagnostics(tick).at(-1) ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
+}
+
+export function remotePendingIsEmpty(pending: RemotePending | undefined): boolean {
+  return (
+    pending !== undefined &&
+    pending.inflight === 0 &&
+    pending.mutations === 0 &&
+    pending.scope === 0 &&
+    pending.settlements === 0 &&
+    pending.uploads === 0
+  );
+}
 
 interface ReplicationOptions {
   paused?: () => boolean;

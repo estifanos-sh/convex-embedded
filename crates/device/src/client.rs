@@ -16,6 +16,7 @@ use value::{Entropy, Time};
 
 use crate::direct::Direct;
 use crate::outbox::Outbox;
+use crate::watches::Watches;
 
 /// The call id of a stop no host asked: its answer settles nothing.
 pub(crate) const NOBODY: u64 = u64::MAX;
@@ -144,7 +145,12 @@ impl Client {
             | CoreInput::Flush { .. }
             | CoreInput::Fence { .. }
             | CoreInput::Reset { .. }
-            | CoreInput::Close { .. } => return,
+            | CoreInput::Close { .. }
+            | CoreInput::Watch { .. }
+            | CoreInput::Unwatch { .. }
+            | CoreInput::Rerun { .. }
+            | CoreInput::Ran { .. }
+            | CoreInput::Commit { .. } => return,
         };
         self.wait(input);
     }
@@ -156,7 +162,7 @@ impl Client {
 
     /// Feeds the driver what is waiting in arrival order. A frame the driver has granted no credit
     /// for waits, and what arrived after it goes first.
-    pub(crate) fn run(&mut self, now: Time, outbox: &mut Outbox) {
+    pub(crate) fn run(&mut self, now: Time, outbox: &mut Outbox, watches: &mut Watches) {
         loop {
             let frame_first = match (self.frames.front(), self.waiting.front()) {
                 (Some((at, socket, _)), waiting) => {
@@ -170,9 +176,9 @@ impl Client {
                     break;
                 };
                 outbox.effect(&CoreEffect::Taken);
-                self.input(now, Input::Frame { socket, text }, outbox);
+                self.input(now, Input::Frame { socket, text }, outbox, watches);
             } else if let Some((_, input)) = self.waiting.pop_front() {
-                self.input(now, input, outbox);
+                self.input(now, input, outbox, watches);
             } else {
                 break;
             }
@@ -181,7 +187,7 @@ impl Client {
 
     /// Feeds one input to the driver and releases what it answers. A driver that panics ends: its
     /// calls answer the panic, and nothing it held is used again.
-    fn input(&mut self, now: Time, input: Input, outbox: &mut Outbox) {
+    fn input(&mut self, now: Time, input: Input, outbox: &mut Outbox, watches: &mut Watches) {
         // An ended driver's earlier queued calls must settle before stop lets the core drop it.
         let input = match input {
             Input::Call {
@@ -195,6 +201,7 @@ impl Client {
                         answer: Ok(Answered::Done),
                     },
                     outbox,
+                    watches,
                 );
                 return;
             }
@@ -205,11 +212,11 @@ impl Client {
                 .panicked(RemoteExit::panic(payload.as_ref(), None));
         }
         for effect in self.driver.effects() {
-            self.release(effect, outbox);
+            self.release(effect, outbox, watches);
         }
     }
 
-    fn release(&mut self, effect: Effect, outbox: &mut Outbox) {
+    fn release(&mut self, effect: Effect, outbox: &mut Outbox, watches: &mut Watches) {
         let effect = match effect {
             Effect::Connect {
                 socket,
@@ -246,15 +253,21 @@ impl Client {
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Backoff => CoreEffect::Backoff,
             Effect::Synced => CoreEffect::Synced,
-            Effect::Notify { op, tick } => CoreEffect::Notify {
-                op,
-                tick: tick.into(),
-            },
+            Effect::Notify { op, tick } => {
+                watches.remote(&tick.events, outbox);
+                CoreEffect::Notify {
+                    op,
+                    tick: tick.into(),
+                }
+            }
             Effect::Answer { call, .. } if call == NOBODY => return,
             Effect::Answer { call, answer } => {
                 let Ok(call) = u32::try_from(call) else {
-                    return self.unaddressable(outbox);
+                    return self.unaddressable(outbox, watches);
                 };
+                if let Ok(Answered::Tick(tick)) = &answer {
+                    watches.remote(&tick.events, outbox);
+                }
                 outbox.settle(call, answered(answer));
                 return;
             }
@@ -276,13 +289,13 @@ impl Client {
     /// An id the host's wire cannot carry ends the driver with a typed failure.
     #[cold]
     #[inline(never)]
-    fn unaddressable(&mut self, outbox: &mut Outbox) {
+    fn unaddressable(&mut self, outbox: &mut Outbox, watches: &mut Watches) {
         self.driver.panicked(RemoteExit {
             code: "EMBEDDED_INVARIANT",
             message: "an id exceeds the host wire's range".to_owned(),
         });
         for effect in self.driver.effects() {
-            self.release(effect, outbox);
+            self.release(effect, outbox, watches);
         }
     }
 }

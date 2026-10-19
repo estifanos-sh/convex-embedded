@@ -70,6 +70,8 @@ export class DeviceAb {
             client.mutation(makeFunctionReference<"mutation">(name), args),
           query: (name: string, args: Record<string, unknown>) =>
             client.query(makeFunctionReference<"query">(name), args),
+          watch: (name: string, args: Record<string, unknown>) =>
+            client.watch(makeFunctionReference<"query">(name), args).onUpdate(() => undefined),
         },
         read: async (table: string, id: string) =>
           opened.doc.read(table, [id], ["doc"], false)[0]?.doc ?? null,

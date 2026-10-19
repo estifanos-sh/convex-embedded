@@ -1,5 +1,6 @@
 import type { RunFinished } from "../storage/call";
-import { decodeDoc } from "../storage/shape";
+import type { WatchChange, WatchedDoc } from "../storage/call";
+import { decodeDoc, encodeDocData } from "../storage/shape";
 import type { InvalidationKey } from "./core";
 import type { StoredDoc } from "../storage/types";
 
@@ -50,6 +51,24 @@ export class Change {
     for (const table of finished.changedTables)
       if (table.startsWith("_")) change.add(Change.wholesale([table]));
     return change;
+  }
+
+  /** The change as the core takes it: each row with the image it is matched by. */
+  wire(): WatchChange {
+    const rows: WatchedDoc[] = [];
+    for (const [table, byId] of this.rows) {
+      const narrowed = this.fields.get(table);
+      for (const [id, doc] of byId) {
+        const fields = narrowed?.get(id);
+        rows.push({
+          table,
+          id,
+          ...(doc === undefined ? {} : { doc: encodeDocData(doc) }),
+          ...(fields === undefined ? {} : { fields: [...fields] }),
+        });
+      }
+    }
+    return { tables: [...this.tables], rows };
   }
 
   get empty(): boolean {

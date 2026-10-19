@@ -10,6 +10,7 @@
 mod client;
 mod direct;
 mod outbox;
+mod watches;
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ pub use value::Time;
 
 use crate::client::{Client, NOBODY};
 use crate::outbox::Outbox;
+use crate::watches::Watches;
 
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,7 @@ pub struct Core {
     /// for the store's gate as a client's store work does.
     posted: VecDeque<CoreInput>,
     outbox: Outbox,
+    watches: Watches,
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
     /// that releases none.
     failure: Option<Failure>,
@@ -100,15 +103,17 @@ impl Core {
             return Err(unseeded());
         }
         let mut entropy = Entropy::new(entropy);
+        let store = Arc::new(EmbeddedStore::open(
+            path,
+            selector_key,
+            default_identity_key,
+            entropy.read(),
+            now,
+        )?);
         Ok(Self {
             owner: PhantomData,
-            store: Arc::new(EmbeddedStore::open(
-                path,
-                selector_key,
-                default_identity_key,
-                entropy.read(),
-                now,
-            )?),
+            watches: Watches::new(Arc::clone(&store)),
+            store,
             entropy,
             client: ClientState::default(),
             posted: VecDeque::new(),
@@ -256,7 +261,7 @@ impl Core {
                     false
                 }
                 ClientState::Active(client) => {
-                    client.run(now, &mut self.outbox);
+                    client.run(now, &mut self.outbox, &mut self.watches);
                     client.closed()
                 }
             };
@@ -356,6 +361,11 @@ impl Core {
                 let answer = self.store.close_step().map(|_| ()).map_err(Failure::from);
                 self.outbox.settle(call, done(answer));
             }
+            input @ (CoreInput::Watch { .. }
+            | CoreInput::Unwatch { .. }
+            | CoreInput::Rerun { .. }
+            | CoreInput::Ran { .. }
+            | CoreInput::Commit { .. }) => self.watches.take(input, &mut self.outbox),
             CoreInput::Flush { call } => self.asked.flushes.push(call),
             CoreInput::Fence { call, floor } => {
                 self.asked.stored.push_back(Stored::Fence { call, floor });

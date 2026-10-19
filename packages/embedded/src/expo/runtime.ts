@@ -151,6 +151,7 @@ export class ExpoRuntime {
           this.rows,
           binding.client,
           binding.lifecycle,
+          binding.watches,
           new ExpoBlobs(native),
         ),
       );

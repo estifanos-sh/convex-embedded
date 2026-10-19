@@ -1,4 +1,3 @@
-import { DocumentSize } from "../lib/size";
 import type { StoreBinding } from "../storage/binding";
 import type { UserIdentity } from "convex/server";
 import type {
@@ -7,8 +6,6 @@ import type {
   StoreSchema,
   TableDef,
   RemoteQueryRefusal,
-  ChangedRow,
-  DocRead,
 } from "../storage/types";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
@@ -110,8 +107,7 @@ export interface Runner {
   close?(): void;
   /** Syncs the store's log: every write committed before it is durable once it resolves. */
   flush(): Promise<void>;
-  /** `rows`: the rows a remote turn changed, which reach only the watches that read them. */
-  invalidate(changedTables: string[], source: CommitSource, rows?: readonly ChangedRow[]): void;
+  invalidate(changedTables: string[], source: CommitSource): void;
   rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
@@ -420,6 +416,7 @@ export class LocalRunner implements Runner {
 
   close(): void {
     this.pump.stop();
+    this.watches.close();
   }
 
   private negotiate(): Promise<RemoteIdentity> {
@@ -541,68 +538,10 @@ export class LocalRunner implements Runner {
     return stored;
   }
 
-  invalidate(
-    changedTables: string[],
-    source: CommitSource,
-    rows: readonly ChangedRow[] = [],
-  ): void {
-    if (changedTables.length) {
-      this.core.trace.change(source, changedTables);
-      this.watches.invalidate(Change.wholesale(changedTables), source);
-    }
-    if (rows.length) void this.landed(rows, source);
-  }
-
-  /**
-   * Invalidates by the rows a remote turn changed: a whole row with its after image as the store
-   * now holds it, so a write that moves it into a window a watch read reaches that watch, and a
-   * change to some collaborative fields without one, since it moves none of the row's keys.
-   */
-  private async landed(rows: readonly ChangedRow[], source: CommitSource): Promise<void> {
-    // A file the remote installed or let go is no document: every read of a file sees it change.
-    const files = rows.some((row) => row.table === "_storage");
-    const whole = rows.filter((row) => row.fields.length === 0 && row.table !== "_storage");
-    // Only a table some watch scanned or paged needs its rows' after images: a row read by id
-    // or a table read whole is reached by the id alone.
-    const imaged = whole.filter((row) => this.watches.stabs(row.table));
-    const bare = whole.filter((row) => !this.watches.stabs(row.table));
-    const { doc } = this.store;
-    // The after images are read a page at a time, each page about one store step of bytes (sized
-    // from the rows read so far), and handed to the watches before the next is read, so a tick
-    // holds a step of rows, never every row it changed.
-    const step = doc.step();
-    let bytes = 0;
-    let read = 0;
-    for (let at = 0; at < imaged.length;) {
-      const take =
-        read === 0 ? 1 : bytes === 0 ? step : Math.max(1, Math.floor((step * read) / bytes));
-      const page = imaged.slice(at, at + take);
-      const reads: DocRead[] = page.map((row) => ({
-        kind: "doc",
-        table: row.table,
-        id: row.id,
-        merge: [],
-      }));
-      const answers = await doc.batch.read(reads);
-      const imagedChange = new Change();
-      for (const [index, row] of page.entries()) {
-        const answer = answers[index];
-        if (answer?.kind === "doc") {
-          imagedChange.row(row.table, row.id, answer.doc);
-          if (answer.doc !== undefined) bytes += DocumentSize.measure(answer.doc, row.id.length);
-        } else imagedChange.add(Change.wholesale([row.table]));
-      }
-      read += page.length;
-      at += page.length;
-      this.watches.invalidate(imagedChange, source);
-    }
-    const change = new Change();
-    if (files) change.add(Change.wholesale(["_storage"]));
-    for (const row of bare) change.row(row.table, row.id, undefined);
-    for (const row of rows)
-      if (row.fields.length > 0) change.row(row.table, row.id, undefined, new Set(row.fields));
-    this.core.trace.change(source, [...new Set(rows.map((row) => row.table))]);
-    this.watches.invalidate(change, source);
+  invalidate(changedTables: string[], source: CommitSource): void {
+    if (!changedTables.length) return;
+    this.core.trace.change(source, changedTables);
+    this.watches.invalidate(Change.wholesale(changedTables), source);
   }
 
   rerun(keys: string[], refusals: readonly RemoteQueryRefusal[] = []): void {

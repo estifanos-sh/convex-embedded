@@ -70,6 +70,8 @@ class AbWorker {
         calls: {
           mutation: (name, args) => client.mutation(makeFunctionReference<"mutation">(name), args),
           query: (name, args) => client.query(makeFunctionReference<"query">(name), args),
+          watch: (name, args) =>
+            client.watch(makeFunctionReference<"query">(name), args).onUpdate(() => undefined),
         },
         read: async (table, id) => store.doc.read(table, [id], ["doc"], false)[0]?.doc ?? null,
         schema: tables(embeddedSchema.runtimeStoreSchema),

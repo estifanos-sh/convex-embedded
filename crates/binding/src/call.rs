@@ -81,6 +81,31 @@ pub enum Bound {
 }
 
 impl Bound {
+    pub fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Eq { value } => {
+                out.u64(0);
+                value.encode(out);
+            }
+            Self::Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            } => {
+                out.u64(1);
+                out.option(lower.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.bool(*lower_inclusive);
+                out.option(upper.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.bool(*upper_inclusive);
+            }
+        }
+    }
+
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
         Ok(match input.tag(2)? {
             0 => Self::Eq {
@@ -1922,6 +1947,255 @@ impl Scope {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ReadEnd {
+    pub key: Vec<Scalar>,
+    pub after: bool,
+}
+
+impl ReadEnd {
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.key, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.bool(self.after);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            key: input.list(&mut |input| Scalar::decode(input))?,
+            after: input.bool()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadMatch {
+    pub fields: Vec<String>,
+    pub bounds: Vec<Bound>,
+}
+
+impl ReadMatch {
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.fields, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.list(&self.bounds, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            fields: input.list(&mut |input| input.str())?,
+            bounds: input.list(&mut |input| Bound::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadDocs {
+    pub table: String,
+    pub ids: Vec<String>,
+}
+
+impl ReadDocs {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.list(&self.ids, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            ids: input.list(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadFields {
+    pub table: String,
+    pub fields: Vec<String>,
+}
+
+impl ReadFields {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.list(&self.fields, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            fields: input.list(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadPoint {
+    pub table: String,
+    pub field: String,
+    pub value: Scalar,
+    pub r#match: ReadMatch,
+}
+
+impl ReadPoint {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.field);
+        self.value.encode(out);
+        self.r#match.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            field: input.str()?,
+            value: Scalar::decode(input)?,
+            r#match: ReadMatch::decode(input)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadWindow {
+    pub table: String,
+    pub index: String,
+    pub fields: Vec<String>,
+    pub lower: Option<ReadEnd>,
+    pub upper: Option<ReadEnd>,
+    pub r#match: ReadMatch,
+}
+
+impl ReadWindow {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.index);
+        out.list(&self.fields, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.lower.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.upper.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        self.r#match.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            index: input.str()?,
+            fields: input.list(&mut |input| input.str())?,
+            lower: input.option(&mut |input| ReadEnd::decode(input))?,
+            upper: input.option(&mut |input| ReadEnd::decode(input))?,
+            r#match: ReadMatch::decode(input)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadSet {
+    pub whole: Vec<String>,
+    pub docs: Vec<ReadDocs>,
+    pub disclosed: Vec<ReadFields>,
+    pub points: Vec<ReadPoint>,
+    pub windows: Vec<ReadWindow>,
+}
+
+impl ReadSet {
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.whole, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.list(&self.docs, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.disclosed, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.points, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.windows, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            whole: input.list(&mut |input| input.str())?,
+            docs: input.list(&mut |input| ReadDocs::decode(input))?,
+            disclosed: input.list(&mut |input| ReadFields::decode(input))?,
+            points: input.list(&mut |input| ReadPoint::decode(input))?,
+            windows: input.list(&mut |input| ReadWindow::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatchedDoc {
+    pub table: String,
+    pub id: String,
+    pub doc: Option<Value>,
+    pub fields: Option<Vec<String>>,
+}
+
+impl WatchedDoc {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.table);
+        out.str(&self.id);
+        out.option(self.doc.as_ref(), &mut |out, v0| {
+            Value::write(v0, out);
+        });
+        out.option(self.fields.as_ref(), &mut |out, v0| {
+            out.list(v0, &mut |out, v1| {
+                out.str(v1);
+            });
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            table: input.str()?,
+            id: input.str()?,
+            doc: input.option(&mut |input| Value::read(input))?,
+            fields: input.option(&mut |input| input.list(&mut |input| input.str()))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WatchChange {
+    pub tables: Vec<String>,
+    pub rows: Vec<WatchedDoc>,
+}
+
+impl WatchChange {
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.tables, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.list(&self.rows, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            tables: input.list(&mut |input| input.str())?,
+            rows: input.list(&mut |input| WatchedDoc::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     pub message: Option<String>,
@@ -2320,6 +2594,26 @@ pub enum CoreInput {
         call: u32,
         scope: Scope,
     },
+    Watch {
+        watch: u32,
+    },
+    Unwatch {
+        watch: u32,
+    },
+    Rerun {
+        watches: Vec<u32>,
+    },
+    Ran {
+        watch: u32,
+        run: u32,
+        reads: ReadSet,
+        answered: bool,
+        failed: bool,
+    },
+    Commit {
+        call: u32,
+        change: WatchChange,
+    },
     Connected {
         socket: u32,
         failure: Option<String>,
@@ -2404,25 +2698,58 @@ impl CoreInput {
                 out.u32(*call);
                 scope.encode(out);
             }
-            Self::Connected { socket, failure } => {
+            Self::Watch { watch } => {
                 out.u64(9);
+                out.u32(*watch);
+            }
+            Self::Unwatch { watch } => {
+                out.u64(10);
+                out.u32(*watch);
+            }
+            Self::Rerun { watches } => {
+                out.u64(11);
+                out.list(watches, &mut |out, v0| {
+                    out.u32(*v0);
+                });
+            }
+            Self::Ran {
+                watch,
+                run,
+                reads,
+                answered,
+                failed,
+            } => {
+                out.u64(12);
+                out.u32(*watch);
+                out.u32(*run);
+                reads.encode(out);
+                out.bool(*answered);
+                out.bool(*failed);
+            }
+            Self::Commit { call, change } => {
+                out.u64(13);
+                out.u32(*call);
+                change.encode(out);
+            }
+            Self::Connected { socket, failure } => {
+                out.u64(14);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(10);
+                out.u64(15);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(11);
+                out.u64(16);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(12);
+                out.u64(17);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -2432,7 +2759,7 @@ impl CoreInput {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(13);
+                out.u64(18);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -2446,7 +2773,7 @@ impl CoreInput {
                 status,
                 failure,
             } => {
-                out.u64(14);
+                out.u64(19);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -2456,21 +2783,21 @@ impl CoreInput {
                 });
             }
             Self::Notified { op } => {
-                out.u64(15);
+                out.u64(20);
                 out.u32(*op);
             }
             Self::Network { online } => {
-                out.u64(16);
+                out.u64(21);
                 out.bool(*online);
             }
             Self::Retry => {
-                out.u64(17);
+                out.u64(22);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(18)? {
+        Ok(match input.tag(23)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -2492,35 +2819,55 @@ impl CoreInput {
                 call: input.u32()?,
                 scope: Scope::decode(input)?,
             },
-            9 => Self::Connected {
+            9 => Self::Watch {
+                watch: input.u32()?,
+            },
+            10 => Self::Unwatch {
+                watch: input.u32()?,
+            },
+            11 => Self::Rerun {
+                watches: input.list(&mut |input| input.u32())?,
+            },
+            12 => Self::Ran {
+                watch: input.u32()?,
+                run: input.u32()?,
+                reads: ReadSet::decode(input)?,
+                answered: input.bool()?,
+                failed: input.bool()?,
+            },
+            13 => Self::Commit {
+                call: input.u32()?,
+                change: WatchChange::decode(input)?,
+            },
+            14 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            10 => Self::Frame {
+            15 => Self::Frame {
                 socket: input.u32()?,
                 text: input.str()?,
             },
-            11 => Self::Closed {
+            16 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            12 => Self::Token {
+            17 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            13 => Self::Uploaded {
+            18 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            14 => Self::Downloaded {
+            19 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            15 => Self::Notified { op: input.u32()? },
-            16 => Self::Network {
+            20 => Self::Notified { op: input.u32()? },
+            21 => Self::Network {
                 online: input.bool()?,
             },
             _ => Self::Retry,
@@ -2533,6 +2880,7 @@ pub enum CoreAnswer {
     Done,
     Tick { tick: Tick },
     Fenced { fence: String },
+    Committed { at: i64 },
     Identity { identity: RemoteIdentity },
     Failed { message: String },
 }
@@ -2551,19 +2899,23 @@ impl CoreAnswer {
                 out.u64(2);
                 out.str(fence);
             }
-            Self::Identity { identity } => {
+            Self::Committed { at } => {
                 out.u64(3);
+                out.i64(*at);
+            }
+            Self::Identity { identity } => {
+                out.u64(4);
                 identity.encode(out);
             }
             Self::Failed { message } => {
-                out.u64(4);
+                out.u64(5);
                 out.str(message);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(5)? {
+        Ok(match input.tag(6)? {
             0 => Self::Done,
             1 => Self::Tick {
                 tick: Tick::decode(input)?,
@@ -2571,7 +2923,8 @@ impl CoreAnswer {
             2 => Self::Fenced {
                 fence: input.str()?,
             },
-            3 => Self::Identity {
+            3 => Self::Committed { at: input.i64()? },
+            4 => Self::Identity {
                 identity: RemoteIdentity::decode(input)?,
             },
             _ => Self::Failed {
@@ -2613,6 +2966,15 @@ pub enum CoreEffect {
         op: u32,
         url: String,
         chunk: u32,
+    },
+    Rerun {
+        watch: u32,
+        run: u32,
+    },
+    Publish {
+        watch: u32,
+        run: u32,
+        at: i64,
     },
     Backoff,
     Synced,
@@ -2676,19 +3038,30 @@ impl CoreEffect {
                 out.str(url);
                 out.u32(*chunk);
             }
-            Self::Backoff => {
+            Self::Rerun { watch, run } => {
                 out.u64(8);
+                out.u32(*watch);
+                out.u32(*run);
+            }
+            Self::Publish { watch, run, at } => {
+                out.u64(9);
+                out.u32(*watch);
+                out.u32(*run);
+                out.i64(*at);
+            }
+            Self::Backoff => {
+                out.u64(10);
             }
             Self::Synced => {
-                out.u64(9);
+                out.u64(11);
             }
             Self::Notify { op, tick } => {
-                out.u64(10);
+                out.u64(12);
                 out.u32(*op);
                 tick.encode(out);
             }
             Self::Ended { failure } => {
-                out.u64(11);
+                out.u64(13);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
@@ -2697,7 +3070,7 @@ impl CoreEffect {
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(12)? {
+        Ok(match input.tag(14)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -2729,9 +3102,18 @@ impl CoreEffect {
                 url: input.str()?,
                 chunk: input.u32()?,
             },
-            8 => Self::Backoff,
-            9 => Self::Synced,
-            10 => Self::Notify {
+            8 => Self::Rerun {
+                watch: input.u32()?,
+                run: input.u32()?,
+            },
+            9 => Self::Publish {
+                watch: input.u32()?,
+                run: input.u32()?,
+                at: input.i64()?,
+            },
+            10 => Self::Backoff,
+            11 => Self::Synced,
+            12 => Self::Notify {
                 op: input.u32()?,
                 tick: Tick::decode(input)?,
             },

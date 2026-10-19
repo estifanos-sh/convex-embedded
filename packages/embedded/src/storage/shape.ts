@@ -59,6 +59,25 @@ function scalar(value: ColValue, allowPending = false): Call.Scalar {
   throw new EmbeddedInvalidArgumentError(`unsupported index value: ${typeof value}`);
 }
 
+/** A value as a scalar of an index key; `undefined` for one no column holds. */
+export function encodeScalar(value: unknown): Call.Scalar | undefined {
+  if (value === undefined) return { kind: "undefined" };
+  if (value === null) return { kind: "null" };
+  if (pendingColumn(value)) return { kind: "commitTs" };
+  switch (typeof value) {
+    case "string":
+      return { kind: "text", value };
+    case "boolean":
+      return { kind: "bool", value };
+    case "bigint":
+      return value < I64_MIN || value > I64_MAX ? undefined : { kind: "int", value };
+    case "number":
+      return { kind: "real", value };
+    default:
+      return undefined;
+  }
+}
+
 function bounds(
   tableName: string,
   indexName: string | undefined,
