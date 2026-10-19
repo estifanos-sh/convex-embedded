@@ -41,9 +41,9 @@ export class Meter {
    * reads are reserved.
    */
   static readonly SETTLE: Partial<Usage> = {
-    documentsRead: 256,
-    bytesRead: LIMITS.documentBytes,
-    databaseQueries: 128,
+    documentsRead: LIMITS.settleDocumentsRead,
+    bytesRead: LIMITS.settleBytesRead,
+    databaseQueries: LIMITS.settleIndexRanges,
   };
 
   /**
@@ -67,7 +67,7 @@ export class Meter {
    * transaction, uncatchably (convex-backend `isolate/src/environment/udf/async_syscall.rs`
    * `run_udf` upgrades its error to a system error), so none starts without it ({@link guard}).
    */
-  static readonly CALL: Partial<Usage> = { databaseQueries: 128 };
+  static readonly CALL: Partial<Usage> = { databaseQueries: LIMITS.callIndexRanges };
 
   /**
    * The index ranges a record's run reads for each collaborative field it names, beyond its nested
@@ -76,7 +76,7 @@ export class Meter {
    * its enqueue writes and reads (its record, queue entry, named ids and admission), held back
    * twice over.
    */
-  static readonly FIELD: Partial<Usage> = { databaseQueries: 32 };
+  static readonly FIELD: Partial<Usage> = { databaseQueries: LIMITS.fieldIndexRanges };
 
   /**
    * The most a record's run of `fields` collaborative fields can spend before its handler's own
@@ -87,8 +87,7 @@ export class Meter {
    * handler, which no caller could catch.
    */
   static record(this: void, fields: number): Partial<Usage> {
-    const calls = 3 * (Meter.CALL.databaseQueries ?? 0);
-    return { databaseQueries: calls + fields * (Meter.FIELD.databaseQueries ?? 0) };
+    return { databaseQueries: 3 * LIMITS.callIndexRanges + fields * LIMITS.fieldIndexRanges };
   }
 
   /**

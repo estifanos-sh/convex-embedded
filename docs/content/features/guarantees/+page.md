@@ -53,6 +53,13 @@ truth:
 | crosses a Convex limit, or a record crosses a bound | `EMBEDDED_INADMISSIBLE` `limitExceeded` | keeps its write as a `rejected` revision on its device alone; the deployment stores nothing it denied             |
 | returns, over whatever the deployment holds         | applied (`merge`, `head` or `none`)     | writes every row its run wrote, and every row the deployment's run wrote that it holds, as the deployment left it |
 
+A device holds its run of a replicated mutation to Convex's limits with what the deployment's run
+of it will add (its record, the rows it files for inserts, the rows it reads again), so a write
+that would cross a limit there throws `EMBEDDED_INADMISSIBLE` `limitExceeded` at once on the device
+and writes nothing; the deployment refuses only what the device could not see, such as rows it did
+not hold. A local function never reaches Convex, and no Convex limit on a transaction, a result or
+a run's time binds it.
+
 No plain read is witnessed. For plain fields the later sync wins unless the handler reads and
 decides: an increment counts from the deployment's value, a handler that refuses a locked row
 refuses on the deployment's row, and a handler that reads a range the device never fully held runs

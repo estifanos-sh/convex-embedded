@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{JobCompletion, MutationRecord, RowChangeOp, ScheduledJob};
 
 /// How a mutation's run starts: the function view it writes through (a device function writes only
@@ -85,11 +87,13 @@ pub struct RunRoom {
     pub written: usize,
 }
 
-/// What a write costs as Convex counts it: the row it read, and the row it left.
-#[derive(Debug, Clone, Copy)]
+/// What a write costs as Convex counts it: the row it read, and the row it left; and each
+/// collaborative field it set, with its value's size.
+#[derive(Debug, Clone)]
 pub struct RunWritten {
     pub read: usize,
     pub written: usize,
+    pub merged: Vec<(Arc<str>, usize)>,
 }
 
 /// What a run's handler deferred to its commit beside its rows.

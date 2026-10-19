@@ -784,13 +784,14 @@ impl Txn<'_> {
         let clock = self.store().clock.lock().next();
         let creation_time = run.creation(clock);
         let written = top(def, &fields);
+        let merged = sized(&written, &fields);
         let (fields, size) = stage_check(target.runtime, fields, target.hosted)?;
-        let answer = RunWritten {
-            read: 0,
-            written: size,
-        };
         if size > target.room.written {
-            return Ok(answer);
+            return Ok(RunWritten {
+                read: 0,
+                written: size,
+                merged,
+            });
         }
         let index = run.touch(target.table, target.id, target.root);
         let row = &mut run.rows[index];
@@ -813,7 +814,11 @@ impl Txn<'_> {
                 updated_time: time,
             });
         }
-        Ok(answer)
+        Ok(RunWritten {
+            read: 0,
+            written: size,
+            merged,
+        })
     }
 
     fn run_patch(
@@ -856,6 +861,7 @@ impl Txn<'_> {
         }
         let stored = !fresh && previous.is_none_or(|previous| previous.data_only);
         let merge_only = merge_only && previous.is_none_or(|previous| previous.merge_only);
+        let set = sized(&written, &partial);
         let mut merged = current.clone();
         for (name, value) in partial {
             merged.insert(name, value);
@@ -881,6 +887,7 @@ impl Txn<'_> {
         let answer = RunWritten {
             read,
             written: size,
+            merged: set,
         };
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
@@ -939,10 +946,12 @@ impl Txn<'_> {
         }
         let keys: Vec<&str> = replaced.keys().collect();
         let written = collaborative(target.runtime, &keys, &replaced)?;
+        let merged = sized(&written, &replaced);
         let (replaced, size) = stage_check(target.runtime, replaced, target.hosted)?;
         let answer = RunWritten {
             read,
             written: size,
+            merged,
         };
         if read > target.room.read || size > target.room.written {
             return Ok(answer);
@@ -974,7 +983,11 @@ impl Txn<'_> {
             return Err(refused(format!("Delete on nonexistent document ID {id}")));
         };
         let read = DocumentSize::fields(&current, target.hosted);
-        let answer = RunWritten { read, written: 0 };
+        let answer = RunWritten {
+            read,
+            written: 0,
+            merged: Vec::new(),
+        };
         if read > target.room.read {
             return Ok(answer);
         }
@@ -1372,6 +1385,14 @@ fn top(def: &crate::types::TableDef, fields: &Object) -> Vec<Arc<str>> {
         .entries()
         .filter(|(name, _)| def.merge_fields.iter().any(|field| *field.field == ***name))
         .map(|(name, _)| Arc::clone(name))
+        .collect()
+}
+
+/// Each of `fields` with the size of the value `values` sets it to, none when it unsets it.
+fn sized(fields: &[Arc<str>], values: &Object) -> Vec<(Arc<str>, usize)> {
+    fields
+        .iter()
+        .map(|field| (Arc::clone(field), values.get(field).map_or(0, Value::size)))
         .collect()
 }
 

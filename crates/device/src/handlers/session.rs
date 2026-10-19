@@ -585,6 +585,10 @@ impl<'a, 'e> Session<'a, 'e> {
             .meter
             .rows(&def.name, 1, read.size)
             .map_err(typed)?;
+        self.state
+            .meter
+            .lineages(usize::from(!def.merge_fields.is_empty()))
+            .map_err(typed)?;
         Ok(Some(read.row))
     }
 
@@ -976,7 +980,21 @@ impl<'a, 'e> Session<'a, 'e> {
                 .rows(&def.name, 1, written.read)
                 .map_err(typed)?;
         }
-        self.state.meter.write(written.written).map_err(typed)
+        self.state.meter.write(written.written).map_err(typed)?;
+        let meter = &mut self.state.meter;
+        match write {
+            RunWrite::Insert { id, .. } => {
+                meter
+                    .inserted(&def.name, id, written.written)
+                    .map_err(typed)?;
+                meter.merged(&def.name, id, &written.merged)
+            }
+            RunWrite::Delete { .. } => meter.deleted(!def.merge_fields.is_empty()),
+            RunWrite::Patch { id, .. } | RunWrite::Replace { id, .. } => {
+                meter.rewritten(&def.name, id, written.read, &written.merged)
+            }
+        }
+        .map_err(typed)
     }
 
     fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {

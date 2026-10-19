@@ -204,13 +204,31 @@ unplace's target), and applies only where they hold, so no op lands by position 
   refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's own text for the limit, before
   Convex fails it untyped, whether the handler crosses it or the compile and placement after it
   do (a hosted mutation's limit is its whole transaction's). The component's own work for a run
-  counts there and only there: the reads of `B`, the record's enqueue and settlement, and the
-  rows of a join its nested calls share ("Settlement and durability"), which a device's run has
-  no counterpart of. A device cannot count what only the deployment reads and writes, so a record
-  the device ran within a limit may cross it on the replay; it is refused `limitExceeded` there
-  and archived, never lost, and what the join costs is what each nested call writes and reads,
-  with the replay's bases and checkpoints written once and its rows deleted by a pass after the
-  commit. A replay runs under what its push has
+  counts there: the reads of `B`, the record's enqueue and settlement, the reading again of the
+  rows it wrote, and the rows of a join its nested calls share ("Settlement and durability").
+  A device's run of a replicated mutation whose record it will push predicts that work, and its
+  meter holds the run's own reads and writes and the prediction together to Convex's limits, so
+  a write the replay would carry past one is refused `EMBEDDED_INADMISSIBLE` `limitExceeded` on
+  the device, with Convex's text for the limit, and lands nothing. The prediction is one formula
+  over what the run did (`Replay`, `crates/device/src/handlers/meter.rs`), each term an upper
+  bound read from the deployment's code and declared once in the generated `LIMITS`
+  (`contract/limits.ts`): what the push holds back for the record (`Meter.SETTLE`, and a nested
+  call's load, `Meter.CALL`, for the run's own call, its enqueue and its fan); the record's own
+  rows, once; each insert's lineage rows, its reading again, and each `mints` page its ids reach;
+  each stored row a write reads again; each collaborative field written (`Meter.FIELD`, its `B`
+  read in the run, its record and queue rows); each row with collaborative fields read or
+  deleted (its lineage); and each nested call (its function's load once, as a call's reads of
+  its modules merge with the last's, and a mutation's join, opened at the first, with the flush
+  of the rows and values written since the last). A collaborative value counts in its row's size on
+  the device, which bounds both the record's changes and the join's edit of it, so the prediction
+  adds only what the value costs beside them. Nothing it names is undercounted, so the device
+  refuses every write the deployment would refuse for what the run did; it may refuse a write
+  within its bounds' slack of a limit, which `bench/ceiling.ts` measures. What the device cannot
+  see stays the deployment's to refuse: a `B` whose log past its base costs more than its bound,
+  or rows the replay reads that the device did not hold; such a record is refused
+  `limitExceeded` on the replay and archived, never lost. What the join costs is what each
+  nested call writes and reads, with the replay's bases and checkpoints written once and its rows
+  deleted by a pass after the commit. A replay runs under what its push has
   left less what settling a refusal spends (`Meter.SETTLE`, `component/meter.ts`, which reads
   Convex's `getTransactionMetrics`), so a first record that crosses one settles refused there, its
   device archives it as a `rejected` revision, and it is never retried; a later one ends the call

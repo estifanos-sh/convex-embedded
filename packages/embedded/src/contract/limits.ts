@@ -58,6 +58,56 @@ export const LIMITS_DECLARATION = {
   searchResults: 1024,
   searchFilters: 8,
   /**
+   * What a push holds back for each record it runs (`component/meter.ts`): `settle*`, what settling
+   * a refused record reads after its run; `callIndexRanges`, what one nested call reads before its
+   * handler (its function's modules); `fieldIndexRanges`, a collaborative field's reads and writes
+   * beyond its nested calls' loads. A device's run of a record it will push holds the same back
+   * (docs/laws/identity.md, Bounds).
+   */
+  settleDocumentsRead: 256,
+  settleBytesRead: 1_048_576,
+  settleIndexRanges: 128,
+  callIndexRanges: 128,
+  fieldIndexRanges: 32,
+  /**
+   * The most the deployment's replay of a record spends beyond what its handler's own reads and
+   * writes count (docs/laws/identity.md, Bounds; `server/mutation.ts` `replay`), which a device's
+   * meter adds to its run of a record it will push, so a run the replay would carry past a Convex
+   * limit is refused on the device first. Each is an upper bound read from the code it names,
+   * checked against the local backend's `getTransactionMetrics` (`bench/ceiling.ts`):
+   * `replay*`, once a record: the batch's own reads before the run, the replica's admission, the
+   * record's receipt and queue rows, the prefix its inserts mint under, and the answer's reads;
+   * `insertBytesWritten`, the two rows each insert files (`insertions` and its `rendered` lineage),
+   * besides four copies of its table's name; `mintBytes`, one whole `mints` page of 32 ids, read
+   * and written once for each page a record's inserts reach, besides two copies of the table's
+   * name; `field*`, each collaborative field a record writes: its `B` read in the run beyond the
+   * value the device counts, and its record and queue rows beyond the changes; `lineageBytesRead`,
+   * the lineage row read for each row with collaborative fields the run reads or deletes; `join*`,
+   * each nested mutation call (its join's rows, values and counters, and twice at the first, which
+   * opens the join), and `joinRowBytes` and `joinValueBytes` each row and value the call's flush
+   * carries beyond the value itself. A nested call's load (`callIndexRanges`) counts once a
+   * function: a call reads its modules again, which merge with the ranges the last read.
+   */
+  replayDocumentsRead: 16,
+  replayBytesRead: 16_384,
+  replayIndexRanges: 64,
+  replayDocumentsWritten: 8,
+  replayBytesWritten: 4096,
+  insertBytesWritten: 512,
+  mintBytes: 2304,
+  fieldDocumentsRead: 4,
+  fieldBytesRead: 4096,
+  fieldDocumentsWritten: 4,
+  fieldBytesWritten: 2048,
+  lineageBytesRead: 512,
+  joinDocumentsRead: 16,
+  joinBytesRead: 4096,
+  joinIndexRanges: 32,
+  joinDocumentsWritten: 4,
+  joinBytesWritten: 1024,
+  joinRowBytes: 256,
+  joinValueBytes: 128,
+  /**
    * The sequenced protocol's bound on one record: the edits it carries across its fields
    * (docs/laws/fields.md).
    */

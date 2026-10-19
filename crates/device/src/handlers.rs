@@ -544,6 +544,9 @@ impl Handlers {
                             mutation_id: mutation_id.clone(),
                             checkpoints: Vec::new(),
                         });
+                        if state.replay.is_some() {
+                            state.meter.replays();
+                        }
                     }
                 }
                 Ok(Started::Answered(done)) => return Ran::done(done),

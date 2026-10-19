@@ -124,7 +124,13 @@ a caller that catches it goes on as if it never wrote. A nested call whose retur
 refuses has returned: its writes stay, as Convex checks the value after the subtransaction commits,
 and the join keeps what it handed it before the refusal reaches the caller. The join's reads and
 writes are the deployment's own work, counted in the replay's transaction as the reads of `B` and
-the record's enqueue are, and never by a device's meter ("Bounds"). A nested call of an application function runs on
+the record's enqueue are, and predicted by the device's meter, which refuses on the device a run
+whose record they would carry past a Convex limit ("Bounds"). A run hands the join each
+collaborative value as its edit of the `B` the run holds of the field (the run between the
+value's unchanged ends, or an object's changed fields, `server/delta.ts`), or whole when the run
+has not read that `B`, and a nested call that reads the value applies the edit to the same `B`;
+a flush goes in calls whose arguments stay within half of Convex's 16 MiB a call, so what a run
+writes between nested calls never meets that bound, only the transaction's own. A nested call of an application function runs on
 a generator its caller's next draw seeds, as Convex seeds a nested function's
 (`start_nested_udf`), on the device (`random.enter`, `crates/script/src/native/random.rs`) and in
 the replay alike, so the caller's draws after it agree whatever the call drew or threw; a call of

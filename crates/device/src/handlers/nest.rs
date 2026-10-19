@@ -113,6 +113,10 @@ impl Session<'_, '_> {
                 return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }
+        self.state
+            .meter
+            .called(&name, kind == Kind::Mutation)
+            .map_err(typed)?;
         let checkpoints = self.checkpoints();
         self.revision_args(&name, &mut args)?;
         let limits = match self.budget(argument) {

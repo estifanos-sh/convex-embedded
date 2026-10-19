@@ -587,6 +587,9 @@ impl Session<'_, '_> {
         }
         let rows = self.read_rows(&stream.def, answer.rows)?;
         let count = rows.len();
+        if self.state.mutation && !stream.def.merge_fields.is_empty() {
+            self.state.meter.lineages(count).map_err(typed)?;
+        }
         stream.buffer.append(rows);
         if answer.after.is_some() {
             stream.after.clone_from(&answer.after);
