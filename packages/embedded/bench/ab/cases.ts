@@ -94,6 +94,29 @@ export const CASES: readonly Case<Host>[] = [
       return { a: read, b: read };
     },
   },
+  {
+    // A watch opened on a page and stopped once it answers: the run the core starts for it, its
+    // answer's publication and the watch's close, through the product.
+    name: "page subscribe (a/a)",
+    workload: "page",
+    async open(host) {
+      for (let n = 0; n < CARDS; n += 1)
+        await host.calls.mutation("cards:seed", n % 2 === 0 ? { n, note: `note ${n}` } : { n });
+      const subscribe = () =>
+        new Promise<void>((resolve) => {
+          let answered = false;
+          const stop = host.calls.watch("cards:page", { limit: CARDS }, (value) => {
+            if (answered || value === undefined) return;
+            answered = true;
+            queueMicrotask(() => {
+              stop();
+              resolve();
+            });
+          });
+        });
+      return { a: subscribe, b: subscribe };
+    },
+  },
   reading("reads: page of 50 (a/a)", 50, 50),
   reading("reads: page of 500 (a/a)", 500, 500),
   reading("reads: item of 50 (a/a)", 50, 1),

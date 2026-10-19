@@ -83,8 +83,10 @@ export class NodeAb {
       calls: {
         mutation: (call, args) => client.mutation(makeFunctionReference<"mutation">(call), args),
         query: (call, args) => client.query(makeFunctionReference<"query">(call), args),
-        watch: (call, args) =>
-          client.watch(makeFunctionReference<"query">(call), args).onUpdate(() => undefined),
+        watch: (call, args, onUpdate = () => undefined) => {
+          const watch = client.watch(makeFunctionReference<"query">(call), args);
+          return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
+        },
       },
       read: (table, id) => device.read(table, id),
       schema: tables(embeddedSchema.runtimeStoreSchema),

@@ -5,8 +5,12 @@ import type { Meter } from "./pairs";
 export interface Calls {
   mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
   query(name: string, args: Record<string, unknown>): Promise<unknown>;
-  /** Watches the query until the returned stop is called. */
-  watch(name: string, args: Record<string, unknown>): () => void;
+  /** Watches the query until the returned stop is called, handing `onUpdate` each answer. */
+  watch(
+    name: string,
+    args: Record<string, unknown>,
+    onUpdate?: (value: unknown) => void,
+  ): () => void;
 }
 
 /**

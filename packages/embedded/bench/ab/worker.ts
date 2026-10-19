@@ -76,8 +76,10 @@ class AbWorker {
         calls: {
           mutation: (name, args) => client.mutation(makeFunctionReference<"mutation">(name), args),
           query: (name, args) => client.query(makeFunctionReference<"query">(name), args),
-          watch: (name, args) =>
-            client.watch(makeFunctionReference<"query">(name), args).onUpdate(() => undefined),
+          watch: (name, args, onUpdate = () => undefined) => {
+            const watch = client.watch(makeFunctionReference<"query">(name), args);
+            return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
+          },
         },
         read: async (table, id) =>
           (await store.doc.read(table, [id], ["doc"], false))[0]?.doc ?? null,

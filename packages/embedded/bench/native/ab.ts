@@ -66,8 +66,14 @@ export class DeviceAb {
             client.mutation(makeFunctionReference<"mutation">(name), args),
           query: (name: string, args: Record<string, unknown>) =>
             client.query(makeFunctionReference<"query">(name), args),
-          watch: (name: string, args: Record<string, unknown>) =>
-            client.watch(makeFunctionReference<"query">(name), args).onUpdate(() => undefined),
+          watch: (
+            name: string,
+            args: Record<string, unknown>,
+            onUpdate: (value: unknown) => void = () => undefined,
+          ) => {
+            const watch = client.watch(makeFunctionReference<"query">(name), args);
+            return watch.onUpdate(() => onUpdate(watch.localQueryResult()));
+          },
         },
         read: async (table: string, id: string) =>
           (await opened.doc.read(table, [id], ["doc"], false))[0]?.doc ?? null,
