@@ -117,48 +117,71 @@ pub(crate) fn pool(path: &str) -> Result<Arc<dyn lsm::Io>, StorageError> {
     Ok(Arc::new(pool))
 }
 
-/// The `length` bytes at `offset` of the ICU data file the worker registered under `name`, read by
-/// range from its handle.
-pub fn data(name: &str, offset: u64, length: u64) -> Result<Data, pack::Error> {
-    // SAFETY: the name is valid for its length for this call; the import copies it.
-    let handle = unsafe { opfs_get_file(name.as_ptr(), name.len()) };
-    if handle < 0 {
-        return Err(pack::Error::Malformed(name.to_owned()));
+/// The files the worker placed and registered by name, which an installed pack's root and sections
+/// are: each read by range from its handle.
+pub struct Folder;
+
+impl Folder {
+    fn handle(file: &str) -> Result<Handle, pack::Error> {
+        // SAFETY: the name is valid for its length for this call; the import copies it.
+        let handle = unsafe { opfs_get_file(file.as_ptr(), file.len()) };
+        if handle < 0 {
+            return Err(pack::Error::Missing(file.to_owned()));
+        }
+        Ok(Handle(handle))
     }
-    let data = Data {
-        handle: Handle(handle),
-        offset,
-        length,
-    };
-    let held = lsm::File::size(&data.handle).ok();
-    if held.is_none_or(|held| offset.checked_add(length).is_none_or(|end| held < end)) {
-        return Err(pack::Error::Malformed(name.to_owned()));
-    }
-    Ok(data)
 }
 
-pub struct Data {
+impl pack::Place for Folder {
+    fn read(&self, file: &str) -> Result<Vec<u8>, pack::Error> {
+        let handle = Self::handle(file)?;
+        let size = lsm::File::size(&handle).map_err(|_| pack::Error::Missing(file.to_owned()))?;
+        let mut bytes = vec![0; usize::try_from(size).map_err(|_| unread(file))?];
+        match lsm::File::read(&handle, 0, &mut bytes) {
+            Ok(read) if read == bytes.len() => Ok(bytes),
+            _ => Err(unread(file)),
+        }
+    }
+
+    fn size(&self, file: &str) -> Result<u64, pack::Error> {
+        lsm::File::size(&Self::handle(file)?).map_err(|_| pack::Error::Missing(file.to_owned()))
+    }
+
+    fn open(&self, file: &str, size: u64) -> Result<Box<dyn pack::Source>, pack::Error> {
+        Ok(Box::new(Placed {
+            handle: Self::handle(file)?,
+            size,
+        }))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unread(file: &str) -> pack::Error {
+    pack::Error::Malformed(format!("the placed file {file}"))
+}
+
+struct Placed {
     handle: Handle,
-    offset: u64,
-    length: u64,
+    size: u64,
 }
 
-impl pack::Source for Data {
+impl pack::Source for Placed {
     fn size(&self) -> Result<u64, pack::Error> {
-        Ok(self.length)
+        Ok(self.size)
     }
 
     fn lease(&self, at: u64, length: usize) -> Result<pack::Lease, pack::Error> {
-        let past = || pack::Error::Malformed("a range past the ICU data file".to_owned());
+        let past = || pack::Error::Malformed("a range past a placed file".to_owned());
         u64::try_from(length)
             .ok()
             .and_then(|length| at.checked_add(length))
-            .filter(|end| *end <= self.length)
+            .filter(|end| *end <= self.size)
             .ok_or_else(past)?;
         pack::Lease::filled(length, |bytes| {
-            match lsm::File::read(&self.handle, self.offset + at, bytes) {
+            match lsm::File::read(&self.handle, at, bytes) {
                 Ok(read) if read == bytes.len() => Ok(()),
-                _ => Err(pack::Error::Malformed("the ICU data file".to_owned())),
+                _ => Err(pack::Error::Malformed("a placed file".to_owned())),
             }
         })
     }

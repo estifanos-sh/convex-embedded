@@ -1,5 +1,6 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import type { Bundle } from "./bundle";
+import type { Packed } from "./packer";
 import { VirtualId } from "./id";
 
 export const VIRTUAL_MODULE_ID = "virtual:convex-embedded";
@@ -48,7 +49,7 @@ export class Virtual {
 
     return `${this.header()}export const embeddedSchema = ${JSON.stringify(bundle.project.analysis)};
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
-export const pack = ${JSON.stringify(Buffer.from(bundle.pack ?? new Uint8Array(0)).toString("base64"))};
+export const pack = ${JSON.stringify(packed(bundle.pack))};
 export const modules = {
 ${moduleEntries}
 };
@@ -115,6 +116,15 @@ ${named}
 export const embeddedShell = ${JSON.stringify(shell)};
 `;
   }
+}
+
+/** The files a host places to install `pack`, each base64, and the root among them. */
+function packed(pack: Packed | undefined): { root: string; files: Record<string, string> } {
+  if (pack === undefined) return { root: "", files: {} };
+  const files: Record<string, string> = {};
+  for (const [file, bytes] of Object.entries(pack.files))
+    files[file] = Buffer.from(bytes).toString("base64");
+  return { root: pack.root, files };
 }
 
 function key(value: string): string {

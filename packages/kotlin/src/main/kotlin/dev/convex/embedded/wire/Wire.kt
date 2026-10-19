@@ -29,8 +29,6 @@ enum class Order(val text: String) {
 
 data class ReadSpec(val table: String, val order: dev.convex.embedded.wire.Order, val index: String? = null, val bounds: List<dev.convex.embedded.wire.Bound>? = null, val pageSize: Long? = null, val resumeAfterKey: List<dev.convex.embedded.wire.Scalar>? = null, val merge: List<String>? = null)
 
-data class DataFile(val file: String, val offset: Long, val length: Long)
-
 enum class IdState(val text: String) {
   Local("local"),
   Mapped("mapped"),
@@ -274,7 +272,7 @@ sealed interface CoreInput {
   data class Commit(val call: Long, val change: dev.convex.embedded.wire.WatchChange) : CoreInput
   data class Call(val call: Long, val request: dev.convex.embedded.wire.CallRequest) : CoreInput
   data class Abandon(val call: Long) : CoreInput
-  data class Install(val call: Long, val pack: ByteArray, val schemaHash: String, val moduleGraphHash: String, val data: dev.convex.embedded.wire.DataFile) : CoreInput
+  data class Install(val call: Long, val root: String) : CoreInput
   data class Fetched(val op: Long, val reply: dev.convex.embedded.wire.FetchReply? = null, val failure: dev.convex.embedded.wire.HostFailure? = null) : CoreInput
   data class Auth(val provider: Long, val source: Boolean, val hosted: Boolean, val replaces: Long? = null) : CoreInput
   data class Retire(val provider: Long) : CoreInput
@@ -448,19 +446,6 @@ internal fun readReadSpec(input: Reader): ReadSpec {
   val f_resumeAfterKey = input.option { input.list { readScalar(input) } }
   val f_merge = input.option { input.list { input.str() } }
   return ReadSpec(table = f_table, index = f_index, bounds = f_bounds, order = f_order, pageSize = f_pageSize, resumeAfterKey = f_resumeAfterKey, merge = f_merge)
-}
-
-internal fun writeDataFile(out: Writer, value: DataFile) {
-  out.str(value.file)
-  out.i64(value.offset)
-  out.i64(value.length)
-}
-
-internal fun readDataFile(input: Reader): DataFile {
-  val f_file = input.str()
-  val f_offset = input.i64()
-  val f_length = input.i64()
-  return DataFile(file = f_file, offset = f_offset, length = f_length)
 }
 
 internal fun writeIdState(out: Writer, value: IdState) {
@@ -1716,10 +1701,7 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
     is CoreInput.Install -> {
       out.u32(12L)
       out.u32(value.call)
-      out.bytes(value.pack)
-      out.str(value.schemaHash)
-      out.str(value.moduleGraphHash)
-      writeDataFile(out, value.data)
+      out.str(value.root)
     }
     is CoreInput.Fetched -> {
       out.u32(13L)
@@ -1862,11 +1844,8 @@ internal fun readCoreInput(input: Reader): CoreInput {
     }
     12 -> {
       val f_call = input.u32()
-      val f_pack = input.bytes()
-      val f_schemaHash = input.str()
-      val f_moduleGraphHash = input.str()
-      val f_data = readDataFile(input)
-      CoreInput.Install(call = f_call, pack = f_pack, schemaHash = f_schemaHash, moduleGraphHash = f_moduleGraphHash, data = f_data)
+      val f_root = input.str()
+      CoreInput.Install(call = f_call, root = f_root)
     }
     13 -> {
       val f_op = input.u32()

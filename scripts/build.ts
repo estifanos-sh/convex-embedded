@@ -675,8 +675,8 @@ const packer = (): string => {
  * (`crates/bench`, the `script` feature), through the native profile into `target/script`; then the compatibility gate
  * (`scripts/compat/gate.ts`): the gate application's functions in Convex's own runtime and in
  * QuickJS-ng through the device pack, row by row. A row whose answers differ blocks lane Q, which
- * `--gate` fails on. The bench gate reads ICU's data from the file a device installs, placed beside the
- * gate's pack. The gate imports the bundler and the backend, which an EAS builder never
+ * `--gate` fails on. The gate's pack carries ICU's data as its `icu` section, the file a device
+ * installs, placed where the gate packs it. The gate imports the bundler and the backend, which an EAS builder never
  * reaches, so it loads only here.
  */
 const script = async (

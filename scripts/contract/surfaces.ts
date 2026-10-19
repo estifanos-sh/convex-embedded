@@ -51,7 +51,10 @@ export const CRATES: Record<string, Crate[]> = {
   ],
   mobile: [["mobile", true, undefined]],
   browser: [],
-  script: [["script", false, undefined]],
+  script: [
+    ["script", false, undefined],
+    ["pack", false, undefined],
+  ],
 };
 const DECLARATIONS: Record<string, string[]> = {
   wire: ["src/sequence/op.ts"],

@@ -130,6 +130,26 @@ export const rows = async (sources: Record<string, string>, js: string): Promise
 /** Where the device output's modules are written. */
 export const output = (paths: Paths): string => join(paths.target, "script/gate/js");
 
+/**
+ * The device output `js` compiled by `pack` into the installed pack `packed`, with the ICU data
+ * `build.ts` placed: the path of its manifest. Its hashes and store schema are none, which no row
+ * reads.
+ */
+export const compile = (
+  paths: Pick<Paths, "pack" | "target">,
+  js: string,
+  packed: string,
+): string => {
+  const store = `${packed}.schema`;
+  writeFileSync(store, "");
+  const none = "0".repeat(64);
+  const icu = join(paths.target, "script/gate/icu.dat");
+  execFileSync(paths.pack, [packed, "entry.js", js, icu, none, none, store], {
+    stdio: "inherit",
+  });
+  return join(packed, "manifest");
+};
+
 /** The device pack of the gate application, built by the bundler's device output and `pack`. */
 export const pack = async (paths: Paths, sources: Record<string, string>): Promise<string> => {
   const out = join(paths.target, "script/gate");
@@ -140,9 +160,7 @@ export const pack = async (paths: Paths, sources: Record<string, string>): Promi
     paths.app ?? join(paths.root, GATE),
     sources,
   ).write(js);
-  const packed = join(out, "gate.pack");
-  execFileSync(paths.pack, [packed, "entry.js", js], { stdio: "inherit" });
-  return packed;
+  return compile(paths, js, join(out, "gate.pack"));
 };
 
 /** The gate application's pack opened in the engine and one query run, no deployment. */
@@ -387,7 +405,7 @@ const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
   );
   if (paths.core === true) {
     const { core } = await import("./core.ts");
-    const device = await core(paths, readFileSync(packed), listed, canonical);
+    const device = await core(paths, packed, listed, canonical);
     const convex = await reference(paths, listed);
     for (const answer of convex.values()) answer.logs = [];
     return verdicts(listed, convex, device);

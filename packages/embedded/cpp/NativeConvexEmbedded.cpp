@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <mutex>
 #include <set>
@@ -318,7 +321,60 @@ jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi:
   return convex_embedded::docs(rt, names, rows, commitTs);
 }
 
-std::string NativeConvexEmbedded::icu(jsi::Runtime &) { return platform_->icu(); }
+namespace {
+
+/// The file `path` of `size` bytes, whose name is its digest, written by `write` through a sibling
+/// renamed over it unless it is there at its size already.
+template <typename Write>
+void placed(const std::filesystem::path &path, uintmax_t size, Write write) {
+  std::error_code held;
+  if (std::filesystem::file_size(path, held) == size && !held) return;
+  std::filesystem::path part = path;
+  part += ".part";
+  {
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    write(out);
+    if (!out) throw std::runtime_error("The device pack's file " + path.string() + " could not be written.");
+  }
+  std::filesystem::rename(part, path);
+}
+
+}  // namespace
+
+std::string NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, jsi::Object files,
+                                        std::string icu) {
+  std::filesystem::path root(platform_->resolve(dir));
+  std::filesystem::create_directories(root);
+  jsi::Array names = files.getPropertyNames(rt);
+  for (size_t at = 0, count = names.size(rt); at < count; at += 1) {
+    std::string name = names.getValueAtIndex(rt, at).getString(rt).utf8(rt);
+    auto [bytes, length] = convex_embedded::viewed(rt, files.getPropertyAsObject(rt, name.c_str()));
+    placed(root / name, length, [&](std::ofstream &out) {
+      out.write(reinterpret_cast<const char *>(bytes), static_cast<std::streamsize>(length));
+    });
+  }
+  std::istringstream lines(platform_->icu());
+  std::string file, offset, length;
+  std::getline(lines, file);
+  std::getline(lines, offset);
+  std::getline(lines, length);
+  uintmax_t size = std::stoull(length);
+  placed(root / icu, size, [&](std::ofstream &out) {
+    std::ifstream in(file, std::ios::binary);
+    in.seekg(static_cast<std::streamoff>(std::stoull(offset)));
+    std::vector<char> chunk(1 << 16);
+    for (uintmax_t left = size; left > 0 && in;) {
+      std::streamsize step = static_cast<std::streamsize>(std::min<uintmax_t>(left, chunk.size()));
+      in.read(chunk.data(), step);
+      out.write(chunk.data(), in.gcount());
+      left -= static_cast<uintmax_t>(in.gcount());
+      if (in.gcount() == 0) break;
+    }
+    if (static_cast<uintmax_t>(out.tellp()) != size)
+      throw std::runtime_error("The application's ICU data could not be read.");
+  });
+  return root.string();
+}
 
 void NativeConvexEmbedded::random(jsi::Runtime &rt, jsi::Object view) {
   auto [bytes, length] = convex_embedded::viewed(rt, view);

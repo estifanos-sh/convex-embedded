@@ -55,7 +55,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
 
   /**
    * The ICU data the library carries as an uncompressed asset: the application's package file, and
-   * the range of it the asset is, which the core maps in place.
+   * the range of it the asset is, which the module places beside a device pack.
    */
   fun icu(): ByteArray {
     val asset = try {

@@ -39,6 +39,11 @@ export interface WorkerCell {
   readonly acquired: Promise<void> | undefined;
 }
 
+/** The bundle a browser's worker runs, with the device pack's files it places before it installs. */
+interface BrowserBundle extends WorkerBundle {
+  readonly pack: { root: string; files: Record<string, string> };
+}
+
 /** What the worker entry starts loading before this runtime's chunk is evaluated. */
 export interface WorkerPreload {
   readonly embedded: Promise<typeof import("virtual:convex-embedded")>;
@@ -94,7 +99,7 @@ export class BrowserWorker {
   private static async bundle(
     request: InitRequest,
     loading: WorkerPreload["embedded"],
-  ): Promise<WorkerBundle> {
+  ): Promise<BrowserBundle> {
     let embedded: typeof import("virtual:convex-embedded");
     try {
       embedded = await loading;
@@ -105,8 +110,8 @@ export class BrowserWorker {
       );
     }
     return {
-      pack: unbase64(embedded.pack),
-      data: { file: "", offset: 0, length: 0 },
+      pack: embedded.pack,
+      root: embedded.pack.root,
       manifest: embedded.embeddedManifest,
       moduleGraphHash: request.identity?.moduleGraphHash,
       storeSchema: embedded.embeddedSchema.runtimeStoreSchema,
@@ -115,7 +120,7 @@ export class BrowserWorker {
 
   private static async boot(
     options: WorkerStorage,
-    loading: Promise<WorkerBundle>,
+    loading: Promise<BrowserBundle>,
   ): Promise<Worker> {
     let worker: Worker | undefined;
     const page = () => (worker === undefined ? options.page : worker.page);
@@ -185,8 +190,11 @@ export class BrowserWorker {
       store = opened;
       progress({ name: "store-setup" });
       const bundle = await loading;
-      await opfs.data(ICU_DATA, new URL("./icu/icu.dat", import.meta.url));
-      bundle.data = { file: ICU_DATA.file, offset: 0, length: ICU_DATA.size };
+      await opfs.place(ICU_DATA.file, ICU_DATA.size, new URL("./icu/icu.dat", import.meta.url));
+      for (const [file, bytes] of Object.entries(bundle.pack.files)) {
+        const decoded = unbase64(bytes);
+        await opfs.place(file, decoded.length, decoded);
+      }
       const runner = await Worker.runner(opened, bundle, trace, options.deployment !== "", () =>
         progress({ name: "store-setup" }),
       );

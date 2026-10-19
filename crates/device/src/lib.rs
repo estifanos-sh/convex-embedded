@@ -519,21 +519,9 @@ impl Core {
             input @ (CoreInput::Call { .. } | CoreInput::Abandon { .. }) => {
                 self.order(input);
             }
-            CoreInput::Install {
-                call,
-                pack,
-                schema_hash,
-                module_graph_hash,
-                data,
-            } => {
-                let answer = Handlers::open(
-                    pack,
-                    &data,
-                    (schema_hash, module_graph_hash),
-                    &mut self.entropy,
-                    now,
-                )
-                .map(|handlers| self.handlers = Some(handlers));
+            CoreInput::Install { call, root } => {
+                let answer = Handlers::open(&root, &mut self.entropy, now)
+                    .map(|handlers| self.handlers = Some(handlers));
                 self.outbox.settle(call, done(answer));
             }
             input @ CoreInput::Jobs { local } => {

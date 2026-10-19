@@ -10,9 +10,9 @@ compares their answers row by row.
 ## Handlers
 
 The core owns the engine. `crates/device` opens one warm `script::Engine` from the application's
-device pack when the host installs it (`CoreInput::Install`: the pack's bytes beside the schema and
-module graph hashes, which the host reads from the build), and every function an application
-registers runs there (`crates/device/src/handlers.rs`, `dispatch.rs`): a call is one input, its
+device pack when the host installs it (`CoreInput::Install`: the path of the pack's manifest, whose
+schema and module graph hashes are the ones the core's pushes name), and every function an
+application registers runs there (`crates/device/src/handlers.rs`, `dispatch.rs`): a call is one input, its
 answer one effect. Nothing about a run crosses to the host between them.
 
 - A query or mutation runs to its end inside the exchange that serves it. Its reads, writes,
@@ -53,32 +53,59 @@ it writes anything. A function that needs WebAssembly belongs in an action or on
 
 ## Pack
 
-A device's immutable bytes (the application's bytecode and Convex's ICU data) are its pack:
-entries under `/`-separated names `<section>/<item>`, installed by the build beside the engine
-before the device counts as ready. Every section is one file in one container format, ICU's
-common data file (`udata.cpp`'s offset table), which `Dat` reads and `pack::encode` writes: the
-application's `app` section is the bytecode of each module as the item `<module name>` beside the
-items `contract` and `entry` (the `script` contract it was compiled under, which the engine
-refuses to read any other of, and the entry module's name), and `icu` is `icudtl.dat` itself.
-The host owns the bytes and implements `Pack` (`crates/pack`): `pack.read(name)` answers
-synchronously a `Lease`, and dropping the lease is the event that releases the bytes. A read is
-never lazy over the network and never waits: an entry is installed or the pack is broken. A read
-that finds no section of the name is a packaging bug, `EMBEDDED_INVARIANT`, which ends the run past
-every catch; nothing reruns it. A read of an installed section's item its table lacks answers
-`Absent`, which is no failure: it is the dataset's own answer to a reader that probes.
+A device's immutable bytes (the application's bytecode, the shim's and Convex's ICU data) are its
+pack: entries under `/`-separated names `<section>/<item>`, installed by the build beside the
+engine before the device counts as ready. A pack is rooted at its manifest (`crates/pack`,
+`manifest.rs`), the one small file a host names in `CoreInput::Install`'s `root`, which names the
+engine it was built for, the application's module graph and store schema hashes, and each section
+by its name, its SHA-256 and its length; each section is the file `<digest>.sec` beside the
+manifest. The engine is the `script` contract the bytecode was compiled under and is the
+manifest's version: QuickJS reads bytecode unchecked, so the core refuses a manifest of any other
+engine, and a pack whose `icu` section is not the ICU data the engine pins (`icu::DATA`), before it
+reads anything else, `EMBEDDED_DEFINITION`. A change to the manifest's layout rotates the `script`
+contract (`contracts.md`).
 
-The ICU data is one installed file, Convex's `icudtl.dat` as the package ships it
-(`dist/icu/icu.dat`, written by `node scripts/build.ts icu`), and its items are the entries
-`icu/<name>`: `Dat` reads the file's table once, and an item's range at its first use, never the
-whole file. The host installs the file and names its bytes in `CoreInput::Install`'s `data`: the
-`length` bytes at `offset` of `file`. Natively `file` is a path, which the core maps read-only, so a
-lease is a range of the mapping and the operating system pages in what an item touches, and no
-copy of the file is made: Node and Bun name the package's file, iOS the resource in the
-application's bundle, Android the application's package file and the range of the uncompressed
-`icu.dat` asset in it (`AssetManager.openFd`). In a browser's worker `file` is the OPFS file's
-name, downloaded into OPFS once and held by a read-only synchronous access handle, a lease being
-one allocation filled from it by range. A browser without OPFS has no store to hold the file in,
-and its open is refused as any store's is.
+Every section is one file in one container format, ICU's common data file (`udata.cpp`'s offset
+table), which `Dat` reads and `pack::encode` writes:
+
+- `app` is the bytecode of each of the application's modules as the item `<module name>`, beside
+  the items `entry` (the entry module's name) and `schema` (the store's schema as the core's
+  binding encodes it).
+- `shim` is the shim's bytecode, minified and compiled without its source
+  (`JS_WRITE_OBJ_STRIP_SOURCE`), so a global it defines prints as V8's own do, `[native code]`:
+  the module `shim/<item>` is its item `<item>`. Its bytes depend only on the package, so every
+  application of one package version places the same file.
+- `icu` is `icudtl.dat` itself.
+
+The host places the files and implements `Place` (`crates/pack`): the manifest is read whole, each
+section's length is checked against it at install, and a section is opened at the first read of
+one of its entries and never before, so an engine that never touches `Intl` opens none of ICU's
+data. A file is verified once, when the build or the host places it under its digest; reads never
+hash. `pack.read(name)` answers synchronously a `Lease`, and dropping the lease is the event that
+releases the bytes. A read is never lazy over the network and never waits: an entry is installed
+or the pack is broken. A read that finds no section of the name is a packaging bug,
+`EMBEDDED_INVARIANT`, which ends the run past every catch; nothing reruns it. A read of an
+installed section's item its table lacks answers `Absent`, which is no failure: it is the dataset's
+own answer to a reader that probes.
+
+The packer (`crates/script`, `pack`, run by `src/bundler/packer.ts`) writes a pack's directory:
+each section placed under its digest unless it is there already, the manifest last through one
+rename, so a reader sees the old pack or the new one whole, and every section the new manifest
+does not name deleted after it. The ICU data is Convex's `icudtl.dat` as the package ships it
+(`dist/icu/icu.dat`, written by `node scripts/build.ts icu`); its items are the entries
+`icu/<name>`, and `Dat` reads the file's table once and an item's range at its first use, never
+the whole file.
+
+Natively `root` is a path, and the core maps each section read-only from the manifest's directory,
+so a lease is a range of the mapping, the operating system pages in what an item touches, and no
+copy is made at open: Node and Bun install the directory the bundler wrote beside the application's
+generated contract (`embedded.generated.pack/`); Android copies the pack its assets carry into the
+application's files once; React Native's module writes the files the bundle carries, and copies the
+ICU data its platform ships, into a directory beside the store once. In a browser's worker `root`
+is the manifest's OPFS name: the worker places each file into OPFS once under its name (the
+manifest under its own digest, ICU's section downloaded) and holds it by a read-only synchronous
+access handle, a lease being one allocation filled from it by range. A browser without OPFS has no
+store to hold the files in, and its open is refused as any store's is.
 
 ## Intl
 

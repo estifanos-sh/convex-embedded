@@ -28,7 +28,6 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   ~NativeConvexEmbedded() override;
 
   std::string bridgeContractId(jsi::Runtime &rt);
-  std::string icu(jsi::Runtime &rt);
   std::string wireContractId(jsi::Runtime &rt);
   std::string storageBindingContractId(jsi::Runtime &rt);
   jsi::Value open(jsi::Runtime &rt, std::string path, std::string selectorKey,
@@ -36,6 +35,7 @@ class NativeConvexEmbedded : public NativeConvexEmbeddedCxxSpec<NativeConvexEmbe
   jsi::Value remove(jsi::Runtime &rt, std::string path);
   jsi::Value call(jsi::Runtime &rt, double handle, jsi::Object request);
   jsi::Object docs(jsi::Runtime &rt, std::string names, jsi::Object rows, jsi::Object commitTs);
+  std::string place(jsi::Runtime &rt, std::string dir, jsi::Object files, std::string icu);
   void random(jsi::Runtime &rt, jsi::Object view);
   jsi::Value socketOpen(jsi::Runtime &rt, double handle, double id, std::string url,
                         jsi::Object headers);

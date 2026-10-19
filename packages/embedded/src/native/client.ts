@@ -2,7 +2,6 @@ import type { OpenTelemetry } from "../runtime/otel";
 import { embeddedManifest, embeddedSchema, localModules, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import { unbase64 } from "../lib/base64";
 import { ProcessClient } from "../runtime/process";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import native from "../../specs/NativeConvexEmbedded";
@@ -56,8 +55,7 @@ export class ConvexEmbeddedClient extends ProcessClient {
       otel: options.otel,
       store: {
         manifest: embeddedManifest,
-        pack: unbase64(pack),
-        data: runtime.icu(),
+        root: runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
         open: () => runtime.store(path),

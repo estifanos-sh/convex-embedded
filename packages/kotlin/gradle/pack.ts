@@ -1,10 +1,9 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import type * as Bundler from "../../embedded/src/bundler.ts";
-import type { assets as pack } from "../../embedded/src/bundler/assets.ts";
 
 const [root, convexDir, out, name, ...local] = process.argv.slice(2);
 if (root === undefined || convexDir === undefined || out === undefined || name === undefined) {
@@ -23,9 +22,6 @@ const installed = path.dirname(
 const { Bundle, Project }: typeof Bundler = await import(
   pathToFileURL(path.join(installed, "dist/bundler.mjs")).href
 );
-const { assets }: { assets: typeof pack } = await import(
-  pathToFileURL(path.join(installed, "dist/internal/assets.mjs")).href
-);
 const { default: schema } = await import(
   pathToFileURL(path.join(root, convexDir, "schema.ts")).href
 );
@@ -38,10 +34,16 @@ const bundle = await Bundle.open(
     local: local.length === 0 ? undefined : local,
   }),
 );
-const written = await assets(bundle);
+const { pack } = await bundle.compile();
+if (pack === undefined) {
+  console.error("pack.ts: the bundle compiled no device pack");
+  process.exit(1);
+}
+const placed = path.join(out, `${name}.pack`);
+await rm(placed, { force: true, recursive: true });
 await mkdir(out, { recursive: true });
 await Promise.all([
-  writeFile(path.join(out, `${name}.pack`), written.pack),
-  writeFile(path.join(out, `${name}.schema`), written.schema),
-  writeFile(path.join(out, `${name}.hash`), written.hash),
+  cp(pack.dir, placed, { recursive: true }),
+  writeFile(path.join(out, `${name}.schema`), pack.schema),
+  writeFile(path.join(out, `${name}.hash`), bundle.moduleGraphHash),
 ]);

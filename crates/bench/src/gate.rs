@@ -14,7 +14,7 @@
 use std::io::BufRead;
 use std::path::Path;
 
-use script::{Effect, Engine, Kind, Now, Run, RunId, APP};
+use script::{Effect, Engine, Kind, Now, Run, RunId, ENGINE};
 use serde_json::{json, Value as Json};
 use storage::query::FieldPath;
 use value::Value;
@@ -51,31 +51,20 @@ struct Harness {
 }
 
 impl Harness {
+    /// The engine over the installed pack whose manifest is `path`.
     fn open(path: &Path) -> Self {
-        let bytes = std::fs::read(path).unwrap_or_else(|error| fail("read", &error.to_string()));
-        let pack = Box::new(
-            pack::Dat::open(APP, pack::Memory::new(bytes))
-                .unwrap_or_else(|error| fail("pack", &error.to_string())),
+        let (folder, root) = path.to_str().map_or_else(
+            || fail("pack", "the manifest's path is not UTF-8"),
+            pack::Folder::of,
         );
+        let pack = pack::Installed::open(std::rc::Rc::new(folder), &root, &ENGINE)
+            .unwrap_or_else(|error| fail("pack", &error.to_string()));
         let now = Now {
             wall_ms: WALL_MS,
             mono_ms: 0.0,
         };
-        let data = path.with_file_name("icu.dat");
-        let entries = Box::new(
-            data.to_str()
-                .ok_or_else(|| pack::Error::Malformed("the data path".to_owned()))
-                .and_then(|path| {
-                    let length = std::fs::metadata(path)
-                        .map_err(|_| pack::Error::Malformed(path.to_owned()))?
-                        .len();
-                    pack::Mapped::open(path, 0, length)
-                })
-                .and_then(|file| pack::Dat::open("icu", file))
-                .unwrap_or_else(|error| fail("icu", &error.to_string())),
-        );
-        let engine = Engine::open(pack, entries, now, SEED)
-            .unwrap_or_else(|error| fail("open", &error.to_string()));
+        let engine =
+            Engine::open(pack, now, SEED).unwrap_or_else(|error| fail("open", &error.to_string()));
         let mut stub = Stub::new(WALL_MS);
         stub.indexes.insert(
             "cards.by_n".to_owned(),

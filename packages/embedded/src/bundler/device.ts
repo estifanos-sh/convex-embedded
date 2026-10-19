@@ -8,8 +8,11 @@ import { EmbeddedDefinitionError } from "../lib/error";
 
 /** The pack's entry module, which the engine evaluates first. */
 export const DEVICE_ENTRY = "entry.js";
-/** Where in a pack the shim's bundle sits beside the application's. */
-const SHIM = "shim.js";
+/**
+ * Where in a pack the shim's bundle sits beside the application's: under `shim/`, which the pack
+ * compiler places in its own section and compiles without its source (`crates/script`).
+ */
+const SHIM = "shim/root";
 const APP = "app";
 
 /**
@@ -64,7 +67,7 @@ export class Device {
     });
     const registry = ids.map((id, at) => `  ${JSON.stringify(id)}: m${at},`);
     return [
-      `import { device } from ${JSON.stringify(`./${SHIM}`)};`,
+      `import { device } from ${JSON.stringify(`./${SHIM}.js`)};`,
       ...imports,
       "device.start({",
       ...registry,
@@ -114,13 +117,15 @@ export class Device {
       }
     }
     const shim = await build({
-      entryPoints: { shim: this.root },
+      entryPoints: { [SHIM]: this.root },
       bundle: true,
       platform: "browser",
       format: "esm",
       target: "esnext",
       outdir: out,
       write: false,
+      minifySyntax: true,
+      minifyWhitespace: true,
       logLevel: "warning",
     });
     for (const file of [...app.outputFiles, ...shim.outputFiles]) {

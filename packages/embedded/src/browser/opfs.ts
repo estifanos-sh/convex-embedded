@@ -128,33 +128,24 @@ export class Opfs {
   }
 
   /**
-   * Installs the ICU data file `data` names, downloaded from `source` once, and holds a read-only
-   * handle on it under that name, which the core opens it by. A file of another size is a
-   * download that did not finish, and is downloaded again.
+   * Places the file `file`, `size` bytes named by its digest, from `source` (its bytes, or where
+   * to download them from once), and holds a read-only handle on it under that name, which the
+   * core opens it by. A file of another size is a placement that did not finish, and is placed
+   * again.
    */
-  async data(data: { file: string; size: number }, source: URL): Promise<void> {
-    if (this.byPath.has(data.file)) return;
-    const file = await fileHandle(await this.root(), data.file);
-    const writer = await exclusive(file);
+  async place(file: string, size: number, source: Uint8Array | URL): Promise<void> {
+    if (this.byPath.has(file)) return;
+    const handle = await fileHandle(await this.root(), file);
+    const writer = await exclusive(handle);
     try {
-      if (writer.getSize() !== data.size) {
-        const response = await fetch(source);
-        if (!response.ok || response.body === null) {
-          throw new EmbeddedError(
-            "EMBEDDED_STORAGE",
-            `The ICU data could not be downloaded from ${source.href}.`,
-          );
-        }
+      if (writer.getSize() !== size) {
         writer.truncate(0);
-        let at = 0;
-        const reader = response.body.getReader();
-        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
-          at += writer.write(chunk.value, { at });
-        }
-        if (at !== data.size) {
+        const at =
+          source instanceof URL ? await download(writer, source) : writer.write(source, { at: 0 });
+        if (at !== size) {
           throw new EmbeddedError(
             "EMBEDDED_STORAGE",
-            "The ICU data download was not the data file.",
+            `The device pack's file ${file} was not whole.`,
           );
         }
         writer.flush();
@@ -162,7 +153,7 @@ export class Opfs {
     } finally {
       closeQuietly(writer);
     }
-    this.hold(data.file, await file.createSyncAccessHandle({ mode: "read-only" }));
+    this.hold(file, await handle.createSyncAccessHandle({ mode: "read-only" }));
   }
 
   close(): void {
@@ -290,6 +281,20 @@ async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
     if (HELD_ACCESS_HANDLE.has(errorName(error))) throw error;
     return file.createSyncAccessHandle();
   }
+}
+
+/** Writes what `source` answers into `writer` from its start; answers how many bytes it wrote. */
+async function download(writer: SyncAccessHandle, source: URL): Promise<number> {
+  const response = await fetch(source);
+  if (!response.ok || response.body === null) {
+    throw new EmbeddedError("EMBEDDED_STORAGE", `${source.href} could not be downloaded.`);
+  }
+  let at = 0;
+  const reader = response.body.getReader();
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    at += writer.write(chunk.value, { at });
+  }
+  return at;
 }
 
 function closeQuietly(sync: SyncAccessHandle): void {

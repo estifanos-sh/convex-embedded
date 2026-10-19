@@ -208,13 +208,17 @@ impl Engine {
     /// `pack` holds as its [`APP`](crate::APP) section, which defines `__script`, at `now` and
     /// drawing from `seed`: what the modules read of the clock and `Math.random` while they load
     /// is kept in their state for every run, as Convex keeps it. `Intl` reads ICU's data from the
-    /// device's installed `entries`, an item at its first use.
-    pub fn open(
-        mut pack: Box<dyn ::pack::Pack>,
-        entries: Box<dyn ::pack::Pack>,
-        now: Now,
-        seed: [u8; 16],
-    ) -> Result<Self, ScriptError> {
+    /// same pack's `icu` section, an item at its first use.
+    pub fn open(pack: ::pack::Installed, now: Now, seed: [u8; 16]) -> Result<Self, ScriptError> {
+        let manifest = pack.manifest();
+        if manifest.engine != crate::ENGINE {
+            return Err(ScriptError::pack("a pack built for another engine"));
+        }
+        if manifest.section("icu").map(|section| section.digest) != Some(icu::DATA) {
+            return Err(ScriptError::pack("a pack whose ICU data is not Convex's"));
+        }
+        let entries: Box<dyn ::pack::Pack> = Box::new(pack.fork());
+        let mut pack: Box<dyn ::pack::Pack> = Box::new(pack);
         let entry = modules::entry(&mut *pack)?;
         let runtime = NonNull::new(runtime()).ok_or_else(|| ScriptError::engine("no runtime"))?;
         let pack = NonNull::from(Box::leak(Box::new(pack)));

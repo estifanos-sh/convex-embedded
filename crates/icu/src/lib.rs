@@ -45,6 +45,11 @@ use rustc_hash::FxHashMap;
 
 use crate::data::Reader;
 
+/// The digest of the data every item is read from, Convex's `icudtl.dat`, which this build pins
+/// (`build.rs`): a pack's `icu` section is this file or the engine refuses it, so no pack changes
+/// an `Intl` answer.
+pub const DATA: pack::Digest = pack::Digest::spelled(env!("CONVEX_ICU_DATA").as_bytes());
+
 /// ICU over one engine's pack: its services, each with the formatters it built.
 pub struct Icu {
     pub locale: locale::Locales,

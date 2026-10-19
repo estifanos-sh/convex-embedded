@@ -26,6 +26,7 @@ const DATA: &str = "1cf67874b5a87a8363a86fb3f81e3cbbed54d389062dab8fb52308d5cf8c
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed={ICU}");
     println!("cargo:rerun-if-changed=glue");
+    println!("cargo:rustc-env=CONVEX_ICU_DATA={DATA}");
     verify()?;
     data()?;
     if std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|family| family == "wasm") {

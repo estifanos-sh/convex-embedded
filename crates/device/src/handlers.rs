@@ -25,9 +25,9 @@ pub(crate) mod tracker;
 
 use std::collections::VecDeque;
 
-use binding::{DataFile, Failure, WatchChange, WatchedDoc};
+use binding::{Failure, WatchChange, WatchedDoc};
 use rustc_hash::FxHashMap;
-use script::{Kind, Now, Run, RunId, APP};
+use script::{Kind, Now, Run, RunId};
 use storage::{
     EmbeddedStore, JobCompletion, MutationStatus, Refusal, RowChangeOp, RunEffects, RunFinish,
     RunPush, RunStart, ScheduledFunctionKind, StorageError,
@@ -198,28 +198,17 @@ pub(crate) struct Handlers {
     sleeping: Vec<(u64, u64, f64)>,
 }
 
-/// The ICU data the host installed: `data.length` bytes at `data.offset` of the file `data.file`,
-/// which is a path natively and the OPFS file's name in a browser's worker.
-fn entries(data: &DataFile) -> Result<Box<dyn pack::Pack>, pack::Error> {
-    let bad = || pack::Error::Malformed(data.file.clone());
-    let (offset, length) = (
-        u64::try_from(data.offset).map_err(|_| bad())?,
-        u64::try_from(data.length).map_err(|_| bad())?,
-    );
+/// The installed pack whose manifest is the file `root`: a path natively, and the name the worker
+/// placed it under in a browser.
+fn installed(root: &str) -> Result<pack::Installed, pack::Error> {
     #[cfg(unix)]
-    {
-        Ok(Box::new(pack::Dat::open(
-            "icu",
-            pack::Mapped::open(&data.file, offset, length)?,
-        )?))
-    }
+    let (place, root) = {
+        let (folder, file) = pack::Folder::of(root);
+        (std::rc::Rc::new(folder), file)
+    };
     #[cfg(target_arch = "wasm32")]
-    {
-        Ok(Box::new(pack::Dat::open(
-            "icu",
-            storage::opfs::data(&data.file, offset, length)?,
-        )?))
-    }
+    let (place, root) = (std::rc::Rc::new(storage::opfs::Folder), root.to_owned());
+    pack::Installed::open(place, &root, &script::ENGINE)
 }
 
 #[cold]
@@ -311,23 +300,16 @@ fn pending(value: &Value) -> bool {
 }
 
 impl Handlers {
-    /// Loads the application's pack into a warm engine.
-    pub(crate) fn open(
-        app: Vec<u8>,
-        data: &DataFile,
-        hashes: (String, String),
-        entropy: &mut Entropy,
-        now: Time,
-    ) -> Result<Self, Failure> {
-        let pack = pack::Dat::open(APP, pack::Memory::new(app))
-            .map_err(|error| definition(&error.to_string()))?;
-        let entries = entries(data).map_err(|error| definition(&error.to_string()))?;
+    /// Opens the application's installed pack, rooted at `root`, in a warm engine.
+    pub(crate) fn open(root: &str, entropy: &mut Entropy, now: Time) -> Result<Self, Failure> {
+        let pack = installed(root).map_err(|error| definition(&error.to_string()))?;
+        let manifest = pack.manifest();
+        let (schema_hash, module_graph_hash) = (manifest.schema.hex(), manifest.graph.hex());
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
         let mut engine = script::Engine::open(
-            Box::new(pack),
-            entries,
+            pack,
             Now {
                 wall_ms: now.wall_ms(),
                 mono_ms: now.mono_ms(),
@@ -348,8 +330,8 @@ impl Handlers {
             entropy: own,
             next: 0,
             runs: FxHashMap::default(),
-            schema_hash: hashes.0,
-            module_graph_hash: hashes.1,
+            schema_hash,
+            module_graph_hash,
             sleeping: Vec::new(),
         })
     }

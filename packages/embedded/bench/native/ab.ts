@@ -5,7 +5,6 @@ import { embeddedIdentity } from "virtual:convex-embedded/identity";
 import native from "../../specs/NativeConvexEmbedded";
 import { MobileCrypto } from "../../src/native/crypto";
 import { MobileRuntime } from "../../src/native/runtime";
-import { unbase64 } from "../../src/lib/base64";
 import { tables } from "../../src/runtime/tables";
 import { ProcessClient } from "../../src/runtime/process";
 import type { StoreBinding } from "../../src/storage/binding";
@@ -44,8 +43,7 @@ export class DeviceAb {
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,
-        pack: unbase64(pack),
-        data: runtime.icu(),
+        root: runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
         open: async () => (store = await runtime.store(path)),

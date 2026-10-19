@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -7,7 +8,11 @@ import { promisify } from "node:util";
 import type { Plugin } from "esbuild";
 
 import { EmbeddedDefinitionError } from "../lib/error";
+import { ICU_DATA } from "../lib/icu";
 import { packaged } from "../lib/packaged";
+import { Writer } from "../lib/writer";
+import { writeSchema } from "../storage/call";
+import { encodeSchema } from "../storage/shape";
 import type { Bundle } from "./bundle";
 import { DEVICE_ENTRY, Device } from "./device";
 import { DEVICE_SERVER_ENTRY } from "./virtual";
@@ -32,6 +37,16 @@ function root(): string {
   return found;
 }
 
+/** The ICU data the package carries, which every pack's `icu` section is. */
+function icu(): string {
+  const found = packaged("icu", "icu.dat");
+  if (found === undefined)
+    throw new EmbeddedDefinitionError(
+      "The ICU data (dist/icu/icu.dat) is not part of this installation of the package; run `node scripts/build.ts icu` in a checkout.",
+    );
+  return found;
+}
+
 /** The embedded component's `rev` module the device runs in its own engine. */
 function component(): string {
   const found = packaged("device/rev.mjs");
@@ -43,11 +58,32 @@ function component(): string {
 }
 
 /**
+ * A device's installed pack as the packer wrote it (`crates/pack`, `manifest.rs`): the directory
+ * holding its `manifest` beside each section's `<digest>.sec`, and the files a host places where it
+ * cannot read that directory.
+ */
+export interface Packed {
+  readonly dir: string;
+  /** The manifest's name among `files`: its own digest, so a placed manifest is never stale. */
+  readonly root: string;
+  /**
+   * The manifest and every section but ICU's, by the name a host places each under; ICU's section
+   * is the package's own data file (`ICU_DATA`), which a host places from the package.
+   */
+  readonly files: Record<string, Uint8Array>;
+  /** The store's schema as the core's binding encodes it, which a native host sets its store up with. */
+  readonly schema: Uint8Array;
+}
+
+/**
  * The device pack of one bundle: the application's device functions and the shim bundled as
  * Convex's runtime bundles them (`Device`), then compiled to QuickJS bytecode by the pack compiler
- * (`crates/script`, `pack`). The compiler ships with the package beside its Node addon
- * (`dist/native/<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an absolute path, names another build of
- * it. The core runs every handler from the pack (`docs/laws/engine.md`).
+ * (`crates/script`, `pack`), which writes the installed pack: the `app` section (the functions and
+ * the store's encoded schema), the `shim` section, the `icu` section (the package's ICU data) and
+ * the manifest naming them with the module graph and schema hashes. The compiler ships with the
+ * package beside its Node addon (`dist/native/<target>/pack`); `CONVEX_EMBEDDED_PACKER`, an
+ * absolute path, names another build of it. The core runs every handler from the pack
+ * (`docs/laws/engine.md`).
  */
 export class Packer {
   /** The pack compiler the package carries for this platform, or the one the operator named. */
@@ -62,23 +98,45 @@ export class Packer {
     );
   }
 
-  /** The pack `bundle` compiles to. */
-  static async pack(bundle: Bundle): Promise<Uint8Array> {
+  /** The pack `bundle` compiles to, written to the directory `dir`. */
+  static async pack(bundle: Bundle, dir: string): Promise<Packed> {
+    const schema = bundle.project.analysis.runtimeStoreSchema;
+    if (schema.hash === undefined)
+      throw new EmbeddedDefinitionError("A device pack requires the store schema's hash.");
     const files: Record<string, string> = { ...bundle.modules };
     for (const [moduleId, module] of Object.entries(bundle.localModules))
       files[moduleId] = module.file;
-    const dir = common(Object.values(files));
-    files[REV_ID] = path.join(dir, REV_FILE);
+    const functions = common(Object.values(files));
+    files[REV_ID] = path.join(functions, REV_FILE);
+    const encoded = new Writer();
+    writeSchema(encoded, encodeSchema(schema));
+    const store = encoded.finish();
     const out = await mkdtemp(path.join(tmpdir(), "convex-embedded-pack-"));
     try {
       const js = path.join(out, "js");
-      await new Device(root(), dir, files, [server(), rev(path.join(dir, REV_FILE))]).write(js);
-      const packed = path.join(out, "device.pack");
-      await run(Packer.binary(), [packed, DEVICE_ENTRY, js]);
-      return new Uint8Array(await readFile(packed));
+      const plugins = [server(), rev(path.join(functions, REV_FILE))];
+      await new Device(root(), functions, files, plugins).write(js);
+      await writeFile(path.join(out, "schema"), store);
+      await run(Packer.binary(), [
+        dir,
+        DEVICE_ENTRY,
+        js,
+        icu(),
+        bundle.moduleGraphHash,
+        schema.hash,
+        path.join(out, "schema"),
+      ]);
     } finally {
       await rm(out, { force: true, recursive: true });
     }
+    const manifest = new Uint8Array(await readFile(path.join(dir, "manifest")));
+    const named = `${createHash("sha256").update(manifest).digest("hex")}.manifest`;
+    const placed: Record<string, Uint8Array> = { [named]: manifest };
+    for (const file of await readdir(dir)) {
+      if (file.endsWith(".sec") && file !== ICU_DATA.file)
+        placed[file] = new Uint8Array(await readFile(path.join(dir, file)));
+    }
+    return { dir, root: named, files: placed, schema: store };
   }
 }
 

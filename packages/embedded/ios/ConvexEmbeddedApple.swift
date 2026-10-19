@@ -61,7 +61,7 @@ public final class ConvexEmbeddedApple: NSObject {
   }
 
   /// The ICU data the pod carries as a resource: the file in the application's bundle, which the
-  /// core maps in place, whole.
+  /// module places beside a device pack, whole.
   @objc public func icu() throws -> String {
     guard let source = Bundle.main.url(forResource: "icu", withExtension: "dat"),
       let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize

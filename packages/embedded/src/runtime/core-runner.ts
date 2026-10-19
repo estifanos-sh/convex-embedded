@@ -1,5 +1,5 @@
 import type { StoreBinding } from "../storage/binding";
-import type { CallRequest, DataFile } from "../storage/call";
+import type { CallRequest } from "../storage/call";
 import type { RemoteTick, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
@@ -20,10 +20,8 @@ import { Watch, type Committed } from "./watch";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
 
 interface RunnerOptions extends Omit<CoreOptions, "functions"> {
-  /** The application's pack: its functions as QuickJS bytecode. */
-  pack: Uint8Array;
-  /** Where the host installed the ICU data. */
-  data: DataFile;
+  /** Where the host placed the application's installed pack: its manifest (`docs/laws/engine.md`). */
+  root: string;
   manifest?: ConstructorParameters<typeof Functions>[1];
 }
 
@@ -90,9 +88,8 @@ export class CoreRunner implements Runner {
     schema: StoreSchema,
     options: RunnerOptions,
   ): Promise<CoreRunner> {
-    const { pack, data, manifest, ...rest } = options;
-    const moduleGraphHash = rest.moduleGraphHash ?? schema.hash ?? "local";
-    await store.functions.install(pack, schema.hash ?? "local", moduleGraphHash, data);
+    const { root, manifest, ...rest } = options;
+    await store.functions.install(root);
     const runner = new CoreRunner(
       store,
       new Functions(await store.functions.read(), manifest),

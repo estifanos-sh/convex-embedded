@@ -16,8 +16,12 @@ export interface Spec extends TurboModule {
   call(handle: number, request: UnsafeObject): Promise<UnsafeObject>;
   /** `[docs, marks, nested, nestedMarks]` of a page's rows (`Rows.built`); throws the walk's refusal. */
   docs(names: string, rows: UnsafeObject, commitTs: UnsafeObject): UnsafeObject;
-  /** The installed ICU data as `file`, `offset` and `length`, one to a line. */
-  icu(): string;
+  /**
+   * Places a device pack's files in the directory `dir`, a path as `open` takes one: each of
+   * `files`, a `Uint8Array` by its name, and the platform's ICU data as `icu`. A file there at its
+   * size already is kept, since each is named by its digest. Answers the directory's path.
+   */
+  place(dir: string, files: UnsafeObject, icu: string): string;
   /** Fills the bytes `view`, a `Uint8Array`, from the system's random source. */
   random(view: UnsafeObject): void;
   socketOpen(handle: number, id: number, url: string, headers: UnsafeObject): Promise<void>;

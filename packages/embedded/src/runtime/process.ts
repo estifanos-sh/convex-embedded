@@ -1,6 +1,5 @@
 import type { Value } from "convex/values";
 import type { StoreBinding } from "../storage/binding";
-import type { DataFile } from "../storage/call";
 import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -14,10 +13,8 @@ import { Value as RuntimeValue } from "./value";
 /** A store the client builds its local runtime over; `open` is the platform's one act of I/O. @internal */
 export interface EmbeddedStore {
   manifest?: RuntimeFunctionManifest;
-  /** The application's functions as the QuickJS bytecode the core runs. */
-  pack: Uint8Array;
-  /** Where the host installed the ICU data. */
-  data: DataFile;
+  /** Where the host placed the application's installed pack: its manifest's path. */
+  root: string;
   schema: StoreSchema;
   open(): Promise<StoreBinding>;
   /** Deletes the store `open` opens; called only while no store of it is open. */
@@ -68,8 +65,7 @@ export class ProcessClient extends EmbeddedClient {
       runner = await new Setup<CoreRunner>(store, {
         runner: async ({ schema: runnerSchema, remote }) =>
           await CoreRunner.open(store, runnerSchema, {
-            pack: source.pack,
-            data: source.data,
+            root: source.root,
             trace: this.tracer,
             manifest: source.manifest,
             moduleGraphHash,

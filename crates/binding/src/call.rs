@@ -202,29 +202,6 @@ impl ReadSpec {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct DataFile {
-    pub file: String,
-    pub offset: i64,
-    pub length: i64,
-}
-
-impl DataFile {
-    pub fn encode(&self, out: &mut Writer) {
-        out.str(&self.file);
-        out.i64(self.offset);
-        out.i64(self.length);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            file: input.str()?,
-            offset: input.i64()?,
-            length: input.i64()?,
-        })
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdState {
     Local,
@@ -2270,10 +2247,7 @@ pub enum CoreInput {
     },
     Install {
         call: u32,
-        pack: Vec<u8>,
-        schema_hash: String,
-        module_graph_hash: String,
-        data: DataFile,
+        root: String,
     },
     Fetched {
         op: u32,
@@ -2406,19 +2380,10 @@ impl CoreInput {
                 out.u64(11);
                 out.u32(*call);
             }
-            Self::Install {
-                call,
-                pack,
-                schema_hash,
-                module_graph_hash,
-                data,
-            } => {
+            Self::Install { call, root } => {
                 out.u64(12);
                 out.u32(*call);
-                out.bytes(pack);
-                out.str(schema_hash);
-                out.str(module_graph_hash);
-                data.encode(out);
+                out.str(root);
             }
             Self::Fetched { op, reply, failure } => {
                 out.u64(13);
@@ -2570,10 +2535,7 @@ impl CoreInput {
             11 => Self::Abandon { call: input.u32()? },
             12 => Self::Install {
                 call: input.u32()?,
-                pack: input.bytes()?,
-                schema_hash: input.str()?,
-                module_graph_hash: input.str()?,
-                data: DataFile::decode(input)?,
+                root: input.str()?,
             },
             13 => Self::Fetched {
                 op: input.u32()?,

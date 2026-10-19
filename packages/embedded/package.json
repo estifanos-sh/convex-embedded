@@ -53,8 +53,6 @@
     "dist/devtools/index.mjs",
     "dist/internal/device.d.mts",
     "dist/internal/device.mjs",
-    "dist/internal/assets.d.mts",
-    "dist/internal/assets.mjs",
     "dist/internal/local.d.mts",
     "dist/internal/local.mjs",
     "dist/local.d.mts",
@@ -202,10 +200,6 @@
     "./local": {
       "types": "./dist/local.d.mts",
       "import": "./dist/local.mjs"
-    },
-    "./internal/assets": {
-      "types": "./dist/internal/assets.d.mts",
-      "import": "./dist/internal/assets.mjs"
     },
     "./internal/device": {
       "types": "./dist/internal/device.d.mts",

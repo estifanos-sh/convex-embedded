@@ -3,7 +3,8 @@ import javax.inject.Inject
 import org.gradle.process.ExecOperations
 
 /**
- * Packs the application's `convex/` into the three assets `EmbeddedStore.open` reads. Apply it from
+ * Packs the application's `convex/` into the assets `EmbeddedStore.open` reads: the installed pack's
+ * directory, the encoded schema and the module graph hash. Apply it from
  * the app module, after the Android plugin:
  *
  *     apply(from = "<path to packages/kotlin>/gradle/convex-embedded.gradle.kts")

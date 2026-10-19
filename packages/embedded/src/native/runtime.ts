@@ -1,6 +1,7 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
+import { unbase64 } from "../lib/base64";
 import { EmbeddedError, storageError } from "../lib/error";
-import type { DataFile } from "../storage/call";
+import { ICU_DATA } from "../lib/icu";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
@@ -53,18 +54,18 @@ export class MobileRuntime {
     this.native.random(bytes);
   }
 
-  /** Where the platform holds the ICU data it ships: a file, and the range of it the data is. */
-  icu(): DataFile {
-    const [file, offset, length] = this.native.icu().split("\n");
-    const data = { file: file ?? "", offset: Number(offset), length: Number(length) };
-    if (
-      data.file === "" ||
-      !Number.isSafeInteger(data.offset) ||
-      !Number.isSafeInteger(data.length)
-    ) {
-      throw new EmbeddedError("EMBEDDED_RUNTIME", "The native module named no ICU data.");
+  /**
+   * Places the device pack `pack` in the directory `dir` beside the platform's ICU data, and
+   * answers its manifest's path, which the core installs.
+   */
+  place(dir: string, pack: { root: string; files: Record<string, string> }): string {
+    const files: Record<string, Uint8Array> = {};
+    for (const [file, bytes] of Object.entries(pack.files)) files[file] = unbase64(bytes);
+    try {
+      return `${this.native.place(dir, files, ICU_DATA.file)}/${pack.root}`;
+    } catch (error) {
+      throw storageError(error);
     }
-    return data;
   }
 
   /** Deletes the store at `path`, refused while a store holds it open. */

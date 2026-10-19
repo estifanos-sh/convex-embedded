@@ -1,7 +1,7 @@
 //! QuickJS-ng (vendored, `quickjs/`), the one engine that runs an application's handlers inside
-//! the core on every host: an application's modules as the [`APP`] section of a pack, bytecode
-//! loaded once into a warm [`Engine`], and the engine half of the two-phase handler port
-//! ([`Port`]).
+//! the core on every host: an application's modules as the [`APP`] section of a pack and the
+//! shim's as its [`SHIM`] section, bytecode loaded once into a warm [`Engine`], and the engine half
+//! of the two-phase handler port ([`Port`]).
 
 mod budget;
 #[cfg(feature = "compile")]
@@ -22,5 +22,5 @@ pub use compile::Compiler;
 pub use contract::CURRENT_SCRIPT_CONTRACT_ID;
 pub use engine::{Engine, Memory};
 pub use error::ScriptError;
-pub use modules::APP;
+pub use modules::{APP, ENGINE, SHIM};
 pub use port::{Answer, Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};

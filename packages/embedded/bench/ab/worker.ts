@@ -44,7 +44,15 @@ class AbWorker {
     const opfs = new Opfs();
     const program = await Program.open(source);
     await opfs.database(path, program.metadata.files);
-    await opfs.data(ICU_DATA, new URL("../../dist/icu/icu.dat", import.meta.url));
+    await opfs.place(
+      ICU_DATA.file,
+      ICU_DATA.size,
+      new URL("../../dist/icu/icu.dat", import.meta.url),
+    );
+    for (const [file, bytes] of Object.entries(pack.files)) {
+      const decoded = unbase64(bytes);
+      await opfs.place(file, decoded.length, decoded);
+    }
     const wasm = await WasmArtifact.open(source, { opfs, program });
     const store = await NativeStore.open(
       wasm.module.Store,
@@ -59,8 +67,7 @@ class AbWorker {
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,
-        pack: unbase64(pack),
-        data: { file: ICU_DATA.file, offset: 0, length: ICU_DATA.size },
+        root: pack.root,
         schema: embeddedSchema.runtimeStoreSchema,
         delete: async () => undefined,
         open: async () => store,

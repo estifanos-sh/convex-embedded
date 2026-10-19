@@ -6,10 +6,11 @@ use crate::modules;
 use crate::sys::{self, JSContext, JSModuleDef, JSValue};
 use crate::ScriptError;
 
-/// Compiles an application's ES modules into a pack: each module once, with its file name,
-/// line table and source text kept: `import()` resolves against the calling function's file name,
-/// an error's stack names its lines, and `Function.prototype.toString` answers a function's
-/// source, as V8 answers it.
+/// Compiles an application's ES modules into a pack: each module once, with its file name and
+/// line table kept: `import()` resolves against the calling function's file name and an error's
+/// stack names its lines. An application module keeps its source text, so
+/// `Function.prototype.toString` answers a function's source, as V8 answers it; a shim module
+/// (`shim/…`) keeps none, so a global the shim defines prints as V8's own do, `[native code]`.
 pub struct Compiler;
 
 struct Graph<'a> {
@@ -19,13 +20,18 @@ struct Graph<'a> {
 }
 
 impl Compiler {
-    /// The pack of `sources`, each a module's name and its text, entered at `entry`.
-    pub fn pack(entry: &str, sources: &[(String, String)]) -> Result<Vec<u8>, ScriptError> {
+    /// The `app` and `shim` sections of `sources`, each a module's name and its text, entered at
+    /// `entry`, the application's further `items` beside its modules.
+    pub fn sections(
+        entry: &str,
+        sources: &[(String, String)],
+        items: Vec<(String, Vec<u8>)>,
+    ) -> Result<[(&'static str, Vec<u8>); 2], ScriptError> {
         let modules = Self::compile(sources)?;
         if !modules.iter().any(|(name, _)| name == entry) {
             return Err(ScriptError::load(format!("no entry module {entry}")));
         }
-        modules::encode(entry, modules)
+        modules::encode(entry, modules, items)
     }
 
     /// Each of `sources` compiled: its name and its bytecode, in the order they were given.
@@ -70,11 +76,18 @@ impl Compiler {
                 return Err(ScriptError::load(unsafe { message(ctx) }));
             }
         }
-        let flags = sys::JS_WRITE_OBJ_BYTECODE;
         let mut modules = Vec::with_capacity(held.compiled.len());
         for ((name, _), definition) in held.sources.iter().zip(&held.compiled) {
             let Some(definition) = definition else {
                 continue;
+            };
+            let shim = name
+                .strip_prefix(modules::SHIM)
+                .is_some_and(|rest| rest.starts_with('/'));
+            let flags = if shim {
+                sys::JS_WRITE_OBJ_BYTECODE | sys::JS_WRITE_OBJ_STRIP_SOURCE
+            } else {
+                sys::JS_WRITE_OBJ_BYTECODE
             };
             let value = JSValue::module(*definition);
             let mut size = 0;

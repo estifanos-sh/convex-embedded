@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "The host port for a device's installed immutable bytes, and the signed manifest naming them"
+description = "The host port for a device's installed immutable bytes, and the manifest naming them"
 
 [lints]
 workspace = true
@@ -13,7 +13,6 @@ workspace = true
 doctest = false
 
 [dependencies]
-ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

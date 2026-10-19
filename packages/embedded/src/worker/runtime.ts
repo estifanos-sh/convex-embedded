@@ -3,7 +3,6 @@ import { CoreRunner } from "../runtime/core-runner";
 import type { RuntimeFunctionManifest } from "../runtime/described";
 import type { Runner } from "../runtime/runner";
 import type { Span, Trace } from "../runtime/trace";
-import type { DataFile } from "../storage/call";
 import { Setup } from "../storage/setup";
 import type { Dialer } from "../storage/socket";
 import type { NativeStore } from "../storage/native";
@@ -14,10 +13,11 @@ import { WorkerRemote } from "./remote";
 
 /** What the application's bundle gives the runtime: its functions and its schema. */
 export interface WorkerBundle {
-  /** The application's functions as the QuickJS bytecode the core runs. */
-  pack: Uint8Array;
-  /** Where the host installed the ICU data. */
-  data: DataFile;
+  /**
+   * Where the host placed the application's installed pack: its manifest's path, or its name in
+   * the origin-private file system in a browser.
+   */
+  root: string;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   storeSchema: StoreSchema;
@@ -93,8 +93,7 @@ export class Worker {
     return await new Setup<CoreRunner>(store, {
       runner: async ({ schema, remote: attached }) =>
         await CoreRunner.open(store, schema, {
-          pack: bundle.pack,
-          data: bundle.data,
+          root: bundle.root,
           moduleGraphHash: bundle.moduleGraphHash,
           manifest: bundle.manifest,
           remote: attached,

@@ -43,11 +43,6 @@ export interface ReadSpec {
   resumeAfterKey?: Scalar[];
   merge?: string[];
 }
-export interface DataFile {
-  file: string;
-  offset: number;
-  length: number;
-}
 export type IdState = "local" | "mapped" | "deleted";
 export interface IdMapping {
   table: string;
@@ -411,14 +406,7 @@ export type CoreInput =
   | { kind: "commit"; call: number; change: WatchChange }
   | { kind: "call"; call: number; request: CallRequest }
   | { kind: "abandon"; call: number }
-  | {
-      kind: "install";
-      call: number;
-      pack: Uint8Array;
-      schemaHash: string;
-      moduleGraphHash: string;
-      data: DataFile;
-    }
+  | { kind: "install"; call: number; root: string }
   | { kind: "fetched"; op: number; reply?: FetchReply; failure?: HostFailure }
   | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
   | { kind: "retire"; provider: number }
@@ -603,11 +591,6 @@ function writeReadSpec(out: Writer, value: ReadSpec): void {
       out.str(v0);
     }
   }
-}
-function writeDataFile(out: Writer, value: DataFile): void {
-  out.str(value.file);
-  out.i64(value.offset);
-  out.i64(value.length);
 }
 function readIdState(input: Reader): IdState {
   switch (input.tag(3)) {
@@ -1607,10 +1590,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
     case "install":
       out.u32(12);
       out.u32(value.call);
-      out.bytes(value.pack);
-      out.str(value.schemaHash);
-      out.str(value.moduleGraphHash);
-      writeDataFile(out, value.data);
+      out.str(value.root);
       return;
     case "fetched":
       out.u32(13);

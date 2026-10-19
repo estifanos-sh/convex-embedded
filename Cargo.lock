@@ -2063,7 +2063,6 @@ dependencies = [
 name = "pack"
 version = "0.0.0"
 dependencies = [
- "ed25519-dalek",
  "libc",
  "sha2",
 ]

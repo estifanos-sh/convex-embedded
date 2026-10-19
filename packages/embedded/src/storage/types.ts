@@ -1,7 +1,6 @@
 import type { UserIdentity } from "convex/server";
 import type { ValidatorJSON, Value as ConvexValue } from "convex/values";
 
-import type { DataFile } from "./call";
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
@@ -373,13 +372,11 @@ export interface CallSurface {
 
 /** The application's functions in the core. */
 export interface FunctionsSurface {
-  /** Installs the application's pack, the QuickJS bytecode the core runs every handler from. */
-  install(
-    pack: Uint8Array,
-    schemaHash: string,
-    moduleGraphHash: string,
-    data: DataFile,
-  ): Promise<void>;
+  /**
+   * Installs the application's pack, whose manifest is `root`, beside the sections it names: the
+   * QuickJS bytecode the core runs every handler from.
+   */
+  install(root: string): Promise<void>;
   /** Every function of the pack: its path, kind, visibility, placement and validators. */
   read(): Promise<unknown[]>;
 }

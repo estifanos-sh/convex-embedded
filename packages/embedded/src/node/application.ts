@@ -1,9 +1,7 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record, text } from "../lib/record";
-import { ICU_DATA } from "../lib/icu";
-import { packaged } from "../lib/packaged";
 import { stampLocal } from "../local/internal";
-import { readFile } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import type { RuntimeFunctionManifest } from "../runtime/described";
@@ -50,24 +48,17 @@ export class Application {
     }
     const application = Application.decode(exports, url);
     if (application !== undefined) {
-      const pack = new URL(url.replace(/\.[^./]+$/, ".pack"));
+      const root = fileURLToPath(new URL(url.replace(/\.[^./]+$/, ".pack/manifest")));
       try {
-        application.bundle.pack = new Uint8Array(await readFile(fileURLToPath(pack)));
+        await access(root);
       } catch (cause) {
         throw new EmbeddedDefinitionError(
-          `ConvexEmbeddedClient could not read the device pack ${pack.href}; build the application with the bundler adapter.`,
+          `ConvexEmbeddedClient could not read the device pack ${root}; build the application with the bundler adapter.`,
           { cause },
         );
       }
+      application.bundle.root = root;
     }
-    const data = packaged("icu", "icu.dat");
-    if (application !== undefined && data === undefined) {
-      throw new EmbeddedDefinitionError(
-        "The ICU data (dist/icu/icu.dat) is not part of this installation of the package; run `node scripts/build.ts icu` in a checkout.",
-      );
-    }
-    if (application !== undefined && data !== undefined)
-      application.bundle.data = { file: data, offset: 0, length: ICU_DATA.size };
     if (application === undefined) {
       throw new EmbeddedDefinitionError(
         `ConvexEmbeddedClient's application ${url} is not the bundler's embedded.generated module; regenerate it.`,
@@ -101,8 +92,7 @@ export class Application {
         manifest,
         moduleGraphHash,
         modules,
-        pack: new Uint8Array(0),
-        data: { file: "", offset: 0, length: 0 },
+        root: "",
         storeSchema,
       },
       schemaHash,

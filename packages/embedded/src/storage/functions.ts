@@ -1,4 +1,3 @@
-import type { DataFile } from "./call";
 import type { Performer } from "./performer";
 import type { StoreReads } from "./reads";
 import type { FunctionsSurface } from "./types";
@@ -10,13 +9,8 @@ export class CoreFunctions implements FunctionsSurface {
     private readonly reads: StoreReads,
   ) {}
 
-  async install(
-    pack: Uint8Array,
-    schemaHash: string,
-    moduleGraphHash: string,
-    data: DataFile,
-  ): Promise<void> {
-    await this.loop.ask({ kind: "install", pack, schemaHash, moduleGraphHash, data });
+  async install(root: string): Promise<void> {
+    await this.loop.ask({ kind: "install", root });
   }
 
   async read(): Promise<unknown[]> {

@@ -339,7 +339,7 @@ internal class Device private constructor(
       }
     }
     calls.setup(app.schema)
-    ask { CoreInput.Install(it, app.pack, app.schema.hash, app.moduleGraphHash, app.data) }
+    ask { CoreInput.Install(it, app.root) }
     functions = describe(calls.read(listOf(Read.Functions)))
     give(CoreInput.Jobs(local = deployment != null))
     replicate()

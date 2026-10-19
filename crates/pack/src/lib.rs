@@ -1,17 +1,17 @@
 //! A device's pack: the immutable bytes its build installed beside the engine (the application's
-//! bytecode and Convex's ICU data), each under a [`Name`], and the signed [`Manifest`] that names
-//! them. Every file is one section in one container format, [`Dat`]. The host owns the bytes and
-//! implements [`Pack`]; a primitive reads through it synchronously at the first use of an entry
-//! and holds the [`Lease`] it answers for as long as it uses the bytes.
+//! bytecode, the shim's, and Convex's ICU data), each under a [`Name`], and the [`Manifest`] that
+//! names them. Every section is one file in one container format, [`Dat`], named by its digest
+//! beside the manifest ([`Installed`]). The host places the files and implements [`Place`]; a
+//! primitive reads through [`Pack`] synchronously at the first use of an entry and holds the
+//! [`Lease`] it answers for as long as it uses the bytes.
 //!
-//! A read is never lazy over the network: the build installed every section before the device
-//! counts as ready (`docs/laws/engine.md`, "Pack"), so a read either answers the bytes, answers
-//! that the installed section holds no such item ([`Error::Absent`]), or fails because no section
-//! is the name's, which is a packaging bug.
-//!
-//! The port lives here, below every primitive that reads it, until the core crate holds it.
+//! A read is never lazy over the network: the host placed every section the manifest names before
+//! the device counts as ready (`docs/laws/engine.md`, "Pack"), so a read either answers the bytes,
+//! answers that the installed section holds no such item ([`Error::Absent`]), or fails because no
+//! section is the name's, which is a packaging bug.
 
 mod dat;
+mod manifest;
 
 use std::fmt;
 use std::ops::Deref;
@@ -19,8 +19,10 @@ use std::ops::Deref;
 #[cfg(unix)]
 pub use dat::Mapped;
 pub use dat::{encode, Dat, Memory, Source};
+#[cfg(unix)]
+pub use manifest::Folder;
+pub use manifest::{Installed, Manifest, Place, Section};
 
-use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 
 /// The name of an entry: `/`-separated segments of ASCII letters, digits, `_`, `-` and `.`, none
@@ -65,6 +67,58 @@ impl Digest {
     #[must_use]
     pub fn of(bytes: &[u8]) -> Self {
         Self(Sha256::digest(bytes).into())
+    }
+
+    /// The digest 64 lowercase hexadecimal digits spell, or `None` for any other text.
+    #[must_use]
+    pub fn decode(hex: &str) -> Option<Self> {
+        let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
+        if pairs.len() != 32 || !rest.is_empty() {
+            return None;
+        }
+        let mut out = [0_u8; 32];
+        for (slot, [high, low]) in out.iter_mut().zip(pairs) {
+            *slot = nibble(*high)? << 4 | nibble(*low)?;
+        }
+        Some(Self(out))
+    }
+
+    /// The digest a build constant spells in 64 lowercase hexadecimal digits, checked when the
+    /// constant is evaluated, so a malformed one fails the build.
+    #[must_use]
+    pub const fn spelled(hex: &[u8]) -> Self {
+        assert!(hex.len() == 64);
+        let mut out = [0; 32];
+        let mut at = 0;
+        while at < 32 {
+            let (high, low) = (nibble(hex[2 * at]), nibble(hex[2 * at + 1]));
+            assert!(high.is_some() && low.is_some());
+            if let (Some(high), Some(low)) = (high, low) {
+                out[at] = high << 4 | low;
+            }
+            at += 1;
+        }
+        Self(out)
+    }
+
+    /// The digest as 64 lowercase hexadecimal digits.
+    #[must_use]
+    pub fn hex(&self) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(64);
+        for byte in self.0 {
+            out.push(char::from(DIGITS[usize::from(byte >> 4)]));
+            out.push(char::from(DIGITS[usize::from(byte & 15)]));
+        }
+        out
+    }
+}
+
+const fn nibble(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        _ => None,
     }
 }
 
@@ -140,8 +194,11 @@ impl Deref for Lease {
 /// Why a [`Pack`] answered no bytes.
 #[derive(Debug)]
 pub enum Error {
-    /// No section of the pack is the entry's: the build installed an incomplete pack.
-    Missing(Name),
+    /// No section of the pack is the entry's, or a file the manifest names is not in place: the
+    /// host installed an incomplete pack.
+    Missing(String),
+    /// A manifest written for another engine, whose bytecode this engine must not read.
+    Engine,
     /// The entry's section is installed and holds no such item: a dataset that lacks what its
     /// reader probes for (ICU's opening of a locale Convex's data does not have).
     Absent(Name),
@@ -161,7 +218,8 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing(name) => write!(out, "the device's pack has no entry {name}"),
+            Self::Missing(name) => write!(out, "the device's pack has no {name}"),
+            Self::Engine => out.write_str("the device's pack was built for another engine"),
             Self::Absent(name) => write!(out, "the device's pack holds no item {name}"),
             Self::Malformed(name) => write!(out, "the device's pack has a malformed entry {name}"),
         }
@@ -172,74 +230,4 @@ impl fmt::Display for Error {
 /// origin-private file system's synchronous access handle in the browser's worker.
 pub trait Pack {
     fn read(&mut self, name: &Name) -> Result<Lease, Error>;
-}
-
-/// The key a manifest is signed with, baked into every build that reads one.
-const KEY: [u8; 32] = [
-    0xc8, 0xe7, 0x8b, 0xdc, 0xb8, 0x55, 0x68, 0x2b, 0x5e, 0x2b, 0xf3, 0x84, 0x51, 0x31, 0x2e, 0x61,
-    0x51, 0x87, 0x99, 0x61, 0x2e, 0xc4, 0x2c, 0x31, 0xd0, 0x61, 0x6a, 0x6b, 0xe2, 0x16, 0xf6, 0x80,
-];
-
-/// What a pack holds, signed by the build: the engine and the application graph it was built
-/// for, and each entry's digest. Its bytes are a 64-byte Ed25519 signature over the rest: the
-/// engine's and the graph's digests, the entry count as a little-endian `u32`, then each entry in
-/// ascending order of names as its name's length (`u16`, little-endian), its name and its digest.
-pub struct Manifest {
-    pub engine: Digest,
-    pub graph: Digest,
-    entries: Vec<(Name, Digest)>,
-}
-
-impl Manifest {
-    /// The manifest `bytes` hold, or `None` for bytes the build's key did not sign or that are
-    /// not a manifest.
-    #[must_use]
-    pub fn decode(bytes: &[u8]) -> Option<Self> {
-        let (signature, body) = bytes.split_first_chunk::<64>()?;
-        let key = VerifyingKey::from_bytes(&KEY).ok()?;
-        key.verify_strict(body, &Signature::from_bytes(signature))
-            .ok()?;
-        let mut reader = Reader(body);
-        let engine = Digest(reader.array()?);
-        let graph = Digest(reader.array()?);
-        let count = u32::from_le_bytes(reader.array()?);
-        let mut entries: Vec<(Name, Digest)> = Vec::new();
-        for _ in 0..count {
-            let length = u16::from_le_bytes(reader.array()?);
-            let name = Name::decode(std::str::from_utf8(reader.take(usize::from(length))?).ok()?)?;
-            if entries.last().is_some_and(|(last, _)| *last >= name) {
-                return None;
-            }
-            entries.push((name, Digest(reader.array()?)));
-        }
-        reader.0.is_empty().then_some(Self {
-            engine,
-            graph,
-            entries,
-        })
-    }
-
-    /// The digest the manifest names for `name`, or `None` when it names no such entry.
-    #[must_use]
-    pub fn digest(&self, name: &Name) -> Option<&Digest> {
-        self.entries
-            .binary_search_by(|(entry, _)| entry.cmp(name))
-            .ok()
-            .and_then(|at| self.entries.get(at))
-            .map(|(_, digest)| digest)
-    }
-}
-
-struct Reader<'a>(&'a [u8]);
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, length: usize) -> Option<&'a [u8]> {
-        let (taken, rest) = self.0.split_at_checked(length)?;
-        self.0 = rest;
-        Some(taken)
-    }
-
-    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
-        self.take(N)?.try_into().ok()
-    }
 }

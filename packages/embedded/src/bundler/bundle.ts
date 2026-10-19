@@ -16,7 +16,7 @@ import path from "node:path";
 
 import { Evaluator, type Registration } from "./evaluate";
 import { Generated } from "./generated";
-import { Packer } from "./packer";
+import { Packer, type Packed } from "./packer";
 import { ModuleGraph, type FunctionPlacement } from "./graph";
 import { Project } from "./project";
 import { Resolver } from "./resolver";
@@ -88,7 +88,7 @@ export class Bundle {
   readonly files: ReadonlySet<string>;
   readonly generated: Generated;
   readonly virtual: Virtual;
-  #pack: Uint8Array | undefined;
+  #pack: Packed | undefined;
 
   constructor(
     readonly project: Project,
@@ -246,13 +246,13 @@ export class Bundle {
   }
 
   /** The device pack: the bundle's functions as the QuickJS bytecode the core runs. */
-  get pack(): Uint8Array | undefined {
+  get pack(): Packed | undefined {
     return this.#pack;
   }
 
-  /** Compiles the device pack, which the registry and the generated contract carry. */
+  /** Compiles the device pack beside the generated contract, which the registry carries. */
   async compile(): Promise<this> {
-    this.#pack ??= await Packer.pack(this);
+    this.#pack ??= await Packer.pack(this, this.generated.pack);
     return this;
   }
 

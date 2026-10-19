@@ -25,7 +25,6 @@ const entry = {
   "devtools/index": "src/devtools.ts",
   "internal/device": "src/server/device/index.ts",
   "internal/local": "src/local/generated.ts",
-  "internal/assets": "src/bundler/assets.ts",
   local: "src/local.ts",
   "native/index": "src/native.ts",
   node: "src/node.ts",
@@ -167,6 +166,9 @@ const bunAddon = defineConfig({
  * evaluates before its importer's first module, which for the shim is `src/device/installed.ts`.
  */
 const device = defineConfig({
+  // The polyfill's ES2018 build: its default entry is an ES5 UMD that QuickJS-ng runs slower and
+  // compiles larger, and every class it defines behaves alike in both.
+  alias: { "web-streams-polyfill": "web-streams-polyfill/dist/polyfill.es2018.mjs" },
   clean: ["dist/device/*.mjs"],
   dts: false,
   entry: { "device/root": "src/device/root.ts" },
