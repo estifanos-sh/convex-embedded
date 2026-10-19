@@ -1,5 +1,5 @@
 import { asObjectValidator, v } from "convex/values";
-import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
+import type { GenericValidator, PropertyValidators } from "convex/values";
 import type {
   FunctionVisibility,
   GenericDataModel,
@@ -11,26 +11,26 @@ import type {
 import { Meter } from "../component/meter";
 import { Reads } from "../component/sequenced/reads";
 import { currentRuntime } from "../contract/wire";
-import { withEntropy } from "../lib/entropy";
 import { EmbeddedDefinitionError } from "../lib/error";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";
 import { Identities } from "./identities";
-import { Allocations } from "./allocation";
-import { Bases } from "./bases";
 import {
   Envelopes,
+  type Join,
+  joinValidator,
+  ledgerValidator,
   type RecordAnswer,
   recordAnswerValidator,
   type Replay,
   replayValidator,
 } from "./batch";
-import { Capture } from "./capture";
+import type { Capture } from "./capture";
 import type { Installation } from "./installation";
 import { Inserts } from "./inserts";
-import { assertReplicated, replicatedRunQuery } from "./query";
+import { assertReplicated } from "./query";
 import type { MutationCtx } from "./replicated";
-import { RevisionCapture } from "./revision";
+import { JOIN_FIELD, type Joined, Run } from "./run";
 import { SearchCopy } from "./search";
 import { Writes, type Written } from "./writes";
 
@@ -66,20 +66,36 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
     throw new EmbeddedDefinitionError(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
   }
+  if (Object.hasOwn(args.fields, JOIN_FIELD)) {
+    throw new EmbeddedDefinitionError(`Embedded mutation argument ${JOIN_FIELD} is reserved.`);
+  }
   const run = new Mutation(installation, handler);
+  const returns =
+    definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
   const registered = base({
-    args: args.extend({ [REPLAY_FIELD]: replayValidator.optional() }),
-    ...(definition.returns === undefined
+    args: args.extend({
+      [REPLAY_FIELD]: replayValidator.optional(),
+      [JOIN_FIELD]: joinValidator.optional(),
+    }),
+    ...(returns === undefined
       ? {}
-      : { returns: v.union(asObjectValidator(definition.returns), recordAnswerValidator) }),
+      : {
+          returns: v.union(
+            returns,
+            recordAnswerValidator,
+            v.object({ embeddedJoined: ledgerValidator, value: returns }),
+          ),
+        }),
     handler: async (
       ctx: Ctx,
       {
         [REPLAY_FIELD]: replay,
+        [JOIN_FIELD]: join,
         ...authored
-      }: Record<string, unknown> & { [REPLAY_FIELD]?: Replay },
+      }: Record<string, unknown> & { [REPLAY_FIELD]?: Replay; [JOIN_FIELD]?: Join },
     ) => {
       const guarded = Meter.guard(ctx);
+      if (join !== undefined) return await run.joined(guarded, authored, join);
       if (replay === undefined) return await run.hosted(guarded, authored);
       const metadata = await ctx.meta.getFunctionMetadata();
       if (metadata.visibility !== "public") return await run.hosted(guarded, authored);
@@ -98,7 +114,8 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
  * run (internal, scheduled, cron, or a call no device made) places its collaborative writes at
  * each field's head under the field's hosted writer, and the run of a device's record compiles them against the `B` each
  * field's read stood on, model A deciding merge, Head or none. Plain fields are plain Convex: the
- * run writes them as it goes, and a run that throws writes nothing.
+ * run writes them as it goes, and a run that throws writes nothing. A run of it nested in another
+ * replicated mutation's joins that run (`Run`), whose record its writes join.
  */
 export class Mutation {
   constructor(
@@ -109,29 +126,14 @@ export class Mutation {
   /** A run no device made: its collaborative writes placed under each field's hosted writer. */
   async hosted(ctx: Ctx, authored: Record<string, unknown>): Promise<unknown> {
     const { component } = this.installation;
-    const source = new Bases(this.installation, (rows) =>
-      ctx.runQuery(component.sequencer.hosted, { rows }),
-    );
-    const capture = new Capture(ctx, this.installation, undefined, source, ctx.db);
+    const run = new Run(ctx, this.installation, undefined);
     try {
-      const result = await this.handler(
-        {
-          ...ctx,
-          db: capture,
-          storage: this.#storage(ctx),
-          runQuery: replicatedRunQuery(
-            this.installation,
-            capture.lineages,
-            (reference, args, options) => ctx.runQuery(reference, args, options),
-          ),
-          runMutation: new RevisionCapture(capture, ctx, this.installation, null).runMutation,
-        },
-        authored,
-      );
-      const writes = await new Writes(capture, source, this.installation).list();
+      const result = await run.handle(this.handler, authored);
+      await run.close();
+      const writes = await new Writes(run.capture, run.source, this.installation).list();
       if (writes.length > 0)
         await ctx.runMutation(component.sequencer.write, { writes: await this.#queued(writes) });
-      await this.#fan(ctx, capture);
+      await this.#fan(ctx, run.capture);
       return result;
     } catch (error) {
       // A run past a Convex limit is refused typed, naming the limit, as a device's is.
@@ -140,10 +142,26 @@ export class Mutation {
   }
 
   /**
+   * A nested call of this mutation by another replicated mutation's run, which it joins: its
+   * handler's writes are the caller's, so it answers what it left of the caller's ledger, and the
+   * caller's run compiles and settles them.
+   */
+  async joined(ctx: Ctx, authored: Record<string, unknown>, join: Join): Promise<Joined> {
+    await Run.admit(ctx, this.installation, join);
+    const replayed =
+      join.replay === undefined
+        ? undefined
+        : { replay: join.replay, record: decodeRecord(new Uint8Array(join.replay.pushed.record)) };
+    const run = new Run(ctx, this.installation, replayed, join);
+    const value = await run.handle(this.handler, authored);
+    return { embeddedJoined: run.ledger, value: value === undefined ? null : value };
+  }
+
+  /**
    * The run of a device's record, once its batch admitted it: the handler runs on the data the
    * records before it left, its collaborative reads answered by `B`, its writes compiled against
-   * it, and the record settles with what the run did. A handler that throws writes nothing here,
-   * and the batch settles the record refused.
+   * it, and the record settles with what the run did, its nested calls' writes included. A
+   * handler that throws writes nothing here, and the batch settles the record refused.
    */
   async replay(
     ctx: Ctx,
@@ -156,64 +174,15 @@ export class Mutation {
     const runtime = currentRuntime({ contractId: replay.contractId });
     const writer = Writer.replica(replay.replicaId).bytes.slice().buffer;
     const record = decodeRecord(new Uint8Array(pushed.record));
-    const source = new Bases(
-      this.installation,
-      (rows) =>
-        ctx.runQuery(component.sequencer.ahead, {
-          writer,
-          rows,
-          bases: pushed.bases,
-          since: record.since,
-          counter: record.counter,
-          writes: record.fields.map(({ field }) => new TextDecoder().decode(field)),
-        }),
-      replay.ahead,
-    );
-    const capture = new Capture(ctx, this.installation, undefined, source, ctx.db);
-    const schedules = new Allocations(
-      pushed.schedules,
-      "Mutation produced missing, reordered, or unexpected scheduled functions.",
-    );
-    const uploads = new Allocations(
-      pushed.uploads,
-      "Mutation produced missing, reordered, or unexpected upload URLs.",
-    );
-    const revisions = new RevisionCapture(capture, ctx, this.installation, {
-      revisionCheckpoints: pushed.revisionCheckpoints,
-      mutationTime: pushed.mutationTime,
-      mutationId: String(record.counter),
-    });
-    await withEntropy(pushed.mutationTime, pushed.randomSeed, () =>
-      this.handler(
-        {
-          ...ctx,
-          db: capture,
-          runQuery: replicatedRunQuery(
-            this.installation,
-            capture.lineages,
-            (reference, args, options) => ctx.runQuery(reference, args, options),
-          ),
-          runMutation: revisions.runMutation,
-          scheduler: {
-            runAfter: (delay, reference, ...args) =>
-              schedules.noted(ctx.scheduler.runAfter(delay, reference, ...args)),
-            runAt: (at, reference, ...args) =>
-              schedules.noted(ctx.scheduler.runAt(at, reference, ...args)),
-            cancel: (id) => ctx.scheduler.cancel(id),
-          },
-          storage: {
-            ...this.#storage(ctx),
-            generateUploadUrl: () => uploads.noted(ctx.storage.generateUploadUrl()),
-          },
-        },
-        authored,
-      ),
-    );
-    schedules.finish();
-    uploads.finish();
-    revisions.finish();
+    const run = new Run(ctx, this.installation, { replay, record });
+    await run.handle(this.handler, authored);
+    await run.close();
+    run.schedules.finish();
+    run.uploads.finish();
+    run.revisions.finish();
+    const capture = run.capture;
     const inserts = Inserts.match(pushed.inserts, capture.inserts());
-    const writes = await new Writes(capture, source, this.installation).list(inserts.lineages);
+    const writes = await new Writes(capture, run.source, this.installation).list(inserts.lineages);
     const identity = await Identities.of(ctx);
     const answered = await ctx.runMutation(component.sequencer.enqueue, {
       writer,
@@ -235,9 +204,9 @@ export class Mutation {
       writes: await this.#queued(writes),
       effects: {
         inserts: inserts.taken.map(({ ordinal, table, id }) => ({ ordinal, table, id })),
-        schedules: schedules.list().map((id, ordinal) => ({ ordinal, id })),
-        uploads: uploads.list().map((url, ordinal) => ({ ordinal, url })),
-        revisions: [...revisions.named()],
+        schedules: run.schedules.list().map((id, ordinal) => ({ ordinal, id })),
+        uploads: run.uploads.list().map((url, ordinal) => ({ ordinal, url })),
+        revisions: [...run.revisions.named()],
       },
       inserted: inserts.taken.flatMap(({ ordinal, table, id, localId }) =>
         localId === undefined ? [] : [{ table, id, ordinal, lineage: localId }],
@@ -284,19 +253,5 @@ export class Mutation {
     if (rows.length > 0) await ctx.runMutation(component.rows.changed, { rows });
     const deleted = await capture.deleted();
     if (deleted.length > 0) await ctx.runMutation(component.sequencer.detach, { rows: deleted });
-  }
-
-  #storage(ctx: Ctx): MutationCtx["storage"] {
-    return {
-      generateUploadUrl: () => ctx.storage.generateUploadUrl(),
-      getUrl: (id: GenericId<"_storage">) => ctx.storage.getUrl(id),
-      getMetadata: (id: GenericId<"_storage">) => ctx.storage.getMetadata(id),
-      // A file deleted through a replicated mutation forgets the upload it was bound to; a delete
-      // anywhere else is invisible to the component and leaves it (`docs/laws/files.md`, Upload).
-      delete: async (id: GenericId<"_storage">) => {
-        await ctx.storage.delete(id);
-        await ctx.runMutation(this.installation.component.protocol.forget, { storageId: id });
-      },
-    };
   }
 }

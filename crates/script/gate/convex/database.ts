@@ -2,6 +2,7 @@
 // and the errors each gives a wrong call. Each mutation starts from an empty table; ids and
 // creation times differ between the runtimes, so rows answer what they determine.
 import { makeFunctionReference, mutationGeneric, queryGeneric } from "convex/server";
+import { ConvexError, v } from "convex/values";
 import type { GenericMutationCtx, GenericDataModel } from "convex/server";
 
 import { answer, caught } from "./lib.ts";
@@ -299,6 +300,80 @@ export const nested = mutationGeneric({
     const wrote = await ctx.runMutation(makeFunctionReference<"mutation">("database:nestedWrite"));
     const after = ns(await ctx.db.query("items").withIndex("by_n").collect());
     return answer([read, wrote, after]);
+  },
+});
+
+/**
+ * What a nested call threw, as its caller's catch reads it: Convex prefixes the text with
+ * `Uncaught ` and its name and follows it with the callee's stack, which the gate strips from a
+ * function's own failure too.
+ */
+const reported = (error: unknown): string =>
+  (caught(error).split("\n")[0] ?? "").replace(/^threw (\w+): Uncaught \1: /, "threw $1: ");
+
+/** A nested mutation that writes, then throws: its caller's catch sees its writes undone. */
+export const nestedThrow = mutationGeneric({
+  args: { plain: v.optional(v.boolean()) },
+  handler: async (ctx, { plain }) => {
+    await ctx.db.insert("items", { n: 200 });
+    const [first] = await ctx.db.query("items").withIndex("by_n").take(1);
+    if (first !== undefined) await ctx.db.patch(first._id, { tag: "spoiled" });
+    if (plain === true) throw new Error("spoiled");
+    throw new ConvexError({ spoiled: true });
+  },
+});
+
+export const nestedCaught = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    await fresh(ctx, [{ n: 2 }, { n: 1 }]);
+    const thrown = [];
+    for (const plain of [false, true]) {
+      try {
+        await ctx.runMutation(makeFunctionReference<"mutation">("database:nestedThrow"), {
+          plain,
+        });
+      } catch (error) {
+        thrown.push([reported(error), error instanceof ConvexError ? error.data : null]);
+      }
+    }
+    const wrote = await ctx.runMutation(makeFunctionReference<"mutation">("database:nestedWrite"));
+    const after = (await ctx.db.query("items").withIndex("by_n").collect()).map(fields);
+    return answer([thrown, wrote, after]);
+  },
+});
+
+/** Bytes of each large row, nine of which fit Convex's 16 MiB a transaction writes. */
+const LARGE = 1_000_000;
+
+/** Inserts `count` large rows: the nested half of `nestedBound`. */
+export const nestedLarge = mutationGeneric({
+  args: { count: v.optional(v.number()) },
+  handler: async (ctx, { count = 0 }) => {
+    for (let n = 0; n < count; n += 1)
+      await ctx.db.insert("items", { n: 300 + n, bytes: new ArrayBuffer(LARGE) });
+    return count;
+  },
+});
+
+/** A nested call's writes count toward its caller's transaction limits: neither half crosses one. */
+export const nestedBound = mutationGeneric({
+  args: {},
+  handler: async (ctx) => {
+    await fresh(ctx, []);
+    const ids = [];
+    for (let n = 0; n < 9; n += 1)
+      ids.push(await ctx.db.insert("items", { n, bytes: new ArrayBuffer(LARGE) }));
+    try {
+      await ctx.runMutation(makeFunctionReference<"mutation">("database:nestedLarge"), {
+        count: 9,
+      });
+    } catch (error) {
+      // The rows this call keeps are deleted unread, so the rows after it start from no row.
+      for (const id of ids) await ctx.db.delete(id);
+      return answer(reported(error));
+    }
+    return answer("written");
   },
 });
 

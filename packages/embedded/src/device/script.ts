@@ -17,7 +17,12 @@ export class Script {
   start(modules: Record<string, Record<string, unknown>>): void {
     const registry = new Registry({ ...modules, [DEVTOOLS]: devtools });
     const commitTs = commitTsPlaceholder;
-    const context = new Context(this.globals.port, registry, commitTs);
+    const context = new Context(
+      this.globals.port,
+      this.globals.engine.natives.random,
+      registry,
+      commitTs,
+    );
     globalThis.__script = {
       run: (name, args) => {
         const registered = registry.resolve(name);

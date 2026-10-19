@@ -1,12 +1,6 @@
 import { Hex } from "./digest";
 import { EmbeddedInvalidArgumentError } from "./error";
 
-interface EntropyStream {
-  random(): number;
-  uuid(): `${string}-${string}-${string}-${string}-${string}`;
-  fill<T extends ArrayBufferView>(view: T): T;
-}
-
 const INTEGER_VIEWS = new Set([
   "Int8Array",
   "Uint8Array",
@@ -26,55 +20,71 @@ function rejectFill(message: string, name: string): never {
   throw error;
 }
 
-export function seedEntropy(seed: string): EntropyStream {
-  let state = 2_166_136_261;
-  for (let index = 0; index < seed.length; index += 1) {
-    state = Math.imul(state ^ seed.charCodeAt(index), 16_777_619);
+/**
+ * A replay's `Math.random` and `crypto` draws: the device engine's generator (`crates/script`,
+ * `Random`), a 32-bit counter hashed to a word a draw, so the replay draws what its device drew.
+ */
+export class EntropyStream {
+  constructor(public state: number) {}
+
+  /** The stream a replicated mutation's seed starts. */
+  static seeded(this: void, seed: string): EntropyStream {
+    let state = 2_166_136_261;
+    for (let index = 0; index < seed.length; index += 1) {
+      state = Math.imul(state ^ seed.charCodeAt(index), 16_777_619);
+    }
+    return new EntropyStream(state >>> 0);
   }
-  const word = (): number => {
-    state += 0x6d2b79f5;
-    let value = state;
+
+  word(): number {
+    this.state = (this.state + 0x6d2b79f5) >>> 0;
+    let value = this.state;
     value = Math.imul(value ^ (value >>> 15), value | 1);
     value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
     return (value ^ (value >>> 14)) >>> 0;
-  };
-  const bytes = (length: number): Uint8Array => {
-    const out = new Uint8Array(length);
-    for (let index = 0; index < length; index += 4) {
-      const value = word();
-      out[index] = value & 0xff;
-      if (index + 1 < length) out[index + 1] = (value >>> 8) & 0xff;
-      if (index + 2 < length) out[index + 2] = (value >>> 16) & 0xff;
-      if (index + 3 < length) out[index + 3] = (value >>> 24) & 0xff;
-    }
-    return out;
-  };
-  const uuid = (): `${string}-${string}-${string}-${string}-${string}` => {
-    const b = bytes(16);
+  }
+
+  random(): number {
+    return this.word() / 4_294_967_296;
+  }
+
+  uuid(): `${string}-${string}-${string}-${string}-${string}` {
+    const b = this.#bytes(16);
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     const hex = Hex.encode(b);
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-  };
-  const fill = <T extends ArrayBufferView>(view: T): T => {
+  }
+
+  fill<T extends ArrayBufferView>(view: T): T {
     if (!INTEGER_VIEWS.has(view?.constructor?.name ?? "")) {
       rejectFill("The data argument must be an integer-type TypedArray", "TypeMismatchError");
     }
     if (view.byteLength > 65_536) {
       rejectFill("The requested length exceeds 65,536 bytes", "QuotaExceededError");
     }
-    new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(bytes(view.byteLength));
+    new Uint8Array(view.buffer, view.byteOffset, view.byteLength).set(this.#bytes(view.byteLength));
     return view;
-  };
-  return { random: () => word() / 4_294_967_296, uuid, fill };
+  }
+
+  #bytes(length: number): Uint8Array {
+    const out = new Uint8Array(length);
+    for (let index = 0; index < length; index += 4) {
+      const value = this.word();
+      out[index] = value & 0xff;
+      if (index + 1 < length) out[index + 1] = (value >>> 8) & 0xff;
+      if (index + 2 < length) out[index + 2] = (value >>> 16) & 0xff;
+      if (index + 3 < length) out[index + 3] = (value >>> 24) & 0xff;
+    }
+    return out;
+  }
 }
 
 export async function withEntropy<T>(
   mutationTime: number,
-  seed: string,
+  stream: EntropyStream,
   run: () => T | Promise<T>,
 ): Promise<T> {
-  const stream = seedEntropy(seed);
   const realNow = Date.now;
   const realRandom = Math.random;
   const crypto = globalThis.crypto;
@@ -126,7 +136,7 @@ export class Entropy {
     this.#tail = previous.then(() => held);
     await previous;
     try {
-      return await withEntropy(mutationTime, seed, run);
+      return await withEntropy(mutationTime, EntropyStream.seeded(seed), run);
     } finally {
       release();
     }

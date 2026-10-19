@@ -26,6 +26,7 @@ import { Lineages } from "./lineage";
 import { Reads } from "./reads";
 import type { Installation } from "./installation";
 import type { Boundary, Measured, QueryRow, Start } from "./query";
+import type { Ledger } from "./batch";
 import { LIMITS } from "../lib/limits";
 import { Value } from "../runtime/value";
 
@@ -389,6 +390,48 @@ export class Capture implements HostedWriter {
   clearMaterialized(): void {
     this.overlays.clear();
     this.rows.clear();
+  }
+
+  /** What this capture recorded of the mutation's writes, as a nested call joining it takes it. */
+  get ledger(): Pick<Ledger, "touched" | "inserts" | "initial" | "merged"> {
+    return {
+      touched: [...this.touched.values()].map((touched) => ({ ...touched })),
+      inserts: this.insertOrder.map(({ table, id }) => ({ table, id })),
+      initial: this.initializers(),
+      merged: this.merged().map((merged) => ({ ...merged })),
+    };
+  }
+
+  /**
+   * Takes up what a nested call that joined this mutation left, its writes and this capture's
+   * own before it; rows and fields it may have moved are read again.
+   */
+  take({
+    touched,
+    inserts,
+    initial,
+    merged,
+  }: Pick<Ledger, "touched" | "inserts" | "initial" | "merged">): void {
+    this.touched.clear();
+    for (const row of touched) this.touched.set(memberKey(row.table, row.id), { ...row });
+    this.insertOrder.splice(0, this.insertOrder.length, ...inserts);
+    this.initialMerge.clear();
+    for (const { table, rowId, field, value } of initial) {
+      const key = memberKey(table, rowId);
+      const fields = this.initialMerge.get(key) ?? new Map<string, unknown>();
+      fields.set(field, value);
+      this.initialMerge.set(key, fields);
+    }
+    this.#merged.clear();
+    this.#previews.clear();
+    for (const { table, id, field, value } of merged) {
+      const key = memberKey(table, id);
+      this.#merged.set(`${key}\u0000${field}`, { table, id, field, value });
+      const previews = this.#previews.get(key) ?? new Map<string, ConvexValue>();
+      previews.set(field, value);
+      this.#previews.set(key, previews);
+    }
+    this.clearMaterialized();
   }
 
   async changes(): Promise<Array<Awaited<ReturnType<typeof wireChange>>>> {

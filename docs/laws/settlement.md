@@ -95,6 +95,28 @@ not make in the settling transaction; a row the run made beyond them is the depl
 by it as a hosted insert is, and reaches every device by sync. Collaborative fields merge and
 never conflict: a record whose run compiles what it carries merges with every other writer's entry
 since its base, and one whose run writes otherwise is Head ("Fields"); nothing is sent again.
+A replicated mutation's nested `ctx.runMutation` of another runs as Convex runs it, in its
+caller's transaction (convex-backend `isolate/src/environment/udf/async_syscall.rs`, a
+subtransaction). On the device it stages into the caller's store run (`handlers/nest.rs`), so the
+record the caller's commit authors holds its collaborative writes, its inserts, schedules, upload
+URLs and revision checkpoints follow the caller's in run order, and its writes count toward the
+caller's transaction limits and the record's 256 commands ("Fields"). On the deployment it is
+Convex's own nested `runMutation`, joined to the replay's run (`server/run.ts`): it carries the
+run's ledger (the rows written and inserted, each collaborative value written last, the scheduled
+functions, upload URLs and revision checkpoints) under the reserved argument `embeddedJoin` and
+answers it as it leaves it, so the record compiles and settles its writes as the caller's, and its
+rows are among those the settlement answers. A nested call that throws rolls back what it wrote on
+both: the device rewinds its run to the call's mark (its staged rows, edits, effects and
+checkpoints) and Convex rolls the subtransaction back while the caller's ledger stays as it was, so
+a caller that catches it goes on as if it never wrote. A join is held by a row of the component's
+`joins` only the caller's transaction holds, made at its first nested call and deleted before it
+commits, so no call from outside a run joins it. A nested call of an application function runs on
+a generator its caller's next draw seeds, as Convex seeds a nested function's
+(`start_nested_udf`), on the device (`random.enter`, `crates/script/src/native/random.rs`) and in
+the replay alike, so the caller's draws after it agree whatever the call drew or threw; a call of
+the embedded component draws nothing. A hosted run joins its nested calls the same way, and a
+local mutation's nested call of another stages into its run as a replicated one's does; a call
+across placements is refused `EMBEDDED_INVALID_ARGUMENT`.
 Mutations resolve locally;
 nothing waits on a verdict. When a write resolves, every subscribed watch it changed has already
 answered at or after it, and no answer read before it follows, on every runner: in process, and

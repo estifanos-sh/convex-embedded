@@ -1,4 +1,5 @@
 import { ConvexError } from "convex/values";
+import type { NativeRandom } from "../engine";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
 import { Disclosing } from "./disclosing";
@@ -67,6 +68,7 @@ export class Context {
 
   constructor(
     private readonly port: Port,
+    private readonly random: NativeRandom,
     private readonly registry: Registry,
     commitTs: unknown,
   ) {
@@ -199,7 +201,16 @@ export class Context {
     args: unknown,
     options: NestedOptions | undefined,
   ): Promise<unknown> {
-    return await this.call(kind, address(reference), argsOf(args), options);
+    const where = address(reference);
+    if (!("name" in where)) return await this.call(kind, where, argsOf(args), options);
+    // An application function runs on a generator its caller's next draw seeds, as the
+    // deployment's replay of the caller seeds its nested call (docs/laws/settlement.md).
+    const caller = this.random.enter();
+    try {
+      return await this.call(kind, where, argsOf(args), options);
+    } finally {
+      this.random.leave(caller);
+    }
   }
 
   private async call(

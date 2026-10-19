@@ -1,13 +1,15 @@
 //! A function called from another inside one run: a query or mutation a handler runs through
 //! `ctx.runQuery` and `ctx.runMutation` runs here, in the caller's transaction, between the
 //! port's `nest` and `unnest`, which check its arguments and its result as the core checks a
-//! run's; a mutation that throws rolls back what it wrote.
+//! run's; a mutation that throws rolls back what it wrote, and with it the record edits, effects
+//! and revision checkpoints it staged, so a replicated caller's record holds exactly what its
+//! nested calls left, as the deployment's replay joins them (`docs/laws/settlement.md`).
 
 use script::Kind;
 use value::{Object, Value};
 
 use super::meter::{Meter, METRICS};
-use super::registry::{canonical, component, scope_of, Placement, Scope};
+use super::registry::{canonical, component, scope_of, Placement};
 use super::revision::RESTORE;
 use super::session::{fault, text, typed, unsupported, Fault, Session};
 use super::state::Frame;
@@ -65,14 +67,6 @@ impl Session<'_, '_> {
                     word(caller),
                     word(placement),
                 ),
-            ));
-        }
-        if wanted == Kind::Mutation
-            && caller == Placement::Replicated
-            && scope_of(name) != Scope::Embedded
-        {
-            return Err(unsupported(
-                "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
             ));
         }
         Ok(())

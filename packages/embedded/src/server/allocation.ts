@@ -29,4 +29,9 @@ export class Allocations {
   list(): string[] {
     return [...this.ids];
   }
+
+  /** Takes up the ids a nested call that joined this run left. */
+  take(ids: readonly string[]): void {
+    this.ids.splice(0, this.ids.length, ...ids);
+  }
 }

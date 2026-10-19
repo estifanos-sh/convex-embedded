@@ -5,10 +5,9 @@ import { revisionAddress } from "../lib/hash";
 import { Value } from "../runtime/value";
 import { record } from "../lib/record";
 import type { Capture } from "./capture";
-import { componentPath } from "./hosted";
 import type { Installation } from "./installation";
-import { assertReplicated, mutationCall, projectRevision } from "./query";
-import type { Pushed } from "./batch";
+import { projectRevision } from "./query";
+import type { Ledger, Pushed } from "./batch";
 
 type Checkpoint = Pushed["revisionCheckpoints"][number];
 /** What a replay carries of the revisions its device's run made. */
@@ -17,7 +16,7 @@ type Replayed = {
   readonly mutationTime: number;
   readonly mutationId: string;
 };
-type MutationRef = FunctionReference<
+export type MutationRef = FunctionReference<
   "mutation",
   "public" | "internal",
   Record<string, unknown>,
@@ -77,15 +76,8 @@ export class RevisionCapture {
     }
   };
 
-  readonly runMutation = mutationCall<GenericDataModel>(async (ref, args) => {
-    const path = componentPath(ref);
-    if (path === undefined) {
-      assertReplicated(this.installation.manifest, ref, "mutation");
-      throw hostedError(
-        "EMBEDDED_UNSUPPORTED",
-        "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
-      );
-    }
+  /** A call of the embedded component's mutation at `path`, `ref`. */
+  async call(path: string, ref: MutationRef, args: Record<string, unknown>): Promise<unknown> {
     const operation = /\/rev\/(\w+)$/.exec(path)?.[1];
     if (operation === "create" || operation === "retain") {
       const requested = this.row(args);
@@ -131,7 +123,7 @@ export class RevisionCapture {
     }
     // The device restored a refused write, which the deployment never holds.
     return this.project(carried ?? (await this.invoked(ref, args)));
-  });
+  }
 
   /**
    * The revision a replay carried for this restore, taken as its next checkpoint when that is a
@@ -151,6 +143,19 @@ export class RevisionCapture {
       deleted: next.revision.deleted,
     });
     return { ...next.revision, table: args.table, rowId: args.rowId };
+  }
+
+  /** Where the replay's checkpoints stand, and the revisions named so far. */
+  get ledger(): Pick<Ledger, "checkpoint" | "named"> {
+    return { checkpoint: this.nextCheckpointOrdinal, named: [...this.#named] };
+  }
+
+  /** Takes up where a nested call that joined this run left the checkpoints. */
+  take({ checkpoint, named }: Pick<Ledger, "checkpoint" | "named">): void {
+    for (let ordinal = this.nextCheckpointOrdinal; ordinal < checkpoint; ordinal += 1)
+      this.checkpoints.delete(ordinal);
+    this.nextCheckpointOrdinal = checkpoint;
+    this.#named.splice(0, this.#named.length, ...named);
   }
 
   finish(): void {

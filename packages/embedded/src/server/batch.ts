@@ -140,6 +140,43 @@ export const replayValidator = v.object({
 export type Replay = Infer<typeof replayValidator>;
 
 /**
+ * What a replicated mutation's run has done through its capture so far (`server/run.ts`), which a
+ * nested call joining it takes up and answers as it leaves it: the rows it wrote and inserted,
+ * each collaborative value it wrote last, the scheduled functions and upload URLs it made, and
+ * where its replay's revision checkpoints stand.
+ */
+export const ledgerValidator = v.object({
+  touched: v.array(
+    v.object({ table: v.string(), id: v.string(), inserted: v.boolean(), plain: v.boolean() }),
+  ),
+  inserts: v.array(v.object({ table: v.string(), id: v.string() })),
+  initial: v.array(
+    v.object({ table: v.string(), rowId: v.string(), field: v.string(), value: v.any() }),
+  ),
+  merged: v.array(
+    v.object({ table: v.string(), id: v.string(), field: v.string(), value: v.any() }),
+  ),
+  schedules: v.array(v.string()),
+  uploads: v.array(v.string()),
+  checkpoint: v.number(),
+  named: v.array(v.object({ ordinal: v.number(), revId: v.string() })),
+});
+export type Ledger = Infer<typeof ledgerValidator>;
+
+/**
+ * What a replicated mutation's nested call of another carries under its reserved argument: the
+ * join its caller's transaction holds, the caller's replay, the state the nested call's generator
+ * starts from (the caller's next draw), and the caller's ledger.
+ */
+export const joinValidator = v.object({
+  id: v.string(),
+  replay: v.optional(replayValidator),
+  entropy: v.optional(v.number()),
+  ledger: ledgerValidator,
+});
+export type Join = Infer<typeof joinValidator>;
+
+/**
  * What a record's claim names (docs/laws/admission.md, Claim): the mutation, as the record (its
  * `counter`) and its envelope carry it. A resend of one counter with any of it changed is another
  * claim.

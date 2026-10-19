@@ -90,8 +90,8 @@ query that reads it is what authorizes the device to hold it. A `replace` names 
 field (`EMBEDDED_INVALID_ARGUMENT` otherwise, as Convex refuses a missing field), so no field is
 dropped by a writer that never read it. A row's insert starts each field it names empty at seq 0
 under the row's lineage, the value it seeds being that field's first write. A record holds at most
-256 commands on the device and the deployment alike (`EMBEDDED_INADMISSIBLE` `limitExceeded` past
-that). A mutation that throws on the device authors nothing.
+256 commands on the device and the deployment alike, the writes of its nested `runMutation` calls
+counted in it (`EMBEDDED_INADMISSIBLE` `limitExceeded` past that, which writes nothing). A mutation that throws on the device authors nothing.
 
 A device's record carries its counter, its first clock and `since` (the oldest of its replica's
 records unresolved when it was authored), and for each field it writes its `fieldRef`, the seq S

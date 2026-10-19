@@ -397,6 +397,13 @@ export default defineSchema({
    * Whether a page must run again, kept apart from the page so the fan marks it without reading
    * its members (`Flags`).
    */
+  /**
+   * Each replicated mutation run whose nested calls join its capture (`server/run.ts`): a row only
+   * the run's own transaction holds, made at its first nested call and deleted when it ends, so
+   * no call from outside that transaction can join it.
+   */
+  joins: defineTable({}),
+
   /** The deployment's secret, which keys its grants of page registrations (`Grants`). */
   keys: defineTable({ secret: v.bytes() }),
 

@@ -48,6 +48,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         null,
         Name
       >;
+      join: FunctionReference<"mutation", "internal", {}, string, Name>;
+      joined: FunctionReference<
+        "query",
+        "internal",
+        { id: string },
+        boolean,
+        Name
+      >;
+      leave: FunctionReference<
+        "mutation",
+        "internal",
+        { id: string },
+        null,
+        Name
+      >;
       reserve: FunctionReference<
         "mutation",
         "internal",

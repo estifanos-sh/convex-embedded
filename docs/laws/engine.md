@@ -20,7 +20,10 @@ answer one effect. Nothing about a run crosses to the host between them.
   answered in process by `handlers/session.rs` from the store: a query reads the version it pinned
   at its start, a mutation holds the store's gate from its start to its finish and stages its
   writes in the store's run, which commits them with its receipt, its schedules and its push in
-  one transaction. An `await` is a QuickJS job the engine drains before the run answers.
+  one transaction. An `await` is a QuickJS job the engine drains before the run answers. A nested
+  call of an application function draws from a generator its caller's next draw seeds
+  (`random.enter` and `random.leave`), as Convex seeds a nested function's, so a replay draws
+  what the device drew ("Settlement and durability").
 - An action runs until it awaits an effect, which the core answers itself where the store can
   (`runQuery`, `runMutation`, `runAction` as calls of the core's own, `ctx.scheduler`,
   `ctx.storage`) and otherwise hands to the host: `fetch` is the `Fetch` effect, its reply the

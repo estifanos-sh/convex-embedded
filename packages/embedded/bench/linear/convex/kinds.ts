@@ -1,3 +1,4 @@
+import { makeFunctionReference } from "convex/server";
 import { type GenericId, type Value, v } from "convex/values";
 
 import { Apps } from "../../walker/apps";
@@ -5,7 +6,9 @@ import { replicated, revisions } from "./embedded";
 
 // The `kinds` product check (`bench/checks.ts`): `crates/bench/src/merge/apps.rs`'s edit mix, each edit
 // a replicated mutation that reads one field of the run's row, applies the mix's mutation to it
-// and writes it back, as an application's handler is a function of its base and arguments.
+// and writes it back, as an application's handler is a function of its base and arguments. Each
+// edit writes through a nested mutation, after one that writes and throws, which it catches: the
+// record holds the nested call's writes and none of the thrown one's (docs/laws/settlement.md).
 
 /** The fields of the nested document, each a kind declared inside it. */
 const NESTED = { list: "list", tree: "tree", cell: "cell" } as const;
@@ -26,6 +29,48 @@ export const seed = replicated.mutation({
       nested: {},
       page: {},
     }),
+});
+
+const written = makeFunctionReference<
+  "mutation",
+  { id: GenericId<"kinds">; field: string; value: unknown }
+>("kinds:write");
+
+/** Writes one field of the run's row: `edit`'s nested call, whose write joins its caller's record. */
+export const write = replicated.internalMutation({
+  args: { id: v.id("kinds"), field: v.string(), value: v.any() },
+  handler: async (ctx, { id, field, value }) => {
+    await ctx.db.patch(id, { [field]: value } as never);
+  },
+});
+
+/** Writes the run's row and throws: `edit` catches it, and every replica undoes its writes. */
+export const spoil = replicated.internalMutation({
+  args: { id: v.id("kinds") },
+  handler: async (ctx, { id }) => {
+    const row = await ctx.db.get(id);
+    if (row !== null)
+      await ctx.db.patch(id, { count: row.count + 1_000_000, text: `${row.text}!` });
+    throw new Error("spoiled");
+  },
+});
+
+/**
+ * A record past 256 commands, its caller adding 200 set members and its nested call 100 more:
+ * each half fits, and the whole is refused `limitExceeded`, writing nothing.
+ */
+export const bound = replicated.mutation({
+  args: { run: v.string() },
+  handler: async (ctx, { run }) => {
+    const row = await ctx.db
+      .query("kinds")
+      .withIndex("by_run", (q) => q.eq("run", run))
+      .first();
+    if (row === null) throw new Error(`no kinds row for ${run}`);
+    const members = Array.from({ length: 300 }, (_, at) => 1_000_000_000 + at);
+    await ctx.db.patch(row._id, { set: [...row.set, ...members.slice(0, 200)] });
+    await ctx.runMutation(written, { id: row._id, field: "set", value: [...row.set, ...members] });
+  },
 });
 
 /** The run's row, whole: what a device holds and what its checks compare. */
@@ -68,6 +113,11 @@ export const edit = replicated.mutation({
       .withIndex("by_run", (q) => q.eq("run", run))
       .first();
     if (row === null) throw new Error(`no kinds row for ${run}`);
+    try {
+      await ctx.runMutation(makeFunctionReference<"mutation">("kinds:spoil"), { id: row._id });
+    } catch (error) {
+      if (!String(error).includes("spoiled")) throw error;
+    }
     const [p0 = 0, p1 = 0, p2 = 0, p3 = 0] = params;
     const numbers = [p0, p1, p2, p3] as const;
     if (kind === "ids") {
@@ -80,21 +130,29 @@ export const edit = replicated.mutation({
       const named = (row.nested.ids ?? []).map((id) => Apps.IDS[pool.indexOf(id)] ?? null);
       const next = Apps.mutate(kind, named, numbers) as string[];
       const ids = next.map((name) => pool[Apps.IDS.indexOf(name)] as GenericId<"notes">);
-      await ctx.db.patch(row._id, { nested: { ...row.nested, ids } });
+      await ctx.runMutation(written, {
+        id: row._id,
+        field: "nested",
+        value: { ...row.nested, ids },
+      });
       return await ctx.db.get(row._id);
     }
     if (kind in NESTED) {
       const key = kind as keyof typeof NESTED;
       const held = (row.nested[key] ?? (key === "cell" ? null : [])) as Value;
       const next = Apps.mutate(kind, held, numbers);
-      await ctx.db.patch(row._id, { nested: { ...row.nested, [key]: next } as never });
+      await ctx.runMutation(written, {
+        id: row._id,
+        field: "nested",
+        value: { ...row.nested, [key]: next },
+      });
       return await ctx.db.get(row._id);
     }
     const field = kind === "doc" ? "page" : kind;
     if (!["text", "rich", "count", "set", "map", "page"].includes(field))
       throw new Error(`unknown kind ${kind}`);
     const held = row[field as "text"] as Value;
-    await ctx.db.patch(row._id, { [field]: Apps.mutate(kind, held, numbers) } as never);
+    await ctx.runMutation(written, { id: row._id, field, value: Apps.mutate(kind, held, numbers) });
     return await ctx.db.get(row._id);
   },
 });

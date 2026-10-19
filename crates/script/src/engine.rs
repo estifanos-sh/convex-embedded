@@ -126,7 +126,7 @@ impl Segment {
 /// deployment's replay of a replicated mutation draws what the device drew. A run's seed is that
 /// generator's state, in its first four bytes.
 pub(crate) struct Random {
-    state: u32,
+    pub(crate) state: u32,
 }
 
 impl Random {

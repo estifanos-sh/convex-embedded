@@ -90,7 +90,9 @@ import { Verdict } from "./verdict";
  *   in fresh tabs so the rest still run.
  * - `kinds`: three devices apply `crates/bench/src/merge/apps.rs`'s edit mix to one row holding every
  *   kind: rich text, text, count, set, map, a document with a list, a tree, a cell and a list of
- *   row ids, and a page of blocks.
+ *   row ids, and a page of blocks, each edit written by a nested mutation after a caught one that
+ *   threw; the first device's first write is a record its nested call carries past 256 commands,
+ *   which must be refused.
  *
  * Every typist types at its own rate, drawn from 5–8 keystrokes a second with Poisson arrivals,
  * runs at a cursor that jumps with probability 1/20 and backspaces with probability 1/10, each
@@ -236,6 +238,7 @@ const kindsSeed = makeFunctionReference<"mutation">("kinds:seed");
 const stats = makeFunctionReference<"query">("sequencer:stats");
 const removals = makeFunctionReference<"query">("notes:removals");
 const kindsEdit = makeFunctionReference<"mutation">("kinds:edit");
+const kindsBound = makeFunctionReference<"mutation">("kinds:bound");
 const kindsGet = makeFunctionReference<"query">("kinds:get");
 const kindsArchive = makeFunctionReference<"query">("kinds:archive");
 const kindsNotes = makeFunctionReference<"query">("kinds:notes");
@@ -543,6 +546,15 @@ async function device(index: number): Promise<void> {
     const cursors = new Map(into.map((note) => [note, pick(len(note))]));
     let due = startedAt;
     let typed: Promise<void>[] = [];
+    if (spec!.kinds && index === 0)
+      // A record its nested call carries past 256 commands is refused whole on the device.
+      await replica.mutation(kindsBound, { run }).then(
+        () => errors.push("a record past 256 commands applied"),
+        (error: unknown) => {
+          if (!String(error).includes("more than 256 commands"))
+            errors.push(String(error).slice(0, 200));
+        },
+      );
     for (let at = 0; at < operations; at += 1) {
       if (!spec!.bursts || at % 5 === 0) {
         due += ((spec!.bursts ? 5 : 1) * (-Math.log(1 - uniform()) * 1000)) / rate;
