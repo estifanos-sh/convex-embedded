@@ -31,7 +31,11 @@ interface Root {
   readonly optional: boolean;
 }
 
-/** The rows of one read, as they were read: their ids and creation times by index. */
+/**
+ * The rows of one read, as they were read: their ids and creation times by index. A run's end
+ * lets go of its rows (`Disclosure.close`): each row's accessors reach them, so the two would
+ * otherwise stand in a cycle only a collection frees.
+ */
 interface Handed {
   readonly table: string;
   readonly rows: Record<string, unknown>[];
@@ -39,7 +43,7 @@ interface Handed {
   readonly times: number[];
 }
 
-/** A key of one read's rows not yet read, and the accessor each row holding it holds it as. */
+/** A key of one read's rows not yet read. */
 interface Waiting {
   readonly handed: Handed;
   readonly root: Root;
@@ -49,6 +53,15 @@ interface Waiting {
   readonly carried: Map<number, unknown>;
   /** The rows the handler assigned the key before reading it, which keep what it assigned. */
   assigned: WeakSet<object> | undefined;
+}
+
+/**
+ * A key of one read's rows and the accessor each row holding it holds it as. Only the read's
+ * hand-out keeps the two together: the accessor's functions reach the key, and nothing the key
+ * holds reaches them, so no cycle outlives the run.
+ */
+interface Keyed {
+  readonly waiting: Waiting;
   readonly accessor: PropertyDescriptor;
 }
 
@@ -77,6 +90,7 @@ export class Disclosure {
   /** Whether any row was handed out with accessors, so the result may hold one to settle. */
   #wrapped = false;
   #stale = false;
+  readonly #handed: Handed[] = [];
 
   constructor(built: ReadonlyMap<string, ReadonlySet<string>> = new Map(), rows?: Rows) {
     this.#built = built;
@@ -156,9 +170,10 @@ export class Disclosure {
     if (declared.length === 0) return;
     const roots = this.#roots(declared);
     const handed: Handed = { table, rows: [], ids: [], times: [] };
-    const waiting: (Waiting | undefined)[] = [];
-    const present: Waiting[] = [];
-    const missing: Waiting[] = [];
+    this.#handed.push(handed);
+    const waiting: (Keyed | undefined)[] = [];
+    const present: Keyed[] = [];
+    const missing: Keyed[] = [];
     for (let index = 0; index < documents.length; index += 1) {
       const row = record(documents[index]);
       const id = row?._id;
@@ -171,9 +186,9 @@ export class Disclosure {
         const has = Object.hasOwn(row, root.key);
         if (!has && unbuilt !== undefined) continue;
         const key = (waiting[place] ??= this.#waiting(handed, root));
-        key.rows.push(at);
+        key.waiting.rows.push(at);
         if (has && unbuilt?.[index * roots.length + place] !== true)
-          key.carried.set(at, row[root.key]);
+          key.waiting.carried.set(at, row[root.key]);
         (has ? present : missing).push(key);
       }
       if (present.length === 0 && missing.length === 0) continue;
@@ -181,7 +196,7 @@ export class Disclosure {
       handed.ids.push(id);
       handed.times.push(time);
       if (missing.length > 0) Disclosure.#place(row, missing);
-      for (const key of present) Object.defineProperty(row, key.root.key, key.accessor);
+      for (const key of present) Object.defineProperty(row, key.waiting.root.key, key.accessor);
       this.#wrapped = true;
     }
   }
@@ -191,9 +206,9 @@ export class Disclosure {
    * field holds it: before the first of its keys that sorts after it. The keys from there on are
    * added again behind it, since an object enumerates its keys in the order they were added.
    */
-  static #place(row: Record<string, unknown>, missing: readonly Waiting[]): void {
+  static #place(row: Record<string, unknown>, missing: readonly Keyed[]): void {
     const keys = Object.keys(row);
-    const first = missing[0]?.root.key ?? "";
+    const first = missing[0]?.waiting.root.key ?? "";
     let cut = 0;
     while (cut < keys.length && (keys[cut] ?? "") < first) cut += 1;
     const values: unknown[] = [];
@@ -205,30 +220,28 @@ export class Disclosure {
     for (let at = cut; at <= keys.length; at += 1) {
       const key = keys[at];
       for (; next < missing.length; next += 1) {
-        const waiting = missing[next];
-        if (waiting === undefined || (key !== undefined && waiting.root.key > key)) break;
-        Object.defineProperty(row, waiting.root.key, waiting.accessor);
+        const keyed = missing[next];
+        if (keyed === undefined || (key !== undefined && keyed.waiting.root.key > key)) break;
+        Object.defineProperty(row, keyed.waiting.root.key, keyed.accessor);
       }
       if (key !== undefined) row[key] = values[at - cut];
     }
   }
 
   /** The key `root` of the rows of `handed`, unread, and the accessor they hold it as. */
-  #waiting(handed: Handed, root: Root): Waiting {
-    const take = (): void => this.#take(waiting);
+  #waiting(handed: Handed, root: Root): Keyed {
+    const take = (row: object): void => this.#take(waiting, row);
     const give = (row: object, value: unknown): void => this.#give(row, root.key, value);
-    const waiting: Waiting = {
-      handed,
-      root,
-      rows: [],
-      carried: new Map(),
-      assigned: undefined,
+    const waiting: Waiting = { handed, root, rows: [], carried: new Map(), assigned: undefined };
+    return {
+      waiting,
       accessor: {
         get(this: object): unknown {
-          take();
-          // A getter copied onto another object would find itself there again.
+          take(this);
+          // A getter copied onto another object would find itself there again; a row the read
+          // did not reach still holds it.
           const own = Reflect.getOwnPropertyDescriptor(this, root.key);
-          return own?.get === waiting.accessor.get ? undefined : Reflect.get(this, root.key);
+          return own?.get === undefined ? Reflect.get(this, root.key) : undefined;
         },
         set(this: object, value: unknown) {
           (waiting.assigned ??= new WeakSet()).add(this);
@@ -238,7 +251,15 @@ export class Disclosure {
         configurable: true,
       },
     };
-    return waiting;
+  }
+
+  /**
+   * Ends the run's hold on the rows it handed out. A row the handler kept past its run builds a
+   * key it reads then alone, by its own `_id` and `_creationTime`.
+   */
+  close(): void {
+    for (const handed of this.#handed) handed.rows.length = 0;
+    this.#handed.length = 0;
   }
 
   /** Records `fields` of `table` read where the store read them for the handler, a filter's. */
@@ -255,7 +276,7 @@ export class Disclosure {
    * Reads a key of one read's rows, recording the fields under it as read and building them, in
    * one read of the store, in every row holding it unread, when the run did not.
    */
-  #take(waiting: Waiting): void {
+  #take(waiting: Waiting, self: object): void {
     const { handed, root } = waiting;
     const { table } = handed;
     for (const field of root.names) this.#mark(table, field);
@@ -277,6 +298,11 @@ export class Disclosure {
       ids.push(handed.ids[index] ?? "");
       times.push(handed.times[index] ?? 0);
     }
+    const kept = handed.rows.length === 0 ? record(self) : undefined;
+    if (typeof kept?._id === "string" && typeof kept._creationTime === "number") {
+      ids.push(kept._id);
+      times.push(kept._creationTime);
+    }
     const read =
       rows !== undefined && ids.length > 0
         ? rows.read(table, ids, times, root.names)
@@ -287,6 +313,9 @@ export class Disclosure {
       const id = handed.ids[index] ?? "";
       this.#give(row, root.key, read.has(id) ? read.get(id) : waiting.carried.get(index));
     }
+    const id = kept?._id;
+    if (kept !== undefined && typeof id === "string" && read.has(id))
+      this.#give(kept, root.key, read.get(id));
     waiting.rows = [];
   }
 

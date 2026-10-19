@@ -61,6 +61,11 @@ export class Disclosing {
     return rows;
   }
 
+  /** Ends the run: its rows no longer reach each other through their accessors. */
+  close(): void {
+    this.#disclosure.close();
+  }
+
   /** The table a row's id was minted for. */
   static table(id: unknown): string | undefined {
     if (typeof id !== "string") return undefined;

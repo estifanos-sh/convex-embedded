@@ -245,17 +245,27 @@ export class Pairs {
       const counts = (await counter?.stop()) ?? {};
       const held = sides[side];
       for (const [name, value] of Object.entries(counts))
-        held.counts[name] = (held.counts[name] ?? 0) + value;
+        held.counts[name] = Pairs.peak(name)
+          ? Math.max(held.counts[name] ?? 0, value)
+          : (held.counts[name] ?? 0) + value;
     }
     const total = 2 * half;
     const each = (held: Tally): Counted => ({
       busyMs: held.busy / total,
       maxGapMs: held.gap,
       counts: Object.fromEntries(
-        Object.entries(held.counts).map(([name, value]) => [name, value / total]),
+        Object.entries(held.counts).map(([name, value]) => [
+          name,
+          Pairs.peak(name) ? value : value / total,
+        ]),
       ),
     });
     return { ops: total, a: each(sides.a), b: each(sides.b) };
+  }
+
+  /** Whether count `name` is a high-water mark, which halves keep the greatest of, not a sum. */
+  static peak(this: void, name: string): boolean {
+    return name.includes("peak");
   }
 
   /**

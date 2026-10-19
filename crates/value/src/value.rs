@@ -91,7 +91,7 @@ impl Value {
     }
 
     pub fn read(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Self::nested(input, 0)
+        Self::nested(input, 0, &mut Names::default())
     }
 
     /// Reads past one value of bytes already known canonical without building it: a caller that
@@ -258,7 +258,7 @@ impl Value {
         })
     }
 
-    fn nested(input: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
+    fn nested(input: &mut Reader<'_>, depth: usize, names: &mut Names) -> Result<Self, Refusal> {
         let at = input.at();
         Ok(match input.byte()? {
             Tag::NULL => Self::Null,
@@ -280,12 +280,12 @@ impl Value {
             Tag::ARRAY | Tag::OBJECT if depth >= Limits::VALUE_NESTING => {
                 return Err(input.refusal_at(at, "a value nested within the depth limit"));
             }
-            Tag::ARRAY => Self::Array(Self::items(input, depth + 1)?),
-            Tag::OBJECT => Self::Object(Self::fields(input, depth + 1)?),
+            Tag::ARRAY => Self::Array(Self::items(input, depth + 1, names)?),
+            Tag::OBJECT => Self::Object(Self::fields(input, depth + 1, names)?),
             Tag::COMMIT_TS => Self::CommitTs,
             Tag::RECORDS => {
                 let mut one = Vec::with_capacity(1);
-                if Self::records(input, depth, 1, &mut one)? != 1 {
+                if Self::records(input, depth, 1, &mut one, names)? != 1 {
                     return Err(input.refusal_at(at, "a run of one value standing as a value"));
                 }
                 one.pop().unwrap_or(Self::Null)
@@ -295,15 +295,19 @@ impl Value {
     }
 
     /// An array's items: a count, then each item, a run of [`Tag::RECORDS`] standing for as many.
-    fn items(input: &mut Reader<'_>, depth: usize) -> Result<Vec<Self>, Refusal> {
+    fn items(
+        input: &mut Reader<'_>,
+        depth: usize,
+        names: &mut Names,
+    ) -> Result<Vec<Self>, Refusal> {
         let count = input.count()?;
         let mut items = Vec::with_capacity(count);
         while items.len() < count {
             if input.clone().byte()? == Tag::RECORDS {
                 input.byte()?;
-                Self::records(input, depth, count - items.len(), &mut items)?;
+                Self::records(input, depth, count - items.len(), &mut items, names)?;
             } else {
-                items.push(Self::nested(input, depth)?);
+                items.push(Self::nested(input, depth, names)?);
             }
         }
         Ok(items)
@@ -317,6 +321,7 @@ impl Value {
         depth: usize,
         room: usize,
         out: &mut Vec<Self>,
+        names: &mut Names,
     ) -> Result<usize, Refusal> {
         let at = input.at();
         let count = input.count()?;
@@ -326,7 +331,7 @@ impl Value {
         let mut rows = Reader::new(input.slice()?);
         let mut text = Reader::new(input.slice()?);
         for _ in 0..count {
-            out.push(Self::record(&mut rows, &mut text, depth)?);
+            out.push(Self::record(&mut rows, &mut text, depth, names)?);
         }
         rows.finish()?;
         text.finish()?;
@@ -336,14 +341,19 @@ impl Value {
     /// One value as a read's records hold it: a string's tag then its length in bytes and in
     /// UTF-16 units, its text in `text`, a minted id spelled out as the string it is, and every
     /// other value, an object's names among it, as [`Self::nested`] reads it.
-    fn record(rows: &mut Reader<'_>, text: &mut Reader<'_>, depth: usize) -> Result<Self, Refusal> {
+    fn record(
+        rows: &mut Reader<'_>,
+        text: &mut Reader<'_>,
+        depth: usize,
+        names: &mut Names,
+    ) -> Result<Self, Refusal> {
         let at = rows.at();
         let tag = rows.clone().byte()?;
         if !matches!(
             tag,
             Tag::STRING | Tag::ARRAY | Tag::OBJECT | Tag::ID | Tag::RECORDS
         ) {
-            return Self::nested(rows, depth);
+            return Self::nested(rows, depth, names);
         }
         rows.byte()?;
         Ok(match tag {
@@ -370,7 +380,7 @@ impl Value {
                 let count = rows.count()?;
                 let mut items = Vec::with_capacity(count);
                 for _ in 0..count {
-                    items.push(Self::record(rows, text, depth + 1)?);
+                    items.push(Self::record(rows, text, depth + 1, names)?);
                 }
                 Self::Array(items)
             }
@@ -383,7 +393,8 @@ impl Value {
                     if fields.last().is_some_and(|(last, _)| **last >= *name) {
                         return Err(rows.refusal_at(at, "map keys in ascending order"));
                     }
-                    fields.push((Arc::from(name), Self::record(rows, text, depth + 1)?));
+                    let name = names.name(depth, fields.len(), name);
+                    fields.push((name, Self::record(rows, text, depth + 1, names)?));
                 }
                 Self::Object(Object::sorted(fields))
             }
@@ -405,7 +416,7 @@ impl Value {
     }
 
     /// An object's fields: a count, then each name, strictly ascending, and its value.
-    fn fields(input: &mut Reader<'_>, depth: usize) -> Result<Object, Refusal> {
+    fn fields(input: &mut Reader<'_>, depth: usize, names: &mut Names) -> Result<Object, Refusal> {
         let count = input.count()?;
         let mut fields: Vec<(Arc<str>, Value)> = Vec::with_capacity(count);
         for _ in 0..count {
@@ -414,7 +425,8 @@ impl Value {
             if fields.last().is_some_and(|(last, _)| **last >= *name) {
                 return Err(input.refusal_at(at, "map keys in ascending order"));
             }
-            fields.push((Arc::from(name), Self::nested(input, depth)?));
+            let name = names.name(depth, fields.len(), name);
+            fields.push((name, Self::nested(input, depth, names)?));
         }
         Ok(Object::sorted(fields))
     }
@@ -560,4 +572,35 @@ fn index(token: &str) -> Option<usize> {
     (digits && !token.is_empty() && (token == "0" || !token.starts_with('0')))
         .then(|| token.parse().ok())
         .flatten()
+}
+
+/// The names of the last object a decode read at each depth: the next object there naming the
+/// same field at the same place shares the name rather than allocating it again, so a list of
+/// like objects holds each of its names once.
+#[derive(Default)]
+struct Names(Vec<Vec<Arc<str>>>);
+
+impl Names {
+    fn name(&mut self, depth: usize, at: usize, name: &str) -> Arc<str> {
+        if self.0.len() <= depth {
+            self.0.resize_with(depth + 1, Vec::new);
+        }
+        let Some(held) = self.0.get_mut(depth) else {
+            return Arc::from(name);
+        };
+        match held.get_mut(at) {
+            Some(last) if **last == *name => Arc::clone(last),
+            Some(last) => {
+                *last = Arc::from(name);
+                Arc::clone(last)
+            }
+            None => {
+                let fresh: Arc<str> = Arc::from(name);
+                if held.len() == at {
+                    held.push(Arc::clone(&fresh));
+                }
+                fresh
+            }
+        }
+    }
 }

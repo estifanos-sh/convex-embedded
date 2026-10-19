@@ -12791,7 +12791,12 @@ static void js_arena_free(JSRuntime *rt, void *ptr)
             list_add(&ar->free_link,
                      &rt->arena_state.free_arena_list[block_size_idx]);
         ar->n_used_blocks--;
-        if (unlikely(ar->n_used_blocks == 0)) {
+        /* convex-embedded: an emptied arena is kept while it is its size class's only arena with
+           room, so a run that frees every block it took does not release the class's arena and
+           map it again on the next run's first block */
+        if (unlikely(ar->n_used_blocks == 0) &&
+            (ar->free_link.prev != &rt->arena_state.free_arena_list[block_size_idx] ||
+             ar->free_link.next != &rt->arena_state.free_arena_list[block_size_idx])) {
             list_del(&ar->link);
             list_del(&ar->free_link);
             rt->mf.js_free(rt->malloc_state.opaque, ar);
@@ -12885,8 +12890,8 @@ static void *js_arena_calloc(JSRuntime *rt, size_t count, size_t size)
     return arena_calloc_large(rt, n);
 }
 
-/* free any arenas still mapped at runtime teardown (normally none: empty
-   arenas are released eagerly as their last block is freed) */
+/* free any arenas still mapped at runtime teardown: at most the one emptied arena each size
+   class keeps */
 static void js_arena_free_all(JSRuntime *rt)
 {
     JSArenaState *s = &rt->arena_state;

@@ -2,6 +2,7 @@
 //! the store and what the run staged, every write staged or refused, every effect it awaits
 //! recorded for the core to perform (`packages/embedded/src/device/context/port.ts`).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use binding::Failure;
@@ -103,7 +104,9 @@ enum Reply {
 /// A write's document as it arrived: each top-level field's name and its value's bytes, nothing
 /// built. A write that carries no object carries no fields, as Convex refuses a non-object.
 struct Document<'a> {
+    bytes: &'a [u8],
     fields: Vec<(&'a str, &'a [u8])>,
+    removed: bool,
 }
 
 impl<'a> Document<'a> {
@@ -123,7 +126,11 @@ impl<'a> Document<'a> {
         if read().is_err() {
             fields.clear();
         }
-        Self { fields }
+        Self {
+            bytes,
+            fields,
+            removed: false,
+        }
     }
 
     fn has(&self, name: &str) -> bool {
@@ -136,10 +143,15 @@ impl<'a> Document<'a> {
 
     fn remove(&mut self, name: &str) -> Option<&'a [u8]> {
         let at = self.fields.iter().position(|(held, _)| *held == name)?;
+        self.removed = true;
         Some(self.fields.remove(at).1)
     }
 
-    fn encode(&self) -> Vec<u8> {
+    /// The document's encoding: the bytes it arrived as while it holds every field they do.
+    fn encode(&self) -> Cow<'a, [u8]> {
+        if !self.removed && !self.fields.is_empty() {
+            return Cow::Borrowed(self.bytes);
+        }
         let mut out = Writer::new();
         out.byte(Tag::OBJECT);
         out.count(self.fields.len());
@@ -147,7 +159,7 @@ impl<'a> Document<'a> {
             out.str(name);
             out.raw(value);
         }
-        out.finish()
+        Cow::Owned(out.finish())
     }
 }
 

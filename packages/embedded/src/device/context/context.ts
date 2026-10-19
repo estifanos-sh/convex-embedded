@@ -75,7 +75,7 @@ export class Context {
       async (reference, args) =>
         await nestedCall(port, { kind, ...address(reference), args: argsOf(args) });
     this.parts = {
-      reader: new Database(port),
+      reader: new Database(port, false, () => this.disclosing),
       writer: new Writer(port, commitTs),
       storage: new Storage(port),
       storageWriter: new StorageWriter(port),
@@ -99,8 +99,12 @@ export class Context {
     };
   }
 
-  /** Begins a run of `registered`: a query's rows disclose the fields its handler reads. */
+  /**
+   * Begins a run of `registered`, ending the last one's disclosure: a query's rows disclose the
+   * fields its handler reads.
+   */
   begin(registered: Registered): void {
+    this.disclosing?.close();
     this.disclosing = undefined;
     if (registered.kind !== "query") return;
     this.declared ??= Disclosing.declared(this.port);
@@ -115,10 +119,7 @@ export class Context {
     const auth = { getUserIdentity: parts.getUserIdentity };
     if (kind === "query") {
       return {
-        db:
-          this.disclosing === undefined
-            ? parts.reader.surface()
-            : new Database(this.port, false, this.disclosing).surface(),
+        db: parts.reader.surface(),
         auth,
         storage: parts.storage.surface(),
         meta,

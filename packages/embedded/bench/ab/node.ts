@@ -165,7 +165,6 @@ export class NodeAb {
       stop: async () => {
         const crossed = await device.count(false);
         const measured = {
-          ...(native === undefined ? {} : { "native peak B": native.read().peak }),
           "main B": main.read() - from.main,
           "worker B": (await device.allocations()) - from.worker,
           ...(native === undefined ? {} : { "native B": native.read().allocated - from.native }),
@@ -256,8 +255,9 @@ async function main(): Promise<void> {
   if (theirs !== undefined && other !== undefined) await theirs.verify(other);
   const ourHeap = counting ? HeapCounter.open(addon) : undefined;
   const theirHeap = counting && other !== undefined ? HeapCounter.open(other) : undefined;
-  const ourCounter = ours.counter(main, ourHeap);
-  const theirCounter = theirs?.counter(main, theirHeap);
+  const ourCounter = peaked(ours.counter(main, ourHeap), ourHeap);
+  const theirCounter =
+    theirs === undefined ? undefined : peaked(theirs.counter(main, theirHeap), theirHeap);
   const rows: Paired[] = [];
   try {
     const meter = { now: () => performance.now(), thread: () => MainThread.open(), ...heap() };
@@ -305,8 +305,8 @@ async function main(): Promise<void> {
                   };
                 },
               },
-              inProcess(main, theirHeap),
-              inProcess(main, ourHeap),
+              peaked(inProcess(main, theirHeap), theirHeap),
+              peaked(inProcess(main, ourHeap), ourHeap),
             ),
           ];
     for (const test of cases) {
@@ -333,6 +333,24 @@ async function main(): Promise<void> {
 }
 
 /** `test` with each side counted by its build's counter. */
+/**
+ * `counter` with its addon's high-water above the bytes live as each counted half starts: the
+ * most the half's operations held at once beside what was already live, which `Pairs` keeps the
+ * greatest of rather than dividing over the operations.
+ */
+function peaked(counter: Counter, native: HeapCounter | undefined): Counter {
+  if (native === undefined) return counter;
+  let live = 0;
+  return {
+    start: async () => {
+      native.start();
+      live = native.read().live;
+      await counter.start();
+    },
+    stop: async () => ({ ...(await counter.stop()), "native peak B": native.read().peak - live }),
+  };
+}
+
 function counted(test: Case<Host>, a: Counter, b: Counter): Case<Host> {
   return {
     ...test,
