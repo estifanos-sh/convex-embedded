@@ -19,6 +19,7 @@ protocols, and tool configuration keep their native spelling.
 - Receivers are one-word nouns and compose as `noun.noun.verb` (`watch.open`, `query.run`,
   `store.field.read`). Shared runtime state is built once (`Core`) and handed to receivers
   whole, never as a bag of callbacks.
+- `ensure` throws the closed owner's error before a call proceeds (`loop.ensure`); it answers nothing.
 - Derivable state is a getter on the object that owns it (`change.empty`); there are no `is*`
   functions.
 - A decoder takes untrusted input and returns the typed value or `undefined`; a wire decoder

@@ -519,10 +519,10 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
     val (pending, gone) = synchronized(this) {
       if (reason != null) return
       reason = text
-      val ended = opened to waiting
+      val settled = opened to waiting
       opened = null
       waiting = null
-      ended
+      settled
     }
     pending?.reject(NativeStoreException(text))
     gone?.resolve(text)

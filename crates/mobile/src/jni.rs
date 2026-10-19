@@ -73,8 +73,9 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
             let default_identity_key =
                 java_string(env, &default_identity_key, "defaultIdentityKey")?;
             let handle = open_path(path, selector_key, default_identity_key)?;
-            jlong::try_from(handle)
-                .map_err(|_| BridgeError::Closed("mobile store handle space exhausted".to_owned()))
+            jlong::try_from(handle).map_err(|_| {
+                BridgeError::Protocol("mobile store handle space exhausted".to_owned())
+            })
         })();
         opened.map_err(|error| error.marker())
     })

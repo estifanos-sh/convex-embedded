@@ -98,9 +98,7 @@ export class SocketTransport implements RemoteTransportHost {
           gone: (reason) => {
             if (!live()) return;
             this.socket = undefined;
-            try {
-              line?.close();
-            } catch {}
+            if (line !== undefined) this.release(line);
             this.abort(new EmbeddedError("EMBEDDED_REPLICATION", reason));
             if (this.pending !== undefined)
               this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));
@@ -168,9 +166,12 @@ export class SocketTransport implements RemoteTransportHost {
     this.socket = undefined;
     this.pending?.(error);
     this.abort(error);
-    if (held === undefined) return;
+    if (held !== undefined) this.release(held.line, code, reason);
+  }
+
+  private release(line: Line, code?: number, reason?: string): void {
     try {
-      held.line.close(code, reason);
+      line.close(code, reason);
     } catch {}
   }
 }

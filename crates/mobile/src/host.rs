@@ -303,7 +303,7 @@ pub(crate) fn open(
     let host = Arc::new(StoreHost::open(path, selector_key, identity_key)?);
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     if handle == 0 {
-        return Err(BridgeError::Host(
+        return Err(BridgeError::Protocol(
             "mobile store handle space exhausted".to_owned(),
         ));
     }

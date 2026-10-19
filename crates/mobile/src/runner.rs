@@ -59,6 +59,7 @@ pub(crate) struct Runner {
     state: State,
     inputs: Vec<u8>,
     native: Option<CoreInput>,
+    backlog: VecDeque<Event>,
     giving: Option<Settled<()>>,
     queued: VecDeque<Vec<u8>>,
     asking: Option<Settled<Option<Vec<u8>>>>,
@@ -74,6 +75,7 @@ impl Runner {
             state: State::Open,
             inputs: Vec::new(),
             native: None,
+            backlog: VecDeque::new(),
             giving: None,
             queued: VecDeque::new(),
             asking: None,
@@ -106,25 +108,28 @@ impl Runner {
     }
 
     fn iterate(&mut self, busy: bool) -> Flow {
-        let event = match self.events.try_recv() {
-            Ok(event) => Some(event),
-            Err(TryRecvError::Disconnected) => return Flow::Ended,
-            Err(TryRecvError::Empty) if busy => None,
-            Err(TryRecvError::Empty) => match self.events.recv() {
-                Ok(event) => Some(event),
-                Err(_) => return Flow::Ended,
-            },
-        };
-        if let Some(event) = event {
-            self.receive(event);
-        }
-        // Only an input needs a turn; every call, chunk and reader queued ahead of it is answered
-        // first, so a read never waits behind a unit of maintenance it did not cause.
-        while !self.ready() {
+        if self.backlog.is_empty() {
             match self.events.try_recv() {
-                Ok(event) => self.receive(event),
-                Err(_) => break,
+                Ok(event) => self.backlog.push_back(event),
+                Err(TryRecvError::Disconnected) => return Flow::Ended,
+                Err(TryRecvError::Empty) if busy => {}
+                Err(TryRecvError::Empty) => match self.events.recv() {
+                    Ok(event) => self.backlog.push_back(event),
+                    Err(_) => return Flow::Ended,
+                },
             }
+            while let Ok(event) = self.events.try_recv() {
+                self.backlog.push_back(event);
+            }
+        }
+        // The events queued when this pass began are answered before its turn, so a read never
+        // waits behind maintenance it did not cause; later arrivals wait for the next pass, so a
+        // steady stream of reads cannot starve the turn.
+        while !self.ready() {
+            let Some(event) = self.backlog.pop_front() else {
+                break;
+            };
+            self.receive(event);
         }
         let busy = self.turn();
         if self.finish() {
@@ -326,7 +331,10 @@ impl Runner {
             if let Some(asking) = self.asking.take() {
                 asking.send(Ok(None));
             }
-            let closed = self.core.close(self.clock.last).map_err(Failure::from);
+            let closed = match catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last))) {
+                Ok(closed) => closed.map_err(Failure::from),
+                Err(_) => Err(panicked()),
+            };
             answer.send(closed.and(result));
         }
         true
