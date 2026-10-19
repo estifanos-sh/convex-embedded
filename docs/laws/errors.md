@@ -63,7 +63,8 @@ A failure crosses the core's wire as a record, never as text a host parses: `Fai
 code (an application's own error has none), the `refusal`, the words, the application error's
 `name`, and the `ConvexError` `data` (data without a code is a `ConvexError`); a host's failed
 effect is a `HostFailure` of a `kind` (`network`, `refused`, `cancelled`, `provider`) and its
-words. A native call that answers no record (open, close, delete) hands its host the same record
+words. A refusal of a handler's port call reaches the handler as an `Error` carrying its `code` and
+`refusal` as properties, which a throw that lets it through keeps; no text marks it. A native call that answers no record (open, close, delete) hands its host the same record
 as one JSON object of code, refusal and message. `EMBEDDED_RUNTIME` is the code of every failure
 of the device-local runtime itself, a tab running another version of the application among them:
 `EMBEDDED_PROTOCOL_MISMATCH` names only a device's wire contract against a deployment's.

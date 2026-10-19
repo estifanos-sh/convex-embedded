@@ -1390,10 +1390,8 @@ fn pending(answer: &binding::CoreAnswer) -> bool {
 fn answer_of(done: Done) -> binding::CoreAnswer {
     match done {
         Done::Returned(value) => binding::CoreAnswer::Returned { value },
-        Done::Threw(failure) => binding::CoreAnswer::Threw { failure },
-        Done::Failed(message) => binding::CoreAnswer::Failed {
-            failure: crate::handlers::marked(&message),
-        },
+        Done::Threw(failure) => binding::CoreAnswer::Threw { failure: *failure },
+        Done::Failed(failure) => binding::CoreAnswer::Failed { failure: *failure },
         Done::Rejected {
             mutation_id,
             error,

@@ -47,4 +47,5 @@ fun ClientException.toError() = when (this) {
     is ClientException.ConvexException -> ConvexError.from(this)
     is ClientException.InternalException -> InternalError.from(this)
     is ClientException.ServerException -> ServerError.from(this)
+    is ClientException.EmbeddedException -> ServerError(msg, this)
 }

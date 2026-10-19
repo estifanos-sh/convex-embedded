@@ -367,6 +367,8 @@ fn complete(harness: &mut Harness, effect: Effect, answer: Result<&[u8], &str>) 
         now,
         effect,
         answer.map_err(|message| script::Rejected {
+            code: None,
+            refusal: None,
             message,
             data: None,
         }),

@@ -384,7 +384,9 @@ pub unsafe extern "C" fn cem_transfer_append(
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
         Err(_) => CemBuffer::from_vec(
-            b"[convex-embedded:EMBEDDED_INVARIANT] mobile append panicked".to_vec(),
+            binding::Failure::coded("EMBEDDED_INVARIANT", "mobile append panicked")
+                .bridge()
+                .into_bytes(),
         ),
     }
 }
@@ -424,7 +426,9 @@ fn ffi_result<T>(
             write_error(
                 error,
                 CemBuffer::from_vec(
-                    b"[convex-embedded:EMBEDDED_INVARIANT] mobile FFI call panicked".to_vec(),
+                    binding::Failure::coded("EMBEDDED_INVARIANT", "mobile FFI call panicked")
+                        .bridge()
+                        .into_bytes(),
                 ),
             );
             None

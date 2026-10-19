@@ -379,7 +379,9 @@ fn bridge<'local, T: Default>(
         let message = match catch_unwind(AssertUnwindSafe(|| body(env))) {
             Ok(Ok(value)) => return Ok(value),
             Ok(Err(message)) => message,
-            Err(_) => format!("[convex-embedded:EMBEDDED_INVARIANT] mobile {what} panicked"),
+            Err(_) => {
+                Failure::coded("EMBEDDED_INVARIANT", format!("mobile {what} panicked")).bridge()
+            }
         };
         throw(env, &message);
         Ok(T::default())

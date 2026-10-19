@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+use binding::Failure;
 use rustc_hash::FxHashMap;
 use script::RunId;
 use storage::push::Checkpoint;
@@ -106,11 +107,7 @@ pub(crate) struct Search {
 /// How a run ended.
 pub(crate) enum Finished {
     Returned(Vec<u8>),
-    Threw {
-        name: String,
-        message: String,
-        data: Option<Vec<u8>>,
-    },
+    Threw(Box<Failure>),
     Exceeded(String),
 }
 

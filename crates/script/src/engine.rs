@@ -501,16 +501,7 @@ impl Engine {
                     error(ctx, "the effect answered bytes that are not a value"),
                 ),
             },
-            Err(rejected) => {
-                let value = error(ctx, rejected.message);
-                if let Some(data) = rejected.data {
-                    if let Ok(data) = state.builder.build(ctx, data, state.placeholder) {
-                        // SAFETY: the error is a live object of `ctx`; `define` takes the data.
-                        unsafe { define(ctx, value, c"data", data) };
-                    }
-                }
-                (reject, value)
-            }
+            Err(rejected) => (reject, refused(ctx, &rejected)),
         };
         let _bound = Bound::new(ctx, port);
         // SAFETY: the resolving functions are the ones `JS_NewPromiseCapability` answered for
@@ -772,6 +763,8 @@ impl Engine {
                 Some(message) => port.finish(
                     run,
                     Outcome::Threw(Thrown {
+                        code: None,
+                        refusal: None,
                         name: "",
                         message,
                         stack: "",
@@ -788,6 +781,8 @@ impl Engine {
             port.finish(
                 run,
                 Outcome::Threw(Thrown {
+                    code: None,
+                    refusal: None,
                     name: "Error",
                     message,
                     stack: "",
@@ -831,6 +826,8 @@ impl Engine {
                 Some(message) => port.finish(
                     run,
                     Outcome::Threw(Thrown {
+                        code: None,
+                        refusal: None,
                         name: "Error",
                         message,
                         stack: "",
@@ -909,6 +906,10 @@ impl Engine {
         } else {
             None
         };
+        let code = error
+            .then(|| text(c"code"))
+            .filter(|code| code.str().starts_with("EMBEDDED_"));
+        let refusal = code.as_ref().map(|_| text(c"refusal"));
         // SAFETY: `thrown` is owned here.
         unsafe { sys::JS_FreeValue(ctx, thrown) };
         let data = data.and_then(|(encoder, written)| written.is_ok().then_some(encoder));
@@ -916,6 +917,11 @@ impl Engine {
             port.finish(
                 run,
                 Outcome::Threw(Thrown {
+                    code: code.as_ref().map(Text::str),
+                    refusal: refusal
+                        .as_ref()
+                        .map(Text::str)
+                        .filter(|refusal| !refusal.is_empty()),
                     name: name.str(),
                     message: described.as_deref().unwrap_or_else(|| message.str()),
                     stack: stack.str(),
@@ -1209,7 +1215,7 @@ fn encode(ctx: *mut JSContext, value: JSValue) -> (Encoder, Result<(), Unencodab
     (encoder, written)
 }
 
-/// A new `Error` of `message`, as a port refusal reaches the handler.
+/// A new `Error` of `message`.
 fn error(ctx: *mut JSContext, message: &str) -> JSValue {
     // SAFETY: the context is live; the message string is handed to the error's define.
     unsafe {
@@ -1218,6 +1224,29 @@ fn error(ctx: *mut JSContext, message: &str) -> JSValue {
         define(ctx, error, c"message", text);
         error
     }
+}
+
+/// A new `Error` of what the port refused with: its message, `code` and `refusal`, and the
+/// `data` of a `ConvexError`.
+fn refused(ctx: *mut JSContext, rejected: &Rejected<'_>) -> JSValue {
+    let value = error(ctx, rejected.message);
+    for (name, text) in [(c"code", rejected.code), (c"refusal", rejected.refusal)] {
+        if let Some(text) = text {
+            // SAFETY: the error is a live object of `ctx`; `define` takes the string.
+            unsafe {
+                let text = sys::JS_NewStringLen(ctx, text.as_ptr().cast(), text.len());
+                define(ctx, value, name, text);
+            }
+        }
+    }
+    if let Some(data) = rejected.data {
+        let state = state(ctx);
+        if let Ok(data) = state.builder.build(ctx, data, state.placeholder) {
+            // SAFETY: the error is a live object of `ctx`; `define` takes the data.
+            unsafe { define(ctx, value, c"data", data) };
+        }
+    }
+    value
 }
 
 fn throw(ctx: *mut JSContext, message: &str) -> JSValue {
@@ -1340,7 +1369,7 @@ fn call(ctx: *mut JSContext, count: c_int, values: *mut JSValue, verb: Verb) -> 
                 error(ctx, "the port answered bytes that are not a value"),
             ),
         },
-        Err(message) => (true, error(ctx, message)),
+        Err(rejected) => (true, refused(ctx, &rejected)),
     };
     state.encoder = encoder;
     if verb == Verb::Sync {
@@ -1443,14 +1472,14 @@ unsafe extern "C" fn effect(
             });
             promise
         }
-        Err(message) => {
+        Err(rejected) => {
             // SAFETY: the promise and its functions were made above and are freed once.
             unsafe {
                 sys::JS_FreeValue(ctx, promise);
                 sys::JS_FreeValue(ctx, funcs[0]);
                 sys::JS_FreeValue(ctx, funcs[1]);
+                sys::JS_Throw(ctx, refused(ctx, &rejected))
             }
-            throw(ctx, message)
         }
     }
 }

@@ -37,19 +37,24 @@ pub struct Run<'a> {
     pub now: Now,
 }
 
-/// What an effect the host performed is rejected with: the message of the `Error` the awaiting
-/// handler receives, and the data of a `ConvexError` as a value's encoding, which the `Error`
-/// carries as its `data`.
+/// What a port call or an effect is refused with: the `Error` the awaiting handler receives, its
+/// message, the lexicon `code` and the `refusal` it names as properties of the same names, and the
+/// data of a `ConvexError` as a value's encoding, which the `Error` carries as its `data`.
 #[derive(Clone, Copy, Debug)]
 pub struct Rejected<'a> {
+    pub code: Option<&'a str>,
+    pub refusal: Option<&'a str>,
     pub message: &'a str,
     pub data: Option<&'a [u8]>,
 }
 
 /// What a handler threw: the thrown value's `name`, `message` and `stack` as strings (empty when
-/// it holds none), and its `data` as a value's encoding when it carries one (a `ConvexError`).
+/// it holds none), its `data` as a value's encoding when it carries one (a `ConvexError`), and the
+/// lexicon `code` and `refusal` of a port refusal it let through.
 #[derive(Clone, Copy, Debug)]
 pub struct Thrown<'a> {
+    pub code: Option<&'a str>,
+    pub refusal: Option<&'a str>,
     pub name: &'a str,
     pub message: &'a str,
     pub stack: &'a str,
@@ -67,9 +72,8 @@ pub enum Outcome<'a> {
     Exceeded(&'a str),
 }
 
-/// What a port call answers: a value's encoding, or the message of the `Error` the handler's
-/// call throws.
-pub type Answer<'a> = Result<&'a [u8], &'a str>;
+/// What a port call answers: a value's encoding, or the `Error` the handler's call throws.
+pub type Answer<'a> = Result<&'a [u8], Rejected<'a>>;
 
 /// The core's half of the handler port, which the engine calls while a handler runs: `read`
 /// answers synchronously from the run's version, `write` stages, `effect` hands the core work
@@ -78,6 +82,6 @@ pub type Answer<'a> = Result<&'a [u8], &'a str>;
 pub trait Port {
     fn read(&mut self, op: u32, args: &[u8]) -> Answer<'_>;
     fn write(&mut self, op: u32, args: &[u8]) -> Answer<'_>;
-    fn effect(&mut self, op: u32, args: &[u8], effect: Effect) -> Result<(), &str>;
+    fn effect(&mut self, op: u32, args: &[u8], effect: Effect) -> Result<(), Rejected<'_>>;
     fn finish(&mut self, run: RunId, outcome: Outcome<'_>);
 }

@@ -1,6 +1,7 @@
 # Names doc comments spell as prose, beside clippy's own list.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
-# `binding::Failure` is the one error of the binding and holds a ConvexError's data inline.
+# `binding::Failure` is the one error of a host call, which crosses once per call, not per row; the
+# per-operation `Result`s of a run carry it boxed (`handlers::Fault`).
 large-error-threshold = 160
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "only host adapters sample time; the core reads its supplied value::Time" },

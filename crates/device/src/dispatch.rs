@@ -11,7 +11,7 @@ use value::{Time, Value};
 
 use crate::calls::{Calls, Ready};
 use crate::handlers::{
-    marked, Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
+    Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
 };
 use crate::schedule::Outcome;
 use crate::watches::Lens;
@@ -66,7 +66,7 @@ fn options_of(
 fn answer_of(done: Done) -> CoreAnswer {
     match done {
         Done::Returned(value) => CoreAnswer::Returned { value },
-        Done::Threw(failure) => CoreAnswer::Threw { failure },
+        Done::Threw(failure) => CoreAnswer::Threw { failure: *failure },
         Done::Rejected {
             mutation_id,
             error,
@@ -76,9 +76,7 @@ fn answer_of(done: Done) -> CoreAnswer {
             error,
             data,
         },
-        Done::Failed(message) => CoreAnswer::Failed {
-            failure: marked(&message),
-        },
+        Done::Failed(failure) => CoreAnswer::Failed { failure: *failure },
     }
 }
 
@@ -89,7 +87,7 @@ fn uncaught(done: &Done) -> String {
             Some(name) => format!("Uncaught {name}: {}", failure.message),
             None => format!("Uncaught Error: {}", failure.message),
         },
-        Done::Failed(message) => format!("Uncaught Error: {message}"),
+        Done::Failed(failure) => format!("Uncaught Error: {}", failure.message),
         Done::Rejected { mutation_id, .. } => {
             format!("Uncaught Error: mutation {mutation_id} was settled without being applied")
         }
@@ -214,9 +212,10 @@ impl Core {
         };
         let answer = match (reply, failure) {
             (Some(reply), None) => Ok(fetch_reply(reply)),
-            (_, failure) => Err(failure
-                .map_or_else(|| "fetch failed".to_owned(), |failure| failure.message)
-                .into()),
+            (_, failure) => Err(Box::new(binding::Failure::plain(
+                failure.map_or_else(|| "fetch failed".to_owned(), |failure| failure.message),
+            ))
+            .into()),
         };
         let Some(handlers) = self.handlers.as_mut() else {
             return;

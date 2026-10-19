@@ -9,7 +9,7 @@ use storage::{IdMappingContent, StorageError};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::ids;
-use super::session::{fault, invalid, system, text, typed, unsupported, Session};
+use super::session::{fault, invalid, system, text, typed, unsupported, Fault, Session};
 
 pub(super) const CREATE: &str = "_component/embedded/rev:create";
 pub(super) const RETAIN: &str = "_component/embedded/rev:retain";
@@ -67,7 +67,7 @@ fn pointer<'v>(value: &'v Value, path: &str) -> Option<&'v Value> {
 impl Session<'_, '_> {
     /// Decorates the arguments of a component `rev` mutation a replicated mutation calls: the
     /// revision's content address, and with a replay the checkpoint that names it.
-    pub(super) fn revision_args(&mut self, name: &str, args: &mut Value) -> Result<(), String> {
+    pub(super) fn revision_args(&mut self, name: &str, args: &mut Value) -> Result<(), Fault> {
         let operation = match name {
             CREATE => "create",
             RETAIN => "retain",
@@ -117,7 +117,7 @@ impl Session<'_, '_> {
     }
 
     /// The port's `revision` operation, the steps of a restore the shim runs between calls.
-    pub(super) fn revision(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn revision(&mut self, argument: &Value) -> Result<Value, Fault> {
         match text(argument, "step") {
             // The revision a restore targets was read: when it differs from the row it overwrites,
             // the row is retained first, and the retain is the call the shim runs next; when it
@@ -193,7 +193,7 @@ impl Session<'_, '_> {
     }
 
     /// The row as the transaction sees it now: its value, or its absence.
-    fn revision_current(&mut self, table: &str, row_id: &str) -> Result<Row, String> {
+    fn revision_current(&mut self, table: &str, row_id: &str) -> Result<Row, Fault> {
         let mut named = Object::new();
         named.insert("id", Value::String(row_id.to_owned()));
         let found = self.get(&Value::Object(named))?;
@@ -216,7 +216,7 @@ impl Session<'_, '_> {
 
     /// The revision's content address: its row and each id in its values named by lineage id, so
     /// one state of one row has one id on the device and the deployment alike.
-    fn revision_address(&self, row: &Row) -> Result<String, String> {
+    fn revision_address(&self, row: &Row) -> Result<String, Fault> {
         let mut value = row.value.clone();
         if let Some(value) = &mut value {
             if let Some(walk) = self.table_walk(&row.table) {
@@ -253,7 +253,7 @@ impl Session<'_, '_> {
     }
 
     /// The revision with each id its table's validator types mapped to this replica's local one.
-    fn revision_local(&self, revision: Value) -> Result<Value, String> {
+    fn revision_local(&self, revision: Value) -> Result<Value, Fault> {
         let table = text(&revision, "table").unwrap_or("").to_owned();
         let (Some(Value::Object(_)), Some(walk)) = (revision.get("value"), self.table_walk(&table))
         else {

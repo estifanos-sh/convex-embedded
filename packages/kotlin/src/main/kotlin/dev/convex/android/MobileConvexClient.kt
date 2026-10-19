@@ -51,7 +51,7 @@ class MobileConvexClient(
         val opened = try {
             Device.open(store.path, store.application, deployment)
         } catch (error: StoreFailure) {
-            throw ClientException.InternalException(error.message ?: "the store failed to open")
+            throw internal(error.failure)
         }
         webSocketStateSubscriber?.let { subscriber ->
             opened.replication?.onConnection = {
@@ -124,7 +124,7 @@ class MobileConvexClient(
         try {
             withContext(device.host) { device.flush() }
         } catch (error: StoreFailure) {
-            throw ClientException.InternalException(error.message ?: "the store failed to flush")
+            throw internal(error.failure)
         }
     }
 
@@ -169,20 +169,16 @@ class MobileConvexClient(
     /** A call names a function the pack registers, of the kind it is made as, which is public. */
     private fun requireCallable(device: Device, name: String, kind: CallKind) {
         val described = device.described(name)
-            ?: throw ClientException.ServerException(typed("EMBEDDED_INVALID_ARGUMENT", "not a registered function: $name"))
+            ?: throw coded("EMBEDDED_INVALID_ARGUMENT", "not a registered function: $name")
         val expected = kind.name.lowercase()
         if (described.kind != expected) {
-            throw ClientException.ServerException(typed("EMBEDDED_INVALID_ARGUMENT", "$name is not a $expected"))
+            throw coded("EMBEDDED_INVALID_ARGUMENT", "$name is not a $expected")
         }
         if (described.internal) {
-            throw ClientException.ServerException(
-                typed("EMBEDDED_INVALID_ARGUMENT", "$name is internal and cannot be called from the public client."),
-            )
+            throw coded("EMBEDDED_INVALID_ARGUMENT", "$name is internal and cannot be called from the public client.")
         }
         if (kind == CallKind.Action && !described.local) {
-            throw ClientException.ServerException(
-                typed("EMBEDDED_UNSUPPORTED", "$name is an action of the deployment, which this client does not yet run."),
-            )
+            throw coded("EMBEDDED_UNSUPPORTED", "$name is an action of the deployment, which this client does not yet run.")
         }
     }
 
@@ -209,7 +205,7 @@ class MobileConvexClient(
     private sealed interface Held {
         data class Data(val json: String) : Held
 
-        data class Error(val message: String, val data: String?) : Held
+        data class Error(val message: String, val data: String?, val code: String? = null, val refusal: String? = null) : Held
     }
 
     private companion object {
@@ -228,14 +224,16 @@ class MobileConvexClient(
             return ConvexJson.json(value).toString()
         }
 
-        fun typed(code: String, message: String): String = "[convex-embedded:$code] $message"
+        /** The exception for `message` under `code`: the typed one a coded failure is, plain for none. */
+        fun coded(code: String, message: String, refusal: String? = null): ClientException =
+            ClientException.EmbeddedException(message, code, refusal)
 
-        /** A failure as the message an application reads: its code before its words. */
-        fun text(failure: Failure): String = failure.code?.let { typed(it, failure.message) } ?: failure.message
+        /** A failure as the message the official SDK's exceptions carry: its words alone, as the deployment's own error message reads. */
+        fun text(failure: Failure): String = failure.message
 
         /** What a handler threw: a `ConvexError`'s data, or a typed error's message. */
         fun failed(failure: Failure): Held {
-            val data = failure.data ?: return Held.Error(text(failure), null)
+            val data = failure.data ?: return Held.Error(text(failure), null, failure.code, failure.refusal)
             val json = ConvexJson.json(data)
             return Held.Error((json as? JsonPrimitive)?.takeIf { it.isString }?.content ?: json.toString(), json.toString())
         }
@@ -246,29 +244,32 @@ class MobileConvexClient(
                 is CoreAnswer.Threw -> throw exception(failed(answer.failure))
                 is CoreAnswer.Rejected ->
                     throw answer.data?.let { ClientException.ConvexException(ConvexJson.json(it).toString()) }
-                        ?: ClientException.ServerException(
-                            typed("EMBEDDED_REJECTED", answer.error ?: "the mutation ${answer.mutationId} was rejected"),
-                        )
+                        ?: coded("EMBEDDED_REJECTED", answer.error ?: "the mutation ${answer.mutationId} was rejected")
                 is CoreAnswer.Left ->
-                    throw ClientException.ServerException(
-                        typed("EMBEDDED_RUNTIME", "The store moved to another identity partition while this work ran; it was not applied."),
-                    )
-                else -> throw ClientException.InternalException(typed("EMBEDDED_INVARIANT", "the core answered another call"))
+                    throw coded("EMBEDDED_RUNTIME", "The store moved to another identity partition while this work ran; it was not applied.")
+                else -> throw coded("EMBEDDED_INVARIANT", "the core answered another call")
             }
 
         fun exception(held: Held): ClientException =
             when (held) {
                 is Held.Error ->
-                    if (held.data != null) ClientException.ConvexException(held.data) else ClientException.ServerException(held.message)
+                    when {
+                        held.data != null -> ClientException.ConvexException(held.data)
+                        held.code != null -> coded(held.code, held.message, held.refusal)
+                        else -> ClientException.ServerException(held.message)
+                    }
                 is Held.Data -> ClientException.InternalException("a thrown call held data")
             }
+
+        fun internal(failure: Failure): ClientException =
+            failure.code?.let { coded(it, failure.message, failure.refusal) } ?: ClientException.InternalException(failure.message)
 
         fun failure(error: Exception): ClientException =
             when (error) {
                 is ClientException -> error
-                is StoreFailure -> ClientException.InternalException(text(error.failure))
-                is WireFailure -> ClientException.InternalException(text(error.failure))
-                is WireException -> ClientException.ServerException(typed("EMBEDDED_INVALID_ARGUMENT", error.message ?: "invalid value"))
+                is StoreFailure -> internal(error.failure)
+                is WireFailure -> internal(error.failure)
+                is WireException -> coded("EMBEDDED_INVALID_ARGUMENT", error.message ?: "invalid value")
                 else -> ClientException.InternalException(error.message ?: error.javaClass.simpleName)
             }
     }

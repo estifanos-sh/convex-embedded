@@ -164,6 +164,7 @@ export interface SerializedError {
 export function deserializeError(error: SerializedError): Error {
   if (error.convex !== undefined) {
     const out = new ConvexError(error.data ?? null);
+    out.message = error.message;
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
   }

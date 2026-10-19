@@ -38,8 +38,7 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
-pub(crate) use self::session::marked;
-use self::session::{fault, typed, unmark, unsupported, Env, Requested, Session};
+use self::session::{fault, typed, unsupported, Env, Fault, Requested, Session};
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
 
@@ -115,7 +114,7 @@ impl Reads {
 pub(crate) enum Done {
     Returned(Vec<u8>),
     /// What the handler threw.
-    Threw(Failure),
+    Threw(Fault),
     /// The call was a replay the store settled without applying it.
     Rejected {
         mutation_id: String,
@@ -123,7 +122,7 @@ pub(crate) enum Done {
         data: Option<Value>,
     },
     /// A refusal in the lexicon's words, as [`fault`] marks it.
-    Failed(String),
+    Failed(Fault),
 }
 
 pub(crate) struct Ran {
@@ -147,8 +146,8 @@ impl Ran {
         }
     }
 
-    fn failed(message: String) -> Self {
-        Self::done(Done::Failed(message))
+    fn failed(failure: Fault) -> Self {
+        Self::done(Done::Failed(failure))
     }
 
     /// A call made before the application's pack was installed.
@@ -248,21 +247,6 @@ fn prefix(entropy: &mut Entropy) -> u64 {
     ])
 }
 
-/// The failure a handler's throw is: an application's `ConvexError` by its data, one of the
-/// device's own by the code its message marks, else the application's plain error by its name.
-fn thrown(name: &str, message: &str, data: Option<&[u8]>) -> Failure {
-    if let Some(data) = data.and_then(|data| Value::decode(data).ok()) {
-        return Failure {
-            data: Some(data),
-            ..Failure::plain(message)
-        };
-    }
-    unmark(message).unwrap_or_else(|| Failure {
-        name: Some(if name.is_empty() { "Error" } else { name }.to_owned()),
-        ..Failure::plain(message)
-    })
-}
-
 /// A thrown failure in the shape the store records it, which the deployment's replay reads.
 fn record(failure: &Failure) -> String {
     let mut out = String::new();
@@ -295,7 +279,7 @@ fn record(failure: &Failure) -> String {
     out
 }
 
-fn exceeded(message: &str) -> String {
+fn exceeded(message: &str) -> Fault {
     typed(StorageError::Inadmissible(
         Refusal::LimitExceeded,
         message.to_owned(),
@@ -404,7 +388,7 @@ impl Handlers {
     }
 
     /// Refuses a call of the wrong kind, or of an internal function from outside.
-    fn callable(name: &str, function: &Function, call: &Call<'_>) -> Result<(), String> {
+    fn callable(name: &str, function: &Function, call: &Call<'_>) -> Result<(), Fault> {
         let local = function.placement == Placement::Local;
         let kind = |kind: Kind| match kind {
             Kind::Query => "query",
@@ -445,7 +429,7 @@ impl Handlers {
         store: &EmbeddedStore,
         function: &Function,
         call: &Call<'_>,
-    ) -> Result<(Value, Vec<u8>), String> {
+    ) -> Result<(Value, Vec<u8>), Fault> {
         let mut args = Value::decode(call.args).map_err(|_| {
             fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -618,7 +602,7 @@ impl Handlers {
         args: &Value,
         paths: &[String],
         placement: Placement,
-    ) -> Result<Started, String> {
+    ) -> Result<Started, Fault> {
         let device = placement == Placement::Local;
         let recorded = call.options.replay.is_some();
         let push = if device {
@@ -655,10 +639,10 @@ impl Handlers {
                     MutationStatus::Committed => {
                         Done::Returned(receipt.result.unwrap_or(Value::Null).encode())
                     }
-                    MutationStatus::Failed => Done::Threw(receipt.error.map_or_else(
+                    MutationStatus::Failed => Done::Threw(Box::new(receipt.error.map_or_else(
                         || Failure::plain(format!("mutation failed: {}", receipt.mutation_id)),
                         |recorded| unrecorded(&recorded),
-                    )),
+                    ))),
                     _ => Done::Rejected {
                         mutation_id: receipt.mutation_id,
                         error: receipt.error,
@@ -681,7 +665,7 @@ impl Handlers {
         kind: Kind,
         args: &[u8],
         (seed, time): ([u8; 16], f64),
-    ) -> Result<Vec<Requested>, String> {
+    ) -> Result<Vec<Requested>, Fault> {
         let Self {
             engine,
             registry,
@@ -720,12 +704,7 @@ impl Handlers {
         let reads = reads_of(&state);
         let done = match state.finished.take() {
             Some(Finished::Returned(bytes)) => self.returned(name, bytes, false),
-            Some(Finished::Threw {
-                name,
-                message,
-                data,
-                ..
-            }) => Done::Threw(thrown(&name, &message, data.as_deref())),
+            Some(Finished::Threw(failure)) => Done::Threw(failure),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
             None => Done::Failed(fault(
                 "EMBEDDED_INVARIANT",
@@ -800,13 +779,7 @@ impl Handlers {
         };
         let bytes = match finished {
             Some(Finished::Returned(bytes)) => bytes,
-            Some(Finished::Threw {
-                name,
-                message,
-                data,
-                ..
-            }) => {
-                let failed = thrown(&name, &message, data.as_deref());
+            Some(Finished::Threw(failed)) => {
                 failure(cx, Some(record(&failed)));
                 return Ran::done(Done::Threw(failed));
             }
@@ -917,18 +890,6 @@ fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
     value.get(name).and_then(Value::as_str)
 }
 
-/// The rejection of a recorded failure (`runtime/failure.ts`), which an action's handler is thrown:
-/// a `ConvexError`'s data travels beside the message.
-fn rejection_of(failure: Failure) -> Rejected {
-    match failure.data {
-        Some(data) => Rejected {
-            message: "ConvexError".to_owned(),
-            data: Some(data.encode()),
-        },
-        None => failure.message.into(),
-    }
-}
-
 /// The failure a store's [`record`] text holds.
 fn unrecorded(recorded: &str) -> Failure {
     let Ok(parsed) = serde_json::from_str::<serde_json::Value>(recorded) else {
@@ -953,17 +914,11 @@ fn unrecorded(recorded: &str) -> Failure {
 }
 
 /// What an effect the core performed is rejected with, as the handler awaiting it receives it.
-pub(crate) struct Rejected {
-    message: String,
-    data: Option<Vec<u8>>,
-}
+pub(crate) struct Rejected(Fault);
 
-impl From<String> for Rejected {
-    fn from(message: String) -> Self {
-        Self {
-            message,
-            data: None,
-        }
+impl From<Fault> for Rejected {
+    fn from(failure: Fault) -> Self {
+        Self(failure)
     }
 }
 
@@ -1067,8 +1022,8 @@ impl Handlers {
                 Performed::Sleeping => {}
                 Performed::Now(answer) => match self.resume(cx, run, request.effect, &answer) {
                     Ok(more) => queue.extend(more),
-                    Err(message) => {
-                        self.fail(run, message, out);
+                    Err(failure) => {
+                        self.fail(run, failure, out);
                         return;
                     }
                 },
@@ -1077,11 +1032,11 @@ impl Handlers {
     }
 
     /// Ends an action the engine could not carry on.
-    fn fail(&mut self, run: u64, message: String, out: &mut Advanced) {
+    fn fail(&mut self, run: u64, failure: Fault, out: &mut Advanced) {
         if let Some(active) = self.runs.remove(&run) {
             out.settled.push(Settled {
                 call: active.call,
-                ran: Ran::failed(message),
+                ran: Ran::failed(failure),
             });
         }
     }
@@ -1098,12 +1053,7 @@ impl Handlers {
             .map_or_else(String::new, |frame| frame.name.clone());
         let done = match active.state.finished.take() {
             Some(Finished::Returned(bytes)) => self.returned(&name, bytes, false),
-            Some(Finished::Threw {
-                name,
-                message,
-                data,
-                ..
-            }) => Done::Threw(thrown(&name, &message, data.as_deref())),
+            Some(Finished::Threw(failure)) => Done::Threw(failure),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
             None => Done::Failed(fault(
                 "EMBEDDED_INVARIANT",
@@ -1123,7 +1073,7 @@ impl Handlers {
         run: u64,
         effect: script::Effect,
         answer: &Result<Value, Rejected>,
-    ) -> Result<Vec<Requested>, String> {
+    ) -> Result<Vec<Requested>, Fault> {
         let Some(mut active) = self.runs.remove(&run) else {
             return Ok(Vec::new());
         };
@@ -1152,15 +1102,24 @@ impl Handlers {
                 let bytes = value.encode();
                 engine.complete(&mut session, now, effect, Ok(&bytes))
             }
-            Err(rejected) => engine.complete(
-                &mut session,
-                now,
-                effect,
-                Err(script::Rejected {
-                    message: &rejected.message,
-                    data: rejected.data.as_deref(),
-                }),
-            ),
+            Err(Rejected(failure)) => {
+                let data = failure.data.as_ref().map(Value::encode);
+                engine.complete(
+                    &mut session,
+                    now,
+                    effect,
+                    Err(script::Rejected {
+                        code: failure.code.as_deref(),
+                        refusal: failure.refusal.as_deref(),
+                        message: if data.is_some() {
+                            "ConvexError"
+                        } else {
+                            &failure.message
+                        },
+                        data: data.as_deref(),
+                    }),
+                )
+            }
         };
         completed.map_err(|error| fault("EMBEDDED_INVARIANT", &error.to_string()))?;
         session.close_streams()?;
@@ -1182,7 +1141,7 @@ impl Handlers {
             .retain(|(held, awaited, _)| !(*held == run && *awaited == effect));
         match self.resume(cx, run, script::Effect(effect), answer) {
             Ok(requests) => self.drive(cx, run, requests, &mut out),
-            Err(message) => self.fail(run, message, &mut out),
+            Err(failure) => self.fail(run, failure, &mut out),
         }
         out
     }
@@ -1201,7 +1160,7 @@ impl Handlers {
         for (run, effect) in due {
             match self.resume(cx, run, script::Effect(effect), &Ok(Value::Null)) {
                 Ok(requests) => self.drive(cx, run, requests, &mut out),
-                Err(message) => self.fail(run, message, &mut out),
+                Err(failure) => self.fail(run, failure, &mut out),
             }
         }
         out
@@ -1334,8 +1293,7 @@ impl Handlers {
         match ran.done {
             Done::Returned(bytes) => Value::decode(&bytes)
                 .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
-            Done::Threw(failure) => Err(rejection_of(failure)),
-            Done::Failed(message) => Err(message.into()),
+            Done::Threw(failure) | Done::Failed(failure) => Err(failure.into()),
             Done::Rejected { mutation_id, .. } => Err(fault(
                 "EMBEDDED_REJECTED",
                 &format!("mutation {mutation_id} was settled without being applied"),
@@ -1350,7 +1308,7 @@ impl Handlers {
         run: u64,
         argument: &Value,
         out: &mut Advanced,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fault> {
         let name = text(argument, "name").ok_or_else(|| {
             fault(
                 "EMBEDDED_UNSUPPORTED",
@@ -1422,7 +1380,7 @@ impl Handlers {
         cx: &mut Context<'_>,
         argument: &Value,
         out: &mut Advanced,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fault> {
         let id = text(argument, "id").unwrap_or("");
         cx.store
             .schedule()
@@ -1444,7 +1402,7 @@ impl Handlers {
         cx: &mut Context<'_>,
         argument: &Value,
         out: &mut Advanced,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fault> {
         let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -1494,7 +1452,7 @@ impl Handlers {
     }
 
     /// An action's `ctx.storage.get`: the file's bytes and type, or `null`.
-    fn get_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, String> {
+    fn get_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, Fault> {
         let named = text(argument, "storageId").unwrap_or("");
         let local = if ids::owner(named).is_some() {
             named.to_owned()

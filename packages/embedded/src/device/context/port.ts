@@ -110,47 +110,5 @@ export const Effect = {
   fileGet: 6,
 } as const;
 
-/** The code a core refusal carries in its message, as the error a handler catches exposes it. */
-function typed(error: unknown): unknown {
-  if (!(error instanceof Error)) return error;
-  const marked = /^\[convex-embedded:([A-Z_]+)(?::convex)?\]/.exec(error.message);
-  if (marked?.[1] !== undefined) Reflect.set(error, "code", marked[1]);
-  return error;
-}
-
 /** The port as the shim's receivers call it. */
-export class Port {
-  constructor(private readonly engine: EnginePort) {}
-
-  async read(op: number, argument: unknown): Promise<unknown> {
-    try {
-      return await this.engine.read(op, argument);
-    } catch (error) {
-      throw typed(error);
-    }
-  }
-
-  async write(op: number, argument: unknown): Promise<unknown> {
-    try {
-      return await this.engine.write(op, argument);
-    } catch (error) {
-      throw typed(error);
-    }
-  }
-
-  sync(op: number, argument: unknown): unknown {
-    try {
-      return this.engine.sync(op, argument);
-    } catch (error) {
-      throw typed(error);
-    }
-  }
-
-  async effect(op: number, argument: unknown): Promise<unknown> {
-    try {
-      return await this.engine.effect(op, argument);
-    } catch (error) {
-      throw typed(error);
-    }
-  }
-}
+export type Port = EnginePort;

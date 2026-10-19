@@ -509,7 +509,12 @@ impl Stub {
             }
             Err(message) => {
                 self.failure = message;
-                Err(&self.failure)
+                Err(script::Rejected {
+                    code: None,
+                    refusal: None,
+                    message: &self.failure,
+                    data: None,
+                })
             }
         }
     }
@@ -565,7 +570,7 @@ impl Port for Stub {
         self.answer("write", op, args)
     }
 
-    fn effect(&mut self, op: u32, args: &[u8], effect: Effect) -> Result<(), &str> {
+    fn effect(&mut self, op: u32, args: &[u8], effect: Effect) -> Result<(), script::Rejected<'_>> {
         let argument = Value::decode(args).unwrap_or(Value::Null);
         self.waiting.push(Waiting {
             effect,

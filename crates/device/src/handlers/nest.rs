@@ -9,7 +9,7 @@ use value::{Object, Value};
 use super::meter::{Meter, METRICS};
 use super::registry::{canonical, component, scope_of, Placement, Scope};
 use super::revision::RESTORE;
-use super::session::{fault, text, typed, unsupported, Session};
+use super::session::{fault, text, typed, unsupported, Fault, Session};
 use super::state::Frame;
 
 /// The component function that pages a row's revisions.
@@ -32,7 +32,7 @@ impl Session<'_, '_> {
         kind: Kind,
         placement: Placement,
         wanted: Kind,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         if kind != wanted {
             return Err(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -78,7 +78,7 @@ impl Session<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, Fault> {
         let name = if let Some(named) = text(argument, "name") {
             canonical(named).to_owned()
         } else if let Some(name) = text(argument, "reference").and_then(component) {
@@ -177,7 +177,7 @@ impl Session<'_, '_> {
     /// A page of a row's revisions binds its cursors to the row as every replica names it, since a
     /// device's cursor is carried to the deployment's run of the same page: the call carries the
     /// row's lineage id.
-    fn lineage(&self, args: &mut Value) -> Result<(), String> {
+    fn lineage(&self, args: &mut Value) -> Result<(), Fault> {
         let Value::Object(fields) = args else {
             return Ok(());
         };
@@ -212,7 +212,7 @@ impl Session<'_, '_> {
     }
 
     /// The limits in force before the call's `transactionLimits` narrowed them, when it names any.
-    fn budget(&mut self, argument: &Value) -> Result<Option<[u64; 7]>, String> {
+    fn budget(&mut self, argument: &Value) -> Result<Option<[u64; 7]>, Fault> {
         let Some(budget) = argument.get("transactionLimits") else {
             return Ok(None);
         };
@@ -251,7 +251,7 @@ impl Session<'_, '_> {
         }
     }
 
-    pub(super) fn unnest(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn unnest(&mut self, argument: &Value) -> Result<Value, Fault> {
         let result = argument.get("result").cloned().unwrap_or(Value::Null);
         let Some(frame) = self.state.frames.pop() else {
             return Ok(result);
@@ -270,7 +270,7 @@ impl Session<'_, '_> {
         Ok(result)
     }
 
-    pub(super) fn rewind(&mut self) -> Result<Value, String> {
+    pub(super) fn rewind(&mut self) -> Result<Value, Fault> {
         let Some(frame) = self.state.frames.pop() else {
             return Ok(Value::Null);
         };

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use binding::Failure;
-use script::{Answer, Effect, Outcome, Port, RunId};
+use script::{Answer, Effect, Outcome, Port, Rejected, RunId, Thrown};
 use storage::{
     EmbeddedStore, IdMappingContent, JobCompletion, Page, RunWrite, ScheduledFunctionKind,
     ScheduledJob, StorageError, TableDef, TablePlacement,
@@ -43,7 +43,7 @@ pub(crate) struct Session<'a, 'e> {
     pub(crate) state: &'a mut State,
     pub(crate) requests: Vec<Requested>,
     answer: Vec<u8>,
-    failure: String,
+    failure: Option<Fault>,
 }
 
 /// The port's operations (`device/context/port.ts`, `Op`).
@@ -85,7 +85,7 @@ pub(crate) mod op {
 /// A page the store answered that is not its rows.
 #[cold]
 #[inline(never)]
-fn page_fault(refusal: &value::Refusal) -> String {
+fn page_fault(refusal: &value::Refusal) -> Fault {
     fault(
         "EMBEDDED_INVARIANT",
         &format!(
@@ -169,34 +169,15 @@ enum Located {
     Answered(Value),
 }
 
-/// A refusal in the lexicon's words: the code, then the message. The engine throws a failure as
-/// the text of an `Error`, so a handler's call carries it in this form and the run's end reads it
-/// back with [`unmark`].
+/// A failure on a run's path, boxed so the hot `Result`s of the port stay small.
+pub(crate) type Fault = Box<Failure>;
+
+/// A refusal in the lexicon's words: the code, then the message.
 #[cold]
 #[inline(never)]
-pub(crate) fn fault(code: &str, message: &str) -> String {
-    format!("[convex-embedded:{code}] {message}")
+pub(crate) fn fault(code: &str, message: &str) -> Fault {
+    Box::new(Failure::coded(code, message))
 }
-
-/// The failure a [`fault`] or [`typed`] message carries, or `None` for any other text.
-pub(crate) fn unmark(message: &str) -> Option<Failure> {
-    let (marked, words) = message
-        .strip_prefix("[convex-embedded:")?
-        .split_once("] ")?;
-    let (code, sub) = marked.split_once(':').unwrap_or((marked, ""));
-    Some(Failure {
-        refusal: (!sub.is_empty() && sub != CONVEX).then(|| sub.to_owned()),
-        ..Failure::coded(code, words)
-    })
-}
-
-/// The failure a [`Done::Failed`](super::Done::Failed) message carries.
-pub(crate) fn marked(message: &str) -> Failure {
-    unmark(message).unwrap_or_else(|| Failure::plain(message))
-}
-
-/// Marks a refusal in Convex's own words, which the host hands on alone.
-const CONVEX: &str = "convex";
 
 /// Whether `table` is one of Convex's system tables, which `db.system` reads alone: the embedded
 /// component's tables, prefixed with `_` as the store holds them, are not.
@@ -206,33 +187,20 @@ pub(crate) fn system(table: &str) -> bool {
 
 #[cold]
 #[inline(never)]
-pub(crate) fn invalid(message: &str) -> String {
+pub(crate) fn invalid(message: &str) -> Fault {
     typed(StorageError::Convex(message.to_owned()))
 }
 
 #[cold]
 #[inline(never)]
-pub(crate) fn unsupported(message: &str) -> String {
+pub(crate) fn unsupported(message: &str) -> Fault {
     fault("EMBEDDED_UNSUPPORTED", message)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "passed as a fn item to Result::map_err, which hands over the error by value"
-)]
 #[cold]
 #[inline(never)]
-pub(crate) fn typed(error: StorageError) -> String {
-    let sub = match (&error, error.refusal()) {
-        (StorageError::Convex(_), _) => format!(":{CONVEX}"),
-        (_, Some(refusal)) => format!(":{refusal}"),
-        _ => String::new(),
-    };
-    format!(
-        "[convex-embedded:{}{sub}] {}",
-        error.code(),
-        error.message()
-    )
+pub(crate) fn typed(error: StorageError) -> Fault {
+    Box::new(error.into())
 }
 
 pub(crate) fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
@@ -259,12 +227,12 @@ impl<'a, 'e> Session<'a, 'e> {
             state,
             requests: Vec::new(),
             answer: Vec::new(),
-            failure: String::new(),
+            failure: None,
         }
     }
 
     /// The definition of `table`.
-    pub(crate) fn def(&self, table: &str) -> Result<Arc<TableDef>, String> {
+    pub(crate) fn def(&self, table: &str) -> Result<Arc<TableDef>, Fault> {
         self.env.store.table(table).map_err(|_| {
             fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -274,7 +242,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// Refuses a table the function's placement may not reach.
-    pub(crate) fn view(&self, def: &TableDef) -> Result<(), String> {
+    pub(crate) fn view(&self, def: &TableDef) -> Result<(), Fault> {
         if !self.state.device && def.placement != TablePlacement::Replicated {
             return Err(unsupported(&format!(
                 "Replicated functions cannot access device table {}.",
@@ -285,7 +253,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The length of the hosted ids a table's rows hold, which a document is measured with.
-    pub(crate) fn hosted(&self, def: &TableDef) -> Result<usize, String> {
+    pub(crate) fn hosted(&self, def: &TableDef) -> Result<usize, Fault> {
         if def.placement != TablePlacement::Replicated {
             return Ok(Limits::SHORTEST_ID);
         }
@@ -298,7 +266,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The local id hosted `convex_id` of `table` maps to.
-    pub(crate) fn mapped(&self, table: &str, convex_id: &str) -> Result<Option<String>, String> {
+    pub(crate) fn mapped(&self, table: &str, convex_id: &str) -> Result<Option<String>, Fault> {
         Ok(self
             .env
             .store
@@ -310,13 +278,13 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The documents a page holds, as the handler receives them.
-    pub(crate) fn documents(&self, page: &Page) -> Result<Vec<Object>, String> {
+    pub(crate) fn documents(&self, page: &Page) -> Result<Vec<Object>, Fault> {
         let names = self.env.store.doc().names(page.shape).map_err(typed)?;
         rows::documents(&names, page).map_err(|refusal| page_fault(&refusal))
     }
 
     /// A document's size as Convex counts it, its `_id` the hosted id its table's rows hold.
-    pub(crate) fn measure(&self, def: &TableDef, document: &Object) -> Result<usize, String> {
+    pub(crate) fn measure(&self, def: &TableDef, document: &Object) -> Result<usize, Fault> {
         let hosted = self.hosted(def)?;
         let id_length = document
             .get("_id")
@@ -326,7 +294,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The stored row `id` of `def`, with no collaborative field built.
-    pub(crate) fn stored(&self, def: &TableDef, id: &str) -> Result<Option<Object>, String> {
+    pub(crate) fn stored(&self, def: &TableDef, id: &str) -> Result<Option<Object>, Fault> {
         let page = self
             .env
             .store
@@ -340,7 +308,7 @@ impl<'a, 'e> Session<'a, 'e> {
         minted.is_some_and(|minted| minted == table || minted == def.name)
     }
 
-    fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Reply, String> {
+    fn op(&mut self, op: u32, argument: &Value, document: &[u8]) -> Result<Reply, Fault> {
         let embedded = self
             .state
             .top()
@@ -458,10 +426,7 @@ impl<'a, 'e> Session<'a, 'e> {
                 self.answer = answer;
                 Ok(&self.answer)
             }
-            Err(message) => {
-                self.failure = message;
-                Err(&self.failure)
-            }
+            Err(failure) => Err(rejected(self.failure.insert(failure))),
         }
     }
 
@@ -494,7 +459,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    pub(super) fn get(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn get(&mut self, argument: &Value) -> Result<Value, Fault> {
         match self.locate(argument)? {
             Located::Answered(value) => Ok(value),
             Located::Row(def, local) => self.row_of(&def, &local),
@@ -503,7 +468,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// `db.get`'s answer, encoded: `{ row, unbuilt }`, the row and what `hand` says of it. A
     /// mutation's row is written as the store read it, never built.
-    fn got(&mut self, argument: &Value) -> Result<Vec<u8>, String> {
+    fn got(&mut self, argument: &Value) -> Result<Vec<u8>, Fault> {
         let mut out = Writer::new();
         out.byte(Tag::OBJECT);
         out.count(2);
@@ -534,7 +499,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The row `db.get` names, or what it answers without one.
-    fn locate(&mut self, argument: &Value) -> Result<Located, String> {
+    fn locate(&mut self, argument: &Value) -> Result<Located, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("get names an id"))?;
         let given_system = argument.get("system").and_then(Value::as_bool) == Some(true);
         let minted = ids::owner(id);
@@ -585,7 +550,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The row `id` of `def` as this run reads it, charged: a mutation reads through what it
     /// staged, with every collaborative field built.
-    fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Value, String> {
+    fn row_of(&mut self, def: &Arc<TableDef>, id: &str) -> Result<Value, Fault> {
         if self.state.mutation {
             return self.written(def, id)?.map_or(Ok(Value::Null), |row| {
                 Value::decode(&row).map_err(|refusal| page_fault(&refusal))
@@ -604,7 +569,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The row `id` of `def` as a mutation reads it, through what it staged, with every
     /// collaborative field built, charged, in the value encoding.
-    fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, String> {
+    fn written(&mut self, def: &TableDef, id: &str) -> Result<Option<Vec<u8>>, Fault> {
         let root = self.root();
         let Some(read) = self
             .env
@@ -622,7 +587,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Some(read.row))
     }
 
-    fn normalize(&mut self, argument: &Value) -> Result<Value, String> {
+    fn normalize(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let id = text(argument, "id").unwrap_or("");
         let is_system = system(table);
@@ -671,7 +636,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Value::Object(out)
     }
 
-    fn deployment_metadata(&self) -> Result<Value, String> {
+    fn deployment_metadata(&self) -> Result<Value, Fault> {
         match self.env.store.deployment().read().map_err(typed)? {
             Some(held) => Ok(held),
             None => Err(fault(
@@ -681,7 +646,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    fn snapshot(&mut self) -> Result<Value, String> {
+    fn snapshot(&mut self) -> Result<Value, Fault> {
         let at = if let Some(at) = self.state.snapshot {
             at
         } else {
@@ -737,7 +702,7 @@ impl<'a, 'e> Session<'a, 'e> {
     /// holding the field holds it. Answers which keys stand so, row by row, each row's keys in
     /// name order. A mutation's rows carry every field built, and the store's own tables declare
     /// none to the handler (`tables`).
-    pub(crate) fn hand(&self, def: &TableDef, rows: &mut [Value]) -> Result<Value, String> {
+    pub(crate) fn hand(&self, def: &TableDef, rows: &mut [Value]) -> Result<Value, Fault> {
         if self.state.mutation || def.merge_fields.is_empty() || def.name.starts_with('_') {
             return Ok(Value::Array(Vec::new()));
         }
@@ -814,7 +779,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The value of the top-level key holding `fields` in each row `ids` and `times` name, with
     /// them built: `at` the index in `ids` of each row holding one, `values` its value.
-    fn built(&self, argument: &Value) -> Result<Value, String> {
+    fn built(&self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let ids = argument
             .get("ids")
@@ -884,7 +849,7 @@ impl<'a, 'e> Session<'a, 'e> {
         write: &RunWrite,
         value: &[u8],
         reads: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), Fault> {
         let mut cost = vec![(Metric::DocumentsWritten, 1)];
         if reads {
             cost.push((Metric::DocumentsRead, 1));
@@ -913,7 +878,7 @@ impl<'a, 'e> Session<'a, 'e> {
         self.state.meter.write(written.written).map_err(typed)
     }
 
-    fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, String> {
+    fn insert(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         if system(table) {
             return Err(fault(
@@ -952,7 +917,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The device's id for the row a write names, or `None` when no mapping knows it.
-    fn target(&self, def: &TableDef, id: &str) -> Result<Option<String>, String> {
+    fn target(&self, def: &TableDef, id: &str) -> Result<Option<String>, Fault> {
         if ids::owner(id).is_some() || ids::hosted(id).is_none() {
             return Ok(Some(id.to_owned()));
         }
@@ -960,7 +925,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// The table and id a write names: `table` when the call named it, else the id's own.
-    fn named(argument: &Value) -> Result<(&str, &str), String> {
+    fn named(argument: &Value) -> Result<(&str, &str), Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("a write names an id"))?;
         let table = given(argument, "table")
             .and_then(Value::as_str)
@@ -971,7 +936,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// Takes the system fields out of a write's fields, which name the row it writes: `_id` here,
     /// answering `_creationTime` as the time it must match.
-    fn system(method: &str, fields: &mut Document<'_>, id: &str) -> Result<Option<f64>, String> {
+    fn system(method: &str, fields: &mut Document<'_>, id: &str) -> Result<Option<f64>, Fault> {
         if let Some(named) = fields.remove("_id") {
             let named = Value::decode(named).unwrap_or(Value::Null);
             if named.as_str() != Some(id) {
@@ -992,7 +957,7 @@ impl<'a, 'e> Session<'a, 'e> {
         }
     }
 
-    fn patch(&mut self, argument: &Value, document: &[u8]) -> Result<Value, String> {
+    fn patch(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let (table, named) = Self::named(argument)?;
         let table = table.to_owned();
         if system(&table) {
@@ -1046,7 +1011,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
-    fn replace(&mut self, argument: &Value, document: &[u8]) -> Result<Value, String> {
+    fn replace(&mut self, argument: &Value, document: &[u8]) -> Result<Value, Fault> {
         let (table, named) = Self::named(argument)?;
         let table = table.to_owned();
         let def = self.def(&table)?;
@@ -1081,7 +1046,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::Null)
     }
 
-    fn delete(&mut self, argument: &Value) -> Result<Value, String> {
+    fn delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let (table, named) = Self::named(argument)?;
         let table = table.to_owned();
         let def = self.def(&table)?;
@@ -1113,7 +1078,7 @@ impl<'a, 'e> Session<'a, 'e> {
     }
 
     /// What a `schedule` of `name` is, refused where a function may not schedule it.
-    fn kind_of(&self, name: &str) -> Result<ScheduledFunctionKind, String> {
+    fn kind_of(&self, name: &str) -> Result<ScheduledFunctionKind, Fault> {
         let function = self.env.registry.get(canonical(name)).ok_or_else(|| {
             fault(
                 "EMBEDDED_INVALID_ARGUMENT",
@@ -1148,7 +1113,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(kind)
     }
 
-    fn schedule(&mut self, argument: &Value) -> Result<Value, String> {
+    fn schedule(&mut self, argument: &Value) -> Result<Value, Fault> {
         let name = text(argument, "name")
             .ok_or_else(|| unsupported("A scheduled function is named by its path."))?;
         let kind = self.kind_of(name)?;
@@ -1183,7 +1148,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(Value::String(id))
     }
 
-    fn cancel(&mut self, argument: &Value) -> Result<Value, String> {
+    fn cancel(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = text(argument, "id").ok_or_else(|| invalid("cancel names a job"))?;
         self.state.effects.cancels.push(JobCompletion {
             job_id: id.to_owned(),
@@ -1194,7 +1159,7 @@ impl<'a, 'e> Session<'a, 'e> {
 
     /// The device's id for a file `storage_id` names, by the id this device minted or the hosted
     /// id it maps to.
-    fn local_file(&self, storage_id: &str) -> Result<String, String> {
+    fn local_file(&self, storage_id: &str) -> Result<String, Fault> {
         if ids::owner(storage_id).is_some() {
             return Ok(storage_id.to_owned());
         }
@@ -1211,7 +1176,7 @@ impl<'a, 'e> Session<'a, 'e> {
     fn file_metadata_of(
         &mut self,
         storage_id: &str,
-    ) -> Result<Option<storage::FileMetadata>, String> {
+    ) -> Result<Option<storage::FileMetadata>, Fault> {
         self.state.tracker.table("_storage");
         let local = self.local_file(storage_id)?;
         if self.state.effects.deletes.contains(&local) {
@@ -1234,7 +1199,7 @@ impl<'a, 'e> Session<'a, 'e> {
         Ok(metadata)
     }
 
-    fn file_url(&mut self, argument: &Value) -> Result<Value, String> {
+    fn file_url(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         Ok(match self.file_metadata_of(storage_id)? {
             None => Value::Null,
@@ -1245,7 +1210,7 @@ impl<'a, 'e> Session<'a, 'e> {
         })
     }
 
-    fn file_metadata(&mut self, argument: &Value) -> Result<Value, String> {
+    fn file_metadata(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         Ok(match self.file_metadata_of(storage_id)? {
             None => Value::Null,
@@ -1262,7 +1227,7 @@ impl<'a, 'e> Session<'a, 'e> {
         })
     }
 
-    fn file_delete(&mut self, argument: &Value) -> Result<Value, String> {
+    fn file_delete(&mut self, argument: &Value) -> Result<Value, Fault> {
         let storage_id = text(argument, "storageId").unwrap_or("");
         let local = self.local_file(storage_id)?;
         let gone = self.state.effects.deletes.contains(&local)
@@ -1298,7 +1263,7 @@ impl Port for Session<'_, '_> {
         self.answer_with(op, args)
     }
 
-    fn effect(&mut self, op: u32, args: &[u8], effect: Effect) -> Result<(), &str> {
+    fn effect(&mut self, op: u32, args: &[u8], effect: Effect) -> Result<(), Rejected<'_>> {
         let argument = Value::decode(args).unwrap_or(Value::Null);
         self.requests.push(Requested {
             effect,
@@ -1311,12 +1276,46 @@ impl Port for Session<'_, '_> {
     fn finish(&mut self, _run: RunId, outcome: Outcome<'_>) {
         self.state.finished = Some(match outcome {
             Outcome::Returned(bytes) => Finished::Returned(bytes.to_vec()),
-            Outcome::Threw(thrown) => Finished::Threw {
-                name: thrown.name.to_owned(),
-                message: thrown.message.to_owned(),
-                data: thrown.data.map(<[u8]>::to_vec),
-            },
+            Outcome::Threw(thrown) => Finished::Threw(Box::new(thrown_failure(&thrown))),
             Outcome::Exceeded(message) => Finished::Exceeded(message.to_owned()),
         });
+    }
+}
+
+/// What the engine throws a handler for `failure`.
+fn rejected(failure: &Failure) -> Rejected<'_> {
+    Rejected {
+        code: failure.code.as_deref(),
+        refusal: failure.refusal.as_deref(),
+        message: &failure.message,
+        data: None,
+    }
+}
+
+/// The failure a handler's throw is: an application's `ConvexError` by its data, one of the
+/// device's own by the code its error carries, else the application's plain error by its name.
+fn thrown_failure(thrown: &Thrown<'_>) -> Failure {
+    if let Some(data) = thrown.data.and_then(|data| Value::decode(data).ok()) {
+        return Failure {
+            data: Some(data),
+            ..Failure::plain(thrown.message)
+        };
+    }
+    match thrown.code {
+        Some(code) => Failure {
+            refusal: thrown.refusal.map(str::to_owned),
+            ..Failure::coded(code, thrown.message)
+        },
+        None => Failure {
+            name: Some(
+                if thrown.name.is_empty() {
+                    "Error"
+                } else {
+                    thrown.name
+                }
+                .to_owned(),
+            ),
+            ..Failure::plain(thrown.message)
+        },
     }
 }

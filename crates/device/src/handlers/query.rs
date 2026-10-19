@@ -12,7 +12,7 @@ use value::{Limits, Object, Value};
 use super::convert::{at, col, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
 use super::meter::{End, Interval};
-use super::session::{count, fault, given, invalid, system, text, typed, Session};
+use super::session::{count, fault, given, invalid, system, text, typed, Fault, Session};
 use super::state::{Search, Stream};
 use super::tracker::Match;
 
@@ -83,7 +83,7 @@ fn matches_bounds(document: &Object, fields: &[String], bounds: &[Bound]) -> boo
 }
 
 /// The store's bounds for an index: equalities on its leading fields, then at most one range.
-fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, String> {
+fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, Fault> {
     let mut out = Vec::new();
     let mut at = 0;
     for field in fields {
@@ -253,7 +253,7 @@ impl Session<'_, '_> {
         clippy::too_many_lines,
         reason = "one arm for each source type Convex serializes"
     )]
-    fn source(&self, query: &Value) -> Result<Stream, String> {
+    fn source(&self, query: &Value) -> Result<Stream, Fault> {
         let source = query
             .get("source")
             .ok_or_else(|| invalid("a query names its source"))?;
@@ -425,7 +425,7 @@ impl Session<'_, '_> {
         }
     }
 
-    pub(super) fn stream(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn stream(&mut self, argument: &Value) -> Result<Value, Fault> {
         let query = argument
             .get("query")
             .ok_or_else(|| invalid("a stream names its query"))?;
@@ -443,7 +443,7 @@ impl Session<'_, '_> {
     /// The stream's next rows: every row it holds read, a chunk read first when it holds none,
     /// and whether it has ended. With `all`, the chunk is the rest of the stream, as a `collect`
     /// consumes it.
-    pub(super) fn next(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn next(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
         let mut stream = self
             .state
@@ -470,7 +470,7 @@ impl Session<'_, '_> {
         Ok(Value::Object(out))
     }
 
-    pub(super) fn cleanup(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn cleanup(&mut self, argument: &Value) -> Result<Value, Fault> {
         let id = count(argument.get("stream")).ok_or_else(|| invalid("names its stream"))? as u64;
         if let Some(stream) = self.state.streams.remove(&id) {
             self.finish_stream(&stream)?;
@@ -479,7 +479,7 @@ impl Session<'_, '_> {
     }
 
     /// Ends every stream still open: the handler returned without closing them.
-    pub(crate) fn close_streams(&mut self) -> Result<(), String> {
+    pub(crate) fn close_streams(&mut self) -> Result<(), Fault> {
         let open: Vec<Stream> = self
             .state
             .streams
@@ -493,7 +493,7 @@ impl Session<'_, '_> {
     }
 
     /// Files the keys a stream walked, once it ends.
-    fn finish_stream(&mut self, stream: &Stream) -> Result<(), String> {
+    fn finish_stream(&mut self, stream: &Stream) -> Result<(), Fault> {
         if stream.system || stream.search.is_some() {
             return Ok(());
         }
@@ -510,7 +510,7 @@ impl Session<'_, '_> {
             .map_err(typed)
     }
 
-    fn take_rows(&mut self, stream: &mut Stream) -> Result<Vec<Value>, String> {
+    fn take_rows(&mut self, stream: &mut Stream) -> Result<Vec<Value>, Fault> {
         loop {
             if !stream.buffer.is_empty() {
                 return Ok(stream.buffer.drain(..).collect());
@@ -523,7 +523,7 @@ impl Session<'_, '_> {
         }
     }
 
-    fn take_row(&mut self, stream: &mut Stream) -> Result<Option<Value>, String> {
+    fn take_row(&mut self, stream: &mut Stream) -> Result<Option<Value>, Fault> {
         loop {
             if let Some(row) = stream.buffer.pop_front() {
                 return Ok(Some(row));
@@ -536,7 +536,7 @@ impl Session<'_, '_> {
         }
     }
 
-    fn plan_of(&self, stream: &Stream, take: usize) -> Result<Plan, String> {
+    fn plan_of(&self, stream: &Stream, take: usize) -> Result<Plan, Fault> {
         let (rows, bytes) = self.state.meter.residual();
         Ok(Plan {
             table: stream.def.name.clone(),
@@ -569,7 +569,7 @@ impl Session<'_, '_> {
     }
 
     /// Reads the next chunk of a stream into its buffer.
-    fn fetch(&mut self, stream: &mut Stream) -> Result<(), String> {
+    fn fetch(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         if stream.system {
             return self.fetch_system(stream);
         }
@@ -630,7 +630,7 @@ impl Session<'_, '_> {
     }
 
     /// The count of a table's rows, which a read charges nothing for.
-    pub(super) fn count_rows(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn count_rows(&mut self, argument: &Value) -> Result<Value, Fault> {
         let table = text(argument, "table").unwrap_or("");
         let def = self.def(table)?;
         self.view(&def)?;
@@ -667,7 +667,7 @@ impl Session<'_, '_> {
     }
 
     /// A search's ranked rows, a chunk at a time.
-    fn fetch_search(&mut self, stream: &mut Stream) -> Result<(), String> {
+    fn fetch_search(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         let limit = stream.limit.unwrap_or(usize::MAX);
         let want = stream
             .hint
@@ -778,7 +778,7 @@ impl Session<'_, '_> {
             Vec<(String, f64, Vec<u8>)>,
             Vec<String>,
         ),
-        String,
+        Fault,
     > {
         let Some(search) = &stream.search else {
             return Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()));
@@ -814,7 +814,7 @@ impl Session<'_, '_> {
         clippy::too_many_lines,
         reason = "one pass from cursor to answer, its steps in Convex's order"
     )]
-    pub(super) fn page(&mut self, argument: &Value) -> Result<Value, String> {
+    pub(super) fn page(&mut self, argument: &Value) -> Result<Value, Fault> {
         if self.state.paged {
             return Err(invalid("This query or mutation function ran multiple paginated queries. Convex only supports a single paginated query in each function."));
         }
@@ -844,7 +844,7 @@ impl Session<'_, '_> {
         if size > Limits::DOCUMENTS_READ {
             return Err(invalid(&format!("Requested too many items: {size}")));
         }
-        let limit_of = |name: &str| -> Result<Option<usize>, String> {
+        let limit_of = |name: &str| -> Result<Option<usize>, Fault> {
             match given(argument, name) {
                 None => Ok(None),
                 Some(Value::Float64(held)) if *held > 0.0 && held.fract() == 0.0 => {
@@ -1038,7 +1038,7 @@ impl Session<'_, '_> {
         stream: &Stream,
         cursor: &Cursor,
         fields: &[String],
-    ) -> Result<Vec<ColValue>, String> {
+    ) -> Result<Vec<ColValue>, Fault> {
         let key = cursor.key().unwrap_or_default();
         let Some(ColValue::Text(row_id)) = key.last() else {
             return Ok(key);
@@ -1100,7 +1100,7 @@ impl Session<'_, '_> {
         argument: &Value,
         size: usize,
         options: Options,
-    ) -> Result<Value, String> {
+    ) -> Result<Value, Fault> {
         let fields = vec![
             "$score".to_owned(),
             "_creationTime".to_owned(),
@@ -1180,7 +1180,7 @@ impl Session<'_, '_> {
     }
 
     /// A system table's rows are not stored by this runtime's index.
-    fn fetch_system(&mut self, stream: &mut Stream) -> Result<(), String> {
+    fn fetch_system(&mut self, stream: &mut Stream) -> Result<(), Fault> {
         let rows = match stream.rows.take() {
             Some(rows) => rows,
             None => self.system_rows(stream)?,
@@ -1201,7 +1201,7 @@ impl Session<'_, '_> {
     }
 
     /// Every row of a system table that the stream's range and filters admit, in its order.
-    fn system_rows(&mut self, stream: &Stream) -> Result<VecDeque<Value>, String> {
+    fn system_rows(&mut self, stream: &Stream) -> Result<VecDeque<Value>, Fault> {
         let mut documents = self.system_documents(&stream.def.name)?;
         let fields = order_fields(&stream.index_fields);
         documents.retain(|document| {
@@ -1219,7 +1219,7 @@ impl Session<'_, '_> {
         Ok(documents.into_iter().map(Value::Object).collect())
     }
 
-    pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Value, String> {
+    pub(super) fn system_get(&mut self, table: Option<&str>, id: &str) -> Result<Value, Fault> {
         let named = table.or_else(|| super::ids::owner(id));
         if let Some(table) = named {
             if !system(table) {
@@ -1254,7 +1254,7 @@ impl Session<'_, '_> {
     }
 
     /// Every document of a virtual system table, as Convex renders it.
-    fn system_documents(&mut self, table: &str) -> Result<Vec<Object>, String> {
+    fn system_documents(&mut self, table: &str) -> Result<Vec<Object>, Fault> {
         let mut out = Vec::new();
         match table {
             "_storage" => {
