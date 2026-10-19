@@ -146,11 +146,6 @@ export interface IdentityState {
   identityKey: string;
   identity?: ConvexValue;
 }
-export interface RemoteIdentity {
-  identity?: ConvexValue;
-  identityKey: string;
-  contractId: string;
-}
 export interface MigrationCandidate {
   activeGeneration: number;
   candidateGeneration: number;
@@ -326,7 +321,6 @@ export type TickEvent =
   | { kind: "pushError"; cause: string };
 export interface Tick {
   events: TickEvent[];
-  connected?: boolean;
   rowsApplied: number;
   pullAttempted: number;
   pullChangesApplied: number;
@@ -338,13 +332,25 @@ export interface Tick {
   pushFailed: number;
   pushed: number;
   received: number;
-  reconnected: boolean;
   sent: number;
   storeJobs: number;
-  storeWrites: number;
   pushHostedMsMax: number;
   stale: number;
   pending?: Pending;
+}
+export type ReplicationPhase = "starting" | "online" | "offline" | "error" | "closed";
+export interface Status {
+  phase: ReplicationPhase;
+  queued: boolean;
+  failure?: Failure;
+  isWebSocketConnected: boolean;
+  hasInflightRequests: boolean;
+  timeOfOldestInflightRequest?: number;
+  hasEverConnected: boolean;
+  connectionCount: number;
+  connectionRetries: number;
+  inflightMutations: number;
+  inflightActions: number;
 }
 export interface Upload {
   size: number;
@@ -399,8 +405,6 @@ export type CoreInput =
   | { kind: "fence"; call: number; floor?: string }
   | { kind: "reset"; call: number }
   | { kind: "close"; call: number }
-  | { kind: "pull"; call: number; localProgress: boolean }
-  | { kind: "identity"; call: number }
   | { kind: "watch"; watch: number; provider: number; request: CallRequest; hosted: boolean }
   | { kind: "unwatch"; watch: number }
   | { kind: "scoped"; watch: number; hosted: boolean }
@@ -429,11 +433,9 @@ export type CoreInput =
   | { kind: "token"; op: number; token?: string; failure?: HostFailure }
   | { kind: "uploaded"; op: number; reply?: UploadReply; failure?: HostFailure }
   | { kind: "downloaded"; op: number; status?: number; failure?: HostFailure }
-  | { kind: "notified"; op: number }
   | { kind: "network"; online: boolean };
 export type CoreAnswer =
   | { kind: "done" }
-  | { kind: "tick"; tick: Tick }
   | { kind: "fenced"; fence: string }
   | { kind: "canceled"; canceled: boolean }
   | { kind: "committed"; at: number }
@@ -443,7 +445,6 @@ export type CoreAnswer =
   | { kind: "left" }
   | { kind: "transfer"; transfer?: Transfer }
   | { kind: "written"; file: FileMetadata }
-  | { kind: "identity"; identity: RemoteIdentity }
   | { kind: "failed"; failure: Failure };
 export type CoreEffect =
   | { kind: "settle"; call: number; answer: CoreAnswer }
@@ -460,8 +461,9 @@ export type CoreEffect =
   | { kind: "trace"; span: string; error: string }
   | { kind: "publish"; watch: number; at: number; answer?: CoreAnswer }
   | { kind: "fetch"; op: number; request: FetchRequest }
-  | { kind: "notify"; op: number; tick: Tick }
-  | { kind: "ended"; failure?: Failure };
+  | { kind: "tick"; tick: Tick }
+  | { kind: "status"; status: Status }
+  | { kind: "ended"; failure: Failure };
 
 function writeScalar(out: Writer, value: Scalar): void {
   switch (value.kind) {
@@ -974,14 +976,6 @@ function readIdentityState(input: Reader): IdentityState {
   if ($identity !== undefined) result.identity = $identity;
   return result;
 }
-function readRemoteIdentity(input: Reader): RemoteIdentity {
-  const $identity = input.bool() ? input.value() : undefined;
-  const $identityKey = input.str();
-  const $contractId = input.str();
-  const result: RemoteIdentity = { identityKey: $identityKey, contractId: $contractId };
-  if ($identity !== undefined) result.identity = $identity;
-  return result;
-}
 function readMigrationCandidate(input: Reader): MigrationCandidate {
   const $activeGeneration = input.i64();
   const $candidateGeneration = input.i64();
@@ -1384,7 +1378,6 @@ function readTickEvent(input: Reader): TickEvent {
 }
 function readTick(input: Reader): Tick {
   const $events = input.list(() => readTickEvent(input));
-  const $connected = input.bool() ? input.bool() : undefined;
   const $rowsApplied = input.u32();
   const $pullAttempted = input.u32();
   const $pullChangesApplied = input.u32();
@@ -1396,10 +1389,8 @@ function readTick(input: Reader): Tick {
   const $pushFailed = input.u32();
   const $pushed = input.u32();
   const $received = input.u32();
-  const $reconnected = input.bool();
   const $sent = input.u32();
   const $storeJobs = input.u32();
-  const $storeWrites = input.u32();
   const $pushHostedMsMax = input.f64();
   const $stale = input.u32();
   const $pending = input.bool() ? readPending(input) : undefined;
@@ -1416,15 +1407,54 @@ function readTick(input: Reader): Tick {
     pushFailed: $pushFailed,
     pushed: $pushed,
     received: $received,
-    reconnected: $reconnected,
     sent: $sent,
     storeJobs: $storeJobs,
-    storeWrites: $storeWrites,
     pushHostedMsMax: $pushHostedMsMax,
     stale: $stale,
   };
-  if ($connected !== undefined) result.connected = $connected;
   if ($pending !== undefined) result.pending = $pending;
+  return result;
+}
+function readReplicationPhase(input: Reader): ReplicationPhase {
+  switch (input.tag(5)) {
+    case 0:
+      return "starting";
+    case 1:
+      return "online";
+    case 2:
+      return "offline";
+    case 3:
+      return "error";
+    default:
+      return "closed";
+  }
+}
+function readStatus(input: Reader): Status {
+  const $phase = readReplicationPhase(input);
+  const $queued = input.bool();
+  const $failure = input.bool() ? readFailure(input) : undefined;
+  const $isWebSocketConnected = input.bool();
+  const $hasInflightRequests = input.bool();
+  const $timeOfOldestInflightRequest = input.bool() ? input.f64() : undefined;
+  const $hasEverConnected = input.bool();
+  const $connectionCount = input.u32();
+  const $connectionRetries = input.u32();
+  const $inflightMutations = input.u32();
+  const $inflightActions = input.u32();
+  const result: Status = {
+    phase: $phase,
+    queued: $queued,
+    isWebSocketConnected: $isWebSocketConnected,
+    hasInflightRequests: $hasInflightRequests,
+    hasEverConnected: $hasEverConnected,
+    connectionCount: $connectionCount,
+    connectionRetries: $connectionRetries,
+    inflightMutations: $inflightMutations,
+    inflightActions: $inflightActions,
+  };
+  if ($failure !== undefined) result.failure = $failure;
+  if ($timeOfOldestInflightRequest !== undefined)
+    result.timeOfOldestInflightRequest = $timeOfOldestInflightRequest;
   return result;
 }
 function readUpload(input: Reader): Upload {
@@ -1544,47 +1574,38 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(5);
       out.u32(value.call);
       return;
-    case "pull":
-      out.u32(6);
-      out.u32(value.call);
-      out.bool(value.localProgress);
-      return;
-    case "identity":
-      out.u32(7);
-      out.u32(value.call);
-      return;
     case "watch":
-      out.u32(8);
+      out.u32(6);
       out.u32(value.watch);
       out.u32(value.provider);
       writeCallRequest(out, value.request);
       out.bool(value.hosted);
       return;
     case "unwatch":
-      out.u32(9);
+      out.u32(7);
       out.u32(value.watch);
       return;
     case "scoped":
-      out.u32(10);
+      out.u32(8);
       out.u32(value.watch);
       out.bool(value.hosted);
       return;
     case "commit":
-      out.u32(11);
+      out.u32(9);
       out.u32(value.call);
       writeWatchChange(out, value.change);
       return;
     case "call":
-      out.u32(12);
+      out.u32(10);
       out.u32(value.call);
       writeCallRequest(out, value.request);
       return;
     case "abandon":
-      out.u32(13);
+      out.u32(11);
       out.u32(value.call);
       return;
     case "install":
-      out.u32(14);
+      out.u32(12);
       out.u32(value.call);
       out.bytes(value.pack);
       out.str(value.schemaHash);
@@ -1592,7 +1613,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       writeDataFile(out, value.data);
       return;
     case "fetched":
-      out.u32(15);
+      out.u32(13);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -1606,7 +1627,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "auth":
-      out.u32(16);
+      out.u32(14);
       out.u32(value.provider);
       out.bool(value.source);
       if (value.replaces === undefined || value.replaces === null) out.byte(0);
@@ -1617,15 +1638,15 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bool(value.hosted);
       return;
     case "retire":
-      out.u32(17);
+      out.u32(15);
       out.u32(value.provider);
       return;
     case "jobs":
-      out.u32(18);
+      out.u32(16);
       out.bool(value.local);
       return;
     case "stage":
-      out.u32(19);
+      out.u32(17);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -1634,22 +1655,22 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(20);
+      out.u32(18);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(21);
+      out.u32(19);
       out.u32(value.call);
       out.str(value.sha256);
       return;
     case "release":
-      out.u32(22);
+      out.u32(20);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(23);
+      out.u32(21);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -1658,17 +1679,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(24);
+      out.u32(22);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(25);
+      out.u32(23);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(26);
+      out.u32(24);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -1682,7 +1703,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(27);
+      out.u32(25);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -1696,7 +1717,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(28);
+      out.u32(26);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -1709,33 +1730,24 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
         writeHostFailure(out, value.failure);
       }
       return;
-    case "notified":
-      out.u32(29);
-      out.u32(value.op);
-      return;
     case "network":
-      out.u32(30);
+      out.u32(27);
       out.bool(value.online);
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(13)) {
+  switch (input.tag(11)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
     }
     case 1: {
-      const $tick = readTick(input);
-      const result: Extract<CoreAnswer, { kind: "tick" }> = { kind: "tick", tick: $tick };
-      return result;
-    }
-    case 2: {
       const $fence = input.str();
       const result: Extract<CoreAnswer, { kind: "fenced" }> = { kind: "fenced", fence: $fence };
       return result;
     }
-    case 3: {
+    case 2: {
       const $canceled = input.bool();
       const result: Extract<CoreAnswer, { kind: "canceled" }> = {
         kind: "canceled",
@@ -1743,22 +1755,22 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       };
       return result;
     }
-    case 4: {
+    case 3: {
       const $at = input.i64();
       const result: Extract<CoreAnswer, { kind: "committed" }> = { kind: "committed", at: $at };
       return result;
     }
-    case 5: {
+    case 4: {
       const $value = input.bytes();
       const result: Extract<CoreAnswer, { kind: "returned" }> = { kind: "returned", value: $value };
       return result;
     }
-    case 6: {
+    case 5: {
       const $failure = readFailure(input);
       const result: Extract<CoreAnswer, { kind: "threw" }> = { kind: "threw", failure: $failure };
       return result;
     }
-    case 7: {
+    case 6: {
       const $mutationId = input.str();
       const $error = input.bool() ? input.str() : undefined;
       const $data = input.bool() ? input.value() : undefined;
@@ -1770,27 +1782,19 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       if ($data !== undefined) result.data = $data;
       return result;
     }
-    case 8: {
+    case 7: {
       const result: Extract<CoreAnswer, { kind: "left" }> = { kind: "left" };
       return result;
     }
-    case 9: {
+    case 8: {
       const $transfer = input.bool() ? readTransfer(input) : undefined;
       const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
       if ($transfer !== undefined) result.transfer = $transfer;
       return result;
     }
-    case 10: {
+    case 9: {
       const $file = readFileMetadata(input);
       const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
-      return result;
-    }
-    case 11: {
-      const $identity = readRemoteIdentity(input);
-      const result: Extract<CoreAnswer, { kind: "identity" }> = {
-        kind: "identity",
-        identity: $identity,
-      };
       return result;
     }
     default: {
@@ -1801,7 +1805,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(16)) {
+  switch (input.tag(17)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -1931,19 +1935,18 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 14: {
-      const $op = input.u32();
       const $tick = readTick(input);
-      const result: Extract<CoreEffect, { kind: "notify" }> = {
-        kind: "notify",
-        op: $op,
-        tick: $tick,
-      };
+      const result: Extract<CoreEffect, { kind: "tick" }> = { kind: "tick", tick: $tick };
+      return result;
+    }
+    case 15: {
+      const $status = readStatus(input);
+      const result: Extract<CoreEffect, { kind: "status" }> = { kind: "status", status: $status };
       return result;
     }
     default: {
-      const $failure = input.bool() ? readFailure(input) : undefined;
-      const result: Extract<CoreEffect, { kind: "ended" }> = { kind: "ended" };
-      if ($failure !== undefined) result.failure = $failure;
+      const $failure = readFailure(input);
+      const result: Extract<CoreEffect, { kind: "ended" }> = { kind: "ended", failure: $failure };
       return result;
     }
   }

@@ -2,8 +2,10 @@ import {
   EMBEDDED_CONNECTION_ERROR_CODES,
   EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
   EmbeddedError,
+  embeddedFailure,
   errorMessage,
 } from "../lib/error";
+import type { Status } from "../storage/call";
 
 /**
  * Current state of the device-local runtime and durable store.
@@ -68,6 +70,28 @@ export interface ConnectionFrame {
 /** The frame that reports the local runtime failed with `error`. */
 export function failed(error: unknown): ConnectionFrame {
   return { local: { error: connectionError(error, "EMBEDDED_RUNTIME"), status: "failed" } };
+}
+
+/** The replication state the core's `status` reports, which every host shows as it is. */
+export function replicationState(status: Status): EmbeddedReplicationConnectionState {
+  switch (status.phase) {
+    case "online":
+      return { status: "online", sync: status.queued ? "queued" : "idle" };
+    case "error":
+      return {
+        status: "error",
+        error: connectionError(
+          status.failure === undefined
+            ? "Remote replication failed."
+            : embeddedFailure(status.failure),
+          "EMBEDDED_REPLICATION",
+        ),
+      };
+    case "starting":
+    case "offline":
+    case "closed":
+      return { status: status.phase };
+  }
 }
 
 export function connectionError(

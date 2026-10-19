@@ -313,7 +313,6 @@ impl Runner {
                                 }
                             }
                         }
-                        CoreEffect::Ended { .. } => self.frames.clear(),
                         CoreEffect::Settle { call: 0, answer } => self.stopped(answer),
                         _ => {}
                     }

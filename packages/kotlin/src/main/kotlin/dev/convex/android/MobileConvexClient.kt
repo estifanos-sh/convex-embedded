@@ -54,8 +54,12 @@ class MobileConvexClient(
             throw internal(error.failure)
         }
         webSocketStateSubscriber?.let { subscriber ->
-            opened.replication?.onConnection = {
-                subscriber.onStateChange(if (it) WebSocketState.CONNECTED else WebSocketState.CONNECTING)
+            var connected = false
+            opened.onStatus = { status ->
+                if (status.isWebSocketConnected != connected) {
+                    connected = status.isWebSocketConnected
+                    subscriber.onStateChange(if (connected) WebSocketState.CONNECTED else WebSocketState.CONNECTING)
+                }
             }
         }
         if (deployment != null) {
@@ -161,7 +165,6 @@ class MobileConvexClient(
             } finally {
                 device.settled(call)
             }
-            if (replicated) device.replication?.wake(progress = true)
             value(answer)
         }
     }

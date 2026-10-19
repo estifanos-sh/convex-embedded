@@ -4,7 +4,15 @@ import type { ValidatorJSON, Value as ConvexValue } from "convex/values";
 import type { DataFile } from "./call";
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
-import type { CallRequest, CoreAnswer, ReadCounts, Stand, Transfer, WatchChange } from "./call";
+import type {
+  CallRequest,
+  CoreAnswer,
+  ReadCounts,
+  Stand,
+  Status,
+  Transfer,
+  WatchChange,
+} from "./call";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -288,10 +296,20 @@ export interface ScheduleSurface {
 }
 
 export interface RemoteSurface {
+  /**
+   * Replicates with the deployment `options` name, answered once the core took them. The core
+   * attaches, reads the identity the deployment accepts and pulls, and starts its client again
+   * after a failure, after the store moved partition, and under options that differ.
+   */
   start(options: RemoteStartOptions): Promise<void>;
+  /** Ends replication, answered once the client has ended. */
   close(): Promise<void>;
-  pull(localProgress: boolean): Promise<RemoteTick>;
-  identity(): Promise<RemoteIdentity>;
+  /** Where replication stands, each time it moves. */
+  reported(listener: (status: Status) => void): () => void;
+  /** What each replication turn did. */
+  turned(listener: (tick: RemoteTick) => void): () => void;
+  /** Replication ended by a failure no restart outlives; it stays ended until the next `start`. */
+  ended(listener: (error: Error) => void): () => void;
   /**
    * The host's network went up or down. Up ends every wait on the reconnect clock at once, as
    * Convex's client reconnects on the browser's `online` event; down lets go of the socket and
@@ -390,12 +408,6 @@ export interface RemoteTransportIngress {
   frame(socket: number, message: string): Promise<boolean>;
 }
 
-export interface RemoteIdentity {
-  identity: UserIdentity | null;
-  identityKey?: string;
-  contractId: string;
-}
-
 /**
  * A row a remote turn changed: the whole row when `fields` is empty, else only those
  * collaborative fields of it, which moves none of its index keys.
@@ -417,13 +429,11 @@ export type RemoteTickEvent =
   | { kind: "pushError"; cause: string };
 
 /**
- * What the actor's turns did since the host last heard: their events in order, their counters
- * added, and the state they carry (connectivity, pending work, the latest turn's diagnostics)
- * current.
+ * What a replication turn did, for the trace: its events in order, its counters, and what it left
+ * pending.
  */
 export interface RemoteTick {
   events: RemoteTickEvent[];
-  connected?: boolean;
   rowsApplied: number;
   pullAttempted: number;
   pullChangesApplied: number;
@@ -432,7 +442,6 @@ export interface RemoteTick {
   pushAttempted: number;
   pushRebases: number;
   received: number;
-  reconnected: boolean;
   pushed: number;
   pushFailed: number;
   sent: number;
@@ -444,8 +453,6 @@ export interface RemoteTick {
   /** The diagnostics the latest turn reported: the connection is held in error while not zero. */
   pullDiagnostics: number;
   pending?: RemotePending;
-  /** Rows the actor wrote this tick; the local store's caches are stale by that much. */
-  storeWrites?: number;
 }
 
 export interface RemotePending {
@@ -521,7 +528,6 @@ export interface RemoteStartOptions {
   provider?: number;
   convexClientHeader?: string;
   moduleGraphHash: string;
-  notify?: (tick: RemoteTick) => void;
   contractId: string;
   schemaHash: string;
   transport?: RemoteTransportHost;

@@ -1,0 +1,416 @@
+//! The replication supervisor, the one owner of whether the store replicates and where that
+//! stands (docs/laws/settlement.md, Replication). It starts the client the host's `start` asks
+//! for, reads the identity the deployment accepts, pulls on each local commit, reconnect and
+//! drained upload, and starts the client again after a failure once the reconnect clock lets it,
+//! after the store moved partition, and under options that differ. From the same facts it derives
+//! the one `status` every host reports and the reachability the watches answer by.
+
+use std::sync::Arc;
+
+use binding::{CoreAnswer, CoreEffect, Failure, RemoteOptions, ReplicationPhase, Stand, Status};
+use remote::{RemoteConfig, RemoteError, RemotePending, TickEvent};
+use storage::StorageError;
+use value::{Entropy, Time};
+
+use crate::client::{exited, Client, Report, NOBODY};
+use crate::watches::Link;
+use crate::{done, failed, ClientState, Core};
+
+/// The failures no restart outlives: a deployment this build cannot speak to, and a store its
+/// owner must reopen.
+const TERMINAL: [&str; 3] = [
+    "EMBEDDED_PROTOCOL_MISMATCH",
+    "EMBEDDED_COMMIT_INDETERMINATE",
+    "EMBEDDED_STORE_ENDED",
+];
+
+#[derive(Default)]
+pub(crate) struct Replication {
+    /// What the host's last `start` asked to replicate with; none until one, and after `stop`.
+    options: Option<RemoteOptions>,
+    attach: Attach,
+    /// An identity read of the attached session in flight.
+    reading: bool,
+    /// The store's partition moves as the session attached; a later move restarts it.
+    moves: Option<u32>,
+    /// A pull owed to the client, and whether local writes wait for it.
+    owed: bool,
+    progress: bool,
+    pending: Option<RemotePending>,
+    /// The uploads the last turn left queued: a turn that drained some pulls again for the rest.
+    uploads: Option<usize>,
+    /// A pull diagnostic the latest turn holds the session in.
+    diagnostic: Option<Failure>,
+    /// Why the last attempt failed, until a session attaches; `failures` counts them in a row.
+    fault: Option<Failure>,
+    failures: u32,
+    terminal: Option<Failure>,
+    connections: u32,
+    status: Option<Status>,
+}
+
+/// Where the client's session stands with the deployment: none running, reading the identity
+/// the deployment accepts, or attached to it.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Attach {
+    #[default]
+    Detached,
+    Reading,
+    Attached,
+}
+
+impl Replication {
+    /// A local commit: the next pull drains what it queued, and nothing is known idle until a
+    /// turn says so.
+    pub(crate) fn owe(&mut self) {
+        self.owed = true;
+        self.progress = true;
+        self.pending = None;
+    }
+
+    fn fail(&mut self, failure: Failure) {
+        self.fault = Some(failure);
+        self.failures = self.failures.saturating_add(1);
+    }
+}
+
+impl Core {
+    /// Takes the host's `start`, answered once taken: options that differ from the running
+    /// session's restart it under them, and a start after a terminal end replicates again.
+    pub(crate) fn start(&mut self, call: u32, options: RemoteOptions) {
+        if !self.is_open() {
+            return self
+                .outbox
+                .settle(call, failed(&Failure::from(StorageError::Ended)));
+        }
+        if let Err(failure) = RemoteConfig::try_from(options.clone()) {
+            return self.outbox.settle(call, failed(&failure));
+        }
+        self.replication.terminal = None;
+        if self.replication.options.as_ref() != Some(&options) {
+            self.replication.options = Some(options);
+            self.restart();
+        }
+        self.outbox.settle(call, CoreAnswer::Done);
+    }
+
+    /// Takes the host's `stop`, answered once the client has ended.
+    pub(crate) fn stop(&mut self, call: u32) {
+        self.replication.options = None;
+        match &mut self.client {
+            ClientState::Active(client) => client.stop(u64::from(call)),
+            ClientState::Idle(_) => self.outbox.settle(call, done(Ok(()))),
+        }
+    }
+
+    /// Ends the running client, which the next turn lets go of and starts again.
+    fn restart(&mut self) {
+        if let ClientState::Active(client) = &mut self.client {
+            if client.running() {
+                client.stop(NOBODY);
+            }
+        }
+    }
+
+    /// Whether replication is wanted now: started, not ended for good, and not held for a store
+    /// that holds an identity while the options name no provider to negotiate it with.
+    fn wanted(&self) -> bool {
+        let Some(options) = &self.replication.options else {
+            return false;
+        };
+        self.is_open()
+            && self.replication.terminal.is_none()
+            && (options.provider.is_some() || self.calls.standing().identity.is_none())
+    }
+
+    /// Whether a client should start now, which the host's next turn does.
+    pub(crate) fn startable(&mut self, now: Time) -> bool {
+        let wanted = self.wanted();
+        match &mut self.client {
+            ClientState::Idle(operations) => wanted && operations.startable(now),
+            ClientState::Active(_) => false,
+        }
+    }
+
+    /// The reconnect backoff a wanted start waits for.
+    pub(crate) fn resumes(&self) -> Option<f64> {
+        match &self.client {
+            ClientState::Idle(operations) if self.wanted() => operations.resumes(),
+            ClientState::Idle(_) | ClientState::Active(_) => None,
+        }
+    }
+
+    /// Before the client's run: lets an ended client go, starts one when replication is wanted
+    /// and the reconnect clock lets it, restarts one the store moved partition under, and hands
+    /// the attached session the pull it owes.
+    pub(crate) fn supervise(&mut self, now: Time) {
+        self.retire();
+        if self.startable(now) {
+            self.open_client(now);
+        }
+        let moves = self.calls.moves();
+        let replication = &mut self.replication;
+        let ClientState::Active(client) = &mut self.client else {
+            return;
+        };
+        if !client.running() || replication.attach != Attach::Attached {
+            return;
+        }
+        if replication.moves.is_some_and(|attached| attached != moves) {
+            client.stop(NOBODY);
+            return;
+        }
+        if !replication.owed {
+            return;
+        }
+        replication.owed = false;
+        // A provider whose identity the store does not yet serve is negotiated in this session.
+        let provider = replication
+            .options
+            .as_ref()
+            .and_then(|options| options.provider);
+        if let Some(provider) = provider {
+            if !replication.reading && !self.calls.serves(&Stand::Provider { provider }) {
+                replication.reading = true;
+                client.identify();
+            }
+        }
+        let progress = replication.progress && client.connected();
+        if progress {
+            replication.progress = false;
+        }
+        client.pull(progress);
+    }
+
+    fn open_client(&mut self, now: Time) {
+        let Some(options) = self.replication.options.clone() else {
+            return;
+        };
+        let entropy = Entropy::new(self.entropy.read());
+        let ClientState::Idle(operations) = &mut self.client else {
+            return;
+        };
+        match Client::open(options, Arc::clone(&self.store), entropy, now, operations) {
+            Ok(mut client) => {
+                for input in self.posted.drain(..) {
+                    client.give(input);
+                }
+                client.identify();
+                self.client = ClientState::Active(client);
+                self.replication.attach = Attach::Reading;
+                self.watches.started();
+            }
+            Err(failure) => {
+                operations.refused(now, &mut self.entropy);
+                self.replication.fail(failure);
+            }
+        }
+    }
+
+    /// Lets go of a client that ended once the calls queued for it are answered; its operations
+    /// wait for the next.
+    fn retire(&mut self) {
+        if !matches!(&self.client, ClientState::Active(client) if client.ended() && !client.owed())
+        {
+            return;
+        }
+        if let ClientState::Active(client) = std::mem::take(&mut self.client) {
+            self.client = ClientState::Idle(client.retire());
+        }
+        let replication = &mut self.replication;
+        replication.attach = Attach::Detached;
+        replication.reading = false;
+        replication.moves = None;
+        replication.diagnostic = None;
+    }
+
+    /// What the client's run reported: its turns go to the host's trace and decide the pull
+    /// owed next and the diagnostic held, its identity read attaches the session, and its end
+    /// is a failure to start again after, or one no restart outlives.
+    pub(crate) fn reported(&mut self, session: Option<u32>, report: Report) {
+        let Report {
+            tick,
+            connections,
+            identity,
+            exit,
+        } = report;
+        let replication = &mut self.replication;
+        replication.connections = replication.connections.saturating_add(connections);
+        if let Some(tick) = tick {
+            if tick.reconnected {
+                replication.owed = true;
+            }
+            if let Some(pending) = &tick.pending {
+                let uploads = pending.uploads;
+                if uploads > 0 && replication.uploads.is_none_or(|before| uploads < before) {
+                    replication.owe();
+                }
+                replication.uploads = (uploads > 0).then_some(uploads);
+                replication.pending = Some(pending.clone());
+            }
+            let latest = tick.events.iter().rev().find_map(|event| match event {
+                TickEvent::Diagnostic(cause) => Some(Failure::coded(
+                    cause.code.as_deref().unwrap_or("EMBEDDED_REPLICATION"),
+                    cause.message.clone(),
+                )),
+                _ => None,
+            });
+            if tick.pull_diagnostics > 0 {
+                replication.diagnostic = Some(latest.unwrap_or_else(diagnosed));
+            } else {
+                replication.diagnostic = None;
+                // A diagnostic a later turn of the same run already cleared is still reported once.
+                if let Some(cleared) = latest {
+                    replication.diagnostic = Some(cleared);
+                    self.report(false);
+                    self.replication.diagnostic = None;
+                }
+            }
+            self.outbox.effect(&CoreEffect::Tick { tick: tick.into() });
+        }
+        match identity {
+            Some(Ok(accepted)) => {
+                self.negotiated(session, std::slice::from_ref(&accepted));
+                let replication = &mut self.replication;
+                if replication.attach == Attach::Reading {
+                    replication.attach = Attach::Attached;
+                    replication.fault = None;
+                    replication.failures = 0;
+                    replication.owe();
+                }
+                // The read binds the session to the partition it moved the store to.
+                replication.moves = None;
+                replication.reading = false;
+            }
+            // The driver's end answers the read too, and is reported on its own.
+            Some(Err(RemoteError::Exited(_) | RemoteError::Closed)) | None => {}
+            Some(Err(error)) => {
+                let failure = Failure::from(error);
+                self.replication.reading = false;
+                if self.terminal(&failure) {
+                    self.end(failure);
+                } else if self.replication.attach == Attach::Reading {
+                    self.replication.fail(failure);
+                    self.restart();
+                }
+            }
+        }
+        if let Some(Err(exit)) = exit {
+            let failure = exited(&exit);
+            if self.terminal(&failure) {
+                self.end(failure);
+            } else {
+                self.replication.fail(failure);
+            }
+        }
+    }
+
+    fn terminal(&self, failure: &Failure) -> bool {
+        failure
+            .code
+            .as_deref()
+            .is_some_and(|code| TERMINAL.contains(&code))
+            && self.replication.terminal.is_none()
+    }
+
+    /// Replication ends by `failure` until the host's next `start`.
+    fn end(&mut self, failure: Failure) {
+        self.outbox.effect(&CoreEffect::Ended {
+            failure: failure.clone(),
+        });
+        self.replication.terminal = Some(failure);
+        self.restart();
+    }
+
+    /// After the turn: records the partition an attached session stands in, lets an ended client
+    /// go, and reports the status and the watches' reachability where they moved.
+    pub(crate) fn settled_turn(&mut self) {
+        if self.replication.attach == Attach::Attached && self.replication.moves.is_none() {
+            self.replication.moves = Some(self.calls.moves());
+        }
+        self.retire();
+        self.report(true);
+    }
+
+    /// Emits the status where it moved and, with `reach`, moves the watches' reachability.
+    fn report(&mut self, reach: bool) {
+        let replication = &self.replication;
+        if replication.options.is_none() && replication.status.is_none() {
+            return;
+        }
+        let (connected, (inflight, oldest)) = match &self.client {
+            ClientState::Active(client) if !client.ended() => {
+                (client.connected(), client.inflight())
+            }
+            ClientState::Active(_) | ClientState::Idle(_) => (false, (0, None)),
+        };
+        let online = self.operations().online();
+        let attached = replication.attach == Attach::Attached;
+        let closed = replication.options.is_none() || !self.is_open();
+        let (phase, failure) = if closed {
+            (ReplicationPhase::Closed, None)
+        } else if let Some(terminal) = &replication.terminal {
+            (ReplicationPhase::Error, Some(terminal))
+        } else if !online {
+            (ReplicationPhase::Offline, None)
+        } else if let Some(diagnostic) = &replication.diagnostic {
+            (ReplicationPhase::Error, Some(diagnostic))
+        } else if attached && connected {
+            (ReplicationPhase::Online, None)
+        } else if attached {
+            (ReplicationPhase::Offline, None)
+        } else if replication.failures > 1 {
+            (ReplicationPhase::Error, replication.fault.as_ref())
+        } else {
+            (ReplicationPhase::Starting, None)
+        };
+        let link = if closed
+            || replication.terminal.is_some()
+            || replication.diagnostic.is_some()
+            || replication.fault.is_some()
+        {
+            Link::Failed
+        } else if !online || attached && !connected {
+            Link::Offline
+        } else {
+            Link::Reachable
+        };
+        let status = Status {
+            phase,
+            queued: replication.pending.as_ref().is_none_or(|pending| {
+                pending.inflight > 0
+                    || pending.mutations > 0
+                    || pending.scope > 0
+                    || pending.settlements > 0
+                    || pending.uploads > 0
+            }),
+            failure: failure.cloned(),
+            is_web_socket_connected: connected,
+            has_inflight_requests: inflight > 0,
+            time_of_oldest_inflight_request: oldest,
+            has_ever_connected: replication.connections > 0,
+            connection_count: replication.connections,
+            connection_retries: self.operations().retries(),
+            inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
+            inflight_actions: 0,
+        };
+        if replication.status.as_ref() != Some(&status) {
+            self.outbox.effect(&CoreEffect::Status {
+                status: status.clone(),
+            });
+            self.replication.status = Some(status);
+        }
+        if reach {
+            self.watches.link(link);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn diagnosed() -> Failure {
+    Failure::coded(
+        "EMBEDDED_REPLICATION",
+        "Remote pull result could not be applied. Replication is blocked until the authoritative result changes.",
+    )
+}

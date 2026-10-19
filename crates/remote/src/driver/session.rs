@@ -223,7 +223,7 @@ impl Session {
     }
 
     pub(crate) fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
-        tick.store_jobs += self.store.jobs().count.saturating_sub(before);
+        tick.store_jobs += self.store.jobs().saturating_sub(before);
     }
 
     /// Whether a socket is open for the session's messages.
@@ -546,7 +546,9 @@ impl Session {
         path: RemoteFunction,
         args: SerializedArgs,
     ) -> RemoteResult<SessionRequestSeqNumber> {
-        let request = self.base.mutation(path.into_udf_path(), args);
+        let request = self
+            .base
+            .mutation(path.into_udf_path(), args, self.clock.wall_ms());
         self.ops.mutation(request, waiter);
         self.need()?;
         Ok(request)

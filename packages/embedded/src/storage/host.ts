@@ -1,12 +1,17 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type { CoreAnswer, FetchReply, FetchRequest, Tick, Upload, UploadReply } from "./call";
-import { decodeTick } from "./shape";
-import type { AuthSource, RemoteStartOptions, RemoteTransportHost, WatchHandler } from "./types";
+import type { CoreAnswer, FetchReply, FetchRequest, Status, Upload, UploadReply } from "./call";
+import type {
+  AuthSource,
+  RemoteStartOptions,
+  RemoteTick,
+  RemoteTransportHost,
+  WatchHandler,
+} from "./types";
 
 /**
- * What a store calls back on its host: the token providers the application installed, and the
- * notify and transport of the remote client it was started with. Before a start, and after its
- * client stops, a transport call answers as having nothing.
+ * What a store calls back on its host: the token providers the application installed, the
+ * transport of the remote client it was started with, and what replication reports. Before a
+ * start, and after its client stops, a transport call answers as having nothing.
  */
 export class Host {
   private options: RemoteStartOptions | undefined;
@@ -14,6 +19,9 @@ export class Host {
   private readonly watched = new Map<number, WatchHandler>();
   private readonly enters = new Set<(key: string) => void>();
   private readonly faults = new Set<(span: string, error: string) => void>();
+  private readonly reports = new Set<(status: Status) => void>();
+  private readonly turns = new Set<(tick: RemoteTick) => void>();
+  private readonly ends = new Set<(error: Error) => void>();
   /** The providers not replaced: a cleared one has no source, and its token is none. */
   private readonly sources = new Map<number, AuthSource | undefined>();
   /** The providers just replaced, which the core may still report signed out. */
@@ -21,8 +29,8 @@ export class Host {
   private watches = 0;
 
   start(options: RemoteStartOptions): void {
+    if (this.options?.provider !== options.provider) this.#token = null;
     this.options = options;
-    this.#token = null;
   }
 
   stop(): void {
@@ -58,6 +66,36 @@ export class Host {
   /** The core's own work failed in `span`. */
   fault(span: string, error: string): void {
     for (const listener of this.faults) listener(span, error);
+  }
+
+  reported(listener: (status: Status) => void): () => void {
+    this.reports.add(listener);
+    return () => this.reports.delete(listener);
+  }
+
+  turned(listener: (tick: RemoteTick) => void): () => void {
+    this.turns.add(listener);
+    return () => this.turns.delete(listener);
+  }
+
+  ended(listener: (error: Error) => void): () => void {
+    this.ends.add(listener);
+    return () => this.ends.delete(listener);
+  }
+
+  /** Where replication stands now. */
+  report(status: Status): void {
+    for (const listener of this.reports) listener(status);
+  }
+
+  /** What a replication turn did. */
+  turn(tick: RemoteTick): void {
+    for (const listener of this.turns) listener(tick);
+  }
+
+  /** Replication ended by `error`, which no restart outlives. */
+  end(error: Error): void {
+    for (const listener of this.ends) listener(error);
   }
 
   /** The store moved to the identity partition `key`. */
@@ -104,10 +142,6 @@ export class Host {
     if (options !== undefined && this.options === options && options.provider === provider)
       this.#token = token;
     return token;
-  }
-
-  async notify(tick: Tick): Promise<void> {
-    this.options?.notify?.(decodeTick(tick));
   }
 
   connect(socket: number, url: string, convexClientHeader: string): Promise<void> {

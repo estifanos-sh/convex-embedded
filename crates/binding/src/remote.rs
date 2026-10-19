@@ -3,8 +3,8 @@
 use remote::{RemoteConfig, RemoteError, RemoteTick};
 
 use crate::{
-    Cause, ChangedRow, Failure, Pending, QueryRefusal, RemoteIdentity, RemoteOptions, Reroot,
-    Settlement, Tick, TickEvent,
+    Cause, ChangedRow, Failure, Pending, QueryRefusal, RemoteOptions, Reroot, Settlement, Tick,
+    TickEvent,
 };
 
 impl From<RemoteError> for Failure {
@@ -37,16 +37,6 @@ impl TryFrom<RemoteOptions> for RemoteConfig {
         };
         config.provider = options.provider;
         Ok(config)
-    }
-}
-
-impl From<remote::AcceptedIdentity> for RemoteIdentity {
-    fn from(accepted: remote::AcceptedIdentity) -> Self {
-        Self {
-            identity: accepted.identity,
-            identity_key: accepted.identity_key,
-            contract_id: accepted.contract_id,
-        }
     }
 }
 
@@ -139,7 +129,6 @@ impl From<RemoteTick> for Tick {
     fn from(tick: RemoteTick) -> Self {
         Self {
             events: tick.events.into_iter().map(Into::into).collect(),
-            connected: tick.connected,
             rows_applied: count(tick.rows_applied),
             pull_attempted: count(tick.pull_attempted),
             pull_changes_applied: count(tick.pull_changes_applied),
@@ -151,10 +140,8 @@ impl From<RemoteTick> for Tick {
             push_failed: count(tick.push_failed),
             pushed: count(tick.pushed),
             received: count(tick.received),
-            reconnected: tick.reconnected,
             sent: count(tick.sent),
             store_jobs: count(tick.store_jobs),
-            store_writes: count(tick.store_writes),
             push_hosted_ms_max: ms(tick.push_hosted_ms_max),
             stale: count(tick.stale),
             pending: tick.pending.map(|pending| Pending {

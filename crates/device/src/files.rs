@@ -165,6 +165,7 @@ impl Core {
             }
             written
         })?;
+        self.replication.owe();
         Ok(CoreAnswer::Written { file: file.into() })
     }
 

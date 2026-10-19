@@ -113,6 +113,10 @@ impl Reconnect {
         self.online
     }
 
+    pub(crate) const fn failures(&self) -> u32 {
+        self.failures
+    }
+
     pub(crate) fn armed(&self) -> bool {
         matches!(self.armed, Phase::Armed { .. })
     }

@@ -13,7 +13,6 @@ import { Artifact } from "../../src/storage/artifact";
 import type { Dialer } from "../../src/storage/socket";
 import type { WorkerRequest, WorkerResponse } from "../../src/worker/protocol";
 import { record, text } from "../../src/lib/record";
-import { Store } from "../../src/storage/store";
 import type { Incoming, Outgoing, Transfer } from "../../src/storage/transfer";
 import type { TransferSurface } from "../../src/storage/types";
 import { Crossings as Calls } from "../ab/crossings";
@@ -92,7 +91,7 @@ class DeviceHost implements ThreadHost {
   private readonly artifact: Artifact;
   /** Every store call the addon answers, counted from before the store opens. */
   private readonly calls: Calls;
-  private store: Store<NativeStore> | undefined;
+  private store: NativeStore | undefined;
   private readonly asked = new Map<number, () => void>();
   private next = 1;
   private tapped: boolean;
@@ -125,16 +124,14 @@ class DeviceHost implements ThreadHost {
     return Promise.resolve(benchApplication());
   }
 
-  async open(path: string): Promise<Store<NativeStore>> {
-    const store = new Store(
-      await NativeStore.open(
-        this.artifact.module.Store,
-        this.performers.transfer,
-        this.performers.dialer,
-        path,
-        path,
-        EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-      ),
+  async open(path: string): Promise<NativeStore> {
+    const store = await NativeStore.open(
+      this.artifact.module.Store,
+      this.performers.transfer,
+      this.performers.dialer,
+      path,
+      path,
+      EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     );
     this.store = store;
     return store;
@@ -197,7 +194,7 @@ class DeviceHost implements ThreadHost {
     }
   }
 
-  private get opened(): Store<NativeStore> {
+  private get opened(): NativeStore {
     if (this.store === undefined) throw new Error("the bench thread has no store open");
     return this.store;
   }

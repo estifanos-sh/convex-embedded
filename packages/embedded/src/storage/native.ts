@@ -23,7 +23,6 @@ import {
   decodeIdentity,
   decodeMapping,
   decodePage,
-  decodeTick,
   encodeSchema,
   encodeSpec,
 } from "./shape";
@@ -71,16 +70,8 @@ export class NativeStore implements StoreBinding {
    * hands it the socket's frames, closes and the clock's retries.
    */
   readonly remoteIngress: RemoteTransportIngress;
-  /**
-   * Settles once the replication client the last start started has ended, with the error it
-   * ended with, for an artifact whose core runs it.
-   */
-  get remoteEnded(): Promise<void> {
-    return this.client.ended;
-  }
   /** The socket the replication client runs over, when this store opened it. */
   private socket?: SocketTransport;
-  private started = false;
 
   /**
    * @param client The replication client over the store's loop.
@@ -96,7 +87,7 @@ export class NativeStore implements StoreBinding {
     private readonly mover: Transfer,
     private readonly dialer: Dialer,
     decoder: RowDecoder,
-    private readonly client: CoreRemote,
+    remote: CoreRemote,
     private readonly lifecycle: Lifecycle,
     watches: CoreWatches,
     calls: CoreCalls,
@@ -114,7 +105,6 @@ export class NativeStore implements StoreBinding {
     const shapes = new Shapes(decoder, reads);
     const id = native.id();
     const transfer = native.transfer();
-    const remote = client;
 
     this.identity = {
       read: async () => {
@@ -222,14 +212,10 @@ export class NativeStore implements StoreBinding {
     this.blob = blob ?? new WebBlobs(this.file, this.transfer);
     this.remote = {
       start: async (options) => {
-        if (this.started) {
-          await remote.start(this.startOptions(options));
-          return;
-        }
         // An open socket is held from outside the garbage collector, so its ingress reaches the
         // client weakly.
         const held = new WeakRef(remote);
-        const socket =
+        this.socket ??=
           options.transport === undefined
             ? new SocketTransport(
                 {
@@ -242,15 +228,8 @@ export class NativeStore implements StoreBinding {
                 this.dialer,
               )
             : undefined;
-        this.socket = socket;
-        this.host.start({ ...options, transport: options.transport ?? socket });
-        this.started = true;
-        try {
-          await remote.start(this.startOptions(options));
-        } catch (error) {
-          this.stopRemote();
-          throw error;
-        }
+        this.host.start({ ...options, transport: options.transport ?? this.socket });
+        await remote.start(this.startOptions(options));
       },
       close: async () => {
         try {
@@ -259,11 +238,9 @@ export class NativeStore implements StoreBinding {
           this.stopRemote();
         }
       },
-      pull: async (localProgress) => decodeTick(await remote.pull(localProgress)),
-      identity: async () => {
-        const accepted = await remote.identity();
-        return { ...accepted, identity: decodeIdentity(accepted.identity) };
-      },
+      reported: (listener) => this.host.reported(listener),
+      turned: (listener) => this.host.turned(listener),
+      ended: (listener) => this.host.ended(listener),
       network: async (online) => remote.network(online),
       token: { read: () => this.host.token },
     };
@@ -334,7 +311,6 @@ export class NativeStore implements StoreBinding {
   }
 
   private stopRemote(): void {
-    this.started = false;
     this.host.stop();
     this.socket?.stop();
     this.socket = undefined;

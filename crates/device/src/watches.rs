@@ -26,7 +26,7 @@ use self::hosted::{Hosts, View};
 use self::readers::{Reader, Readers};
 use self::scope::Watch;
 
-pub(crate) use self::hosted::Lens;
+pub(crate) use self::hosted::{Lens, Link};
 
 struct Watched {
     /// The token provider whose identity the watch reads as; zero for the store's own.

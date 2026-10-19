@@ -7,15 +7,6 @@ use crate::driver::uploads::{Posted, Settled};
 use crate::upload::RemoteUploadReply;
 use crate::{RemoteError, RemoteResult};
 
-/// Storage work a host has observed since it opened: what a tick reports.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StoreJobs {
-    /// Store operations run on the core's thread.
-    pub count: usize,
-    /// Durable mutators that completed successfully.
-    pub writes: usize,
-}
-
 /// The store as the driver sees it on the core's thread: every job runs where it is asked for,
 /// inline, since the core feeds the driver only while no run holds the store's gate. A session
 /// authenticates as one identity, so a job runs only while the store stands in the partition the
@@ -23,7 +14,6 @@ pub struct StoreJobs {
 pub(crate) struct Store {
     held: Arc<EmbeddedStore>,
     jobs: Cell<usize>,
-    writes: Cell<usize>,
     partition: RefCell<Option<String>>,
 }
 
@@ -46,16 +36,13 @@ impl Store {
         Self {
             held: store,
             jobs: Cell::new(0),
-            writes: Cell::new(0),
             partition: RefCell::new(None),
         }
     }
 
-    pub(crate) fn jobs(&self) -> StoreJobs {
-        StoreJobs {
-            count: self.jobs.get(),
-            writes: self.writes.get(),
-        }
+    /// The store jobs run since the session opened, which a tick counts.
+    pub(crate) fn jobs(&self) -> usize {
+        self.jobs.get()
     }
 
     /// Binds the session to `partition`, the one its identity negotiation moved the store to.
@@ -73,9 +60,8 @@ impl Store {
     #[inline(never)]
     fn run(
         &self,
-        write: bool,
         unfenced: bool,
-        work: &mut dyn FnMut(&EmbeddedStore) -> bool,
+        work: &mut dyn FnMut(&EmbeddedStore),
     ) -> Result<(), StorageError> {
         if !unfenced {
             let key = self.held.identity().key();
@@ -89,25 +75,18 @@ impl Store {
             }
         }
         self.jobs.set(self.jobs.get() + 1);
-        let mut ok = false;
-        let outcome = self.held.job(&mut |store| ok = work(store));
-        if outcome.is_ok() && ok && write {
-            self.writes.set(self.writes.get() + 1);
-        }
-        outcome
+        self.held.job(work)
     }
 
     fn exec<T, E: From<StorageError>>(
         &self,
-        write: bool,
         unfenced: bool,
         work: impl FnOnce(&EmbeddedStore) -> Result<T, E>,
     ) -> Result<T, E> {
         let mut work = Some(work);
         let mut result = None;
-        self.run(write, unfenced, &mut |store| {
+        self.run(unfenced, &mut |store| {
             result = work.take().map(|work| work(store));
-            result.as_ref().is_some_and(Result::is_ok)
         })?;
         result.unwrap_or_else(|| Err(terminated().into()))
     }
@@ -121,7 +100,7 @@ impl Store {
         hold: bool,
         now_ms: i64,
     ) -> RemoteResult<Settled> {
-        self.exec(true, true, |store| {
+        self.exec(true, |store| {
             Ok::<_, RemoteError>(posted.settle(store, reply, hold, now_ms)?)
         })
     }
@@ -131,14 +110,14 @@ impl Store {
         &self,
         work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
     ) -> RemoteResult<T> {
-        self.exec(false, false, work)
+        self.exec(false, work)
     }
 
     pub(crate) fn write<T>(
         &self,
         work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
     ) -> RemoteResult<T> {
-        self.exec(true, false, work)
+        self.exec(false, work)
     }
 
     /// A durable write whose failure is the store's own, as a page write's is.
@@ -146,6 +125,6 @@ impl Store {
         &self,
         work: impl FnOnce(&EmbeddedStore) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        self.exec(true, false, work)
+        self.exec(false, work)
     }
 }

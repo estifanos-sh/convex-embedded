@@ -64,8 +64,9 @@ unplace's target), and applies only where they hold, so no op lands by position 
   partition leaves the client as an open on that partition would. Every watch and page re-reads
   that partition's rows, and nothing of the partition it left (rows, results, fields) is
   served. Replication restarts there: a replication session authenticates with the one token
-  provider it started under, so an auth change starts a new session, and a session that moved the
-  partition is replaced by one started on it (its replica, pulls and pushes). A write the left
+  provider it started under, so an auth change starts a new session, and a session the store
+  moved under is replaced by one started on its partition (its replica, pulls and pushes); the
+  core does both itself (`crates/device/src/replication.rs`), a host only naming the provider. A write the left
   partition holds unpushed stays with it and lands once, under the identity it was made under.
   An application holding state across the move (an open document) drops it when the move is
   accepted, as it would on open. `set` and `clear` take one path: the identity the client ran as
@@ -126,8 +127,8 @@ unplace's target), and applies only where they hold, so no op lands by position 
   its next effect. The tabs of one origin share one store and so
   one partition: the session takes its tokens from the page that last installed or cleared a
   provider (its `claim`), or, once that page is gone, another replicating page; a session no page
-  has claimed starts only while the store stands signed out, so a leader never authenticates the
-  shared store as its own page's identity. A claim ranks within a leader's term (`Standing`):
+  has claimed runs under no provider, which the core holds while the store holds an identity, so
+  a leader never authenticates the shared store as its own page's identity. A claim ranks within a leader's term (`Standing`):
   `fresh` (a `set` or `clear`, or the page whose claim held the session before a failover or
   before its worker was replaced) always takes the session, `held` (a page re-asserting, once the
   page that held it went with the old leader, the identity the store holds) takes it from a

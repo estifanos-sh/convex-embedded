@@ -54,7 +54,6 @@ pub(crate) enum Host {
     Fetch {
         stage: u64,
     },
-    Notify,
     /// A transfer the host asked for: it holds what the host moves bytes of until it lets go.
     Lent(Lent),
 }
@@ -73,7 +72,6 @@ pub(crate) enum Completion {
     Token,
     Upload,
     Download,
-    Notify,
 }
 
 /// Where a lane stands with the host's reconnect clock: clear, waiting for it after a failure, or
@@ -128,6 +126,19 @@ impl Operations {
         if online {
             self.reconnect.fired();
         }
+    }
+
+    /// Whether the host last reported its network up.
+    #[must_use]
+    pub const fn online(&self) -> bool {
+        self.reconnect.online()
+    }
+
+    /// The reconnect failures in a row the session has not yet synced past: Convex's
+    /// `connectionRetries`.
+    #[must_use]
+    pub const fn retries(&self) -> u32 {
+        self.reconnect.failures()
     }
 
     /// Whether a client may start now: the network is up and no reconnect backoff a failure armed
@@ -334,7 +345,6 @@ impl Operations {
                 Host::Link | Host::Identity { .. } | Host::Admission { .. }
             ) | (Completion::Upload, Host::Post(_))
                 | (Completion::Download, Host::Fetch { .. })
-                | (Completion::Notify, Host::Notify)
         ) {
             return Err(wrong_kind());
         }

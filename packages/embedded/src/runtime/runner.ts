@@ -1,5 +1,5 @@
 import type { UserIdentity } from "convex/server";
-import type { AuthSource, RemoteIdentity, TableDef } from "../storage/types";
+import type { AuthSource, TableDef } from "../storage/types";
 import type { Signal, Source } from "../lib/signal";
 import type { Commit } from "./change";
 import type { ConnectionFrame } from "./connection";
@@ -126,24 +126,16 @@ export interface Runner {
    * upload may commit no row, so this, not `changes`, is what moves when one does.
    */
   readonly turns: Signal<number>;
-  /** Connection frames a runtime produces elsewhere, such as a worker's replication loop. */
+  /** Where the runtime's replication stands, as the core reports it, in connection frames. */
   readonly connection?: Source<ConnectionFrame>;
   readonly remote?: {
-    readonly identity: {
-      read(): Promise<RemoteIdentity | undefined>;
-      /**
-       * Negotiates as `read` does, in a session that takes its tokens from the caller: where
-       * several pages share one store, the page that last installed or cleared a provider is the
-       * one the session authenticates as, under `provider`. `standing` ranks the claim within a leader's term.
-       */
-      claim(standing: Standing, provider: number): Promise<RemoteIdentity | undefined>;
-    };
-    readonly wake?: Source<void>;
     /**
-     * The identity partition the store moved to. Replication restarts there as it would on open:
-     * every pull, push and subscription of the partition it left belongs to that partition.
+     * Makes the caller's provider the one the replication session takes its tokens from: where
+     * several pages share one store, the page that last installed or cleared a provider is the
+     * one the session authenticates as, under `provider`, which the core negotiates. `standing`
+     * ranks the claim within a leader's term.
      */
-    readonly partition?: Source<string>;
+    claim(standing: Standing, provider: number): Promise<void>;
     /**
      * Where a store several pages share passed to another leader, or this page's worker was
      * replaced: `owned` when this page's claim held the session it lost, `orphaned` when the
@@ -220,6 +212,5 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "flush",
   "mutation",
   "query",
-  "remote.identity.claim",
-  "remote.identity.read",
+  "remote.claim",
 ]);

@@ -13,7 +13,6 @@ import { record, text } from "../lib/record";
 import { WasmArtifact, type WasmSource } from "./artifact";
 import { Opfs, type OpfsDebug } from "./opfs";
 import { Program } from "./program";
-import { Store } from "../storage/store";
 import { BrowserDialer } from "./dialer";
 import { BrowserTransfer } from "./transfer";
 import { NativeStore } from "../storage/native";
@@ -145,7 +144,7 @@ export class BrowserWorker {
     const opfs = options.cell?.opfs ?? new Opfs();
     opfs.debug = phase;
     const performers = { dialer: new BrowserDialer(), transfer: new BrowserTransfer() };
-    let store: Store<NativeStore> | undefined;
+    let store: NativeStore | undefined;
     try {
       let storagePath = options.storagePath;
       const program = options.program ?? Program.open(options.wasm, phase);
@@ -175,15 +174,13 @@ export class BrowserWorker {
         program: await program,
       });
       phase("worker:store:open:start");
-      const opened = new Store(
-        await NativeStore.open(
-          wasm.module.Store,
-          performers.transfer,
-          performers.dialer,
-          storagePath,
-          storagePath,
-          EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-        ),
+      const opened = await NativeStore.open(
+        wasm.module.Store,
+        performers.transfer,
+        performers.dialer,
+        storagePath,
+        storagePath,
+        EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
       );
       store = opened;
       progress({ name: "store-setup" });

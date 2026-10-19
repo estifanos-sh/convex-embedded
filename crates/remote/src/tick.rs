@@ -201,7 +201,6 @@ pub struct RemoteTick {
     pub push_rebases: usize,
     pub sent: usize,
     pub store_jobs: usize,
-    pub store_writes: usize,
     /// Longest hosted round trip among the settlements.
     pub push_hosted_ms_max: u64,
     /// Completions the core dropped as stale across drivers: a socket's events after it was
@@ -285,7 +284,6 @@ impl RemoteTick {
             || self.pull_snapshots > 0
             || self.pull_diagnostics > 0
             || self.reconnected
-            || self.store_writes > 0
     }
 
     /// Folds what the same turn did later into this tick: its events after this one's and its
@@ -306,7 +304,6 @@ impl RemoteTick {
         self.push_rebases += other.push_rebases;
         self.sent += other.sent;
         self.store_jobs += other.store_jobs;
-        self.store_writes += other.store_writes;
         self.push_hosted_ms_max = self.push_hosted_ms_max.max(other.push_hosted_ms_max);
         self.stale = self.stale.max(other.stale);
         self.pull_changes_applied += other.pull_changes_applied;

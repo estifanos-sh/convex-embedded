@@ -29,7 +29,6 @@ const COUNTERS: Array<[label: string, key: string]> = [
   ["Pull snapshots", "pull.snapshots"],
   ["Rows applied", "rows_applied"],
   ["Store jobs", "store.jobs"],
-  ["Store writes", "store.writes"],
   ["Stale completions", "stale"],
   ["Push RTT max ms", "hosted.push_ms_max"],
 ];

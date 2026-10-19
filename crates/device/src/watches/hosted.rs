@@ -7,9 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use remote::{
-    QueryRefusal, RemoteCursor, RemotePending, RemoteSubscription, RemoteTick, TickEvent,
-};
+use remote::{QueryRefusal, RemoteCursor, RemoteSubscription, RemoteTick, TickEvent};
 use storage::{ColValue, IdMappingContent, ResultEntry, StorageError};
 use value::{Digest, Domain, Object, Value};
 
@@ -33,15 +31,15 @@ pub(crate) struct Lens<'a> {
     pub(crate) hashes: (&'a str, &'a str),
 }
 
-/// Whether the deployment is reachable, as the replication client last reported it. A store that
-/// replicates is, until its client reports otherwise: a client starting counts as reachable,
+/// Whether the deployment is reachable, as the replication supervisor derives it. A store that
+/// replicates is, until the supervisor says otherwise: a client starting counts as reachable,
 /// since no event has yet said the deployment is out of reach.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
-enum Link {
+pub(crate) enum Link {
     #[default]
     Reachable,
     Offline,
-    /// A pull or the client failed: the next turn that reports no failure is online again.
+    /// A pull diagnostic, a failed attempt, or a replication ended or stopped.
     Failed,
 }
 
@@ -216,7 +214,7 @@ impl Watches {
     }
 
     /// Moves the deployment's reachability; every watch answers again when it moves.
-    fn reach_link(&mut self, link: Link) {
+    pub(crate) fn link(&mut self, link: Link) {
         let online = self.online();
         self.hosts.link = link;
         if online != self.online() {
@@ -224,31 +222,14 @@ impl Watches {
         }
     }
 
-    /// A replication client started: it holds none of the scope, and the deployment is
-    /// reachable until it says otherwise.
+    /// A replication client started: it holds none of the scope.
     pub(crate) fn started(&mut self) {
         self.hosts.fresh = true;
         self.forget();
-        self.reach_link(Link::Reachable);
     }
 
-    /// The host's network went down, or came up after it was down: the same fact the reconnect
-    /// clock holds a start on, so a start held offline answers from the store meanwhile.
-    pub(crate) fn network(&mut self, online: bool) {
-        match (online, self.hosts.link) {
-            (false, _) => self.reach_link(Link::Offline),
-            (true, Link::Offline) => self.reach_link(Link::Reachable),
-            (true, Link::Reachable | Link::Failed) => {}
-        }
-    }
-
-    /// The replication client ended, or could not do what it was asked.
-    pub(crate) fn unreachable(&mut self) {
-        self.reach_link(Link::Failed);
-    }
-
-    /// What a remote turn reported: its connectivity, the tables it changed, and the retained
-    /// results it rewrote or refused.
+    /// What a remote turn reported: the tables it changed, and the retained results it rewrote or
+    /// refused.
     pub(crate) fn turned(&mut self, tick: &RemoteTick) {
         for event in &tick.events {
             match event {
@@ -275,22 +256,6 @@ impl Watches {
                 TickEvent::Diagnostic(_) | TickEvent::Settlement(_) | TickEvent::PushError(_) => {}
             }
         }
-        // A pull diagnostic holds the connection in error until a turn reports none; the
-        // connectivity a turn observed decides it otherwise, and a turn that leaves nothing
-        // pending, or one after a failure, is online.
-        let link = if tick.pull_diagnostics > 0 {
-            Link::Failed
-        } else if tick.connected == Some(false) {
-            Link::Offline
-        } else if tick.connected == Some(true)
-            || idle(tick.pending.as_ref())
-            || self.hosts.link != Link::Offline
-        {
-            Link::Reachable
-        } else {
-            return;
-        };
-        self.reach_link(link);
     }
 
     /// Marks the watches filed under the row `id` of `table`, or under any row of it, as moved.
@@ -1355,17 +1320,6 @@ fn paginated(value: &Value, pointer: &mut String, out: &mut Vec<(String, Cursor)
         }
         _ => {}
     }
-}
-
-/// Whether nothing is pending on the deployment's side.
-fn idle(pending: Option<&RemotePending>) -> bool {
-    pending.is_some_and(|pending| {
-        pending.inflight == 0
-            && pending.mutations == 0
-            && pending.scope == 0
-            && pending.settlements == 0
-            && pending.uploads == 0
-    })
 }
 
 /// Whether the run read nothing: no write can change what it read.

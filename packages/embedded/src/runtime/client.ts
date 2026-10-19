@@ -1027,7 +1027,7 @@ export class EmbeddedClient {
     void this.current()
       .then(async ({ restart, runner }) => {
         if (restart !== undefined || runner.remote === undefined) return;
-        await runner.remote.identity.claim(standing, provider);
+        await runner.remote.claim(standing, provider);
         if (this.claiming === provider) this.claiming = 0;
       })
       .catch(() => undefined);

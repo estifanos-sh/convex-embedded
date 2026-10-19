@@ -1,25 +1,10 @@
 import { UploadToken } from "../runtime/upload-token";
 import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/transfer";
 import type { Dialer, Line } from "../storage/socket";
+import type { ConnectionFrame } from "../runtime/connection";
 import type { Standing } from "../runtime/runner";
-import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
-import { connectionError } from "../runtime/connection";
-import {
-  consumeRemoteTick,
-  describe,
-  remoteDiagnostics,
-  remotePendingIsEmpty,
-  remotePullError,
-  Replication,
-} from "../runtime/replicate";
-import { Trace } from "../runtime/trace";
-import { EmbeddedError, remoteClosed, remoteDeploymentMismatch, storeReopen } from "../lib/error";
-import type {
-  RemotePending,
-  RemoteTick,
-  RemoteTransportHost,
-  RemoteTransportIngress,
-} from "../storage/types";
+import { EmbeddedError, storeReopen } from "../lib/error";
+import type { RemoteTransportHost, RemoteTransportIngress } from "../storage/types";
 import { type RemoteInit, type WorkerFrame, type WorkerResponse } from "./protocol";
 import type { Performers, Worker } from "./runtime";
 
@@ -31,9 +16,7 @@ const ACTOR_ENDED = "the replication actor ended";
  * the rejection of the connect awaiting it; `open` holds a live one. Every socket event checks
  * that its socket is still the one held, so a superseded or discarded socket cannot speak for the
  * remote. The core decides when a socket goes: on the network going down, and when it has been
- * silent too long. A socket that opens proves the network, as the `online` event does, since
- * browsers report `offline` while a connection still works; `networkOnline` stays outside
- * because a device property outlives any one connection.
+ * silent too long.
  */
 export type RemoteSocketState =
   | { kind: "idle" }
@@ -44,70 +27,37 @@ const RANKS: Readonly<Record<Standing, number>> = { standby: 0, held: 1, fresh: 
 
 type Post = (message: WorkerResponse) => void;
 
-type RemoteStatus =
-  | "starting"
-  | "started"
-  | "connected"
-  | "tick"
-  | "idle"
-  | "offline"
-  | "error"
-  | "closed";
-
-interface RemoteEventDetail {
-  error?: unknown;
-  generation?: number;
-  tick?: RemoteTick;
-}
-
 /**
- * The worker's side of hosted replication: one socket, one pull loop, one event generation, and
- * the one derivation of the replication status it reports. A start that failed, or a client that
- * ended, is started again at once: the core holds the start while the network is down and until
- * its reconnect clock lets it. The actor reaches the socket through `transport`; every tick,
- * whether the actor observed it or the loop pulled it, lands here first and is described from this
- * state alone.
+ * The worker's side of hosted replication: the socket the core's client runs over, the page
+ * whose provider the session takes its tokens from, and the relay of what the core reports to
+ * every page. The core owns the session itself: it attaches, pulls, starts again after a failure
+ * and derives the one status the pages show (docs/laws/settlement.md, Replication).
  */
 export class WorkerRemote {
-  ready?: Promise<void>;
   socket: RemoteSocketState = { kind: "idle" };
-  ingress?: RemoteTransportIngress;
-  control?: Replication;
-  eventGeneration = 0;
-  eventSequence = 0;
-  pending?: RemotePending;
   /** The last replication frame, replayed to a runner that attaches later. */
   frame?: WorkerFrame;
-  replication: EmbeddedReplicationConnectionState = { status: "starting" };
-  networkOnline?: boolean;
-  pullDiagnostic?: EmbeddedError;
   private attached?: { init: RemoteInit; post: Post };
   /**
    * The standing of the claim that made `attached.post` the session's page: none while it is
-   * only the first page to attach, which may start the session only while the store stands
-   * signed out, so a leader that took over never authenticates the shared store as its own
-   * page's identity before the page whose claim held it re-asserts it.
+   * only the first page to attach, whose session runs under no provider, which the core holds
+   * while the store holds an identity, so a leader that took over never authenticates the shared
+   * store as its own page's identity before the page whose claim held it re-asserts it.
    */
   private standing: Standing | undefined;
-  /** Whether a start waits for a claim, because the store holds an identity and none claimed. */
-  private held = false;
-  private closing?: Promise<void>;
   private key?: string;
-  private localStop?: () => void;
-  private partitionStop?: () => void;
   /**
    * The downloads in flight, which the core cancels: a transfer ends by its answer or that
    * event, never by how long it takes, so a large file on a slow link still lands. An upload is
    * never aborted: its answer settles its upload whichever client is running then.
    */
   private readonly downloads = new Map<number, AbortController>();
-  /** Starts that failed in a row, which the status reads. */
-  private failed = 0;
   /** The core's number for the token provider of the page the session takes its tokens from. */
   private provider = 0;
 
   private readonly dialer: Dialer;
   private readonly transfer: Transfer;
+  private readonly ingress: RemoteTransportIngress;
 
   constructor(
     private readonly host: Worker,
@@ -115,11 +65,17 @@ export class WorkerRemote {
   ) {
     this.dialer = dialer;
     this.transfer = transfer;
+    this.ingress = host.store.remoteIngress;
+    host.runner.connection?.subscribe((frame) => this.relay(frame));
+    host.runner.turns.subscribe(() => this.relay({ turned: true }));
+    host.store.remote.ended((error) => {
+      if (storeReopen(error)) host.reopen?.(error);
+    });
   }
 
-  /** Whether a start is running, or looping. */
+  /** Whether replication runs. */
   get active(): boolean {
-    return this.key !== undefined || this.ready !== undefined || this.control !== undefined;
+    return this.attached !== undefined;
   }
 
   /** Adopts `init` as the configuration; `false` when a different one is already adopted. */
@@ -135,63 +91,16 @@ export class WorkerRemote {
     return true;
   }
 
+  /** Replicates for `init`; the session takes its tokens from `post`'s page until another claims it. */
   ensure(init: RemoteInit, post: Post): Promise<void> {
-    const host = this.host;
     if (!this.adopt(init)) {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
         "ConvexEmbeddedClient cannot attach to an existing runtime with a different remote configuration.",
       );
     }
-    // The page the session takes its tokens from stays its owner until another claims it.
     this.attached = { init, post: this.attached?.post ?? post };
-    if (this.ready) return this.ready;
-    let ready: Promise<void> | undefined;
-    ready = (async () => {
-      if (this.closing) await this.closing;
-      if (host.closed || this.attached === undefined || (ready && this.ready !== ready)) return;
-      this.held =
-        this.standing === undefined &&
-        ((await host.runner.identity.read())?.identity ?? null) !== null;
-      if (this.held) return;
-      const attached = this.attached;
-      const eventGeneration = this.eventGeneration + 1;
-      this.eventGeneration = eventGeneration;
-      this.eventSequence = 0;
-      this.socket = { kind: "idle" };
-      this.networkOnline ??= true;
-      this.pending = undefined;
-      this.emit(this.networkOnline === false ? "offline" : "starting", {
-        generation: eventGeneration,
-      });
-      const span = host.trace.open("remote.attach", { attempt: this.failed });
-      try {
-        await this.start(attached.init, eventGeneration);
-        host.trace.close(span);
-        if (this.stale(eventGeneration)) return;
-        this.failed = 0;
-        this.emit("started", { generation: eventGeneration });
-      } catch (error) {
-        host.trace.close(span, error);
-        if (this.stale(eventGeneration)) return;
-        await this.closeResident();
-        if (this.stale(eventGeneration)) return;
-        if (ready !== undefined && this.ready === ready) this.ready = undefined;
-        this.failed += 1;
-        const terminal = remoteDeploymentMismatch(error) || storeReopen(error);
-        const status = terminal
-          ? "error"
-          : this.networkOnline === false
-            ? "offline"
-            : this.retryStatus();
-        this.emit(status, { error, generation: eventGeneration });
-        if (storeReopen(error)) host.reopen?.(error);
-        if (!terminal && !host.closed) void this.ensure(attached.init, attached.post);
-      }
-    })();
-    ready.catch(() => undefined);
-    this.ready = ready;
-    return ready;
+    return this.start();
   }
 
   /** Whether the session takes its tokens from `post`'s page. */
@@ -201,8 +110,8 @@ export class WorkerRemote {
 
   /**
    * Makes `post`'s page the one the session takes its tokens from, unless a claim of a higher
-   * standing holds it; answers whether it does. A session authenticates as one identity, so one
-   * bound to another page's provider is started again under this page's.
+   * standing holds it; answers whether it does. A session authenticates as one identity, so the
+   * core starts one bound to another page's provider again under this page's.
    */
   async own(post: Post, standing: Standing, provider: number): Promise<boolean> {
     const attached = this.attached;
@@ -215,10 +124,9 @@ export class WorkerRemote {
     } else {
       this.standing = standing;
     }
-    if (attached.post === post && !this.held && this.provider === provider) return true;
     this.provider = provider;
     this.attached = { init: attached.init, post };
-    await this.reset();
+    await this.start();
     return true;
   }
 
@@ -231,126 +139,36 @@ export class WorkerRemote {
     const attached = this.attached;
     if (attached === undefined || attached.post !== from) return false;
     this.standing = to === undefined ? undefined : "standby";
-    if (to === undefined) return true;
-    this.attached = { init: attached.init, post: to };
-    void this.reset().catch(() => undefined);
+    if (to !== undefined) this.attached = { init: attached.init, post: to };
     return true;
   }
 
-  /** Tears the replication down and starts it again for the runtime that attached it. */
-  async reset(): Promise<void> {
+  private async start(): Promise<void> {
     const attached = this.attached;
-    const closing = this.close();
-    // The configuration outlives the incarnation: a follower attaching while the old one
-    // closes is judged against it, not admitted into an unconfigured gap.
-    if (attached !== undefined) this.adopt(attached.init);
-    await closing;
-    if (this.host.closed || attached === undefined) return;
-    await this.ensure(attached.init, attached.post);
-  }
-
-  private stale(eventGeneration: number): boolean {
-    return this.eventGeneration !== eventGeneration || this.host.state !== "open";
-  }
-
-  private async start(init: RemoteInit, eventGeneration: number): Promise<void> {
-    const host = this.host;
-    const { remote } = host.store;
-    const { remoteIngress: ingress } = host.store.binding;
-    this.ingress = ingress;
-    this.pullDiagnostic = undefined;
-    await remote.start({
-      ...(this.provider === 0 ? {} : { provider: this.provider }),
-      convexClientHeader: init.convexClientHeader,
-      moduleGraphHash: init.moduleGraphHash,
-      contractId: init.contractId,
-      schemaHash: init.schemaHash,
-      transport: this.transport,
-      notify: (tick) => this.observe(tick, eventGeneration),
-      url: init.url,
-    });
-    if (this.stale(eventGeneration)) return;
-    const { remoteEnded } = host.store.binding;
-    // A client that ends on its own fails every call to it from here on: a fresh one is started
-    // in its place at once, which the core holds until its reconnect clock lets it.
-    void remoteEnded.then(
-      () => {
-        if (this.stale(eventGeneration)) return;
-        void this.restart(
-          new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication actor exited."),
-        );
-      },
-      (error: unknown) => {
-        if (this.stale(eventGeneration)) return;
-        void this.restart(error);
-      },
-    );
-    // Through the runner, so a session that moves the store to its identity's partition reruns
-    // every watch there.
-    await (host.runner.remote?.identity.read() ?? remote.identity());
-    if (this.stale(eventGeneration)) return;
-    this.loop(eventGeneration);
-  }
-
-  private async restart(error: unknown): Promise<void> {
-    this.error(error);
-    const failed = this.failed;
-    const attached = this.attached;
-    const closing = this.close();
-    if (attached !== undefined) {
-      this.adopt(attached.init);
-      this.attached = attached;
-    }
-    await closing;
-    if (this.host.closed) return;
-    if (this.ready) return;
-    this.failed = failed + 1;
-    if (remoteDeploymentMismatch(error) || storeReopen(error)) {
-      this.emit("error", { error });
+    if (attached === undefined || this.host.closed) return;
+    const { init } = attached;
+    try {
+      await this.host.store.remote.start({
+        ...(this.provider === 0 ? {} : { provider: this.provider }),
+        convexClientHeader: init.convexClientHeader,
+        moduleGraphHash: init.moduleGraphHash,
+        contractId: init.contractId,
+        schemaHash: init.schemaHash,
+        transport: this.transport,
+        url: init.url,
+      });
+    } catch (error) {
       if (storeReopen(error)) this.host.reopen?.(error);
-      return;
+      throw error;
     }
-    this.emit(this.networkOnline === false ? "offline" : this.retryStatus(), { error });
-    if (attached !== undefined) void this.ensure(attached.init, attached.post);
   }
 
-  private closeResident(): Promise<void> {
-    if (this.closing) return this.closing;
-    const closed = this.host.store.remote.close().catch(() => undefined);
-    const closing = closed.finally(() => {
-      if (this.closing === closing) this.closing = undefined;
-    });
-    this.closing = closing;
-    return closing;
-  }
-
-  // A start that failed once and retries reads as a restart. One that keeps failing has failed
-  // twice in a row; then the failure is the state, and its message is what a page shows.
-  private retryStatus(): RemoteStatus {
-    return this.failed > 1 ? "error" : "starting";
-  }
-
-  /** Tears the replication down; `closeRemote: false` leaves the store's remote for the caller. */
+  /** Ends replication; `closeRemote: false` leaves the store's remote, which is gone, alone. */
   async close(closeRemote = true): Promise<void> {
-    this.stop();
-    this.eventGeneration += 1;
-    this.eventSequence = 0;
-    const previous = this.socket;
-    this.socket = { kind: "idle" };
-    if (previous.kind !== "idle") {
-      if (previous.kind === "connect")
-        previous.reject(
-          new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"),
-        );
-      this.discard(previous.socket);
-    }
-    this.pending = undefined;
-    this.ready = undefined;
     this.attached = undefined;
-    this.failed = 0;
     this.key = undefined;
-    this.pullDiagnostic = undefined;
-    if (closeRemote) await this.closeResident();
+    if (closeRemote) await this.host.store.remote.close().catch(() => undefined);
+    this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
   }
 
   /**
@@ -359,17 +177,20 @@ export class WorkerRemote {
    */
   readonly network = {
     write: (online: boolean): void => {
-      this.networkOnline = online;
       void this.host.store.remote.network(online).catch(() => undefined);
-      if (!online) {
-        this.emit("offline");
-        return;
-      }
-      this.emit("starting");
-      if (this.control === undefined && this.ready === undefined && this.attached)
-        void this.ensure(this.attached.init, this.attached.post);
     },
   };
+
+  /** Hands every page what the core reported, fenced by this leader's term. */
+  private relay(frame: ConnectionFrame & { turned?: true }): void {
+    const { host } = this;
+    const fenced: WorkerFrame = {
+      ...frame,
+      ...(host.term === undefined ? {} : { fence: host.term }),
+    };
+    if (frame.replication !== undefined) this.frame = fenced;
+    host.page?.frame(fenced);
+  }
 
   /** The socket as the driver drives it; every verb lands on the one socket state held here. */
   readonly transport: RemoteTransportHost = {
@@ -427,9 +248,7 @@ export class WorkerRemote {
         {
           open: () => {
             if (socket === undefined || !live()) return;
-            this.networkOnline = true;
             this.socket = { kind: "open", id, socket };
-            this.emit("connected");
             settle();
           },
           gone: (reason) => {
@@ -439,9 +258,7 @@ export class WorkerRemote {
           },
           message: async (text) => {
             if (socket === undefined || !live()) return;
-            const taken = this.ingress?.frame(id, text);
-            if (taken === undefined) return ended();
-            if (!(await taken) && live()) ended();
+            if (!(await this.ingress.frame(id, text)) && live()) ended();
           },
         },
       );
@@ -449,13 +266,12 @@ export class WorkerRemote {
     });
   }
 
-  /** The socket is gone: a connect awaiting it rejects; an open one reports offline. */
+  /** The socket is gone: a connect awaiting it rejects. */
   private gone(socket: Line, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
     this.socket = { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);
-    if (previous.kind === "open") this.emit("offline");
   }
 
   // Lets go of the held socket, if any, settling a connect still awaiting it with `error`.
@@ -467,7 +283,7 @@ export class WorkerRemote {
   }
 
   private closed(id: number, reason: string): void {
-    this.ingress?.closed(id, reason);
+    this.ingress.closed(id, reason);
   }
 
   /** Lets go of `socket`: none of its events reaches this remote again. */
@@ -498,194 +314,5 @@ export class WorkerRemote {
     } finally {
       this.downloads.delete(download.op);
     }
-  }
-
-  private get open(): boolean {
-    return this.socket.kind === "open";
-  }
-
-  emit(status: RemoteStatus, detail: RemoteEventDetail = {}): void {
-    const generation = detail.generation ?? this.eventGeneration;
-    if (generation !== this.eventGeneration) return;
-    const refused =
-      this.networkOnline === false &&
-      (status === "connected" || status === "tick" || status === "idle" || status === "starting");
-    if (refused && detail.tick === undefined) return;
-    const reported = refused ? "offline" : status;
-    const sequence = ++this.eventSequence;
-    const { host } = this;
-    this.replication = this.replicationState(reported, detail.error, detail.tick);
-    const frame: WorkerFrame = {
-      replication: this.replication,
-      ...(detail.tick === undefined ? {} : { turned: true }),
-      ...(host.term === undefined ? {} : { fence: { ...host.term, generation, sequence } }),
-    };
-    this.frame = frame;
-    host.page?.frame(frame);
-  }
-
-  // The one derivation of the replication state the page reports, from the loop's lifecycle facts
-  // and the tick's pull outcome; the page only applies frames in order.
-  private replicationState(
-    status: RemoteStatus,
-    error: unknown,
-    tick: RemoteTick | undefined,
-  ): EmbeddedReplicationConnectionState {
-    const current = this.replication;
-    const pullError =
-      this.pullDiagnostic === undefined
-        ? undefined
-        : connectionError(this.pullDiagnostic, "EMBEDDED_REPLICATION");
-    const pending = tick?.pending;
-    const online = (): EmbeddedReplicationConnectionState => {
-      if (remotePendingIsEmpty(pending)) return { status: "online", sync: "idle" };
-      if (pending !== undefined) return { status: "online", sync: "queued" };
-      return current.status === "online" ? current : { status: "online", sync: "queued" };
-    };
-    if (status === "error") {
-      return {
-        error:
-          remoteClosed(error) && pullError
-            ? pullError
-            : connectionError(error ?? "Remote replication failed.", "EMBEDDED_REPLICATION"),
-        status: "error",
-      };
-    }
-    if (pullError !== undefined && status !== "closed")
-      return { error: pullError, status: "error" };
-    switch (status) {
-      case "offline":
-      case "closed":
-      case "starting":
-        return { status };
-      case "started":
-        return current.status === "offline" || current.status === "online"
-          ? current
-          : { status: "starting" };
-      case "tick":
-        if (current.status === "offline") return current;
-        return pending === undefined ? { status: "online", sync: "queued" } : online();
-      default:
-        return online();
-    }
-  }
-
-  error(error: unknown): void {
-    this.emit("error", { error });
-  }
-
-  // Bookkeeping after the loop consumed `tick`; the loop's span already describes it.
-  private apply(tick: RemoteTick): void {
-    if (tick.pending !== undefined) this.pending = tick.pending;
-    // A refusal is reported on the tick it happens; afterwards the driver holds it and the
-    // connection reads as it is, since everything else keeps replicating.
-    this.pullDiagnostic = remotePullError(tick);
-  }
-
-  // A tick the actor delivered outside a pull: the running loop consumes and spans it as its own.
-  observe(tick: RemoteTick, eventGeneration: number): void {
-    if (eventGeneration !== this.eventGeneration) return;
-    if (this.control !== undefined) {
-      this.control.tick(tick);
-      return;
-    }
-    describe(this.host.trace, tick, () => consumeRemoteTick(tick, this.host.runner));
-    // A diagnostic a later turn of the same delivery already cleared is still reported once.
-    const cleared =
-      remotePullError(tick) === undefined ? remoteDiagnostics(tick).at(-1) : undefined;
-    if (cleared !== undefined) {
-      this.emit("error", {
-        generation: eventGeneration,
-        tick,
-        error: cleared,
-      });
-    }
-    this.apply(tick);
-    this.emit(this.status(), {
-      generation: eventGeneration,
-      tick,
-      ...(this.pullDiagnostic === undefined ? {} : { error: this.pullDiagnostic }),
-    });
-  }
-
-  // The loop's frame contributes only the lifecycle facts state cannot hold — that it went
-  // offline, failed, or closed — never a competing answer to "is there work left".
-  private status(loop?: {
-    replication: EmbeddedReplicationConnectionState;
-    tick?: RemoteTick;
-  }): RemoteStatus {
-    const status = loop?.replication.status;
-    if (status === "error" || status === "closed" || status === "offline") return status;
-    if (this.pullDiagnostic !== undefined) return "error";
-    if (this.networkOnline === false) return "offline";
-    if (!this.open) return "starting";
-    return remotePendingIsEmpty(this.pending) ? "idle" : "tick";
-  }
-
-  /** Schedules a pull on the running loop; nothing while the loop is gone or the device offline. */
-  wake(): void {
-    if (this.control === undefined || this.networkOnline === false) return;
-    this.control.wake();
-  }
-
-  loop(eventGeneration: number = this.eventGeneration): void {
-    const host = this.host;
-    const remote = host.store.remote;
-    const control = new Replication(
-      remote,
-      host.runner,
-      async () => undefined,
-      (frame, tick) => {
-        if (tick !== undefined) this.apply(tick);
-        const replication = frame.replication;
-        this.emit(this.status(replication === undefined ? undefined : { replication, tick }), {
-          error:
-            replication?.status === "error"
-              ? new EmbeddedError("EMBEDDED_REPLICATION", replication.error.message)
-              : undefined,
-          generation: eventGeneration,
-          tick,
-        });
-      },
-      {
-        fresh: () => eventGeneration === this.eventGeneration,
-        paused: () => this.control !== control || this.networkOnline === false,
-        terminal: (error) => {
-          if (!remoteDeploymentMismatch(error) && !storeReopen(error)) return false;
-          this.release();
-          return true;
-        },
-        ended: (error) => {
-          if (storeReopen(error)) host.reopen?.(error);
-        },
-      },
-    );
-    this.control = control;
-    // A store that moved to another identity partition replicates it from a fresh start, as a
-    // runtime opened on that partition would.
-    this.partitionStop = host.runner.remote?.partition?.subscribe(() => void this.reset());
-    this.localStop = host.trace.subscribe((span) => {
-      if (Trace.commit(span)?.source !== "local") return;
-      this.pending = undefined;
-      this.emit(this.status(), { generation: eventGeneration });
-    });
-  }
-
-  stop(): void {
-    const running = this.control;
-    if (running === undefined) return;
-    this.control = undefined;
-    this.release();
-    // The turn in flight catches its own failure and settles nothing once stopped; waiting on it
-    // would hold `close` behind a pull that only the socket teardown after this ends.
-    void running.stop();
-  }
-
-  /** Lets go of what the loop holds outside its control: its subscriptions. */
-  private release(): void {
-    this.partitionStop?.();
-    this.partitionStop = undefined;
-    this.localStop?.();
-    this.localStop = undefined;
   }
 }

@@ -177,13 +177,25 @@ ending each on the host's `finished`. The core does every clock's arithmetic and
 the earliest monotonic instant it must be woken at and why (`Step::Idle { wake }`); a host keeps one
 timer, armed at that instant and replaced by each step, and hands the core the network's changes.
 The reconnect clock outlives the replication client that armed it, and the core holds a start while
-the network is down or that clock runs, so a host starts again at once after a failure and never
-paces a start itself.
+the network is down or that clock runs.
+
+The core supervises replication itself (`crates/device/src/replication.rs`); a host only performs
+its effects and shows what it reports. A host's `start` names the deployment and the token
+provider, and is answered once the core took it; `stop` is answered once the client has ended.
+The core starts its client, reads the identity the deployment accepts, and pulls once attached, on
+each local commit, on each reconnect and while a turn drains queued uploads. It starts the client
+again after a failure once the reconnect clock lets it, after the store moved to another
+partition, and under a `start` whose options differ (another provider), and holds every start
+while the store holds an identity and the options name no provider, so a session never signs a
+held identity out before a provider is installed or cleared. Two failures end replication until
+the next `start`, each reported once by the `ended` effect: a deployment this build cannot speak
+to (`EMBEDDED_PROTOCOL_MISMATCH`), and a store its owner must reopen
+(`EMBEDDED_COMMIT_INDETERMINATE`, `EMBEDDED_STORE_ENDED`).
 
 Inbound frames are bounded by the driver taking them. A host queues each frame its socket
 received under the driver's number for the socket, and the driver takes the next only on the
-credit it grants (`Effect::Receive`), withheld while its last notify is unanswered; the host is
-answered once the driver took the frame (the core's `taken` effect, or `cem_frame`, which a mobile
+credit it grants (`Effect::Receive`); the host is answered once the driver took the frame, or the
+core let it go because no client reads it (the core's `taken` effect, or `cem_frame`, which a mobile
 socket's own reader thread waits on), and a host that can hold its socket back reads the next frame only
 then, so the frames the driver has not taken wait in the socket, whose TCP window slows the
 deployment. The deployment computes a new transition only while fewer than two wait in its send
@@ -305,10 +317,18 @@ client `EMBEDDED_RUNTIME`, and every request it held settles at once, a mutation
 indeterminate.
 
 Connection status is one cell, read by `connection.get` and observed by `connection.subscribe`:
-the local runtime's state and replication's, each its own machine. Replication `online` is `idle`
-only while nothing is queued, in flight or owed: a merged record whose entries the feed has not
-brought back holds the replica's next batch, so replication reads `queued` until they land
-(`RemotePending.settlements`). A `ready` local state carries `durable`: `false` only where the
+the local runtime's state and replication's, each its own machine. Replication's is derived once,
+by the core, and reported by its `status` effect each time it moves; every host shows it as it is
+and derives none of it. It reads `starting` until the session first attaches, `online` while its
+socket is open and the deployment accepted its identity, `offline` while the network is down or a
+socket it attached with is lost, `error` while a pull diagnostic holds it, after a terminal
+failure, and from the second failed attempt in a row, and `closed` once stopped. The effect also
+carries Convex's own `ConnectionState` facts (`BaseConvexClient.connectionState`): whether the
+socket is connected, the requests in flight and the oldest one's time, whether it ever connected,
+the connections and the retries in a row. Replication `online` is `idle` only while nothing is
+queued, in flight or owed: a merged record whose entries the feed has not brought back holds the
+replica's next batch, so replication reads `queued` until they land
+(`RemotePending.settlements`), and a local commit reads `queued` until a turn reports. A `ready` local state carries `durable`: `false` only where the
 browser gives no durable storage and the store runs in memory, which opens anyway, with no error; the `runtime.open` span names the check that failed and its
 error. Node, mobile and an OPFS store report `true`. Diagnostics are spans published to
 `trace.subscribe` when they open and close; connection state is never derived from one. A listener

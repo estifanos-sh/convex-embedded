@@ -160,6 +160,7 @@ impl Core {
             if commit.scheduled {
                 self.schedule.stale();
             }
+            self.replication.owe();
             self.watches.commit(&commit.change, &mut self.outbox);
         }
         for wait in waits {
@@ -192,6 +193,7 @@ impl Core {
                 if commit.scheduled {
                     self.schedule.stale();
                 }
+                self.replication.owe();
                 let at = self.watches.commit(&commit.change, &mut self.outbox);
                 self.outbox.settle_at(call, answer, at);
             }

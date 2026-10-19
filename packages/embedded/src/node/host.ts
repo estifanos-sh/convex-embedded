@@ -4,7 +4,6 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedInvariantError, storageError } from "../lib/error";
 import { Artifact } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
-import { Store } from "../storage/store";
 import { Application } from "./application";
 import type { ThreadHost } from "./thread";
 
@@ -50,16 +49,14 @@ export class NativeHost implements ThreadHost {
     return Application.open(this.data.application);
   }
 
-  async open(path: string): Promise<Store<NativeStore>> {
-    return new Store(
-      await NativeStore.open(
-        this.artifact.module.Store,
-        this.performers.transfer,
-        this.performers.dialer,
-        path,
-        path,
-        EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
-      ),
+  async open(path: string): Promise<NativeStore> {
+    return await NativeStore.open(
+      this.artifact.module.Store,
+      this.performers.transfer,
+      this.performers.dialer,
+      path,
+      path,
+      EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     );
   }
 

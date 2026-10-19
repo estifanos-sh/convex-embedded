@@ -7,7 +7,6 @@ import type { DataFile } from "../storage/call";
 import { Setup } from "../storage/setup";
 import type { Dialer } from "../storage/socket";
 import type { NativeStore } from "../storage/native";
-import type { Store } from "../storage/store";
 import type { Transfer } from "../storage/transfer";
 import type { StoreSchema } from "../storage/types";
 import { Once } from "../lib/once";
@@ -63,7 +62,7 @@ export class Worker {
     readonly trace: Trace,
     public page: WorkerPage | undefined,
     readonly runner: Runner,
-    readonly store: Store<NativeStore>,
+    readonly store: NativeStore,
     performers: Performers,
     private readonly release: () => void,
     /**
@@ -85,7 +84,7 @@ export class Worker {
    * step through `progress`, and the application's functions over it.
    */
   static async runner(
-    store: Store<NativeStore>,
+    store: NativeStore,
     bundle: WorkerBundle,
     trace: Trace,
     remote: boolean,

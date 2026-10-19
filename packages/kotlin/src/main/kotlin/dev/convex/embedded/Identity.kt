@@ -40,7 +40,7 @@ internal class Identity(private val device: Device) {
       ),
     )
     if (replaces != null) sources.remove(replaces)
-    device.replication?.restart()
+    device.scope.launch { device.replicate() }
   }
 
   fun token(op: Long, provider: Long, refresh: Boolean) {

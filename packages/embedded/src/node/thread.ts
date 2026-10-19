@@ -8,7 +8,6 @@ import {
 } from "../lib/error";
 import { Once } from "../lib/once";
 import type { NativeStore } from "../storage/native";
-import type { Store } from "../storage/store";
 import { fence as canonicalFence } from "../browser/coordinator/protocol";
 import { Leader, type RunnerState } from "../worker/leader";
 import { asError } from "../worker/port";
@@ -28,7 +27,7 @@ export interface ThreadHost {
   /** The application the thread runs, loaded in the thread. */
   application(): Promise<Application>;
   /** Opens the store at `path` on the addon this thread loaded. */
-  open(path: string): Promise<Store<NativeStore>>;
+  open(path: string): Promise<NativeStore>;
   /** Deletes the store at `path`, which no store of this thread holds open. */
   delete(path: string): Promise<void>;
   readonly performers: Performers;
@@ -195,7 +194,7 @@ export class Thread {
       observed: () => pageOf().observed(),
     });
     const opening = trace.open("runtime.open", { runner: "thread", durable: true });
-    let store: Store<NativeStore> | undefined;
+    let store: NativeStore | undefined;
     let leader: Leader | undefined;
     try {
       opening.event("store-open");

@@ -201,22 +201,10 @@ export class Leader {
       switch (request.op) {
         case "call": {
           const call = { ...request, args: this.named(runner, request.args) };
-          if (call.path === "remote.identity.claim" && runner.remoteConfigured) {
-            const requested = decodeStanding(call.args[0]);
-            if (requested === undefined)
-              throw new EmbeddedInvariantError("A replication claim carried no standing.");
-            const provider = call.args[1];
-            if (typeof provider !== "number")
-              throw new EmbeddedInvariantError("A replication claim carried no provider.");
-            // A page re-asserting an identity the store has left offers itself as a standby.
-            const standing =
-              requested === "held" &&
-              !(await this.runtime.store.calls.stood({ kind: "provider", provider })).serves
-                ? "standby"
-                : requested;
-            if (!(await this.runtime.remote.own(runner.post, standing, provider)))
-              throw Leader.outranked();
-            this.own(runner.id);
+          if (call.path === "remote.claim") {
+            await this.claim(runner, call.args);
+            runner.post({ id: call.id, op: "result", result: undefined });
+            return;
           }
           if (call.path === "mutation" && !this.runtime.abandoned) {
             const owner = runner.peer !== undefined || replayed ? runner.id : undefined;
@@ -230,11 +218,6 @@ export class Leader {
             return;
           }
           const result = await this.call(call, runner.gone.signal);
-          if (call.path === "remote.identity.claim" && !this.runtime.remote.owns(runner.post)) {
-            // Another page claimed the session while this one negotiated: what it answered may be
-            // that page's identity.
-            throw Leader.outranked();
-          }
           runner.post({ id: call.id, op: "result", result });
           return;
         }
@@ -349,6 +332,30 @@ export class Leader {
     const frame = this.runtime.remote.frame;
     if (!runner.remoteConfigured || frame === undefined) return;
     runner.post({ frame, op: "connection" });
+  }
+
+  /**
+   * Makes `runner`'s page, under its provider, the one the replication session takes its tokens
+   * from, which the core negotiates, unless another page holds it with a claim this one does not
+   * outrank. A page re-asserting an identity the store has left offers itself as a standby.
+   */
+  private async claim(runner: RunnerState, args: unknown[]): Promise<void> {
+    if (!runner.remoteConfigured) return;
+    const requested = decodeStanding(args[0]);
+    if (requested === undefined)
+      throw new EmbeddedInvariantError("A replication claim carried no standing.");
+    const named = args[1];
+    if (typeof named !== "number")
+      throw new EmbeddedInvariantError("A replication claim carried no provider.");
+    const provider = this.provided.get(`${runner.id}:${named}`);
+    if (provider === undefined) throw Leader.uninstalled();
+    const standing =
+      requested === "held" &&
+      !(await this.runtime.store.calls.stood({ kind: "provider", provider })).serves
+        ? "standby"
+        : requested;
+    if (!(await this.runtime.remote.own(runner.post, standing, provider))) throw Leader.outranked();
+    this.own(runner.id);
   }
 
   /** Records `owner` as the runner the session takes its tokens from, and tells every page. */
@@ -501,12 +508,7 @@ export class Leader {
       return await walk(this.runtime.runner, path, args);
     } catch (error) {
       this.ended(error);
-      if (path !== "remote.identity.read" && path !== "remote.identity.claim") throw error;
-      // A session bound to the token provider the page just replaced is refused its token; the
-      // identity is negotiated again in a session started under the new one.
-      await this.runtime.remote.reset();
-      if (storeReopen(error)) throw error;
-      return await walk(this.runtime.runner, path, args);
+      throw error;
     }
   }
 

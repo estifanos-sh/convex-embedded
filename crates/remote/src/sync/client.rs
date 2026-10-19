@@ -49,8 +49,9 @@ pub struct SyncClient {
     identity_version: IdentityVersion,
     results: QueryResults,
     version: StateVersion,
-    /// Each mutation sent and not yet answered, kept whole so a new connection sends it again.
-    mutations: BTreeMap<SessionRequestSeqNumber, ClientMessage>,
+    /// Each mutation sent and not yet answered, kept whole so a new connection sends it again,
+    /// with the wall instant it was requested at.
+    mutations: BTreeMap<SessionRequestSeqNumber, (ClientMessage, f64)>,
     next_request_id: SessionRequestSeqNumber,
     outgoing: VecDeque<ClientMessage>,
     max_observed_timestamp: Option<Timestamp>,
@@ -197,8 +198,14 @@ impl SyncClient {
         });
     }
 
-    /// Queue a mutation, handing back the request id its answer will carry.
-    pub fn mutation(&mut self, path: UdfPath, args: SerializedArgs) -> SessionRequestSeqNumber {
+    /// Queue a mutation requested at the wall instant `at`, handing back the request id its answer
+    /// will carry.
+    pub fn mutation(
+        &mut self,
+        path: UdfPath,
+        args: SerializedArgs,
+        at: f64,
+    ) -> SessionRequestSeqNumber {
         let request_id = self.next_request_id;
         self.next_request_id += 1;
         let message = ClientMessage::Mutation {
@@ -207,7 +214,7 @@ impl SyncClient {
             args,
         };
         self.outgoing.push_back(message.clone());
-        self.mutations.insert(request_id, message);
+        self.mutations.insert(request_id, (message, at));
         request_id
     }
 
@@ -253,7 +260,8 @@ impl SyncClient {
         });
         self.query_set_version = 1;
         self.version = StateVersion::initial();
-        self.outgoing.extend(self.mutations.values().cloned());
+        self.outgoing
+            .extend(self.mutations.values().map(|(message, _)| message.clone()));
     }
 
     /// Whether the deployment has answered everything the last restart sent again: Convex's client
@@ -261,6 +269,19 @@ impl SyncClient {
     #[must_use]
     pub fn synced(&self) -> bool {
         self.older_queries.is_empty() && self.older_mutations.is_empty() && !self.older_auth
+    }
+
+    /// The mutations sent and not yet answered: Convex's `inflightMutations`.
+    #[must_use]
+    pub fn inflight(&self) -> usize {
+        self.mutations.len()
+    }
+
+    /// The wall instant the oldest unanswered mutation was requested at: Convex's
+    /// `timeOfOldestInflightRequest`. Request ids rise with time, so it is the first.
+    #[must_use]
+    pub fn oldest(&self) -> Option<f64> {
+        self.mutations.values().next().map(|(_, at)| *at)
     }
 
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {

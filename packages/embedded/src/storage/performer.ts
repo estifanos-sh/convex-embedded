@@ -6,10 +6,10 @@ import {
   type CoreEffect,
   type CoreInput,
   type FetchRequest,
-  type Tick,
   type Upload,
 } from "./call";
 import type { Host } from "./host";
+import { decodeTick } from "./shape";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -36,16 +36,10 @@ export interface Step {
   readonly wake?: number;
 }
 
-interface Ending {
-  resolve(): void;
-  reject(error: unknown): void;
-}
-
 export class Performer {
   state: State = { kind: "open" };
   private readonly answers = new Map<number, Answer>();
   private calls = 0;
-  private ending: Ending | undefined;
   private frames = new Map<number, Array<(taken: boolean) => void>>();
   /**
    * Ends once every publication the host is still delivering has. The settlement of a call or a
@@ -54,16 +48,11 @@ export class Performer {
    */
   private delivering: Promise<void> | undefined;
   private readonly ordered = new Set<number>();
-  private running: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly inputs: Inputs,
     private readonly host: Host,
   ) {}
-
-  get ended(): Promise<void> {
-    return this.running;
-  }
 
   ask(request: Request): Promise<CoreAnswer> {
     return this.open(request).answered;
@@ -82,38 +71,19 @@ export class Performer {
     const call = ++this.calls;
     const given: Asked = { ...request, call };
     if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
-    if (given.kind === "start") {
-      if (this.ending !== undefined)
-        return {
-          call,
-          answered: Promise.reject(
-            new EmbeddedInvariantError("the replication client is already started"),
-          ),
-        };
-      const running = new Promise<void>((resolve, reject) => {
-        this.ending = { resolve, reject };
-      });
-      running.catch(() => undefined);
-      this.running = running;
-    }
     const answered = new Promise<CoreAnswer>((resolve, reject) => {
       this.answers.set(call, { resolve, reject });
       this.inputs.give(given);
     });
-    if (given.kind !== "start") return { call, answered };
-    return {
-      call,
-      answered: answered.catch((error: unknown) => {
-        this.ending?.reject(error);
-        this.release();
-        throw error;
-      }),
-    };
+    return { call, answered };
   }
 
-  /** A socket that can stop reading waits until the core takes its frame. */
+  /**
+   * A socket that can stop reading waits until the core takes its frame, or lets it go: the
+   * core answers every frame with `taken`.
+   */
   frame(socket: number, text: string): Promise<boolean> {
-    if (this.state.kind === "closed" || this.ending === undefined) return Promise.resolve(false);
+    if (this.state.kind === "closed") return Promise.resolve(false);
     return new Promise((resolve) => {
       const held = this.frames.get(socket);
       if (held === undefined) this.frames.set(socket, [resolve]);
@@ -156,8 +126,9 @@ export class Performer {
     for (const answer of this.answers.values()) answer.reject(error);
     this.answers.clear();
     this.ordered.clear();
-    this.ending?.reject(error);
-    this.release();
+    const frames = this.frames;
+    this.frames = new Map();
+    for (const held of frames.values()) for (const taken of held) taken(false);
   }
 
   private perform(effect: CoreEffect): void {
@@ -211,8 +182,11 @@ export class Performer {
       case "trace":
         this.host.fault(effect.span, effect.error);
         return;
-      case "notify":
-        void this.notify(effect.op, effect.tick);
+      case "tick":
+        this.host.turn(decodeTick(effect.tick));
+        return;
+      case "status":
+        this.host.report(effect.status);
         return;
       case "fetch":
         void this.fetch(effect.op, effect.request);
@@ -222,13 +196,9 @@ export class Performer {
         if (delivery !== undefined) this.deliver(delivery);
         return;
       }
-      case "ended": {
-        const ending = this.ending;
-        this.release();
-        if (effect.failure === undefined) ending?.resolve();
-        else ending?.reject(embeddedFailure(effect.failure));
+      case "ended":
+        this.host.end(embeddedFailure(effect.failure));
         return;
-      }
     }
   }
 
@@ -305,21 +275,5 @@ export class Performer {
         failure: { kind: "network", message: errorMessage(error) },
       });
     }
-  }
-
-  /** Notification acknowledgement releases the core's receive backpressure even on failure. */
-  private async notify(op: number, tick: Tick): Promise<void> {
-    try {
-      await this.host.notify(tick);
-    } finally {
-      this.give({ kind: "notified", op });
-    }
-  }
-
-  private release(): void {
-    this.ending = undefined;
-    const frames = this.frames;
-    this.frames = new Map();
-    for (const held of frames.values()) for (const taken of held) taken(false);
   }
 }

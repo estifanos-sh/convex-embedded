@@ -1,6 +1,8 @@
 //! The replication client on the core's thread: the driver, the inputs that wait for the store's
 //! gate, and the frames that wait for the driver's credit. Every effect the driver answers with is
-//! released through the outbox, in order; the host performs it and hands back its completion.
+//! released through the outbox, in order; the host performs it and hands back its completion. What
+//! the supervisor acts on (the turns' ticks, the identity read, the driver's end) is kept for it
+//! as the run's [`Report`].
 
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -11,7 +13,7 @@ use binding::{
 };
 use remote::{
     AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
-    RemoteExit, RemoteScope, Wake,
+    RemoteError, RemoteExit, RemoteScope, RemoteTick, Wake,
 };
 use storage::EmbeddedStore;
 use value::{Entropy, Time};
@@ -19,8 +21,10 @@ use value::{Entropy, Time};
 use crate::outbox::Outbox;
 use crate::watches::Watches;
 
-/// The call id of a stop no host asked: its answer settles nothing.
+/// The call id of a call no host asked: its answer settles nothing.
 pub(crate) const NOBODY: u64 = u64::MAX;
+/// The call id of the supervisor's identity read, whose answer the run's report keeps.
+const IDENTITY: u64 = u64::MAX - 1;
 
 pub(crate) struct Client {
     driver: RemoteDriver,
@@ -30,8 +34,17 @@ pub(crate) struct Client {
     state: State,
     /// The token provider the session authenticates with.
     provider: Option<u32>,
-    /// The identities the deployment accepted since the core last took them.
-    accepted: Vec<AcceptedIdentity>,
+    report: Report,
+}
+
+/// What the client's runs did since the supervisor last took it: the turns' ticks folded in
+/// order, the sockets that opened, the identity read's answer, and how the driver ended.
+#[derive(Default)]
+pub(crate) struct Report {
+    pub(crate) tick: Option<RemoteTick>,
+    pub(crate) connections: u32,
+    pub(crate) identity: Option<Result<AcceptedIdentity, RemoteError>>,
+    pub(crate) exit: Option<Result<(), RemoteExit>>,
 }
 
 /// Where the driver stands: running, asked to stop by the host's call, ended on its own (its calls
@@ -61,7 +74,7 @@ impl Client {
             frames: VecDeque::new(),
             state: State::Running,
             provider,
-            accepted: Vec::new(),
+            report: Report::default(),
         })
     }
 
@@ -69,13 +82,32 @@ impl Client {
         self.provider
     }
 
-    /// The identities the deployment accepted since the last call.
-    pub(crate) fn accepted(&mut self) -> Vec<AcceptedIdentity> {
-        std::mem::take(&mut self.accepted)
+    pub(crate) fn report(&mut self) -> Report {
+        std::mem::take(&mut self.report)
     }
 
     pub(crate) fn ended(&self) -> bool {
         matches!(self.state, State::Ended | State::Stopped)
+    }
+
+    /// Whether the driver runs and no stop was asked of it.
+    pub(crate) fn running(&self) -> bool {
+        self.state == State::Running
+    }
+
+    /// Whether inputs wait for the client's next run.
+    pub(crate) fn owed(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
+    /// Whether the session's socket is open: Convex's `isWebSocketConnected`.
+    pub(crate) const fn connected(&self) -> bool {
+        self.driver.connected()
+    }
+
+    /// The mutations in flight, and the wall instant the oldest was requested at.
+    pub(crate) fn inflight(&self) -> (usize, Option<f64>) {
+        self.driver.inflight()
     }
 
     pub(crate) const fn operations(&self) -> &Operations {
@@ -93,11 +125,6 @@ impl Client {
     /// The earliest instant one of the driver's clocks comes due at.
     pub(crate) fn wake(&self) -> Option<Wake> {
         self.driver.wake()
-    }
-
-    /// Whether the host's stop has ended the driver, so the core lets it go.
-    pub(crate) fn closed(&self) -> bool {
-        self.state == State::Stopped
     }
 
     pub(crate) fn stop(&mut self, call: u64) {
@@ -118,17 +145,6 @@ impl Client {
                 self.frames.push_back((self.arrived, socket, text));
                 return;
             }
-            CoreInput::Pull {
-                call,
-                local_progress,
-            } => Input::Call {
-                call: u64::from(call),
-                command: Command::Pull { local_progress },
-            },
-            CoreInput::Identity { call } => Input::Call {
-                call: u64::from(call),
-                command: Command::Identity,
-            },
             CoreInput::Connected { socket, failure } => Input::Connected {
                 socket,
                 result: failure.map_or(Ok(()), |failure| Err(failure.message)),
@@ -153,7 +169,6 @@ impl Client {
                     (_, failure) => Err(failure.map_or_default(|failure| failure.message)),
                 },
             },
-            CoreInput::Notified { op } => Input::Notified { op },
             CoreInput::Network { online } => Input::Network(online),
             CoreInput::Start { .. }
             | CoreInput::Stop { .. }
@@ -187,11 +202,22 @@ impl Client {
             call: NOBODY,
             command: Command::Scope(scope),
         });
+        self.pull(false);
+    }
+
+    /// Reads the identity the deployment accepts for the session.
+    pub(crate) fn identify(&mut self) {
+        self.wait(Input::Call {
+            call: IDENTITY,
+            command: Command::Identity,
+        });
+    }
+
+    /// Pulls; `local_progress` first drains the uploads local writes queued.
+    pub(crate) fn pull(&mut self, local_progress: bool) {
         self.wait(Input::Call {
             call: NOBODY,
-            command: Command::Pull {
-                local_progress: false,
-            },
+            command: Command::Pull { local_progress },
         });
     }
 
@@ -305,29 +331,30 @@ impl Client {
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Cancel { op } => CoreEffect::Cancel { op },
-            Effect::Notify { op, tick } => {
+            Effect::Tick(tick) => {
                 watches.remote(&tick, outbox);
-                CoreEffect::Notify {
-                    op,
-                    tick: tick.into(),
+                if tick.reconnected {
+                    self.report.connections = self.report.connections.saturating_add(1);
                 }
+                match &mut self.report.tick {
+                    Some(folded) => folded.then(tick),
+                    None => self.report.tick = Some(tick),
+                }
+                return;
             }
-            Effect::Answer { call, answer } if call == NOBODY => {
-                if let Ok(Answered::Tick(tick)) = &answer {
-                    watches.remote(tick, outbox);
-                }
+            Effect::Answer { call, .. } if call == NOBODY => return,
+            Effect::Answer { call, answer } if call == IDENTITY => {
+                self.report.identity = match answer {
+                    Ok(Answered::Identity(accepted)) => Some(Ok(accepted)),
+                    Ok(Answered::Tick(_) | Answered::Done) => None,
+                    Err(error) => Some(Err(error)),
+                };
                 return;
             }
             Effect::Answer { call, answer } => {
                 let Ok(call) = u32::try_from(call) else {
                     return self.unaddressable(outbox, watches);
                 };
-                match &answer {
-                    Ok(Answered::Tick(tick)) => watches.remote(tick, outbox),
-                    Ok(Answered::Identity(accepted)) => self.accepted.push(accepted.clone()),
-                    Ok(Answered::Done) => {}
-                    Err(_) => watches.unreachable(),
-                }
                 outbox.settle(call, answered(answer));
                 return;
             }
@@ -337,11 +364,12 @@ impl Client {
                 } else {
                     State::Ended
                 };
-                self.frames.clear();
-                watches.unreachable();
-                CoreEffect::Ended {
-                    failure: ended.err().map(|exit| exited(&exit)),
+                // No driver reads these frames now: each is let go, so its socket's reader moves on.
+                for (_, socket, _) in self.frames.drain(..) {
+                    outbox.effect(&CoreEffect::Taken { socket });
                 }
+                self.report.exit = Some(ended);
+                return;
             }
         };
         outbox.effect(&effect);
@@ -375,13 +403,9 @@ pub(crate) fn uploaded(
     }
 }
 
-fn answered(answer: Result<Answered, remote::RemoteError>) -> CoreAnswer {
+fn answered(answer: Result<Answered, RemoteError>) -> CoreAnswer {
     match answer {
-        Ok(Answered::Tick(tick)) => CoreAnswer::Tick { tick: tick.into() },
-        Ok(Answered::Identity(accepted)) => CoreAnswer::Identity {
-            identity: accepted.into(),
-        },
-        Ok(Answered::Done) => CoreAnswer::Done,
+        Ok(_) => CoreAnswer::Done,
         Err(error) => CoreAnswer::Failed {
             failure: Failure::from(error),
         },
@@ -390,6 +414,6 @@ fn answered(answer: Result<Answered, remote::RemoteError>) -> CoreAnswer {
 
 #[cold]
 #[inline(never)]
-fn exited(exit: &RemoteExit) -> Failure {
+pub(crate) fn exited(exit: &RemoteExit) -> Failure {
     Failure::coded(exit.code, format!("remote actor exited: {}", exit.message))
 }

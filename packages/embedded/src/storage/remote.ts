@@ -1,5 +1,4 @@
-import { EmbeddedInvariantError } from "../lib/error";
-import type { RemoteIdentity, RemoteOptions, Tick } from "./call";
+import type { RemoteOptions } from "./call";
 import type { Performer } from "./performer";
 
 /** The replication client's receiver over a host's loop: each call one input, answered by the core. */
@@ -15,19 +14,7 @@ export class CoreRemote {
     await this.loop.ask({ kind: "stop" });
   }
 
-  async pull(localProgress: boolean): Promise<Tick> {
-    const answer = await this.loop.ask({ kind: "pull", localProgress });
-    if (answer.kind !== "tick") throw unexpected();
-    return answer.tick;
-  }
-
-  async identity(): Promise<RemoteIdentity> {
-    const answer = await this.loop.ask({ kind: "identity" });
-    if (answer.kind !== "identity") throw unexpected();
-    return answer.identity;
-  }
-
-  /** Answers once the client took the frame; `false` once no client reads them. */
+  /** Answers once the client took the frame; `false` once no core reads them. */
   frame(socket: number, text: string): Promise<boolean> {
     return this.loop.frame(socket, text);
   }
@@ -39,13 +26,4 @@ export class CoreRemote {
   network(online: boolean): void {
     this.loop.give({ kind: "network", online });
   }
-
-  /** Settles once the client the last `start` started has ended: closed, or by its error. */
-  get ended(): Promise<void> {
-    return this.loop.ended;
-  }
-}
-
-function unexpected(): Error {
-  return new EmbeddedInvariantError("the core answered another call");
 }

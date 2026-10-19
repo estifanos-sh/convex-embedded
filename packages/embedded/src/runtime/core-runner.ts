@@ -1,18 +1,20 @@
 import type { StoreBinding } from "../storage/binding";
 import type { CallRequest, DataFile } from "../storage/call";
-import type { RemoteIdentity, StoreSchema } from "../storage/types";
+import type { RemoteTick, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Answers } from "./answers";
 import { Change, type Commit } from "./change";
+import { replicationState, type ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
 import { Functions } from "./described";
 import { STORAGE_TABLES, Uploads } from "./file";
 import type { FunctionReference } from "./functions";
 import type { Runner, RunnerRoute, RunMutationOptions, RunOptions } from "./runner";
 import { Rows } from "./rows";
+import { describe } from "./tick";
 import type { Trace } from "./trace";
 import { Watch, type Committed } from "./watch";
 import type { OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
@@ -36,16 +38,14 @@ export class CoreRunner implements Runner {
   readonly trace: Trace;
   readonly changes: Source<Commit>;
   readonly turns = new Signal<number>(0);
+  readonly connection = new Signal<ConnectionFrame>({});
   readonly rows: Runner["rows"];
   readonly schema: Runner["schema"];
   private readonly core: Core;
   private readonly watches: Watch;
   private readonly answers: Answers;
   private readonly uploads: Uploads;
-  private readonly wakes = new Signal<void>(undefined);
-  private readonly partitions = new Signal<string>("");
-  private readonly entered: () => void;
-  private readonly faulted: () => void;
+  private readonly stops: Array<() => void>;
 
   private constructor(
     private readonly store: StoreBinding,
@@ -72,13 +72,16 @@ export class CoreRunner implements Runner {
       clear: () => rows.clear(),
     };
     this.schema = { read: async () => [...core.schemas.values()] };
-    this.entered = store.calls.entered((key) => {
-      this.enter(key);
-      this.partitions.write(key);
-    });
-    this.faulted = store.calls.faulted((span, error) => {
-      core.trace.close(core.trace.open(span, {}), error);
-    });
+    this.stops = [
+      store.calls.entered(() => this.enter()),
+      store.calls.faulted((span, error) => {
+        core.trace.close(core.trace.open(span, {}), error);
+      }),
+      store.remote.reported((status) =>
+        this.connection.write({ replication: replicationState(status) }),
+      ),
+      store.remote.turned((tick) => this.turn(tick)),
+    ];
   }
 
   /** Installs the application's pack in the store's core and reads the functions it registers. */
@@ -97,19 +100,30 @@ export class CoreRunner implements Runner {
       rest,
     );
     store.schedule.run(runner.core.remoteEnabled);
-    runner.enter((await runner.partition().read()).identityKey);
+    runner.enter();
     return runner;
   }
 
   /**
-   * The store stands in partition `key`: what the runtime scoped to the partition it left is let
-   * go, and every watch, which the core runs again, reads against this one.
+   * The store stands in another partition: what the runtime scoped to the partition it left is
+   * let go, and every watch, which the core runs again, reads against this one.
    */
-  private enter(key: string): void {
+  private enter(): void {
     const { core } = this;
     core.objects.clear();
     core.trace.change("local", [...core.tables]);
-    void key;
+  }
+
+  /** A replication turn: its count moves, and the tables it changed reach the trace. */
+  private turn(tick: RemoteTick): void {
+    this.turns.write(this.turns.get() + 1);
+    const tables = new Set<string>();
+    for (const event of tick.events) {
+      if (event.kind === "row") tables.add(event.row.table);
+      else if (event.kind === "revision") tables.add(event.reroot.table);
+    }
+    if (tables.size) this.trace.change("remote", [...tables]);
+    describe(this.trace, tick);
   }
 
   readonly identity: Runner["identity"] = {
@@ -118,26 +132,12 @@ export class CoreRunner implements Runner {
       this.partition().install(provider, source, replaces, hosted),
   };
 
-  readonly remote: NonNullable<Runner["remote"]> = {
-    identity: {
-      read: () => this.negotiate(),
-      claim: async () => this.negotiate(),
-    },
-    wake: this.wakes as Source<void>,
-    partition: this.partitions,
-  };
-
   flush(): Promise<void> {
     return this.store.flush();
   }
 
   close(): void {
-    this.entered();
-    this.faulted();
-  }
-
-  private negotiate(): Promise<RemoteIdentity> {
-    return this.store.remote.identity();
+    for (const stop of this.stops) stop();
   }
 
   private partition(): StoreBinding["identity"] {
@@ -239,7 +239,6 @@ export class CoreRunner implements Runner {
       return await this.answers.value(answer);
     } finally {
       this.watches.changes.write({ change: new Change(), source: "local" });
-      if (options.pushCall !== undefined) this.wakes.write();
     }
   }
 
@@ -254,7 +253,6 @@ export class CoreRunner implements Runner {
   async upload(url: string, blob: Blob, _options: RunOptions = {}): Promise<{ storageId: string }> {
     const stored = await this.uploads.handle(url, blob, blob.type);
     this.watches.invalidate(Change.wholesale(STORAGE_TABLES));
-    this.wakes.write();
     return stored;
   }
 

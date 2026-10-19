@@ -188,10 +188,6 @@ pub enum Input {
         op: OpId,
         result: Result<u32, String>,
     },
-    /// The host answered the last `Effect::Notify`.
-    Notified {
-        op: OpId,
-    },
     /// The host's network went up or down.
     Network(bool),
 }
@@ -244,11 +240,8 @@ pub enum Effect {
     Cancel {
         op: OpId,
     },
-    /// What the driver's turns did since the last, as one tick; `Input::Notified` answers it.
-    Notify {
-        op: OpId,
-        tick: RemoteTick,
-    },
+    /// What a turn did that its host observes.
+    Tick(RemoteTick),
     Answer {
         call: u64,
         answer: Result<Answered, RemoteError>,
@@ -256,16 +249,6 @@ pub enum Effect {
     /// The driver ended, closed (`Ok`) or by the error it ended with; every call after it answers
     /// so.
     Ended(Result<(), RemoteExit>),
-}
-
-/// What the driver hands its host without waiting: what its turns did, one notify at a time, and
-/// the frame credit, granted only while no notify is unanswered.
-#[derive(Default)]
-struct Outbox {
-    unsent: Option<RemoteTick>,
-    notifying: Option<OpId>,
-    /// The socket holding the credit the last `Effect::Receive` granted, until a frame takes it.
-    credit: Option<OpId>,
 }
 
 #[expect(
@@ -285,12 +268,12 @@ pub struct RemoteDriver {
     reconcile: bool,
     /// The pull calls this input answers once its turn is done.
     pulled: Vec<u64>,
-    outbox: Outbox,
+    /// The socket holding the credit the last `Effect::Receive` granted, until a frame takes it.
+    credit: Option<OpId>,
     /// Where the identity reads stand with the reconnect clock.
     attach: Retry,
     /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
     last_observed_pending: Option<RemotePending>,
-    store_writes_before: usize,
     attempts_checked: bool,
     /// Set while a page write lost to a crash leaves replay fenced: until the scope is written
     /// and every held query's page has landed again.
@@ -324,10 +307,9 @@ impl RemoteDriver {
             scopes: VecDeque::new(),
             reconcile: false,
             pulled: Vec::new(),
-            outbox: Outbox::default(),
+            credit: None,
             attach: Retry::Clear,
             last_observed_pending: None,
-            store_writes_before: 0,
             attempts_checked: false,
             fenced: false,
             settled_waiting: true,
@@ -359,7 +341,7 @@ impl RemoteDriver {
     /// Whether the driver has granted `socket` a frame that no frame has taken yet.
     #[must_use]
     pub fn credit(&self, socket: u32) -> bool {
-        self.outbox.credit == Some(socket)
+        self.credit == Some(socket)
     }
 
     /// The core's table, which a host's transfer reads its upload's content and its download's
@@ -381,6 +363,19 @@ impl RemoteDriver {
             session::Link::Connecting { socket: held } | session::Link::Open { socket: held }
                 if held == socket
         )
+    }
+
+    /// Whether the session's socket is open: Convex's `isWebSocketConnected`.
+    #[must_use]
+    pub const fn connected(&self) -> bool {
+        self.session.open()
+    }
+
+    /// The session's mutations sent and not yet answered, and the wall instant the oldest was
+    /// requested at.
+    #[must_use]
+    pub fn inflight(&self) -> (usize, Option<f64>) {
+        (self.session.base.inflight(), self.session.base.oldest())
     }
 
     /// The core's stale-completion count, carried across drivers as operation ids are.
@@ -477,27 +472,7 @@ impl RemoteDriver {
             }
             return;
         }
-        if let Event::Input(Input::Notified { op }) = event {
-            // The host answered a notify: what accumulated meanwhile goes now, or the next frame's
-            // credit. It moves nothing in the driver, so it takes no turn, which would report
-            // itself and keep the outbox busy for good.
-            let observed = self
-                .session
-                .ops
-                .complete(op, Completion::Notify)
-                .and_then(|host| {
-                    if host == Some(Host::Notify) {
-                        self.outbox.notifying = None;
-                        self.observe(RemoteTick::default())?;
-                    }
-                    Ok(())
-                });
-            if let Err(error) = observed {
-                self.finish(Err(RemoteExit::from(&error)));
-            }
-            return;
-        }
-        let store_jobs_before = self.session.store.jobs().count;
+        let store_jobs_before = self.session.store.jobs();
         let linked = self.session.linked();
         let mut tick = RemoteTick::default();
         let turned = self.take(event, &mut tick).and_then(|()| {
@@ -514,24 +489,17 @@ impl RemoteDriver {
             Ok(()) if self.ended.is_some() => {}
             Ok(()) => {
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
-                match self.observe(tick) {
-                    Ok(()) => {
-                        self.waits();
-                        self.answer_pulls();
-                    }
-                    Err(error) => self.finish(Err(RemoteExit::from(&error))),
-                }
+                self.observe(tick);
+                self.waits();
+                self.answer_pulls();
             }
             Err(error) => {
                 // What the turn settled before it failed is in the store: the host sees it
                 // before the end.
                 tick.merge(self.pushes.carried());
                 self.session.record_store_jobs(&mut tick, store_jobs_before);
-                let exit = match self.observe(tick) {
-                    Ok(()) => RemoteExit::from(&error),
-                    Err(error) => RemoteExit::from(&error),
-                };
-                self.finish(Err(exit));
+                self.observe(tick);
+                self.finish(Err(RemoteExit::from(&error)));
             }
         }
     }
@@ -590,8 +558,8 @@ impl RemoteDriver {
                 if !self.session.ops.socket(socket)? {
                     return Ok(());
                 }
-                if self.outbox.credit == Some(socket) {
-                    self.outbox.credit = None;
+                if self.credit == Some(socket) {
+                    self.credit = None;
                 }
                 match self.session.frame(socket, &text, tick) {
                     Received::Answered(answered) => self.route(answered, tick)?,
@@ -626,7 +594,6 @@ impl RemoteDriver {
                         Host::Socket
                         | Host::Post(_)
                         | Host::Fetch { .. }
-                        | Host::Notify
                         | Host::Lent(_)
                         | Host::Admission { .. },
                     )
@@ -653,7 +620,6 @@ impl RemoteDriver {
                     tick.merge(self.downloads.downloaded(&mut self.session, op, &result)?);
                 }
             }
-            Input::Notified { .. } => {}
             Input::Network(up) => self.reach(up, tick)?,
         }
         Ok(())
@@ -736,7 +702,7 @@ impl RemoteDriver {
     }
 
     /// Answers this input's pull calls with what remains pending; what the turns did reaches the
-    /// host through `Effect::Notify`, in one ordered stream.
+    /// host through `Effect::Tick`, in one ordered stream.
     fn answer_pulls(&mut self) {
         if self.pulled.is_empty() {
             return;
@@ -754,13 +720,12 @@ impl RemoteDriver {
         }
     }
 
-    /// Ends the driver: what the turns did reaches the host first, the uploads it holds claimed
-    /// are let go for the next driver, every call still waiting answers, and nothing connects
-    /// again.
+    /// Ends the driver: the uploads it holds claimed are let go for the next driver, every call
+    /// still waiting answers, and nothing connects again.
     fn finish(&mut self, ended: Result<(), RemoteExit>) {
         self.downloads.abandon(&mut self.session);
         let released = self.uploads.abandon(&mut self.session);
-        let mut ended = match (ended, released) {
+        let ended = match (ended, released) {
             (Ok(()), Err(error)) => Err(RemoteExit::from(&error)),
             (ended, _) => ended,
         };
@@ -771,19 +736,6 @@ impl RemoteDriver {
                 .ops
                 .reconnect
                 .arm(session.clock, Close::Unknown, &mut session.entropy);
-        }
-        let mut last = self.outbox.unsent.take();
-        if let Err(exit) = &ended {
-            // A driver that ends between calls has no call to report it on: its host learns it
-            // from this tick, as any other diagnostic.
-            last.get_or_insert_default()
-                .diagnostic(format!("{}: {}", exit.code, exit.message));
-        }
-        if let Some(tick) = last {
-            match self.session.ops.issue(Host::Notify) {
-                Ok(op) => self.session.effects.push(Effect::Notify { op, tick }),
-                Err(error) => ended = Err(RemoteExit::from(&error)),
-            }
         }
         let mut waiting = self
             .session
@@ -1022,39 +974,22 @@ impl RemoteDriver {
         self.settled_release(tick)?;
         tick.pending = Some(self.pending_read()?);
         tick.stale = self.session.ops.stale;
-        let jobs = self.session.store.jobs();
-        tick.store_writes += jobs.writes.saturating_sub(self.store_writes_before);
-        self.store_writes_before = jobs.writes;
         Ok(())
     }
 
-    /// Hands the host what the turn did, when it must see it: one notify at a time, so a host
-    /// slower than the driver is handed what accumulated since its last answer, one tick holding
-    /// every turn's events in order. While a notify is unanswered no frame credit is granted, so
-    /// what accumulates is what the frame being taken and the calls beside it did, never what the
-    /// frames behind it in the host's socket would.
-    fn observe(&mut self, tick: RemoteTick) -> RemoteResult<()> {
+    /// Hands the core what the turn did, when it must see it, then the next frame's credit: the
+    /// core takes up a tick before the frame behind it, so a frame is never taken ahead of what
+    /// the one before it did.
+    fn observe(&mut self, tick: RemoteTick) {
         if self.should_observe(&tick) {
-            match &mut self.outbox.unsent {
-                Some(unsent) => unsent.then(tick),
-                None => self.outbox.unsent = Some(tick),
-            }
-        }
-        let outbox = &mut self.outbox;
-        if outbox.notifying.is_none() && outbox.unsent.is_some() {
-            let op = self.session.ops.issue(Host::Notify)?;
-            if let Some(tick) = outbox.unsent.take() {
-                outbox.notifying = Some(op);
-                self.session.effects.push(Effect::Notify { op, tick });
-            }
+            self.session.effects.push(Effect::Tick(tick));
         }
         if let session::Link::Open { socket } = self.session.link {
-            if outbox.notifying.is_none() && outbox.credit != Some(socket) {
-                outbox.credit = Some(socket);
+            if self.credit != Some(socket) {
+                self.credit = Some(socket);
                 self.session.effects.push(Effect::Receive { socket });
             }
         }
-        Ok(())
     }
 
     /// Arms the reconnect clock when a `Retrying` wait began, its first wait following how the
@@ -1207,9 +1142,8 @@ impl RemoteDriver {
         Ok(tick)
     }
 
-    /// Whether the observer must see this tick: one that changed only `pending` too, since the
-    /// host's only feed for it is the notify, which [`RemoteTick::has_observable_progress`]
-    /// ignores.
+    /// Whether the observer must see this tick: one that changed only `pending` too, since its
+    /// only feed for it is the tick, which [`RemoteTick::has_observable_progress`] ignores.
     fn should_observe(&mut self, tick: &RemoteTick) -> bool {
         let pending_changed = tick.pending.is_some() && tick.pending != self.last_observed_pending;
         if pending_changed {

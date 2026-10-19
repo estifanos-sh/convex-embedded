@@ -518,21 +518,6 @@ export class EmbeddedHostedWriteIndeterminateError extends EmbeddedError {
   }
 }
 
-/** @internal */
-export function remoteDeploymentMismatch(error: unknown): boolean {
-  return error instanceof EmbeddedError && error.code === "EMBEDDED_PROTOCOL_MISMATCH";
-}
-
-/**
- * The error names a replication command sent after its remote shut down: the failure that shut it
- * down is the one to report.
- *
- * @internal
- */
-export function remoteClosed(error: unknown): boolean {
-  return error instanceof EmbeddedError && error.code === "EMBEDDED_CLOSED";
-}
-
 /**
  * The error names a store instance its owner must reopen: a commit whose durable sync failed, or
  * any later call on the instance that failure ended.

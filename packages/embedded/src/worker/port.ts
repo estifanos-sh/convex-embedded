@@ -158,11 +158,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   };
 
   readonly remote = {
-    identity: {
-      read: () => this.invoke("remote.identity.read", []),
-      claim: (standing: Standing, provider: number) =>
-        this.invoke("remote.identity.claim", [standing, provider]),
-    },
+    claim: (standing: Standing, provider: number) =>
+      this.invoke("remote.claim", [standing, provider]),
     handoff: new Signal<Handoff | undefined>(undefined),
   };
 

@@ -174,7 +174,6 @@ export const BINDING_DECLARATION = {
     },
     Schema: { fields: { hash: "str", tables: "TableDef[]" } },
     IdentityState: { fields: { identityKey: "str", identity: "value?" } },
-    RemoteIdentity: { fields: { identity: "value?", identityKey: "str", contractId: "str" } },
     MigrationCandidate: {
       fields: {
         activeGeneration: "i64",
@@ -351,12 +350,11 @@ export const BINDING_DECLARATION = {
         pushError: { cause: "str" },
       },
     },
-    // Events in order, counters summed, and the state (connectivity, pending, the latest turn's
-    // diagnostics) current.
+    // What one replication turn did, for the host's trace: its events in order, its counters,
+    // and what it left pending.
     Tick: {
       fields: {
         events: "TickEvent[]",
-        connected: "bool?",
         rowsApplied: "u32",
         pullAttempted: "u32",
         pullChangesApplied: "u32",
@@ -368,13 +366,35 @@ export const BINDING_DECLARATION = {
         pushFailed: "u32",
         pushed: "u32",
         received: "u32",
-        reconnected: "bool",
         sent: "u32",
         storeJobs: "u32",
-        storeWrites: "u32",
         pushHostedMsMax: "f64",
         stale: "u32",
         pending: "Pending?",
+      },
+    },
+    // Where replication stands, as the core alone derives it: \`starting\` until the session first
+    // reaches the deployment, \`online\` while its socket is open and the deployment accepted its
+    // identity, \`offline\` while the network is down or the deployment out of reach, \`error\`
+    // while a failure the session cannot retry past holds it (\`failure\` says which), and
+    // \`closed\` once the host stopped it.
+    ReplicationPhase: { values: ["starting", "online", "offline", "error", "closed"] },
+    // The \`status\` effect: the phase, whether anything is queued, in flight or owed, the failure
+    // an \`error\` holds, and Convex's own \`ConnectionState\` facts
+    // (\`BaseConvexClient.connectionState\`), the wall instant of the oldest request included.
+    Status: {
+      fields: {
+        phase: "ReplicationPhase",
+        queued: "bool",
+        failure: "Failure?",
+        isWebSocketConnected: "bool",
+        hasInflightRequests: "bool",
+        timeOfOldestInflightRequest: "f64?",
+        hasEverConnected: "bool",
+        connectionCount: "u32",
+        connectionRetries: "u32",
+        inflightMutations: "u32",
+        inflightActions: "u32",
       },
     },
     // A call's `id` is what `remote.answer` names.
@@ -383,8 +403,8 @@ export const BINDING_DECLARATION = {
       fields: { size: "i64", contentType: "str?", uploadUrl: "str" },
     },
     UploadReply: { fields: { status: "u32", body: "str" } },
-    // What the host hands the core on its thread (\`Core::exchange\`): the replication client's
-    // calls, each answered by a \`settle\` effect under its \`call\`; the completions of the effects
+    // What the host hands the core on its thread (\`Core::exchange\`): its calls, each answered
+    // by a \`settle\` effect under its \`call\`; the completions of the effects
     // it performed, each by the id the effect named, a failure as its \`HostFailure\`; and the events it
     // observes.
     CallKind: { values: ["query", "mutation", "action"] },
@@ -418,6 +438,12 @@ export const BINDING_DECLARATION = {
     CoreInput: {
       tag: "kind",
       variants: {
+        // Replication. \`start\` asks the core to replicate with the deployment \`options\` name, and is
+        // answered once it took them: the core starts its client, reads the identity the
+        // deployment accepts, pulls, restarts after a failure on its reconnect clock, and starts
+        // again under options that differ (another provider) and after the store moved partition.
+        // It holds every start while the store holds an identity and \`options\` name no provider.
+        // \`stop\` ends replication, answered once the client has ended.
         start: { call: "u32", options: "RemoteOptions" },
         stop: { call: "u32" },
         // The store's own calls. \`flush\` is answered once every commit before it is synced, one
@@ -429,8 +455,6 @@ export const BINDING_DECLARATION = {
         fence: { call: "u32", floor: "str?" },
         reset: { call: "u32" },
         close: { call: "u32" },
-        pull: { call: "u32", localProgress: "bool" },
-        identity: { call: "u32" },
         // A watched query opens and closes. The core runs it, again when a commit or a remote
         // turn reaches what it read, and answers it with \`publish\`: while the store replicates
         // and its deployment is reachable, a watch that reads the deployment's copy (\`hosted\`)
@@ -497,7 +521,6 @@ export const BINDING_DECLARATION = {
         token: { op: "u32", token: "str?", failure: "HostFailure?" },
         uploaded: { op: "u32", reply: "UploadReply?", failure: "HostFailure?" },
         downloaded: { op: "u32", status: "u32?", failure: "HostFailure?" },
-        notified: { op: "u32" },
         network: { online: "bool" },
       },
     },
@@ -505,7 +528,6 @@ export const BINDING_DECLARATION = {
       tag: "kind",
       variants: {
         done: {},
-        tick: { tick: "Tick" },
         fenced: { fence: "str" },
         canceled: { canceled: "bool" },
         // A call's answer: the value's encoding it returned, what its handler threw as the
@@ -518,7 +540,6 @@ export const BINDING_DECLARATION = {
         left: {},
         transfer: { transfer: "Transfer?" },
         written: { file: "FileMetadata" },
-        identity: { identity: "RemoteIdentity" },
         failed: { failure: "Failure" },
       },
     },
@@ -554,10 +575,13 @@ export const BINDING_DECLARATION = {
         publish: { watch: "u32", at: "i64", answer: "CoreAnswer?" },
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },
-        // What the replication client's turns did since the host's last \`notified\`.
-        notify: { op: "u32", tick: "Tick" },
-        // The replication client ended: closed, or by the failure it names.
-        ended: { failure: "Failure?" },
+        // What a replication turn did, for the host's trace.
+        tick: { tick: "Tick" },
+        // Where replication stands, each time it moves.
+        status: { status: "Status" },
+        // Replication ended by a failure no restart outlives: a deployment this build cannot
+        // speak to, or a store its owner must reopen. It stays ended until the next \`start\`.
+        ended: { failure: "Failure" },
       },
     },
   },

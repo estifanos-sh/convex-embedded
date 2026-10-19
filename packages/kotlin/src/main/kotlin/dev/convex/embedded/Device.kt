@@ -18,13 +18,14 @@ import dev.convex.embedded.wire.Reply
 import dev.convex.embedded.wire.ReadAnswer
 import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Stand
-import dev.convex.embedded.wire.Tick
+import dev.convex.embedded.wire.Status
 import dev.convex.embedded.wire.Transport
 import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.Writer
 import dev.convex.embedded.wire.readEffect
 import dev.convex.embedded.wire.requestCoreGive
 import dev.convex.embedded.wire.writeInput
+import android.util.Log
 import java.nio.ByteBuffer
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -114,7 +115,8 @@ internal class Device private constructor(
   val identity = Identity(this)
   var functions: Map<String, Described> = emptyMap()
     private set
-  val replication: Replication? = deployment?.let { Replication(this, it) }
+  /** Where replication stands, each time the core reports it moved. */
+  var onStatus: ((Status) -> Unit)? = null
 
   /** Posts one encoded call to the core's thread; the reply settles on that thread. */
   override suspend fun call(request: ByteArray): ByteArray =
@@ -263,13 +265,39 @@ internal class Device private constructor(
       is CoreEffect.Identity -> Unit
       is CoreEffect.Moved -> Unit
       is CoreEffect.Trace -> Unit
-      is CoreEffect.Notify -> {
-        replication?.tick(effect.tick)
-        give(CoreInput.Notified(effect.op))
-      }
+      is CoreEffect.Tick -> Unit
+      is CoreEffect.Status -> onStatus?.invoke(effect.status)
       is CoreEffect.Publish -> watches[effect.watch]?.publish(effect.answer)
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
-      is CoreEffect.Ended -> replication?.ended(effect.failure)
+      is CoreEffect.Ended -> {
+        Log.e("ConvexEmbedded", effect.failure.message)
+        if (effect.failure.code in REOPEN) fail(StoreFailure(effect.failure))
+      }
+    }
+  }
+
+  /**
+   * Replicates with the deployment as the provider installed now: the core attaches, pulls,
+   * restarts after a failure on its reconnect clock, and starts again under another provider.
+   */
+  suspend fun replicate() {
+    val deployment = deployment ?: return
+    try {
+      ask {
+        CoreInput.Start(
+          it,
+          RemoteOptions(
+            url = deployment.url,
+            schemaHash = schemaHash,
+            moduleGraphHash = moduleGraphHash,
+            contractId = Contract.WIRE,
+            convexClientHeader = deployment.clientId,
+            provider = identity.current.takeIf { provider -> provider != 0L },
+          ),
+        )
+      }
+    } catch (error: StoreFailure) {
+      Log.e("ConvexEmbedded", error.failure.message)
     }
   }
 
@@ -291,7 +319,6 @@ internal class Device private constructor(
       if (state !is State.Open) return@withContext false
       state = State.Closed(null)
       transfers.abort()
-      replication?.stop()
       sockets.closeAll()
       for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
       answers.clear()
@@ -315,7 +342,7 @@ internal class Device private constructor(
     ask { CoreInput.Install(it, app.pack, app.schema.hash, app.moduleGraphHash, app.data) }
     functions = describe(calls.read(listOf(Read.Functions)))
     give(CoreInput.Jobs(local = deployment != null))
-    replication?.start()
+    replicate()
   }
 
   private fun describe(answers: List<ReadAnswer>): Map<String, Described> {
@@ -356,5 +383,7 @@ internal class Device private constructor(
 
     private const val UNAUTHENTICATED = "unauthenticated"
     private val ENDED = Failure(code = "EMBEDDED_STORE_ENDED", message = "the store was closed")
+    /** The terminal failures of a store its owner must reopen. */
+    private val REOPEN = listOf("EMBEDDED_COMMIT_INDETERMINATE", "EMBEDDED_STORE_ENDED")
   }
 }

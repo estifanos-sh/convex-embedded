@@ -4,7 +4,6 @@ import type { DataFile } from "../storage/call";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { Host } from "../storage/host";
 import { NativeStore } from "../storage/native";
-import { Store } from "../storage/store";
 import type { Spec } from "../../specs/NativeConvexEmbedded";
 import { MobileBlobs } from "./blobs";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
@@ -77,7 +76,7 @@ export class MobileRuntime {
     }
   }
 
-  async store(path: string): Promise<Store<NativeStore>> {
+  async store(path: string): Promise<NativeStore> {
     try {
       const host = new Host();
       const native = new StoreHandle(
@@ -85,23 +84,21 @@ export class MobileRuntime {
         await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
       );
       const binding = new MobileBinding(native, host);
-      return new Store(
-        new NativeStore(
-          binding,
-          host,
-          new MobileTransfer(native),
-          new NativeDialer(native),
-          this.rows,
-          binding.client,
-          binding.lifecycle,
-          binding.watches,
-          binding.calls,
-          binding.schedule,
-          binding.functions,
-          binding.files,
-          binding.installs,
-          new MobileBlobs(native, binding.files),
-        ),
+      return new NativeStore(
+        binding,
+        host,
+        new MobileTransfer(native),
+        new NativeDialer(native),
+        this.rows,
+        binding.client,
+        binding.lifecycle,
+        binding.watches,
+        binding.calls,
+        binding.schedule,
+        binding.functions,
+        binding.files,
+        binding.installs,
+        new MobileBlobs(native, binding.files),
       );
     } catch (error) {
       throw storageError(error);
