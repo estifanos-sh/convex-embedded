@@ -7,18 +7,20 @@ mod ffi;
 #[cfg(any(target_os = "android", feature = "abi"))]
 /// cbindgen:ignore
 mod jni;
+mod performer;
 mod pipe;
 mod rows;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
-    cem_frame, cem_network, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id,
-    cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened,
-    CemRowSink, CemSettle,
+    cem_frame, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id, cem_transfer_append,
+    cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened, CemRowSink, CemSettle,
+    CemSlice,
 };
+pub use performer::*;
 
-use binding::{CoreCall, Failure, Mode, Reply};
-use host::{Answer, Host, Settled};
+use binding::{CoreCall, CoreInput, Failure, Mode, Reply};
+use host::{Answer, Host, Performer, Settled};
 use thiserror::Error;
 
 use crate::pipe::Pipe;
@@ -89,17 +91,21 @@ pub(crate) fn open_path_with(
     path: String,
     selector_key: Option<String>,
     default_identity_key: Option<String>,
+    performer: Option<CemPerformer>,
     opened: Settled<u64>,
 ) {
     let selector_key = selector_key.unwrap_or_default();
     let identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
     let pipe = Pipe::default();
-    let performer = pipe.performer();
+    let performer: Box<dyn Performer> = match performer {
+        Some(table) => Box::new(table),
+        None => Box::new(pipe.performer()),
+    };
     Host::open(
         path,
         selector_key,
         identity_key,
-        Box::new(performer),
+        performer,
         Settled::new(
             Box::new(move |result: Result<&'static Host, Failure>| {
                 opened.send(result.map(|host| {
@@ -138,8 +144,9 @@ pub(crate) fn frame(handle: u64, socket: u32, message: String) -> BridgeResult<b
     Ok(store(handle)?.host.frame(socket, message)?)
 }
 
-pub(crate) fn network(handle: u64, online: bool) -> BridgeResult<()> {
-    Ok(store(handle)?.host.network(online)?)
+/// Queues `input` for the core of the store `handle` names.
+fn give(handle: u64, input: CoreInput) -> BridgeResult<()> {
+    Ok(store(handle)?.host.give(vec![input])?)
 }
 
 pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResult<()> {

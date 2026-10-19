@@ -18,6 +18,11 @@
  * `core` is the one exchange a host whose thread owns the core makes each turn: its queued inputs
  * (`CoreInput`, each encoded in turn) in, and the effects the core released (`CoreEffect`) out,
  * after the byte that says whether more is owed.
+ *
+ * `performer` names the effects a native platform performs itself, each through its own function
+ * of the mobile library's performer table (`crates/mobile/src/performer.rs`), and the inputs that
+ * complete them, each handed back by its own `cem_<input>`; every other effect reaches the
+ * platform's application in the turn's reply.
  */
 export const BINDING_DECLARATION = {
   types: {
@@ -577,6 +582,10 @@ export const BINDING_DECLARATION = {
     },
   },
   core: { input: "CoreInput", effect: "CoreEffect" },
+  performer: {
+    effects: ["connect", "send", "close", "auth", "upload", "download", "cancel", "fetch"],
+    completions: ["connected", "closed", "token", "uploaded", "downloaded", "fetched", "network"],
+  },
   operations: {
     setup: { args: { schema: "Schema" } },
     "identity.read": { returns: "IdentityState" },

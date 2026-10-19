@@ -132,6 +132,12 @@ export class Shape {
 
 const MODES = new Set(["store", "read", "core"]);
 
+/** The effects a native platform performs itself, and the core inputs that complete them. */
+export interface Performed {
+  readonly effects: string[];
+  readonly completions: string[];
+}
+
 /** One operation of the call table: its receiver path, mode, arguments and return type. */
 export class Operation {
   readonly path: string;
@@ -171,15 +177,18 @@ export class Binding {
   readonly shapes: Shape[];
   readonly operations: Operation[];
   readonly core: { input?: Expression; effect?: Expression };
+  readonly performer: Performed;
 
   constructor(
     shapes: Shape[],
     operations: Operation[],
     core: { input?: Expression; effect?: Expression } = {},
+    performer: Performed = { effects: [], completions: [] },
   ) {
     this.shapes = shapes;
     this.operations = operations;
     this.core = core;
+    this.performer = performer;
   }
 
   static decode(data: Json): Binding | undefined {
@@ -188,10 +197,14 @@ export class Binding {
     const core = (data.core ?? {}) as Json;
     const named = (key: string): Expression | undefined =>
       typeof core[key] === "string" ? Expression.decode(core[key]) : undefined;
+    const performer = (data.performer ?? {}) as Json;
+    const listed = (key: string): string[] =>
+      Array.isArray(performer[key]) ? performer[key].map(String) : [];
     const binding = new Binding(
       types.flatMap(([name, declared]) => Shape.decode(name, declared as Json) ?? []),
       operations.flatMap(([path, declared]) => Operation.decode(path, declared as Json) ?? []),
       { input: named("input"), effect: named("effect") },
+      { effects: listed("effects"), completions: listed("completions") },
     );
     const counts = [binding.shapes.length, binding.operations.length];
     if (counts.join() !== [types.length, operations.length].join()) return undefined;
@@ -213,8 +226,18 @@ export class Binding {
       new Set(paths).size === paths.length &&
       paths.every((path) => /^[a-z][A-Za-z]*(\.[a-z][A-Za-z]*)?$/.test(path)) &&
       this.operations.every((operation) => MODES.has(operation.mode)) &&
+      this.#variants(this.core.effect, this.performer.effects) &&
+      this.#variants(this.core.input, this.performer.completions) &&
       this.members.every((fields) => fields.every(([, e]) => !(e.inner && e.scalars.has("flag"))))
     );
+  }
+
+  /** Whether every name of `names` is a variant of the union `root` names. */
+  #variants(root: Expression | undefined, names: string[]): boolean {
+    if (names.length === 0) return true;
+    const shape = this.shapes.find((declared) => declared.name === root?.name);
+    const variants = new Set(shape?.variants.map(([name]) => name));
+    return names.every((name) => variants.has(name));
   }
 
   /** What the host writes: every operation's arguments, host answer and core input. */

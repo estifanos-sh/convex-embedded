@@ -131,7 +131,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
         })();
         match parsed {
             Ok((path, selector_key, default_identity_key)) => {
-                open_path_with(path, selector_key, default_identity_key, settle);
+                open_path_with(path, selector_key, default_identity_key, None, settle);
             }
             Err(error) => settle.send(Err(error.failure())),
         }

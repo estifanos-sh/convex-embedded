@@ -143,11 +143,6 @@ impl Host {
         Ok(taken.recv().unwrap_or(false))
     }
 
-    /// The platform's network went up or down.
-    pub fn network(&self, online: bool) -> Result<(), Failure> {
-        self.give(vec![CoreInput::Network { online }])
-    }
-
     /// Reads chunk `index` of what the POST `op` sends into `out`, after `storage::CHUNK_ROOM`
     /// bytes of checksum space: whether there was one.
     pub fn chunk(&self, op: u32, index: u32, out: &mut Vec<u8>) -> Result<bool, Failure> {

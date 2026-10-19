@@ -274,7 +274,8 @@ final class Store {
     reachability.pathUpdateHandler = { [weak self] path in
       guard let self, let handle = try? self.openHandle() else { return }
       var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
-      cem_network(handle, path.status == .satisfied, &error)
+      var input = CemNetworkInput(online: path.status == .satisfied)
+      cem_network(handle, &input, &error)
       cem_buffer_free(error)
     }
     reachability.start(queue: DispatchQueue(label: "dev.convex.embedded.reachability"))

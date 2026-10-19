@@ -64,7 +64,7 @@ it; never work around the check.
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
   `lib/domain.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
   `Limits.kt` and `Contract.kt`; `crates/value/src/limits.rs`,
-  `crates/value/src/domain.rs`, `crates/binding/src/call.rs`,
+  `crates/value/src/domain.rs`, `crates/binding/src/call.rs`, `crates/mobile/src/performer.rs`,
   `crates/storage/src/keyspace/records.txt`, `crates/mobile/include/convex_embedded_mobile.h`;
   each application's `embedded.generated.ts` and
   `embeddedSearch.ts` (`demos/notes/convex/embedded.generated.ts`).

@@ -12,6 +12,7 @@ import { canonical, mask } from "./canonical.ts";
 import { Declaration, RECORDS, WRITTEN } from "./declaration.ts";
 import { constant } from "./digests.ts";
 import { Kotlin } from "./kotlin.ts";
+import { Performer } from "./performer.ts";
 import { Rust } from "./rust.ts";
 import { CRATES, bin, type Surfaces } from "./surfaces.ts";
 import { TypeScript } from "./typescript.ts";
@@ -25,6 +26,7 @@ const PENDING = `sha256:${"0".repeat(64)}`;
 /** Every file the contract writes beside the declaration's records, by what it holds. */
 export const FILES = {
   "call.rs": "crates/binding/src/call.rs",
+  "performer.rs": "crates/mobile/src/performer.rs",
   "call.ts": "packages/embedded/src/storage/call.ts",
   "wire.ts": "packages/embedded/src/contract/generated.ts",
   "contract.rs": "crates/storage/src/contract.rs",
@@ -78,6 +80,7 @@ const formatted = (root: string, written: string[]): void => {
 const format = (declaration: Declaration): Record<string, string> => {
   const sources: Record<string, string> = {
     [FILES["call.rs"]]: new Rust(declaration.binding, HEADER).source(),
+    [FILES["performer.rs"]]: new Performer(declaration.binding, HEADER).source(),
     [FILES["domain.rs"]]: declaration.digests.rust(HEADER),
   };
   for (const [name, record] of declaration.records) {

@@ -312,7 +312,7 @@ jsi::Value NativeConvexEmbedded::open(jsi::Runtime &rt, std::string path, std::s
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     try {
       std::string resolved = platform_->resolve(path);
-      cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(),
+      cem_open_path(resolved.c_str(), selectorKey.c_str(), defaultIdentityKey.c_str(), nullptr,
                     handOver(Opening{settle, platform_, stores_}), opened);
     } catch (const std::exception &error) {
       settle.reject(error.what());

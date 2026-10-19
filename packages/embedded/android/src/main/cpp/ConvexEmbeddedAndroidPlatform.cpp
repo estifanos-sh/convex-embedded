@@ -410,7 +410,8 @@ JNIEXPORT jboolean JNICALL Java_dev_convex_embedded_rn_Native_frame(JNIEnv *env,
 JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_network(JNIEnv *, jclass, jlong handle,
                                                                   jboolean online) noexcept {
   convex_embedded::Buffer error;
-  cem_network(static_cast<uint64_t>(handle), online == JNI_TRUE, error.out());
+  CemNetworkInput input{online == JNI_TRUE};
+  cem_network(static_cast<uint64_t>(handle), &input, error.out());
 }
 
 /// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.

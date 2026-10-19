@@ -7,9 +7,11 @@ use std::{
 use host::{Answer, Settled as Settle};
 
 use crate::{
-    close_handle_with, delete_path_with, export_file, frame, network, open_path_with, post_bytes,
+    close_handle_with, delete_path_with, export_file, frame, open_path_with,
+    performer::CemPerformer,
+    post_bytes,
     rows::{Mark, Rows, Sink},
-    transfer_append, transfer_chunk, BridgeError,
+    transfer_append, transfer_chunk, BridgeError, BridgeResult,
 };
 
 /// Owned byte buffer returned across the C ABI.
@@ -21,7 +23,7 @@ pub struct CemBuffer {
 }
 
 impl CemBuffer {
-    fn from_vec(bytes: Vec<u8>) -> Self {
+    pub(crate) fn from_vec(bytes: Vec<u8>) -> Self {
         let mut bytes = std::mem::ManuallyDrop::new(bytes);
         Self {
             ptr: bytes.as_mut_ptr(),
@@ -145,22 +147,31 @@ impl Opened {
 }
 
 /// Open a store without waiting: the core's own thread opens it and answers through
-/// `settle(context, handle, error)` exactly once.
+/// `settle(context, handle, error)` exactly once. The store's effects go to `performer`, copied
+/// before this returns, whose `release` is called once the store has closed or failed to open;
+/// with no performer they wait for `core.next`.
 ///
 /// # Safety
 ///
 /// `path` must be a valid NUL-terminated C string. Each non-null optional string must also be a
-/// valid NUL-terminated C string. They are copied before this returns. `settle` must accept
-/// `context` on any thread.
+/// valid NUL-terminated C string. They are copied before this returns. A non-null `performer`
+/// points to a filled `CemPerformer` whose functions accept its `context` on any thread. `settle`
+/// must accept `context` on any thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cem_open_path(
     path: *const c_char,
     selector_key: *const c_char,
     default_identity_key: *const c_char,
+    performer: *const CemPerformer,
     context: *mut c_void,
     settle: CemOpened,
 ) {
     let opened = Opened { context, settle }.once();
+    // SAFETY: the caller's contract above; the table is copied out once and owned from here.
+    let performer = unsafe { performer.as_ref() }.map(|table| {
+        // SAFETY: as above: `table` is a valid `CemPerformer`, read once.
+        unsafe { std::ptr::from_ref(table).read() }
+    });
     catch_unwind(AssertUnwindSafe(move || {
         let parsed = (|| {
             // SAFETY: this exported function's contract requires each non-null input to be a
@@ -174,7 +185,7 @@ pub unsafe extern "C" fn cem_open_path(
         })();
         match parsed {
             Ok((path, selector_key, default_identity_key)) => {
-                open_path_with(path, selector_key, default_identity_key, opened);
+                open_path_with(path, selector_key, default_identity_key, performer, opened);
             }
             Err(error) => opened.send(Err(error.failure())),
         }
@@ -279,19 +290,6 @@ pub unsafe extern "C" fn cem_frame(
         frame(handle, socket, message)
     })
     .unwrap_or(false)
-}
-
-/// Hand the replication client the platform's reachability: the network went up or down. The
-/// platform's network monitor calls it on each change, from any thread.
-///
-/// On failure this writes a UTF-8 error into `error` when it is non-null.
-///
-/// # Safety
-///
-/// A non-null `error` must point to writable `CemBuffer` storage.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn cem_network(handle: u64, online: bool, error: *mut CemBuffer) {
-    ffi_result(error, || network(handle, online));
 }
 
 /// Write the `size` bytes the transfer `op` reads to `path`, answering whether the store held them
@@ -402,7 +400,7 @@ pub unsafe extern "C" fn cem_buffer_free(buffer: CemBuffer) {
     }
 }
 
-fn ffi_result<T>(
+pub(crate) fn ffi_result<T>(
     error: *mut CemBuffer,
     operation: impl FnOnce() -> Result<T, BridgeError>,
 ) -> Option<T> {
@@ -619,4 +617,95 @@ fn closed<T>() -> Result<T, binding::Failure> {
         "EMBEDDED_STORE_ENDED",
         "the store's host thread has ended",
     ))
+}
+
+/// Bytes C lends a function for one call; `ptr` is null for an optional value that is absent.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CemSlice {
+    pub ptr: *const u8,
+    pub len: usize,
+}
+
+impl CemSlice {
+    pub(crate) const fn of(bytes: &[u8]) -> Self {
+        Self {
+            ptr: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+
+    pub(crate) fn maybe(bytes: Option<&[u8]>) -> Self {
+        bytes.map_or(
+            Self {
+                ptr: ptr::null(),
+                len: 0,
+            },
+            Self::of,
+        )
+    }
+}
+
+/// # Safety
+///
+/// A non-null `slice` points to `len` bytes for the call.
+pub(crate) unsafe fn bytes(slice: CemSlice) -> BridgeResult<Vec<u8>> {
+    // SAFETY: the caller's contract above.
+    Ok(unsafe { borrowed(slice.ptr, slice.len) }?.to_vec())
+}
+
+/// # Safety
+///
+/// As `bytes`.
+pub(crate) unsafe fn text(slice: CemSlice) -> BridgeResult<String> {
+    // SAFETY: the caller's contract above.
+    String::from_utf8(unsafe { bytes(slice) }?)
+        .map_err(|_| BridgeError::Protocol("text is not UTF-8".to_owned()))
+}
+
+/// # Safety
+///
+/// As `bytes`.
+pub(crate) unsafe fn optional_text(slice: CemSlice) -> BridgeResult<Option<String>> {
+    if slice.ptr.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: the caller's contract above.
+    unsafe { text(slice) }.map(Some)
+}
+
+/// # Safety
+///
+/// A non-null `pointer` points to a `T` that lives for `'a`.
+pub(crate) const unsafe fn pointed<'a, T>(pointer: *const T) -> Option<&'a T> {
+    // SAFETY: the caller's contract above.
+    unsafe { pointer.as_ref() }
+}
+
+/// # Safety
+///
+/// A non-zero `len` needs `pointer` to point to `len` values of `T` that live for `'a`.
+pub(crate) unsafe fn items<'a, T>(pointer: *const T, len: usize) -> BridgeResult<&'a [T]> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if pointer.is_null() {
+        return Err(BridgeError::Protocol(
+            "items are null with non-zero length".to_owned(),
+        ));
+    }
+    // SAFETY: the caller's contract above.
+    Ok(unsafe { std::slice::from_raw_parts(pointer, len) })
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn absent() -> BridgeError {
+    BridgeError::Protocol("the input is null".to_owned())
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn unknown(name: &str) -> BridgeError {
+    BridgeError::Protocol(format!("no {name} has that index"))
 }
