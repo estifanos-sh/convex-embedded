@@ -10,10 +10,11 @@
 //! module under `shim/`) and the `icu` section (the data file `icu`), each `<digest>.sec`, and the
 //! `manifest` naming them with the module graph and schema hashes `graph` and `schema`.
 //!
-//! A section already placed under its digest is kept and the manifest is written last, through one
-//! rename, so a reader of `out` sees the old pack or the new one whole; the sections the new
-//! manifest does not name are deleted after it. `out` is a build output: anything there that is not
-//! a directory is removed before the directory is made.
+//! A section already placed whose bytes hash to its digest is kept and the manifest is written
+//! last, through one rename, so a reader of `out` sees the old pack or the new one whole; the
+//! sections the new manifest does not name, and any half-written file, are deleted after it. `out`
+//! is a build output: anything there that is not a directory is removed before the directory is
+//! made.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -61,7 +62,7 @@ fn place(out: &Path, name: &str, bytes: &[u8]) -> Result<Section, String> {
     let section = Section::new(name, Digest::of(bytes), size)
         .ok_or_else(|| format!("no section can be named {name}"))?;
     let path = out.join(section.file());
-    if std::fs::metadata(&path).map(|held| held.len()).ok() != Some(size) {
+    if std::fs::read(&path).map(|held| Digest::of(&held)).ok() != Some(section.digest) {
         replace(&path, bytes)?;
     }
     Ok(section)
@@ -98,11 +99,13 @@ fn run(args: &[String]) -> Result<(), String> {
     let named: Vec<String> = manifest.sections().iter().map(Section::file).collect();
     for placed in std::fs::read_dir(out).map_err(|error| failed(out, &error))? {
         let path = placed.map_err(|error| failed(out, &error))?.path();
-        let stale = path.extension().is_some_and(|extension| extension == "sec")
-            && path
-                .file_name()
-                .and_then(|file| file.to_str())
-                .is_some_and(|file| !named.iter().any(|name| name == file));
+        let file = path
+            .file_name()
+            .and_then(|file| file.to_str())
+            .unwrap_or_default();
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        let stale = extension == Some("part")
+            || extension == Some("sec") && !named.iter().any(|name| name == file);
         if stale {
             std::fs::remove_file(&path).map_err(|error| failed(&path, &error))?;
         }

@@ -211,9 +211,6 @@ impl Engine {
     /// same pack's `icu` section, an item at its first use.
     pub fn open(pack: ::pack::Installed, now: Now, seed: [u8; 16]) -> Result<Self, ScriptError> {
         let manifest = pack.manifest();
-        if manifest.engine != crate::ENGINE {
-            return Err(ScriptError::pack("a pack built for another engine"));
-        }
         if manifest.section("icu").map(|section| section.digest) != Some(icu::DATA) {
             return Err(ScriptError::pack("a pack whose ICU data is not Convex's"));
         }

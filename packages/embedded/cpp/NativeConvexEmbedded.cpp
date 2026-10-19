@@ -356,8 +356,10 @@ std::string NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, jsi::
   std::filesystem::path root(platform_->resolve(dir));
   std::filesystem::create_directories(root);
   jsi::Array names = files.getPropertyNames(rt);
+  std::set<std::string> kept{icu};
   for (size_t at = 0, count = names.size(rt); at < count; at += 1) {
     std::string name = names.getValueAtIndex(rt, at).getString(rt).utf8(rt);
+    kept.insert(name);
     auto [bytes, length] = convex_embedded::viewed(rt, files.getPropertyAsObject(rt, name.c_str()));
     placed(root / name, length, [&](std::ofstream &out) {
       out.write(reinterpret_cast<const char *>(bytes), static_cast<std::streamsize>(length));
@@ -383,6 +385,9 @@ std::string NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, jsi::
     if (static_cast<uintmax_t>(out.tellp()) != size)
       throw std::runtime_error("The application's ICU data could not be read.");
   });
+  for (const auto &entry : std::filesystem::directory_iterator(root)) {
+    if (!kept.count(entry.path().filename().string())) std::filesystem::remove_all(entry.path());
+  }
   return root.string();
 }
 

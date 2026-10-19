@@ -32,7 +32,8 @@ class EmbeddedStore(val path: String, val application: EmbeddedApp) {
         /**
          * The installed pack the assets carry under `pack`, placed under the app's files, where the
          * core maps its sections: a section is named by its digest, so one already there is kept,
-         * and the manifest, written last, is always the assets' own. Answers the manifest's path.
+         * and the manifest, written last, is always the assets' own; a file the assets lack is deleted.
+         * Answers the manifest's path.
          */
         private fun place(context: Context, pack: String): String {
             val dir = File(File(context.filesDir, NAME), pack)
@@ -45,6 +46,7 @@ class EmbeddedStore(val path: String, val application: EmbeddedApp) {
                 context.assets.open("$pack/$file").use { input -> part.outputStream().use { input.copyTo(it) } }
                 check(part.renameTo(placed)) { "the device pack's file $file could not be placed" }
             }
+            dir.listFiles()?.filter { it.name !in files }?.forEach { it.deleteRecursively() }
             return File(dir, MANIFEST).absolutePath
         }
 
