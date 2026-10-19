@@ -94,6 +94,7 @@ impl Harness {
             args,
             seed: self.seed,
             now: self.now,
+            bounded: true,
         };
         self.engine
             .run(&mut self.stub, run)

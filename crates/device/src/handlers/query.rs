@@ -854,7 +854,7 @@ impl Session<'_, '_> {
         if size == 0 {
             return Err(invalid("Must request at least 1 document while paginating"));
         }
-        if size > Limits::DOCUMENTS_READ {
+        if self.state.meter.limited() && size > Limits::DOCUMENTS_READ {
             return Err(invalid(&format!("Requested too many items: {size}")));
         }
         let limit_of = |name: &str| -> Result<Option<usize>, Fault> {
@@ -1018,7 +1018,13 @@ impl Session<'_, '_> {
         };
         let continue_cursor = answer.continued(exhausted, entries(kept_key));
         let done = answer.is_done(exhausted);
-        let status = options.status(cut, scanned.0, scanned.1, returned);
+        let status = options.status(
+            self.state.meter.limited(),
+            cut,
+            scanned.0,
+            scanned.1,
+            returned,
+        );
         paged(self, &continue_cursor, done);
         let split = entries(middle).map(|position| Cursor::at(&scope, position).encode());
         Ok(page_answer(

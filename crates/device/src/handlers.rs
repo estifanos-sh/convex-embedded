@@ -677,6 +677,7 @@ impl Handlers {
                 wall_ms: time,
                 mono_ms: cx.now.mono_ms(),
             },
+            bounded: session.state.meter.limited(),
         };
         engine
             .run(&mut session, run)
@@ -688,7 +689,9 @@ impl Handlers {
     fn finish_query(&mut self, mut state: State, name: &str) -> Ran {
         let reads = reads_of(&state);
         let done = match state.finished.take() {
-            Some(Finished::Returned(bytes)) => self.returned(name, bytes, false),
+            Some(Finished::Returned(bytes)) => {
+                self.returned(name, bytes, false, state.meter.limited())
+            }
             Some(Finished::Threw(failure)) => Done::Threw(failure),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
             None => Done::Failed(fault(
@@ -703,8 +706,9 @@ impl Handlers {
         }
     }
 
-    /// What a function returned, held to its declared validator and Convex's size bound.
-    fn returned(&self, name: &str, bytes: Vec<u8>, allow_pending: bool) -> Done {
+    /// What a function returned, held to its declared validator and, when `limited`, Convex's size
+    /// bound.
+    fn returned(&self, name: &str, bytes: Vec<u8>, allow_pending: bool, limited: bool) -> Done {
         let invariant = || {
             Done::Failed(fault(
                 "EMBEDDED_INVARIANT",
@@ -735,7 +739,7 @@ impl Handlers {
                 return Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
             }
         }
-        if bytes.len() > Limits::FUNCTION_RESULT_BYTES {
+        if limited && bytes.len() > Limits::FUNCTION_RESULT_BYTES {
             return Done::Failed(fault(
                 "EMBEDDED_INVALID_ARGUMENT",
                 &format!("Function {name} return value is too large"),
@@ -780,7 +784,7 @@ impl Handlers {
                 ));
             }
         };
-        let value = match self.returned(name, bytes.clone(), true) {
+        let value = match self.returned(name, bytes.clone(), true, state.meter.limited()) {
             Done::Returned(_) => Value::decode(&bytes).unwrap_or(Value::Null),
             other => {
                 failure(cx, None);
@@ -1037,7 +1041,9 @@ impl Handlers {
             .first()
             .map_or_else(String::new, |frame| frame.name.clone());
         let done = match active.state.finished.take() {
-            Some(Finished::Returned(bytes)) => self.returned(&name, bytes, false),
+            Some(Finished::Returned(bytes)) => {
+                self.returned(&name, bytes, false, active.state.meter.limited())
+            }
             Some(Finished::Threw(failure)) => Done::Threw(failure),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
             None => Done::Failed(fault(

@@ -165,17 +165,24 @@ pub(crate) struct Options {
 }
 
 impl Options {
-    /// A page's status: cut by a limit, past three quarters of one, or neither.
+    /// A page's status: cut by a limit, past three quarters of one, or neither; Convex's own
+    /// limits count only when `limited`.
     pub(crate) fn status(
         self,
+        limited: bool,
         cut: bool,
         rows: usize,
         bytes: usize,
         returned: usize,
     ) -> Option<&'static str> {
-        let limit = |limit: Option<usize>, cap: usize| limit.unwrap_or(usize::MAX).min(cap);
-        let recommended = rows * 4 > limit(self.rows, Limits::DOCUMENTS_READ) * 3
-            || bytes * 4 > limit(self.bytes, Limits::BYTES_READ) * 3
+        let limit = |limit: Option<usize>, cap: usize| {
+            limit
+                .unwrap_or(usize::MAX)
+                .min(if limited { cap } else { usize::MAX })
+        };
+        let past = |used: usize, limit: usize| used.saturating_mul(4) > limit.saturating_mul(3);
+        let recommended = past(rows, limit(self.rows, Limits::DOCUMENTS_READ))
+            || past(bytes, limit(self.bytes, Limits::BYTES_READ))
             || returned > SOFT_PAGE_ROWS;
         if cut {
             Some("SplitRequired")

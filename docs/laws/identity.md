@@ -214,16 +214,26 @@ unplace's target), and applies only where they hold, so no op lands by position 
   left less what settling a refusal spends (`Meter.SETTLE`, `component/meter.ts`, which reads
   Convex's `getTransactionMetrics`), so a first record that crosses one settles refused there, its
   device archives it as a `rejected` revision, and it is never retried; a later one ends the call
-  at a record boundary ("Settlement and durability"). A device's own run of any query
+  at a record boundary ("Settlement and durability"). A device's own run of a replicated query
   or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
   to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
   counts them (`crates/device/src/handlers/meter.rs`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
   Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
-  Convex's refusal text (`lib/limit.ts`). A run in the engine (`crates/script`) is held to
-  Convex's execution limit too (1 s a query or mutation, 1800 s an action), counted, never
+  Convex's refusal text (`lib/limit.ts`). A replicated run in the engine (`crates/script`) is held
+  to Convex's execution limit too (1 s a query or mutation), counted, never
   timed: past the interrupt polls that match V8's work in that time (`budget.rs`) it ends,
   `EMBEDDED_INADMISSIBLE` `limitExceeded` with Convex's text (`Function execution timed out
   (maximum duration: 1s)`), and nothing it staged lands.
+  A local function (`local.*`, an action among them) never reaches Convex, so no limit Convex
+  sets a transaction or a function binds it: none on what it reads, writes or schedules, on its
+  result's size, on a page's `numItems` or on its run's time. Its meter counts as a replicated
+  run's does, `getTransactionMetrics` answering each limit's `remaining` as `Infinity`, a page's
+  `pageStatus` weighs only its own `maximumRowsRead` and `maximumBytesRead`, and a nested call's
+  `transactionLimits`, the application's own budget, still binds it. What a value must be to be
+  a Convex value binds a local write as any, since a local row can later be read by or flow into
+  replicated code: a document's size and fields, nesting, an array's items, a field name's
+  length and form; and so does what a query answers as Convex answers it (a search's
+  `searchResults` and `searchFilters`).
 - Widths: a writer is a namespace byte and a 16-byte author (17 bytes); a record is its writer
   and the replica's counter, and a scalar, list item or tree node its writer and the replica's
   clock (25 bytes each), with no ordinal or offset. A list item's or tree node's `_id` is its 25

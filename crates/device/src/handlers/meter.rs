@@ -3,7 +3,9 @@
 //! it, before any filter; a `get`, and each row a search returns, reads one point of its table's id
 //! index; an index read files the keys it walked, and the index ranges counted are the disjoint
 //! spans those leave per index; a write counts once whatever it rewrites, at its new document's
-//! size; a scheduled function at its arguments' size.
+//! size; a scheduled function at its arguments' size. A local function's transaction never
+//! reaches Convex, so its meter counts and refuses nothing past what its own nested calls'
+//! `transactionLimits` ask (`docs/laws/identity.md`, Bounds).
 
 use std::cmp::Ordering;
 
@@ -190,22 +192,32 @@ pub(crate) struct Mark {
 pub(crate) struct Meter {
     used: [u64; 7],
     limits: [u64; 7],
+    limited: bool,
     points: FxHashMap<String, FxHashSet<String>>,
     spans: FxHashMap<(String, String), Vec<Span>>,
 }
 
 impl Meter {
-    pub(crate) fn new() -> Self {
-        let mut limits = [0; 7];
-        for metric in METRICS {
-            limits[metric.at()] = metric.limit();
+    /// A meter held to Convex's limits when `limited`, else to none.
+    pub(crate) fn new(limited: bool) -> Self {
+        let mut limits = [u64::MAX; 7];
+        if limited {
+            for metric in METRICS {
+                limits[metric.at()] = metric.limit();
+            }
         }
         Self {
             used: [0; 7],
             limits,
+            limited,
             points: FxHashMap::default(),
             spans: FxHashMap::default(),
         }
+    }
+
+    /// Whether the transaction is held to Convex's limits: a replicated function's.
+    pub(crate) const fn limited(&self) -> bool {
+        self.limited
     }
 
     pub(crate) fn mark(&self) -> Mark {
@@ -408,7 +420,7 @@ impl Meter {
     /// `clone_for_snapshot_query`): the limits in force and the functions scheduled carry over,
     /// its reads and writes start from none, and nothing it reads is charged to the mutation.
     pub(crate) fn stale(&self) -> Self {
-        let mut meter = Self::new();
+        let mut meter = Self::new(self.limited);
         meter.limits = self.limits;
         for metric in [
             Metric::FunctionsScheduled,
@@ -419,7 +431,8 @@ impl Meter {
         meter
     }
 
-    /// `ctx.meta.getTransactionMetrics()`: each metric's use and what is left of its limit.
+    /// `ctx.meta.getTransactionMetrics()`: each metric's use and what is left of its limit, which
+    /// is unbounded where none holds.
     pub(crate) fn metrics(&self) -> Value {
         let mut out = value::Object::new();
         let metric = |used: u64, limit: u64| {
@@ -427,7 +440,11 @@ impl Meter {
             pair.insert("used", Value::Float64(used as f64));
             pair.insert(
                 "remaining",
-                Value::Float64(limit.saturating_sub(used) as f64),
+                Value::Float64(if limit == u64::MAX {
+                    f64::INFINITY
+                } else {
+                    limit.saturating_sub(used) as f64
+                }),
             );
             Value::Object(pair)
         };
@@ -443,7 +460,12 @@ impl Meter {
             ("filesRead", Limits::FILES_READ),
             ("fileReadBytes", Limits::FILE_READ_BYTES),
         ] {
-            out.insert(name, metric(0, limit as u64));
+            let limit = if self.limited() {
+                limit as u64
+            } else {
+                u64::MAX
+            };
+            out.insert(name, metric(0, limit));
         }
         Value::Object(out)
     }

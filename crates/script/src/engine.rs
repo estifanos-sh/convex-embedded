@@ -84,6 +84,7 @@ struct Held {
     kind: Kind,
     promise: JSValue,
     spent: u64,
+    budget: Option<u64>,
 }
 
 /// The run whose JavaScript is on the stack in the engine's current call: what its budget has
@@ -93,6 +94,8 @@ pub(crate) struct Segment {
     pub(crate) kind: Kind,
     /// Interrupt handler calls the run spent in earlier engine calls.
     base: u64,
+    /// Interrupt handler calls the run may spend, when Convex's execution limit holds it.
+    budget: Option<u64>,
     /// Interrupt handler calls in this engine call.
     calls: u64,
     /// The interrupt counter when this call began, from which the polls in it are counted.
@@ -228,6 +231,7 @@ impl Engine {
                 run: RunId(0),
                 kind: Kind::Query,
                 base: 0,
+                budget: Some(budget::CALLS),
                 calls: 0,
                 start: 0,
                 exceeded: false,
@@ -342,7 +346,7 @@ impl Engine {
     /// Evaluates the pack's entry module and takes `__script` from what it defined.
     fn load(&mut self, entry: &str) -> Result<(), ScriptError> {
         let ctx = self.ctx();
-        self.begin(RunId(0), Kind::Query, 0);
+        self.begin(RunId(0), Kind::Query, 0, Some(budget::CALLS));
         // SAFETY: the pack lives as long as the engine and nothing else reads it now;
         // `JS_ReadObject` copies what it reads.
         let code = unsafe { modules::module(&mut **self.pack.as_mut(), entry) }
@@ -412,8 +416,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Starts counting `run`'s work in this engine call over the `base` it spent before.
-    fn begin(&mut self, run: RunId, kind: Kind, base: u64) {
+    /// Starts counting `run`'s work in this engine call over the `base` it spent before, against
+    /// its `budget`.
+    fn begin(&mut self, run: RunId, kind: Kind, base: u64, budget: Option<u64>) {
         let ctx = self.ctx();
         // SAFETY: the runtime is live and its stack is now this thread's.
         unsafe { sys::JS_UpdateStackTop(self.rt()) };
@@ -427,6 +432,7 @@ impl Engine {
             run,
             kind,
             base,
+            budget,
             calls: 0,
             start,
             exceeded: false,
@@ -439,7 +445,12 @@ impl Engine {
     /// finished by the [`Engine::complete`] that settles it.
     pub fn run(&mut self, port: &mut dyn Port, run: Run<'_>) -> Result<(), ScriptError> {
         let ctx = self.ctx();
-        self.begin(run.id, run.kind, 0);
+        self.begin(
+            run.id,
+            run.kind,
+            0,
+            (run.bounded && run.kind != Kind::Action).then_some(budget::CALLS),
+        );
         let held = state(ctx);
         held.random = Random::seeded(run.seed);
         held.now = run.now;
@@ -486,12 +497,14 @@ impl Engine {
             settle: [resolve, reject],
             ..
         } = state.effects.swap_remove(at);
-        let (kind, base) = state
+        let (kind, base, budget) = state
             .pending
             .iter()
             .find(|held| held.run == run)
-            .map_or((Kind::Action, 0), |held| (held.kind, held.spent));
-        self.begin(run, kind, base);
+            .map_or((Kind::Action, 0, None), |held| {
+                (held.kind, held.spent, held.budget)
+            });
+        self.begin(run, kind, base, budget);
         let state = self::state(ctx);
         state.now = now;
         let (settle, value) = match answer {
@@ -527,7 +540,7 @@ impl Engine {
                 // SAFETY: the pending promise is a live value the state owned.
                 unsafe { sys::JS_FreeValue(ctx, held.promise) };
             }
-            self.exceeded(run, kind);
+            self.exceeded(run);
         } else if let Some(held) = self::state(ctx)
             .pending
             .iter_mut()
@@ -555,7 +568,7 @@ impl Engine {
     /// value encoding of the array it returns.
     pub fn functions(&mut self) -> Result<Vec<u8>, ScriptError> {
         let ctx = self.ctx();
-        self.begin(RunId(0), Kind::Query, 0);
+        self.begin(RunId(0), Kind::Query, 0, Some(budget::CALLS));
         let describe = state(ctx).describe;
         // SAFETY: `describe` is the pack's live `__script.describe`, which takes no argument.
         let answer = unsafe { sys::JS_Call(ctx, describe, JSValue::UNDEFINED, 0, ptr::null()) };
@@ -662,7 +675,7 @@ impl Engine {
                 }
                 sys::JS_FreeValue(ctx, result);
             }
-            self.exceeded(run, kind);
+            self.exceeded(run);
             return;
         }
         if result.is_exception() {
@@ -684,16 +697,17 @@ impl Engine {
                 kind,
                 promise: result,
                 spent: held.segment.spent(),
+                budget: held.segment.budget,
             });
             return;
         }
-        self.settle(run, kind, result);
+        self.settle(run, result);
     }
 
     /// Hands `result`, a settled promise or a value, to the port as the run's outcome: what it
     /// returned, unless a promise it rejected was left unhandled, which fails the run with its
     /// reason, as Convex fails it.
-    fn settle(&mut self, run: RunId, kind: Kind, result: JSValue) {
+    fn settle(&mut self, run: RunId, result: JSValue) {
         let ctx = self.ctx();
         // SAFETY: `result` is a live value owned here.
         let (fulfilled, value) = unsafe {
@@ -718,7 +732,7 @@ impl Engine {
             self.threw(run, reason);
             return;
         }
-        self.returned(run, kind, value);
+        self.returned(run, value);
     }
 
     /// Settles every held run whose promise is no longer pending, and fails every held run whose
@@ -727,7 +741,7 @@ impl Engine {
         let ctx = self.ctx();
         let mut at = 0;
         while let Some(held) = state(ctx).pending.get(at) {
-            let (run, kind, promise) = (held.run, held.kind, held.promise);
+            let (run, promise) = (held.run, held.promise);
             // SAFETY: each pending promise is a live value the state owns.
             let pending = unsafe { sys::JS_PromiseState(ctx, promise) } == sys::JS_PROMISE_PENDING;
             let awaits = state(ctx).effects.iter().any(|waiting| waiting.run == run);
@@ -742,7 +756,7 @@ impl Engine {
                 self.forget_rejections();
                 self.failed(run, NEVER);
             } else {
-                self.settle(run, kind, promise);
+                self.settle(run, promise);
             }
         }
     }
@@ -756,7 +770,7 @@ impl Engine {
 
     /// Finishes a run that ended past every catch: its budget spent, or Convex's uncatchable
     /// developer error, whose text is its failure's whole message.
-    fn exceeded(&mut self, run: RunId, kind: Kind) {
+    fn exceeded(&mut self, run: RunId) {
         self.forget_rejections();
         let failed = state(self.ctx()).segment.failed.take();
         if let Some(port) = self.port() {
@@ -772,7 +786,7 @@ impl Engine {
                         data: None,
                     }),
                 ),
-                None => port.finish(run, Outcome::Exceeded(budget::message(kind))),
+                None => port.finish(run, Outcome::Exceeded(budget::MESSAGE)),
             }
         }
     }
@@ -796,7 +810,7 @@ impl Engine {
     /// Hands the port what `run` returned, encoded: a getter the encode reads (a row's
     /// collaborative field built on first read) runs there, and what it throws is the run's
     /// failure, as Convex's serialization of the result throws it.
-    fn returned(&mut self, run: RunId, kind: Kind, value: JSValue) {
+    fn returned(&mut self, run: RunId, value: JSValue) {
         let ctx = self.ctx();
         let (encoder, written) = encode(ctx, value);
         if written == Err(Unencodable::Thrown) {
@@ -809,7 +823,7 @@ impl Engine {
             if state(ctx).segment.ended() {
                 // SAFETY: the interrupt's or the developer error's exception, dropped.
                 unsafe { sys::JS_FreeValue(ctx, thrown) };
-                self.exceeded(run, kind);
+                self.exceeded(run);
             } else {
                 self.forget_rejections();
                 self.threw(run, thrown);
@@ -1273,7 +1287,11 @@ unsafe extern "C" fn interrupt(_rt: *mut JSRuntime, opaque: *mut c_void) -> c_in
     if segment.failed.is_some() {
         return 1;
     }
-    if segment.exceeded || segment.spent() > budget::calls(segment.kind) {
+    if segment.exceeded
+        || segment
+            .budget
+            .is_some_and(|budget| segment.spent() > budget)
+    {
         segment.exceeded = true;
         return 1;
     }

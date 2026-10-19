@@ -17,7 +17,7 @@ pub struct Now {
 
 /// What kind of function a run is, which decides what it may do as Convex decides it: a query's
 /// `performance.now()` stays at its start, a mutation's and an action's advance with the work it
-/// does, only an action awaits effects, and each kind's execution budget is its own.
+/// does, and only an action awaits effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Query,
@@ -35,6 +35,9 @@ pub struct Run<'a> {
     pub args: &'a [u8],
     pub seed: [u8; 16],
     pub now: Now,
+    /// Whether Convex's execution limit holds the run: a replicated query's or mutation's, which
+    /// Convex also runs; a local function's never reaches it.
+    pub bounded: bool,
 }
 
 /// What a port call or an effect is refused with: the `Error` the awaiting handler receives, its

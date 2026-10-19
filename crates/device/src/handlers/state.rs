@@ -288,7 +288,7 @@ impl State {
             partition: grant.partition,
             mutation: false,
             device: placement == Placement::Local,
-            meter: Meter::new(),
+            meter: Meter::new(placement == Placement::Replicated),
             tracker: Tracker::default(),
             pins: grant.pins,
             anchored: Vec::new(),

@@ -29,9 +29,10 @@ answer one effect. Nothing about a run crosses to the host between them.
   `ctx.storage`) and otherwise hands to the host: `fetch` is the `Fetch` effect, its reply the
   `Fetched` input, and `setTimeout` is the core's schedule wake (`Step::Idle`), never a host timer.
   An action holds no gate between effects.
-- A run is held to Convex's execution limit by the engine's interrupt budget (`budget.rs`) and to
-  its transaction limits by the core's meter (`handlers/meter.rs`); a run past either answers
-  `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing.
+- A replicated run is held to Convex's execution limit by the engine's interrupt budget
+  (`budget.rs`) and to its transaction limits by the core's meter (`handlers/meter.rs`); a run
+  past either answers `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing. A local run, an
+  action's included, is held to neither ("Identity and lifecycle laws", Bounds).
 - A watch's query runs here too. What it read (whole tables, rows, index points and windows,
   disclosed fields) the core matches against each commit to rerun only the watches it reaches,
   and what it answers the core decides (`crates/device/src/watches/hosted.rs`): while the store
