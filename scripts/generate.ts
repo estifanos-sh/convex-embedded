@@ -1,4 +1,4 @@
-// Regenerates everything derived from the package's source: the index of Convex's ICU data
+// Regenerates everything derived from the package's source: the name of Convex's ICU data file
 // (`scripts/icu.ts`), the contract identities and every output they write, the component API (Convex codegen against a private backend), `dist`, each
 // application's checked-in `embedded.generated.ts` and `embeddedSearch.ts`, and the root
 // application's API (Convex codegen again).
@@ -23,7 +23,7 @@ import { Backend } from "./backend.ts";
 import { Contract, stage } from "./contract/contract.ts";
 import { Declaration } from "./contract/declaration.ts";
 import { Header } from "./contract/header.ts";
-import { Dataset, FILE, ITEMS } from "./icu.ts";
+import { Dataset, FILE } from "./icu.ts";
 import { bin, surfaces } from "./contract/surfaces.ts";
 
 const root = resolve(import.meta.dirname, "..");
@@ -137,21 +137,14 @@ const applications = (): string[] => {
   return contracts.filter((path, at) => read(path) !== before[at]);
 };
 
-/** Write the ICU index and the data file's name when they drifted from the pinned data, or with `check`, fail; answer the paths written. */
+/** Write the ICU data file's name when it drifted from the pinned data, or with `check`, fail; answer the paths written. */
 const icu = (check: boolean): string[] => {
-  const dataset = Dataset.open(root);
-  const written: string[] = [];
-  for (const [file, text] of [
-    [ITEMS, dataset.index],
-    [FILE, dataset.module],
-  ]) {
-    const path = join(root, file);
-    if (existsSync(path) && readFileSync(path, "utf8") === text) continue;
-    if (check) throw new Error(`${file} drifted from the pinned icudtl.dat`);
-    writeFileSync(path, text);
-    written.push(path);
-  }
-  return written;
+  const text = Dataset.open(root).module;
+  const path = join(root, FILE);
+  if (existsSync(path) && readFileSync(path, "utf8") === text) return [];
+  if (check) throw new Error(`${FILE} drifted from the pinned icudtl.dat`);
+  writeFileSync(path, text);
+  return [path];
 };
 
 const derive = async (): Promise<Contract> =>

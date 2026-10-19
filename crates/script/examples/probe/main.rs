@@ -30,7 +30,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Instant;
 
-use script::{Engine, Kind, Now, Pack, Run, RunId};
+use script::{Engine, Kind, Now, Run, RunId, APP};
 use storage::query::FieldPath;
 use value::{Object, Value};
 
@@ -111,7 +111,10 @@ impl Harness {
         let bytes = std::fs::read(path).unwrap_or_else(|error| fail("read", &error.to_string()));
         let read = ms(at);
         let at = Instant::now();
-        let pack = Pack::decode(bytes).unwrap_or_else(|error| fail("pack", &error.to_string()));
+        let pack = Box::new(
+            pack::Dat::open(APP, pack::Memory::new(bytes))
+                .unwrap_or_else(|error| fail("pack", &error.to_string())),
+        );
         let now = Now {
             wall_ms: WALL_MS,
             mono_ms: 0.0,
@@ -126,7 +129,7 @@ impl Harness {
                         .len();
                     pack::Mapped::open(path, 0, length)
                 })
-                .and_then(pack::Dat::open)
+                .and_then(|file| pack::Dat::open("icu", file))
                 .unwrap_or_else(|error| fail("icu", &error.to_string())),
         );
         let engine = Engine::open(pack, entries, now, SEED)

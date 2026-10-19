@@ -13,9 +13,10 @@
 
 U_CDECL_BEGIN
 
-/** The bytes of the pack's entry `name`, `length` of them, which stay put until `icu_close`
- * returns; nullptr when the pack answered none. */
-const void *convex_icu_read(const char *name, uint32_t length);
+/** The bytes of the item ICU opens as `name` (`icudt77l/coll/de.res`), which stay put until
+ * `icu_close` returns, and in `length` how many of them are the item's. nullptr when the pack
+ * answered none: `length` is 0 for an item the dataset lacks and -1 for a pack that failed. */
+const void *convex_icu_read(const char *name, int32_t *length);
 
 /** An answer: strings, each a little-endian `uint32_t` length and its UTF-8, allocated by the glue
  * and released by `icu_free`. */
@@ -25,7 +26,6 @@ typedef struct {
 } IcuBytes;
 
 void icu_free(char *ptr);
-const char *icu_digest(void);
 void icu_close(void);
 
 U_CDECL_END

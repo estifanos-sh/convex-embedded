@@ -53,13 +53,19 @@ it writes anything. A function that needs WebAssembly belongs in an action or on
 
 ## Pack
 
-A device's immutable bytes beyond its code (Convex's ICU data today) are its pack: entries under
-`/`-separated names, installed by the build beside the engine before the device counts as ready.
+A device's immutable bytes (the application's bytecode and Convex's ICU data) are its pack:
+entries under `/`-separated names `<section>/<item>`, installed by the build beside the engine
+before the device counts as ready. Every section is one file in one container format, ICU's
+common data file (`udata.cpp`'s offset table), which `Dat` reads and `pack::encode` writes: the
+application's `app` section is the bytecode of each module as the item `<module name>` beside the
+items `contract` and `entry` (the `script` contract it was compiled under, which the engine
+refuses to read any other of, and the entry module's name), and `icu` is `icudtl.dat` itself.
 The host owns the bytes and implements `Pack` (`crates/pack`): `pack.read(name)` answers
 synchronously a `Lease`, and dropping the lease is the event that releases the bytes. A read is
 never lazy over the network and never waits: an entry is installed or the pack is broken. A read
-that finds no entry is a packaging bug, `EMBEDDED_INVARIANT`, which ends the run past every catch;
-nothing reruns it.
+that finds no section of the name is a packaging bug, `EMBEDDED_INVARIANT`, which ends the run past
+every catch; nothing reruns it. A read of an installed section's item its table lacks answers
+`Absent`, which is no failure: it is the dataset's own answer to a reader that probes.
 
 The ICU data is one installed file, Convex's `icudtl.dat` as the package ships it
 (`dist/icu/icu.dat`, written by `node scripts/build.ts icu`), and its items are the entries
@@ -78,14 +84,15 @@ and its open is refused as any store's is.
 
 `Intl` is ICU4C 77.1 (`crates/icu`, vendored with `convex-embedded.patch`, its build checking
 every vendored file against the release) over the data Convex's runtime hands V8:
-`deno_core_icudata` 0.77.0's `icudtl.dat` (Chromium's filter, tz 2025b), whose every item but the
-conversion tables is the pack entry `icu/<name>`. The glue (`crates/icu/glue`) makes ICU's
+`deno_core_icudata` 0.77.0's `icudtl.dat` (Chromium's filter, tz 2025b), whose every item is the pack
+entry `icu/<name>`. The glue (`crates/icu/glue`) makes ICU's
 calls as V8 14.9's `src/objects/js-*.cc` make them; the shim reads options as V8 does and hands
 the natives resolved values.
 
 - Nothing of ICU's data occupies memory until a run touches it. ICU's loader is patched below
   resource lookup: the first open of an item reads that one entry, and only it.
-- An item the dataset lacks is ICU's own missing resource, which ICU falls back from as V8's does;
+- An item the dataset lacks (the pack's `Absent`) is ICU's own missing resource, which ICU falls
+  back from as V8's does;
   an item the dataset has that the pack cannot answer fails the call, whatever ICU would have
   fallen back to.
 - What ICU read stays resident until the last engine's ICU closes and ICU is torn down

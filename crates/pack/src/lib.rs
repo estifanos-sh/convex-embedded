@@ -1,11 +1,13 @@
-//! A device's pack: the immutable bytes its build installed beside the engine (Convex's ICU data
-//! today), each under a [`Name`], and the signed [`Manifest`] that names them. The host owns the
-//! bytes and implements [`Pack`]; a primitive reads through it synchronously at the first use of
-//! an entry and holds the [`Lease`] it answers for as long as it uses the bytes.
+//! A device's pack: the immutable bytes its build installed beside the engine (the application's
+//! bytecode and Convex's ICU data), each under a [`Name`], and the signed [`Manifest`] that names
+//! them. Every file is one section in one container format, [`Dat`]. The host owns the bytes and
+//! implements [`Pack`]; a primitive reads through it synchronously at the first use of an entry
+//! and holds the [`Lease`] it answers for as long as it uses the bytes.
 //!
-//! A read is never lazy over the network: the build installed every entry the manifest names
-//! before the device counts as ready (`docs/laws/engine.md`, "Pack"), so a read either answers
-//! the bytes or fails because the manifest lacks the name, which is a packaging bug.
+//! A read is never lazy over the network: the build installed every section before the device
+//! counts as ready (`docs/laws/engine.md`, "Pack"), so a read either answers the bytes, answers
+//! that the installed section holds no such item ([`Error::Absent`]), or fails because no section
+//! is the name's, which is a packaging bug.
 //!
 //! The port lives here, below every primitive that reads it, until the core crate holds it.
 
@@ -16,7 +18,7 @@ use std::ops::Deref;
 
 #[cfg(unix)]
 pub use dat::Mapped;
-pub use dat::{Dat, Source};
+pub use dat::{encode, Dat, Memory, Source};
 
 use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest as _, Sha256};
@@ -69,7 +71,9 @@ impl Digest {
 /// Bytes a [`Pack`] answered, which stay where they are until the lease drops: dropping it is
 /// the event that releases them. Natively a lease is a range of the host's read-only mapping,
 /// whose drop costs nothing; in the browser it is one allocation in the engine's linear memory,
-/// which its drop frees. The bytes start 16-byte aligned, as ICU's data requires.
+/// which its drop frees. An item of ICU's data starts 16-byte aligned, as ICU requires, in its
+/// file; an item of the application's section ([`encode`]) starts wherever the one before it
+/// ends.
 pub struct Lease {
     held: Box<dyn Held>,
 }
@@ -136,8 +140,11 @@ impl Deref for Lease {
 /// Why a [`Pack`] answered no bytes.
 #[derive(Debug)]
 pub enum Error {
-    /// The manifest names no such entry: the build installed an incomplete pack.
+    /// No section of the pack is the entry's: the build installed an incomplete pack.
     Missing(Name),
+    /// The entry's section is installed and holds no such item: a dataset that lacks what its
+    /// reader probes for (ICU's opening of a locale Convex's data does not have).
+    Absent(Name),
     /// A name that is none, or an entry whose bytes are not what its reader's index says.
     Malformed(String),
 }
@@ -155,6 +162,7 @@ impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing(name) => write!(out, "the device's pack has no entry {name}"),
+            Self::Absent(name) => write!(out, "the device's pack holds no item {name}"),
             Self::Malformed(name) => write!(out, "the device's pack has a malformed entry {name}"),
         }
     }

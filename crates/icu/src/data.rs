@@ -7,6 +7,7 @@
 //! lives, so only its teardown (`u_cleanup`, `glue/data.cpp`'s `icu_close`) lets them go.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::ptr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -15,14 +16,14 @@ use pack::{Lease, Name, Pack};
 
 use crate::Error;
 
-/// The leases ICU holds pointers into, and how many [`crate::Icu`]s are open.
+/// The leases ICU holds pointers into, by entry, and how many [`crate::Icu`]s are open.
 struct Resident {
-    leases: Vec<Lease>,
+    leases: BTreeMap<String, Lease>,
     open: usize,
 }
 
 static RESIDENT: Mutex<Resident> = Mutex::new(Resident {
-    leases: Vec::new(),
+    leases: BTreeMap::new(),
     open: 0,
 });
 
@@ -69,27 +70,48 @@ impl Reader {
         self.pack.borrow_mut().read(&name).map_err(Error::Pack)
     }
 
-    fn read(&self, name: &CStr, length: u32) -> *const c_void {
-        let found = name
+    /// The item ICU opens as `name` (`icudt77l/coll/de.res`), which is the pack's entry
+    /// `icu/coll/de.res`: its bytes and, in `length`, theirs to count; null with a length of 0
+    /// when the dataset holds no such item, and with -1 when the pack failed.
+    fn read(&self, name: &CStr, length: &mut i32) -> *const c_void {
+        *length = 0;
+        let Some(entry) = name
             .to_str()
             .ok()
-            .and_then(Name::decode)
-            .ok_or_else(|| pack::Error::Malformed(name.to_string_lossy().into_owned()))
-            .and_then(|name| self.pack.borrow_mut().read(&name));
-        let lease = match found {
-            Ok(lease) if usize::try_from(length).is_ok_and(|length| length == lease.len()) => lease,
-            Ok(_) => return self.fail(pack::Error::Malformed(name.to_string_lossy().into_owned())),
-            Err(failed) => return self.fail(failed),
+            .and_then(|name| name.split_once('/'))
+            .and_then(|(_, item)| Name::decode(&format!("icu/{item}")))
+        else {
+            return ptr::null();
         };
-        let at = lease.as_ptr().cast::<c_void>();
-        resident().leases.push(lease);
-        at
+        let (at, size) = match self.item(&entry) {
+            Ok(held) => held,
+            Err(pack::Error::Absent(_)) => return ptr::null(),
+            Err(failed) => return self.fail(failed, length),
+        };
+        let Ok(size) = i32::try_from(size) else {
+            return self.fail(pack::Error::Malformed(entry.to_string()), length);
+        };
+        *length = size;
+        at.cast()
+    }
+
+    /// The bytes of `entry`, resident from its first open: ICU opens an item again for each
+    /// service that needs it, and a lease is read once.
+    fn item(&self, entry: &Name) -> Result<(*const u8, usize), pack::Error> {
+        if let Some(lease) = resident().leases.get(entry.as_str()) {
+            return Ok((lease.as_ptr(), lease.len()));
+        }
+        let lease = self.pack.borrow_mut().read(entry)?;
+        let mut held = resident();
+        let lease = held.leases.entry(entry.to_string()).or_insert(lease);
+        Ok((lease.as_ptr(), lease.len()))
     }
 
     #[cold]
     #[inline(never)]
-    fn fail(&self, failed: pack::Error) -> *const c_void {
+    fn fail(&self, failed: pack::Error, length: &mut i32) -> *const c_void {
         self.failed.borrow_mut().get_or_insert(failed);
+        *length = -1;
         ptr::null()
     }
 }
@@ -113,18 +135,29 @@ unsafe extern "C" {
     fn icu_close();
 }
 
-/// The patched loader's read of an item, `length` bytes, by its entry's name.
+/// The patched loader's read of the item ICU opens as `name`, which answers its bytes and in
+/// `length` how many of them, or null with `length` 0 for an item the dataset lacks and -1 for a
+/// pack that failed.
 ///
 /// # Safety
-/// `name` is a NUL-terminated string, and the caller is ICU's loader on a thread inside
-/// [`Reader::with`] (any other caller is answered null).
+/// `name` is a NUL-terminated string and `length` a writable `i32`, and the caller is ICU's loader
+/// on a thread inside [`Reader::with`] (any other caller is answered null with -1).
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn convex_icu_read(name: *const c_char, length: u32) -> *const c_void {
+pub(crate) unsafe extern "C" fn convex_icu_read(
+    name: *const c_char,
+    length: *mut i32,
+) -> *const c_void {
+    if length.is_null() {
+        return ptr::null();
+    }
     let reader = CURRENT.get();
     if reader.is_null() || name.is_null() {
+        // SAFETY: `length` is writable as stated.
+        unsafe { *length = -1 };
         return ptr::null();
     }
     // SAFETY: `with` set the pointer to a reader it borrows for as long as the call it runs, on
-    // this thread, which is the call that reached this read; `name` is NUL-terminated as stated.
-    unsafe { (*reader).read(CStr::from_ptr(name), length) }
+    // this thread, which is the call that reached this read; `name` is NUL-terminated and `length`
+    // writable as stated.
+    unsafe { (*reader).read(CStr::from_ptr(name), &mut *length) }
 }

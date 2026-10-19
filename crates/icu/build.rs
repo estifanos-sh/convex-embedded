@@ -1,11 +1,11 @@
-//! Checks the vendored ICU4C against the release and the pinned data against the index, then
+//! Checks the vendored ICU4C against the release and the pinned data against its digest, then
 //! compiles ICU4C and the glue for a native target.
 //!
 //! `icu4c/` is ICU4C 77.1's `common`, `i18n` and `stubdata` sources with `convex-embedded.patch`
 //! applied: every file must match its line in `icu4c/SHA256SUMS`, the release's own bytes, once
 //! the patch is taken back out of the files it changes, so nothing in the tree drifts from the
-//! release unnoticed. The index (`glue/items.inc`, written by `scripts/generate.ts`) names the
-//! digest of the `icudtl.dat` it was cut from, which must be the one `Cargo.lock` pins.
+//! release unnoticed. The `icudtl.dat` `Cargo.lock` pins must be the one with [`DATA`]'s digest:
+//! Convex's own, which a new ICU pin replaces together with this crate's sources.
 //!
 //! A WebAssembly target compiles nothing here: the browser loads ICU4C as a module of its own,
 //! which `scripts/build.ts` builds from the same sources.
@@ -18,6 +18,10 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 const ICU: &str = "icu4c";
+
+/// The SHA-256 of Convex's `icudtl.dat` (`deno_core_icudata` 0.77.0: ICU 77, Chromium's filter,
+/// tz 2025b).
+const DATA: &str = "1cf67874b5a87a8363a86fb3f81e3cbbed54d389062dab8fb52308d5cf8c8612";
 
 fn main() -> Result<(), String> {
     println!("cargo:rerun-if-changed={ICU}");
@@ -180,18 +184,12 @@ fn unpatch(name: &str, bytes: &[u8], hunks: &[Hunk]) -> Result<Vec<u8>, String> 
     Ok(out.into_bytes())
 }
 
-/// The pinned `icudtl.dat` is the one the index was cut from.
+/// The pinned `icudtl.dat` is Convex's.
 fn data() -> Result<(), String> {
-    let index = String::from_utf8(read(Path::new("glue/items.inc"))?).map_err(|e| e.to_string())?;
-    let named = index
-        .lines()
-        .find_map(|line| line.strip_prefix("#define CONVEX_ICU_DATA_DIGEST \""))
-        .and_then(|rest| rest.strip_suffix('"'))
-        .ok_or("glue/items.inc names no data digest")?;
     let pinned = hex(deno_core_icudata::ICU_DATA);
-    if named != pinned {
+    if pinned != DATA {
         return Err(format!(
-            "glue/items.inc was cut from icudtl.dat {named}, but Cargo.lock pins {pinned}; run node scripts/generate.ts"
+            "Cargo.lock pins icudtl.dat {pinned}, but this crate is for {DATA}"
         ));
     }
     Ok(())

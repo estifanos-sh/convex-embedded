@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
-use crate::pack::Pack;
+use crate::modules;
 use crate::sys::{self, JSContext, JSModuleDef, JSValue};
 use crate::ScriptError;
 
-/// Compiles an application's ES modules into a [`Pack`]: each module once, with its file name,
+/// Compiles an application's ES modules into a pack: each module once, with its file name,
 /// line table and source text kept: `import()` resolves against the calling function's file name,
 /// an error's stack names its lines, and `Function.prototype.toString` answers a function's
 /// source, as V8 answers it.
@@ -21,11 +21,11 @@ struct Graph<'a> {
 impl Compiler {
     /// The pack of `sources`, each a module's name and its text, entered at `entry`.
     pub fn pack(entry: &str, sources: &[(String, String)]) -> Result<Vec<u8>, ScriptError> {
-        let mut modules = Self::compile(sources)?;
+        let modules = Self::compile(sources)?;
         if !modules.iter().any(|(name, _)| name == entry) {
             return Err(ScriptError::load(format!("no entry module {entry}")));
         }
-        Ok(Pack::encode(entry, &mut modules))
+        modules::encode(entry, modules)
     }
 
     /// Each of `sources` compiled: its name and its bytecode, in the order they were given.

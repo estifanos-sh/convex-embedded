@@ -4,8 +4,8 @@ use std::ptr::{self, NonNull};
 use rustc_hash::FxHashMap;
 
 use crate::budget;
+use crate::modules;
 use crate::native::{self, Natives, Text};
-use crate::pack::Pack;
 use crate::port::{Effect, Kind, Now, Outcome, Port, Rejected, Run, RunId, Thrown};
 use crate::sys::{self, JSContext, JSModuleDef, JSRuntime, JSValue};
 use crate::walk::{Builder, Encoder, Realm, Unencodable};
@@ -35,7 +35,7 @@ pub struct Engine {
     runtime: NonNull<JSRuntime>,
     context: NonNull<JSContext>,
     state: NonNull<State>,
-    pack: NonNull<Pack>,
+    pack: NonNull<Box<dyn ::pack::Pack>>,
 }
 
 // SAFETY: QuickJS keeps no thread-local state; the runtime records the stack it runs on, which
@@ -204,16 +204,18 @@ impl State {
 }
 
 impl Engine {
-    /// Creates the runtime and its context and evaluates `pack`'s entry module, which defines
-    /// `__script`, at `now` and drawing from `seed`: what the modules read of the clock and
-    /// `Math.random` while they load is kept in their state for every run, as Convex keeps it.
-    /// `Intl` reads ICU's data from the device's installed `entries`, an item at its first use.
+    /// Creates the runtime and its context and evaluates the entry module of the application
+    /// `pack` holds as its [`APP`](crate::APP) section, which defines `__script`, at `now` and
+    /// drawing from `seed`: what the modules read of the clock and `Math.random` while they load
+    /// is kept in their state for every run, as Convex keeps it. `Intl` reads ICU's data from the
+    /// device's installed `entries`, an item at its first use.
     pub fn open(
-        pack: Pack,
+        mut pack: Box<dyn ::pack::Pack>,
         entries: Box<dyn ::pack::Pack>,
         now: Now,
         seed: [u8; 16],
     ) -> Result<Self, ScriptError> {
+        let entry = modules::entry(&mut *pack)?;
         let runtime = NonNull::new(runtime()).ok_or_else(|| ScriptError::engine("no runtime"))?;
         let pack = NonNull::from(Box::leak(Box::new(pack)));
         let state = NonNull::from(Box::leak(Box::new(State {
@@ -264,7 +266,7 @@ impl Engine {
             pack,
         };
         engine.install();
-        engine.load()?;
+        engine.load(&entry)?;
         Ok(engine)
     }
 
@@ -337,14 +339,18 @@ impl Engine {
     }
 
     /// Evaluates the pack's entry module and takes `__script` from what it defined.
-    fn load(&mut self) -> Result<(), ScriptError> {
+    fn load(&mut self, entry: &str) -> Result<(), ScriptError> {
         let ctx = self.ctx();
         self.begin(RunId(0), Kind::Query, 0);
-        // SAFETY: the pack lives as long as the engine; `JS_ReadObject` copies what it reads.
+        // SAFETY: the pack lives as long as the engine and nothing else reads it now;
+        // `JS_ReadObject` copies what it reads.
+        let code = unsafe { modules::module(&mut **self.pack.as_mut(), entry) }
+            .ok_or_else(|| ScriptError::pack("a pack without its entry module"))?;
+        // SAFETY: the context is live and `code` holds the bytes read.
         let module = unsafe {
-            let (_, code) = self.pack.as_ref().entry();
             sys::JS_ReadObject(ctx, code.as_ptr(), code.len(), sys::JS_READ_OBJ_BYTECODE)
         };
+        drop(code);
         if module.is_exception() {
             return Err(ScriptError::load(self.exception()));
         }
@@ -1508,10 +1514,19 @@ unsafe extern "C" fn load(
     name: *const c_char,
     opaque: *mut c_void,
 ) -> *mut JSModuleDef {
-    // SAFETY: the opaque is the engine's pack, live as long as the runtime; QuickJS passes a
-    // NUL-terminated name.
-    let (pack, name) = unsafe { (&*opaque.cast::<Pack>(), CStr::from_ptr(name)) };
-    let Some(code) = name.to_str().ok().and_then(|name| pack.module(name)) else {
+    // SAFETY: the opaque is the engine's pack, live as long as the runtime and read by no one
+    // else while QuickJS loads a module; QuickJS passes a NUL-terminated name.
+    let (pack, name) = unsafe {
+        (
+            &mut *opaque.cast::<Box<dyn ::pack::Pack>>(),
+            CStr::from_ptr(name),
+        )
+    };
+    let Some(code) = name
+        .to_str()
+        .ok()
+        .and_then(|name| modules::module(&mut **pack, name))
+    else {
         throw(ctx, "an import names a module the pack does not hold");
         return ptr::null_mut();
     };

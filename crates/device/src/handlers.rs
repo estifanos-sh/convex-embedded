@@ -27,7 +27,7 @@ use std::collections::VecDeque;
 
 use binding::{DataFile, Failure, WatchChange, WatchedDoc};
 use rustc_hash::FxHashMap;
-use script::{Kind, Now, Pack, Run, RunId};
+use script::{Kind, Now, Run, RunId, APP};
 use storage::{
     EmbeddedStore, JobCompletion, MutationStatus, Refusal, RowChangeOp, RunEffects, RunFinish,
     RunPush, RunStart, ScheduledFunctionKind, StorageError,
@@ -209,15 +209,17 @@ fn entries(data: &DataFile) -> Result<Box<dyn pack::Pack>, pack::Error> {
     );
     #[cfg(unix)]
     {
-        Ok(Box::new(pack::Dat::open(pack::Mapped::open(
-            &data.file, offset, length,
-        )?)?))
+        Ok(Box::new(pack::Dat::open(
+            "icu",
+            pack::Mapped::open(&data.file, offset, length)?,
+        )?))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        Ok(Box::new(pack::Dat::open(storage::opfs::data(
-            &data.file, offset, length,
-        )?)?))
+        Ok(Box::new(pack::Dat::open(
+            "icu",
+            storage::opfs::data(&data.file, offset, length)?,
+        )?))
     }
 }
 
@@ -333,13 +335,14 @@ impl Handlers {
         entropy: &mut Entropy,
         now: Time,
     ) -> Result<Self, Failure> {
-        let pack = Pack::decode(app).map_err(|error| definition(&error.to_string()))?;
+        let pack = pack::Dat::open(APP, pack::Memory::new(app))
+            .map_err(|error| definition(&error.to_string()))?;
         let entries = entries(data).map_err(|error| definition(&error.to_string()))?;
         let draw = entropy.read();
         let mut seed = [0u8; 16];
         seed.copy_from_slice(&draw[..16]);
         let mut engine = script::Engine::open(
-            pack,
+            Box::new(pack),
             entries,
             Now {
                 wall_ms: now.wall_ms(),
