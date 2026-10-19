@@ -106,7 +106,7 @@ data class ScheduledJob(val jobId: String, val kind: dev.convex.embedded.wire.Fu
 
 data class Walk(val created: Boolean, val order: dev.convex.embedded.wire.Order, val limit: Long, val time: Long? = null, val id: String? = null)
 
-data class Page(val shape: Long, val records: ByteArray, val versions: Map<String, Long>, val next: List<dev.convex.embedded.wire.Scalar>? = null)
+data class Page(val shape: Long, val records: ByteArray, val next: List<dev.convex.embedded.wire.Scalar>? = null)
 
 data class SearchRanked(val ids: List<String>, val scores: List<Double>, val times: List<Double>, val capped: Boolean, val version: Long, val page: dev.convex.embedded.wire.Page)
 
@@ -822,15 +822,13 @@ internal fun writePage(out: Writer, value: Page) {
   out.u32(value.shape)
   out.bytes(value.records)
   out.option(value.next) { o0 -> out.list(o0) { v1 -> writeScalar(out, v1) } }
-  out.map(value.versions) { v0 -> out.i64(v0) }
 }
 
 internal fun readPage(input: Reader): Page {
   val f_shape = input.u32()
   val f_records = input.bytes()
   val f_next = input.option { input.list { readScalar(input) } }
-  val f_versions = input.map { input.i64() }
-  return Page(shape = f_shape, records = f_records, next = f_next, versions = f_versions)
+  return Page(shape = f_shape, records = f_records, next = f_next)
 }
 
 internal fun writeSearchRanked(out: Writer, value: SearchRanked) {
