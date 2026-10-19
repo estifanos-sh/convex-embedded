@@ -346,10 +346,15 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
 
   /** The placement and storage products the bundler serializes into the application artifact. */
   get analysis(): EmbeddedSchemaAnalysis {
+    const runtime = (): StoreSchema => this.runtime;
     return {
       placements: layout(this).placements,
       storeSchema: layout(this).store,
-      runtimeStoreSchema: this.runtime,
+      // A device's functions read the placements alone: the runtime layout builds the component's
+      // schema, which only the bundler and the worker read.
+      get runtimeStoreSchema() {
+        return runtime();
+      },
       tables: [
         ...layout(this).placements.replicatedTables,
         ...layout(this).placements.localTables,
