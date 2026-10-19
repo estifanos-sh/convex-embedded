@@ -194,12 +194,24 @@ impl Core {
 
     fn release(&mut self, op: u32) {
         if let Some(Lent::Stage(stage)) = self.operations_mut().release(op) {
-            self.stored(&mut |store| {
-                store.stage().discard(stage);
-                Ok(())
-            })
-            .ok();
+            self.discard(stage);
         }
+    }
+
+    /// Drops every stage still lent: the exclusive call that wrote them ended, or the store moved
+    /// to another partition, so none of them may publish into the one it stands in.
+    pub(crate) fn drop_stages(&mut self) {
+        for stage in self.operations_mut().release_stages() {
+            self.discard(stage);
+        }
+    }
+
+    fn discard(&mut self, stage: u64) {
+        self.stored(&mut |store| {
+            store.stage().discard(stage);
+            Ok(())
+        })
+        .ok();
     }
 }
 

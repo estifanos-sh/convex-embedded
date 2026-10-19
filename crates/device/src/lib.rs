@@ -493,13 +493,18 @@ impl Core {
     }
 
     /// Takes one of the application's calls; a move to another partition spends the upload URLs
-    /// minted in the one left.
+    /// minted in the one left, and drops the stages lent when a call ends or the store moves.
     fn order(&mut self, input: CoreInput) {
-        let moves = self.calls.moves();
+        let before = self.calls.moves();
+        let running = !self.calls.alone();
         self.calls
             .take(input, self.phase == Phase::Open, &mut self.outbox);
-        if self.calls.moves() != moves {
+        let entered = self.calls.moves() != before;
+        if entered {
             self.urls.keep(self.calls.key());
+        }
+        if entered || (running && self.calls.alone()) {
+            self.drop_stages();
         }
     }
 

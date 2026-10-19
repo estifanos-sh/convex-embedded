@@ -158,6 +158,19 @@ impl Operations {
         self.issue(Host::Lent(lent))
     }
 
+    /// Ends every stage lent to the host, answering them for the store to drop.
+    pub fn release_stages(&mut self) -> Vec<u64> {
+        let mut stages = Vec::new();
+        self.host.retain(|_, host| match host {
+            Host::Lent(Lent::Stage(stage)) => {
+                stages.push(*stage);
+                false
+            }
+            _ => true,
+        });
+        stages
+    }
+
     /// Ends the transfer `op` the host was lent; one the host no longer holds answers `None`.
     pub fn release(&mut self, op: OpId) -> Option<Lent> {
         match self.host.get(&op) {
