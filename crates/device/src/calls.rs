@@ -201,6 +201,14 @@ impl Calls {
         }
     }
 
+    /// `provider` is gone: what waited on it is judged again, and is left.
+    pub(crate) fn forget(&mut self, provider: u32, outbox: &mut Outbox) {
+        self.gates.remove(&provider);
+        for waiting in std::mem::take(&mut self.blocked) {
+            self.arrive(waiting, outbox);
+        }
+    }
+
     /// `old` is replaced by `new`: what waited on one waits on the other.
     pub(crate) fn replace(&mut self, old: u32, new: u32) {
         self.gates.remove(&old);

@@ -15,6 +15,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
       read: () => binding.identity.read(),
       install: (provider, source, replaces, hosted) =>
         binding.identity.install(provider, source, replaces, hosted),
+      retire: (provider) => binding.identity.retire(provider),
     };
     this.doc = binding.doc;
     this.remote = {

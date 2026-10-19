@@ -487,6 +487,10 @@ impl Core {
                 self.identity
                     .install(provider, source, replaces, hosted, &mut stage);
             }
+            CoreInput::Retire { provider } => {
+                self.identity
+                    .retire(provider, &mut self.calls, &mut self.outbox);
+            }
             input @ CoreInput::Token { .. } => self.token(input),
             input @ (CoreInput::Call { .. }
             | CoreInput::Done { .. }

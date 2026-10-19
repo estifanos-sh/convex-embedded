@@ -655,6 +655,7 @@ export type CoreInput =
   | { kind: "done"; call: number }
   | { kind: "abandon"; call: number }
   | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
+  | { kind: "retire"; provider: number }
   | { kind: "jobs"; local: boolean }
   | { kind: "scheduled" }
   | { kind: "schedule"; call: number; edit: ScheduleEdit }
@@ -2625,30 +2626,34 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       out.bool(value.hosted);
       return;
-    case "jobs":
+    case "retire":
       out.u32(18);
+      out.u32(value.provider);
+      return;
+    case "jobs":
+      out.u32(19);
       out.bool(value.local);
       return;
     case "scheduled":
-      out.u32(19);
+      out.u32(20);
 
       return;
     case "schedule":
-      out.u32(20);
+      out.u32(21);
       out.u32(value.call);
       writeScheduleEdit(out, value.edit);
       return;
     case "finished":
-      out.u32(21);
+      out.u32(22);
       out.str(value.job);
       writeJobOutcome(out, value.outcome);
       return;
     case "url":
-      out.u32(22);
+      out.u32(23);
       out.u32(value.call);
       return;
     case "stage":
-      out.u32(23);
+      out.u32(24);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -2657,27 +2662,27 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(24);
+      out.u32(25);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(25);
+      out.u32(26);
       out.u32(value.call);
       out.str(value.sha256);
       return;
     case "delete":
-      out.u32(26);
+      out.u32(27);
       out.u32(value.call);
       out.str(value.storageId);
       return;
     case "release":
-      out.u32(27);
+      out.u32(28);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(28);
+      out.u32(29);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2686,17 +2691,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(29);
+      out.u32(30);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(30);
+      out.u32(31);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(31);
+      out.u32(32);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -2710,7 +2715,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(32);
+      out.u32(33);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -2724,7 +2729,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(33);
+      out.u32(34);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -2738,15 +2743,15 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "notified":
-      out.u32(34);
+      out.u32(35);
       out.u32(value.op);
       return;
     case "network":
-      out.u32(35);
+      out.u32(36);
       out.bool(value.online);
       return;
     case "retry":
-      out.u32(36);
+      out.u32(37);
 
       return;
   }

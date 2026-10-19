@@ -683,6 +683,8 @@ export const BINDING_DECLARATION = {
         // token, admits the identity it names, and reports \`identity\` once. \`hosted\`: a
         // deployment can accept the identity the store does not yet hold.
         auth: { provider: "u32", source: "bool", replaces: "u32?", hosted: "bool" },
+        // The host dropped \`provider\`: its page is gone. What waited on it is left.
+        retire: { provider: "u32" },
         // The scheduler. \`jobs\`: the host runs scheduled jobs, of the device's own functions
         // alone with \`local\`; the core leases the next due job in the partition it stands in and
         // hands it out as a \`job\` effect, one at a time. \`scheduled\`: a commit the host made

@@ -3530,6 +3530,9 @@ pub enum CoreInput {
         replaces: Option<u32>,
         hosted: bool,
     },
+    Retire {
+        provider: u32,
+    },
     Jobs {
         local: bool,
     },
@@ -3720,73 +3723,77 @@ impl CoreInput {
                 });
                 out.bool(*hosted);
             }
-            Self::Jobs { local } => {
+            Self::Retire { provider } => {
                 out.u64(18);
+                out.u32(*provider);
+            }
+            Self::Jobs { local } => {
+                out.u64(19);
                 out.bool(*local);
             }
             Self::Scheduled => {
-                out.u64(19);
+                out.u64(20);
             }
             Self::Schedule { call, edit } => {
-                out.u64(20);
+                out.u64(21);
                 out.u32(*call);
                 edit.encode(out);
             }
             Self::Finished { job, outcome } => {
-                out.u64(21);
+                out.u64(22);
                 out.str(job);
                 outcome.encode(out);
             }
             Self::Url { call } => {
-                out.u64(22);
+                out.u64(23);
                 out.u32(*call);
             }
             Self::Stage { call, url } => {
-                out.u64(23);
+                out.u64(24);
                 out.u32(*call);
                 out.option(url.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Write { call, op, input } => {
-                out.u64(24);
+                out.u64(25);
                 out.u32(*call);
                 out.u32(*op);
                 input.encode(out);
             }
             Self::Open { call, sha256 } => {
-                out.u64(25);
+                out.u64(26);
                 out.u32(*call);
                 out.str(sha256);
             }
             Self::Delete { call, storage_id } => {
-                out.u64(26);
+                out.u64(27);
                 out.u32(*call);
                 out.str(storage_id);
             }
             Self::Release { op } => {
-                out.u64(27);
+                out.u64(28);
                 out.u32(*op);
             }
             Self::Connected { socket, failure } => {
-                out.u64(28);
+                out.u64(29);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(29);
+                out.u64(30);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(30);
+                out.u64(31);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(31);
+                out.u64(32);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -3796,7 +3803,7 @@ impl CoreInput {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(32);
+                out.u64(33);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -3810,7 +3817,7 @@ impl CoreInput {
                 status,
                 failure,
             } => {
-                out.u64(33);
+                out.u64(34);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -3820,21 +3827,21 @@ impl CoreInput {
                 });
             }
             Self::Notified { op } => {
-                out.u64(34);
+                out.u64(35);
                 out.u32(*op);
             }
             Self::Network { online } => {
-                out.u64(35);
+                out.u64(36);
                 out.bool(*online);
             }
             Self::Retry => {
-                out.u64(36);
+                out.u64(37);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(37)? {
+        Ok(match input.tag(38)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -3890,66 +3897,69 @@ impl CoreInput {
                 replaces: input.option(&mut |input| input.u32())?,
                 hosted: input.bool()?,
             },
-            18 => Self::Jobs {
+            18 => Self::Retire {
+                provider: input.u32()?,
+            },
+            19 => Self::Jobs {
                 local: input.bool()?,
             },
-            19 => Self::Scheduled,
-            20 => Self::Schedule {
+            20 => Self::Scheduled,
+            21 => Self::Schedule {
                 call: input.u32()?,
                 edit: ScheduleEdit::decode(input)?,
             },
-            21 => Self::Finished {
+            22 => Self::Finished {
                 job: input.str()?,
                 outcome: JobOutcome::decode(input)?,
             },
-            22 => Self::Url { call: input.u32()? },
-            23 => Self::Stage {
+            23 => Self::Url { call: input.u32()? },
+            24 => Self::Stage {
                 call: input.u32()?,
                 url: input.option(&mut |input| input.str())?,
             },
-            24 => Self::Write {
+            25 => Self::Write {
                 call: input.u32()?,
                 op: input.u32()?,
                 input: FileStoreInput::decode(input)?,
             },
-            25 => Self::Open {
+            26 => Self::Open {
                 call: input.u32()?,
                 sha256: input.str()?,
             },
-            26 => Self::Delete {
+            27 => Self::Delete {
                 call: input.u32()?,
                 storage_id: input.str()?,
             },
-            27 => Self::Release { op: input.u32()? },
-            28 => Self::Connected {
+            28 => Self::Release { op: input.u32()? },
+            29 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            29 => Self::Frame {
+            30 => Self::Frame {
                 socket: input.u32()?,
                 text: input.str()?,
             },
-            30 => Self::Closed {
+            31 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            31 => Self::Token {
+            32 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            32 => Self::Uploaded {
+            33 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            33 => Self::Downloaded {
+            34 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            34 => Self::Notified { op: input.u32()? },
-            35 => Self::Network {
+            35 => Self::Notified { op: input.u32()? },
+            36 => Self::Network {
                 online: input.bool()?,
             },
             _ => Self::Retry,

@@ -91,6 +91,12 @@ export class Host {
     this.sources.set(provider, source);
   }
 
+  /** Drops the provider whose page is gone. */
+  retire(provider: number): void {
+    this.sources.delete(provider);
+    this.retired.delete(provider);
+  }
+
   /** The provider's `onChange`. */
   change(provider: number, authenticated: boolean): void {
     (this.sources.get(provider) ?? this.retired.get(provider))?.change(authenticated);

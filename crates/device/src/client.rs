@@ -184,7 +184,8 @@ impl Client {
             | CoreInput::Write { .. }
             | CoreInput::Open { .. }
             | CoreInput::Delete { .. }
-            | CoreInput::Release { .. } => return,
+            | CoreInput::Release { .. }
+            | CoreInput::Retire { .. } => return,
         };
         self.wait(input);
     }

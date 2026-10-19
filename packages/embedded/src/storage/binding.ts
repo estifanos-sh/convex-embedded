@@ -76,6 +76,8 @@ export interface IdentitySurface {
     replaces: number | undefined,
     hosted: boolean,
   ): void;
+  /** Drops the provider numbered `provider`, whose page is gone. */
+  retire(provider: number): void;
 }
 
 export interface MigrationSurface {

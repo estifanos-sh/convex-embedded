@@ -144,6 +144,7 @@ export class NativeStore implements StoreBinding {
       },
       install: (provider, source, replaces, hosted) =>
         installs.install(provider, source, replaces, hosted),
+      retire: (provider) => installs.retire(provider),
     };
     this.migration = {
       prepare: async (schema) => decodeCandidate(await migration.prepare(encodeSchema(schema))),

@@ -141,6 +141,13 @@ impl Identity {
         stage.calls.gate(provider, Gate::Waiting, stage.outbox);
     }
 
+    /// The host dropped `provider`: what waited on it is left, and nothing of it is kept.
+    pub(crate) fn retire(&mut self, provider: u32, calls: &mut Calls, outbox: &mut Outbox) {
+        if self.providers.remove(&provider).is_some() {
+            calls.forget(provider, outbox);
+        }
+    }
+
     fn ask(provider: u32, forced: bool, stage: &mut Stage<'_>) -> Option<u32> {
         let op = stage.operations.admission(provider).ok()?;
         stage.outbox.effect(&CoreEffect::Auth {
@@ -163,6 +170,7 @@ impl Identity {
         let Some(entry) = self.providers.get_mut(&provider) else {
             return;
         };
+        let result = result.map(|token| token.filter(|token| !token.is_empty()));
         let State::Reading {
             op: reading,
             forced,

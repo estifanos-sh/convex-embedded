@@ -402,7 +402,12 @@ export class Leader {
 
   disconnect(runner: RunnerState): void {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
-    for (const local of runner.installs.keys()) this.provided.delete(`${runner.id}:${local}`);
+    for (const local of runner.installs.keys()) {
+      const key = `${runner.id}:${local}`;
+      const core = this.provided.get(key);
+      this.provided.delete(key);
+      if (core !== undefined) this.runtime.store.identity.retire(core);
+    }
     for (const [id, pending] of this.tokens) {
       if (pending.runner !== runner) continue;
       this.tokens.delete(id);

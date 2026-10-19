@@ -24,4 +24,9 @@ export class CoreIdentity {
       hosted,
     });
   }
+
+  retire(provider: number): void {
+    this.host.retire(provider);
+    this.loop.give({ kind: "retire", provider });
+  }
 }
