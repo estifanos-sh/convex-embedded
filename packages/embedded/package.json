@@ -101,6 +101,7 @@
     "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/Headers/module.modulemap",
     "native/apple/ConvexEmbedded.xcframework/ios-arm64-simulator/libconvex_embedded_mobile.a",
     "android/build.gradle",
+    "android/consumer-rules.pro",
     "android/CMakeLists.txt",
     "android/src/main",
     "cpp",
