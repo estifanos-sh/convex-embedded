@@ -162,6 +162,25 @@ pub unsafe extern "C" fn core_exchange(
     })
 }
 
+/// Verifies the placed file whose name the block holds against the digest in it, once, when the
+/// host has placed it (`docs/laws/engine.md`, "Pack"); the file stays trusted by its name.
+///
+/// # Safety
+///
+/// `file` and `len` must name a block `binding_alloc` returned, handed over once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pack_verify(file: *mut u8, len: usize) -> *mut u8 {
+    // SAFETY: the caller hands over a block `binding_alloc` returned.
+    let file = unsafe { memory::request(file, len) };
+    let verified = std::str::from_utf8(&file)
+        .map_err(|_| Failure::coded("EMBEDDED_INVARIANT", "a placed file's name is not text"))
+        .and_then(|file| {
+            pack::verify(&storage::opfs::Folder, file)
+                .map_err(|error| Failure::coded(error.code(), error.to_string()))
+        });
+    memory::reply(Reply::done(verified))
+}
+
 /// Closes the core `handle` names and frees its slot.
 #[unsafe(no_mangle)]
 pub extern "C" fn core_close(handle: u32, mono_ms: f64, wall_ms: f64) -> *mut u8 {

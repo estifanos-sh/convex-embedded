@@ -20,6 +20,7 @@ heap = ["dep:heap", "device/heap"]
 binding = { workspace = true }
 device = { workspace = true }
 heap = { workspace = true, optional = true }
+pack = { workspace = true }
 remote = { workspace = true }
 storage = { workspace = true }
 

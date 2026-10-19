@@ -95,7 +95,8 @@ The packer (`crates/script`, `pack`, run by `src/bundler/packer.ts`) writes a pa
 each section placed under its digest unless it is there already, the manifest last through one
 rename, so a reader sees the old pack or the new one whole, and every section the new manifest
 does not name deleted after it. The ICU data is Convex's `icudtl.dat` as the package ships it
-(`dist/icu/icu.dat`, written by `node scripts/build.ts icu`); its items are the entries
+(`dist/icu/icu.dat`, written by `node scripts/build.ts icu`), which the pack's directory links to
+rather than copies, so no application holds a second one; its items are the entries
 `icu/<name>`, and `Dat` reads the file's table once and an item's range at its first use, never
 the whole file.
 
@@ -146,3 +147,14 @@ the natives resolved values.
 - `Temporal.Now` is Convex's: its instant is `Date.now()`'s and its time zone `UTC`.
 - A Temporal object and an `Intl` object are refused by `structuredClone`, as V8's serializer
   refuses them.
+
+The browser's worker places the pack into OPFS under the files' digest names (`opfs.ts`): the
+bundler serves each section and the manifest from a URL of its own, never inside the worker's code,
+and the worker streams each file it does not hold whole into OPFS, sections first and the manifest
+last, never holding a file in memory. A file just streamed is verified once, by the core
+(`pack::verify`, the module's `pack_verify`, over the placed bytes), and removed with the
+`Malformed` refusal when it hashes to another digest; a file held whole under its name is trusted.
+Each store keeps the list of the files its pack names beside its files (`<path>.pack`), written
+before anything is placed; a placed file no store's list names is removed after an install, under
+the one Web Lock that serializes installs, so an application's build that changes a section never
+leaves the old one behind and a section shared by two applications stays while either names it.

@@ -22,6 +22,8 @@
 use std::rc::Rc;
 
 use crate::dat::Dat;
+use sha2::{Digest as _, Sha256};
+
 use crate::{Digest, Error, Lease, Name, Pack, Source};
 
 /// The extension of a section's file, whose stem is its digest in hexadecimal.
@@ -211,6 +213,42 @@ impl Source for Box<dyn Source> {
     fn lease(&self, at: u64, length: usize) -> Result<Lease, Error> {
         (**self).lease(at, length)
     }
+}
+
+/// The bytes of a placed file hashed at a time, so verifying holds one small buffer however long
+/// the file is.
+const CHUNK: u64 = 1 << 16;
+
+/// Verifies the placed file `file`, whose stem is the hexadecimal SHA-256 of its bytes (a
+/// section's `<digest>.sec`, a manifest's `<digest>.manifest`): the one hash a placed file gets,
+/// after which its name is trusted.
+///
+/// # Errors
+/// [`Error::Missing`] for a file not in place, [`Error::Malformed`] for a name that is no digest's
+/// or bytes that hash to another.
+pub fn verify(place: &dyn Place, file: &str) -> Result<(), Error> {
+    let stem = file.split('.').next().unwrap_or_default();
+    let digest = Digest::decode(stem).ok_or_else(|| unverified(file))?;
+    let size = place.size(file)?;
+    let source = place.open(file, size)?;
+    let mut hash = Sha256::new();
+    let mut at = 0;
+    while at < size {
+        let length = (size - at).min(CHUNK);
+        hash.update(&*source.lease(at, usize::try_from(length).map_err(|_| unverified(file))?)?);
+        at += length;
+    }
+    if Digest(hash.finalize().into()) == digest {
+        Ok(())
+    } else {
+        Err(unverified(file))
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unverified(file: &str) -> Error {
+    Error::Malformed(format!("the placed file {file}"))
 }
 
 /// The pack a manifest roots: an entry `<section>/<item>` is read from the section's file, opened
