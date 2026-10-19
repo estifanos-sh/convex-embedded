@@ -40,15 +40,38 @@ pub struct Fits {
     bytes: usize,
 }
 
-/// A value to measure, and the kind its schema declares for it, when it declares one.
-type Visit<'v, 'k> = (&'v Value, Option<&'k Kind>);
+/// What is left to measure: a value and the kind its schema declares for it, when it declares
+/// one; or an array's items not yet visited, `left` of them from its start, each under `kind`.
+enum Visit<'v, 'k> {
+    Value(&'v Value, Option<&'k Kind>),
+    Items {
+        items: &'v Vec<Value>,
+        left: usize,
+        kind: Option<&'k Kind>,
+    },
+}
 
 impl Fits {
     /// Refuses `written` past a bound, `limitExceeded`, naming the bound.
     pub fn check(kind: &Kind, written: &Value) -> Result<(), Error> {
         let mut fits = Self { bytes: 0 };
-        let mut stack: Vec<Visit<'_, '_>> = vec![(written, Some(kind))];
-        while let Some((value, kind)) = stack.pop() {
+        let mut stack: Vec<Visit<'_, '_>> = Vec::new();
+        let mut first = Some(Visit::Value(written, Some(kind)));
+        while let Some(visit) = first.take().or_else(|| stack.pop()) {
+            let (value, kind) = match visit {
+                Visit::Value(value, kind) => (value, kind),
+                Visit::Items { items, left, kind } => {
+                    let Some(at) = left.checked_sub(1) else {
+                        continue;
+                    };
+                    stack.push(Visit::Items {
+                        items,
+                        left: at,
+                        kind,
+                    });
+                    (&items[at], kind)
+                }
+            };
             fits.bytes += Self::node(value);
             match value {
                 Value::Array(items) => {
@@ -75,8 +98,12 @@ impl Fits {
                                 return Err(Self::fields());
                             }
                         }
-                        stack.push((value, if tree { kind } else { item }));
                     }
+                    stack.push(Visit::Items {
+                        items,
+                        left: items.len(),
+                        kind: if tree { kind } else { item },
+                    });
                 }
                 Value::Object(object) => {
                     if object.len() > Limits::OBJECT_FIELDS {
@@ -90,7 +117,7 @@ impl Fits {
                             Some(kind) => kind.field(key),
                             None => None,
                         };
-                        stack.push((field, nested));
+                        stack.push(Visit::Value(field, nested));
                     }
                 }
                 _ => {}

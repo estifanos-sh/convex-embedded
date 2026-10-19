@@ -470,23 +470,21 @@ impl Value {
 
     /// How deep the value nests as Convex counts it (convex-backend `crates/value/src/lib.rs`
     /// `nesting`): one level for each array or object on the deepest path. Walked without
-    /// recursion.
+    /// recursion, holding open only the containers on the path to the value it visits.
     #[must_use]
     pub fn nesting(&self) -> usize {
-        if !matches!(self, Self::Array(_) | Self::Object(_)) {
-            return 0;
-        }
         let mut deepest = 0;
-        let mut stack = vec![(self, 0)];
-        while let Some((next, depth)) = stack.pop() {
-            match next {
-                Self::Array(items) => stack.extend(items.iter().map(|item| (item, depth + 1))),
-                Self::Object(fields) => stack.extend(fields.values().map(|item| (item, depth + 1))),
-                _ => continue,
+        let mut stack: Vec<Open<'_>> = Vec::new();
+        let mut next = Some(self);
+        loop {
+            let Some(value) = next.take().or_else(|| Open::next(&mut stack)) else {
+                return deepest;
+            };
+            if matches!(value, Self::Array(_) | Self::Object(_)) {
+                stack.push(Open { value, at: 0 });
+                deepest = deepest.max(stack.len());
             }
-            deepest = deepest.max(depth + 1);
         }
-        deepest
     }
 
     /// The field `name` of an object.
@@ -608,6 +606,32 @@ impl Names {
                 }
                 fresh
             }
+        }
+    }
+}
+
+/// An array or object a walk without recursion holds open, and the place of the next value in
+/// it to visit.
+struct Open<'a> {
+    value: &'a Value,
+    at: usize,
+}
+
+impl<'a> Open<'a> {
+    /// The next value the innermost open container holds, closing each one it finds spent.
+    fn next(stack: &mut Vec<Self>) -> Option<&'a Value> {
+        loop {
+            let open = stack.last_mut()?;
+            let next = match open.value {
+                Value::Array(items) => items.get(open.at),
+                Value::Object(fields) => fields.slots().get(open.at).map(|(_, value)| value),
+                _ => None,
+            };
+            open.at += 1;
+            if next.is_some() {
+                return next;
+            }
+            stack.pop();
         }
     }
 }

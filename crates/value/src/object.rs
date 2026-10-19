@@ -128,6 +128,10 @@ impl Object {
         self.fields.iter_mut().map(|(_, value)| value)
     }
 
+    pub(crate) fn slots(&self) -> &[(Arc<str>, Value)] {
+        &self.fields
+    }
+
     /// The fields with their shared names, in order.
     pub fn entries(
         &self,

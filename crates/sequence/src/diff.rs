@@ -250,7 +250,7 @@ struct Layouts {
 /// The longest strictly increasing run of `keys`, as indices into it (patience sorting, the
 /// earliest tail kept on ties).
 fn lis(keys: &[u32]) -> Vec<u32> {
-    let mut tails: Vec<u32> = Vec::new();
+    let mut tails: Vec<u32> = Vec::with_capacity(keys.len());
     let mut before: Vec<u32> = vec![NONE; keys.len()];
     for (at, key) in keys.iter().enumerate() {
         let place = tails.partition_point(|tail| keys[*tail as usize] < *key);
@@ -358,7 +358,8 @@ struct Lists {
     ids: Vec<Id>,
     index: Index,
     items: Vec<u32>,
-    /// Where each item's own list lies in `items`, once read.
+    /// Where each item's own list lies in `items`, once read: a tree's alone, since a list's
+    /// items hold none.
     at: Vec<Option<(u32, u32)>>,
     root: Option<(u32, u32)>,
 }
@@ -370,7 +371,9 @@ impl Lists {
         lists.ids.reserve(hint);
         lists.index.size(hint);
         lists.items.reserve(hint);
-        lists.at.reserve(hint);
+        if tree {
+            lists.at.reserve(hint);
+        }
         let mut parents: Vec<u32> = vec![NONE];
         while let Some(parent) = parents.pop() {
             if lists.span(parent).is_some() {
@@ -387,7 +390,7 @@ impl Lists {
             } = &mut lists;
             base.list(path, named.as_ref(), &mut |id| {
                 let item = index.intern(ids, id);
-                if at.len() < ids.len() {
+                if tree && at.len() < ids.len() {
                     at.push(None);
                 }
                 items.push(item);
@@ -445,20 +448,21 @@ impl Children {
         }
     }
 
+    /// Each parent's count summed into where its children end, then the nodes placed last to
+    /// first, each moving its parent's end back, so every parent's entry ends at its start.
     fn of(nodes: &[Node<'_>]) -> Self {
         let mut starts = vec![0u32; nodes.len() + 2];
         for node in nodes {
-            starts[Self::slot(node.parent) + 1] += 1;
+            starts[Self::slot(node.parent)] += 1;
         }
         for at in 1..starts.len() {
             starts[at] += starts[at - 1];
         }
-        let mut next = starts.clone();
         let mut indices = vec![0u32; nodes.len()];
-        for (index, node) in nodes.iter().enumerate() {
-            let at = &mut next[Self::slot(node.parent)];
+        for (index, node) in nodes.iter().enumerate().rev() {
+            let at = &mut starts[Self::slot(node.parent)];
+            *at -= 1;
             indices[*at as usize] = u32::try_from(index).unwrap_or(NONE);
-            *at += 1;
         }
         Self { indices, starts }
     }
