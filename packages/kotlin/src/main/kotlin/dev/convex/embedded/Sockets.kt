@@ -33,7 +33,8 @@ internal class Sockets(private val device: Device) {
   private var line: Line? = null
   private var timer: Job? = null
   private var failures = 0
-  private var online = true
+  var online = true
+    private set
 
   private inner class Line(val socket: Long) : WebSocketListener() {
     var web: WebSocket? = null
@@ -161,5 +162,6 @@ internal class Sockets(private val device: Device) {
     timer?.cancel()
     timer = null
     device.give(CoreInput.Network(online))
+    if (online) device.replication?.online() else device.replication?.offline()
   }
 }

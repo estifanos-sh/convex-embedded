@@ -275,6 +275,7 @@ internal class Device private constructor(
       if (state !is State.Open) return@withContext false
       state = State.Closed(null)
       transfers.abort()
+      replication?.stop()
       sockets.closeAll()
       for (answered in answers.values) answered.completeExceptionally(StoreFailure(ENDED))
       answers.clear()

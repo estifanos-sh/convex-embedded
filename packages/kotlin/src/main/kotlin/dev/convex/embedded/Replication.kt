@@ -7,6 +7,8 @@ import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Scope
 import dev.convex.embedded.wire.Tick
+import android.util.Log
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.min
@@ -29,6 +31,7 @@ internal class Replication(private val device: Device, private val deployment: D
   private var attached: Long? = null
   private var uploads = Long.MAX_VALUE
   private var failures = 0
+  private var retry: Job? = null
 
   /** Whether the session is connected to the deployment, as the last tick said. */
   var connected = false
@@ -64,7 +67,23 @@ internal class Replication(private val device: Device, private val deployment: D
 
   fun ended(failure: String?) {
     attached = null
+    if (terminal(failure)) {
+      stop(failure)
+      return
+    }
     if (failure != null && phase != Phase.Stopped) wake()
+  }
+
+  /** The network went down: an attach waiting on the backoff clock waits for the network instead. */
+  fun offline() {
+    retry?.cancel()
+    retry = null
+    if (phase == Phase.Pull && attached == null) phase = Phase.Idle
+  }
+
+  /** The network came back: an attach that waited on it goes again. */
+  fun online() {
+    if (attached == null) wake()
   }
 
   private fun run() {
@@ -88,20 +107,27 @@ internal class Replication(private val device: Device, private val deployment: D
         failures = 0
       } catch (error: Exception) {
         if (asked) progress = true
+        if (terminal(error.message)) {
+          stop(error.message)
+          return@launch
+        }
         if (device.state != Device.State.Open) {
           phase = Phase.Stopped
           return@launch
         }
-        if (attached == null) delayed = wait()
+        if (attached == null && device.sockets.online) delayed = wait()
       }
       if (phase == Phase.Stopped) return@launch
       phase = Phase.Idle
       when {
         delayed != null -> {
           phase = Phase.Pull
-          delay(delayed)
-          phase = Phase.Idle
-          run()
+          retry = device.scope.launch {
+            delay(delayed)
+            retry = null
+            phase = Phase.Idle
+            run()
+          }
         }
         woken -> run()
       }
@@ -147,7 +173,25 @@ internal class Replication(private val device: Device, private val deployment: D
     onConnection?.invoke(state)
   }
 
-  fun stop() {
+  fun stop(failure: String? = null) {
     phase = Phase.Stopped
+    retry?.cancel()
+    retry = null
+    if (connected) {
+      connected = false
+      onConnection?.invoke(false)
+    }
+    if (failure == null) return
+    Log.e("ConvexEmbedded", failure)
+    if (REOPEN.any { failure.contains("[convex-embedded:$it]") }) device.fail(StoreFailure(failure))
+  }
+
+  /** Whether `message` names a failure no retry ends: a deployment this build cannot speak to, or a store its owner must reopen. */
+  private fun terminal(message: String?): Boolean =
+    message != null && (MISMATCH in message || REOPEN.any { "[convex-embedded:$it]" in message })
+
+  private companion object {
+    const val MISMATCH = "[convex-embedded:EMBEDDED_PROTOCOL_MISMATCH]"
+    val REOPEN = listOf("EMBEDDED_COMMIT_INDETERMINATE", "EMBEDDED_STORE_ENDED")
   }
 }
