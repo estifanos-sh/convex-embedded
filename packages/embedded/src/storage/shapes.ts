@@ -9,7 +9,7 @@ import type { StoreReads } from "./reads";
  * later page reuses what reading under them needs.
  */
 export class Shapes {
-  readonly #held = new Map<number, RowShape>();
+  readonly #held = new Map<number, Promise<RowShape>>();
 
   constructor(
     private readonly decoder: RowDecoder,
@@ -19,9 +19,12 @@ export class Shapes {
   async decode(shape: number, bytes: Uint8Array): Promise<Rows> {
     let held = this.#held.get(shape);
     if (held === undefined) {
-      held = new RowShape((await this.source.one({ kind: "names", shape }, "names")).names);
+      held = this.source
+        .one({ kind: "names", shape }, "names")
+        .then(({ names }) => new RowShape(names));
       this.#held.set(shape, held);
+      void held.catch(() => this.#held.delete(shape));
     }
-    return this.decoder.decode(held, bytes);
+    return this.decoder.decode(await held, bytes);
   }
 }
