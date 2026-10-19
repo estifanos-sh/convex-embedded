@@ -18,6 +18,7 @@ import { WatchCheck } from "./watch";
 import { LargeCheck } from "./large";
 import { linearSizes } from "./linear/sizes";
 import { NestedCheck } from "./nested";
+import { CeilingCheck } from "./ceiling";
 import { PartsCheck } from "./parts";
 import { PinsCheck } from "./pins";
 import { ReclaimCheck } from "./reclaim";
@@ -63,6 +64,9 @@ import { Verdict } from "./verdict";
  * - `nested`: docs/laws/settlement.md (nested calls): what a replicated mutation's run spends grows
  *   linearly with its nested calls, and a run whose texts and ledger pass Convex's 16 MiB of a
  *   function's arguments before a nested call lands (`nested.ts`).
+ * - `ceiling`: docs/laws/identity.md (Bounds): the largest replicated write a device runs, its
+ *   replay's spend predicted, is applied by the deployment, and the next larger is refused on the
+ *   device `limitExceeded` (`ceiling.ts`).
  * - `parts`: a list field whose value crosses a Convex document's bytes while its JSON stays
  *   inside the field bounds lands whole, on the deployment and a device (`parts.ts`).
  * - `unread`: a field held empty at seq 0 that a hosted write starts and no page reads leaves the
@@ -202,6 +206,7 @@ const SPECS: Record<string, Spec> = {
   pins: { devices: 1, notes: 0, into: one },
   parts: { devices: 1, notes: 0, into: one },
   nested: { devices: 1, notes: 0, into: one },
+  ceiling: { devices: 1, notes: 0, into: one },
   unread: { devices: 1, notes: 0, into: one },
   reclaim: { devices: 1, notes: 0, into: one },
   held: { devices: 1, notes: 0, into: one },
@@ -373,6 +378,8 @@ if (workload === "search") {
   await new PinsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "nested") {
   await new NestedCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
+} else if (workload === "ceiling") {
+  await new CeilingCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "parts") {
   await new PartsCheck({ url, scale, operations, out, stores, settleMs, guardMs }).run();
 } else if (workload === "unread") {

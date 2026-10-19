@@ -102,6 +102,7 @@ const CHECKS = [
   "pins",
   "parts",
   "nested",
+  "ceiling",
   "unread",
   "reclaim",
   "held",

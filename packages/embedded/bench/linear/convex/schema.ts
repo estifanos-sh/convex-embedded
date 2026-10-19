@@ -83,6 +83,12 @@ export default defineEmbeddedSchema({
     run: v.string(),
     doc: e.doc(v.object({ items: v.optional(e.list(v.object({ n: v.array(v.number()) }))) })),
   }).index("by_run", ["run"]),
+  // The `ceiling` check's rows (`bench/ceiling.ts`).
+  ceilings: replicatedTable({
+    run: v.string(),
+    n: v.number(),
+    body: v.string(),
+  }).index("by_run", ["run", "n"]),
   // The `nested` check's rows (`bench/nested.ts`): each a text a nested call writes, and what the
   // run that wrote them spent of its transaction, as the deployment's run counts it.
   nests: replicatedTable({

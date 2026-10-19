@@ -243,7 +243,10 @@ hosted mutation deletes notes a device holds whole: once the device releases its
 of their fields is collected, the kept note's stay, and a retained revision still restores,
 `bench/collect.ts`), `nested` (a mutation whose nested calls each write a row, at 4 and 40 calls:
 what the deployment's run spends, as Convex counts it, grows at most 20x; and a run that reads and
-writes texts past 16 MiB together before a nested call lands, `bench/nested.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
+writes texts past 16 MiB together before a nested call lands, `bench/nested.ts`), `ceiling` (the
+largest replicated write a device runs, by dry runs, of growing rows and of more rows: the write a
+page under it is applied by the deployment, the write a page over it is refused `limitExceeded` on
+the device, docs/laws/identity.md Bounds, `bench/ceiling.ts`) and `typists-N` / `typists-N-fields-F` (N typists at human rates, typist i in
 note i mod F). Every typed scalar is a marker naming its device and keystroke, so each report gives
 `visible` (keystroke → shown on another device) and what became of every keystroke in the
 deployment's final text (merged, Head, gone), and a check passes when every device's value, read
