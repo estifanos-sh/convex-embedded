@@ -223,7 +223,7 @@ export class Performer {
     try {
       await this.host.send(socket, message);
     } catch (error) {
-      this.give({ kind: "closed", socket, reason: errorMessage(error) });
+      this.give({ kind: "closed", socket, reason: `FailedToSendMessage: ${errorMessage(error)}` });
     }
   }
 

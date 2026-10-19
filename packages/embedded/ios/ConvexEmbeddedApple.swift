@@ -1031,7 +1031,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
 
   func send(_ message: String) {
     task.send(.string(message)) { [weak self] error in
-      if let error { self?.finish("websocket error: \(error.localizedDescription)") }
+      if let error { self?.finish("FailedToSendMessage: \(error.localizedDescription)") }
     }
   }
 

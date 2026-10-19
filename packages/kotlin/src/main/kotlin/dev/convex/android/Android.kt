@@ -48,9 +48,21 @@ class EmbeddedContextProvider : ContentProvider() {
 internal class NetworkMonitor(context: Context, private val changed: (Boolean) -> Unit) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) = changed(true)
+        private var current: Network? = null
 
-        override fun onLost(network: Network) = changed(false)
+        @Synchronized
+        override fun onAvailable(network: Network) {
+            current = network
+            changed(true)
+        }
+
+        // Switching networks reports the new default available before the old one lost.
+        @Synchronized
+        override fun onLost(network: Network) {
+            if (current != network) return
+            current = null
+            changed(false)
+        }
     }
 
     fun start() = manager.registerDefaultNetworkCallback(callback)

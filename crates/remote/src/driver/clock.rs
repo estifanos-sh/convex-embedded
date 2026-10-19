@@ -35,6 +35,10 @@ impl Wake {
     }
 }
 
+/// The reason a host gives when a frame could not be sent: the client closes the socket itself, as
+/// Convex's `closeAndReconnect("FailedToSendMessage")` does.
+pub const SEND_FAILED: &str = "FailedToSendMessage";
+
 /// How the session's last connection ended, which picks the reconnect backoff's first wait as
 /// Convex's `nextBackoff` does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +56,9 @@ impl Close {
     /// The close a socket reported for `reason`: a reason starting with a key of Convex's
     /// `serverDisconnectErrors` waits that key's first wait, any other Convex's default.
     pub(crate) fn reported(reason: &str) -> Self {
+        if reason.starts_with(SEND_FAILED) {
+            return Self::Client;
+        }
         Clocks::CLOSES
             .iter()
             .find(|(prefix, _)| reason.starts_with(prefix))

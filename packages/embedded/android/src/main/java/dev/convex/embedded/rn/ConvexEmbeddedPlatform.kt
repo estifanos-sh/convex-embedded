@@ -243,9 +243,21 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
      * its core lets go of the socket and holds its reconnect clock.
      */
     private val reachability = object : ConnectivityManager.NetworkCallback() {
-      override fun onAvailable(network: Network) = Native.network(handle, true)
+      private var current: Network? = null
 
-      override fun onLost(network: Network) = Native.network(handle, false)
+      @Synchronized
+      override fun onAvailable(network: Network) {
+        current = network
+        Native.network(handle, true)
+      }
+
+      // Switching networks reports the new default available before the old one lost.
+      @Synchronized
+      override fun onLost(network: Network) {
+        if (current != network) return
+        current = null
+        Native.network(handle, false)
+      }
     }
 
     fun watch() = connectivity.registerDefaultNetworkCallback(reachability)

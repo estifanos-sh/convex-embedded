@@ -92,7 +92,7 @@ internal class Sockets(private val device: Device) {
   fun send(socket: Long, message: String) {
     val held = line
     if (held == null || held.socket != socket || !held.opened || held.web?.send(message) != true) {
-      device.give(CoreInput.Closed(socket, "websocket is not connected"))
+      device.give(CoreInput.Closed(socket, "FailedToSendMessage: websocket is not connected"))
     }
   }
 
