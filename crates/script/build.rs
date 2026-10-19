@@ -1,5 +1,5 @@
-//! Compiles the vendored QuickJS-ng amalgamation (`quickjs/`, the v0.17.0 release with
-//! `quickjs/convex-embedded.patch` applied: V8's error texts and callee names, UTC, code generation
+//! Compiles the QuickJS-ng amalgamation (the v0.17.0 release with `quickjs/convex-embedded.patch`
+//! applied, fetched by `scripts/build.ts sources`: V8's error texts and callee names, UTC, code generation
 //! refused, dynamic import refused, the interrupt counter, continuation data, the await path,
 //! resolving functions' shape, the shape handles `walk.rs` builds and encodes objects through, and
 //! each size class keeping its last emptied arena) with `JSValue` the 16-byte struct on every
@@ -7,13 +7,14 @@
 //! `compile` feature it is built without its parser: a shipped engine only reads the bytecode the
 //! pack compiler wrote.
 
-fn main() {
-    println!("cargo:rerun-if-changed=quickjs/quickjs-amalgam.c");
-    println!("cargo:rerun-if-changed=quickjs/quickjs.h");
+include!("../sources.rs");
+
+fn main() -> Result<(), String> {
+    let quickjs = source("quickjs-ng-0.17.0")?;
     let mut build = cc::Build::new();
     build
-        .file("quickjs/quickjs-amalgam.c")
-        .include("quickjs")
+        .file(quickjs.join("quickjs-amalgam.c"))
+        .include(&quickjs)
         .define("_GNU_SOURCE", None)
         .define("NDEBUG", None)
         .define("JS_NAN_BOXING", "0")
@@ -25,4 +26,5 @@ fn main() {
         build.define("QJS_DISABLE_PARSER", None);
     }
     build.compile("quickjs");
+    Ok(())
 }

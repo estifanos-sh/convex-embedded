@@ -49,13 +49,13 @@ it; never work around the check.
 - `crates/`: `value` (the binary codec and Convex `Value`), `lsm` (the storage engine), `storage`
   (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
-  Bun addon and the browser module), `mobile` (the iOS and Android library), `device` (the core's handlers), `icu`, `pack` and `script` (the QuickJS-ng runtime and its pack compiler), `heap` (the counting
+  Bun addon and the browser module), `mobile` (the iOS and Android library), `device` (the core's handlers), `icu`, `pack` and `script` (the QuickJS-ng runtime and its pack compiler; ICU4C and QuickJS-ng are not in the tree: their patches and licenses are, the sources are fetched), `heap` (the counting
   allocator, never shipped), `bench` (every Rust bench and gate, never shipped: scale gates, the
   merge race and parity, memory rows, the compatibility gate's engine runner, the contract
   derivations).
 - `demos/notes`: one notes app. `convex/` (its backend, which the root `convex.json` names),
   `local/` (device-only functions), `lib/`, `web/` (React and Vite), `native/` (React Native, an Expo app).
-- `scripts/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`,
+- `scripts/`: the multi-command programs, TypeScript run by `node` (`generate.ts`, `build.ts`, `sources.ts`,
   `citations.ts`, `contract/`, `hooks/`).
 - `docs/content`: the published documentation (`docs.json` is its sidebar); `docs/laws`: the
   laws, tracked and unpublished.
@@ -118,6 +118,7 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
 | ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Checks (definition of done; landing too)   | `vp run checks` (`vite.config.ts`: `vp check`, shape, dead, `generate.ts --check`, `cargo fmt --check`, engines, clippy with and without `--all-features`, `cargo deny check bans`)                                                                |
 | Scale gates (engine, store or component)   | `node packages/embedded/bench/run.ts --race scale` (the quadratics gates and cost laws at N and 10N, about a minute)                                                                                                                               |
+| Fetch the external C and C++ sources       | `node scripts/build.ts sources` (a bare `cargo` needs it once per workspace; `vp run sources`)                                                                                                                                                     |
 | Regenerate everything derived              | `node scripts/generate.ts` after any package source change (`--check` fails on drift)                                                                                                                                                              |
 | Format                                     | `cargo fmt`; `vp fmt`                                                                                                                                                                                                                              |
 | Lint and type check                        | `vp check` (oxfmt, oxlint, tsgolint, TypeScript 7); `cargo clippy -p <crate>`                                                                                                                                                                      |
@@ -139,8 +140,12 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
   `[workspace.dependencies]` (root `Cargo.toml`): a `package.json` names `catalog:` and a crate
   `workspace = true`, never a version. A named catalog (`catalog:web`) only where a platform pins
   a version apart (the Expo SDK fixes React for React Native).
-- `scripts/build.ts wasm` downloads wasi-sdk 34 (clang, wasi-libc, libc++) into `target/wasi-sdk`, checked
-  against the release's digest, to compile QuickJS and ICU4C for WebAssembly; nothing to install.
+- `node scripts/build.ts sources` fetches wasi-sdk 34, ICU4C 77.1 and QuickJS-ng 0.17.0 by the
+  digests in `scripts/sources.ts` into `target/sources`, the verified archives beside the
+  `<name>-<version>` trees it extracts and patches from them: the network only for an absent
+  archive, `cargo clean` resets it (`CONVEX_EMBEDDED_SOURCES` moves it). Every `build.ts` target
+  and `vp run clippy`, `engines` and `checks` run it first; a bare `cargo` needs it run once, and
+  fails saying so, for a build script never downloads.
 - Shipped artifacts build only through `scripts/build.ts`, which verifies the profiles from
   cargo's log; never change `[profile.release]` (`docs/laws/size.md`). macOS is arm64 only.
 - sccache (`~/.cargo/sccache-rift`) strips the checkout path from cache keys; keep

@@ -26,6 +26,7 @@ import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Dataset } from "./icu.ts";
+import { SOURCES, source } from "./sources.ts";
 
 type Env = Record<string, string | undefined>;
 type Settings = Record<string, unknown>;
@@ -379,46 +380,8 @@ const memory = (data: Uint8Array): number => {
 
 const rustc = (): string => read("rustup", ["which", "rustc"]).trim();
 
-const WASI_SDK = "34";
-// The release's own digests, from its GitHub release page.
-const WASI_SDK_SHA256: Record<string, string> = {
-  "arm64-macos": "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
-  "x86_64-macos": "87d27fa8adc68dee59bfbf2e22a6d34ef717c34d6bf1d8af2a56fc929d9ce0eb",
-  "arm64-linux": "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
-  "x86_64-linux": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
-};
-
-/**
- * wasi-sdk's `bin` directory: clang, clang++, wasm-ld and the wasi-libc and libc++ sysroot that
- * QuickJS and ICU4C compile against for WebAssembly. Downloaded once into `target/wasi-sdk` and
- * checked against the release's digest.
- */
-const wasiSdk = async (): Promise<string> => {
-  const platform = `${process.arch === "arm64" ? "arm64" : "x86_64"}-${process.platform === "darwin" ? "macos" : "linux"}`;
-  const digest = WASI_SDK_SHA256[platform] ?? fail(`no wasi-sdk release for ${platform}`);
-  const home = join(TARGET, "wasi-sdk", `${WASI_SDK}-${platform}`);
-  const bin = join(home, "bin");
-  if (existsSync(join(bin, "clang"))) return bin;
-  const archive = `wasi-sdk-${WASI_SDK}.0-${platform}.tar.gz`;
-  const url = `https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK}/${archive}`;
-  console.log(`downloading ${url}`);
-  const response = await fetch(url);
-  if (!response.ok) fail(`${url}: ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (createHash("sha256").update(bytes).digest("hex") !== digest)
-    fail(`${archive}: digest differs from the release`);
-  const stage = mkdtempSync(join(tmpdir(), "wasi-sdk-"));
-  try {
-    writeFileSync(join(stage, archive), bytes);
-    run("tar", ["-xzf", archive], { cwd: stage });
-    mkdirSync(dirname(home), { recursive: true });
-    rmSync(home, { recursive: true, force: true });
-    renameSync(join(stage, `wasi-sdk-${WASI_SDK}.0-${platform}`), home);
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
-  return bin;
-};
+/** wasi-sdk's `bin` directory, with the clang, wasm-ld and sysroot QuickJS and ICU4C compile against. */
+const wasiSdk = async (): Promise<string> => join(await source("wasi-sdk"), "bin");
 
 /** The environment `cc` reads to build C for `wasm32-wasip1` with wasi-sdk. */
 const wasiEnv = (bin: string): Env => ({
@@ -459,7 +422,8 @@ const ICU_DEFINES = [
  */
 const icu = async (output: string, base: number): Promise<string> => {
   const bin = await wasiSdk();
-  const source = join(ROOT, "crates/icu");
+  const icu4c = await source("icu4c");
+  const glue = join(ROOT, "crates/icu/glue");
   const objects = join(TARGET, "icu-wasm");
   mkdirSync(objects, { recursive: true });
   const files: string[] = [];
@@ -470,9 +434,8 @@ const icu = async (output: string, base: number): Promise<string> => {
       else if (entry.name.endsWith(".cpp")) files.push(path);
     }
   };
-  for (const dir of ["icu4c/source/common", "icu4c/source/i18n", "glue"])
-    collect(join(source, dir));
-  files.push(join(source, "icu4c/source/stubdata/stubdata.cpp"));
+  for (const dir of [join(icu4c, "source/common"), join(icu4c, "source/i18n"), glue]) collect(dir);
+  files.push(join(icu4c, "source/stubdata/stubdata.cpp"));
   const flags = [
     "--target=wasm32-wasip1",
     "-std=c++17",
@@ -486,9 +449,9 @@ const icu = async (output: string, base: number): Promise<string> => {
     "-msimd128",
     "-w",
     ...ICU_DEFINES.map((define) => `-D${define}`),
-    `-I${join(source, "icu4c/source/common")}`,
-    `-I${join(source, "icu4c/source/i18n")}`,
-    `-I${join(source, "glue")}`,
+    `-I${join(icu4c, "source/common")}`,
+    `-I${join(icu4c, "source/i18n")}`,
+    `-I${glue}`,
   ];
   const compile = (file: string): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -510,8 +473,9 @@ const icu = async (output: string, base: number): Promise<string> => {
   });
   await Promise.all(workers);
   const exported = new Set<string>();
-  for (const name of readdirSync(join(source, "src"))) {
-    for (const match of readFileSync(join(source, "src", name), "utf8").matchAll(
+  const crate = join(ROOT, "crates/icu/src");
+  for (const name of readdirSync(crate)) {
+    for (const match of readFileSync(join(crate, name), "utf8").matchAll(
       /\bfn (icu_[a-z0-9_]+)/g,
     )) {
       exported.add(match[1]);
@@ -1309,12 +1273,17 @@ const USAGE = `usage: node scripts/build.ts <artifact>
                          --core: run each row in the product's core through the Node host, over
                          dist/native and dist/icu, comparing values and failures; --smoke: only
                          open the gate pack in the engine and run its first query and mutation)
+  sources                fetch the external source trees into target/sources (wasi-sdk, ICU4C, QuickJS-ng)
   all                    everything npm pack ships`;
 
 const [artifact, ...rest] = process.argv.slice(2);
 const flag = (name: string): boolean => rest.includes(name);
 try {
-  if (artifact === "wasm") {
+  if (artifact === "wasm" || artifact === "all" || artifact === "sources")
+    for (const { name } of SOURCES) await source(name);
+  else if (artifact !== undefined) for (const name of ["icu4c", "quickjs-ng"]) await source(name);
+  if (artifact === "sources") console.log(`target/sources`);
+  else if (artifact === "wasm") {
     if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
     built(await wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "native") built(native(flag("--heap")));

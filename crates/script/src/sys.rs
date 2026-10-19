@@ -1,4 +1,4 @@
-//! The part of QuickJS-ng's C API (`quickjs/quickjs.h`) the engine calls, declared by hand: the
+//! The part of QuickJS-ng's C API (`quickjs.h`) the engine calls, declared by hand: the
 //! header's struct `JSValue` (a payload and a 64-bit tag, on every target: `build.rs` turns NaN-boxing off) and the functions
 //! it exports. The header's `static inline` helpers are the `JSValue` methods below.
 

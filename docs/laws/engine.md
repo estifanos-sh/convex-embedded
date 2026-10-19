@@ -112,8 +112,8 @@ store to hold the files in, and its open is refused as any store's is.
 
 ## Intl
 
-`Intl` is ICU4C 77.1 (`crates/icu`, vendored with `convex-embedded.patch`, its build checking
-every vendored file against the release) over the data Convex's runtime hands V8:
+`Intl` is ICU4C 77.1 (`crates/icu`: the release archive, fetched by its digest, with
+`convex-embedded.patch` applied) over the data Convex's runtime hands V8:
 `deno_core_icudata` 0.77.0's `icudtl.dat` (Chromium's filter, tz 2025b), whose every item is the pack
 entry `icu/<name>`. The glue (`crates/icu/glue`) makes ICU's
 calls as V8 14.9's `src/objects/js-*.cc` make them; the shim reads options as V8 does and hands

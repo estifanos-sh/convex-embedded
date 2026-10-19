@@ -176,16 +176,20 @@ export default defineConfig({
         command:
           "ast-grep test --skip-snapshot-tests && ast-grep scan && node scripts/citations.ts",
       },
+      // The external trees the crates compile (`scripts/sources.ts`); the build scripts never download.
+      sources: { command: "node scripts/build.ts sources" },
       lint: { command: "vp check" },
       generated: { command: "node scripts/generate.ts --check" },
       rustfmt: { command: "cargo fmt --check" },
       // Diamond Types, Loro, Automerge and yrs are `crates/bench`'s `rivals` feature alone, which
       // runs ours beside them (`bench/run.ts --race merge`); no shipped crate may depend on them.
       engines: {
+        dependsOn: ["sources"],
         command:
           "! cargo tree --workspace --exclude bench --all-features -e normal,build --prefix none | grep -E '^(automerge|diamond-types|loro|yrs) '",
       },
       clippy: {
+        dependsOn: ["sources"],
         command: [
           "cargo clippy --workspace --all-targets --locked -- -D warnings",
           "cargo clippy --workspace --all-targets --locked --all-features -- -D warnings",
