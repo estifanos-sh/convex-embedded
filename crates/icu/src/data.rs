@@ -135,7 +135,9 @@ impl Drop for Reader {
     fn drop(&mut self) {
         let mut held = resident();
         held.open -= 1;
-        if held.open == 0 {
+        // With no item read no cache of ICU's points into a lease, so ICU is left as it is: in the
+        // browser the first call into ICU instantiates its module, which a close has no need of.
+        if held.open == 0 && !held.leases.is_empty() {
             // SAFETY: no `Icu` is open, so no thread is inside ICU or holds an object of it; the
             // lock keeps one from opening until ICU's caches are gone, after which nothing points
             // into the leases dropped below.

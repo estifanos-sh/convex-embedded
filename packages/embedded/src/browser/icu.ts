@@ -1,7 +1,6 @@
 import { EmbeddedError } from "../lib/error";
 import type { Wasi } from "./wasi";
 
-const PAGE = 65_536;
 const NOSYS = 52;
 const IMPORT_SECTION = 2;
 const MEMORY = 2;
@@ -9,8 +8,8 @@ const MEMORY = 2;
 /**
  * ICU4C as the module of its own `scripts/build.ts wasm` builds (`engine.md`, "Intl"): it imports
  * the engine's memory and `convex_icu_read` from it, and the engine imports its `icu_*` exports, so
- * the module is instantiated by the first call into it, over the memory grown to the pages its
- * data starts past, and no sooner.
+ * the module is instantiated by the first call into it, and no sooner, over pages the memory held
+ * for it from its creation.
  */
 export class Icu {
   private instance: WebAssembly.Instance | undefined;
@@ -18,7 +17,6 @@ export class Icu {
 
   constructor(
     private readonly module: WebAssembly.Module,
-    private readonly pages: number,
     private readonly memory: WebAssembly.Memory,
     private readonly wasi: Wasi,
   ) {}
@@ -88,8 +86,6 @@ export class Icu {
     const read = this.engine?.convex_icu_read;
     if (typeof read !== "function")
       throw new EmbeddedError("EMBEDDED_RUNTIME", "the engine exports no convex_icu_read");
-    const missing = this.pages - this.memory.buffer.byteLength / PAGE;
-    if (missing > 0) this.memory.grow(missing);
     const wasi: WebAssembly.ModuleImports = {};
     const own = this.wasi.imports();
     for (const { module, name } of WebAssembly.Module.imports(this.module)) {

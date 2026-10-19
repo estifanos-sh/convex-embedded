@@ -54,14 +54,17 @@ export class WasmArtifact {
       metadata: { initialPages },
       icu: icuImage,
     } = await (options.program ?? Program.open(source, debug));
-    const initial = Math.min(initialPages, MAX_MEMORY_PAGES);
+    // The ICU module's pages are in the memory from the start (`scripts/build.ts`, `icu`): the
+    // engine's allocator grows the memory from its first allocation on, into whatever pages lie
+    // past its own.
+    const initial = Math.min(Math.max(initialPages, icuImage.pages), MAX_MEMORY_PAGES);
     debug?.("worker:wasm:memory", {
       initial,
       maximum: MAX_MEMORY_PAGES,
     });
     const memory = linearMemory(initial);
     const wasi = new Wasi(memory, (_fd, line) => stderr(line));
-    const icu = new Icu(icuImage.module, icuImage.pages, memory, wasi);
+    const icu = new Icu(icuImage.module, memory, wasi);
     const raw = await WebAssembly.instantiate(compiled, {
       env: {
         ...(opfs ? opfs.imports(memory) : Opfs.stub()),

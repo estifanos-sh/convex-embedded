@@ -414,8 +414,10 @@ const ICU_DEFINES = [
  * ICU4C and its glue, with wasi-libc and libc++, as a WebAssembly module of its own that imports
  * the engine's memory and exports what `crates/icu` imports from the `icu` module. wasi-sdk ships
  * no position-independent libc, so its data starts at `base`, the page just past the engine's
- * initial memory, which the host grows the shared memory to cover before instantiating it; both
- * allocators then take their pages from `memory.grow`, so neither touches the other's. It imports
+ * initial memory. The host creates the shared memory with the ICU module's pages already in it,
+ * since the engine's allocator takes whatever `memory.grow` answers from its first allocation on,
+ * long before ICU is instantiated; past those pages both allocators take theirs from
+ * `memory.grow`, so neither touches the other's. It imports
  * `convex_icu_read` from the engine and holds no ICU data.
  */
 const icu = async (output: string, base: number): Promise<string> => {
@@ -487,6 +489,8 @@ const icu = async (output: string, base: number): Promise<string> => {
     "-fuse-ld=lld",
     "-Wl,--import-memory",
     `-Wl,--global-base=${base}`,
+    // Stack-first would put the stack at address 0, inside the engine's own.
+    "-Wl,--no-stack-first",
     "-Wl,--gc-sections",
     "-Wl,--allow-undefined",
     "-lwasi-emulated-signal",

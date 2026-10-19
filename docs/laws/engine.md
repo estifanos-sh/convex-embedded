@@ -130,7 +130,9 @@ the natives resolved values.
 - A formatter is built once per locale and options and kept for the engine's life.
 - Natively ICU4C links into the engine; in the browser it is a WebAssembly module of its own,
   sharing the engine's memory and function table, instantiated at the first call into it, so the
-  engine module is as small as one without `Intl`.
+  engine module is as small as one without `Intl`. Its data and stack lie in pages just past the
+  engine's own, which the memory holds from its creation, so the engine's heap never grows into
+  them; an engine that read no item of ICU's data closes without calling into ICU.
 
 ## Temporal
 
