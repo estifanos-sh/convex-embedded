@@ -56,8 +56,7 @@ fn contract(mut env: EnvUnowned<'_>, id: &str) -> jstring {
     })
 }
 
-/// A store's handle carried in a `jlong` bit for bit: an address, which a tagged pointer can put
-/// past `i64::MAX`.
+/// A store's handle carried in a `jlong` bit for bit.
 const fn store(handle: jlong) -> u64 {
     u64::from_ne_bytes(handle.to_ne_bytes())
 }
@@ -620,7 +619,12 @@ fn java_string(
         .map_err(|error| BridgeError::Protocol(format!("{label} is invalid: {error}")))
 }
 
+/// Throws `message`, unless a Java call the body made left its own exception pending: that one
+/// reaches the caller, and JNI allows no throw over it.
 fn throw(env: &mut Env<'_>, message: &str) {
+    if env.exception_check() {
+        return;
+    }
     env.throw_new(
         JNIString::new("java/lang/IllegalStateException"),
         JNIString::new(message),
