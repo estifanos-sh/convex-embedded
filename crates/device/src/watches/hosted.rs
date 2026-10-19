@@ -18,6 +18,7 @@ use crate::handlers::cursor::{self, Cursor};
 use crate::handlers::ids::owner;
 use crate::handlers::registry::{self, Placement, Registry};
 use crate::handlers::{rows, Done, Reads};
+use crate::outbox::Outbox;
 
 use super::order;
 use super::retained::{self, Retained, Unread};
@@ -51,7 +52,7 @@ enum Last {
     None,
     Loading,
     Value(Digest),
-    Error,
+    Error(Digest),
 }
 
 /// The subscription a watch formed under one identity partition: `None` for a function of the
@@ -78,6 +79,8 @@ pub(super) struct View {
     cover: Cover,
     /// The result the last run could not read back, at its skeleton.
     unresolved: Option<(String, Digest)>,
+    /// The failure its subscription could not be formed under, last reported.
+    faulted: Option<String>,
     /// The last run failed before it read anything: no write can change what it read, so it
     /// runs again on what can heal it, a client starting.
     healing: bool,
@@ -88,8 +91,8 @@ pub(super) struct View {
     pub(super) ends: BTreeMap<String, String>,
     /// The pages whose pinned end a paginated read of the last run started at.
     anchors: Vec<String>,
-    /// The tables whose remote change may move its subscription.
-    filed: BTreeSet<String>,
+    /// The rows, by table and local id, whose remote change may move its subscription.
+    filed: BTreeSet<(String, String)>,
 }
 
 impl View {
@@ -109,6 +112,7 @@ impl View {
             retained: None,
             cover: Cover::Uncovered,
             unresolved: None,
+            faulted: None,
             healing: false,
             last: Last::None,
             ends: BTreeMap::new(),
@@ -133,8 +137,9 @@ pub(super) struct Hosts {
     scoped: BTreeSet<Watch>,
     /// Scoped watches with no whole subscription kept, formed again on every write.
     pending: BTreeSet<Watch>,
-    /// The watches whose kept subscription a remote change may move, by the tables it can.
-    moving: BTreeMap<String, BTreeSet<Watch>>,
+    /// The watches whose kept subscription a remote change may move, by the table and local id of
+    /// the row whose change can.
+    moving: BTreeMap<String, BTreeMap<String, BTreeSet<Watch>>>,
     /// Where each watched page pinned its end, by its pin: the start of every page chained from
     /// that page's provisional end.
     pub(super) starts: BTreeMap<String, String>,
@@ -146,10 +151,13 @@ pub(super) struct Hosts {
     identity: Option<String>,
     /// The client holds nothing of the scope: the next write is the whole of it.
     fresh: bool,
-    /// What remote turns changed since the watches last took it up: tables, results, refusals.
-    moved: BTreeSet<String>,
+    /// What remote turns changed since the watches last took it up: the watches whose
+    /// subscription may move, the results, the refusals.
+    moved: BTreeSet<Watch>,
     results: BTreeSet<String>,
     refused: BTreeSet<String>,
+    /// What the core's own work failed in since the host last heard: a span and its error.
+    faults: Vec<(&'static str, String)>,
 }
 
 /// What a run answers before a deployment's copy decides it: the run's own value or the retained
@@ -245,11 +253,12 @@ impl Watches {
         for event in &tick.events {
             match event {
                 TickEvent::Row(row) => {
-                    self.hosts.moved.insert(row.table.clone());
+                    // A change to collaborative fields alone moves no id or cursor row.
+                    if row.fields.is_empty() {
+                        self.moves(&row.table, Some(&row.id));
+                    }
                 }
-                TickEvent::Revision(revision) => {
-                    self.hosts.moved.insert(revision.table.clone());
-                }
+                TickEvent::Revision(revision) => self.moves(&revision.table, None),
                 TickEvent::Result(key) => {
                     self.hosts.results.insert(key.clone());
                 }
@@ -284,6 +293,20 @@ impl Watches {
         self.reach_link(link);
     }
 
+    /// Marks the watches filed under the row `id` of `table`, or under any row of it, as moved.
+    fn moves(&mut self, table: &str, id: Option<&str>) {
+        let Some(rows) = self.hosts.moving.get(table) else {
+            return;
+        };
+        match id {
+            Some(id) => self
+                .hosts
+                .moved
+                .extend(rows.get(id).into_iter().flatten().copied()),
+            None => self.hosts.moved.extend(rows.values().flatten().copied()),
+        }
+    }
+
     /// Takes up what remote turns changed, once the watches' subscriptions are formed: a
     /// subscription filed under a changed table is formed again, and every watch answering into
     /// a rewritten or refused result runs again.
@@ -294,18 +317,8 @@ impl Watches {
         {
             return;
         }
-        for table in std::mem::take(&mut self.hosts.moved) {
-            let moved: Vec<Watch> = self
-                .hosts
-                .moving
-                .get(&table)
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            for watch in moved {
-                self.keep(watch, None);
-            }
+        for watch in std::mem::take(&mut self.hosts.moved) {
+            self.keep(watch, None);
         }
         let results = std::mem::take(&mut self.hosts.results);
         let refused = std::mem::take(&mut self.hosts.refused);
@@ -357,6 +370,9 @@ impl Watches {
     /// `settle` as one store job: a subscription that cannot be formed now is formed again on the
     /// next write.
     fn settled(&mut self, lens: &Lens<'_>) {
+        if self.hosts.pending.is_empty() && self.hosts.identity.as_deref() == Some(lens.partition) {
+            return;
+        }
         let store = Arc::clone(&self.store);
         store.job(&mut |_| self.settle(lens)).ok();
     }
@@ -374,7 +390,7 @@ impl Watches {
         let pending: Vec<Watch> = self.hosts.pending.iter().copied().collect();
         for watch in pending {
             // A subscription that cannot be formed is formed again on the next write.
-            self.describe(watch, lens).ok();
+            self.scoping(watch, lens);
         }
     }
 
@@ -535,8 +551,8 @@ impl Watches {
             );
             return Ok(None);
         }
-        let mut tables = BTreeSet::new();
-        let Some(formed) = self.form(watch, function.walk.as_ref(), &mut tables)? else {
+        let mut touched = BTreeSet::new();
+        let Some(formed) = self.form(watch, function.walk.as_ref(), &mut touched)? else {
             return Ok(None);
         };
         let Some(entry) = self.watched.get_mut(&watch) else {
@@ -562,11 +578,17 @@ impl Watches {
             cursor: formed.cursor,
             end: formed.end,
         };
-        // A watch's arguments and boundary name the same tables whatever their mappings, so it
+        // A watch's arguments and boundary name the same rows whatever their mappings, so it
         // stays filed under them until it closes.
-        for table in tables {
-            if entry.view.filed.insert(table.clone()) {
-                self.hosts.moving.entry(table).or_default().insert(watch);
+        for (table, id) in touched {
+            if entry.view.filed.insert((table.clone(), id.clone())) {
+                self.hosts
+                    .moving
+                    .entry(table)
+                    .or_default()
+                    .entry(id)
+                    .or_default()
+                    .insert(watch);
             }
         }
         self.keep(
@@ -583,14 +605,13 @@ impl Watches {
     /// The hosted subscription's arguments for `watch`: each local id its validator types and
     /// the pagination cursor's boundary row mapped to their hosted ids, and the end it pinned
     /// its paginated read at. `None` while an id or cursor row they name has no hosted twin yet;
-    /// a pinned end whose row has none is left out until it does. `tables` gains the table of
-    /// every id it mapped or left the device's, since only a change to that table's rows moves
-    /// one of them.
+    /// a pinned end whose row has none is left out until it does. `touched` gains every row,
+    /// by table and local id, whose mapping it read, since only a change to that row moves it.
     fn form(
         &self,
         watch: Watch,
         walk: Option<&storage::walk::Walk>,
-        tables: &mut BTreeSet<String>,
+        touched: &mut BTreeSet<(String, String)>,
     ) -> Result<Option<Formed>, StorageError> {
         let Some(entry) = self.watched.get(&watch) else {
             return Ok(None);
@@ -608,8 +629,8 @@ impl Watches {
             let Some(table) = owner(local) else {
                 continue;
             };
-            tables.insert(table.to_owned());
             let local = local.clone();
+            touched.insert((table.to_owned(), local.clone()));
             let Some(hosted) = self.hosted_id(table, &local)? else {
                 return Ok(None);
             };
@@ -626,7 +647,7 @@ impl Watches {
             return Ok(None);
         }
         let end =
-            match self.boundary(pinned.and_then(|end| Cursor::decode(end)).as_ref(), tables)? {
+            match self.boundary(pinned.and_then(|end| Cursor::decode(end)).as_ref(), touched)? {
                 Boundary::None | Boundary::Unmapped => None,
                 Boundary::End => Some(boundary(Value::Null)),
                 Boundary::Row(row) => Some(boundary(row)),
@@ -644,7 +665,7 @@ impl Watches {
             .and_then(|pin| self.hosts.starts.get(pin))
             .and_then(|start| Cursor::decode(start));
         let start = anchored.as_ref().unwrap_or(cursor);
-        let Boundary::Row(row) = self.boundary(Some(start), tables)? else {
+        let Boundary::Row(row) = self.boundary(Some(start), touched)? else {
             return Ok(None);
         };
         if let Some(slot) = args.pointer_mut(path) {
@@ -677,7 +698,7 @@ impl Watches {
     fn boundary(
         &self,
         cursor: Option<&Cursor>,
-        tables: &mut BTreeSet<String>,
+        touched: &mut BTreeSet<(String, String)>,
     ) -> Result<Boundary, StorageError> {
         let Some(cursor) = cursor else {
             return Ok(Boundary::None);
@@ -723,7 +744,7 @@ impl Watches {
                     Some(Value::String(text)) => {
                         let mapped = match owner(&text) {
                             Some(owned) => {
-                                tables.insert(owned.to_owned());
+                                touched.insert((owned.to_owned(), text.clone()));
                                 match self.store.id().read(owned, &text)? {
                                     Some(mapping) => match mapping.mapping {
                                         IdMappingContent::Mapped { convex_id } => convex_id,
@@ -762,29 +783,80 @@ impl Watches {
             return Shown::Loading;
         };
         let scoped = self.rescope(watch);
-        let refused = self
-            .watched
-            .get(&watch)
-            .and_then(|entry| entry.view.described.as_ref())
-            .and_then(|described| described.held.as_ref())
-            .and_then(|held| self.hosts.refusals.get(held.key()))
-            .map(|refusal| refused(&self.watched[&watch].request.name, refusal));
-        let shown = match (done, refused) {
-            (Done::Returned(bytes), None) => {
+        let shown = match done {
+            Done::Returned(bytes) => {
                 let store = Arc::clone(&self.store);
-                let mut served = Err(StorageError::Ended);
-                let job =
-                    store.job(&mut |_| served = self.serve(watch, &bytes, &reads, scoped, lens));
-                match job.and(served) {
-                    Ok(served) => self.shown(watch, bytes, &reads, served),
+                let mut outcome = Err(StorageError::Ended);
+                let job = store.job(&mut |_| {
+                    outcome = self.hosted(watch, &bytes, &reads, scoped, lens);
+                });
+                match job.and(outcome) {
+                    Ok(Ok(served)) => self.shown(watch, bytes, &reads, served),
+                    Ok(Err(refused)) => self.failed(watch, &reads, refused),
                     Err(error) => self.failed(watch, &reads, failed(error)),
                 }
             }
-            (Done::Returned(_), Some(refused)) => self.failed(watch, &reads, refused),
-            (done, _) => self.failed(watch, &reads, answer_of(done)),
+            done => self.failed(watch, &reads, answer_of(done)),
         };
         self.anchor(watch, &reads.anchors);
         shown
+    }
+
+    /// What a run that returned `bytes` answers once the subscription it reads is current: the
+    /// deployment's refusal of it, or the answer served from the run and the retained result.
+    fn hosted(
+        &mut self,
+        watch: Watch,
+        bytes: &[u8],
+        reads: &Reads,
+        scoped: bool,
+        lens: &Lens<'_>,
+    ) -> Result<Result<Served, binding::CoreAnswer>, StorageError> {
+        if scoped {
+            self.scoping(watch, lens);
+            let refused = self
+                .watched
+                .get(&watch)
+                .and_then(|entry| entry.view.described.as_ref())
+                .and_then(|described| described.held.as_ref())
+                .and_then(|held| self.hosts.refusals.get(held.key()))
+                .map(|refusal| refused(&self.watched[&watch].request.name, refusal));
+            if let Some(refused) = refused {
+                return Ok(Err(refused));
+            }
+        }
+        self.serve(watch, bytes, reads, scoped, lens).map(Ok)
+    }
+
+    /// `describe`, reporting a failure once per distinct message and holding the watch's
+    /// subscription unformed until the next write.
+    fn scoping(&mut self, watch: Watch, lens: &Lens<'_>) -> Option<String> {
+        let described = self.describe(watch, lens);
+        let entry = self.watched.get_mut(&watch)?;
+        match described {
+            Ok(key) => {
+                entry.view.faulted = None;
+                key
+            }
+            Err(error) => {
+                let message = binding::Failure::from(error).0;
+                if entry.view.faulted.as_ref() != Some(&message) {
+                    self.hosts.faults.push(("remote.scope", message.clone()));
+                    entry.view.faulted = Some(message);
+                }
+                None
+            }
+        }
+    }
+
+    /// Hands the host the spans of what the core's own work failed in.
+    pub(crate) fn report(&mut self, outbox: &mut Outbox) {
+        for (span, error) in std::mem::take(&mut self.hosts.faults) {
+            outbox.effect(&binding::CoreEffect::Trace {
+                span: span.to_owned(),
+                error,
+            });
+        }
     }
 
     /// What a run that returned answers: while the deployment is reachable, a watch with a
@@ -862,11 +934,10 @@ impl Watches {
                 local: true,
             });
         }
-        let key = self.describe(watch, lens);
+        let key = self.scoping(watch, lens);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return Ok(Served::run(true));
         };
-        let key = key.unwrap_or_default();
         let Some(key) = key else {
             return Ok(Served::run(entry.view.described.is_some()));
         };
@@ -937,11 +1008,14 @@ impl Watches {
             // The deployment's copy cannot be read back over what the store holds: the device's
             // own run is no stand-in for it, so a connected watch loads until a copy it can read
             // lands.
-            Err(Unread::Store(_)) => {
+            Err(Unread::Store(error)) => {
                 let seen = (result.key.clone(), result.skeleton_hash);
                 if entry.view.unresolved.as_ref() != Some(&seen) {
                     entry.view.unresolved = Some(seen);
                     entry.view.cover = Cover::Uncovered;
+                    self.hosts
+                        .faults
+                        .push(("cache.serve", binding::Failure::from(error).0));
                 }
                 Ok(Served::run(false))
             }
@@ -1144,23 +1218,30 @@ impl Watches {
             .as_ref()
             .and_then(|described| described.held.as_ref())
             .map(|held| held.key().to_owned());
-        let filed: Vec<String> = entry.view.filed.iter().cloned().collect();
+        let filed: Vec<(String, String)> = entry.view.filed.iter().cloned().collect();
         for page in pins {
             if !self.hosts.anchored.contains_key(&page) {
                 self.hosts.starts.remove(&page);
             }
         }
         self.enroll(watch, false);
-        for table in filed {
-            if let Some(watches) = self.hosts.moving.get_mut(&table) {
+        for (table, id) in filed {
+            let Some(rows) = self.hosts.moving.get_mut(&table) else {
+                continue;
+            };
+            if let Some(watches) = rows.get_mut(&id) {
                 watches.remove(&watch);
                 if watches.is_empty() {
-                    self.hosts.moving.remove(&table);
+                    rows.remove(&id);
                 }
+            }
+            if rows.is_empty() {
+                self.hosts.moving.remove(&table);
             }
         }
         if let Some(key) = key {
             if self.hosts.scope.holders(&key).next().is_none() {
+                self.hosts.refusals.remove(&key);
                 let store = Arc::clone(&self.store);
                 // A result that cannot be deleted now is a dead record the next landing of its
                 // key replaces.
@@ -1187,9 +1268,16 @@ impl Watches {
                 Last::Value(Domain::VALUE.hash(&bytes)),
                 Some(binding::CoreAnswer::Returned { value: bytes }),
             ),
-            Shown::Error(answer) => (Last::Error, Some(answer)),
+            Shown::Error(answer) => {
+                let mut encoded = binding::Writer::default();
+                answer.encode(&mut encoded);
+                (
+                    Last::Error(Domain::VALUE.hash(&encoded.finish())),
+                    Some(answer),
+                )
+            }
         };
-        if last != Last::Error && entry.view.last == last {
+        if entry.view.last == last {
             return None;
         }
         entry.view.last = last;

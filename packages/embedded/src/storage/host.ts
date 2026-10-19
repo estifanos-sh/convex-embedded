@@ -13,6 +13,7 @@ export class Host {
   #token: string | null = null;
   private readonly watched = new Map<number, WatchHandler>();
   private readonly enters = new Set<(key: string) => void>();
+  private readonly faults = new Set<(span: string, error: string) => void>();
   /** The providers not replaced: a cleared one has no source, and its token is none. */
   private readonly sources = new Map<number, AuthSource | undefined>();
   /** The providers just replaced, which the core may still report signed out. */
@@ -40,13 +41,23 @@ export class Host {
     this.watched.delete(watch);
   }
 
-  publish(watch: number, at: number, answer: CoreAnswer | undefined): void {
-    this.watched.get(watch)?.publish(at, answer);
+  publish(watch: number, at: number, answer: CoreAnswer | undefined): Promise<void> | undefined {
+    return this.watched.get(watch)?.publish(at, answer);
   }
 
   entered(listener: (key: string) => void): () => void {
     this.enters.add(listener);
     return () => this.enters.delete(listener);
+  }
+
+  faulted(listener: (span: string, error: string) => void): () => void {
+    this.faults.add(listener);
+    return () => this.faults.delete(listener);
+  }
+
+  /** The core's own work failed in `span`. */
+  fault(span: string, error: string): void {
+    for (const listener of this.faults) listener(span, error);
   }
 
   /** The store moved to the identity partition `key`. */

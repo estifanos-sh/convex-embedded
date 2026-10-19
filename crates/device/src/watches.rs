@@ -197,6 +197,7 @@ impl Watches {
         }
         let publication = self.publication(watch, signed(self.version), shown);
         outbox.answer(watch, publication);
+        self.report(outbox);
     }
 
     /// A commit: the watches it reaches run again. Answers the sequence it took, which the

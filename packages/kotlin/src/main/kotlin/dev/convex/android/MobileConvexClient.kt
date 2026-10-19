@@ -242,6 +242,14 @@ class MobileConvexClient(
             }
             val message = (parsed["message"] as? JsonPrimitive)?.content ?: failure
             val code = (parsed["code"] as? JsonPrimitive)?.content
+            if ((parsed["kind"] as? JsonPrimitive)?.content == "refused" && code == null) {
+                val data = parsed["data"]
+                return if (data == null) {
+                    Held.Error(typed("EMBEDDED_REPLICATION", message), null)
+                } else {
+                    Held.Error((data as? JsonPrimitive)?.takeIf { it.isString }?.content ?: data.toString(), data.toString())
+                }
+            }
             return Held.Error(if (code == null) message else typed(code, message), null)
         }
 

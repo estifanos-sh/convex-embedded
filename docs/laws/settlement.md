@@ -102,7 +102,7 @@ across a browser worker's leader and its followers. The core holds the order (`o
 reaches the watches whose reads it hits, each reruns pinned at the commit or later, and a run a
 later commit reached while it ran is dropped and runs again; one queue releases every publication
 and every settlement, and a commit's settlement leaves only behind the publications of the watches
-it reached. A leader forwards a publication to each follower in that queue's order. A write committed at any point before or during a remote's start, on
+it reached. A leader forwards a publication to each follower in that queue's order. A host that delivers an answer after minting the local URLs of the files it names holds the settlement of every call and commit released behind it until it has delivered the answer, or a later one superseded it. A write committed at any point before or during a remote's start, on
 any leader the store passes to, is pushed exactly once after that start completes.
 
 A refused write is never lost, and it is recovered through revisions alone:

@@ -363,6 +363,7 @@ impl Core {
                     self.watches.write(&lens, client);
                     client.run(now, &mut self.outbox, &mut self.watches);
                     self.watches.took(&lens);
+                    self.watches.report(&mut self.outbox);
                     accepted = client.accepted();
                     session = client.provider();
                     client.closed()

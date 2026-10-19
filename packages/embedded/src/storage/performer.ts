@@ -47,6 +47,13 @@ export class Performer {
   private calls = 0;
   private ending: Ending | undefined;
   private frames = new Set<(taken: boolean) => void>();
+  /**
+   * Ends once every publication the host is still delivering has. The settlement of a call or a
+   * commit waits behind it, as the core released it behind the publications of the watches it
+   * reached; the host's own calls, which a delivery itself waits on, do not.
+   */
+  private delivering: Promise<void> | undefined;
+  private readonly ordered = new Set<number>();
   private running: Promise<void> = Promise.resolve();
 
   constructor(
@@ -74,6 +81,7 @@ export class Performer {
       };
     const call = ++this.calls;
     const given: Asked = { ...request, call };
+    if (given.kind === "call" || given.kind === "commit") this.ordered.add(call);
     if (given.kind === "start") {
       if (this.ending !== undefined)
         return {
@@ -145,6 +153,7 @@ export class Performer {
     this.state = { kind: "closed", error };
     for (const answer of this.answers.values()) answer.reject(error);
     this.answers.clear();
+    this.ordered.clear();
     this.ending?.reject(error);
     this.release();
   }
@@ -154,9 +163,13 @@ export class Performer {
       case "settle": {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);
-        if (effect.answer.kind === "failed") answer?.reject(storageError(effect.answer.message));
-        else if (effect.answer.kind === "left") answer?.resolve(effect.answer);
-        else answer?.resolve(effect.answer);
+        const settle = () => {
+          if (effect.answer.kind === "failed") answer?.reject(storageError(effect.answer.message));
+          else answer?.resolve(effect.answer);
+        };
+        const ordered = this.ordered.delete(effect.call);
+        if (ordered && this.delivering !== undefined) void this.delivering.then(settle);
+        else settle();
         return;
       }
       case "connect":
@@ -191,15 +204,20 @@ export class Performer {
       case "moved":
         this.host.enter(effect.key);
         return;
+      case "trace":
+        this.host.fault(effect.span, effect.error);
+        return;
       case "notify":
         void this.notify(effect.op, effect.tick);
         return;
       case "fetch":
         void this.fetch(effect.op, effect.request);
         return;
-      case "publish":
-        this.host.publish(effect.watch, effect.at, effect.answer);
+      case "publish": {
+        const delivery = this.host.publish(effect.watch, effect.at, effect.answer);
+        if (delivery !== undefined) this.deliver(delivery);
         return;
+      }
       case "ended": {
         const ending = this.ending;
         this.release();
@@ -208,6 +226,15 @@ export class Performer {
         return;
       }
     }
+  }
+
+  private deliver(delivery: Promise<void>): void {
+    const ended = delivery.catch(() => undefined);
+    const behind = this.delivering === undefined ? ended : this.delivering.then(() => ended);
+    this.delivering = behind;
+    void behind.then(() => {
+      if (this.delivering === behind) this.delivering = undefined;
+    });
   }
 
   private async connect(socket: number, url: string, header: string): Promise<void> {

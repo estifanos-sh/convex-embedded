@@ -45,6 +45,7 @@ export class CoreRunner implements Runner {
   private readonly wakes = new Signal<void>(undefined);
   private readonly partitions = new Signal<string>("");
   private readonly entered: () => void;
+  private readonly faulted: () => void;
 
   private constructor(
     private readonly store: StoreBinding,
@@ -74,6 +75,9 @@ export class CoreRunner implements Runner {
     this.entered = store.calls.entered((key) => {
       this.enter(key);
       this.partitions.write(key);
+    });
+    this.faulted = store.calls.faulted((span, error) => {
+      core.trace.close(core.trace.open(span, {}), error);
     });
   }
 
@@ -129,6 +133,7 @@ export class CoreRunner implements Runner {
 
   close(): void {
     this.entered();
+    this.faulted();
   }
 
   private negotiate(): Promise<RemoteIdentity> {

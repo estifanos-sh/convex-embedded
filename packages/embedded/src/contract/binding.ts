@@ -647,6 +647,8 @@ export const BINDING_DECLARATION = {
         // The store moved to the identity partition \`key\`: what the runtime scopes to it is read
         // again.
         moved: { key: "str" },
+        // The core's own work failed in the span \`span\`: the host traces it with \`error\`.
+        trace: { span: "str", error: "str" },
         // The watch's answer at the commit sequence \`at\`: what its query returned or threw, or
         // none while it loads.
         publish: { watch: "u32", at: "i64", answer: "CoreAnswer?" },

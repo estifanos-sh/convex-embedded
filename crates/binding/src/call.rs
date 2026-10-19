@@ -3489,6 +3489,10 @@ pub enum CoreEffect {
     Moved {
         key: String,
     },
+    Trace {
+        span: String,
+        error: String,
+    },
     Publish {
         watch: u32,
         at: i64,
@@ -3570,8 +3574,13 @@ impl CoreEffect {
                 out.u64(9);
                 out.str(key);
             }
-            Self::Publish { watch, at, answer } => {
+            Self::Trace { span, error } => {
                 out.u64(10);
+                out.str(span);
+                out.str(error);
+            }
+            Self::Publish { watch, at, answer } => {
+                out.u64(11);
                 out.u32(*watch);
                 out.i64(*at);
                 out.option(answer.as_ref(), &mut |out, v0| {
@@ -3579,17 +3588,17 @@ impl CoreEffect {
                 });
             }
             Self::Fetch { op, request } => {
-                out.u64(11);
+                out.u64(12);
                 out.u32(*op);
                 request.encode(out);
             }
             Self::Notify { op, tick } => {
-                out.u64(12);
+                out.u64(13);
                 out.u32(*op);
                 tick.encode(out);
             }
             Self::Ended { failure } => {
-                out.u64(13);
+                out.u64(14);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
@@ -3598,7 +3607,7 @@ impl CoreEffect {
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(14)? {
+        Ok(match input.tag(15)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -3635,16 +3644,20 @@ impl CoreEffect {
                 authenticated: input.bool()?,
             },
             9 => Self::Moved { key: input.str()? },
-            10 => Self::Publish {
+            10 => Self::Trace {
+                span: input.str()?,
+                error: input.str()?,
+            },
+            11 => Self::Publish {
                 watch: input.u32()?,
                 at: input.i64()?,
                 answer: input.option(&mut |input| CoreAnswer::decode(input))?,
             },
-            11 => Self::Fetch {
+            12 => Self::Fetch {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             },
-            12 => Self::Notify {
+            13 => Self::Notify {
                 op: input.u32()?,
                 tick: Tick::decode(input)?,
             },

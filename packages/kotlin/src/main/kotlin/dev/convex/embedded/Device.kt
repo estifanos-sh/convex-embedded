@@ -242,6 +242,7 @@ internal class Device private constructor(
       is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
       is CoreEffect.Identity -> Unit
       is CoreEffect.Moved -> Unit
+      is CoreEffect.Trace -> Unit
       is CoreEffect.Notify -> {
         replication?.tick(effect.tick)
         give(CoreInput.Notified(effect.op))

@@ -166,7 +166,7 @@ export class Trace {
     }
   }
 
-  /** Records a change that reached the store outside a call: a remote apply, a cache serve. */
+  /** Records a change that reached the store outside a call: a remote apply. */
   change(
     source: CommitSource,
     tables: readonly string[],

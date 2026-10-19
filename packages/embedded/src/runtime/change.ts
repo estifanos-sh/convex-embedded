@@ -1,7 +1,7 @@
 import type { WatchChange } from "../storage/call";
 import type { InvalidationKey } from "./core";
 
-export type CommitSource = "local" | "remote" | "cache";
+export type CommitSource = "local" | "remote";
 
 /** One change that reached the store, with where it came from. */
 export interface Commit {

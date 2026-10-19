@@ -168,30 +168,35 @@ export class Watch {
   /**
    * The core released the watcher's answer standing at the commit sequence `at`, after the commits
    * it must not overtake: `undefined` while it loads. An answer naming files reaches the
-   * subscribers once their local URLs are minted.
+   * subscribers once their local URLs are minted; the promise answered ends when it has reached
+   * them or a later one superseded it, and the settlements the core released behind it wait for it.
    */
-  private publish(watcher: Watcher, at: number, answer: CoreAnswer | undefined): void {
-    if (!this.live(watcher)) return;
+  private publish(
+    watcher: Watcher,
+    at: number,
+    answer: CoreAnswer | undefined,
+  ): Promise<void> | undefined {
+    if (!this.live(watcher)) return undefined;
     this.at = Math.max(this.at, at);
     const publication = ++watcher.publications;
     if (answer === undefined) {
       this.deliver(watcher, at, { kind: "loading" }, undefined);
-      return;
+      return undefined;
     }
     let value: unknown;
     try {
       value = Answers.plain(answer);
     } catch (error) {
       this.deliver(watcher, at, { kind: "error", error }, undefined);
-      return;
+      return undefined;
     }
     const lease = this.core.objects.lease();
     const swapped = this.answers.files(value, lease);
     if (!(swapped instanceof Promise)) {
       this.deliver(watcher, at, { kind: "value", value: swapped }, lease);
-      return;
+      return undefined;
     }
-    swapped.then(
+    return swapped.then(
       (value) => {
         if (watcher.publications !== publication || !this.live(watcher)) lease.release();
         else this.deliver(watcher, at, { kind: "value", value }, lease);

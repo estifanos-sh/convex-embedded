@@ -461,9 +461,10 @@ export interface RemoteSurface {
 export interface WatchHandler {
   /**
    * Releases the watch's answer, standing at the commit sequence `at`: `undefined` while it
-   * loads.
+   * loads. An answer the host delivers asynchronously answers a promise that ends once it has
+   * been delivered or superseded, which every settlement released after it waits for.
    */
-  publish(at: number, answer: CoreAnswer | undefined): void;
+  publish(at: number, answer: CoreAnswer | undefined): Promise<void> | undefined;
 }
 
 /**
@@ -500,6 +501,8 @@ export interface CallSurface {
   stood(stand: Stand): Promise<Grant & { serves: boolean }>;
   /** Told the partition the store moved to, ahead of the work that waits behind the move. */
   entered(listener: (key: string) => void): () => void;
+  /** Told each failure of the core's own work, by the span it is traced under. */
+  faulted(listener: (span: string, error: string) => void): () => void;
 }
 
 /** The application's functions in the core. */
