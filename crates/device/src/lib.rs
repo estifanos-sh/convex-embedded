@@ -43,7 +43,7 @@ pub struct Core {
     outbox: Outbox,
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
     /// that releases none.
-    failure: Option<StorageError>,
+    failure: Option<Failure>,
     asked: Asked,
     phase: Phase,
 }
@@ -251,7 +251,7 @@ impl Core {
                 ClientState::Idle(operations) => {
                     if let Err(error) = Self::settle(&self.store, now, operations, &mut self.posted)
                     {
-                        return Reply::failed(error.into());
+                        self.failure.get_or_insert_with(|| error.into());
                     }
                     false
                 }
@@ -276,7 +276,7 @@ impl Core {
             match self.advance() {
                 Ok(step) => step,
                 Err(error) => {
-                    self.failure.get_or_insert(error);
+                    self.failure.get_or_insert_with(|| error.into());
                     Step::Busy
                 }
             }
@@ -284,7 +284,7 @@ impl Core {
         let effects = self.outbox.release();
         if effects.is_empty() {
             if let Some(error) = self.failure.take() {
-                return Reply::failed(error.into());
+                return Reply::failed(error);
             }
         }
         let mut out = Reply::ok(1 + effects.len());
@@ -484,8 +484,12 @@ impl Core {
         posted: &mut VecDeque<CoreInput>,
     ) -> Result<(), remote::RemoteError> {
         while let Some(input) = posted.pop_front() {
-            if let CoreInput::Uploaded { op, reply, failure } = input {
-                operations.uploaded(store, now, op, client::uploaded(reply, failure))?;
+            if let CoreInput::Uploaded { op, reply, failure } = &input {
+                let answer = client::uploaded(reply.clone(), failure.clone());
+                if let Err(error) = operations.uploaded(store, now, *op, answer) {
+                    posted.push_front(input);
+                    return Err(error);
+                }
             }
         }
         Ok(())

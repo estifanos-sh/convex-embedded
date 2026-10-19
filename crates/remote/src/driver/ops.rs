@@ -170,11 +170,17 @@ impl Operations {
         };
         let mut reply = Some(reply);
         let mut settled = Ok(());
-        store.job(&mut |store| {
+        let kept = posted.clone();
+        let ran = store.job(&mut |store| {
             if let Some(reply) = reply.take() {
                 settled = posted.settle(store, reply, false, now.now_ms()).map(drop);
             }
-        })?;
+        });
+        if ran.is_err() || settled.is_err() {
+            self.host.insert(op, Host::Post(kept));
+            self.sync_posts();
+        }
+        ran?;
         Ok(settled?)
     }
 
