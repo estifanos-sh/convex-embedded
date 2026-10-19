@@ -17,13 +17,11 @@ use jni::{
 
 use binding::Failure;
 
+use host::{Answer, Once, Settled};
+
 use crate::{
-    close_handle_with, delete_path_with, frame,
-    host::Answer,
-    once::Once,
-    open_path_with, post_bytes,
-    runner::{closed, Settled},
-    transfer_append, transfer_chunk, BridgeError,
+    close_handle_with, delete_path_with, frame, open_path_with, post_bytes, transfer_append,
+    transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -72,10 +70,10 @@ fn settle_into<T: Send + 'static>(
 ) -> Result<Settled<T>, BridgeError> {
     let vm = env
         .get_java_vm()
-        .map_err(|error| BridgeError::Host(format!("no JVM: {error}")))?;
+        .map_err(|error| host_error(format!("no JVM: {error}")))?;
     let target = env
         .new_global_ref(target)
-        .map_err(|error| BridgeError::Host(format!("no settle reference: {error}")))?;
+        .map_err(|error| host_error(format!("no settle reference: {error}")))?;
     Ok(Once::new(
         Box::new(move |result| {
             let (handle, error) = match result.and_then(into) {
@@ -96,7 +94,12 @@ fn settle_into<T: Send + 'static>(
             })
             .ok();
         }),
-        || Err(closed()),
+        || {
+            Err(Failure::coded(
+                "EMBEDDED_STORE_ENDED",
+                "the store's host thread has ended",
+            ))
+        },
     ))
 }
 
@@ -180,10 +183,10 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_post<'local>(
         let bytes = direct_bytes(env, &request, Some(len)).map_err(|error| error.marker())?;
         let vm = env
             .get_java_vm()
-            .map_err(|error| BridgeError::Host(format!("no JVM: {error}")).marker())?;
+            .map_err(|error| host_error(format!("no JVM: {error}")).marker())?;
         let settle = env
             .new_global_ref(&settle)
-            .map_err(|error| BridgeError::Host(format!("no settle reference: {error}")).marker())?;
+            .map_err(|error| host_error(format!("no settle reference: {error}")).marker())?;
         post_bytes(
             store(handle),
             bytes,
@@ -291,9 +294,8 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferChunk<'loc
         if !transfer_chunk(store(handle), op, index, &mut out).map_err(|error| error.marker())? {
             return Ok(std::ptr::null_mut());
         }
-        refill(env, &reuse, &out[storage::CHUNK_ROOM..]).map_err(|error| {
-            BridgeError::Host(format!("chunk allocation failed: {error}")).marker()
-        })
+        refill(env, &reuse, &out[storage::CHUNK_ROOM..])
+            .map_err(|error| host_error(format!("chunk allocation failed: {error}")).marker())
     })
 }
 
@@ -412,4 +414,10 @@ fn throw(env: &mut Env<'_>, message: &str) {
         JNIString::new(message),
     )
     .ok();
+}
+
+#[cold]
+#[inline(never)]
+fn host_error(message: String) -> BridgeError {
+    BridgeError::Encoded(Failure::coded("EMBEDDED_STORAGE", message))
 }

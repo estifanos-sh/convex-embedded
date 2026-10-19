@@ -1,0 +1,17 @@
+[package]
+name = "host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+binding = { workspace = true }
+device = { workspace = true }
+getrandom04 = { workspace = true }
+storage = { workspace = true }

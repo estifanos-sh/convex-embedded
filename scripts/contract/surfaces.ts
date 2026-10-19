@@ -34,8 +34,8 @@ const SEQUENCE_WIRE = new Set([
 // The remote crate's request and answer shapes, and the bounds it enforces on them.
 const REMOTE_WIRE = new Set(["push", "pull", "page", "upload"]);
 /**
- * The crates whose API is each boundary; whether private items count (the mobile crate is the
- * bridge itself); and, for a crate only part of whose API crosses, the root items that do.
+ * The crates whose API is each boundary; whether private items count (the mobile and host crates
+ * are the bridge itself); and, for a crate only part of whose API crosses, the root items that do.
  */
 export const CRATES: Record<string, Crate[]> = {
   wire: [
@@ -49,7 +49,10 @@ export const CRATES: Record<string, Crate[]> = {
     ["storage", false, undefined],
     ["value", false, undefined],
   ],
-  mobile: [["mobile", true, undefined]],
+  mobile: [
+    ["mobile", true, undefined],
+    ["host", true, undefined],
+  ],
   browser: [],
   script: [
     ["script", false, undefined],

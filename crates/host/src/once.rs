@@ -1,17 +1,18 @@
-pub(crate) struct Once<T> {
+pub struct Once<T> {
     send: Option<Box<dyn FnOnce(T) + Send>>,
     dropped: fn() -> T,
 }
 
 impl<T> Once<T> {
-    pub(crate) fn new(send: Box<dyn FnOnce(T) + Send>, dropped: fn() -> T) -> Self {
+    #[must_use]
+    pub fn new(send: Box<dyn FnOnce(T) + Send>, dropped: fn() -> T) -> Self {
         Self {
             send: Some(send),
             dropped,
         }
     }
 
-    pub(crate) fn send(mut self, value: T) {
+    pub fn send(mut self, value: T) {
         if let Some(send) = self.send.take() {
             send(value);
         }

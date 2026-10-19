@@ -1167,6 +1167,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "host"
+version = "0.0.0"
+dependencies = [
+ "binding",
+ "device",
+ "getrandom 0.4.3",
+ "storage",
+]
+
+[[package]]
 name = "http"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1794,10 +1804,8 @@ version = "0.0.0"
 dependencies = [
  "binding",
  "cbindgen",
- "device",
- "getrandom 0.4.3",
+ "host",
  "jni",
- "remote",
  "storage",
  "thiserror 2.0.21",
  "value",

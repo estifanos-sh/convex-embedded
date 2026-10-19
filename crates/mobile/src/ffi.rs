@@ -4,12 +4,11 @@ use std::{
     ptr,
 };
 
+use host::{Answer, Settled as Settle};
+
 use crate::{
-    close_handle_with, delete_path_with, export_file, frame,
-    host::Answer,
-    network, open_path_with, post_bytes,
+    close_handle_with, delete_path_with, export_file, frame, network, open_path_with, post_bytes,
     rows::{Mark, Rows, Sink},
-    runner::{closed, Settled as Settle},
     transfer_append, transfer_chunk, BridgeError,
 };
 
@@ -108,10 +107,7 @@ impl Settled {
     }
 
     fn once(self) -> Settle<()> {
-        Settle::new(
-            Box::new(move |result| self.finish(result)),
-            || Err(closed()),
-        )
+        Settle::new(Box::new(move |result| self.finish(result)), closed)
     }
 }
 
@@ -144,10 +140,7 @@ impl Opened {
     }
 
     fn once(self) -> Settle<u64> {
-        Settle::new(
-            Box::new(move |result| self.finish(result)),
-            || Err(closed()),
-        )
+        Settle::new(Box::new(move |result| self.finish(result)), closed)
     }
 }
 
@@ -617,4 +610,13 @@ unsafe fn borrowed_text<'a>(bytes: *const u8, len: usize) -> Result<&'a str, Bri
     // SAFETY: the caller's contract above.
     std::str::from_utf8(unsafe { borrowed(bytes, len)? })
         .map_err(|_| BridgeError::Protocol("names are not UTF-8".to_owned()))
+}
+
+#[cold]
+#[inline(never)]
+fn closed<T>() -> Result<T, binding::Failure> {
+    Err(binding::Failure::coded(
+        "EMBEDDED_STORE_ENDED",
+        "the store's host thread has ended",
+    ))
 }

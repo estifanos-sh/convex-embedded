@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <map>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -38,12 +39,21 @@ struct Pending {
   std::set<std::shared_ptr<Settling>> states;
 };
 
-/// The stores this module opened and JavaScript has not closed. Opens settle from the library's
-/// thread, so it is locked; `ended` is set once the module is gone.
+/// The stores this module opened and JavaScript has not closed, by the number JavaScript names
+/// each by: a library handle is a pointer, which a JavaScript number cannot hold whole. Opens
+/// settle from the library's thread, so it is locked; `ended` is set once the module is gone.
 struct Stores {
   std::mutex mutex;
-  std::set<uint64_t> open;
+  std::map<uint32_t, uint64_t> open;
+  uint32_t named = 0;
   bool ended = false;
+
+  /// The library handle of the store JavaScript names `id`, or 0 for none.
+  uint64_t find(double id) {
+    std::lock_guard<std::mutex> guard(mutex);
+    auto found = open.find(static_cast<uint32_t>(id));
+    return found == open.end() ? 0 : found->second;
+  }
 };
 
 namespace {
@@ -184,10 +194,12 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
   }
   cem_buffer_free(error);
   bool kept = false;
+  uint32_t id = 0;
   {
     std::lock_guard<std::mutex> guard(opening->stores->mutex);
     if (!opening->stores->ended) {
-      opening->stores->open.insert(handle);
+      id = ++opening->stores->named;
+      opening->stores->open.emplace(id, handle);
       kept = true;
     }
   }
@@ -198,7 +210,7 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
     } catch (const std::exception &error) {
       failure = error.what();
       std::lock_guard<std::mutex> guard(opening->stores->mutex);
-      opening->stores->open.erase(handle);
+      opening->stores->open.erase(id);
     }
   }
   if (!failure.empty()) {
@@ -206,7 +218,7 @@ void opened(void *context, uint64_t handle, CemBuffer error) noexcept {
     opening->settle.reject(failure);
     return;
   }
-  opening->settle.resolve([handle](jsi::Runtime &) { return jsi::Value(static_cast<double>(handle)); });
+  opening->settle.resolve([id](jsi::Runtime &) { return jsi::Value(static_cast<double>(id)); });
 }
 
 /// An operation the library ended: an empty buffer is success, else its text is the failure.
@@ -268,13 +280,13 @@ NativeConvexEmbedded::~NativeConvexEmbedded() {
   }
   pending_->states.clear();
 
-  std::set<uint64_t> open;
+  std::map<uint32_t, uint64_t> open;
   {
     std::lock_guard<std::mutex> guard(stores_->mutex);
     stores_->ended = true;
     open.swap(stores_->open);
   }
-  for (uint64_t handle : open) {
+  for (const auto &[id, handle] : open) {
     withdraw(*platform_, handle);
     cem_close(handle, nullptr, discarded);
   }
@@ -322,7 +334,7 @@ jsi::Value NativeConvexEmbedded::remove(jsi::Runtime &rt, std::string path) {
 jsi::Value NativeConvexEmbedded::call(jsi::Runtime &rt, double handle, jsi::Object request) {
   auto [bytes, length] = convex_embedded::viewed(rt, request);
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    cem_call(whole(handle), bytes, length, handOver(Settle(settle)), answered);
+    cem_call(stores_->find(handle), bytes, length, handOver(Settle(settle)), answered);
   });
 }
 
@@ -404,14 +416,14 @@ jsi::Value NativeConvexEmbedded::socketOpen(jsi::Runtime &rt, double handle, dou
                                             std::string url, jsi::Object headers) {
   convex_embedded::Headers fields = headersOf(rt, headers);
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->socketOpen(whole(handle), small(id), url, fields,
+    platform_->socketOpen(stores_->find(handle), small(id), url, fields,
                           [settle](std::string error) { settle.end(error); });
   });
 }
 
 jsi::Value NativeConvexEmbedded::socketGone(jsi::Runtime &rt, double handle, double id) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->socketGone(whole(handle), small(id), [settle](std::string reason) {
+    platform_->socketGone(stores_->find(handle), small(id), [settle](std::string reason) {
       settle.resolve([reason](jsi::Runtime &rt) -> jsi::Value {
         return jsi::String::createFromUtf8(rt, reason);
       });
@@ -421,12 +433,12 @@ jsi::Value NativeConvexEmbedded::socketGone(jsi::Runtime &rt, double handle, dou
 
 void NativeConvexEmbedded::socketSend(jsi::Runtime &, double handle, double id,
                                       std::string message) {
-  platform_->socketSend(whole(handle), small(id), message);
+  platform_->socketSend(stores_->find(handle), small(id), message);
 }
 
 void NativeConvexEmbedded::socketClose(jsi::Runtime &, double handle, double id, double code,
                                        std::string reason) {
-  platform_->socketClose(whole(handle), small(id), static_cast<int>(code), reason);
+  platform_->socketClose(stores_->find(handle), small(id), static_cast<int>(code), reason);
 }
 
 jsi::Value NativeConvexEmbedded::exportFile(jsi::Runtime &rt, double handle, std::string key,
@@ -434,7 +446,7 @@ jsi::Value NativeConvexEmbedded::exportFile(jsi::Runtime &rt, double handle, std
                                             std::optional<std::string> contentType) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     platform_->exportFile(
-        whole(handle), key, small(op), whole(size), std::move(contentType),
+        stores_->find(handle), key, small(op), whole(size), std::move(contentType),
         [settle](std::string error, std::optional<std::string> url) {
           settle.end(error, [url](jsi::Runtime &rt) -> jsi::Value {
             return url ? jsi::Value(jsi::String::createFromUtf8(rt, *url)) : jsi::Value::null();
@@ -444,13 +456,13 @@ jsi::Value NativeConvexEmbedded::exportFile(jsi::Runtime &rt, double handle, std
 }
 
 void NativeConvexEmbedded::releaseFile(jsi::Runtime &, double handle, std::string url) {
-  platform_->releaseFile(whole(handle), url);
+  platform_->releaseFile(stores_->find(handle), url);
 }
 
 jsi::Value NativeConvexEmbedded::importBlob(jsi::Runtime &rt, double handle, std::string blobId,
                                             double offset, double size, double op, double chunk) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->importBlob(whole(handle), blobId, whole(offset), whole(size), small(op),
+    platform_->importBlob(stores_->find(handle), blobId, whole(offset), whole(size), small(op),
                           small(chunk), [settle](std::string error) { settle.end(error); });
   });
 }
@@ -459,7 +471,7 @@ jsi::Value NativeConvexEmbedded::exportBlob(jsi::Runtime &rt, double handle, std
                                             double op, double size) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
     platform_->exportBlob(
-        whole(handle), key, small(op), whole(size),
+        stores_->find(handle), key, small(op), whole(size),
         [settle](std::string error, convex_embedded::Blob blob) {
           settle.end(error, [blob](jsi::Runtime &rt) -> jsi::Value {
             if (!blob.refused.empty()) {
@@ -481,7 +493,7 @@ jsi::Value NativeConvexEmbedded::upload(jsi::Runtime &rt, double handle, std::st
                                         std::optional<std::string> contentType, double op,
                                         double size) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->upload(whole(handle), uploadUrl, std::move(contentType), small(op), whole(size),
+    platform_->upload(stores_->find(handle), uploadUrl, std::move(contentType), small(op), whole(size),
                       [settle](std::string error, convex_embedded::Upload upload) {
                         settle.end(error, [upload](jsi::Runtime &rt) -> jsi::Value {
                           jsi::Object answer(rt);
@@ -497,7 +509,7 @@ jsi::Value NativeConvexEmbedded::upload(jsi::Runtime &rt, double handle, std::st
 jsi::Value NativeConvexEmbedded::download(jsi::Runtime &rt, double handle, std::string url,
                                           double op, double chunk) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    platform_->download(whole(handle), url, small(op), small(chunk),
+    platform_->download(stores_->find(handle), url, small(op), small(chunk),
                         [settle](std::string error, int status) {
                           settle.end(error, [status](jsi::Runtime &) { return jsi::Value(status); });
                         });
@@ -505,15 +517,19 @@ jsi::Value NativeConvexEmbedded::download(jsi::Runtime &rt, double handle, std::
 }
 
 void NativeConvexEmbedded::abortDownloads(jsi::Runtime &, double handle) {
-  platform_->abortDownloads(whole(handle));
+  platform_->abortDownloads(stores_->find(handle));
 }
 
 jsi::Value NativeConvexEmbedded::close(jsi::Runtime &rt, double handle) {
   return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
-    uint64_t store = whole(handle);
+    uint64_t store = 0;
     {
       std::lock_guard<std::mutex> guard(stores_->mutex);
-      stores_->open.erase(store);
+      auto found = stores_->open.find(small(handle));
+      if (found != stores_->open.end()) {
+        store = found->second;
+        stores_->open.erase(found);
+      }
     }
     std::string failed = withdraw(*platform_, store);
     cem_close(store, handOver(Closing{settle, std::move(failed)}), closed);

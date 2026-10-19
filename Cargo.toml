@@ -5,6 +5,7 @@ members = [
   "crates/remote",
   "crates/node",
   "crates/mobile",
+  "crates/host",
   "crates/lsm",
   "crates/binding",
   "crates/device",
@@ -117,6 +118,7 @@ sequence = { path = "crates/sequence" }
 futures-util = "0.3"
 getrandom02 = { version = "0.2", package = "getrandom" }
 getrandom04 = { version = "0.4", package = "getrandom" }
+host = { path = "crates/host" }
 heap = { path = "crates/heap" }
 icu = { path = "crates/icu" }
 pack = { path = "crates/pack" }

@@ -258,7 +258,7 @@ last commits' wakes owe (`maintenance.due`), else the one an idle wake asks for,
 when one ran, which its host continues on an event of its own (a message on its loop's channel,
 `storage/loop.ts`), so the calls queued meanwhile run between steps. Every call the host makes asks
 for that turn, so a commit's step (a run's finish commits inside the call) runs behind the
-call that committed. The mobile library's core thread checks its input queue before every
+call that committed. The native host loop's thread (`crates/host`) checks its input queue before every
 continuation and waits on that queue only once the core answers `Idle`. While a mutation holds
 the gate the core runs neither replication inputs nor maintenance; the core runs a mutation from
 its start to its finish inside one exchange, so the gate is released before the host sees the

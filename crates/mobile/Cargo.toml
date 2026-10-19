@@ -17,10 +17,8 @@ abi = ["dep:jni"]
 
 [dependencies]
 binding = { workspace = true }
-device = { workspace = true }
-getrandom04 = { workspace = true }
+host = { workspace = true }
 jni = { workspace = true, optional = true }
-remote = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
 value = { workspace = true }

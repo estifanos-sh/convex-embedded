@@ -1,0 +1,249 @@
+//! The one host loop every native platform drives its core with (sans-IO §2.1, thin hosts §3.3).
+//!
+//! A host crate, not a core one: it owns the serial thread the core runs on and the one inbox
+//! (`mpsc`) every event reaches that thread through. Each pass takes the events queued, answers
+//! the store's calls among them, hands the inputs among them to one `Core::run` already decoded,
+//! and passes the effects the turn released to the platform's [`Performer`]. A `Busy` core runs
+//! again at once; an idle one waits for the next event or the instant its earliest clock names,
+//! the one timer this thread keeps. A frame's reader waits until the core took that socket's
+//! frame. A panic ends the pass it happened in, and the store answers `EMBEDDED_INVARIANT` from
+//! then on.
+//!
+//! A platform reaches its store by the `&'static Host` its open answered, as a handle the C ABI
+//! and JNI carry: no table is searched and no lock is taken on any call.
+
+mod answer;
+mod clock;
+mod once;
+mod performer;
+mod runner;
+
+use std::sync::mpsc::{self, Sender};
+
+use binding::{CoreInput, Failure, Mode, Reply};
+use device::Core;
+
+pub use answer::Answer;
+pub use once::Once;
+pub use performer::{Performer, Turn};
+
+use crate::clock::Clock;
+use crate::runner::{closed, Event, Runner};
+
+/// What settles once, from whichever thread answers: dropped unsent, it settles closed.
+pub type Settled<T> = Once<Result<T, Failure>>;
+
+/// One open store: the inbox of the thread its core runs on.
+pub struct Host {
+    inbox: Sender<Event>,
+}
+
+impl Host {
+    /// Starts the core's thread, which opens the store at `path` and answers `opened` with its
+    /// host before it serves; no caller waits on it.
+    ///
+    /// The host is never freed: a platform callback in flight as its store closes (a socket's
+    /// reader, a transfer's completion) may still name it, and finds its inbox closed rather than
+    /// freed memory. It holds one sender.
+    pub fn open(
+        path: String,
+        selector_key: String,
+        identity_key: String,
+        performer: Box<dyn Performer>,
+        opened: Settled<&'static Self>,
+    ) {
+        std::thread::Builder::new()
+            .name("convex-embedded-host".to_owned())
+            .spawn(move || {
+                let core = Clock::open().and_then(|(clock, entropy)| {
+                    Core::open(&path, &selector_key, &identity_key, entropy, clock.last)
+                        .map(|core| (core, clock))
+                        .map_err(Failure::from)
+                });
+                match core {
+                    Ok((core, clock)) => {
+                        let (inbox, events) = mpsc::channel();
+                        let host: &'static Self = Box::leak(Box::new(Self { inbox }));
+                        opened.send(Ok(host));
+                        Runner::new(core, events, clock, performer).serve();
+                    }
+                    Err(failure) => opened.send(Err(failure)),
+                }
+            })
+            .ok();
+    }
+
+    /// The handle a platform names this host by.
+    #[must_use]
+    pub fn handle(&'static self) -> u64 {
+        std::ptr::from_ref(self) as usize as u64
+    }
+
+    /// The host `handle` names.
+    ///
+    /// # Safety
+    ///
+    /// `handle` is zero or a value [`Host::handle`] answered.
+    #[must_use]
+    pub unsafe fn find(handle: u64) -> Option<&'static Self> {
+        let pointer = usize::try_from(handle).ok()? as *const Self;
+        // SAFETY: the caller's contract: a non-zero handle is a leaked `Host`, never freed.
+        unsafe { pointer.as_ref() }
+    }
+
+    fn send(&self, event: Event) -> Result<(), Failure> {
+        self.inbox.send(event).map_err(|_| closed())
+    }
+
+    /// Answers the call `request` encodes through `answer` on the core's thread.
+    pub fn call(&self, request: &[u8], answer: Answer) {
+        match binding::route(request) {
+            Some(Mode::Store | Mode::Read | Mode::Core) => {
+                self.send(Event::Call {
+                    request: request.to_vec(),
+                    answer,
+                })
+                .ok();
+            }
+            None => answer.send(Reply::refused(binding::Refusal::operation())),
+        }
+    }
+
+    /// Queues `inputs` for the core's next turn: the completions of the effects the platform
+    /// performed, the events it observed and its application's calls.
+    pub fn give(&self, inputs: Vec<CoreInput>) -> Result<(), Failure> {
+        self.send(Event::Inputs(inputs))
+    }
+
+    /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn; inputs that refuse to decode
+    /// queue none of them.
+    pub fn give_encoded(&self, bytes: &[u8]) -> Result<(), Failure> {
+        let mut reader = binding::Reader::new(bytes);
+        let mut inputs = Vec::new();
+        while !reader.rest().is_empty() {
+            inputs.push(CoreInput::decode(&mut reader)?);
+        }
+        self.give(inputs)
+    }
+
+    /// Hands the replication client one frame of `socket` and waits until it took it on its
+    /// credit: whether it still reads. Only the socket's reader calls it, never the core's thread.
+    pub fn frame(&self, socket: u32, text: String) -> Result<bool, Failure> {
+        let (sent, taken) = mpsc::sync_channel(1);
+        self.send(Event::Frame {
+            socket,
+            text,
+            taken: Once::new(
+                Box::new(move |taken| {
+                    sent.send(taken).ok();
+                }),
+                || false,
+            ),
+        })?;
+        Ok(taken.recv().unwrap_or(false))
+    }
+
+    /// The platform's network went up or down.
+    pub fn network(&self, online: bool) -> Result<(), Failure> {
+        self.give(vec![CoreInput::Network { online }])
+    }
+
+    /// Reads chunk `index` of what the POST `op` sends into `out`, after `storage::CHUNK_ROOM`
+    /// bytes of checksum space: whether there was one.
+    pub fn chunk(&self, op: u32, index: u32, out: &mut Vec<u8>) -> Result<bool, Failure> {
+        let (sent, answered) = mpsc::sync_channel(1);
+        self.send(Event::Chunk {
+            op,
+            index,
+            out: std::mem::take(out),
+            answer: Once::new(
+                Box::new(move |answer| {
+                    sent.send(answer).ok();
+                }),
+                || Err(closed()),
+            ),
+        })?;
+        let (read, bytes) = answered.recv().map_err(|_| closed())??;
+        *out = bytes;
+        Ok(read)
+    }
+
+    /// Reads the `size` bytes the transfer `op` reads, a chunk at a time: whether they were all
+    /// there.
+    pub fn chunks(
+        &self,
+        op: u32,
+        size: u64,
+        visit: &mut dyn FnMut(&[u8]),
+    ) -> Result<bool, Failure> {
+        let mut out = Vec::new();
+        let mut read = 0;
+        let mut index = 0;
+        while self.chunk(op, index, &mut out)? {
+            let chunk = &out[storage::CHUNK_ROOM..];
+            read += chunk.len() as u64;
+            visit(chunk);
+            index += 1;
+        }
+        Ok(read == size)
+    }
+
+    /// Appends `piece` to the stage the transfer `op` fills.
+    pub fn append(&self, op: u32, piece: &[u8]) -> Result<(), Failure> {
+        let (sent, answer) = mpsc::sync_channel(1);
+        self.send(Event::Call {
+            request: binding::store_transfer_append(op, piece),
+            answer: Answer::new(Box::new(move |reply| {
+                sent.send(reply).ok();
+            })),
+        })?;
+        binding::read_store_transfer_append(&answer.recv().unwrap_or_else(|_| Answer::closed()))
+    }
+
+    /// Writes the `size` bytes the transfer `op` reads to `path`, through a sibling renamed over it
+    /// once whole: whether the store held them all.
+    pub fn export(&self, op: u32, size: u64, path: &str) -> Result<bool, Failure> {
+        let partial = format!("{path}.partial");
+        let mut file = std::fs::File::create(&partial).map_err(|error| exported(&error))?;
+        let mut written = Ok(());
+        let whole = self.chunks(op, size, &mut |chunk| {
+            if written.is_ok() {
+                written = std::io::Write::write_all(&mut file, chunk);
+            }
+        });
+        drop(file);
+        let kept = whole.and_then(|whole| {
+            written.map_err(|error| exported(&error))?;
+            Ok(whole)
+        });
+        if !matches!(kept, Ok(true)) {
+            std::fs::remove_file(&partial).ok();
+            return kept;
+        }
+        std::fs::rename(&partial, path).map_err(|error| exported(&error))?;
+        Ok(true)
+    }
+
+    /// Asks the core's thread to close the store: its last act answers `stopped`, after the store
+    /// has released its files and the performer has been dropped.
+    pub fn close(&self, stopped: Settled<()>) {
+        self.send(Event::Close(stopped)).ok();
+    }
+}
+
+/// Deletes the store at `path` on a thread of its own, since removing a store's files blocks;
+/// `deleted` settles from it.
+pub fn delete(path: String, deleted: Settled<()>) {
+    std::thread::Builder::new()
+        .name("convex-embedded-delete".to_owned())
+        .spawn(move || {
+            deleted.send(storage::EmbeddedStore::delete(&path).map_err(Failure::from));
+        })
+        .ok();
+}
+
+#[cold]
+#[inline(never)]
+fn exported(error: &std::io::Error) -> Failure {
+    Failure::coded("EMBEDDED_STORAGE", format!("file export failed: {error}"))
+}

@@ -32,8 +32,8 @@ crosses it too: its calls (`remote.start`, `remote.close`, `remote.network`)
 are inputs of the device core, which supervises the driver on its store's owning thread
 (`crates/device/src/replication.rs`). The core's
 encoded effects reach the host through `exchange`; one performer (`src/storage/performer.ts`)
-answers them on every JavaScript host. Each completion returns as an input. Mobile's owner
-(`crates/mobile/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own
+answers them on every JavaScript host. Each completion returns as an input. The native host loop
+(`crates/host/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own
 shutdown answer; the remaining encoded effects cross its `core.next` pipe unchanged in order.
 `core.give` carries queued inputs back. The wait for effects ends on effects or closure, never a
 poll, and the owner continues maintenance only while the core reports busy. There is no host-call
