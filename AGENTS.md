@@ -130,6 +130,8 @@ names. `vp <name>` is a Vite+ built-in; `vp run <name>` a `package.json` script 
   `[workspace.dependencies]` (root `Cargo.toml`): a `package.json` names `catalog:` and a crate
   `workspace = true`, never a version. A named catalog (`catalog:web`) only where a platform pins
   a version apart (the Expo SDK fixes React for React Native).
+- `scripts/build.ts wasm` downloads wasi-sdk 34 (clang, wasi-libc, libc++) into `target/wasi-sdk`, checked
+  against the release's digest, to compile QuickJS and ICU4C for WebAssembly; nothing to install.
 - Shipped artifacts build only through `scripts/build.ts`, which verifies the profiles from
   cargo's log; never change `[profile.release]` (`docs/laws/size.md`). macOS is arm64 only.
 - sccache (`~/.cargo/sccache-rift`) strips the checkout path from cache keys; keep

@@ -5,7 +5,7 @@
 // profile setting (it dropped `lto` while the root crate also had an `rlib` crate type), so each
 // setting is read back from the root rustc invocation in cargo's verbose log, never inferred from
 // the artifact's size. It imports nothing outside Node: an EAS builder runs it before install.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { homedir, tmpdir } from "node:os";
+import { cpus, homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,6 +44,7 @@ const LIBRARY = ["--lib", "--verbose", "--crate-type"];
 // segments and merge outputs per level, so the engine's file bound covers a store of ten levels
 // (3^9 folds of 8 MiB) before the pool caps it.
 const POOL = 48;
+const PAGE = 65536;
 // Every engine with OPFS sync access handles runs SIMD (Chrome 91, Firefox 89, Safari 16.4), and
 // LLVM lowers memcpy and memset to v128 loads and stores: 2% smaller in brotli at no cost in speed.
 const WASM_FEATURES = ["+simd128"];
@@ -378,7 +379,174 @@ const memory = (data: Uint8Array): number => {
 
 const rustc = (): string => read("rustup", ["which", "rustc"]).trim();
 
-const wasm = (names: boolean, heap: boolean): string => {
+const WASI_SDK = "34";
+// The release's own digests, from its GitHub release page.
+const WASI_SDK_SHA256: Record<string, string> = {
+  "arm64-macos": "9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9",
+  "x86_64-macos": "87d27fa8adc68dee59bfbf2e22a6d34ef717c34d6bf1d8af2a56fc929d9ce0eb",
+  "arm64-linux": "f7e243dff54d60bcc576e94d6166b69f410f2500ae4a9ceef34315be10e77971",
+  "x86_64-linux": "b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4",
+};
+
+/**
+ * wasi-sdk's `bin` directory: clang, clang++, wasm-ld and the wasi-libc and libc++ sysroot that
+ * QuickJS and ICU4C compile against for WebAssembly. Downloaded once into `target/wasi-sdk` and
+ * checked against the release's digest.
+ */
+const wasiSdk = async (): Promise<string> => {
+  const platform = `${process.arch === "arm64" ? "arm64" : "x86_64"}-${process.platform === "darwin" ? "macos" : "linux"}`;
+  const digest = WASI_SDK_SHA256[platform] ?? fail(`no wasi-sdk release for ${platform}`);
+  const home = join(TARGET, "wasi-sdk", `${WASI_SDK}-${platform}`);
+  const bin = join(home, "bin");
+  if (existsSync(join(bin, "clang"))) return bin;
+  const archive = `wasi-sdk-${WASI_SDK}.0-${platform}.tar.gz`;
+  const url = `https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK}/${archive}`;
+  console.log(`downloading ${url}`);
+  const response = await fetch(url);
+  if (!response.ok) fail(`${url}: ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (createHash("sha256").update(bytes).digest("hex") !== digest)
+    fail(`${archive}: digest differs from the release`);
+  const stage = mkdtempSync(join(tmpdir(), "wasi-sdk-"));
+  try {
+    writeFileSync(join(stage, archive), bytes);
+    run("tar", ["-xzf", archive], { cwd: stage });
+    mkdirSync(dirname(home), { recursive: true });
+    rmSync(home, { recursive: true, force: true });
+    renameSync(join(stage, `wasi-sdk-${WASI_SDK}.0-${platform}`), home);
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
+  return bin;
+};
+
+/** The environment `cc` reads to build C for `wasm32-wasip1` with wasi-sdk. */
+const wasiEnv = (bin: string): Env => ({
+  CC_wasm32_wasip1: join(bin, "clang"),
+  CXX_wasm32_wasip1: join(bin, "clang++"),
+  AR_wasm32_wasip1: join(bin, "llvm-ar"),
+});
+
+/** ICU4C's configuration, the one `crates/icu/build.rs` compiles natively. */
+const ICU_DEFINES = [
+  "U_CONVEX_EMBEDDED=1",
+  "U_STATIC_IMPLEMENTATION",
+  "U_CHARSET_IS_UTF8=1",
+  "U_ENABLE_DYLOAD=0",
+  "U_USING_ICU_NAMESPACE=0",
+  "U_DISABLE_RENAMING=1",
+  "U_HAVE_MMAP=0",
+  "UCONFIG_NO_CONVERSION=1",
+  "UCONFIG_NO_TRANSLITERATION=1",
+  "UCONFIG_NO_FILE_IO=1",
+  "UCONFIG_USE_WINDOWS_LCID_MAPPING_API=0",
+  "U_COMMON_IMPLEMENTATION",
+  "U_I18N_IMPLEMENTATION",
+  "NDEBUG",
+  // wasi-libc has no tzset, timezone or tzname; the glue names every zone, so none is detected.
+  "U_HAVE_TZSET=1",
+  "U_HAVE_TIMEZONE=1",
+  "U_HAVE_TZNAME=1",
+];
+
+/**
+ * ICU4C and its glue, with wasi-libc and libc++, as a WebAssembly module of its own that imports
+ * the engine's memory and exports what `crates/icu` imports from the `icu` module. wasi-sdk ships
+ * no position-independent libc, so its data starts at `base`, the page just past the engine's
+ * initial memory, which the host grows the shared memory to cover before instantiating it; both
+ * allocators then take their pages from `memory.grow`, so neither touches the other's. It imports
+ * `convex_icu_read` from the engine and holds no ICU data.
+ */
+const icu = async (output: string, base: number): Promise<string> => {
+  const bin = await wasiSdk();
+  const source = join(ROOT, "crates/icu");
+  const objects = join(TARGET, "icu-wasm");
+  mkdirSync(objects, { recursive: true });
+  const files: string[] = [];
+  const collect = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) collect(path);
+      else if (entry.name.endsWith(".cpp")) files.push(path);
+    }
+  };
+  for (const dir of ["icu4c/source/common", "icu4c/source/i18n", "glue"])
+    collect(join(source, dir));
+  files.push(join(source, "icu4c/source/stubdata/stubdata.cpp"));
+  const flags = [
+    "--target=wasm32-wasip1",
+    "-std=c++17",
+    "-Oz",
+    "-D_WASI_EMULATED_SIGNAL",
+    "-fno-exceptions",
+    "-fvisibility=hidden",
+    "-ffunction-sections",
+    "-fdata-sections",
+    "-mbulk-memory",
+    "-msimd128",
+    "-w",
+    ...ICU_DEFINES.map((define) => `-D${define}`),
+    `-I${join(source, "icu4c/source/common")}`,
+    `-I${join(source, "icu4c/source/i18n")}`,
+    `-I${join(source, "glue")}`,
+  ];
+  const compile = (file: string): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const object = join(
+        objects,
+        `${createHash("sha256").update(file).digest("hex").slice(0, 16)}.o`,
+      );
+      const child = spawn(join(bin, "clang++"), [...flags, "-c", file, "-o", object], {
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      child.on("exit", (code) =>
+        code === 0 ? resolve(object) : reject(new Failure(`clang++ ${file} exited ${code}`)),
+      );
+    });
+  const built: string[] = [];
+  const workers = Array.from({ length: Math.max(1, cpus().length) }, async () => {
+    for (let file = files.pop(); file !== undefined; file = files.pop())
+      built.push(await compile(file));
+  });
+  await Promise.all(workers);
+  const exported = new Set<string>();
+  for (const name of readdirSync(join(source, "src"))) {
+    for (const match of readFileSync(join(source, "src", name), "utf8").matchAll(
+      /\bfn (icu_[a-z0-9_]+)/g,
+    )) {
+      exported.add(match[1]);
+    }
+  }
+  mkdirSync(dirname(output), { recursive: true });
+  run(join(bin, "clang++"), [
+    "--target=wasm32-wasip1",
+    "-Oz",
+    "-mexec-model=reactor",
+    "-fuse-ld=lld",
+    "-Wl,--import-memory",
+    `-Wl,--global-base=${base}`,
+    "-Wl,--gc-sections",
+    "-Wl,--allow-undefined",
+    "-lwasi-emulated-signal",
+    ...[...exported].sort().map((name) => `-Wl,--export=${name}`),
+    ...built.sort(),
+    "-o",
+    output,
+  ]);
+  return output;
+};
+
+/** The ICU module's imports beyond wasi-libc's own (which the host stubs): the engine's memory and the pack's read. */
+const checkIcu = (path: string): void => {
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path)))
+    .filter(({ module }) => module !== "wasi_snapshot_preview1")
+    .map(({ module, name }) => `${module}.${name}`)
+    .sort();
+  const expected = ["env.convex_icu_read", "env.memory"];
+  if (imports.join() !== expected.join()) fail(`the ICU module imports ${imports.join(", ")}`);
+};
+
+const wasm = async (names: boolean, heap: boolean): Promise<string> => {
   const [output, name] = heap
     ? [join(TARGET, "heap/wasm"), "release-wasm-heap"]
     : names
@@ -404,7 +572,7 @@ const wasm = (names: boolean, heap: boolean): string => {
       ...(heap ? ["--features", "heap"] : []),
       "--locked",
     ],
-    { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD },
+    { CARGO_TARGET_DIR: target, RUSTC: rustc(), ...BUILD_STD, ...wasiEnv(await wasiSdk()) },
   );
   verify(log, "node", "node", profile(name), "optimize_for_size", WASM_FEATURES);
   const artifact = join(output, "index.wasm");
@@ -420,6 +588,10 @@ const wasm = (names: boolean, heap: boolean): string => {
     join(output, "memory.json"),
     `${JSON.stringify({ initialMemoryPages: memory(readFileSync(artifact)), files })}\n`,
   );
+  const base = memory(readFileSync(artifact)) * PAGE;
+  const icuModule = await icu(join(output, "icu.wasm"), base);
+  checkIcu(icuModule);
+  wasmOpt(icuModule);
   return artifact;
 };
 
@@ -1112,7 +1284,7 @@ const flag = (name: string): boolean => rest.includes(name);
 try {
   if (artifact === "wasm") {
     if (flag("--names") && flag("--heap")) fail("--names and --heap: one of them");
-    built(wasm(flag("--names"), flag("--heap")));
+    built(await wasm(flag("--names"), flag("--heap")));
   } else if (artifact === "native") built(native(flag("--heap")));
   else if (artifact === "lsm") built(lsm());
   else if (artifact === "script") {
@@ -1128,7 +1300,7 @@ try {
   } else if (artifact === "all") {
     run("node", [join(ROOT, "scripts/generate.ts"), "--check"]);
     run(VP, ["pack"], { cwd: PACKAGE });
-    built(wasm(false, false));
+    built(await wasm(false, false));
     built(native(false));
     ios();
     android();
