@@ -91,6 +91,11 @@ export class Bases implements Source {
     return this.#held.get(Bases.#key(table, rowId))?.fields.get(field);
   }
 
+  /** The `B` of one field of a row, when a read already holds it; never read for this. */
+  held(table: string, rowId: string, field: string): Base | undefined {
+    return this.#held.get(Bases.#key(table, rowId))?.fields.get(field);
+  }
+
   /** A row's lineage id, once a read of it came. */
   lineage(table: string, rowId: string): string | undefined {
     return this.#held.get(Bases.#key(table, rowId))?.lineage;

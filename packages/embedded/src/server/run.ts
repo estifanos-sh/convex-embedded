@@ -5,12 +5,14 @@ import type { GenericId } from "convex/values";
 import { EntropyStream, withEntropy } from "../lib/entropy";
 import { hostedError } from "../lib/error";
 import { LIMITS } from "../lib/limits";
+import { Value } from "../runtime/value";
 import { Writer } from "../sequence/id";
 import type { Record as SequencedRecord } from "../sequence/op";
 import { Allocations } from "./allocation";
 import type { Counters } from "../component/joins";
 import type { Rows } from "../component/sequenced/reads";
 import { Bases } from "./bases";
+import { Deltas } from "./delta";
 import type { Join, Replay } from "./batch";
 import { Capture } from "./capture";
 import { Heads } from "./heads";
@@ -227,7 +229,15 @@ export class Run {
   async #flush(): Promise<void> {
     const id = this.#join;
     if (id === undefined) return;
-    const { rows, values, stamp } = this.capture.ledger.flush();
+    const { rows, values: written, stamp } = this.capture.ledger.flush();
+    // A value goes as its edit of the `B` the run already holds, which every run of the join
+    // reads alike; one whose `B` it has not read goes whole rather than reading it for this.
+    const values = written.map((value) => {
+      const held = this.source.held(value.table, value.rowId, value.field);
+      return held === undefined
+        ? value
+        : { ...value, value: Deltas.of(Heads.value(held.base), value.value), edit: true as const };
+    });
     const effects = [
       ...this.schedules.flush().map((effect) => ({ kind: "schedule" as const, ...effect })),
       ...this.uploads.flush().map((effect) => ({ kind: "upload" as const, ...effect })),
@@ -235,12 +245,41 @@ export class Run {
     ];
     const counters = this.counters;
     const moved = COUNTERS.some((counter) => counters[counter] !== this.#held[counter]);
-    if (rows.length > 0 || values.length > 0 || effects.length > 0 || moved)
-      await this.ctx.runMutation(this.installation.component.protocol.flush, {
-        id,
-        flush: { rows, values, stamp, effects, counters },
-      });
+    if (rows.length > 0 || values.length > 0 || effects.length > 0 || moved) {
+      // Values go in calls whose arguments stay within half a function's: what a run writes
+      // between nested calls may pass Convex's bound on one call's arguments, never one value.
+      let first = true;
+      for (const batch of Run.#parts(values)) {
+        await this.ctx.runMutation(this.installation.component.protocol.flush, {
+          id,
+          flush: first
+            ? { rows, values: batch, stamp, effects, counters }
+            : { rows: [], values: batch, stamp, effects: [], counters },
+        });
+        first = false;
+      }
+    }
     this.#hold(counters);
+  }
+
+  /** `values` in runs that fit half a function's arguments; one run when there are none. */
+  static *#parts<Value extends { value: unknown }>(
+    this: void,
+    values: readonly Value[],
+  ): Generator<Value[]> {
+    let batch: Value[] = [];
+    let bytes = 0;
+    for (const value of values) {
+      const size = Value.measure({ value: value.value }).bytes;
+      if (batch.length > 0 && bytes + size > LIMITS.functionArgumentBytes / 2) {
+        yield batch;
+        batch = [];
+        bytes = 0;
+      }
+      batch.push(value);
+      bytes += size;
+    }
+    yield batch;
   }
 
   /** From here on the join holds what the run wrote up to `counters`. */
@@ -258,7 +297,7 @@ export class Run {
           return out;
         },
         values: async (heads) => {
-          const out = [];
+          const out: unknown[] = [];
           for (const batch of Run.#batches(heads))
             out.push(
               ...(await this.ctx.runQuery(component.protocol.values, {
@@ -266,7 +305,7 @@ export class Run {
                 ids: batch.map((head) => head.id),
               })),
             );
-          return out;
+          return await Promise.all(heads.map((head, at) => this.#value(head, out[at])));
         },
       },
       counters,
@@ -275,6 +314,16 @@ export class Run {
     this.uploads.hold(counters.uploads);
     this.revisions.hold(counters);
     this.#held = counters;
+  }
+
+  /** The value a join holds under `head`: `held` itself, or its edit applied to the field's `B`. */
+  async #value(head: Head, held: unknown): Promise<unknown> {
+    const delta = head.edit === true ? Deltas.decode(held) : undefined;
+    if (delta === undefined) return held;
+    const base = await this.source.based(head.table, head.rowId, head.field);
+    if (base === undefined)
+      throw hostedError("EMBEDDED_INVARIANT", "A join's edit names a field with no B.");
+    return Deltas.apply(Heads.value(base.base), delta);
   }
 
   /** `heads` in runs whose values fit half a function's result, each run holding at least one. */

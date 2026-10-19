@@ -85,6 +85,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           }>;
           heads: Array<{
             bytes: number;
+            edit?: true;
             field: string;
             id: string;
             order: number;
@@ -133,6 +134,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             stamp: number;
             values: Array<{
+              edit?: true;
               field: string;
               order: number;
               rowId: string;
@@ -158,6 +160,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         { id: string; rows: Array<{ rowId: string; table: string }> },
         Array<{
           bytes: number;
+          edit?: true;
           field: string;
           id: string;
           order: number;

@@ -283,9 +283,7 @@ export const enqueue = mutation({
     if (answered !== undefined) return await follow(answered);
     const base = new Base(ctx.db, await secret);
     const hex = new Writer(writer).hex;
-    const insertions = new Insertions(ctx.db);
-    for (const { table, id, ordinal, lineage } of args.inserted)
-      await insertions.insert({ table, id, ordinal }, replicas.record.counter, args.root, lineage);
+    await new Insertions(ctx.db).insert(args.inserted, replicas.record.counter, args.root);
     // A field the run's insert starts, or one its read found no head of, starts empty at seq 0.
     const fields = new Writes(ctx.db);
     const writes: Written[] = [];

@@ -62,13 +62,18 @@ export const joinRowValidator = v.object({
 });
 export type JoinRow = Infer<typeof joinRowValidator>;
 
-/** The value the run wrote last to one collaborative field of a row. */
+/**
+ * The value the run wrote last to one collaborative field of a row: whole, or, when `edit`, as
+ * the edit of the field's `B` that makes it (`server/delta.ts`), which every run of the join reads
+ * alike.
+ */
 export const joinValueValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   order: v.number(),
   value: v.any(),
+  edit: v.optional(v.literal(true)),
 });
 export type JoinValue = Omit<Infer<typeof joinValueValidator>, "value"> & { value: unknown };
 
@@ -85,6 +90,7 @@ export const joinHeadValidator = v.object({
   order: v.number(),
   stamp: v.number(),
   bytes: v.number(),
+  edit: v.optional(v.literal(true)),
 });
 export type JoinHead = Infer<typeof joinHeadValidator>;
 
@@ -256,8 +262,8 @@ export class Joins {
   }
 
   static #head(this: void, head: Doc<"joinValues">): JoinHead {
-    const { _id, table, rowId, field, order, stamp, bytes } = head;
-    return { id: _id, table, rowId, field, order, stamp, bytes };
+    const { _id, table, rowId, field, order, stamp, bytes, edit } = head;
+    return { id: _id, table, rowId, field, order, stamp, bytes, ...(edit ? { edit } : {}) };
   }
 
   /** Opens a join, with its replay's bases and checkpoints when it joins a device's record. */
@@ -308,7 +314,7 @@ export class Joins {
     }
     const encoder = new TextEncoder();
     const { stamp } = flush;
-    for (const { table, rowId, field, order, value } of flush.values) {
+    for (const { table, rowId, field, order, value, edit } of flush.values) {
       const json = encoder.encode(JSON.stringify(convexToJson(value)));
       const head = await db
         .query("joinValues")
@@ -326,6 +332,7 @@ export class Joins {
           order,
           stamp,
           bytes: json.length,
+          ...(edit ? { edit } : {}),
         });
       else {
         id = head._id;
@@ -333,7 +340,12 @@ export class Joins {
           .query("joinParts")
           .withIndex("by_join_and_value", (q) => q.eq("join", join).eq("value", id)))
           await db.delete(part._id);
-        await db.patch(id, { order: Math.min(order, head.order), stamp, bytes: json.length });
+        await db.patch(id, {
+          order: Math.min(order, head.order),
+          stamp,
+          bytes: json.length,
+          edit,
+        });
       }
       // A part may end inside a code point, which the stream carries into the next part.
       const decoder = new TextDecoder();

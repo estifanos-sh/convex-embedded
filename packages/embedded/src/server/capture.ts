@@ -63,7 +63,9 @@ export class Capture implements HostedWriter {
   /**
    * Rows read in this transaction, by table and id. One replay reads the same row for its
    * witness, its handler, its merge write, and its change set; each read is a database round
-   * trip, so a row is read once and dropped when this capture writes it.
+   * trip and counts against the transaction's reads, so a row is read once and kept as this
+   * capture's patch, replace or delete leaves it; an insert's row, whose `_creationTime` only
+   * Convex knows, is read again.
    */
   private readonly rows = new Map<string, GenericDocument | null>();
   /** What a captured query's reads depend on, for the pages that hold it. */
@@ -176,9 +178,22 @@ export class Capture implements HostedWriter {
     this.ledger.track(table, id, true);
     const plain = this.plainValue(table, value);
     const current = await this.row(table, id);
-    bounded({ ...current, ...plain }, id.length);
+    const patched: GenericDocument = { ...current };
+    for (const [field, held] of Object.entries(plain))
+      if (held === undefined) delete patched[field];
+      else patched[field] = held;
+    bounded(patched, id.length);
     await this.writer().patch(table, id, plain);
-    this.rows.delete(memberKey(table, id));
+    this.#wrote(table, id, current === null ? undefined : patched);
+  }
+
+  /**
+   * Keeps the row a write left, as Convex now holds it, so no later read of this transaction (the
+   * fan's, the settlement's) reads it again; a row whose stored form is unknown is read again.
+   */
+  #wrote(table: string, id: string, row: GenericDocument | null | undefined): void {
+    if (row === undefined) this.rows.delete(memberKey(table, id));
+    else this.rows.set(memberKey(table, id), row);
   }
 
   async replace(
@@ -198,14 +213,20 @@ export class Capture implements HostedWriter {
     }
     bounded(next, id.length);
     await this.writer().replace(table, id, next);
-    this.rows.delete(memberKey(table, id));
+    this.#wrote(
+      table,
+      id,
+      current === null
+        ? undefined
+        : { ...next, _id: current._id, _creationTime: current._creationTime },
+    );
   }
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
     const [table, id] = maybeId === undefined ? this.located(tableOrId) : [tableOrId, maybeId];
     this.ledger.track(table, id, true);
     await this.writer().delete(table, id);
-    this.rows.delete(memberKey(table, id));
+    this.#wrote(table, id, null);
   }
 
   /** The page `read` answers, or the one an earlier run of the query read for the same ask. */

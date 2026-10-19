@@ -136,73 +136,72 @@ export class Insertions extends Lineage {
   }
 
   /**
-   * File the row a replay's insert made under the id its replica minted, once. That id must be one
-   * minted for the row's table and name no other row: each `(table, lineage)` and each
+   * File the rows a record's replay inserted, each under the id its replica minted: each id must be
+   * one minted for its row's table and name no other row. Each `(table, lineage)` and each
    * `(table, prefix, counter)` names one row, and each prefix belongs to `owner`, the root of the
-   * replica that first inserted under it.
+   * replica that first inserted under it. A lineage id is its table, prefix and counter, so the
+   * `mints` page of its counter alone says whether a row holds it; a row the replay inserted is new
+   * to this transaction, so no filing names it yet. Each page and prefix the rows share is read and
+   * written once.
    */
   async insert(
-    row: { table: string; id: string; ordinal: number },
+    rows: readonly { table: string; id: string; ordinal: number; lineage: string }[],
     counter: number,
     owner: string,
-    lineage: string,
   ): Promise<void> {
-    const parts = minted(lineage);
-    if (parts?.table !== row.table)
-      throw claimRefused(
-        `A replay's insert into ${row.table} claims ${lineage}, no id minted for it.`,
-      );
-    const [existing, claimed] = await Promise.all([
-      this.db
-        .query("insertions")
-        .withIndex("by_table_and_rowid", (q) => q.eq("table", row.table).eq("rowId", row.id))
-        .unique(),
-      this.db
-        .query("insertions")
-        .withIndex("by_table_and_lineage", (q) => q.eq("table", row.table).eq("lineage", lineage))
-        .unique(),
-    ]);
-    if (claimed !== null && claimed.rowId !== row.id)
-      throw claimRefused(`A replay claims ${lineage}, which already names another row.`);
-    if (existing !== null) {
-      if (existing.lineage === lineage) return;
-      throw claimRefused(`A replay claims another lineage for ${row.table} ${row.id}.`);
+    const pages = new Map<
+      string,
+      { table: string; prefix: string; page: number; entries: { counter: number; rowId: string }[] }
+    >();
+    const randoms = new Set<string>();
+    for (const row of rows) {
+      const parts = minted(row.lineage);
+      if (parts?.table !== row.table)
+        throw claimRefused(
+          `A replay's insert into ${row.table} claims ${row.lineage}, no id minted for it.`,
+        );
+      randoms.add(parts.random);
+      const page = Math.floor(parts.counter / MINT_PAGE);
+      const key = `${row.table}\u0000${parts.prefix}\u0000${page}`;
+      const held = pages.get(key) ?? { table: row.table, prefix: parts.prefix, page, entries: [] };
+      held.entries.push({ counter: parts.counter, rowId: row.id });
+      pages.set(key, held);
     }
-    const page = Math.floor(parts.counter / MINT_PAGE);
-    const [binding, held] = await Promise.all([
-      this.db
-        .query("minters")
-        .withIndex("by_prefix", (q) => q.eq("prefix", parts.random))
-        .unique(),
-      this.db
-        .query("mints")
-        .withIndex("by_table_and_prefix_and_page", (q) =>
-          q.eq("table", row.table).eq("prefix", parts.prefix).eq("page", page),
-        )
-        .unique(),
-    ]);
-    if (binding !== null && binding.owner !== owner)
-      throw claimRefused(`A replay claims ${lineage}, minted by another replica.`);
-    if (held?.rows.some((entry) => entry.counter === parts.counter) === true)
-      throw claimRefused(`A replay claims ${lineage}, whose counter names another row.`);
-    if (binding === null) await this.db.insert("minters", { prefix: parts.random, owner });
-    const entry = { counter: parts.counter, rowId: row.id };
-    if (held === null)
-      await this.db.insert("mints", {
-        table: row.table,
-        prefix: parts.prefix,
-        page,
-        rows: [entry],
-      });
-    else await this.db.patch("mints", held._id, { rows: [...held.rows, entry] });
-    await this.db.insert("insertions", {
-      table: row.table,
-      rowId: row.id,
-      owner,
-      counter,
-      ordinal: row.ordinal,
-      lineage,
-    });
-    await new Rendered(this.db).mint(row.table, row.id, lineage);
+    await Promise.all(
+      [...randoms].map(async (random) => {
+        const binding = await this.db
+          .query("minters")
+          .withIndex("by_prefix", (q) => q.eq("prefix", random))
+          .unique();
+        if (binding === null) await this.db.insert("minters", { prefix: random, owner });
+        else if (binding.owner !== owner)
+          throw claimRefused(`A replay claims an id under ${random}, minted by another replica.`);
+      }),
+    );
+    await Promise.all(
+      [...pages.values()].map(async ({ table, prefix, page, entries }) => {
+        const held = await this.db
+          .query("mints")
+          .withIndex("by_table_and_prefix_and_page", (q) =>
+            q.eq("table", table).eq("prefix", prefix).eq("page", page),
+          )
+          .unique();
+        const taken = new Set(held?.rows.map((entry) => entry.counter));
+        for (const entry of entries) {
+          if (taken.has(entry.counter))
+            throw claimRefused(
+              `A replay claims ${prefix}${entry.counter.toString(16).padStart(16, "0")}, whose counter names another row.`,
+            );
+          taken.add(entry.counter);
+        }
+        if (held === null) await this.db.insert("mints", { table, prefix, page, rows: entries });
+        else await this.db.patch("mints", held._id, { rows: [...held.rows, ...entries] });
+      }),
+    );
+    const rendered = new Rendered(this.db);
+    for (const { table, id, ordinal, lineage } of rows) {
+      await this.db.insert("insertions", { table, rowId: id, owner, counter, ordinal, lineage });
+      await rendered.mint(table, id, lineage);
+    }
   }
 }
