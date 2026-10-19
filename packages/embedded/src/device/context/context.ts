@@ -1,11 +1,11 @@
 import { ConvexError } from "convex/values";
 import type { Kind, Registered, Registry } from "../registry";
-import { Value } from "../../runtime/value";
 import { Database, Writer } from "./database";
 import { Disclosing } from "./disclosing";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { Storage, StorageWriter } from "./storage";
+import { decodeValue } from "./values";
 
 type Visibility = "public" | "internal";
 
@@ -22,8 +22,8 @@ async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
   try {
     return await port.effect(Effect.call, argument);
   } catch (error) {
-    if (error instanceof Error && "data" in error)
-      throw new ConvexError(Value.convex(Value.json(error.data)));
+    const data = error instanceof Error && "data" in error ? decodeValue(error.data) : undefined;
+    if (data !== undefined) throw new ConvexError(data);
     throw error;
   }
 }

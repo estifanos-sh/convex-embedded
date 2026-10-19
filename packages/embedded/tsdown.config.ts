@@ -162,14 +162,21 @@ const bunAddon = defineConfig({
 
 /**
  * The device shim and the embedded component's `rev` module, each a self-contained module the
- * packer bundles into a pack (`src/bundler/packer.ts`). They are built apart so no chunk they share
- * lands beside the package's own, and `convex` stays an import the packer resolves as it does the
- * application's.
+ * packer bundles into a pack (`src/bundler/packer.ts`), and `convex` an import the packer resolves
+ * as it does the application's. Each is its own build, so no chunk is shared: an imported chunk
+ * evaluates before its importer's first module, which for the shim is `src/device/installed.ts`.
  */
 const device = defineConfig({
   clean: ["dist/device/*.mjs"],
   dts: false,
-  entry: { "device/root": "src/device/root.ts", "device/rev": "src/component/local.ts" },
+  entry: { "device/root": "src/device/root.ts" },
+  format: "esm",
+});
+
+const rev = defineConfig({
+  clean: false,
+  dts: false,
+  entry: { "device/rev": "src/component/local.ts" },
   format: "esm",
 });
 
@@ -195,4 +202,4 @@ const config = defineConfig({
   target: "node20.19",
 });
 
-export default defineConfig([main, types, bunAddon, config, metro, device]);
+export default defineConfig([main, types, bunAddon, config, metro, device, rev]);
