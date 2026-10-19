@@ -742,12 +742,10 @@ const JNI_SYMBOLS = [
   "wireContractId",
   "open",
   "delete",
+  "post",
   "frame",
-  "exportFile",
   "transferChunk",
   "transferAppend",
-  "fileImport",
-  "fileFill",
   "close",
 ].map((name) => `Java_dev_convex_embedded_mobile_Native_${name}`);
 // The C the Android module's row builder (`android/CMakeLists.txt`) links against.

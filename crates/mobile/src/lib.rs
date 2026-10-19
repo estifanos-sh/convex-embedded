@@ -80,16 +80,6 @@ pub(crate) fn export_file(handle: u64, op: u32, size: u64, path: &str) -> Bridge
     host::read(handle)?.export(op, size, path)
 }
 
-#[cfg(any(target_os = "android", feature = "abi"))]
-pub(crate) fn file_chunks(
-    handle: u64,
-    op: u32,
-    size: u64,
-    visit: &mut dyn FnMut(&[u8]),
-) -> BridgeResult<bool> {
-    host::read(handle)?.chunks(op, size, visit)
-}
-
 pub(crate) fn transfer_chunk(
     handle: u64,
     op: u32,

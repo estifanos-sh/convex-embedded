@@ -8,15 +8,15 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use jni::{
     errors::JniError,
     jni_sig, jni_str,
-    objects::{JByteArray, JByteBuffer, JClass, JString, JValue},
+    objects::{JByteBuffer, JClass, JObject, JString, JValue},
     refs::Reference as _,
     strings::JNIString,
-    sys::{jboolean, jbyte, jint, jlong, jobject, jstring},
+    sys::{jboolean, jint, jlong, jobject, jstring},
     Env, EnvUnowned, Outcome,
 };
 
 use crate::{
-    close_handle, delete_path, export_file, file_chunks, frame, open_path, transfer_append,
+    close_handle, delete_path, frame, host::Answer, open_path, post_bytes, transfer_append,
     transfer_chunk, BridgeError,
 };
 
@@ -82,7 +82,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
 }
 
 /// The bytes of the direct buffer `buffer`, its first `len` when given, else all it holds, read
-/// in place where the module's buffer holds them.
+/// in place where the buffer holds them.
 fn direct_bytes<'buffer>(
     env: &Env<'_>,
     buffer: &'buffer JByteBuffer<'_>,
@@ -103,21 +103,51 @@ fn direct_bytes<'buffer>(
         return Ok(&[]);
     }
     // SAFETY: the JVM answered `address` as the start of a direct buffer of `capacity` bytes,
-    // which the module keeps alive for this synchronous call, and `len` is within it.
+    // which the caller keeps alive for this synchronous call, and `len` is within it.
     Ok(unsafe { std::slice::from_raw_parts(address, len) })
 }
 
-/// `bytes` as the JVM's signed bytes, the same bits.
-fn signed(bytes: &[u8]) -> &[jbyte] {
-    // SAFETY: `u8` and `jbyte` (`i8`) have one size and alignment, and every bit pattern is valid
-    // in both.
-    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
-}
-
-/// The JVM's signed bytes `bytes` as unsigned ones, the same bits.
-fn unsigned(bytes: &[jbyte]) -> &[u8] {
-    // SAFETY: as `signed`.
-    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast(), bytes.len()) }
+/// Posts the encoded call in the first `len` bytes of the direct buffer `request` to the core's
+/// thread and returns at once. The core thread calls `settle.settle(reply)` exactly once with the
+/// reply in a direct buffer the JVM owns.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_post<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+    request: JByteBuffer<'local>,
+    len: jint,
+    settle: JObject<'local>,
+) {
+    bridge(&mut env, "post", &mut |env| {
+        let len = usize::try_from(len)
+            .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
+        let bytes = direct_bytes(env, &request, Some(len)).map_err(|error| error.marker())?;
+        let vm = env
+            .get_java_vm()
+            .map_err(|error| BridgeError::Host(format!("no JVM: {error}")).marker())?;
+        let settle = env
+            .new_global_ref(&settle)
+            .map_err(|error| BridgeError::Host(format!("no settle reference: {error}")).marker())?;
+        post_bytes(
+            store(handle),
+            bytes,
+            Answer::new(Box::new(move |reply| {
+                vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                    let buffer = direct(env, &reply)?;
+                    env.call_method(
+                        &settle,
+                        jni_str!("settle"),
+                        jni_sig!("(Ljava/nio/ByteBuffer;)V"),
+                        &[JValue::Object(&buffer)],
+                    )?;
+                    Ok(())
+                })
+                .ok();
+            })),
+        );
+        Ok(())
+    });
 }
 
 /// Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
@@ -143,8 +173,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_frame<'local>(
     })
 }
 
-/// `bytes` in a direct `ByteBuffer` the JVM owns, which the module hands to JavaScript as an
-/// `ArrayBuffer` over the same memory: the reply's one copy on its way out.
+/// `bytes` in a direct `ByteBuffer` the JVM owns: the reply's one copy on its way out.
 fn direct<'local>(env: &mut Env<'local>, bytes: &[u8]) -> jni::errors::Result<JByteBuffer<'local>> {
     let len =
         i32::try_from(bytes.len()).map_err(|_| jni::errors::Error::JniCall(JniError::NoMemory))?;
@@ -178,28 +207,6 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete<'local>(
         })();
         deleted.map_err(|error| error.marker())
     });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    op: jint,
-    size: jlong,
-    path: JString<'local>,
-) -> jboolean {
-    bridge(&mut env, "export", &mut |env| {
-        let exported = (|| {
-            let op = transfer_op(op)?;
-            let size = u64::try_from(size)
-                .map_err(|_| BridgeError::Protocol(format!("{size} is no file size")))?;
-            let path = java_string(env, &path, "path")?
-                .ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))?;
-            export_file(store(handle), op, size, &path)
-        })();
-        exported.map_err(|error| error.marker())
-    })
 }
 
 /// The `index`th chunk of what the POST `op` sends, in a direct buffer the JVM owns
@@ -246,7 +253,7 @@ fn refill<'local>(
     }
     let address = env.get_direct_buffer_address(reuse)?;
     // SAFETY: `reuse` is a direct buffer of at least `bytes.len()` bytes at `address`, which the
-    // module hands back only between the reads of the chunks it holds.
+    // caller hands back only between the reads of the chunks it holds.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len()) };
     let len =
         i32::try_from(bytes.len()).map_err(|_| jni::errors::Error::JniCall(JniError::NoMemory))?;
@@ -265,54 +272,8 @@ fn refill<'local>(
     Ok(reuse.as_raw())
 }
 
-/// Reads the `size` bytes the transfer `op` reads into `target`, which holds exactly
-/// that many, a chunk at a time with no copy between: whether they were
-/// all there, a file deleted between two chunks reading as absent.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    op: jint,
-    size: jlong,
-    target: JByteArray<'local>,
-) -> jboolean {
-    bridge(&mut env, "file fill", &mut |env| {
-        let (op, size) = (|| {
-            let op = transfer_op(op)?;
-            let size = u64::try_from(size)
-                .map_err(|_| BridgeError::Protocol(format!("{size} is no file size")))?;
-            let held = target
-                .len(env)
-                .map_err(|error| BridgeError::Protocol(format!("no target array: {error}")))?;
-            if held as u64 != size {
-                return Err(BridgeError::Protocol(format!(
-                    "a {held}-byte array cannot hold {size} bytes"
-                )));
-            }
-            Ok((op, size))
-        })()
-        .map_err(|error| error.marker())?;
-        let mut at = 0usize;
-        let mut written = Ok(());
-        let whole = file_chunks(store(handle), op, size, &mut |chunk| {
-            if written.is_err() {
-                return;
-            }
-            written = jni::sys::jsize::try_from(at)
-                .map_err(|_| jni::errors::Error::JniCall(JniError::InvalidArguments))
-                .and_then(|start| target.set_region(env, start, signed(chunk)));
-            at += chunk.len();
-        })
-        .map_err(|error| error.marker())?;
-        written
-            .map_err(|error| BridgeError::Host(format!("file fill failed: {error}")).marker())?;
-        Ok(whole)
-    })
-}
-
 /// Appends the first `len` bytes of the direct buffer `piece`, one piece a download received, to
-/// the stage the read `op` fills; the module refills the same buffer for the next.
+/// the stage the read `op` fills; the caller refills the same buffer for the next.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'local>(
     mut env: EnvUnowned<'local>,
@@ -328,49 +289,6 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'lo
             .map_err(|_| BridgeError::Protocol(format!("{len} is no length")).marker())?;
         let piece = direct_bytes(env, &piece, Some(len)).map_err(|error| error.marker())?;
         transfer_append(store(handle), op, piece).map_err(|error| error.marker())
-    });
-}
-
-/// Appends the `size` bytes at `offset` of `data`, the array React Native's blob module holds a
-/// Blob's bytes in, to the stage the transfer `op` fills, in pieces of `chunk` bytes, each read once out of
-/// the array into one buffer the pieces share.
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileImport<'local>(
-    mut env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    handle: jlong,
-    op: jint,
-    data: JByteArray<'local>,
-    offset: jint,
-    size: jint,
-    chunk: jint,
-) {
-    bridge(&mut env, "file import", &mut |env| {
-        let imported = (|| -> Result<(), BridgeError> {
-            let op = transfer_op(op)?;
-            let invalid = |what: &str| BridgeError::Protocol(format!("{what} is out of range"));
-            let offset = usize::try_from(offset).map_err(|_| invalid("offset"))?;
-            let size = usize::try_from(size).map_err(|_| invalid("size"))?;
-            let chunk = usize::try_from(chunk)
-                .ok()
-                .filter(|chunk| *chunk > 0)
-                .ok_or_else(|| invalid("chunk"))?;
-            let mut piece: Vec<jbyte> = vec![0; chunk.min(size)];
-            let mut at = 0;
-            while at < size {
-                let len = chunk.min(size - at);
-                let start =
-                    jni::sys::jsize::try_from(offset + at).map_err(|_| invalid("offset"))?;
-                data.get_region(env, start, &mut piece[..len])
-                    .map_err(|error| {
-                        BridgeError::Protocol(format!("the Blob's bytes are not held: {error}"))
-                    })?;
-                transfer_append(store(handle), op, unsigned(&piece[..len]))?;
-                at += len;
-            }
-            Ok(())
-        })();
-        imported.map_err(|error| error.marker())
     });
 }
 

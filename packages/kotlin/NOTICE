@@ -1,0 +1,5 @@
+`ConvexClient.kt`, `errors.kt`, `jsonhelpers.kt` and `testing/FakeFfiClient.kt` under
+`src/main/kotlin/dev/convex/android` are the Convex Android SDK's
+(https://github.com/get-convex/convex-mobile, `android/convexmobile`), Apache License 2.0, kept
+as the SDK writes them except where the module's README-less additions say otherwise: `ConvexClient`
+gains `flush` and `close`.

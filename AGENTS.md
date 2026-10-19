@@ -41,6 +41,9 @@ it; never work around the check.
   (`component/sequenced` the sequencer); `src/sequence` the engine's TypeScript port; `src/schema`,
   `src/lib`, `src/contract` (declarations the contracts digest), `src/devtools`. `bench/` holds
   the bench (`bench/SPEC.md`). Package entrypoints are `src/*.ts`.
+- `packages/kotlin`: the Android library (Gradle), the Convex Android SDK's API over the core
+  through JNI (`crates/mobile/src/jni.rs`); `src/main/kotlin/dev/convex/embedded/wire` holds the
+  generated wire types.
 - `crates/`: `value` (the binary codec and Convex `Value`), `lsm` (the storage engine), `storage`
   (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
@@ -54,7 +57,8 @@ it; never work around the check.
   laws, tracked and unpublished.
 - Generated, never hand-edited; `node scripts/generate.ts` writes them all: every `_generated/`
   directory; in `packages/embedded/src`, `contract/generated.ts`, `lib/limits.ts`,
-  `lib/domain.ts` and `storage/call.ts`; `crates/value/src/limits.rs`,
+  `lib/domain.ts` and `storage/call.ts`; `packages/kotlin/src/main/kotlin/dev/convex/embedded/wire/Wire.kt`,
+  `Limits.kt` and `Contract.kt`; `crates/value/src/limits.rs`,
   `crates/value/src/domain.rs`, `crates/binding/src/call.rs`,
   `crates/storage/src/keyspace/records.txt`, `crates/mobile/include/convex_embedded_mobile.h`;
   each application's `embedded.generated.ts` and
