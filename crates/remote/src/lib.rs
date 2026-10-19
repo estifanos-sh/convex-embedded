@@ -25,7 +25,6 @@ pub mod sync;
 mod tick;
 pub mod upload;
 
-pub use codec::Number;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
 pub use driver::clock::{Cause, Wake};
 pub use driver::{
@@ -34,7 +33,7 @@ pub use driver::{
 };
 pub use error::{RemoteError, RemoteExit};
 pub use push::RuntimeWireIdentity;
-pub use store::{Erased, RemoteStore, StoreJob, StoreJobs, StoreRun};
+pub use store::StoreJobs;
 pub use sync::AuthenticationToken;
 pub use tick::{
     ChangedRow, QueryRefusal, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,

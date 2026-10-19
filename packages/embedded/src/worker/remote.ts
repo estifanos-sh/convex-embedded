@@ -96,11 +96,11 @@ export class WorkerRemote {
   private localStop?: () => void;
   private partitionStop?: () => void;
   /**
-   * Aborts the downloads in flight when the socket goes: a transfer ends by its answer or that
+   * The downloads in flight, which the core cancels: a transfer ends by its answer or that
    * event, never by how long it takes, so a large file on a slow link still lands. An upload is
    * never aborted: its answer settles its upload whichever client is running then.
    */
-  private downloads = new AbortController();
+  private readonly downloads = new Map<number, AbortController>();
   /** Starts that failed in a row, which the status reads. */
   private failed = 0;
   /** The core's number for the token provider of the page the session takes its tokens from. */
@@ -386,6 +386,8 @@ export class WorkerRemote {
     },
     upload: (args) => this.upload(args),
     download: (args) => this.download(args),
+    cancel: ({ op }) =>
+      this.downloads.get(op)?.abort(new EmbeddedError("EMBEDDED_REPLICATION", "download canceled")),
   };
 
   /** The driver's number for the socket held, if one is. */
@@ -451,8 +453,6 @@ export class WorkerRemote {
   private gone(socket: Line, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
-    this.downloads.abort(error);
-    this.downloads = new AbortController();
     this.socket = { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);
     if (previous.kind === "open") this.emit("offline");
@@ -491,7 +491,13 @@ export class WorkerRemote {
   }
 
   private async download(download: Incoming): Promise<number> {
-    return await this.transfer.download(this.host.store.transfer, download, this.downloads.signal);
+    const abort = new AbortController();
+    this.downloads.set(download.op, abort);
+    try {
+      return await this.transfer.download(this.host.store.transfer, download, abort.signal);
+    } finally {
+      this.downloads.delete(download.op);
+    }
   }
 
   private get open(): boolean {

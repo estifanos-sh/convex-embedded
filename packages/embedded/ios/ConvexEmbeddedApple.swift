@@ -302,9 +302,8 @@ final class Store {
     return (answer.status, String(decoding: answer.body, as: UTF8.self))
   }
 
-  /// GETs `url` and appends its body to the stage the read `op` fills in pieces of exactly
-  /// `chunk` bytes, the last one shorter, answering the response's status; a failure's body is
-  /// not appended.
+  /// GETs `url` and appends its body to the stage the read `op` fills in the pieces it receives,
+  /// answering the response's status; a failure's body is not appended.
   func download(_ url: String, op: Int, chunk: Int) throws -> Int {
     let handle = try openHandle()
     guard let target = URL(string: url), let op = UInt32(exactly: op) else {
@@ -312,7 +311,7 @@ final class Store {
     }
     var request = URLRequest(url: target)
     request.timeoutInterval = unbounded
-    return try transfers.run(request, piece: max(chunk, 1), sink: { piece in
+    return try transfers.run(request, sink: { piece in
       try piece.withUnsafeBytes { try Self.transfer(handle, op: op, piece: $0) }
     }).status
   }
@@ -663,10 +662,9 @@ final class Transfers {
   func run(
     _ request: URLRequest,
     body: ((UInt32) throws -> Data?)? = nil,
-    piece: Int = 0,
     sink: ((Data) throws -> Void)? = nil
   ) throws -> (status: Int, body: Data) {
-    let transfer = Transfer(body: body, piece: piece, sink: sink)
+    let transfer = Transfer(body: body, sink: sink)
     let queue = OperationQueue()
     queue.maxConcurrentOperationCount = 1
     let session = URLSession(configuration: unboundedConfiguration(), delegate: transfer, delegateQueue: queue)
@@ -689,7 +687,7 @@ final class Transfers {
     return try transfer.wait()
   }
 
-  /// Cancels every download in flight: the socket they rode beside went, or the store closed.
+  /// Cancels every download in flight: the core abandoned its one transfer, or the store closed.
   func abortDownloads() {
     lock.lock()
     let tasks = Array(downloads.values)
@@ -699,21 +697,17 @@ final class Transfers {
 }
 
 /// One task's delegate: it hands URLSession a stream of the upload's chunks, sinks a download's
-/// bytes in pieces of exactly `piece` bytes (the last one shorter), and signals once the task
-/// ends.
+/// bytes as they arrive, and signals once the task ends.
 private final class Transfer: NSObject, URLSessionDataDelegate {
   private let body: ((UInt32) throws -> Data?)?
-  private let piece: Int
   private let sink: ((Data) throws -> Void)?
-  private var pending = Data()
   private let done = DispatchSemaphore(value: 0)
   private var status = 0
   private var received = Data()
   private var failure: Error?
 
-  init(body: ((UInt32) throws -> Data?)?, piece: Int, sink: ((Data) throws -> Void)?) {
+  init(body: ((UInt32) throws -> Data?)?, sink: ((Data) throws -> Void)?) {
     self.body = body
-    self.piece = piece
     self.sink = sink
   }
 
@@ -759,20 +753,8 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
     guard let sink else { return received.append(data) }
     guard (200..<300).contains(status), failure == nil else { return }
-    pending.append(data)
     do {
-      // Each piece is sunk from where the last one ended; what is left is moved to the front
-      // once a callback, so every byte is copied a bounded number of times.
-      let start = pending.startIndex
-      var consumed = 0
-      while pending.count - consumed >= piece {
-        try sink(pending.subdata(in: start + consumed..<start + consumed + piece))
-        consumed += piece
-      }
-      if consumed > 0 {
-        pending.removeSubrange(start..<start + consumed)
-        consumed = 0
-      }
+      try sink(data)
     } catch {
       failure = error
       dataTask.cancel()
@@ -781,14 +763,6 @@ private final class Transfer: NSObject, URLSessionDataDelegate {
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
     if failure == nil, let error { failure = error }
-    if failure == nil, let sink, !pending.isEmpty, (200..<300).contains(status) {
-      do {
-        try sink(pending)
-      } catch {
-        failure = error
-      }
-    }
-    pending = Data()
     done.signal()
   }
 }

@@ -73,8 +73,8 @@ thread (sans-IO §2.7): a wait is a named state of an explicit `enum` its input 
 `.ast-grep/rules/no-core-async.yml` (`async`, `.await`), `crates/remote/clippy.toml`
 (`disallowed-types` and `disallowed-methods`: locks, `Condvar`, channels, `park`, `sleep`, thread
 spawning and `join`) and `deny.toml` (channel and executor crates), each **enforced**. The
-driver's `RemoteStore::run` is a direct call on that thread (`crates/device/src/direct.rs`),
-which crosses no channel and waits on no other thread.
+driver's store jobs are direct calls on that thread (`crates/remote/src/store.rs`),
+which cross no channel and waits on no other thread.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
 returns a registered thing to export — `replicated.query(def)`, `replicated.mutation(def)`. A

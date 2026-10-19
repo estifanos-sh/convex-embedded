@@ -46,7 +46,7 @@ export class Performer {
   private readonly answers = new Map<number, Answer>();
   private calls = 0;
   private ending: Ending | undefined;
-  private frames = new Set<(taken: boolean) => void>();
+  private frames = new Map<number, Array<(taken: boolean) => void>>();
   /**
    * Ends once every publication the host is still delivering has. The settlement of a call or a
    * commit waits behind it, as the core released it behind the publications of the watches it
@@ -115,7 +115,9 @@ export class Performer {
   frame(socket: number, text: string): Promise<boolean> {
     if (this.state.kind === "closed" || this.ending === undefined) return Promise.resolve(false);
     return new Promise((resolve) => {
-      this.frames.add(resolve);
+      const held = this.frames.get(socket);
+      if (held === undefined) this.frames.set(socket, [resolve]);
+      else held.push(resolve);
       this.inputs.give({ kind: "frame", socket, text });
     });
   }
@@ -179,11 +181,9 @@ export class Performer {
         void this.send(effect.socket, effect.message);
         return;
       case "taken": {
-        const taken = this.frames.values().next().value;
-        if (taken !== undefined) {
-          this.frames.delete(taken);
-          taken(true);
-        }
+        const held = this.frames.get(effect.socket);
+        held?.shift()?.(true);
+        if (held?.length === 0) this.frames.delete(effect.socket);
         return;
       }
       case "close":
@@ -197,6 +197,9 @@ export class Performer {
         return;
       case "download":
         void this.download(effect.op, effect.url, effect.chunk);
+        return;
+      case "cancel":
+        this.host.cancel(effect.op);
         return;
       case "identity":
         this.host.change(effect.provider, effect.authenticated);
@@ -299,7 +302,7 @@ export class Performer {
   private release(): void {
     this.ending = undefined;
     const frames = this.frames;
-    this.frames = new Set();
-    for (const taken of frames) taken(false);
+    this.frames = new Map();
+    for (const held of frames.values()) for (const taken of held) taken(false);
   }
 }

@@ -1,7 +1,7 @@
 use crate::{sync::Value, ConvexArgs};
 
 /// A wire number: JSON and JavaScript carry every number as a double.
-pub struct Number;
+pub(crate) struct Number;
 
 impl Number {
     /// The integer an `f64` holds exactly, or `None`: a fraction or a magnitude past `i64` is
@@ -11,7 +11,7 @@ impl Number {
         reason = "the value is finite, integral, and inside i64's range on the line above"
     )]
     #[must_use]
-    pub fn decode(value: f64) -> Option<i64> {
+    pub(crate) fn decode(value: f64) -> Option<i64> {
         const LIMIT: f64 = 9_223_372_036_854_775_808.0;
         (value.fract() == 0.0 && (-LIMIT..LIMIT).contains(&value)).then_some(value as i64)
     }
@@ -22,7 +22,7 @@ impl Number {
         reason = "ordinals, byte sizes, and milliseconds all sit far below 2^53"
     )]
     #[must_use]
-    pub fn encode(value: i64) -> f64 {
+    pub(crate) fn encode(value: i64) -> f64 {
         value as f64
     }
 }

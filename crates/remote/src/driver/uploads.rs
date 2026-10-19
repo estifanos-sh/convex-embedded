@@ -252,7 +252,7 @@ impl Uploads {
         &mut self,
         session: &mut Session,
         op: OpId,
-        posted: Posted,
+        posted: &Posted,
         reply: Result<RemoteUploadReply, String>,
     ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();

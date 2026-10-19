@@ -75,7 +75,7 @@ pub(crate) struct Runner {
     giving: Option<Settled<()>>,
     queued: VecDeque<Vec<u8>>,
     asking: Option<Settled<Option<Vec<u8>>>>,
-    frames: VecDeque<Once<bool>>,
+    frames: VecDeque<(u32, Once<bool>)>,
 }
 
 impl Runner {
@@ -211,7 +211,7 @@ impl Runner {
                     taken.send(false);
                 } else {
                     if self.core.reading() {
-                        self.frames.push_back(taken);
+                        self.frames.push_back((socket, taken));
                     } else {
                         taken.send(false);
                     }
@@ -291,7 +291,7 @@ impl Runner {
                 let effect = CoreEffect::decode(input)?;
                 if matches!(
                     effect,
-                    CoreEffect::Taken | CoreEffect::Settle { call: 0, .. }
+                    CoreEffect::Taken { .. } | CoreEffect::Settle { call: 0, .. }
                 ) {
                     omitted.push((start, reply.len() - input.rest().len()));
                 }
@@ -304,9 +304,13 @@ impl Runner {
                 let publish = effects.len() != omitted.len();
                 for effect in effects {
                     match effect {
-                        CoreEffect::Taken => {
-                            if let Some(taken) = self.frames.pop_front() {
-                                taken.send(true);
+                        CoreEffect::Taken { socket } => {
+                            if let Some(at) =
+                                self.frames.iter().position(|(held, _)| *held == socket)
+                            {
+                                if let Some((_, taken)) = self.frames.remove(at) {
+                                    taken.send(true);
+                                }
                             }
                         }
                         CoreEffect::Ended { .. } => self.frames.clear(),

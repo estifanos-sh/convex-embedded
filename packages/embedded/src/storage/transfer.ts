@@ -2,7 +2,7 @@ import { EmbeddedError } from "../lib/error";
 import { owned } from "./file";
 import type { TransferSurface } from "./types";
 
-/** What a download reads: its operation, the URL, and the stage's chunk size. */
+/** What a download reads: its operation, the URL, and the store's chunk unit. */
 export interface Incoming {
   op: number;
   url: string;
@@ -22,7 +22,7 @@ export interface Outgoing {
  * holds the file: an upload reads its POST's bytes a chunk a call, and a download appends the
  * response's pieces to its stage as they arrive, each by the operation the core issued. Each host
  * gives the one its platform can stream (`fetch` in the browser, `node:http` on Node and Bun, the
- * Expo module on mobile). The socket's loss ends a download (`signal`) but never an upload, whose
+ * Expo module on mobile). The core's cancel ends a download (`signal`) but never an upload, whose
  * answer the core keeps across its client's end (`docs/laws/files.md`, Upload).
  */
 export interface Transfer {
@@ -64,14 +64,13 @@ export async function gather(store: TransferSurface, upload: Outgoing): Promise<
 }
 
 /**
- * Appends the body of `response` to the stage the read `op` fills in appends of exactly `chunk` bytes but the last, so
- * no append holds more than a chunk in the store's memory however the platform's reader cuts the
- * body: a long piece is cut, and short ones gather in one chunk-sized buffer. Answers the status;
- * a failed response appends nothing.
+ * Appends the body of `response` to the stage the read `op` fills, each piece as the platform's
+ * reader gives it: the core cuts the stage's chunks. Answers the status; a failed response appends
+ * nothing.
  */
 export async function appendBody(
   store: TransferSurface,
-  { op, chunk }: Incoming,
+  { op }: Incoming,
   response: Response,
 ): Promise<number> {
   if (!response.ok || response.body === null) {
@@ -79,29 +78,12 @@ export async function appendBody(
     return response.status;
   }
   const reader = response.body.getReader();
-  const gathered = new Uint8Array(chunk);
-  let held = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      for (let at = 0; at < value.length;) {
-        if (held === 0 && value.length - at >= chunk) {
-          await store.append(op, value.subarray(at, at + chunk));
-          at += chunk;
-          continue;
-        }
-        const taken = Math.min(chunk - held, value.length - at);
-        gathered.set(value.subarray(at, at + taken), held);
-        held += taken;
-        at += taken;
-        if (held === chunk) {
-          await store.append(op, gathered);
-          held = 0;
-        }
-      }
+      await store.append(op, value);
     }
-    if (held > 0) await store.append(op, gathered.subarray(0, held));
     return response.status;
   } finally {
     reader.releaseLock();

@@ -14,7 +14,7 @@ use crate::{
     config::{RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
     push::ReplicaId,
-    store::RemoteStore,
+    store::Store,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
         ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
@@ -141,7 +141,7 @@ pub(crate) enum Received {
 /// settles into.
 pub(crate) struct Session {
     pub base: SyncClient,
-    pub store: Box<dyn RemoteStore + Send>,
+    pub store: Store,
     pub clock: value::Time,
     pub entropy: value::Entropy,
     pub config: RemoteConfig,
@@ -176,7 +176,7 @@ impl Session {
     #[must_use]
     pub(crate) fn new(
         config: RemoteConfig,
-        store: Box<dyn RemoteStore + Send>,
+        store: Store,
         entropy: value::Entropy,
         now: value::Time,
         ops: Operations,
@@ -229,6 +229,11 @@ impl Session {
     /// Whether a socket is open for the session's messages.
     pub(crate) const fn open(&self) -> bool {
         matches!(self.link, Link::Open { .. })
+    }
+
+    /// Whether a socket is open or being opened.
+    pub(crate) const fn linked(&self) -> bool {
+        matches!(self.link, Link::Open { .. } | Link::Connecting { .. })
     }
 
     /// Whether the link waits on the reconnect clock.
@@ -588,7 +593,7 @@ impl Session {
     pub(crate) fn identity_answered(
         &mut self,
         result: &FunctionResult,
-    ) -> RemoteResult<AcceptedIdentity> {
+    ) -> RemoteResult<(AcceptedIdentity, bool)> {
         let FunctionResult::Value(value) = result else {
             return Err(function_result_error(WIRE_ENDPOINT_PULL, result));
         };
@@ -604,8 +609,8 @@ impl Session {
             store.deployment().write(&deployment)?;
             Ok(store.identity().write(&key, identity.as_ref())?)
         })?;
-        self.store.bind(accepted.identity_key.clone());
-        Ok(accepted)
+        let moved = self.store.bind(&accepted.identity_key);
+        Ok((accepted, moved))
     }
 }
 

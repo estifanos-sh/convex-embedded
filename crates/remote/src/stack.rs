@@ -1,5 +1,5 @@
-/// The stack of every thread the browser module runs Rust on: the owner worker's, which
-/// `crates/node/build.rs` links (`-zstack-size`), and the replication driver's performer's.
+/// The stack of the browser module's owner worker, which `crates/node/build.rs` links
+/// (`-zstack-size`).
 ///
 /// Sized off the linked module's call graph and each function's shadow-stack frame. The deepest
 /// direct chain is a settlement write under `store_call`, about 95 KiB; a `dyn` call adds at most

@@ -110,8 +110,8 @@ export class StoreHandle {
   }
 
   /**
-   * Appends the body `url` answers to the stage the read `op` fills in pieces of exactly `chunk`
-   * bytes, the last one shorter, as it arrives; answers the status.
+   * Appends the body `url` answers to the stage the read `op` fills in the pieces it
+   * receives; answers the status.
    */
   download(url: string, op: number, chunk: number): Promise<number> {
     return this.native.download(this.id, url, op, chunk);

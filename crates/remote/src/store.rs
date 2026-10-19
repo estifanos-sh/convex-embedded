@@ -1,4 +1,5 @@
-use std::any::Any;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use storage::{EmbeddedStore, StorageError};
 
@@ -15,38 +16,15 @@ pub struct StoreJobs {
     pub writes: usize,
 }
 
-/// What a store job answers, as the one type every job's result crosses as.
-pub type Erased = Box<dyn Any + Send>;
-
-/// A store job's run: whether it succeeded, which the host's write count reads, and its erased
-/// result.
-pub type StoreRun = Box<dyn FnOnce(&EmbeddedStore) -> (bool, Result<Erased, StorageError>) + Send>;
-
-/// One store operation, typed by this crate and run by the host wherever its store lives.
-pub struct StoreJob {
-    /// Whether a successful run is a durable mutator the host's write count reports.
-    pub write: bool,
-    pub run: StoreRun,
-}
-
-/// The port a host serves the driver's store traffic through. Every typed operation crosses it
-/// as one [`StoreJob`], so an adapter only decides where the job runs.
-pub trait RemoteStore {
-    fn jobs(&self) -> StoreJobs;
-
-    /// Runs the job synchronously on the core's owning thread. A session authenticates as one
-    /// identity, so a port runs a job only while the store stands in the partition the session is
-    /// bound to: the one it found on its first job, or the one [`Self::bind`] names.
-    fn run(&self, job: StoreJob) -> Result<Erased, StorageError>;
-
-    /// Binds the session to `partition`, the one its identity negotiation moved the store to.
-    fn bind(&self, partition: String);
-
-    /// Runs a POST's answer synchronously on the core's owning thread wherever the store stands,
-    /// binding the session to nothing: the job writes only the upload its claim names, in the
-    /// partition that claim was taken in, so no move it spans can carry it into another
-    /// identity's data (docs/laws/identity.md).
-    fn receipt(&self, job: StoreJob) -> Result<Erased, StorageError>;
+/// The store as the driver sees it on the core's thread: every job runs where it is asked for,
+/// inline, since the core feeds the driver only while no run holds the store's gate. A session
+/// authenticates as one identity, so a job runs only while the store stands in the partition the
+/// session is bound to: the one it found on its first job, or the one [`Self::bind`] names.
+pub(crate) struct Store {
+    held: Arc<EmbeddedStore>,
+    jobs: Cell<usize>,
+    writes: Cell<usize>,
+    partition: RefCell<Option<String>>,
 }
 
 #[cold]
@@ -55,98 +33,119 @@ fn terminated() -> StorageError {
     StorageError::Unsatisfiable("store job did not run: the store ended".to_owned())
 }
 
-type Work = Box<dyn FnOnce(&EmbeddedStore) -> (bool, Erased) + Send>;
-
-fn erase<T, E, F>(work: F) -> Work
-where
-    T: Send + 'static,
-    E: Send + 'static,
-    F: FnOnce(&EmbeddedStore) -> Result<T, E> + Send + 'static,
-{
-    Box::new(move |store| {
-        let result = work(store);
-        (result.is_ok(), Box::new(result))
-    })
+#[cold]
+#[inline(never)]
+fn left() -> StorageError {
+    StorageError::Unsatisfiable(
+        "store job did not run: the store left the session's identity partition".to_owned(),
+    )
 }
 
-fn result<T: 'static, E: From<StorageError> + 'static>(
-    answered: Result<Erased, StorageError>,
-) -> Result<T, E> {
-    match answered {
-        Ok(erased) => match erased.downcast::<Result<T, E>>() {
-            Ok(result) => *result,
-            Err(_) => Err(terminated().into()),
-        },
-        Err(error) => Err(error.into()),
-    }
-}
-
-impl dyn RemoteStore + Send {
-    /// The one non-generic job: every call site's work reaches the port as a boxed closure whose
-    /// result crosses back as `dyn Any`, so the dispatch is emitted once rather than once per
-    /// result type. The work runs as one [`EmbeddedStore::job`], so one that panics answers its
-    /// error instead of leaving its caller waiting on a result that never comes. An `unfenced`
-    /// job is a POST's answer, which the port runs as [`RemoteStore::receipt`].
-    #[inline(never)]
-    fn run_erased(&self, write: bool, unfenced: bool, work: Work) -> Result<Erased, StorageError> {
-        let run = Box::new(move |store: &EmbeddedStore| {
-            let mut work = Some(work);
-            let mut ran = None;
-            let outcome = store.job(&mut |store| ran = work.take().map(|work| work(store)));
-            match (outcome, ran) {
-                (Ok(()), Some((ok, result))) => (ok, Ok(result)),
-                (Err(error), _) => (false, Err(error)),
-                (Ok(()), None) => (false, Err(terminated())),
-            }
-        });
-        let job = StoreJob { write, run };
-        if unfenced {
-            self.receipt(job)
-        } else {
-            self.run(job)
+impl Store {
+    pub(crate) const fn new(store: Arc<EmbeddedStore>) -> Self {
+        Self {
+            held: store,
+            jobs: Cell::new(0),
+            writes: Cell::new(0),
+            partition: RefCell::new(None),
         }
     }
 
+    pub(crate) fn jobs(&self) -> StoreJobs {
+        StoreJobs {
+            count: self.jobs.get(),
+            writes: self.writes.get(),
+        }
+    }
+
+    /// Binds the session to `partition`, the one its identity negotiation moved the store to.
+    /// Whether it left another one it was bound to.
+    pub(crate) fn bind(&self, partition: &str) -> bool {
+        let before = self.partition.borrow_mut().replace(partition.to_owned());
+        before.is_some_and(|before| before != partition)
+    }
+
+    /// The one non-generic job body. The work runs as one [`EmbeddedStore::job`], so one that
+    /// panics answers its error instead of leaving its caller waiting. An `unfenced` job is a
+    /// POST's answer: it writes only the upload its claim names, in the partition that claim was
+    /// taken in, so no move it spans can carry it into another identity's data
+    /// (docs/laws/identity.md).
+    #[inline(never)]
+    fn run(
+        &self,
+        write: bool,
+        unfenced: bool,
+        work: &mut dyn FnMut(&EmbeddedStore) -> bool,
+    ) -> Result<(), StorageError> {
+        if !unfenced {
+            let key = self.held.identity().key();
+            if self
+                .partition
+                .borrow_mut()
+                .get_or_insert_with(|| key.clone())
+                != &key
+            {
+                return Err(left());
+            }
+        }
+        self.jobs.set(self.jobs.get() + 1);
+        let mut ok = false;
+        let outcome = self.held.job(&mut |store| ok = work(store));
+        if outcome.is_ok() && ok && write {
+            self.writes.set(self.writes.get() + 1);
+        }
+        outcome
+    }
+
+    fn exec<T, E: From<StorageError>>(
+        &self,
+        write: bool,
+        unfenced: bool,
+        work: impl FnOnce(&EmbeddedStore) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut work = Some(work);
+        let mut result = None;
+        self.run(write, unfenced, &mut |store| {
+            result = work.take().map(|work| work(store));
+            result.as_ref().is_some_and(Result::is_ok)
+        })?;
+        result.unwrap_or_else(|| Err(terminated().into()))
+    }
+
     /// Settles a POST's answer through the claim it was issued under (docs/laws/identity.md,
-    /// Partition switch): the one job that runs whatever partition the store stands in, since it
-    /// writes only the upload that claim names, in the partition it names.
+    /// Partition switch): the one job that runs whatever partition the store stands in.
     pub(crate) fn settle(
         &self,
-        posted: Posted,
+        posted: &Posted,
         reply: Result<RemoteUploadReply, String>,
         hold: bool,
         now_ms: i64,
     ) -> RemoteResult<Settled> {
-        result(self.run_erased(
-            true,
-            true,
-            erase(move |store| Ok::<_, RemoteError>(posted.settle(store, reply, hold, now_ms)?)),
-        ))
+        self.exec(true, true, |store| {
+            Ok::<_, RemoteError>(posted.settle(store, reply, hold, now_ms)?)
+        })
     }
 
     /// Run one read on the store; the job may also refuse what it finds there.
-    pub(crate) fn read<T, F>(&self, work: F) -> RemoteResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
-    {
-        result(self.run_erased(false, false, erase(work)))
+    pub(crate) fn read<T>(
+        &self,
+        work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
+    ) -> RemoteResult<T> {
+        self.exec(false, false, work)
     }
 
-    pub(crate) fn write<T, F>(&self, work: F) -> RemoteResult<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> RemoteResult<T> + Send + 'static,
-    {
-        result(self.run_erased(true, false, erase(work)))
+    pub(crate) fn write<T>(
+        &self,
+        work: impl FnOnce(&EmbeddedStore) -> RemoteResult<T>,
+    ) -> RemoteResult<T> {
+        self.exec(true, false, work)
     }
 
     /// A durable write whose failure is the store's own, as a page write's is.
-    pub(crate) fn apply<T, F>(&self, work: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        result(self.run_erased(true, false, erase(work)))
+    pub(crate) fn apply<T>(
+        &self,
+        work: impl FnOnce(&EmbeddedStore) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.exec(true, false, work)
     }
 }

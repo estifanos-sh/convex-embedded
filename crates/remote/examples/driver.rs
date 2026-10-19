@@ -16,32 +16,13 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use remote::{
-    Command, DeploymentUrl, Effect, Erased, Input, Operations, RemoteConfig, RemoteDriver,
-    RemoteScope, RemoteStore, RemoteSubscription, StoreJob, StoreJobs,
+    Command, DeploymentUrl, Effect, Input, Operations, RemoteConfig, RemoteDriver, RemoteScope,
+    RemoteSubscription,
 };
-use storage::{EmbeddedStore, StorageError, Value};
+use storage::{EmbeddedStore, Value};
 
 #[global_allocator]
 static HEAP: heap::Heap = heap::Heap::new();
-
-/// The store answered on the calling thread, as the driver will run on the store's own.
-struct Direct(Arc<EmbeddedStore>);
-
-impl RemoteStore for Direct {
-    fn jobs(&self) -> StoreJobs {
-        StoreJobs::default()
-    }
-
-    fn run(&self, job: StoreJob) -> Result<Erased, StorageError> {
-        (job.run)(&self.0).1
-    }
-
-    fn bind(&self, _: String) {}
-
-    fn receipt(&self, job: StoreJob) -> Result<Erased, StorageError> {
-        (job.run)(&self.0).1
-    }
-}
 
 fn store(dir: &Path, name: &str) -> Result<(Arc<EmbeddedStore>, value::Entropy), String> {
     let path = dir.join(name);
@@ -71,7 +52,7 @@ fn open(
     );
     Ok(RemoteDriver::open(
         config,
-        Direct(store),
+        store,
         entropy,
         value::Time::ZERO,
         operations,

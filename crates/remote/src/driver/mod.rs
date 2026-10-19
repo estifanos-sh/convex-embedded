@@ -1,7 +1,7 @@
 //! The replication driver as a state machine (docs/laws/settlement.md, "Replication"): every wait
 //! is a named state its input ends, and every call does bounded work and returns. A host hands it
 //! [`Input`]s and performs the [`Effect`]s it answers with; the driver touches no socket, holds no
-//! timer, and waits on nothing but the store ([`crate::RemoteStore`]).
+//! timer, and waits on nothing but the store ([`crate::store::Store`]).
 //!
 //! The waits, each with the input that ends it:
 //! - `Deployment`: a round trip (a page request, a snapshot request, a push, an upload's
@@ -21,10 +21,13 @@
 //! at [`RemoteDriver::wake`] and it fires what came due ([`RemoteDriver::due`]).
 
 use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use storage::EmbeddedStore;
 
 use crate::{
     config::RemoteConfig,
-    store::RemoteStore,
+    store::Store,
     sync::{Answered as Response, FunctionResult, Value},
     upload::{RemoteUploadReply, RemoteUploadRequest},
     RemoteError, RemoteExit, RemotePending, RemoteResult, RemoteTick,
@@ -228,11 +231,18 @@ pub enum Effect {
         op: OpId,
         request: RemoteUploadRequest,
     },
-    /// Read `url`, appending its body under `op` in appends of at most `chunk` bytes.
+    /// Read `url`, appending its body under `op` in appends of any size; `chunk` is the store's
+    /// unit, the buffer that fills without a copy.
     Download {
         op: OpId,
         url: String,
         chunk: u32,
+    },
+    /// Abandon the download `op`: its socket went, the session's partition moved, or the driver
+    /// closed. The host still answers `Input::Downloaded`, which drops its stage. An upload is
+    /// never cancelled: its answer settles what the store holds.
+    Cancel {
+        op: OpId,
     },
     /// What the driver's turns did since the last, as one tick; `Input::Notified` answers it.
     Notify {
@@ -299,14 +309,13 @@ impl RemoteDriver {
     #[must_use]
     pub fn open(
         config: RemoteConfig,
-        store: impl RemoteStore + Send + 'static,
+        store: Arc<EmbeddedStore>,
         entropy: value::Entropy,
         now: value::Time,
         operations: Operations,
     ) -> Self {
-        let store_writes_before = store.jobs().writes;
         Self {
-            session: Session::new(config, Box::new(store), entropy, now, operations),
+            session: Session::new(config, Store::new(store), entropy, now, operations),
             pushes: PushLane::default(),
             pulls: PullLane::default(),
             rows: RowsLane::default(),
@@ -318,7 +327,7 @@ impl RemoteDriver {
             outbox: Outbox::default(),
             attach: Retry::Clear,
             last_observed_pending: None,
-            store_writes_before,
+            store_writes_before: 0,
             attempts_checked: false,
             fenced: false,
             settled_waiting: true,
@@ -448,7 +457,7 @@ impl RemoteDriver {
                         // receipt has ended too.
                         self.session
                             .store
-                            .settle(posted, result, false, now.now_ms())
+                            .settle(&posted, result, false, now.now_ms())
                             .ok();
                     }
                     self.closed();
@@ -489,6 +498,7 @@ impl RemoteDriver {
             return;
         }
         let store_jobs_before = self.session.store.jobs().count;
+        let linked = self.session.linked();
         let mut tick = RemoteTick::default();
         let turned = self.take(event, &mut tick).and_then(|()| {
             if self.ended.is_some() {
@@ -497,6 +507,9 @@ impl RemoteDriver {
                 self.turn(&mut tick)
             }
         });
+        if linked && !self.session.linked() {
+            self.downloads.abandon(&mut self.session);
+        }
         match turned {
             Ok(()) if self.ended.is_some() => {}
             Ok(()) => {
@@ -626,7 +639,7 @@ impl RemoteDriver {
                 {
                     tick.merge(
                         self.uploads
-                            .uploaded(&mut self.session, op, posted, result)?,
+                            .uploaded(&mut self.session, op, &posted, result)?,
                     );
                 }
             }
@@ -745,6 +758,7 @@ impl RemoteDriver {
     /// are let go for the next driver, every call still waiting answers, and nothing connects
     /// again.
     fn finish(&mut self, ended: Result<(), RemoteExit>) {
+        self.downloads.abandon(&mut self.session);
         let released = self.uploads.abandon(&mut self.session);
         let mut ended = match (ended, released) {
             (Ok(()), Err(error)) => Err(RemoteExit::from(&error)),
@@ -858,6 +872,10 @@ impl RemoteDriver {
             }
             Waiter::Identity { call } => {
                 let answer = self.session.identity_answered(&result);
+                if matches!(answer, Ok((_, true))) {
+                    self.downloads.abandon(&mut self.session);
+                }
+                let answer = answer.map(|(accepted, _)| accepted);
                 self.attach = if answer.is_ok() {
                     Retry::Clear
                 } else {

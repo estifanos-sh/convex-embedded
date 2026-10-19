@@ -42,6 +42,7 @@ struct Get {
     op: OpId,
     download: PendingDownload,
     stage: u64,
+    canceled: bool,
 }
 
 impl Downloads {
@@ -60,6 +61,16 @@ impl Downloads {
         if self.retry.waiting() {
             self.retry.fired();
             self.owed = true;
+        }
+    }
+
+    /// Asks the host to drop the transfer in flight, once. Its answer still ends the walk's step.
+    pub(super) fn abandon(&mut self, session: &mut Session) {
+        if let Some(get) = self.walk.as_mut().and_then(|walk| walk.get.as_mut()) {
+            if !get.canceled {
+                get.canceled = true;
+                session.effects.push(Effect::Cancel { op: get.op });
+            }
         }
     }
 
@@ -146,6 +157,7 @@ impl Downloads {
                     op,
                     download,
                     stage,
+                    canceled: false,
                 });
             }
             return Ok(());

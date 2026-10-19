@@ -153,6 +153,10 @@ export class Host {
     return this.transport().download({ op, url, chunk });
   }
 
+  cancel(op: number): void {
+    this.transport().cancel({ op });
+  }
+
   private transport(): RemoteTransportHost {
     const transport = this.options?.transport;
     if (transport === undefined)

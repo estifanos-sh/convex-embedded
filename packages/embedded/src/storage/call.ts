@@ -435,11 +435,12 @@ export type CoreEffect =
   | { kind: "settle"; call: number; answer: CoreAnswer }
   | { kind: "connect"; socket: number; url: string; convexClientHeader: string }
   | { kind: "send"; socket: number; message: string }
-  | { kind: "taken" }
+  | { kind: "taken"; socket: number }
   | { kind: "close"; socket: number }
   | { kind: "auth"; op: number; provider: number; forceRefreshToken: boolean }
   | { kind: "upload"; op: number; upload: Upload }
   | { kind: "download"; op: number; url: string; chunk: number }
+  | { kind: "cancel"; op: number }
   | { kind: "identity"; provider: number; authenticated: boolean }
   | { kind: "moved"; key: string }
   | { kind: "trace"; span: string; error: string }
@@ -1751,7 +1752,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(15)) {
+  switch (input.tag(16)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -1785,7 +1786,8 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 3: {
-      const result: Extract<CoreEffect, { kind: "taken" }> = { kind: "taken" };
+      const $socket = input.u32();
+      const result: Extract<CoreEffect, { kind: "taken" }> = { kind: "taken", socket: $socket };
       return result;
     }
     case 4: {
@@ -1828,6 +1830,11 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 8: {
+      const $op = input.u32();
+      const result: Extract<CoreEffect, { kind: "cancel" }> = { kind: "cancel", op: $op };
+      return result;
+    }
+    case 9: {
       const $provider = input.u32();
       const $authenticated = input.bool();
       const result: Extract<CoreEffect, { kind: "identity" }> = {
@@ -1837,12 +1844,12 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 9: {
+    case 10: {
       const $key = input.str();
       const result: Extract<CoreEffect, { kind: "moved" }> = { kind: "moved", key: $key };
       return result;
     }
-    case 10: {
+    case 11: {
       const $span = input.str();
       const $error = input.str();
       const result: Extract<CoreEffect, { kind: "trace" }> = {
@@ -1852,7 +1859,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 11: {
+    case 12: {
       const $watch = input.u32();
       const $at = input.i64();
       const $answer = input.bool() ? readCoreAnswer(input) : undefined;
@@ -1864,7 +1871,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       if ($answer !== undefined) result.answer = $answer;
       return result;
     }
-    case 12: {
+    case 13: {
       const $op = input.u32();
       const $request = readFetchRequest(input);
       const result: Extract<CoreEffect, { kind: "fetch" }> = {
@@ -1874,7 +1881,7 @@ function readCoreEffect(input: Reader): CoreEffect {
       };
       return result;
     }
-    case 13: {
+    case 14: {
       const $op = input.u32();
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "notify" }> = {

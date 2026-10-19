@@ -3,9 +3,9 @@ import type { StoreHandle } from "./handle";
 
 /**
  * File transfers on iOS and Android: the module runs them natively (URLSession, OkHttp) on its own
- * store handle, reading an upload a chunk at a time and appending a download in chunk-sized
- * pieces, each by its operation, so no byte of a file reaches JavaScript. The socket's signal
- * cancels every download in flight; an upload ends only by its answer.
+ * store handle, reading an upload a chunk at a time and appending a download in the
+ * pieces it receives, each by its operation, so no byte of a file reaches JavaScript. The core's cancel
+ * aborts the native download (the core runs one at a time); an upload ends only by its answer.
  */
 export class MobileTransfer implements Transfer {
   constructor(private readonly native: StoreHandle) {}

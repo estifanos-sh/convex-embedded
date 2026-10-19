@@ -23,10 +23,9 @@ import okio.BufferedSink
 
 /**
  * The transfers and fetches the core asks of its host, run on OkHttp: an upload reads its bytes a
- * chunk at a time as OkHttp writes the body, and a download appends its body in pieces of exactly
- * the size the core named, each by the operation, so no file's bytes pass through a heap
- * allocation larger than a chunk. A download ends by its answer or when the socket it rode beside
- * went; an upload ends by its answer alone.
+ * chunk at a time as OkHttp writes the body, and a download appends its body in the pieces it
+ * receives, each by the operation, so no file's bytes pass through a heap allocation larger than a
+ * chunk. A download ends by its answer or the core's cancel; an upload ends by its answer alone.
  */
 internal class Transfers(private val device: Device) {
   // OkHttp ends a connect, read or write after 10 s by default; a wait here ends on its event.
@@ -36,7 +35,7 @@ internal class Transfers(private val device: Device) {
     .writeTimeout(0, TimeUnit.MILLISECONDS)
     .build()
   private val plain = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
-  private val downloads: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+  private val downloads = ConcurrentHashMap<Long, Call>()
 
   fun upload(op: Long, upload: Upload) {
     device.scope.launch(Dispatchers.IO) {
@@ -88,7 +87,7 @@ internal class Transfers(private val device: Device) {
 
   private fun fetch(op: Long, url: String, chunk: Int): Int {
     val call = client.newCall(Request.Builder().url(url).build())
-    downloads.add(call)
+    downloads[op] = call
     try {
       return call.execute().use { response ->
         val source = response.body.source()
@@ -96,23 +95,25 @@ internal class Transfers(private val device: Device) {
           val piece = ByteBuffer.allocateDirect(chunk)
           while (true) {
             piece.clear()
-            while (piece.hasRemaining() && source.read(piece) != -1) {}
-            val length = piece.position()
-            if (length == 0) break
-            Native.transferAppend(device.handle, op.toInt(), piece, length)
-            if (length < chunk) break
+            if (source.read(piece) == -1) break
+            Native.transferAppend(device.handle, op.toInt(), piece, piece.position())
           }
         }
         response.code
       }
     } finally {
-      downloads.remove(call)
+      downloads.remove(op)
     }
   }
 
-  /** Cancels every download in flight: the socket they rode beside went, or the store closed. */
+  /** Cancels the download the core abandoned; its answer still follows. */
+  fun cancel(op: Long) {
+    downloads[op]?.cancel()
+  }
+
+  /** Cancels every download: the device closes, so the core no longer asks. */
   fun abort() {
-    for (call in downloads) call.cancel()
+    for (call in downloads.values) call.cancel()
   }
 
   /** An action's `fetch`, performed here: redirects are not followed, as the action follows them itself. */

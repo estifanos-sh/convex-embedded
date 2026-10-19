@@ -236,6 +236,7 @@ internal class Device private constructor(
       is CoreEffect.Connect -> sockets.connect(effect.socket, effect.url, effect.convexClientHeader)
       is CoreEffect.Send -> sockets.send(effect.socket, effect.message)
       is CoreEffect.Taken -> Unit
+      is CoreEffect.Cancel -> transfers.cancel(effect.op)
       is CoreEffect.Close -> sockets.close(effect.socket)
       is CoreEffect.Auth -> identity.token(effect.op, effect.provider, effect.forceRefreshToken)
       is CoreEffect.Upload -> transfers.upload(effect.op, effect.upload)

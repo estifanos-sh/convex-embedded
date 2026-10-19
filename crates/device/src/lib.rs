@@ -10,7 +10,6 @@
 
 mod calls;
 mod client;
-mod direct;
 mod dispatch;
 mod files;
 mod handlers;

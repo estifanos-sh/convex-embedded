@@ -71,7 +71,6 @@ internal class Sockets(private val device: Device) {
       device.scope.launch {
         if (!live) return@launch
         line = null
-        device.transfers.abort()
         if (opened) {
           device.give(CoreInput.Closed(socket, reason))
         } else {
@@ -108,7 +107,6 @@ internal class Sockets(private val device: Device) {
   /** Lets go of `held`: none of its events reaches the host again. */
   private fun drop(held: Line, code: Int?, reason: String?) {
     if (line === held) line = null
-    device.transfers.abort()
     held.web?.close(code ?: 1000, reason)
   }
 }

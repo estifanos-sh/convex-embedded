@@ -513,15 +513,17 @@ export const BINDING_DECLARATION = {
         settle: { call: "u32", answer: "CoreAnswer" },
         connect: { socket: "u32", url: "str", convexClientHeader: "str" },
         send: { socket: "u32", message: "str" },
-        // The client took the oldest frame the host gave it, on the credit it grants: a host that
-        // can hold its socket back reads the next only then.
-        taken: {},
+        // The client took the oldest frame the host gave for \`socket\`, on the credit it grants:
+        // a host that can hold that socket back reads its next only then.
+        taken: { socket: "u32" },
         close: { socket: "u32" },
         auth: { op: "u32", provider: "u32", forceRefreshToken: "bool" },
         upload: { op: "u32", upload: "Upload" },
-        // The host appends the response body by \`transfer.append\` of \`op\`, in appends of at
-        // most \`chunk\` bytes.
+        // The host appends the response body by \`transfer.append\` of \`op\`, in appends of any
+        // size; \`chunk\` is the store's unit, the buffer that fills without a copy.
         download: { op: "u32", url: "str", chunk: "u32" },
+        // The core abandoned the download \`op\`: the host stops it and still answers \`downloaded\`.
+        cancel: { op: "u32" },
         // The identity a token provider's \`onChange\` reports: \`authenticated\` when it names an
         // identity, once per provider.
         identity: { provider: "u32", authenticated: "bool" },

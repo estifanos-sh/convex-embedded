@@ -14,7 +14,6 @@ use remote::{
 use storage::EmbeddedStore;
 use value::{Entropy, Time};
 
-use crate::direct::Direct;
 use crate::outbox::Outbox;
 use crate::watches::Watches;
 
@@ -54,13 +53,7 @@ impl Client {
         let provider = options.provider;
         let config = RemoteConfig::try_from(options)?;
         Ok(Self {
-            driver: RemoteDriver::open(
-                config,
-                Direct::new(store),
-                entropy,
-                now,
-                std::mem::take(operations),
-            ),
+            driver: RemoteDriver::open(config, store, entropy, now, std::mem::take(operations)),
             arrived: 0,
             waiting: VecDeque::new(),
             frames: VecDeque::new(),
@@ -220,7 +213,7 @@ impl Client {
                 let Some((_, socket, text)) = self.frames.pop_front() else {
                     break;
                 };
-                outbox.effect(&CoreEffect::Taken);
+                outbox.effect(&CoreEffect::Taken { socket });
                 self.input(now, Input::Frame { socket, text }, outbox, watches);
             } else if let Some((_, input)) = self.waiting.pop_front() {
                 self.input(now, input, outbox, watches);
@@ -309,6 +302,7 @@ impl Client {
                 },
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
+            Effect::Cancel { op } => CoreEffect::Cancel { op },
             Effect::Notify { op, tick } => {
                 watches.remote(&tick, outbox);
                 CoreEffect::Notify {

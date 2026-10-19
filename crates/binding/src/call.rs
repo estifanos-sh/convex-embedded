@@ -2674,7 +2674,9 @@ pub enum CoreEffect {
         socket: u32,
         message: String,
     },
-    Taken,
+    Taken {
+        socket: u32,
+    },
     Close {
         socket: u32,
     },
@@ -2691,6 +2693,9 @@ pub enum CoreEffect {
         op: u32,
         url: String,
         chunk: u32,
+    },
+    Cancel {
+        op: u32,
     },
     Identity {
         provider: u32,
@@ -2744,8 +2749,9 @@ impl CoreEffect {
                 out.u32(*socket);
                 out.str(message);
             }
-            Self::Taken => {
+            Self::Taken { socket } => {
                 out.u64(3);
+                out.u32(*socket);
             }
             Self::Close { socket } => {
                 out.u64(4);
@@ -2772,25 +2778,29 @@ impl CoreEffect {
                 out.str(url);
                 out.u32(*chunk);
             }
+            Self::Cancel { op } => {
+                out.u64(8);
+                out.u32(*op);
+            }
             Self::Identity {
                 provider,
                 authenticated,
             } => {
-                out.u64(8);
+                out.u64(9);
                 out.u32(*provider);
                 out.bool(*authenticated);
             }
             Self::Moved { key } => {
-                out.u64(9);
+                out.u64(10);
                 out.str(key);
             }
             Self::Trace { span, error } => {
-                out.u64(10);
+                out.u64(11);
                 out.str(span);
                 out.str(error);
             }
             Self::Publish { watch, at, answer } => {
-                out.u64(11);
+                out.u64(12);
                 out.u32(*watch);
                 out.i64(*at);
                 out.option(answer.as_ref(), &mut |out, v0| {
@@ -2798,17 +2808,17 @@ impl CoreEffect {
                 });
             }
             Self::Fetch { op, request } => {
-                out.u64(12);
+                out.u64(13);
                 out.u32(*op);
                 request.encode(out);
             }
             Self::Notify { op, tick } => {
-                out.u64(13);
+                out.u64(14);
                 out.u32(*op);
                 tick.encode(out);
             }
             Self::Ended { failure } => {
-                out.u64(14);
+                out.u64(15);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
@@ -2817,7 +2827,7 @@ impl CoreEffect {
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(15)? {
+        Ok(match input.tag(16)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -2831,7 +2841,9 @@ impl CoreEffect {
                 socket: input.u32()?,
                 message: input.str()?,
             },
-            3 => Self::Taken,
+            3 => Self::Taken {
+                socket: input.u32()?,
+            },
             4 => Self::Close {
                 socket: input.u32()?,
             },
@@ -2849,25 +2861,26 @@ impl CoreEffect {
                 url: input.str()?,
                 chunk: input.u32()?,
             },
-            8 => Self::Identity {
+            8 => Self::Cancel { op: input.u32()? },
+            9 => Self::Identity {
                 provider: input.u32()?,
                 authenticated: input.bool()?,
             },
-            9 => Self::Moved { key: input.str()? },
-            10 => Self::Trace {
+            10 => Self::Moved { key: input.str()? },
+            11 => Self::Trace {
                 span: input.str()?,
                 error: input.str()?,
             },
-            11 => Self::Publish {
+            12 => Self::Publish {
                 watch: input.u32()?,
                 at: input.i64()?,
                 answer: input.option(&mut |input| CoreAnswer::decode(input))?,
             },
-            12 => Self::Fetch {
+            13 => Self::Fetch {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             },
-            13 => Self::Notify {
+            14 => Self::Notify {
                 op: input.u32()?,
                 tick: Tick::decode(input)?,
             },

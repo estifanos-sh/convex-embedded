@@ -49,11 +49,11 @@ export class SocketTransport implements RemoteTransportHost {
   private socket?: { id: number; line: Line };
   private pending?: (error: Error) => void;
   /**
-   * Aborts the downloads in flight when the socket they ride beside goes: a transfer ends by its
-   * answer or that event, never by how long it takes, so a large file on a slow link still lands.
-   * An upload is never aborted: its answer settles its upload whichever client is running then.
+   * The downloads in flight, which the core cancels: a transfer ends by its answer or that
+   * event, never by how long it takes, so a large file on a slow link still lands. An upload is
+   * never aborted: its answer settles its upload whichever client is running then.
    */
-  private downloads = new AbortController();
+  private readonly downloads = new Map<number, AbortController>();
 
   constructor(
     private readonly ingress: SocketIngress,
@@ -93,7 +93,6 @@ export class SocketTransport implements RemoteTransportHost {
             if (!live()) return;
             this.socket = undefined;
             if (line !== undefined) this.release(line);
-            this.abort(new EmbeddedError("EMBEDDED_REPLICATION", reason));
             if (this.pending !== undefined)
               this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));
             else this.ingress.closed(socket, reason);
@@ -135,14 +134,18 @@ export class SocketTransport implements RemoteTransportHost {
     return this.transfer.upload(this.store, args);
   }
 
-  download(args: Incoming): Promise<number> {
-    return this.transfer.download(this.store, args, this.downloads.signal);
+  async download(args: Incoming): Promise<number> {
+    const abort = new AbortController();
+    this.downloads.set(args.op, abort);
+    try {
+      return await this.transfer.download(this.store, args, abort.signal);
+    } finally {
+      this.downloads.delete(args.op);
+    }
   }
 
-  /** Aborts the downloads in flight beside the socket that went. */
-  private abort(error: Error): void {
-    this.downloads.abort(error);
-    this.downloads = new AbortController();
+  cancel({ op }: { op: number }): void {
+    this.downloads.get(op)?.abort(new EmbeddedError("EMBEDDED_REPLICATION", "download canceled"));
   }
 
   /** Lets go of the held socket without reporting it, settling a connect awaiting it with `error`. */
@@ -150,7 +153,6 @@ export class SocketTransport implements RemoteTransportHost {
     const held = this.socket;
     this.socket = undefined;
     this.pending?.(error);
-    this.abort(error);
     if (held !== undefined) this.release(held.line, code, reason);
   }
 

@@ -324,9 +324,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
 
     /**
-     * GETs `url` and appends its body to the stage the read `op` fills in pieces of exactly
-     * `chunk` bytes, the last one shorter, answering the response's status; a body that is not the
-     * file (a failure's) is left unread.
+     * GETs `url` and appends its body to the stage the read `op` fills in the pieces it receives,
+     * answering the response's status; a body that is not the file (a failure's) is left unread.
      */
     fun download(url: String, op: Int, chunk: Int): Int {
       val call = OkHttpClientProvider.getOkHttpClient().newCall(Request.Builder().url(url).build())
@@ -335,15 +334,11 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
         return call.execute().use { response ->
           val source = response.body?.source()
           if (response.isSuccessful && source != null) {
-            // One buffer the pieces are read into in turn, each filled to `chunk` but the last.
             val piece = ByteBuffer.allocateDirect(chunk)
             while (true) {
               piece.clear()
-              while (piece.hasRemaining() && source.read(piece) != -1) {}
-              val length = piece.position()
-              if (length == 0) break
-              Native.transferAppend(handle, op, piece, length)
-              if (length < chunk) break
+              if (source.read(piece) == -1) break
+              Native.transferAppend(handle, op, piece, piece.position())
             }
           }
           response.code
@@ -354,8 +349,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
 
     /**
-     * Cancels every download in flight: the socket they rode beside went, or the store closed. An
-     * upload ends by its answer alone.
+     * Cancels every download in flight: the core abandoned its one transfer, or the store closed.
+     * An upload ends by its answer alone.
      */
     fun abortDownloads() {
       for (call in downloads) call.cancel()

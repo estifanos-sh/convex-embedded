@@ -288,11 +288,12 @@ sealed interface CoreEffect {
   data class Settle(val call: Long, val answer: dev.convex.embedded.wire.CoreAnswer) : CoreEffect
   data class Connect(val socket: Long, val url: String, val convexClientHeader: String) : CoreEffect
   data class Send(val socket: Long, val message: String) : CoreEffect
-  data object Taken : CoreEffect
+  data class Taken(val socket: Long) : CoreEffect
   data class Close(val socket: Long) : CoreEffect
   data class Auth(val op: Long, val provider: Long, val forceRefreshToken: Boolean) : CoreEffect
   data class Upload(val op: Long, val upload: dev.convex.embedded.wire.Upload) : CoreEffect
   data class Download(val op: Long, val url: String, val chunk: Long) : CoreEffect
+  data class Cancel(val op: Long) : CoreEffect
   data class Identity(val provider: Long, val authenticated: Boolean) : CoreEffect
   data class Moved(val key: String) : CoreEffect
   data class Trace(val span: String, val error: String) : CoreEffect
@@ -2018,6 +2019,7 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
     }
     is CoreEffect.Taken -> {
       out.u32(3L)
+      out.u32(value.socket)
     }
     is CoreEffect.Close -> {
       out.u32(4L)
@@ -2040,45 +2042,49 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.str(value.url)
       out.u32(value.chunk)
     }
-    is CoreEffect.Identity -> {
+    is CoreEffect.Cancel -> {
       out.u32(8L)
+      out.u32(value.op)
+    }
+    is CoreEffect.Identity -> {
+      out.u32(9L)
       out.u32(value.provider)
       out.bool(value.authenticated)
     }
     is CoreEffect.Moved -> {
-      out.u32(9L)
+      out.u32(10L)
       out.str(value.key)
     }
     is CoreEffect.Trace -> {
-      out.u32(10L)
+      out.u32(11L)
       out.str(value.span)
       out.str(value.error)
     }
     is CoreEffect.Publish -> {
-      out.u32(11L)
+      out.u32(12L)
       out.u32(value.watch)
       out.i64(value.at)
       out.option(value.answer) { o0 -> writeCoreAnswer(out, o0) }
     }
     is CoreEffect.Fetch -> {
-      out.u32(12L)
+      out.u32(13L)
       out.u32(value.op)
       writeFetchRequest(out, value.request)
     }
     is CoreEffect.Notify -> {
-      out.u32(13L)
+      out.u32(14L)
       out.u32(value.op)
       writeTick(out, value.tick)
     }
     is CoreEffect.Ended -> {
-      out.u32(14L)
+      out.u32(15L)
       out.option(value.failure) { o0 -> out.str(o0) }
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(15)) {
+  return when (input.tag(16)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2096,7 +2102,8 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Send(socket = f_socket, message = f_message)
     }
     3 -> {
-      CoreEffect.Taken
+      val f_socket = input.u32()
+      CoreEffect.Taken(socket = f_socket)
     }
     4 -> {
       val f_socket = input.u32()
@@ -2120,31 +2127,35 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Download(op = f_op, url = f_url, chunk = f_chunk)
     }
     8 -> {
+      val f_op = input.u32()
+      CoreEffect.Cancel(op = f_op)
+    }
+    9 -> {
       val f_provider = input.u32()
       val f_authenticated = input.bool()
       CoreEffect.Identity(provider = f_provider, authenticated = f_authenticated)
     }
-    9 -> {
+    10 -> {
       val f_key = input.str()
       CoreEffect.Moved(key = f_key)
     }
-    10 -> {
+    11 -> {
       val f_span = input.str()
       val f_error = input.str()
       CoreEffect.Trace(span = f_span, error = f_error)
     }
-    11 -> {
+    12 -> {
       val f_watch = input.u32()
       val f_at = input.i64()
       val f_answer = input.option { readCoreAnswer(input) }
       CoreEffect.Publish(watch = f_watch, at = f_at, answer = f_answer)
     }
-    12 -> {
+    13 -> {
       val f_op = input.u32()
       val f_request = readFetchRequest(input)
       CoreEffect.Fetch(op = f_op, request = f_request)
     }
-    13 -> {
+    14 -> {
       val f_op = input.u32()
       val f_tick = readTick(input)
       CoreEffect.Notify(op = f_op, tick = f_tick)

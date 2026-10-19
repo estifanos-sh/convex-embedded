@@ -15,10 +15,6 @@ pub enum RemoteError {
     Exited(crate::RemoteExit),
     #[error("invalid remote config: {0}")]
     InvalidConfig(String),
-    #[error("remote task failed: {0}")]
-    Join(String),
-    #[error("remote checkpoint manifest became stale")]
-    StaleCheckpoint,
     #[error("Convex protocol error: {0}")]
     Protocol(String),
     #[error("storage error: {0}")]

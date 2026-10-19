@@ -548,7 +548,9 @@ export interface RemoteTransportHost {
   }): Promise<{ status: number; body: string }>;
   /**
    * Appends the body of the file the deployment answered `url` for to the stage the read `op`
-   * fills, in appends of at most `chunk` bytes; answers the status.
+   * fills, each piece as it arrives; answers the status.
    */
   download(args: { op: number; url: string; chunk: number }): Promise<number>;
+  /** Stops the download `op`, which still answers. */
+  cancel(args: { op: number }): void;
 }
