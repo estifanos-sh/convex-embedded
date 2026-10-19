@@ -45,8 +45,8 @@ export interface Dialer {
  * The replication driver's transport over a host's sockets (its `Dialer`) and `fetch`, for every
  * host but a worker's (React Native, and a store opened outside one), and its reconnect clock. The
  * driver drives it through the store's host calls. A frame is queued as `frame` is called, so
- * frames, closes and retries reach the ingress in the order they happened. A connect ends when its socket opens or goes, never by how long
- * the handshake takes, as Convex's client waits on its `WebSocket`.
+ * frames, closes and retries reach the ingress in the order they happened. A connect ends when its
+ * socket opens or goes, never by how long the handshake takes, as Convex's client waits on its `WebSocket`.
  */
 export class SocketTransport implements RemoteTransportHost {
   private socket?: { id: number; line: Line };

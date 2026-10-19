@@ -1,5 +1,5 @@
 // A replicated handler temporarily replaces Date.now; the host's clock must keep reading time,
-// so this module must first load before any handler runs.
+// so this module must be loaded before any handler runs.
 const wall = Date.now;
 
 /** Monotonic milliseconds for durations and deadlines. */

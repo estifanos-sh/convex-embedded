@@ -36,8 +36,9 @@ export interface Pair {
 export interface Counts {
   /** Store calls: each an encoded request and its reply. */
   readonly calls: number;
-  /** The calls answered later, by ticket: a store job on the store's thread, two thread wakes. */
+  /** The core turns: each a batch of inputs exchanged for the effects it released. */
   readonly exchanges: number;
+  /** The calls answered later, by ticket: a store job on the store's thread, two thread wakes. */
   readonly waits: number;
   /** The bytes the calls carried: requests, their tails and replies. */
   readonly bytes: number;
