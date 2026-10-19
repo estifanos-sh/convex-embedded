@@ -1,5 +1,5 @@
 import { asObjectValidator, v } from "convex/values";
-import type { GenericValidator, PropertyValidators } from "convex/values";
+import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
 import type {
   FunctionVisibility,
   GenericDataModel,
@@ -11,7 +11,9 @@ import type {
 import { Meter } from "../component/meter";
 import { Reads } from "../component/sequenced/reads";
 import { currentRuntime } from "../contract/wire";
-import { EmbeddedDefinitionError } from "../lib/error";
+import { EmbeddedDefinitionError, errorMessage } from "../lib/error";
+import { validateJson } from "../runtime/validate";
+import { validatorJson } from "../schema/meta";
 import { Writer } from "../sequence/id";
 import { decodeRecord } from "../sequence/op";
 import { Identities } from "./identities";
@@ -69,9 +71,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
   if (Object.hasOwn(args.fields, JOIN_FIELD)) {
     throw new EmbeddedDefinitionError(`Embedded mutation argument ${JOIN_FIELD} is reserved.`);
   }
-  const run = new Mutation(installation, handler);
   const returns =
     definition.returns === undefined ? undefined : asObjectValidator(definition.returns);
+  const run = new Mutation(installation, handler, returns && validatorJson(returns));
   const registered = base({
     args: args.extend({
       [REPLAY_FIELD]: replayValidator.optional(),
@@ -83,7 +85,11 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Defini
           returns: v.union(
             returns,
             recordAnswerValidator,
-            v.object({ embeddedJoined: ledgerValidator, value: returns }),
+            v.object({
+              embeddedJoined: ledgerValidator,
+              value: v.any(),
+              refused: v.optional(v.string()),
+            }),
           ),
         }),
     handler: async (
@@ -121,6 +127,7 @@ export class Mutation {
   constructor(
     private readonly installation: Installation,
     private readonly handler: MutationHandler,
+    private readonly returns: ValidatorJSON | undefined,
   ) {}
 
   /** A run no device made: its collaborative writes placed under each field's hosted writer. */
@@ -153,8 +160,22 @@ export class Mutation {
         ? undefined
         : { replay: join.replay, record: decodeRecord(new Uint8Array(join.replay.pushed.record)) };
     const run = new Run(ctx, this.installation, replayed, join);
-    const value = await run.handle(this.handler, authored);
-    return { embeddedJoined: run.ledger, value: value === undefined ? null : value };
+    const handled = await run.handle(this.handler, authored);
+    const value = handled === undefined ? null : handled;
+    // Convex checks a nested call's return value after its subtransaction commits, so a value its
+    // validator refuses keeps the call's writes: the ledger goes back with the refusal.
+    const refused = this.#refusal(value);
+    return { embeddedJoined: run.ledger, value, ...(refused === undefined ? {} : { refused }) };
+  }
+
+  #refusal(value: unknown): string | undefined {
+    if (this.returns === undefined) return undefined;
+    try {
+      validateJson(value, this.returns, "return value");
+      return undefined;
+    } catch (error) {
+      return errorMessage(error);
+    }
   }
 
   /**

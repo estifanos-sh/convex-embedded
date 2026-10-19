@@ -28,10 +28,14 @@ export interface Replayed {
   readonly record: SequencedRecord;
 }
 
-/** A nested call's answer to the run it joined: what it left, and its handler's value. */
+/**
+ * A nested call's answer to the run it joined: what it left, its handler's value, and the
+ * refusal of that value by the call's return validator.
+ */
 export interface Joined {
   readonly embeddedJoined: Ledger;
   readonly value: unknown;
+  readonly refused?: string;
 }
 
 /**
@@ -204,7 +208,7 @@ export class Run {
       getFunctionName(reference),
     );
     try {
-      const { embeddedJoined, value } = await this.ctx.runMutation(joined, {
+      const { embeddedJoined, value, refused } = await this.ctx.runMutation(joined, {
         ...args,
         [JOIN_FIELD]: {
           id: this.#join,
@@ -214,6 +218,7 @@ export class Run {
         },
       });
       this.#take(embeddedJoined);
+      if (refused !== undefined) throw hostedError("EMBEDDED_INVALID_ARGUMENT", refused);
       return value;
     } finally {
       this.capture.clearMaterialized();
