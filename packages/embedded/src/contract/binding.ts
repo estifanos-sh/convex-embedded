@@ -469,6 +469,9 @@ export const BINDING_DECLARATION = {
     },
     // What one commit changed: the tables it changed wholesale, and the rows it changed.
     WatchChange: { fields: { tables: "str[]", rows: "WatchedDoc[]" } },
+    // A watch whose run is out, with what that run has read so far: a commit hits the run only
+    // through these, since a read the run makes after the commit sees it.
+    Running: { fields: { watch: "u32", reads: "ReadSet" } },
     QueryRefusal: {
       fields: {
         resultCacheKey: "str",
@@ -571,14 +574,14 @@ export const BINDING_DECLARATION = {
         scope: { call: "u32", scope: "Scope" },
         // A watched query opens and closes. A host asks watches to run again with \`rerun\`; a
         // run it was handed (\`rerun\` effect, by \`run\`) ends with \`ran\`, its reads and whether
-        // it holds an answer for the watch's subscribers (\`answered\`) or failed (\`failed\`).
-        // A \`commit\` reports what a write changed; its call is answered once every watch it
-        // changed has published, never before.
+        // it holds an answer for the watch's subscribers (\`answered\`). A \`commit\` reports what
+        // a write changed and what each run out has read so far; its call is answered once every
+        // watch it changed has published, never before.
         watch: { watch: "u32" },
         unwatch: { watch: "u32" },
         rerun: { watches: "u32[]" },
-        ran: { watch: "u32", run: "u32", reads: "ReadSet", answered: "bool", failed: "bool" },
-        commit: { call: "u32", change: "WatchChange" },
+        ran: { watch: "u32", run: "u32", reads: "ReadSet", answered: "bool" },
+        commit: { call: "u32", change: "WatchChange", running: "Running[]" },
         connected: { socket: "u32", failure: "str?" },
         frame: { socket: "u32", text: "str" },
         closed: { socket: "u32", reason: "str" },

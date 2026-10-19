@@ -161,6 +161,8 @@ export class Watch {
   readonly changes = new Signal<Commit>({ change: new Change(), source: "local" });
   private readonly watchers = new Map<string, Watcher>();
   private readonly byId = new Map<number, Watcher>();
+  /** The watchers with a run out, by what it has read so far. */
+  private readonly running = new Map<Watcher, Reads>();
   /** Watchers whose `remoteScope` held when last asked; a forced refresh asks every watcher again. */
   private readonly scoped = new Set<Watcher>();
   /** Scoped watchers with no subscription kept, formed again on every publish. */
@@ -264,6 +266,7 @@ export class Watch {
       if (!watcher.subscribers.size) {
         watchers.delete(key);
         this.byId.delete(watcher.id);
+        this.running.delete(watcher);
         this.core.store.watch.close(watcher.id);
         watcher.reads.lease?.release();
         this.anchor(watcher, watcher.reads, undefined);
@@ -284,7 +287,10 @@ export class Watch {
     if (change.empty) return;
     this.changes.write({ change, source });
     if (this.watchers.size === 0) return;
-    const committing = this.core.store.watch.commit(change.wire());
+    const committing = this.core.store.watch.commit(
+      change.wire(),
+      [...this.running].map(([watcher, reads]) => ({ watch: watcher.id, reads: reads.wire() })),
+    );
     this.committing = committing;
     committing.then(
       (at) => {
@@ -364,7 +370,7 @@ export class Watch {
     watcher.held = undefined;
     await core.trace.span("watch.rerun", { watch: watcher.key }, async () => {
       if (!this.serves(watcher.options.auth)) {
-        this.ran(watcher, run, new Reads(), undefined, false);
+        this.ran(watcher, run, new Reads(), undefined);
         return;
       }
       let reported = false;
@@ -372,7 +378,7 @@ export class Watch {
         reported = await this.evaluate(watcher, run);
       } finally {
         // The core settles no commit that reached the watch until its run ends.
-        if (!reported) this.ran(watcher, run, new Reads(), undefined, true);
+        if (!reported) this.ran(watcher, run, new Reads(), undefined);
       }
     });
   }
@@ -383,12 +389,12 @@ export class Watch {
     const reads = new Reads(core.objects.lease());
     reads.ends = watcher.ends;
     reads.starts = this.starts;
+    this.running.set(watcher, reads);
     if (core.store.remote !== undefined && this.rescope(watcher)) {
       reads.authority = new ReadAuthority();
     }
     const admissions = this.admissions;
     let answer: Held | undefined;
-    let failed = false;
     try {
       const value = await query.run(watcher.ref, watcher.args, {
         ...watcher.options,
@@ -422,7 +428,6 @@ export class Watch {
       }
     } catch (error) {
       if (!this.live(watcher)) return false;
-      failed = true;
       watcher.local = false;
       if (reads.tables.size === 0) this.healing.add(watcher);
       this.track(watcher, reads);
@@ -438,20 +443,15 @@ export class Watch {
     } finally {
       if (watcher.reads !== reads) reads.lease?.release();
     }
-    this.ran(watcher, run, reads, answer, failed);
+    this.ran(watcher, run, reads, answer);
     return true;
   }
 
-  private ran(
-    watcher: Watcher,
-    run: number,
-    reads: Reads,
-    answer: Held | undefined,
-    failed: boolean,
-  ): void {
+  private ran(watcher: Watcher, run: number, reads: Reads, answer: Held | undefined): void {
+    this.running.delete(watcher);
     if (!this.live(watcher)) return;
     if (answer !== undefined) watcher.held = { run, answer };
-    this.core.store.watch.ran(watcher.id, run, reads.wire(), answer !== undefined, failed);
+    this.core.store.watch.ran(watcher.id, run, reads.wire(), answer !== undefined);
   }
 
   /** The core released run `run`'s answer, standing at the commit sequence `at`: subscribers see it. */

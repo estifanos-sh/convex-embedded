@@ -6,11 +6,10 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::{Bound, ReadEnd, ReadMatch, ReadSet};
+use binding::{Bound, ReadEnd, ReadMatch, ReadSet, WatchChange};
 use storage::ColValue;
 use value::Value;
 
-use super::change::Change;
 use super::intervals::{End, Intervals};
 use super::order;
 
@@ -205,36 +204,35 @@ impl Readers {
     }
 
     /// Adds to `into` every reader whose read set `change` hits.
-    pub(crate) fn reach(&self, change: &Change, into: &mut Set) {
+    pub(crate) fn reach(&self, change: &WatchChange, into: &mut Set) {
         for table in &change.tables {
             extend(into, self.tables.get(table));
         }
-        for (table, rows) in &change.rows {
-            if change.tables.contains(table) {
+        let mut keyed: Vec<&str> = Vec::new();
+        for row in &change.rows {
+            let table = row.table.as_str();
+            if let Some(fields) = &row.fields {
+                let by_field = self
+                    .fields
+                    .get(table)
+                    .and_then(|by_row| by_row.get(&row.id));
+                let whole_by = self.whole_fields.get(table);
+                for field in fields {
+                    extend(into, by_field.and_then(|by_field| by_field.get(field)));
+                    extend(into, whole_by.and_then(|whole_by| whole_by.get(field)));
+                }
                 continue;
             }
-            let held = self.rows.get(table);
-            let by_row = self.fields.get(table);
-            let whole_by = self.whole_fields.get(table);
-            let narrowed = change.fields.get(table);
-            let mut keyed = false;
-            for (id, document) in rows {
-                if let Some(fields) = narrowed.and_then(|narrowed| narrowed.get(id)) {
-                    let by_field = by_row.and_then(|by_row| by_row.get(id));
-                    for field in fields {
-                        extend(into, by_field.and_then(|by_field| by_field.get(field)));
-                        extend(into, whole_by.and_then(|whole_by| whole_by.get(field)));
-                    }
-                    continue;
-                }
-                if !keyed {
-                    keyed = true;
-                    extend(into, self.whole.get(table));
-                }
-                extend(into, held.and_then(|held| held.get(id)));
-                if let Some(document) = document {
-                    self.stab(table, document, into);
-                }
+            if !keyed.contains(&table) {
+                keyed.push(table);
+                extend(into, self.whole.get(table));
+            }
+            extend(
+                into,
+                self.rows.get(table).and_then(|held| held.get(&row.id)),
+            );
+            if let Some(document) = &row.doc {
+                self.stab(table, document, into);
             }
         }
     }

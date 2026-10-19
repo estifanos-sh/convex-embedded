@@ -4,36 +4,29 @@
 //! (`Ran`), and releases the answer through the outbox, behind which the commit's own `Settle`
 //! waits.
 
-mod change;
 mod intervals;
 mod order;
 mod readers;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::rc::Rc;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CoreEffect, CoreInput, ReadSet, WatchChange};
+use binding::{CoreEffect, CoreInput, ReadSet, Running, WatchChange, WatchedDoc};
 use remote::{ChangedRow, TickEvent};
 use storage::EmbeddedStore;
 
 use crate::outbox::Outbox;
 
-use self::change::Change;
 use self::readers::{Reader, Readers};
 
 type Watch = u32;
 
-/// The run of a watch's query that is out with its host: the commit sequence it reads at.
-struct Flight {
-    run: u32,
-    reading: u64,
-}
-
 struct Watched {
     run: u32,
-    flight: Option<Flight>,
-    /// The host or a commit asked for another run while this one was out.
+    /// The run out with the host.
+    flight: Option<u32>,
+    /// The host asked for another run while this one was out, or a commit reached what it has
+    /// read so far.
     dirty: bool,
     reads: ReadSet,
 }
@@ -44,11 +37,6 @@ pub(crate) struct Watches {
     version: u64,
     watched: BTreeMap<Watch, Watched>,
     readers: Readers,
-    /// The changes since the oldest run in flight began, which a run is judged against when it
-    /// ends: a commit during a run reaches it only through what the run read in the end.
-    journal: VecDeque<(u64, Rc<Change>)>,
-    /// How many runs are in flight at each sequence they read at.
-    flying: BTreeMap<u64, usize>,
     /// The watches with a run in flight.
     out: BTreeSet<Watch>,
 }
@@ -60,8 +48,6 @@ impl Watches {
             version: 0,
             watched: BTreeMap::new(),
             readers: Readers::default(),
-            journal: VecDeque::new(),
-            flying: BTreeMap::new(),
             out: BTreeSet::new(),
         }
     }
@@ -77,9 +63,12 @@ impl Watches {
                 run,
                 reads,
                 answered,
-                failed,
-            } => self.ran(watch, run, reads, answered, failed, outbox),
-            CoreInput::Commit { call, change } => self.commit(call, change, outbox),
+            } => self.ran(watch, run, reads, answered, outbox),
+            CoreInput::Commit {
+                call,
+                change,
+                running,
+            } => self.commit(call, &change, &running, outbox),
             _ => {}
         }
     }
@@ -106,9 +95,6 @@ impl Watches {
         };
         self.readers.delete(watch, &gone.reads);
         self.out.remove(&watch);
-        if let Some(flight) = gone.flight {
-            self.landed(flight.reading);
-        }
         outbox.pay(watch);
     }
 
@@ -127,13 +113,19 @@ impl Watches {
     }
 
     /// A commit of the host's: the watches it reaches run again, and its call is answered once
-    /// every one of them has answered.
-    fn commit(&mut self, call: u32, change: WatchChange, outbox: &mut Outbox) {
-        let change = Change::decode(change);
-        let at = if change.is_empty() {
+    /// every one of them has answered. A run out is reached by what it has read so far, which the
+    /// host reports: a read it makes after the commit sees it.
+    fn commit(
+        &mut self,
+        call: u32,
+        change: &WatchChange,
+        running: &[Running],
+        outbox: &mut Outbox,
+    ) {
+        let at = if change.tables.is_empty() && change.rows.is_empty() {
             self.version
         } else {
-            self.reach(change, outbox)
+            self.reach(change, Some(running), outbox)
         };
         outbox.settle_at(call, binding::CoreAnswer::Committed { at: signed(at) }, at);
     }
@@ -146,61 +138,65 @@ impl Watches {
         if self.watched.is_empty() {
             return;
         }
-        let mut change = Change::default();
+        let mut change = WatchChange {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        };
         for event in events {
             match event {
                 TickEvent::Row(ChangedRow { table, id, fields }) => {
                     if table == "_storage" {
-                        change.wholesale(table);
+                        wholesale(&mut change, table);
                     } else if fields.is_empty() {
-                        let image = self.readers.stabs(table).then(|| self.image(table, id));
-                        match image {
-                            Some(Ok(image)) => change.row(table, id.clone(), image, None),
-                            Some(Err(())) => change.wholesale(table),
-                            None => change.row(table, id.clone(), None, None),
-                        }
+                        let doc = if self.readers.stabs(table) {
+                            let Ok(doc) = self.image(table, id) else {
+                                wholesale(&mut change, table);
+                                continue;
+                            };
+                            doc
+                        } else {
+                            None
+                        };
+                        change.rows.push(WatchedDoc {
+                            table: table.clone(),
+                            id: id.clone(),
+                            doc,
+                            fields: None,
+                        });
                     } else {
-                        change.row(
-                            table,
-                            id.clone(),
-                            None,
-                            Some(fields.iter().cloned().collect()),
-                        );
+                        change.rows.push(WatchedDoc {
+                            table: table.clone(),
+                            id: id.clone(),
+                            doc: None,
+                            fields: Some(fields.clone()),
+                        });
                     }
                 }
-                TickEvent::Revision(revision) => change.wholesale(&revision.table),
+                TickEvent::Revision(revision) => wholesale(&mut change, &revision.table),
                 _ => {}
             }
         }
-        if !change.is_empty() {
-            self.reach(change, outbox);
+        if !change.tables.is_empty() || !change.rows.is_empty() {
+            self.reach(&change, None, outbox);
         }
     }
 
-    /// A run ends: its reads replace the watch's, and it answers if nothing since it began
-    /// reached what it read; else it is dropped and runs again.
-    fn ran(
-        &mut self,
-        watch: Watch,
-        run: u32,
-        reads: ReadSet,
-        answered: bool,
-        failed: bool,
-        outbox: &mut Outbox,
-    ) {
+    /// A run ends: its reads replace the watch's, and it answers unless something reached what
+    /// it had read while it ran; else it is dropped and runs again.
+    fn ran(&mut self, watch: Watch, run: u32, reads: ReadSet, answered: bool, outbox: &mut Outbox) {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
-        let Some(flight) = entry.flight.take_if(|flight| flight.run == run) else {
+        if entry.flight.take_if(|flight| *flight == run).is_none() {
             return;
-        };
+        }
         self.out.remove(&watch);
-        let dirty = std::mem::take(&mut entry.dirty);
-        self.readers.delete(watch, &entry.reads);
-        self.readers.add(watch, &reads);
-        entry.reads = reads;
-        let stale = dirty || self.reached(watch, flight.reading, failed);
-        self.landed(flight.reading);
+        let stale = std::mem::take(&mut entry.dirty);
+        if entry.reads != reads {
+            self.readers.delete(watch, &entry.reads);
+            self.readers.add(watch, &reads);
+            entry.reads = reads;
+        }
         if stale {
             self.dispatch(watch, outbox);
         } else {
@@ -208,90 +204,63 @@ impl Watches {
         }
     }
 
-    /// Runs the watch's query as a new run, reading at the sequence as it stands.
+    /// Runs the watch's query as a new run.
     fn dispatch(&mut self, watch: Watch, outbox: &mut Outbox) {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
         entry.run = entry.run.wrapping_add(1);
         entry.dirty = false;
-        entry.flight = Some(Flight {
-            run: entry.run,
-            reading: self.version,
-        });
+        entry.flight = Some(entry.run);
         self.out.insert(watch);
-        *self.flying.entry(self.version).or_default() += 1;
         outbox.effect(&CoreEffect::Rerun {
             watch,
             run: entry.run,
         });
     }
 
-    /// Takes a change: every watch it reaches owes an answer for it and runs again, and so does
-    /// every run in flight, which it may have reached by what the run has yet to report. Answers
-    /// the sequence it took.
-    fn reach(&mut self, change: Change, outbox: &mut Outbox) -> u64 {
+    /// Takes a change: every watch it reaches owes an answer for it and runs again. A watch with
+    /// a run out is reached by what that run has read so far, as the host reported it with a
+    /// commit (`running`); a change with no report, a remote turn's, reaches every run out, whose
+    /// reads are not known. Answers the sequence it took.
+    fn reach(
+        &mut self,
+        change: &WatchChange,
+        running: Option<&[Running]>,
+        outbox: &mut Outbox,
+    ) -> u64 {
         self.version += 1;
         let at = self.version;
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
-        self.readers.reach(&change, &mut hit);
-        for watch in &self.out {
-            outbox.owe(*watch, at);
+        self.readers.reach(change, &mut hit);
+        let mut met: BTreeSet<Reader> = BTreeSet::new();
+        match running {
+            None => met.clone_from(&self.out),
+            Some(running) if !self.out.is_empty() => {
+                let mut read = Readers::default();
+                for run in running {
+                    if self.out.contains(&run.watch) {
+                        read.add(run.watch, &run.reads);
+                    }
+                }
+                read.reach(change, &mut met);
+            }
+            Some(_) => {}
         }
-        let idle: Vec<Watch> = hit.difference(&self.out).copied().collect();
-        for watch in &idle {
-            outbox.owe(*watch, at);
+        for watch in met {
+            outbox.owe(watch, at);
+            if let Some(entry) = self.watched.get_mut(&watch) {
+                entry.dirty = true;
+            }
         }
-        if !self.flying.is_empty() {
-            self.journal.push_back((at, Rc::new(change)));
-        }
-        for watch in idle {
+        for watch in hit {
+            if self.out.contains(&watch) {
+                continue;
+            }
+            outbox.owe(watch, at);
             self.dispatch(watch, outbox);
         }
         at
-    }
-
-    /// Whether a change since `reading` reaches what the watch read. A run that failed may be
-    /// healed by any change at all, though it read nothing the change hit.
-    fn reached(&self, watch: Watch, reading: u64, failed: bool) -> bool {
-        let Some(entry) = self.watched.get(&watch) else {
-            return false;
-        };
-        let mut readers = Readers::default();
-        readers.add(watch, &entry.reads);
-        for (at, change) in &self.journal {
-            if *at <= reading {
-                continue;
-            }
-            if failed {
-                return true;
-            }
-            let mut hit = BTreeSet::new();
-            readers.reach(change, &mut hit);
-            if !hit.is_empty() {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// A run that read at `reading` is out of flight: the journal keeps only what a run still out
-    /// can be judged against.
-    fn landed(&mut self, reading: u64) {
-        if let Some(count) = self.flying.get_mut(&reading) {
-            *count -= 1;
-            if *count == 0 {
-                self.flying.remove(&reading);
-            }
-        }
-        let oldest = self.flying.keys().next().copied();
-        while self
-            .journal
-            .front()
-            .is_some_and(|(at, _)| oldest.is_none_or(|oldest| *at <= oldest))
-        {
-            self.journal.pop_front();
-        }
     }
 
     /// The row as the store holds it, or `Err` when it cannot be read.
@@ -301,6 +270,12 @@ impl Watches {
             image = store.doc().image(table, id).map_err(drop);
         });
         ran.map_err(drop).and(image)
+    }
+}
+
+fn wholesale(change: &mut WatchChange, table: &str) {
+    if !change.tables.iter().any(|held| held == table) {
+        change.tables.push(table.to_owned());
     }
 }
 

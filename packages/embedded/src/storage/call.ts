@@ -505,6 +505,10 @@ export interface WatchChange {
   tables: string[];
   rows: WatchedDoc[];
 }
+export interface Running {
+  watch: number;
+  reads: ReadSet;
+}
 export interface QueryRefusal {
   resultCacheKey: string;
   message?: string;
@@ -588,8 +592,8 @@ export type CoreInput =
   | { kind: "watch"; watch: number }
   | { kind: "unwatch"; watch: number }
   | { kind: "rerun"; watches: number[] }
-  | { kind: "ran"; watch: number; run: number; reads: ReadSet; answered: boolean; failed: boolean }
-  | { kind: "commit"; call: number; change: WatchChange }
+  | { kind: "ran"; watch: number; run: number; reads: ReadSet; answered: boolean }
+  | { kind: "commit"; call: number; change: WatchChange; running: Running[] }
   | { kind: "connected"; socket: number; failure?: string }
   | { kind: "frame"; socket: number; text: string }
   | { kind: "closed"; socket: number; reason: string }
@@ -1964,6 +1968,10 @@ function writeWatchChange(out: Writer, value: WatchChange): void {
     writeWatchedDoc(out, v0);
   }
 }
+function writeRunning(out: Writer, value: Running): void {
+  out.u32(value.watch);
+  writeReadSet(out, value.reads);
+}
 function readQueryRefusal(input: Reader): QueryRefusal {
   const $resultCacheKey = input.str();
   const $message = input.bool() ? input.str() : undefined;
@@ -2210,12 +2218,15 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(value.run);
       writeReadSet(out, value.reads);
       out.bool(value.answered);
-      out.bool(value.failed);
       return;
     case "commit":
       out.u32(13);
       out.u32(value.call);
       writeWatchChange(out, value.change);
+      out.count(value.running.length);
+      for (const v0 of value.running) {
+        writeRunning(out, v0);
+      }
       return;
     case "connected":
       out.u32(14);

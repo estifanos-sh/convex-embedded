@@ -1,7 +1,7 @@
 import type { Performer } from "./performer";
 import type { Host } from "./host";
 import type { ReadSet } from "./call";
-import type { WatchChange } from "./call";
+import type { Running, WatchChange } from "./call";
 import { EmbeddedInvariantError } from "../lib/error";
 import type { WatchHandler, WatchSurface } from "./types";
 
@@ -27,12 +27,12 @@ export class CoreWatches implements WatchSurface {
     if (watches.length > 0) this.loop.give({ kind: "rerun", watches: [...watches] });
   }
 
-  ran(watch: number, run: number, reads: ReadSet, answered: boolean, failed: boolean): void {
-    this.loop.give({ kind: "ran", watch, run, reads, answered, failed });
+  ran(watch: number, run: number, reads: ReadSet, answered: boolean): void {
+    this.loop.give({ kind: "ran", watch, run, reads, answered });
   }
 
-  async commit(change: WatchChange): Promise<number> {
-    const answer = await this.loop.ask({ kind: "commit", change });
+  async commit(change: WatchChange, running: readonly Running[]): Promise<number> {
+    const answer = await this.loop.ask({ kind: "commit", change, running: [...running] });
     if (answer.kind !== "committed")
       throw new EmbeddedInvariantError("the core answered another call");
     return answer.at;

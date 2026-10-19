@@ -2196,6 +2196,26 @@ impl WatchChange {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub watch: u32,
+    pub reads: ReadSet,
+}
+
+impl Running {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.watch);
+        self.reads.encode(out);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            watch: input.u32()?,
+            reads: ReadSet::decode(input)?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     pub message: Option<String>,
@@ -2608,11 +2628,11 @@ pub enum CoreInput {
         run: u32,
         reads: ReadSet,
         answered: bool,
-        failed: bool,
     },
     Commit {
         call: u32,
         change: WatchChange,
+        running: Vec<Running>,
     },
     Connected {
         socket: u32,
@@ -2717,19 +2737,24 @@ impl CoreInput {
                 run,
                 reads,
                 answered,
-                failed,
             } => {
                 out.u64(12);
                 out.u32(*watch);
                 out.u32(*run);
                 reads.encode(out);
                 out.bool(*answered);
-                out.bool(*failed);
             }
-            Self::Commit { call, change } => {
+            Self::Commit {
+                call,
+                change,
+                running,
+            } => {
                 out.u64(13);
                 out.u32(*call);
                 change.encode(out);
+                out.list(running, &mut |out, v0| {
+                    v0.encode(out);
+                });
             }
             Self::Connected { socket, failure } => {
                 out.u64(14);
@@ -2833,11 +2858,11 @@ impl CoreInput {
                 run: input.u32()?,
                 reads: ReadSet::decode(input)?,
                 answered: input.bool()?,
-                failed: input.bool()?,
             },
             13 => Self::Commit {
                 call: input.u32()?,
                 change: WatchChange::decode(input)?,
+                running: input.list(&mut |input| Running::decode(input))?,
             },
             14 => Self::Connected {
                 socket: input.u32()?,

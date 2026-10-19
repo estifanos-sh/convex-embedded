@@ -14,6 +14,7 @@ import type {
   RunStarted,
   RunWrite,
   RunWritten,
+  Running,
   WatchChange,
 } from "./call";
 
@@ -596,12 +597,12 @@ export interface WatchSurface {
   /** The watches run again. */
   rerun(watches: readonly number[]): void;
   /** Run `run` of `watch` ended with these reads; `answered` when it holds an answer to release. */
-  ran(watch: number, run: number, reads: ReadSet, answered: boolean, failed: boolean): void;
+  ran(watch: number, run: number, reads: ReadSet, answered: boolean): void;
   /**
    * Reports what a commit changed. Resolves with the commit sequence once every watch it reached
-   * has published its answer, never before.
+   * has published its answer, never before. `running` is what each run out has read so far.
    */
-  commit(change: WatchChange): Promise<number>;
+  commit(change: WatchChange, running: readonly Running[]): Promise<number>;
   /** Told the tables a remote turn changed, ahead of the runs it owes. */
   moved(listener: (tables: ReadonlySet<string>) => void): () => void;
 }
