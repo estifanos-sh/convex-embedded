@@ -47,7 +47,7 @@ it; never work around the check.
 - `crates/`: `value` (the binary codec and Convex `Value`), `lsm` (the storage engine), `storage`
   (the store: keyspaces, views, fields, search, query), `sequence` (the engine's Rust port),
   `remote` (the replication driver), `binding` (the generated call table), `node` (the Node and
-  Bun addon and the browser module), `mobile` (the iOS and Android library), `heap` (the counting
+  Bun addon and the browser module), `mobile` (the iOS and Android library), `device` (the core's handlers), `icu`, `pack` and `script` (the QuickJS-ng runtime and its pack compiler), `heap` (the counting
   allocator, never shipped), `bench` (every Rust bench and gate, never shipped: scale gates, the
   merge race and parity, memory rows, the compatibility gate's engine runner, the contract
   derivations).

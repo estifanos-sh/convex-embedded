@@ -5,6 +5,7 @@
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { convexToJson } from "convex/values";
 import { makeFunctionReference } from "convex/server";
@@ -49,7 +50,17 @@ export const core = async (
   const host = new NativeHost(NativeHost.artifact(), { application: "", path });
   const store = await host.open(path);
   try {
-    const schema = { hash: "0".repeat(64), tables: [] };
+    const { EmbeddedSchema } = await load<
+      typeof import("../../packages/embedded/src/schema/define.ts")
+    >("schema/define.ts", root);
+    const application: { default: { tables: Record<string, never> } } = await import(
+      pathToFileURL(join(paths.app ?? join(root, "crates/script/gate/convex"), "schema.ts")).href
+    );
+    const { runtime: schema } = new EmbeddedSchema(
+      application.default.tables,
+      undefined,
+      "replicated",
+    );
     const runner = await new Setup(store, {
       remote: false,
       schema,

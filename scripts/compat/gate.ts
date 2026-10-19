@@ -55,6 +55,11 @@ export interface Paths {
 const GATE = "crates/script/gate/convex";
 /** Modules the gate measures with rather than compares (the engine bench's functions). */
 const UNCOMPARED = new Set(["bench"]);
+/**
+ * Rows the device refuses by design: they draw or derive secrets inside an action, which the
+ * deployment alone runs, so there is no device answer to compare.
+ */
+const DEPLOYMENT_ONLY = /(?:InAction|^crypto_secret:generate(?:Secret|Wrapping))$/;
 /** Convex's text for a handler whose promise nothing can settle (the engine's `NEVER`). */
 const NEVER = "Returned promise will never resolve";
 
@@ -376,7 +381,9 @@ const rowsGate = async (paths: Paths, only: string[]): Promise<Row[]> => {
   const sources = modules(paths.app ?? join(paths.root, GATE));
   const packed = await pack(paths, sources);
   const listed = (await rows(sources, output(paths))).filter(
-    (row) => only.length === 0 || only.some((prefix) => row.name.startsWith(prefix)),
+    (row) =>
+      !DEPLOYMENT_ONLY.test(row.name) &&
+      (only.length === 0 || only.some((prefix) => row.name.startsWith(prefix))),
   );
   if (paths.core === true) {
     const { core } = await import("./core.ts");
