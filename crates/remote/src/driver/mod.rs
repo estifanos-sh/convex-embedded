@@ -211,6 +211,8 @@ pub enum Effect {
     },
     Auth {
         op: OpId,
+        /// The provider the session is bound to: the token is its, or none.
+        provider: u32,
         force_refresh: bool,
     },
     Upload {
@@ -346,6 +348,7 @@ impl RemoteDriver {
         operations
     }
 
+    #[must_use]
     pub fn holds(&self, socket: u32) -> bool {
         matches!(
             self.session.link,

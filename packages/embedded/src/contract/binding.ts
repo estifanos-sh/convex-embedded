@@ -415,7 +415,7 @@ export const BINDING_DECLARATION = {
         schemaHash: "str",
         moduleGraphHash: "str",
         contractId: "str",
-        auth: "flag",
+        provider: "u32?",
       },
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
@@ -554,7 +554,7 @@ export const BINDING_DECLARATION = {
         // can hold its socket back reads the next only then.
         taken: {},
         close: { socket: "u32" },
-        auth: { op: "u32", forceRefreshToken: "bool" },
+        auth: { op: "u32", provider: "u32", forceRefreshToken: "bool" },
         upload: { op: "u32", upload: "Upload" },
         // The host appends the response body to \`stage\`, in appends of at most \`chunk\` bytes.
         download: { op: "u32", url: "str", stage: "i64", chunk: "u32" },

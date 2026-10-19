@@ -431,7 +431,7 @@ export interface RemoteOptions {
   schemaHash: string;
   moduleGraphHash: string;
   contractId: string;
-  auth?: boolean;
+  provider?: number;
 }
 export interface Reroot {
   table: string;
@@ -555,7 +555,7 @@ export type CoreEffect =
   | { kind: "send"; socket: number; message: string }
   | { kind: "taken" }
   | { kind: "close"; socket: number }
-  | { kind: "auth"; op: number; forceRefreshToken: boolean }
+  | { kind: "auth"; op: number; provider: number; forceRefreshToken: boolean }
   | { kind: "upload"; op: number; upload: Upload }
   | { kind: "download"; op: number; url: string; stage: number; chunk: number }
   | { kind: "backoff" }
@@ -1751,7 +1751,11 @@ function writeRemoteOptions(out: Writer, value: RemoteOptions): void {
   out.str(value.schemaHash);
   out.str(value.moduleGraphHash);
   out.str(value.contractId);
-  out.bool(value.auth === true);
+  if (value.provider === undefined || value.provider === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.u32(value.provider);
+  }
 }
 function readReroot(input: Reader): Reroot {
   const $table = input.str();
@@ -2147,10 +2151,12 @@ function readCoreEffect(input: Reader): CoreEffect {
     }
     case 5: {
       const $op = input.u32();
+      const $provider = input.u32();
       const $forceRefreshToken = input.bool();
       const result: Extract<CoreEffect, { kind: "auth" }> = {
         kind: "auth",
         op: $op,
+        provider: $provider,
         forceRefreshToken: $forceRefreshToken,
       };
       return result;

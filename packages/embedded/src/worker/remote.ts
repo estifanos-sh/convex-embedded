@@ -64,7 +64,7 @@ type Post = (message: WorkerResponse) => void;
 
 interface RemoteAuthPending {
   reject(error: unknown): void;
-  resolve(token: string | null, provider: number | undefined): void;
+  resolve(token: string | null): void;
 }
 
 type RemoteStatus =
@@ -132,6 +132,8 @@ export class WorkerRemote {
   private startTimer?: ReturnType<typeof setTimeout>;
   private authPending?: Map<number, RemoteAuthPending>;
   private authRequestId = 0;
+  /** The token provider of the page the session takes its tokens from. */
+  private provider = 0;
 
   private readonly dialer: Dialer;
   private readonly transfer: Transfer;
@@ -243,7 +245,7 @@ export class WorkerRemote {
    * standing holds it; answers whether it does. A session authenticates as one identity, so one
    * bound to another page's provider is started again under this page's.
    */
-  async own(post: Post, standing: Standing): Promise<boolean> {
+  async own(post: Post, standing: Standing, provider: number): Promise<boolean> {
     const attached = this.attached;
     if (attached === undefined) return false;
     // The holder re-claiming keeps the session at the higher of its standings.
@@ -255,7 +257,8 @@ export class WorkerRemote {
     } else {
       this.standing = standing;
     }
-    if (attached.post === post && !this.held) return true;
+    if (attached.post === post && !this.held && this.provider === provider) return true;
+    this.provider = provider;
     this.attached = { init: attached.init, post };
     await this.reset();
     return true;
@@ -299,12 +302,8 @@ export class WorkerRemote {
     this.rejectAuth(new EmbeddedError("EMBEDDED_REPLICATION", "Remote replication restarting."));
     const pendingAuth = new Map<number, RemoteAuthPending>();
     this.authPending = pendingAuth;
-    // The page's token provider this session's first token came from. Every later token must come
-    // from the same one: a session authenticates as one identity, and an auth change starts a new
-    // session instead.
-    let bound: number | undefined;
     const auth: RemoteStartOptions["auth"] | undefined = init.authFetchToken
-      ? ({ forceRefreshToken }) =>
+      ? ({ forceRefreshToken, provider }) =>
           new Promise<string | null>((resolve, reject) => {
             if (this.authPending !== pendingAuth) {
               reject(
@@ -318,25 +317,13 @@ export class WorkerRemote {
             const authRequestId = ++this.authRequestId;
             pendingAuth.set(authRequestId, {
               reject,
-              resolve: (token, provider) => {
-                if (bound !== undefined && provider !== bound) {
-                  reject(
-                    new EmbeddedError(
-                      "EMBEDDED_REPLICATION",
-                      "Remote replication auth answered another token provider.",
-                    ),
-                  );
-                  return;
-                }
-                bound = provider;
-                resolve(token);
-              },
+              resolve,
             });
             post({
               authRequestId,
               forceRefreshToken,
               op: "auth",
-              ...(bound === undefined ? {} : { provider: bound }),
+              provider,
             });
           })
       : undefined;
@@ -344,6 +331,7 @@ export class WorkerRemote {
     this.pullDiagnostic = undefined;
     await remote.start({
       auth,
+      ...(auth === undefined ? {} : { provider: this.provider }),
       convexClientHeader: init.convexClientHeader,
       moduleGraphHash: init.moduleGraphHash,
       contractId: init.contractId,
@@ -526,7 +514,7 @@ export class WorkerRemote {
         return;
       }
       if (request.error) pending.reject(deserializeError(request.error));
-      else pending.resolve(request.token ?? null, request.provider);
+      else pending.resolve(request.token ?? null);
     },
   };
 

@@ -1194,7 +1194,9 @@ export class EmbeddedClient {
     if (generation !== this.authGeneration) return false;
     try {
       const identity =
-        claim === undefined ? runner.remote?.identity.read() : runner.remote?.identity.claim(claim);
+        claim === undefined
+          ? runner.remote?.identity.read()
+          : runner.remote?.identity.claim(claim, this.authState.provider);
       const accepted = await identity;
       if (accepted === undefined || generation !== this.authGeneration) return false;
       if (accepted.identity === null && this.authState.fetchToken !== undefined)

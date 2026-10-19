@@ -88,8 +88,11 @@ unplace's target), and applies only where they hold, so no op lands by position 
   identity it negotiates is signed out); a provider waiting for the deployment reports nothing.
   A replication session is bound to the partition it found on its first store job, or the one its
   own identity negotiation moved the store to, and none of its store jobs runs once anything else
-  moved the store (`Fenced`, `crates/remote/src/store.rs`), so it never pushes, uploads or pulls
-  one partition's data under another identity's token. The runtime answers a call or watch only
+  moved the store (the core's store port, `crates/device/src/direct.rs`), so it never pushes,
+  uploads or pulls one partition's data under another identity's token. A session is started for
+  one token provider (`RemoteOptions.provider`), every `Effect::Auth` names it, and the page that
+  holds another provider refuses the token, so the session never authenticates as another
+  identity. The runtime answers a call or watch only
   while its store stands in the partition of the identity it was made as: a call waits, and a
   watch neither runs nor answers, until it does. Every entry point is fenced the same way, each check and the
   store work it guards in one store-queue operation: an upload (its URL keeps the partition it

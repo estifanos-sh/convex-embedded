@@ -148,7 +148,7 @@ export class Performer {
         void this.host.close(effect.socket).catch(() => undefined);
         return;
       case "auth":
-        void this.auth(effect.op, effect.forceRefreshToken);
+        void this.auth(effect.op, effect.provider, effect.forceRefreshToken);
         return;
       case "upload":
         void this.upload(effect.op, effect.upload);
@@ -197,9 +197,9 @@ export class Performer {
     }
   }
 
-  private async auth(op: number, forceRefreshToken: boolean): Promise<void> {
+  private async auth(op: number, provider: number, forceRefreshToken: boolean): Promise<void> {
     try {
-      const token = await this.host.auth(forceRefreshToken);
+      const token = await this.host.auth(forceRefreshToken, provider);
       this.give({ kind: "token", op, ...(token === null ? {} : { token }) });
     } catch (error) {
       this.give({ kind: "token", op, failure: errorMessage(error) });

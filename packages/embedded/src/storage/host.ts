@@ -26,12 +26,12 @@ export class Host {
     return this.#token;
   }
 
-  async auth(forceRefreshToken: boolean): Promise<string | null> {
+  async auth(forceRefreshToken: boolean, provider: number): Promise<string | null> {
     const options = this.options;
     const auth = options?.auth;
     if (auth === undefined)
       throw new EmbeddedOfflineError("the remote client was started without auth");
-    const token = (await auth({ forceRefreshToken })) ?? null;
+    const token = (await auth({ forceRefreshToken, provider })) ?? null;
     if (this.options === options) this.#token = token;
     return token;
   }

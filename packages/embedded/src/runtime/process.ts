@@ -128,9 +128,8 @@ export class ProcessClient extends EmbeddedClient {
               try {
                 await remote.start({
                   auth: async (request) =>
-                    (await token?.({
-                      forceRefreshToken: request?.forceRefreshToken ?? false,
-                    })) ?? null,
+                    (await token?.({ forceRefreshToken: request.forceRefreshToken })) ?? null,
+                  provider: generation,
                   contractId: CURRENT_WIRE_CONTRACT_ID,
                   convexClientHeader: hosted.convexClientHeader,
                   moduleGraphHash,

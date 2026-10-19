@@ -713,7 +713,12 @@ export type RemoteMutationSettlement =
     };
 
 export interface RemoteStartOptions {
-  auth?: (args: { forceRefreshToken: boolean }) => Promise<string | null> | string | null;
+  auth?: (args: {
+    forceRefreshToken: boolean;
+    provider: number;
+  }) => Promise<string | null> | string | null;
+  /** The token provider the session authenticates with, which `auth` answers for. */
+  provider?: number;
   convexClientHeader?: string;
   moduleGraphHash: string;
   notify?: (tick: RemoteTick) => void;

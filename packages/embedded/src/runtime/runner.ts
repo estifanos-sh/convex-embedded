@@ -129,9 +129,9 @@ export interface Runner {
       /**
        * Negotiates as `read` does, in a session that takes its tokens from the caller: where
        * several pages share one store, the page that last installed or cleared a provider is the
-       * one the session authenticates as. `standing` ranks the claim within a leader's term.
+       * one the session authenticates as, under `provider`. `standing` ranks the claim within a leader's term.
        */
-      claim(standing: Standing): Promise<RemoteIdentity | undefined>;
+      claim(standing: Standing, provider: number): Promise<RemoteIdentity | undefined>;
     };
     readonly scope: {
       write(): Promise<void>;

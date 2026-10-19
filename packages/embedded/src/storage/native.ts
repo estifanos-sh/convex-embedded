@@ -302,7 +302,9 @@ export class NativeStore implements StoreBinding {
           ...(options.convexClientHeader === undefined
             ? {}
             : { convexClientHeader: options.convexClientHeader }),
-          ...(options.auth === undefined ? {} : { auth: true }),
+          ...(options.auth === undefined || options.provider === undefined
+            ? {}
+            : { provider: options.provider }),
         });
       },
       close: async () => {

@@ -13,7 +13,7 @@ use crate::{
     config::{RemoteConfig, RemoteFunction, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY},
     protocol,
     push::ReplicaId,
-    store::{Fenced, RemoteStore},
+    store::RemoteStore,
     sync::{
         Answered, AuthenticationToken, ClientMessage, FunctionResult, SerializedArgs,
         ServerMessage, SessionId, SessionRequestSeqNumber, SubscriberId, SyncClient, Value,
@@ -140,7 +140,7 @@ pub(crate) enum Received {
 /// settles into.
 pub(crate) struct Session {
     pub base: SyncClient,
-    pub store: Fenced,
+    pub store: Box<dyn RemoteStore + Send>,
     pub clock: value::Time,
     pub entropy: value::Entropy,
     pub config: RemoteConfig,
@@ -178,7 +178,7 @@ impl Session {
     ) -> Self {
         Self {
             base: SyncClient::new(),
-            store: Fenced::new(store),
+            store,
             clock: now,
             entropy,
             config,
@@ -238,13 +238,23 @@ impl Session {
         Ok(())
     }
 
+    /// The provider whose token the session asks for: none once the deployment refused it.
+    const fn provider(&self) -> Option<u32> {
+        if self.auth_refused {
+            None
+        } else {
+            self.config.provider
+        }
+    }
+
     /// Starts a connection: the provider's token first, when the session authenticates, fresh
     /// from the second connection on, as Convex's client refetches one for each reconnect.
     fn begin(&mut self) -> RemoteResult<()> {
-        if self.config.auth && !self.auth_refused {
+        if let Some(provider) = self.provider() {
             let op = self.ops.issue(Host::Link)?;
             self.effects.push(Effect::Auth {
                 op,
+                provider,
                 force_refresh: self.connection_count > 0,
             });
             self.link = Link::Token { op };
@@ -499,16 +509,17 @@ impl Session {
     /// Asks for the token the host's identity call `call` authenticates with, or reads the
     /// identity at once when the session has no provider to ask.
     pub(crate) fn identity(&mut self, call: u64) -> RemoteResult<()> {
-        if self.config.auth && !self.auth_refused {
+        if let Some(provider) = self.provider() {
             let op = self.ops.issue(Host::Identity { call })?;
             self.effects.push(Effect::Auth {
                 op,
+                provider,
                 force_refresh: false,
             });
             self.need()?;
             return Ok(());
         }
-        if self.config.auth {
+        if self.config.provider.is_some() {
             self.base.authenticate(AuthenticationToken::None);
         }
         self.identity_read(call)

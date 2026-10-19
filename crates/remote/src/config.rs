@@ -115,8 +115,9 @@ impl Default for ConvexClientHeader {
 pub struct RemoteConfig {
     pub deployment_url: DeploymentUrl,
     pub convex_client_header: ConvexClientHeader,
-    /// Whether the host answers the session's tokens (`Effect::Auth`).
-    pub auth: bool,
+    /// The token provider the session authenticates with, which the host answers
+    /// (`Effect::Auth`); none runs it unauthenticated.
+    pub provider: Option<u32>,
     pub runtime: RuntimeWireIdentity,
     /// Whether the replica watches each page it holds as a query subscription, which the
     /// deployment keeps current with no fan; one that does not is kept current by its inbox.
@@ -129,7 +130,7 @@ impl RemoteConfig {
         Self {
             deployment_url,
             convex_client_header: ConvexClientHeader::default(),
-            auth: false,
+            provider: None,
             runtime: RuntimeWireIdentity {
                 schema_hash: "local".to_owned(),
                 module_graph_hash: "local".to_owned(),

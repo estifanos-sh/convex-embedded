@@ -191,7 +191,11 @@ export class Leader {
             const standing = decodeStanding(request.args[0]);
             if (standing === undefined)
               throw new EmbeddedInvariantError("A replication claim carried no standing.");
-            if (!(await this.runtime.remote.own(runner.post, standing))) throw Leader.outranked();
+            const provider = request.args[1];
+            if (typeof provider !== "number")
+              throw new EmbeddedInvariantError("A replication claim carried no provider.");
+            if (!(await this.runtime.remote.own(runner.post, standing, provider)))
+              throw Leader.outranked();
             this.own(runner.id);
           }
           if (request.path === "mutation" && !this.runtime.abandoned) {

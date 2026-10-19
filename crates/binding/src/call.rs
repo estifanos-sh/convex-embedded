@@ -1767,7 +1767,7 @@ pub struct RemoteOptions {
     pub schema_hash: String,
     pub module_graph_hash: String,
     pub contract_id: String,
-    pub auth: bool,
+    pub provider: Option<u32>,
 }
 
 impl RemoteOptions {
@@ -1779,7 +1779,9 @@ impl RemoteOptions {
         out.str(&self.schema_hash);
         out.str(&self.module_graph_hash);
         out.str(&self.contract_id);
-        out.bool(self.auth);
+        out.option(self.provider.as_ref(), &mut |out, v0| {
+            out.u32(*v0);
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
@@ -1789,7 +1791,7 @@ impl RemoteOptions {
             schema_hash: input.str()?,
             module_graph_hash: input.str()?,
             contract_id: input.str()?,
-            auth: input.bool()?,
+            provider: input.option(&mut |input| input.u32())?,
         })
     }
 }
@@ -2556,6 +2558,7 @@ pub enum CoreEffect {
     },
     Auth {
         op: u32,
+        provider: u32,
         force_refresh_token: bool,
     },
     Upload {
@@ -2611,10 +2614,12 @@ impl CoreEffect {
             }
             Self::Auth {
                 op,
+                provider,
                 force_refresh_token,
             } => {
                 out.u64(5);
                 out.u32(*op);
+                out.u32(*provider);
                 out.bool(*force_refresh_token);
             }
             Self::Upload { op, upload } => {
@@ -2675,6 +2680,7 @@ impl CoreEffect {
             },
             5 => Self::Auth {
                 op: input.u32()?,
+                provider: input.u32()?,
                 force_refresh_token: input.bool()?,
             },
             6 => Self::Upload {

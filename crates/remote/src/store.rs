@@ -1,4 +1,4 @@
-use std::{any::Any, cell::RefCell};
+use std::any::Any;
 
 use storage::{EmbeddedStore, StorageError};
 
@@ -32,17 +32,19 @@ pub struct StoreJob {
 pub trait RemoteStore {
     fn jobs(&self) -> StoreJobs;
 
-    /// Runs the job synchronously on the core's owning thread.
+    /// Runs the job synchronously on the core's owning thread. A session authenticates as one
+    /// identity, so a port runs a job only while the store stands in the partition the session is
+    /// bound to: the one it found on its first job, or the one [`Self::bind`] names.
     fn run(&self, job: StoreJob) -> Result<Erased, StorageError>;
+
+    /// Binds the session to `partition`, the one its identity negotiation moved the store to.
+    fn bind(&self, partition: String);
 }
 
 #[cold]
 #[inline(never)]
 fn terminated() -> StorageError {
-    StorageError::Unsatisfiable(
-        "store job did not run: the store ended, or left the session's identity partition"
-            .to_owned(),
-    )
+    StorageError::Unsatisfiable("store job did not run: the store ended".to_owned())
 }
 
 type Work = Box<dyn FnOnce(&EmbeddedStore) -> (bool, Erased) + Send>;
@@ -71,63 +73,24 @@ fn result<T: 'static, E: From<StorageError> + 'static>(
     }
 }
 
-/// A session's store. A session authenticates as one identity, so each of its jobs runs only
-/// while the store stands in the partition the session is bound to: the one it found on its first
-/// job, or the one its own identity negotiation moved it to. A job after anything else moved the
-/// partition (`clear`, another session) does not run, so the session never pushes, uploads or
-/// pulls one partition's data under another identity's token.
-pub(crate) struct Fenced {
-    inner: Box<dyn RemoteStore + Send>,
-    partition: RefCell<Option<String>>,
-}
-
-impl Fenced {
-    pub(crate) fn new(inner: Box<dyn RemoteStore + Send>) -> Self {
-        Self {
-            inner,
-            partition: RefCell::new(None),
-        }
-    }
-
-    pub(crate) fn jobs(&self) -> StoreJobs {
-        self.inner.jobs()
-    }
-
-    /// Binds the session to `partition`, the one its identity negotiation moved the store to.
-    pub(crate) fn bind(&self, partition: String) {
-        *self.partition.borrow_mut() = Some(partition);
-    }
-
+impl dyn RemoteStore + Send {
     /// The one non-generic job: every call site's work reaches the port as a boxed closure whose
     /// result crosses back as `dyn Any`, so the dispatch is emitted once rather than once per
     /// result type. The work runs as one [`EmbeddedStore::job`], so one that panics answers its
     /// error instead of leaving its caller waiting on a result that never comes.
     #[inline(never)]
     fn run_erased(&self, write: bool, work: Work) -> Result<Erased, StorageError> {
-        let bound = self.partition.borrow().clone();
         let run = Box::new(move |store: &EmbeddedStore| {
-            let key = store.identity().key();
-            if bound.as_ref().is_some_and(|bound| *bound != key) {
-                return (false, Err(terminated()));
-            }
             let mut work = Some(work);
             let mut ran = None;
             let outcome = store.job(&mut |store| ran = work.take().map(|work| work(store)));
             match (outcome, ran) {
-                (Ok(()), Some((ok, result))) => {
-                    let answer: Erased = Box::new((key, result));
-                    (ok, Ok(answer))
-                }
+                (Ok(()), Some((ok, result))) => (ok, Ok(result)),
                 (Err(error), _) => (false, Err(error)),
                 (Ok(()), None) => (false, Err(terminated())),
             }
         });
-        let answer = self.inner.run(StoreJob { write, run })?;
-        let (key, result) = *answer
-            .downcast::<(String, Erased)>()
-            .map_err(|_| terminated())?;
-        self.partition.borrow_mut().get_or_insert(key);
-        Ok(result)
+        self.run(StoreJob { write, run })
     }
 
     /// Run one read on the store; the job may also refuse what it finds there.

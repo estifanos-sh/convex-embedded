@@ -130,7 +130,8 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
   readonly remote = {
     identity: {
       read: () => this.invoke("remote.identity.read", []),
-      claim: (standing: Standing) => this.invoke("remote.identity.claim", [standing]),
+      claim: (standing: Standing, provider: number) =>
+        this.invoke("remote.identity.claim", [standing, provider]),
     },
     partition: new Signal<string>(""),
     handoff: new Signal<Handoff | undefined>(undefined),
@@ -526,7 +527,7 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
       } satisfies WorkerRequest);
     const provider = this.auth?.provider ?? 0;
     const replaced = () => (this.auth?.provider ?? 0) !== provider;
-    if (request.provider !== undefined && request.provider !== provider) {
+    if (request.provider !== provider) {
       answer({ authRequestId, op: "auth", replaced: true });
       return;
     }

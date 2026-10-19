@@ -213,8 +213,13 @@ impl Client {
                 return;
             }
             Effect::Close { socket } => CoreEffect::Close { socket },
-            Effect::Auth { op, force_refresh } => CoreEffect::Auth {
+            Effect::Auth {
                 op,
+                provider,
+                force_refresh,
+            } => CoreEffect::Auth {
+                op,
+                provider,
                 force_refresh_token: force_refresh,
             },
             Effect::Upload { op, request } => CoreEffect::Upload {
