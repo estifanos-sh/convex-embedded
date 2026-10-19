@@ -52,6 +52,10 @@ pub struct SyncClient {
     /// Each mutation sent and not yet answered, kept whole so a new connection sends it again,
     /// with the wall instant it was requested at.
     mutations: BTreeMap<SessionRequestSeqNumber, (ClientMessage, f64)>,
+    /// Each mutation the deployment committed, until a transition reaches its timestamp, with the
+    /// wall instant it was requested at: Convex's `Completed` requests, which stay in flight so
+    /// the client reads its own writes.
+    committed: BTreeMap<SessionRequestSeqNumber, (Timestamp, f64)>,
     next_request_id: SessionRequestSeqNumber,
     outgoing: VecDeque<ClientMessage>,
     max_observed_timestamp: Option<Timestamp>,
@@ -81,6 +85,7 @@ impl SyncClient {
             results: QueryResults::default(),
             version: StateVersion::initial(),
             mutations: BTreeMap::new(),
+            committed: BTreeMap::new(),
             next_request_id: 0,
             outgoing: VecDeque::new(),
             max_observed_timestamp: None,
@@ -271,17 +276,30 @@ impl SyncClient {
         self.older_queries.is_empty() && self.older_mutations.is_empty() && !self.older_auth
     }
 
-    /// The mutations sent and not yet answered: Convex's `inflightMutations`.
+    /// The mutations sent and not yet read back: Convex's `inflightMutations`, which counts one
+    /// until a transition reaches its commit.
     #[must_use]
     pub fn inflight(&self) -> usize {
-        self.mutations.len()
+        self.mutations.len() + self.committed.len()
     }
 
-    /// The wall instant the oldest unanswered mutation was requested at: Convex's
-    /// `timeOfOldestInflightRequest`. Request ids rise with time, so it is the first.
+    /// The wall instant the oldest of them was requested at: Convex's
+    /// `timeOfOldestInflightRequest`. Request ids rise with time, so it is the first of either.
     #[must_use]
     pub fn oldest(&self) -> Option<f64> {
-        self.mutations.values().next().map(|(_, at)| *at)
+        let waiting = self
+            .mutations
+            .first_key_value()
+            .map(|(id, (_, at))| (*id, *at));
+        let committed = self
+            .committed
+            .first_key_value()
+            .map(|(id, (_, at))| (*id, *at));
+        [waiting, committed]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(id, _)| *id)
+            .map(|(_, at)| at)
     }
 
     pub fn pop_next_message(&mut self) -> Option<ClientMessage> {
@@ -326,6 +344,7 @@ impl SyncClient {
                     self.apply(modification);
                 }
                 self.version = end_version;
+                self.committed.retain(|_, (ts, _)| *ts > end_version.ts);
             }
             ServerMessage::MutationResponse {
                 request_id,
@@ -336,8 +355,11 @@ impl SyncClient {
                 if let Some(ts) = ts {
                     self.observe(ts);
                 }
-                if self.mutations.remove(&request_id).is_none() {
+                let Some((_, at)) = self.mutations.remove(&request_id) else {
                     return Err("Invalid request id from server".to_owned());
+                };
+                if let Some(ts) = ts {
+                    self.committed.insert(request_id, (ts, at));
                 }
                 self.older_mutations.remove(&request_id);
                 return Ok(Some(Answered {

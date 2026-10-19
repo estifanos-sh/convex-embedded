@@ -28,8 +28,9 @@ handler's side (`src/device/context`) hands each written value to the port once,
 which the core holds in process (`crates/device/src/handlers/session.rs`), reads the row it stands on, checks the row it leaves against the table's validator and Convex's
 document bounds, measures and stages it, and authors the commit, its push and its receipt. Nothing
 on the handler's side copies, validates or encodes a written row again. The replication client
-crosses it too: its calls (`remote.pull`, `remote.identity`, `remote.scopeWrite`, `remote.close`)
-are inputs of the device core, which runs the driver on its store's owning thread. The core's
+crosses it too: its calls (`remote.start`, `remote.close`, `remote.network`)
+are inputs of the device core, which supervises the driver on its store's owning thread
+(`crates/device/src/replication.rs`). The core's
 encoded effects reach the host through `exchange`; one performer (`src/storage/performer.ts`)
 answers them on every JavaScript host. Each completion returns as an input. Mobile's owner
 (`crates/mobile/src/runner.rs`) consumes the native socket's `taken` acknowledgements and its own

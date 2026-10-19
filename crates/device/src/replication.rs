@@ -345,6 +345,7 @@ impl Core {
             ClientState::Active(_) | ClientState::Idle(_) => (false, (0, None)),
         };
         let online = self.operations().online();
+        let retries = self.operations().retries();
         let attached = replication.attach == Attach::Attached;
         let closed = replication.options.is_none() || !self.is_open();
         let (phase, failure) = if closed {
@@ -370,7 +371,7 @@ impl Core {
             || replication.fault.is_some()
         {
             Link::Failed
-        } else if !online || attached && !connected {
+        } else if !online || !connected && (attached || retries > 0) {
             Link::Offline
         } else {
             Link::Reachable
@@ -390,7 +391,7 @@ impl Core {
             time_of_oldest_inflight_request: oldest,
             has_ever_connected: replication.connections > 0,
             connection_count: replication.connections,
-            connection_retries: self.operations().retries(),
+            connection_retries: retries,
             inflight_mutations: u32::try_from(inflight).unwrap_or(u32::MAX),
             inflight_actions: 0,
         };

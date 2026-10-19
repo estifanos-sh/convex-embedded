@@ -68,7 +68,7 @@ Rules:
   Partition switch, claims), `settlement.md` (`flush`, `close`, connection status).
 - `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
   `pages.md`.
-- `mutation.ts`, `replicate.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
+- `mutation.ts`, `tick.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
 - `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `crates/device/src/schedule.rs`:
   `identity.md` (fenced jobs).
 - `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.

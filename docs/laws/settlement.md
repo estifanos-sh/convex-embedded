@@ -348,7 +348,8 @@ socket is open and the deployment accepted its identity, `offline` while the net
 socket it attached with is lost, `error` while a pull diagnostic holds it, after a terminal
 failure, and from the second failed attempt in a row, and `closed` once stopped. The effect also
 carries Convex's own `ConnectionState` facts (`BaseConvexClient.connectionState`): whether the
-socket is connected, the requests in flight and the oldest one's time, whether it ever connected,
+socket is connected, the mutations in flight (one stays until a transition reaches its commit, as
+Convex's does) and the oldest one's wall time, whether it ever connected,
 the connections and the retries in a row. Replication `online` is `idle` only while nothing is
 queued, in flight or owed: a merged record whose entries the feed has not brought back holds the
 replica's next batch, so replication reads `queued` until they land
