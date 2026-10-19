@@ -12,7 +12,8 @@
 //!
 //! A section already placed under its digest is kept and the manifest is written last, through one
 //! rename, so a reader of `out` sees the old pack or the new one whole; the sections the new
-//! manifest does not name are deleted after it.
+//! manifest does not name are deleted after it. `out` is a build output: anything there that is not
+//! a directory is removed before the directory is made.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -83,6 +84,9 @@ fn run(args: &[String]) -> Result<(), String> {
         return Err(format!("{icu} is not the ICU data the engine pins"));
     }
     let out = Path::new(out);
+    if std::fs::symlink_metadata(out).is_ok_and(|held| !held.is_dir()) {
+        std::fs::remove_file(out).map_err(|error| failed(out, &error))?;
+    }
     std::fs::create_dir_all(out).map_err(|error| failed(out, &error))?;
     let mut sections = vec![place(out, "icu", &data)?];
     for (name, bytes) in &compiled {
