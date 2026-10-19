@@ -2,7 +2,7 @@ import { AbortController, AbortSignal } from "abortcontroller-polyfill/dist/abor
 
 import { Event } from "./events/event";
 import { named } from "./events/name";
-import { EventTarget } from "./events/target";
+import { adopt, EventTarget } from "./events/target";
 import type { Globals } from "./globals";
 
 /** The global object's class: Convex's global object is an event target. */
@@ -23,7 +23,7 @@ export class Events {
     named(AbortController, "AbortController");
     named(AbortSignal, "AbortSignal");
     tag(Window, "Window");
-    EventTarget.adopt(global);
+    adopt(global);
     // QuickJS tags its global object `global`; Convex's is untagged, so it reads as its `Window`.
     Reflect.deleteProperty(global, Symbol.toStringTag);
     Object.setPrototypeOf(global, Window.prototype);

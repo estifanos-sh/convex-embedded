@@ -44,6 +44,9 @@ export class Responses {
       }
 
       static redirect(url: unknown, status?: unknown): Response {
+        if (url === undefined || url === null) {
+          throw new TypeError(`Cannot read properties of ${String(url)} (reading 'href')`);
+        }
         const location = typeof url === "string" ? url : Reflect.get(Object(url), "href");
         return new Response(null, { status: status ?? 302, headers: new Headers({ location }) });
       }

@@ -114,7 +114,7 @@ export class Hooks {
         const previous = current();
         enter(this.#frame);
         try {
-          return call(fn, thisArg, args);
+          return applied(fn, thisArg, args);
         } finally {
           enter(previous);
         }
@@ -127,7 +127,7 @@ export class Hooks {
           const previous = current();
           enter(frame);
           try {
-            return call(fn, thisArg ?? this, args);
+            return applied(fn, thisArg ?? this, args);
           } finally {
             enter(previous);
           }
@@ -158,4 +158,14 @@ export class Hooks {
 const call = (fn: unknown, thisArg: unknown, args: unknown[]): unknown => {
   if (typeof fn !== "function") throw new TypeError(`${typeof fn} is not a function`);
   return Reflect.apply(fn, thisArg, args);
+};
+
+/** `fn.apply(thisArg, args)` as Convex's `AsyncResource` writes it: the method is read, so any value with an `apply` is called. */
+const applied = (fn: unknown, thisArg: unknown, args: unknown[]): unknown => {
+  if (fn === undefined || fn === null) {
+    throw new TypeError(`Cannot read properties of ${String(fn)} (reading 'apply')`);
+  }
+  const method: unknown = Reflect.get(Object(fn), "apply");
+  if (typeof method !== "function") throw new TypeError("fn.apply is not a function");
+  return Reflect.apply(method, fn, [thisArg, args]);
 };

@@ -95,12 +95,13 @@ export class EventTarget {
     const self = receiver(this);
     required(arguments.length, 2, "Failed to execute 'removeEventListener' on 'EventTarget'");
     const { listeners } = self[data];
+    if (callback === null) return;
     const name = key(type);
     const held = listeners[name];
     // As Convex's: every listener of the callback goes, whatever its capture.
-    if (callback !== null && Reflect.has(listeners, name)) {
+    if (Reflect.has(listeners, name)) {
       listeners[name] = (held ?? []).filter((listener) => listener.callback !== callback);
-    } else if (callback === null || !held) {
+    } else if (!held) {
       return;
     }
     const normalized = normalize(options);
@@ -126,12 +127,12 @@ export class EventTarget {
   getParent(_event: unknown): null {
     return null;
   }
-
-  /** Makes `global` an event target, as Convex's `setEventTargetData` does. */
-  static adopt(global: object): void {
-    Reflect.set(global, data, fresh());
-  }
 }
+
+/** Makes `global` an event target, as Convex's `setEventTargetData` does. */
+export const adopt = (global: object): void => {
+  Reflect.set(global, data, fresh());
+};
 
 Object.defineProperty(EventTarget.prototype, Symbol.toStringTag, {
   value: "EventTarget",

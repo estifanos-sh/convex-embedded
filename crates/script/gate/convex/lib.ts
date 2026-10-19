@@ -41,3 +41,21 @@ export const ticks = async (setup: (log: string[]) => unknown): Promise<string[]
   for (let i = 0; i < 12; i += 1) await null;
   return log;
 };
+
+/**
+ * A failure's text with what no device can match removed: the identifiers Convex's minified
+ * bundle gives a callee or a class, and V8's and QuickJS's own wording of a class called without
+ * `new` and of iterating a value that has no iterator.
+ */
+export const portable = (message: string): string =>
+  message
+    .replace(
+      /Class constructor \S+ cannot be invoked without 'new'|constructor requires 'new'/,
+      "<class> needs new",
+    )
+    .replace(/Cannot convert (?:a Symbol value|Symbol\([^)]*\)) to /, "Cannot convert <symbol> to ")
+    .replace(/[\w$.]+ is not a function/, "<callee> is not a function")
+    .replace(
+      /(?:[\w ]+ is not iterable \(cannot read property Symbol\(Symbol\.iterator\)\))|(?:Cannot read properties of (?:undefined|null) \(reading 'Symbol\(Symbol\.iterator\)'\))/,
+      "<not iterable>",
+    );

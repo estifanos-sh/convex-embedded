@@ -114,6 +114,16 @@ export class Performances {
 
       constructor(name: unknown, options?: MarkOptions | null) {
         required(arguments.length, 1, "Failed to construct 'PerformanceMark'");
+        if (
+          options !== undefined &&
+          options !== null &&
+          typeof options !== "object" &&
+          typeof options !== "function"
+        ) {
+          throw new TypeError(
+            "Failed to construct 'PerformanceMark': The provided value is not of type 'PerformanceMarkOptions'.",
+          );
+        }
         const { detail = null, startTime = now() } = options ?? {};
         super(name, "mark", startTime, 0, key);
         if (startTime < 0) {
@@ -253,11 +263,10 @@ export class Performances {
         endMark?: string,
       ): PerformanceMeasure {
         required(arguments.length, 1, "Failed to execute 'measure' on 'Performance'");
-        const options =
-          typeof startOrMeasureOptions === "object" ? startOrMeasureOptions : undefined;
-        if (options && Object.keys(options).length > 0) {
+        const given = startOrMeasureOptions;
+        if (given && typeof given === "object" && Object.keys(given).length > 0) {
           if (endMark) throw new TypeError('Options cannot be passed with "endMark"');
-          if ("start" in options && "duration" in options && "end" in options) {
+          if ("start" in given && "duration" in given && "end" in given) {
             throw new TypeError(
               'Cannot specify "start", "end", and "duration" together in options',
             );
@@ -266,20 +275,28 @@ export class Performances {
         let endTime: number;
         if (endMark) {
           endTime = this.#timestamp(endMark);
-        } else if (options?.end !== undefined) {
-          endTime = this.#timestamp(options.end);
-        } else if (options?.start !== undefined && options.duration !== undefined) {
-          endTime = this.#timestamp(options.start) + this.#timestamp(options.duration);
+        } else if (typeof given === "object" && given.end !== undefined) {
+          endTime = this.#timestamp(given.end);
+        } else if (
+          typeof given === "object" &&
+          given.start !== undefined &&
+          given.duration !== undefined
+        ) {
+          endTime = this.#timestamp(given.start) + this.#timestamp(given.duration);
         } else {
           endTime = now();
         }
         let startTime: number;
-        if (options?.start !== undefined) {
-          startTime = this.#timestamp(options.start);
-        } else if (options?.end !== undefined && options.duration !== undefined) {
-          startTime = this.#timestamp(options.end) - this.#timestamp(options.duration);
-        } else if (typeof startOrMeasureOptions === "string") {
-          startTime = this.#timestamp(startOrMeasureOptions);
+        if (typeof given === "object" && given.start !== undefined) {
+          startTime = this.#timestamp(given.start);
+        } else if (
+          typeof given === "object" &&
+          given.end !== undefined &&
+          given.duration !== undefined
+        ) {
+          startTime = this.#timestamp(given.end) - this.#timestamp(given.duration);
+        } else if (typeof given === "string") {
+          startTime = this.#timestamp(given);
         } else {
           startTime = 0;
         }
@@ -287,7 +304,7 @@ export class Performances {
           measureName,
           startTime,
           endTime - startTime,
-          options ? (options.detail ?? null) : null,
+          typeof given === "object" ? (given.detail ?? null) : null,
           key,
         );
         this.#entries.push(entry);
