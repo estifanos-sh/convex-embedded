@@ -19,6 +19,7 @@ abi = ["dep:jni"]
 binding = { workspace = true }
 host = { workspace = true }
 jni = { workspace = true, optional = true }
+pack = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
 value = { workspace = true }

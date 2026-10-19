@@ -462,6 +462,104 @@ fn direct<'local>(env: &mut Env<'local>, bytes: &[u8]) -> jni::errors::Result<JB
     Ok(buffer)
 }
 
+/// Places the application's pack the package's assets hold under the directory `from` in the
+/// directory `dir` on a thread of its own, each section verified as it is copied, once, and
+/// returns at once: that thread calls `placed.placed(graph, schema, store, null)` with the
+/// manifest's hashes and the store's encoded schema, or `placed.placed(null, null, null, error)`,
+/// exactly once. The root to install is `<dir>/manifest`.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_convex_embedded_mobile_Native_place<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    assets: JObject<'local>,
+    from: JString<'local>,
+    dir: JString<'local>,
+    placed: JObject<'local>,
+) {
+    bridge(&mut env, "place", &mut |env| {
+        let settle = placed_into(env, &placed).map_err(|error| error.marker())?;
+        let parsed = (|| {
+            let required = |value: Option<String>, label: &str| {
+                value.ok_or_else(|| BridgeError::Protocol(format!("{label} must not be null")))
+            };
+            let from = required(java_string(env, &from, "from")?, "from")?;
+            let dir = required(java_string(env, &dir, "dir")?, "dir")?;
+            if assets.is_null() {
+                return Err(BridgeError::Protocol("assets must not be null".to_owned()));
+            }
+            let held = env
+                .new_global_ref(&assets)
+                .map_err(|error| host_error(format!("no assets reference: {error}")))?;
+            // SAFETY: `env` is this call's environment and `held` a live reference to an
+            // `AssetManager`, whose native manager lives as long as it does.
+            let manager =
+                unsafe { crate::place::AAssetManager_fromJava(env.get_raw(), held.as_raw()) };
+            if manager.is_null() {
+                return Err(BridgeError::Protocol(
+                    "assets is no AssetManager".to_owned(),
+                ));
+            }
+            // SAFETY: `held` keeps the Java `AssetManager`, and so `manager`, alive while the
+            // placing reads it.
+            let origin = unsafe { crate::place::Assets::new(manager, from, Some(held)) };
+            Ok::<_, BridgeError>((dir, origin))
+        })();
+        match parsed {
+            Ok((dir, origin)) => crate::place_with(Box::new(origin), dir, settle),
+            Err(error) => settle.send(Err(error.failure())),
+        }
+        Ok(())
+    });
+}
+
+/// A settle that calls `placed.placed(graph, schema, store, error)` of the Java object `target` on
+/// whichever thread answers, once.
+#[cfg(target_os = "android")]
+fn placed_into(env: &Env<'_>, target: &JObject<'_>) -> Result<Settled<host::Placed>, BridgeError> {
+    let vm = env
+        .get_java_vm()
+        .map_err(|error| host_error(format!("no JVM: {error}")))?;
+    let target = env
+        .new_global_ref(target)
+        .map_err(|error| host_error(format!("no placed reference: {error}")))?;
+    Ok(Once::new(
+        Box::new(move |result: Result<host::Placed, Failure>| {
+            vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let (graph, schema, store, error) = match &result {
+                    Ok(placed) => (
+                        Some(env.new_string(&placed.graph)?),
+                        Some(env.new_string(&placed.schema)?),
+                        Some(env.byte_array_from_slice(&placed.store)?),
+                        None,
+                    ),
+                    Err(failure) => (None, None, None, Some(env.new_string(failure.bridge())?)),
+                };
+                let none = JObject::null();
+                env.call_method(
+                    &target,
+                    jni_str!("placed"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;[BLjava/lang/String;)V"),
+                    &[
+                        JValue::Object(graph.as_deref().unwrap_or(&none)),
+                        JValue::Object(schema.as_deref().unwrap_or(&none)),
+                        JValue::Object(store.as_deref().unwrap_or(&none)),
+                        JValue::Object(error.as_deref().unwrap_or(&none)),
+                    ],
+                )?;
+                Ok(())
+            })
+            .ok();
+        }),
+        || {
+            Err(Failure::coded(
+                "EMBEDDED_STORE_ENDED",
+                "the placing thread has ended",
+            ))
+        },
+    ))
+}
+
 /// Deletes the store at `path` on a thread of its own and returns at once: that thread calls
 /// `settled.settled(0, error)`, the error null on success, exactly once.
 #[unsafe(no_mangle)]

@@ -9,7 +9,8 @@ use host::{Answer, Settled as Settle};
 use crate::{
     close_handle_with, delete_path_with, export_file, frame, give_encoded, open_path_with,
     performer::CemPerformer,
-    post_bytes,
+    place::{Carried, Carry},
+    place_with, post_bytes,
     rows::{Mark, Rows, Sink},
     transfer_append, transfer_chunk, BridgeError, BridgeResult,
 };
@@ -100,6 +101,14 @@ impl Settled {
 }
 
 impl Settled {
+    /// Settles with the placing's outcome alone: its root is `<dir>/manifest`.
+    fn into_placed(self) -> Settle<host::Placed> {
+        Settle::new(
+            Box::new(move |result: Result<host::Placed, _>| self.finish(result.map(drop))),
+            closed,
+        )
+    }
+
     fn finish(self, result: Result<(), binding::Failure>) {
         let reply = match result {
             Ok(()) => CemBuffer::empty(),
@@ -223,6 +232,114 @@ pub unsafe extern "C" fn cem_delete_path(
         }
     }))
     .ok();
+}
+
+/// A file of a pack the caller names to `cem_place` by its name in the packer's output (`manifest`,
+/// `<digest>.sec`): the `len` bytes at `bytes` it holds, or with a non-null `from`, the file of
+/// that name in `origin`.
+#[repr(C)]
+pub struct CemFile {
+    pub name: *const c_char,
+    pub bytes: *const u8,
+    pub len: usize,
+    pub from: *const c_char,
+}
+
+/// Place an application's pack in the directory `dir` without waiting, each section verified as
+/// it is copied, once: its files are those `files` names (`count` of them), then those the build
+/// put in `origin` under their own names, a directory, or on Android with a non-null `assets`, an `AAssetManager *`, a
+/// directory of the package's assets (the root when empty). A thread the library owns answers through `settle(context, error)`
+/// exactly once; `error` is empty on success, when `<dir>/manifest` is the root to install, and
+/// holds a UTF-8 error otherwise.
+///
+/// # Safety
+///
+/// `dir` and `origin` must be valid NUL-terminated C strings, and `files` must point to `count`
+/// files whose `name` and non-null `from` are such strings and whose `bytes`, when `from` is null,
+/// hold `len` bytes; all are copied before this returns. `assets` is null, or on Android an asset manager valid until `settle` is called.
+/// `settle` must accept `context` on any thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_place(
+    dir: *const c_char,
+    files: *const CemFile,
+    count: usize,
+    origin: *const c_char,
+    assets: *mut c_void,
+    context: *mut c_void,
+    settle: CemSettle,
+) {
+    let placed = Settled { context, settle }.into_placed();
+    catch_unwind(AssertUnwindSafe(move || {
+        let parsed = (|| {
+            // SAFETY: this exported function's contract requires each to be a valid,
+            // NUL-terminated C string for the duration of this call.
+            let (dir, origin) = unsafe {
+                (
+                    required_string(dir, "dir")?,
+                    required_string(origin, "origin")?,
+                )
+            };
+            let mut carried = Vec::with_capacity(count);
+            // SAFETY: the caller's contract above: `files` holds `count` files.
+            for file in unsafe { listed(files, count)? } {
+                // SAFETY: as above, for each file's name, origin and bytes.
+                let name = unsafe { required_string(file.name, "file name")? };
+                // SAFETY: as above.
+                let carry = match unsafe { optional_string(file.from)? } {
+                    Some(named) => Carry::Named(named),
+                    // SAFETY: as above.
+                    None => Carry::Bytes(unsafe { borrowed(file.bytes, file.len)? }.to_vec()),
+                };
+                carried.push((name, carry));
+            }
+            // SAFETY: the caller's contract above for `assets`.
+            let rest = unsafe { built(origin, assets) };
+            Ok::<_, BridgeError>((
+                dir,
+                Carried {
+                    files: carried,
+                    rest,
+                },
+            ))
+        })();
+        match parsed {
+            Ok((dir, origin)) => place_with(Box::new(origin), dir, placed),
+            Err(error) => placed.send(Err(error.failure())),
+        }
+    }))
+    .ok();
+}
+
+/// # Safety
+///
+/// `files` points to `count` initialized files for the duration of the call, or `count` is zero.
+unsafe fn listed<'a>(files: *const CemFile, count: usize) -> Result<&'a [CemFile], BridgeError> {
+    if count == 0 {
+        return Ok(&[]);
+    }
+    if files.is_null() {
+        return Err(BridgeError::Protocol(
+            "files are null with a non-zero count".to_owned(),
+        ));
+    }
+    // SAFETY: the caller's contract above.
+    Ok(unsafe { std::slice::from_raw_parts(files, count) })
+}
+
+/// Where the build put the files the caller does not carry.
+///
+/// # Safety
+///
+/// `assets` is null, or on Android an asset manager valid until the placing ends.
+unsafe fn built(origin: String, assets: *mut c_void) -> Box<dyn pack::Origin + Send> {
+    #[cfg(target_os = "android")]
+    if !assets.is_null() {
+        // SAFETY: the caller's contract above.
+        return Box::new(unsafe { crate::place::Assets::new(assets.cast(), origin, None) });
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = assets;
+    Box::new(pack::Directory::new(origin))
 }
 
 /// Close a store without waiting: the core thread's last act answers through

@@ -8,12 +8,13 @@ mod ffi;
 /// cbindgen:ignore
 mod jni;
 mod performer;
+mod place;
 mod rows;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
-    cem_frame, cem_give, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id,
-    cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened,
+    cem_frame, cem_give, cem_open_path, cem_place, cem_rows_walk, cem_storage_binding_contract_id,
+    cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemFile, CemOpened,
     CemRowSink, CemSettle, CemSlice,
 };
 pub use performer::*;
@@ -86,6 +87,15 @@ pub(crate) fn open_path_with(
             },
         ),
     );
+}
+
+/// Places the application's pack `origin` holds in the directory `dir` on a thread of its own.
+pub(crate) fn place_with(
+    origin: Box<dyn pack::Origin + Send>,
+    dir: String,
+    placed: Settled<host::Placed>,
+) {
+    host::place(origin, dir, placed);
 }
 
 pub(crate) fn delete_path_with(path: String, deleted: Settled<()>) {

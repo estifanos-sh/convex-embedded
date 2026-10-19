@@ -1175,6 +1175,7 @@ dependencies = [
  "binding",
  "device",
  "getrandom 0.4.3",
+ "pack",
  "storage",
 ]
 
@@ -1808,6 +1809,7 @@ dependencies = [
  "cbindgen",
  "host",
  "jni",
+ "pack",
  "storage",
  "thiserror 2.0.21",
  "value",

@@ -734,6 +734,7 @@ const JNI_SYMBOLS = [
   "wireContractId",
   "open",
   "delete",
+  "place",
   "post",
   "give",
   "frame",
@@ -745,8 +746,9 @@ const JNI_SYMBOLS = [
   "fileFill",
   "close",
 ].map((name) => `Java_dev_convex_embedded_mobile_Native_${name}`);
-// The C the Android module's row builder (`android/CMakeLists.txt`) links against.
-const ROW_SYMBOLS = ["cem_rows_walk", "cem_buffer_free"];
+// The C the Android module (`android/CMakeLists.txt`) links against: its row builder and its
+// placing of a device pack.
+const ROW_SYMBOLS = ["cem_rows_walk", "cem_buffer_free", "cem_place"];
 // Android 15 devices use 16 KiB pages; every LOAD segment must be aligned to them.
 const PAGE_ALIGNMENT = 0x4000;
 const NATIVE = join(PACKAGE, "native");

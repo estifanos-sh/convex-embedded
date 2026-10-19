@@ -105,6 +105,13 @@ typedef void (*CemOpened)(void*, uint64_t, struct CemBuffer);
 
 typedef void (*CemSettle)(void*, struct CemBuffer);
 
+typedef struct CemFile {
+  const char *name;
+  const uint8_t *bytes;
+  uintptr_t len;
+  const char *from;
+} CemFile;
+
 typedef struct CemRowSink {
   void *context;
   void (*row)(void*);
@@ -181,6 +188,14 @@ typedef struct CemNetworkInput {
   bool online;
 } CemNetworkInput;
 
+typedef struct AAssetManager {
+  uint8_t _opaque[0];
+} AAssetManager;
+
+typedef struct AAsset {
+  uint8_t _opaque[0];
+} AAsset;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -199,6 +214,14 @@ void cem_open_path(const char *path,
                    CemOpened settle);
 
 void cem_delete_path(const char *path, void *context, CemSettle settle);
+
+void cem_place(const char *dir,
+               const struct CemFile *files,
+               uintptr_t count,
+               const char *origin,
+               void *assets,
+               void *context,
+               CemSettle settle);
 
 void cem_close(uint64_t handle, void *context, CemSettle settle);
 
@@ -257,6 +280,14 @@ void cem_downloaded(uint64_t handle,
 void cem_fetched(uint64_t handle, const struct CemFetchedInput *input, struct CemBuffer *error);
 
 void cem_network(uint64_t handle, const struct CemNetworkInput *input, struct CemBuffer *error);
+
+extern struct AAssetManager *AAssetManager_fromJava(JNIEnv *env, jobject manager);
+
+extern struct AAsset *AAssetManager_open(struct AAssetManager *manager, const char *name, int mode);
+
+extern int AAsset_read(struct AAsset *asset, void *buf, uintptr_t count);
+
+extern void AAsset_close(struct AAsset *asset);
 
 #ifdef __cplusplus
 }  // extern "C"
