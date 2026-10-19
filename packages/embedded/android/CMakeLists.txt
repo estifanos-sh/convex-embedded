@@ -39,4 +39,5 @@ target_link_libraries(convex_embedded_module
   ReactAndroid::reactnative
   react_codegen_ConvexEmbeddedSpecs
   convex_embedded_mobile
+  android
 )

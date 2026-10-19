@@ -1,3 +1,4 @@
+#include <android/asset_manager_jni.h>
 #include <jni.h>
 
 #include <cstdint>
@@ -139,7 +140,7 @@ std::vector<std::string> texts(JNIEnv *env, jobjectArray array) {
 
 class AndroidPlatform final : public Platform {
   struct Ids {
-    jmethodID resolve, icu, opened, closing, socketOpen, socketGone, socketSend, socketClose,
+    jmethodID resolve, assets, opened, closing, socketOpen, socketGone, socketSend, socketClose,
         exportFile, releaseFile, importBlob, exportBlob, upload, download, cancelDownload, fetch,
         memory, hold;
   };
@@ -162,7 +163,7 @@ class AndroidPlatform final : public Platform {
       return id;
     };
     found.resolve = method("resolve", "([B)[B");
-    found.icu = method("icu", "()[B");
+    found.assets = method("assets", "()Landroid/content/res/AssetManager;");
     found.opened = method("opened", "(J)V");
     found.closing = method("closing", "(J)V");
     found.socketOpen = method("socketOpen", "(JI[B[[B[[BJ)V");
@@ -193,12 +194,19 @@ class AndroidPlatform final : public Platform {
     return text(env, resolved);
   }
 
-  std::string icu() override {
+  Origin origin() override {
     Scope scope;
     JNIEnv *env = scope.env();
-    jbyteArray located = static_cast<jbyteArray>(env->CallObjectMethod(platform, ids(env).icu));
-    fail(env);
-    return text(env, located);
+    std::lock_guard<std::mutex> guard(assetsHeld_);
+    if (assets_ == nullptr) {
+      jobject assets = env->CallObjectMethod(platform, ids(env).assets);
+      fail(env);
+      assets_ = env->NewGlobalRef(assets);
+      env->DeleteLocalRef(assets);
+    }
+    AAssetManager *manager = AAssetManager_fromJava(env, assets_);
+    if (manager == nullptr) throw std::runtime_error("the application has no asset manager");
+    return Origin{"", manager};
   }
 
   void opened(uint64_t handle) override {
@@ -390,6 +398,10 @@ class AndroidPlatform final : public Platform {
   std::mutex binding_;
   bool bound_ = false;
   Ids ids_{};
+  /// The application's `AssetManager`, held for the process, so the native manager a placing reads
+  /// through outlives it.
+  std::mutex assetsHeld_;
+  jobject assets_ = nullptr;
 };
 
 }  // namespace

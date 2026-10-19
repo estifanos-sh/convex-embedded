@@ -5,7 +5,6 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -13,7 +12,6 @@
 #include <random>
 #include <map>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -462,6 +460,23 @@ void ended(void *context, CemBuffer buffer) noexcept {
   settle->end(consume(buffer, ""));
 }
 
+/// Where the package ships Convex's ICU data in the application's assets or bundle
+/// (`android/build.gradle`, `ConvexEmbeddedNative.podspec`).
+constexpr const char *kIcuData = "icu.dat";
+
+/// A placing of a device pack, which answers the root of the pack it placed.
+struct Placing {
+  Settle settle;
+  std::string root;
+};
+
+void placed(void *context, CemBuffer buffer) noexcept {
+  std::unique_ptr<Placing> placing(static_cast<Placing *>(context));
+  placing->settle.end(consume(buffer, ""), [root = placing->root](jsi::Runtime &rt) -> jsi::Value {
+    return jsi::String::createFromUtf8(rt, root);
+  });
+}
+
 /// A close the library ended, after the platform's own part of it.
 struct Closing {
   Settle settle;
@@ -601,64 +616,30 @@ jsi::Object NativeConvexEmbedded::docs(jsi::Runtime &rt, std::string names, jsi:
   return convex_embedded::docs(rt, names, rows, commitTs);
 }
 
-namespace {
-
-/// The file `path` of `size` bytes, whose name is its digest, written by `write` through a sibling
-/// renamed over it unless it is there at its size already.
-template <typename Write>
-void placed(const std::filesystem::path &path, uintmax_t size, Write write) {
-  std::error_code held;
-  if (std::filesystem::file_size(path, held) == size && !held) return;
-  std::filesystem::path part = path;
-  part += ".part";
-  {
-    std::ofstream out(part, std::ios::binary | std::ios::trunc);
-    write(out);
-    if (!out) throw std::runtime_error("The device pack's file " + path.string() + " could not be written.");
-  }
-  std::filesystem::rename(part, path);
-}
-
-}  // namespace
-
-std::string NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, jsi::Object files,
-                                        std::string icu) {
-  std::filesystem::path root(platform_->resolve(dir));
-  std::filesystem::create_directories(root);
-  jsi::Array names = files.getPropertyNames(rt);
-  std::set<std::string> kept{icu};
-  for (size_t at = 0, count = names.size(rt); at < count; at += 1) {
-    std::string name = names.getValueAtIndex(rt, at).getString(rt).utf8(rt);
-    kept.insert(name);
-    auto [bytes, length] = convex_embedded::viewed(rt, files.getPropertyAsObject(rt, name.c_str()));
-    placed(root / name, length, [&](std::ofstream &out) {
-      out.write(reinterpret_cast<const char *>(bytes), static_cast<std::streamsize>(length));
-    });
-  }
-  std::istringstream lines(platform_->icu());
-  std::string file, offset, length;
-  std::getline(lines, file);
-  std::getline(lines, offset);
-  std::getline(lines, length);
-  uintmax_t size = std::stoull(length);
-  placed(root / icu, size, [&](std::ofstream &out) {
-    std::ifstream in(file, std::ios::binary);
-    in.seekg(static_cast<std::streamoff>(std::stoull(offset)));
-    std::vector<char> chunk(1 << 16);
-    for (uintmax_t left = size; left > 0 && in;) {
-      std::streamsize step = static_cast<std::streamsize>(std::min<uintmax_t>(left, chunk.size()));
-      in.read(chunk.data(), step);
-      out.write(chunk.data(), in.gcount());
-      left -= static_cast<uintmax_t>(in.gcount());
-      if (in.gcount() == 0) break;
+jsi::Value NativeConvexEmbedded::place(jsi::Runtime &rt, std::string dir, jsi::Object files,
+                                       std::string icu) {
+  return Settle::promise(rt, jsInvoker_, pending_, [&](Settle settle) {
+    try {
+      std::string resolved = platform_->resolve(dir);
+      convex_embedded::Origin origin = platform_->origin();
+      jsi::Array names = files.getPropertyNames(rt);
+      size_t count = names.size(rt);
+      std::vector<std::string> named(count);
+      std::vector<CemFile> carried(count);
+      for (size_t at = 0; at < count; at += 1) {
+        named[at] = names.getValueAtIndex(rt, at).getString(rt).utf8(rt);
+        auto [bytes, length] =
+            convex_embedded::viewed(rt, files.getPropertyAsObject(rt, named[at].c_str()));
+        carried[at] = CemFile{named[at].c_str(), bytes, length, nullptr};
+      }
+      carried.push_back(CemFile{icu.c_str(), nullptr, 0, kIcuData});
+      std::string root = (std::filesystem::path(resolved) / "manifest").string();
+      cem_place(resolved.c_str(), carried.data(), carried.size(), origin.dir.c_str(), origin.assets,
+                handOver(Placing{settle, std::move(root)}), placed);
+    } catch (const std::exception &error) {
+      settle.reject(error.what());
     }
-    if (static_cast<uintmax_t>(out.tellp()) != size)
-      throw std::runtime_error("The application's ICU data could not be read.");
   });
-  for (const auto &entry : std::filesystem::directory_iterator(root)) {
-    if (!kept.count(entry.path().filename().string())) std::filesystem::remove_all(entry.path());
-  }
-  return root.string();
 }
 
 void NativeConvexEmbedded::random(jsi::Runtime &rt, jsi::Object view) {

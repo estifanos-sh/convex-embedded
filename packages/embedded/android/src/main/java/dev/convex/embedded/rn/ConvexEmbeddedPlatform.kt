@@ -1,5 +1,6 @@
 package dev.convex.embedded.rn
 
+import android.content.res.AssetManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.webkit.MimeTypeMap
@@ -56,21 +57,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     return resolved.absolutePath.utf8()
   }
 
-  /**
-   * The ICU data the library carries as an uncompressed asset: the application's package file, and
-   * the range of it the asset is, which the module places beside a device pack.
-   */
-  fun icu(): ByteArray {
-    val asset = try {
-      context.assets.openFd("icu.dat")
-    } catch (error: java.io.FileNotFoundException) {
-      throw IllegalStateException(
-        "icu.dat is missing or compressed in the APK: add androidResources { noCompress += \"dat\" } to the application.",
-        error,
-      )
-    }
-    return asset.use { "${context.packageCodePath}\n${it.startOffset}\n${it.length}".utf8() }
-  }
+  /** The application's assets, where the build put the ICU data the module places beside a device pack. */
+  fun assets(): AssetManager = context.assets
 
   fun opened(handle: Long) {
     val connectivity = context.getSystemService(ConnectivityManager::class.java)

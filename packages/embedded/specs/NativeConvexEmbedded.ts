@@ -30,11 +30,13 @@ export interface Spec extends TurboModule {
   /** `[docs, marks, nested, nestedMarks]` of a page's rows (`Rows.built`); throws the walk's refusal. */
   docs(names: string, rows: UnsafeObject, commitTs: UnsafeObject): UnsafeObject;
   /**
-   * Places a device pack's files in the directory `dir`, a path as `open` takes one: each of
-   * `files`, a `Uint8Array` by its name, and the platform's ICU data as `icu`. A file there at its
-   * size already is kept, since each is named by its digest. Answers the directory's path.
+   * Places a device pack in the directory `dir`, a path as `open` takes one, on a thread of the
+   * library's, each section verified as it is copied, once: `files` holds the manifest and the
+   * sections the bundle carries, each a `Uint8Array` by its name in the packer's output, and ICU's
+   * section, named `icu`, is the data the package ships in the application. Settles the placed
+   * manifest's path, which the core installs.
    */
-  place(dir: string, files: UnsafeObject, icu: string): string;
+  place(dir: string, files: UnsafeObject, icu: string): Promise<string>;
   /** Fills the bytes `view`, a `Uint8Array`, from the system's random source. */
   random(view: UnsafeObject): void;
   exportFile(

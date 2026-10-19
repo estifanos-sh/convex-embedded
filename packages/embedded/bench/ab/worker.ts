@@ -72,7 +72,7 @@ class AbWorker {
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,
-        root: pack.root,
+        place: async () => pack.root,
         schema: embeddedSchema.runtimeStoreSchema,
         delete: async () => undefined,
         open: async () => store,

@@ -43,7 +43,7 @@ export class DeviceAb {
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,
-        root: runtime.place(`${path}.pack`, pack),
+        place: () => runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
         open: async () => (store = await runtime.store(path)),

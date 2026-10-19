@@ -60,15 +60,13 @@ public final class ConvexEmbeddedApple: NSObject {
     return url.path
   }
 
-  /// The ICU data the pod carries as a resource: the file in the application's bundle, which the
-  /// module places beside a device pack, whole.
-  @objc public func icu() throws -> String {
-    guard let source = Bundle.main.url(forResource: "icu", withExtension: "dat"),
-      let size = try source.resourceValues(forKeys: [.fileSizeKey]).fileSize
-    else {
-      throw NativeStoreException("The application carries no ICU data (icu.dat).")
+  /// The application bundle's resources, where the pod put the ICU data the module places beside
+  /// a device pack.
+  @objc public func resources() throws -> String {
+    guard let path = Bundle.main.resourcePath else {
+      throw NativeStoreException("The application bundle has no resources.")
     }
-    return "\(source.path)\n0\n\(size)"
+    return path
   }
 
   @objc public func opened(_ handle: UInt64) throws {

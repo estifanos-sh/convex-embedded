@@ -18,6 +18,9 @@ const CONTRACTS = [
   ["storageBindingContractId", CURRENT_STORAGE_BINDING_CONTRACT_ID, "storage"],
 ] as const;
 
+/** The manifest's name in the packer's output, which the library places a pack's manifest under. */
+const MANIFEST = "manifest";
+
 /** The linked native module, admitted only once it has proved it was built from this package. */
 export class MobileRuntime {
   private readonly rows: JsiDecoder;
@@ -53,18 +56,21 @@ export class MobileRuntime {
   }
 
   /**
-   * Places the device pack `pack` in the directory `dir` beside the platform's ICU data, and
-   * answers its manifest's path, which the core installs.
+   * Places the device pack `pack` in the directory `dir` beside the platform's ICU data, off this
+   * thread, and settles its manifest's path, which the core installs.
    */
-  place(dir: string, pack: { root: string; files: Record<string, { bytes?: string }> }): string {
+  async place(
+    dir: string,
+    pack: { root: string; files: Record<string, { bytes?: string }> },
+  ): Promise<string> {
     const files: Record<string, Uint8Array> = {};
     for (const [file, { bytes }] of Object.entries(pack.files)) {
       if (bytes === undefined)
         throw new EmbeddedInvariantError(`the pack file ${file} has no bytes`);
-      files[file] = unbase64(bytes);
+      files[file === pack.root ? MANIFEST : file] = unbase64(bytes);
     }
     try {
-      return `${this.native.place(dir, files, ICU_DATA.file)}/${pack.root}`;
+      return await this.native.place(dir, files, ICU_DATA.file);
     } catch (error) {
       throw storageError(error);
     }

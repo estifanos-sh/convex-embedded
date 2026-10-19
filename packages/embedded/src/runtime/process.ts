@@ -10,11 +10,11 @@ import { CoreRunner } from "./core-runner";
 import type { Runner } from "./runner";
 import { Value as RuntimeValue } from "./value";
 
-/** A store the client builds its local runtime over; `open` is the platform's one act of I/O. @internal */
+/** A store the client builds its local runtime over; `place` and `open` are the platform's I/O. @internal */
 export interface EmbeddedStore {
   manifest?: RuntimeFunctionManifest;
-  /** Where the host placed the application's installed pack: its manifest's path. */
-  root: string;
+  /** Places the application's pack where the core maps it, and settles its manifest's path. */
+  place(): Promise<string>;
   schema: StoreSchema;
   open(): Promise<StoreBinding>;
   /** Deletes the store `open` opens; called only while no store of it is open. */
@@ -56,7 +56,14 @@ export class ProcessClient extends EmbeddedClient {
     const { source } = this;
     const { schema } = source;
     const moduleGraphHash = this.options.moduleGraphHash ?? "direct-runtime";
-    const store = await source.open();
+    const [placed, opened] = await Promise.allSettled([source.place(), source.open()]);
+    if (opened.status === "rejected") throw opened.reason;
+    const store = opened.value;
+    if (placed.status === "rejected") {
+      await store.close();
+      throw placed.reason;
+    }
+    const root = placed.value;
     const hosted = this.hosted;
     const opening = this.tracer.open("runtime.open", { runner: "local", durable: true });
     let runner: Runner;
@@ -65,7 +72,7 @@ export class ProcessClient extends EmbeddedClient {
       runner = await new Setup<CoreRunner>(store, {
         runner: async ({ schema: runnerSchema, remote }) =>
           await CoreRunner.open(store, runnerSchema, {
-            root: source.root,
+            root,
             trace: this.tracer,
             manifest: source.manifest,
             moduleGraphHash,

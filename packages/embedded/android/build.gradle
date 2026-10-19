@@ -30,13 +30,10 @@ android {
   sourceSets {
     main {
       jniLibs.srcDirs = ["../native/android"]
-      // `node scripts/build.ts icu` writes the ICU data the core maps in place from the APK.
+      // `node scripts/build.ts icu` writes the ICU data, which the core places from the APK's
+      // assets, compressed or not, into the app's files once.
       assets.srcDirs = ["../dist/icu"]
     }
-  }
-
-  androidResources {
-    noCompress += "dat"
   }
 
   packagingOptions {

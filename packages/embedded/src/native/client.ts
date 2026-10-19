@@ -55,7 +55,7 @@ export class ConvexEmbeddedClient extends ProcessClient {
       otel: options.otel,
       store: {
         manifest: embeddedManifest,
-        root: runtime.place(`${path}.pack`, pack),
+        place: () => runtime.place(`${path}.pack`, pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => runtime.delete(path),
         open: () => runtime.store(path),
