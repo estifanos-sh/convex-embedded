@@ -1580,7 +1580,7 @@ function writeTableDef(out: Writer, value: TableDef): void {
     }
   }
 }
-function writeSchema(out: Writer, value: Schema): void {
+export function writeSchema(out: Writer, value: Schema): void {
   out.str(value.hash);
   out.count(value.tables.length);
   for (const v0 of value.tables) {

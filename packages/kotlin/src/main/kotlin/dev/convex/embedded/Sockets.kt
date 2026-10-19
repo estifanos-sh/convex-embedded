@@ -21,18 +21,41 @@ private const val ACTOR_ENDED = "the replication actor ended"
 /** Convex's own silence bound: a connection that hears nothing for this long is closed. */
 private const val SILENCE_MS = 60_000L
 
+/** Convex's first backoff after a close the client itself made (`WebSocketManager.nextBackoff`, reason "client"). */
+private const val CLIENT_CLOSE_MS = 100L
+
+/** Convex's first backoff after a close whose reason starts with the key (`serverDisconnectErrors`); any other is `Backoff.firstMs`. */
+private val SERVER_CLOSE_MS = listOf(
+  "InternalServerError" to 1_000L,
+  "SubscriptionsWorkerFullError" to 3_000L,
+  "TooManyConcurrentRequests" to 3_000L,
+  "CommitterFullError" to 3_000L,
+  "AwsTooManyRequestsException" to 3_000L,
+  "ExecuteFullError" to 3_000L,
+  "SystemTimeoutError" to 3_000L,
+  "ExpiredInQueue" to 3_000L,
+  "VectorIndexesUnavailable" to 1_000L,
+  "SearchIndexesUnavailable" to 1_000L,
+  "TableSummariesUnavailable" to 1_000L,
+  "VectorIndexTooLarge" to 3_000L,
+  "SearchIndexTooLarge" to 3_000L,
+  "TooManyWritesInTimePeriod" to 3_000L,
+)
+
 /**
  * The replication client's sockets, which OkHttp owns. OkHttp reads a socket's next frame only once
  * `onMessage` returns, so `onMessage` waits until the core took the frame it was handed: the rest
  * stay in the TCP connection, and nothing queues here. Two of the three host clocks are this class's:
  * the reconnect backoff, armed only while the network is up and the deployment unreachable, and the
- * silence bound of the open connection.
+ * silence bound of the open connection. The backoff is the one clock of every wait the core asks
+ * for: its first wait follows how the last connection ended.
  */
 internal class Sockets(private val device: Device) {
   private val client = OkHttpClient.Builder().build()
   private var line: Line? = null
   private var timer: Job? = null
   private var failures = 0
+  private var first = Backoff.firstMs
   var online = true
     private set
 
@@ -60,6 +83,7 @@ internal class Sockets(private val device: Device) {
         device.scope.launch {
           if (!live) return@launch
           drop(this@Line, 1000, ACTOR_ENDED)
+          first = CLIENT_CLOSE_MS
           device.give(CoreInput.Closed(socket, ACTOR_ENDED))
         }
       }
@@ -84,6 +108,7 @@ internal class Sockets(private val device: Device) {
         line = null
         silence?.cancel()
         device.transfers.abort()
+        first = SERVER_CLOSE_MS.firstOrNull { (prefix) -> reason.startsWith(prefix) }?.second ?: Backoff.firstMs
         if (opened) {
           device.give(CoreInput.Closed(socket, reason))
         } else {
@@ -104,6 +129,7 @@ internal class Sockets(private val device: Device) {
   fun send(socket: Long, message: String) {
     val held = line
     if (held == null || held.socket != socket || !held.opened || held.web?.send(message) != true) {
+      first = CLIENT_CLOSE_MS
       device.give(CoreInput.Closed(socket, "websocket is not connected"))
     }
   }
@@ -134,6 +160,7 @@ internal class Sockets(private val device: Device) {
       delay(SILENCE_MS)
       if (!held.live) return@launch
       drop(held, null, null)
+      first = CLIENT_CLOSE_MS
       device.give(CoreInput.Closed(held.socket, "InactiveServer"))
     }
   }
@@ -141,7 +168,8 @@ internal class Sockets(private val device: Device) {
   /** The reconnect clock: Convex's backoff, armed when the driver begins a wait on it. */
   fun backoff() {
     if (timer != null || !online) return
-    val wait = min(Backoff.longestMs.toDouble(), Backoff.firstMs * 2.0.pow(min(failures, 30)))
+    val wait = min(Backoff.longestMs.toDouble(), first * 2.0.pow(min(failures, 30)))
+    first = Backoff.firstMs
     failures += 1
     val jittered = wait + wait * (Random.nextDouble() - 0.5)
     timer = device.scope.launch {
@@ -162,6 +190,6 @@ internal class Sockets(private val device: Device) {
     timer?.cancel()
     timer = null
     device.give(CoreInput.Network(online))
-    if (online) device.replication?.online() else device.replication?.offline()
+    if (online) device.replication?.online()
   }
 }

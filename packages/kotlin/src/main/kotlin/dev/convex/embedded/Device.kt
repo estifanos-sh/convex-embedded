@@ -1,6 +1,8 @@
 package dev.convex.embedded
 
 import dev.convex.embedded.mobile.Native
+import dev.convex.embedded.mobile.closed
+import dev.convex.embedded.mobile.opened
 import dev.convex.embedded.mobile.Settle
 import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.CallRequest
@@ -28,7 +30,6 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -282,7 +283,7 @@ internal class Device private constructor(
       true
     }
     if (!closing) return
-    withContext(Dispatchers.IO) { Native.close(handle) }
+    Native.closed(handle)
     scope.cancel()
     executor.shutdown()
   }
@@ -322,14 +323,12 @@ internal class Device private constructor(
   companion object {
     /** Opens the store at `path` and installs the application's functions in its core. */
     suspend fun open(path: String, app: EmbeddedApp, deployment: Deployment?): Device {
-      val handle = withContext(Dispatchers.IO) {
-        require(
-          Native.bridgeContractId() == Contract.BRIDGE &&
-            Native.wireContractId() == Contract.WIRE &&
-            Native.storageBindingContractId() == Contract.STORAGE,
-        ) { "[convex-embedded:EMBEDDED_RUNTIME] the native library was not built from this package" }
-        Native.open(path, path, UNAUTHENTICATED)
-      }
+      require(
+        Native.bridgeContractId() == Contract.BRIDGE &&
+          Native.wireContractId() == Contract.WIRE &&
+          Native.storageBindingContractId() == Contract.STORAGE,
+      ) { "[convex-embedded:EMBEDDED_RUNTIME] the native library was not built from this package" }
+      val handle = Native.opened(path, path, UNAUTHENTICATED)
       val device = Device(handle, app, deployment)
       try {
         device.start()

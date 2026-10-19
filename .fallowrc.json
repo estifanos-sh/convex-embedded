@@ -19,6 +19,7 @@
     "packages/embedded/src/contract/limits.ts",
     "packages/embedded/src/contract/digest.ts",
     "scripts/**/*.ts",
+    "packages/kotlin/gradle/pack.ts",
     "packages/embedded/bench/run.ts",
     "packages/embedded/bench/native/diagnose.ts",
     "packages/embedded/bench/native/index.tsx",

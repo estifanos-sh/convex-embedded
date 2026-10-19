@@ -234,20 +234,6 @@ pub(crate) fn open_with(
     StoreHost::open_with(path, selector_key, identity_key, opened);
 }
 
-#[cfg(any(target_os = "android", feature = "abi"))]
-pub(crate) fn open(
-    path: String,
-    selector_key: Option<String>,
-    identity_key: Option<String>,
-) -> BridgeResult<u64> {
-    let (sent, answered) = mpsc::sync_channel(1);
-    open_with(path, selector_key, identity_key, wait(sent));
-    answered
-        .recv()
-        .unwrap_or_else(|_| Err(closed()))
-        .map_err(host_error)
-}
-
 pub(crate) fn read(handle: u64) -> BridgeResult<Arc<StoreHost>> {
     lock(stores())
         .get(&handle)
@@ -271,28 +257,6 @@ pub(crate) fn close_with(handle: u64, stopped: Settled<()>) {
         }
         Err(error) => stopped.send(Err(Failure(error.marker()))),
     }
-}
-
-#[cfg(any(target_os = "android", feature = "abi"))]
-pub(crate) fn close(handle: u64) -> BridgeResult<()> {
-    let (sent, answered) = mpsc::sync_channel(1);
-    close_with(handle, wait(sent));
-    answered
-        .recv()
-        .unwrap_or_else(|_| Err(closed()))
-        .map_err(host_error)
-}
-
-/// A settle that hands its result to the thread blocked on the paired receiver, for the
-/// synchronous callers (the JNI host).
-#[cfg(any(target_os = "android", feature = "abi"))]
-fn wait<T: Send + 'static>(sent: mpsc::SyncSender<Result<T, Failure>>) -> Settled<T> {
-    Once::new(
-        Box::new(move |result| {
-            sent.send(result).ok();
-        }),
-        || Err(closed()),
-    )
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

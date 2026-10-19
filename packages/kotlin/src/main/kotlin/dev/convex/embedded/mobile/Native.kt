@@ -1,17 +1,26 @@
 package dev.convex.embedded.mobile
 
+import dev.convex.embedded.StoreFailure
 import java.nio.ByteBuffer
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** Where the core's thread answers a posted call: once, on that thread, with the reply in a direct buffer. */
 fun interface Settle {
   fun settle(reply: ByteBuffer)
 }
 
+/** Where an open, close or delete answers: once, on a thread the library owns; `error` is null on success. */
+fun interface Settled {
+  fun settled(handle: Long, error: String?)
+}
+
 /**
  * The library's C ABI through JNI (`crates/mobile/src/jni.rs`): one handle per store, whose core
  * runs on a thread of its own. Every call but `frame`, `transferChunk` and `transferAppend`
- * returns at once; those three wait on the core's thread and are called from threads that serve
- * nothing else.
+ * returns at once and answers through its callback; those three wait on the core's thread and are
+ * called from threads that serve nothing else.
  */
 object Native {
   init {
@@ -24,9 +33,11 @@ object Native {
 
   external fun storageBindingContractId(): String
 
-  external fun open(path: String, selectorKey: String, defaultIdentityKey: String): Long
+  /** Opens the store at `path`; `settled` receives its handle. */
+  external fun open(path: String, selectorKey: String, defaultIdentityKey: String, settled: Settled)
 
-  external fun delete(path: String)
+  /** Deletes the store at `path`, refused while any store holds it open. */
+  external fun delete(path: String, settled: Settled)
 
   /** Posts the first `length` bytes of the direct buffer `request` and answers through `settle`. */
   external fun post(handle: Long, request: ByteBuffer, length: Int, settle: Settle)
@@ -39,5 +50,33 @@ object Native {
 
   external fun transferAppend(handle: Long, op: Int, piece: ByteBuffer, length: Int)
 
-  external fun close(handle: Long)
+  /** Closes the store; `settled` is called once it has released its files. */
+  external fun close(handle: Long, settled: Settled)
+}
+
+private suspend fun settling(start: (Settled) -> Unit): Long =
+  suspendCancellableCoroutine { continuation ->
+    try {
+      start(
+        Settled { handle, error ->
+          if (error == null) continuation.resume(handle) else continuation.resumeWithException(StoreFailure(error))
+        },
+      )
+    } catch (error: IllegalStateException) {
+      continuation.resumeWithException(StoreFailure(error.message ?: "the store failed"))
+    }
+  }
+
+/** The handle of the store opened at `path`. */
+internal suspend fun Native.opened(path: String, selectorKey: String, defaultIdentityKey: String): Long =
+  settling { open(path, selectorKey, defaultIdentityKey, it) }
+
+/** Returns once the store at `handle` has released its files. */
+internal suspend fun Native.closed(handle: Long) {
+  settling { close(handle, it) }
+}
+
+/** Returns once the store at `path` is deleted. */
+internal suspend fun Native.deleted(path: String) {
+  settling { delete(path, it) }
 }

@@ -1,6 +1,5 @@
 package dev.convex.embedded
 
-import dev.convex.embedded.wire.Backoff
 import dev.convex.embedded.wire.Contract
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
@@ -8,19 +7,13 @@ import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Scope
 import dev.convex.embedded.wire.Tick
 import android.util.Log
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.random.Random
 
 /**
  * The pull loop against the deployment. A local write, a tick the session delivered, a new
  * identity or a reconnect asks the core for one turn, which pushes what is queued and pulls what
- * the deployment holds. A turn that fails after the session attached waits for the next of those:
- * the session reconnects on its own clock and says so. Only an attach that failed, which leaves no
- * session to say anything, is asked again after the reconnect backoff.
+ * the deployment holds. A turn that fails waits for the next of those: the session reconnects on
+ * the core's one backoff (`Sockets.backoff`) and says so with a tick.
  */
 internal class Replication(private val device: Device, private val deployment: Deployment) {
   private enum class Phase { Idle, Pull, Stopped }
@@ -28,10 +21,9 @@ internal class Replication(private val device: Device, private val deployment: D
   private var phase = Phase.Idle
   private var woken = false
   private var progress = true
+  private var started = false
   private var attached: Long? = null
   private var uploads = Long.MAX_VALUE
-  private var failures = 0
-  private var retry: Job? = null
 
   /** Whether the session is connected to the deployment, as the last tick said. */
   var connected = false
@@ -66,19 +58,13 @@ internal class Replication(private val device: Device, private val deployment: D
   }
 
   fun ended(failure: String?) {
+    started = false
     attached = null
     if (terminal(failure)) {
       stop(failure)
       return
     }
     if (failure != null && phase != Phase.Stopped) wake()
-  }
-
-  /** The network went down: an attach waiting on the backoff clock waits for the network instead. */
-  fun offline() {
-    retry?.cancel()
-    retry = null
-    if (phase == Phase.Pull && attached == null) phase = Phase.Idle
   }
 
   /** The network came back: an attach that waited on it goes again. */
@@ -92,7 +78,6 @@ internal class Replication(private val device: Device, private val deployment: D
     val asked = progress
     progress = false
     device.scope.launch {
-      var delayed: Long? = null
       try {
         attach()
         val answer = device.ask { CoreInput.Pull(it, asked) }
@@ -104,7 +89,6 @@ internal class Replication(private val device: Device, private val deployment: D
           if (pending > 0) progress = true
           if (drained) woken = true
         }
-        failures = 0
       } catch (error: Exception) {
         if (asked) progress = true
         if (terminal(error.message)) {
@@ -115,51 +99,36 @@ internal class Replication(private val device: Device, private val deployment: D
           phase = Phase.Stopped
           return@launch
         }
-        if (attached == null && device.sockets.online) delayed = wait()
       }
       if (phase == Phase.Stopped) return@launch
       phase = Phase.Idle
-      when {
-        delayed != null -> {
-          phase = Phase.Pull
-          retry = device.scope.launch {
-            delay(delayed)
-            retry = null
-            phase = Phase.Idle
-            run()
-          }
-        }
-        woken -> run()
-      }
+      if (woken) run()
     }
-  }
-
-  /** Convex's backoff for an attach that failed. */
-  private fun wait(): Long {
-    val wait = min(Backoff.longestMs.toDouble(), Backoff.firstMs * 2.0.pow(min(failures, 30)))
-    failures += 1
-    return (wait + wait * (Random.nextDouble() - 0.5)).toLong()
   }
 
   private suspend fun attach() {
     val provider = device.identity.current
-    if (attached != null && attached != provider) {
+    if (started && attached != provider) {
       device.ask { CoreInput.Stop(it) }
+      started = false
       attached = null
     }
     if (attached != null) return
-    device.ask {
-      CoreInput.Start(
-        it,
-        RemoteOptions(
-          url = deployment.url,
-          schemaHash = device.schemaHash,
-          moduleGraphHash = device.moduleGraphHash,
-          contractId = Contract.WIRE,
-          convexClientHeader = deployment.clientId,
-          provider = provider.takeIf { held -> held != 0L },
-        ),
-      )
+    if (!started) {
+      device.ask {
+        CoreInput.Start(
+          it,
+          RemoteOptions(
+            url = deployment.url,
+            schemaHash = device.schemaHash,
+            moduleGraphHash = device.moduleGraphHash,
+            contractId = Contract.WIRE,
+            convexClientHeader = deployment.clientId,
+            provider = provider.takeIf { held -> held != 0L },
+          ),
+        )
+      }
+      started = true
     }
     device.ask { CoreInput.Identity(it) }
     device.ask { CoreInput.Scope(it, Scope(emptyList(), emptyList())) }
@@ -175,8 +144,6 @@ internal class Replication(private val device: Device, private val deployment: D
 
   fun stop(failure: String? = null) {
     phase = Phase.Stopped
-    retry?.cancel()
-    retry = null
     if (connected) {
       connected = false
       onConnection?.invoke(false)

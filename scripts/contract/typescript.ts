@@ -43,6 +43,9 @@ const READ: Record<string, string> = {
   bytes: "input.bytes()",
   records: "input.bytes()",
 };
+/** The writers the bundler calls itself: the schema a native host installs, written as the core reads it. */
+const PUBLISHED = new Set(["Schema"]);
+
 const TRANSPORT = `
 /**
  * How a call reaches an artifact: its encoded request, answered by its encoded reply. A call
@@ -186,7 +189,7 @@ export class TypeScript {
   /** `shape`'s writer and reader, each only when the binding needs it. */
   codec(shape: Shape, writes = true, reads = true): string {
     const name = shape.name;
-    const writer = `function write${name}(out: Writer, value: ${name}): void {\n`;
+    const writer = `${PUBLISHED.has(name) ? "export " : ""}function write${name}(out: Writer, value: ${name}): void {\n`;
     const reader = `function read${name}(input: Reader): ${name} {\n`;
     let write: string;
     let read: string;

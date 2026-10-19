@@ -102,6 +102,15 @@ export default defineConfig({
         },
       },
       {
+        // The Gradle front imports the application's schema and the installed package's bundler by
+        // a path computed at run time, which the type checker cannot see through.
+        files: ["packages/kotlin/gradle/**"],
+        rules: {
+          "typescript/no-unsafe-assignment": "off",
+          "typescript/no-unsafe-member-access": "off",
+        },
+      },
+      {
         // The compatibility gate's rows probe what Convex's runtime does with code a linter would
         // refuse: floating promises, endless loops, thrown non-errors, untyped documents.
         files: ["crates/script/gate/**"],

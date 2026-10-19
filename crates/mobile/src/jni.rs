@@ -15,9 +15,15 @@ use jni::{
     Env, EnvUnowned, Outcome,
 };
 
+use binding::Failure;
+
 use crate::{
-    close_handle, delete_path, frame, host::Answer, open_path, post_bytes, transfer_append,
-    transfer_chunk, BridgeError,
+    close_handle_with, delete_path_with, frame,
+    host::Answer,
+    once::Once,
+    open_path_with, post_bytes,
+    runner::{closed, Settled},
+    transfer_append, transfer_chunk, BridgeError,
 };
 
 #[unsafe(no_mangle)]
@@ -57,6 +63,45 @@ fn store(handle: jlong) -> u64 {
     u64::try_from(handle).unwrap_or(0)
 }
 
+/// A settle that calls `settled.settled(handle, error)` of the Java object `target` on whichever
+/// thread answers, once: `into` is the handle of a success, `error` the failure's text, else null.
+fn settle_into<T: Send + 'static>(
+    env: &Env<'_>,
+    target: &JObject<'_>,
+    into: fn(T) -> Result<jlong, Failure>,
+) -> Result<Settled<T>, BridgeError> {
+    let vm = env
+        .get_java_vm()
+        .map_err(|error| BridgeError::Host(format!("no JVM: {error}")))?;
+    let target = env
+        .new_global_ref(target)
+        .map_err(|error| BridgeError::Host(format!("no settle reference: {error}")))?;
+    Ok(Once::new(
+        Box::new(move |result| {
+            let (handle, error) = match result.and_then(into) {
+                Ok(handle) => (handle, None),
+                Err(Failure(message)) => (0, Some(message)),
+            };
+            vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let error = error.map(|message| env.new_string(message)).transpose()?;
+                let none = JObject::null();
+                let error = error.as_deref().unwrap_or(&none);
+                env.call_method(
+                    &target,
+                    jni_str!("settled"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(handle), JValue::Object(error)],
+                )?;
+                Ok(())
+            })
+            .ok();
+        }),
+        || Err(closed()),
+    ))
+}
+
+/// Opens the store at `path` on a core thread of its own and returns at once: that thread calls
+/// `settled.settled(handle, null)`, or `settled.settled(0, error)`, exactly once.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
     mut env: EnvUnowned<'local>,
@@ -64,21 +109,34 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
     path: JString<'local>,
     selector_key: JString<'local>,
     default_identity_key: JString<'local>,
-) -> jlong {
+    settled: JObject<'local>,
+) {
     bridge(&mut env, "open", &mut |env| {
-        let opened = (|| {
+        let settle = settle_into(env, &settled, |handle: u64| {
+            jlong::try_from(handle).map_err(|_| {
+                Failure(
+                    BridgeError::Protocol("mobile store handle space exhausted".to_owned())
+                        .marker(),
+                )
+            })
+        })
+        .map_err(|error| error.marker())?;
+        let parsed = (|| {
             let path = java_string(env, &path, "path")?
                 .ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))?;
             let selector_key = java_string(env, &selector_key, "selectorKey")?;
             let default_identity_key =
                 java_string(env, &default_identity_key, "defaultIdentityKey")?;
-            let handle = open_path(path, selector_key, default_identity_key)?;
-            jlong::try_from(handle).map_err(|_| {
-                BridgeError::Protocol("mobile store handle space exhausted".to_owned())
-            })
+            Ok::<_, BridgeError>((path, selector_key, default_identity_key))
         })();
-        opened.map_err(|error| error.marker())
-    })
+        match parsed {
+            Ok((path, selector_key, default_identity_key)) => {
+                open_path_with(path, selector_key, default_identity_key, settle);
+            }
+            Err(error) => settle.send(Err(Failure(error.marker()))),
+        }
+        Ok(())
+    });
 }
 
 /// The bytes of the direct buffer `buffer`, its first `len` when given, else all it holds, read
@@ -193,19 +251,24 @@ fn direct<'local>(env: &mut Env<'local>, bytes: &[u8]) -> jni::errors::Result<JB
     Ok(buffer)
 }
 
+/// Deletes the store at `path` on a thread of its own and returns at once: that thread calls
+/// `settled.settled(0, error)`, the error null on success, exactly once.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     path: JString<'local>,
+    settled: JObject<'local>,
 ) {
     bridge(&mut env, "delete", &mut |env| {
-        let deleted = (|| {
-            let path = java_string(env, &path, "path")?
-                .ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))?;
-            delete_path(&path)
-        })();
-        deleted.map_err(|error| error.marker())
+        let settle = settle_into(env, &settled, |(): ()| Ok(0)).map_err(|error| error.marker())?;
+        match java_string(env, &path, "path").and_then(|path| {
+            path.ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))
+        }) {
+            Ok(path) => delete_path_with(path, settle),
+            Err(error) => settle.send(Err(Failure(error.marker()))),
+        }
+        Ok(())
     });
 }
 
@@ -292,14 +355,19 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_transferAppend<'lo
     });
 }
 
+/// Closes the store without waiting: its core thread's last act calls `settled.settled(0, error)`,
+/// the error null on success, exactly once, after the store has released its files.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_close<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     handle: jlong,
+    settled: JObject<'local>,
 ) {
-    bridge(&mut env, "close", &mut |_| {
-        close_handle(store(handle)).map_err(|error| error.marker())
+    bridge(&mut env, "close", &mut |env| {
+        let settle = settle_into(env, &settled, |(): ()| Ok(0)).map_err(|error| error.marker())?;
+        close_handle_with(store(handle), settle);
+        Ok(())
     });
 }
 
