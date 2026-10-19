@@ -2,25 +2,21 @@
 //! `RSAPrivateKey`, a public one as its modulus and exponent, which Convex (OpenSSL) takes
 //! without checking either.
 
-use der::Decode;
+use der::asn1::UintRef;
+use der::{Decode, Encode};
 use rsa::pkcs1::{DecodeRsaPrivateKey, EncodeRsaPrivateKey};
 use rsa::traits::{PrivateKeyParts, PublicKeyParts};
 use rsa::{BoxedUint, Oaep, Pkcs1v15Sign, Pss, RsaPrivateKey, RsaPublicKey};
 use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
-use super::der::{bits, octets, oid, sequence, tlv, VERSION};
+use super::document::{self, Parameters};
 use super::{base64url, failed, member, optional, record, size, texts, Entropy, Hash};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
 
 /// `rsaEncryption` (1.2.840.113549.1.1.1)'s arcs.
 const RSA_ENCRYPTION: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
-/// `AlgorithmIdentifier { rsaEncryption, NULL }`.
-fn algorithm() -> Vec<u8> {
-    sequence(&[&oid(RSA_ENCRYPTION), &[0x05, 0x00]])
-}
-
 /// Runs `$body` with `$digest` the digest type of `$hash`.
 macro_rules! by_hash {
     ($hash:expr, $digest:ident => $body:expr) => {
@@ -215,23 +211,19 @@ pub(super) fn members(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     Ok(texts(call, &fields))
 }
 
-/// An INTEGER of an unsigned big-endian value.
-fn integer(bytes: &[u8]) -> Vec<u8> {
-    let bytes = trimmed(bytes);
-    if bytes.first().is_none_or(|&first| first & 0x80 != 0) {
-        tlv(0x02, &[&[0u8][..], bytes].concat())
-    } else {
-        tlv(0x02, bytes)
-    }
-}
-
 pub(super) fn export(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let format = call.text(0)?;
     let (der, n, e) = (call.bytes(1)?, call.bytes(2)?, call.bytes(3)?);
     let document = if format.str() == "pkcs8" {
-        sequence(&[VERSION, &algorithm(), &octets(der)])
+        document::private(RSA_ENCRYPTION, &Parameters::Null, der)?
     } else {
-        sequence(&[&algorithm(), &bits(&sequence(&[&integer(n), &integer(e)]))])
+        let key = rsa::pkcs1::RsaPublicKey {
+            modulus: UintRef::new(trimmed(n)).map_err(document::refused)?,
+            public_exponent: UintRef::new(trimmed(e)).map_err(document::refused)?,
+        }
+        .to_der()
+        .map_err(document::refused)?;
+        document::public(RSA_ENCRYPTION, &Parameters::Null, &key)?
     };
     Ok(call.buffer(&document))
 }

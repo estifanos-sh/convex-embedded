@@ -251,7 +251,7 @@ fn failure_of(name: &str, message: &str, data: Option<&[u8]>) -> String {
     let mut out = String::new();
     if let Some(data) = data.and_then(|data| Value::decode(data).ok()) {
         out.push_str("{\"data\":");
-        convert::json(&data, &mut out);
+        storage::json::write(&data, &mut out);
         out.push_str(",\"kind\":\"convex\"}");
         return out;
     }
@@ -259,22 +259,22 @@ fn failure_of(name: &str, message: &str, data: Option<&[u8]>) -> String {
         if let Some((marked, words)) = rest.split_once("] ") {
             let code = marked.split(':').next().unwrap_or(marked);
             out.push_str("{\"code\":");
-            convert::text_json(code, &mut out);
+            storage::json::write_text(code, &mut out);
             out.push_str(",\"kind\":\"error\",\"message\":");
-            convert::text_json(if marked.contains(':') { words } else { message }, &mut out);
+            storage::json::write_text(if marked.contains(':') { words } else { message }, &mut out);
             out.push_str(",\"name\":\"ConvexEmbeddedError\"");
             if let Some(refusal) = refusal_of(code, words) {
                 out.push_str(",\"refusal\":");
-                convert::text_json(refusal, &mut out);
+                storage::json::write_text(refusal, &mut out);
             }
             out.push('}');
             return out;
         }
     }
     out.push_str("{\"kind\":\"error\",\"message\":");
-    convert::text_json(message, &mut out);
+    storage::json::write_text(message, &mut out);
     out.push_str(",\"name\":");
-    convert::text_json(if name.is_empty() { "Error" } else { name }, &mut out);
+    storage::json::write_text(if name.is_empty() { "Error" } else { name }, &mut out);
     out.push('}');
     out
 }

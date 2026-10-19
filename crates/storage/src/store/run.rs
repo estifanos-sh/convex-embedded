@@ -128,7 +128,8 @@ impl Ordered {
             .map(|column| match column {
                 Column::Id => Ok(ColValue::Text(id.to_owned())),
                 Column::CreationTime => Ok(ColValue::Real(creation_time)),
-                Column::At(path) => indexed(path.as_ref().and_then(|path| path.within(data))),
+                Column::At(path) => ColValue::of(path.as_ref().and_then(|path| path.within(data)))
+                    .ok_or_else(crate::data::unindexable),
             })
             .collect()
     }
@@ -150,20 +151,6 @@ impl Ordered {
         self.keys.insert(index, key);
         Ok(())
     }
-}
-
-/// A value at an indexed field as the index keys it.
-fn indexed(value: Option<&Value>) -> Result<ColValue, StorageError> {
-    Ok(match value {
-        None => ColValue::Undefined,
-        Some(Value::Null) => ColValue::Null,
-        Some(Value::String(text)) => ColValue::Text(text.clone()),
-        Some(Value::Float64(number)) => ColValue::Real(*number),
-        Some(Value::Int64(number)) => ColValue::Integer(*number),
-        Some(Value::Boolean(flag)) => ColValue::Bool(*flag),
-        Some(Value::CommitTs) => ColValue::PendingCommitTs,
-        Some(_) => return Err(crate::data::unindexable()),
-    })
 }
 
 /// The inverse of one staged change, kept once a nested run marks a point to roll back to.

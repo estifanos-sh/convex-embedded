@@ -16,210 +16,50 @@ mod temporal;
 use icu::Error;
 
 pub(crate) use self::temporal::State as TemporalState;
-use crate::native::{Call, Entry, Fault, Text};
+use crate::native::{entry, Call, Entry, Fault, Text};
 use crate::sys::{self, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[
-    Entry {
-        name: c"canonical",
-        length: 1,
-        native: locale::canonical,
-    },
-    Entry {
-        name: c"available",
-        length: 2,
-        native: locale::available,
-    },
-    Entry {
-        name: c"valid",
-        length: 3,
-        native: locale::valid,
-    },
-    Entry {
-        name: c"number",
-        length: 2,
-        native: number::number,
-    },
-    Entry {
-        name: c"format",
-        length: 2,
-        native: number::format,
-    },
-    Entry {
-        name: c"range",
-        length: 3,
-        native: number::range,
-    },
-    Entry {
-        name: c"currencyDigits",
-        length: 1,
-        native: number::currency_digits,
-    },
-    Entry {
-        name: c"plurals",
-        length: 3,
-        native: number::plurals,
-    },
-    Entry {
-        name: c"select",
-        length: 2,
-        native: number::select,
-    },
-    Entry {
-        name: c"selectRange",
-        length: 3,
-        native: number::select_range,
-    },
-    Entry {
-        name: c"maximize",
-        length: 1,
-        native: locale::maximize,
-    },
-    Entry {
-        name: c"minimize",
-        length: 1,
-        native: locale::minimize,
-    },
-    Entry {
-        name: c"values",
-        length: 1,
-        native: locale::values,
-    },
-    Entry {
-        name: c"calendars",
-        length: 1,
-        native: locale::calendars,
-    },
-    Entry {
-        name: c"collations",
-        length: 1,
-        native: locale::collations,
-    },
-    Entry {
-        name: c"numbering",
-        length: 1,
-        native: locale::numbering,
-    },
-    Entry {
-        name: c"direction",
-        length: 1,
-        native: locale::direction,
-    },
-    Entry {
-        name: c"week",
-        length: 1,
-        native: locale::week,
-    },
-    Entry {
-        name: c"zones",
-        length: 1,
-        native: locale::zones,
-    },
-    Entry {
-        name: c"cycle",
-        length: 1,
-        native: date::cycle,
-    },
-    Entry {
-        name: c"timeZone",
-        length: 1,
-        native: date::zone,
-    },
-    Entry {
-        name: c"collator",
-        length: 3,
-        native: collator::collator,
-    },
-    Entry {
-        name: c"compare",
-        length: 3,
-        native: collator::compare,
-    },
-    Entry {
-        name: c"dateFormat",
-        length: 2,
-        native: date::date_format,
-    },
-    Entry {
-        name: c"formatDate",
-        length: 2,
-        native: date::format,
-    },
-    Entry {
-        name: c"formatDateRange",
-        length: 3,
-        native: date::range,
-    },
-    Entry {
-        name: c"list",
-        length: 3,
-        native: list::list,
-    },
-    Entry {
-        name: c"formatList",
-        length: 2,
-        native: list::format,
-    },
-    Entry {
-        name: c"relative",
-        length: 2,
-        native: relative::relative,
-    },
-    Entry {
-        name: c"formatRelative",
-        length: 4,
-        native: relative::format,
-    },
-    Entry {
-        name: c"names",
-        length: 4,
-        native: names::names,
-    },
-    Entry {
-        name: c"nameOf",
-        length: 5,
-        native: names::of,
-    },
-    Entry {
-        name: c"segmenter",
-        length: 2,
-        native: segment::segmenter,
-    },
-    Entry {
-        name: c"segments",
-        length: 2,
-        native: segment::segments,
-    },
-    Entry {
-        name: c"timeSeparator",
-        length: 1,
-        native: date::time_separator,
-    },
-    Entry {
-        name: c"temporalMake",
-        length: 2,
-        native: temporal::make,
-    },
-    Entry {
-        name: c"temporalParse",
-        length: 3,
-        native: temporal::parse,
-    },
-    Entry {
-        name: c"temporalGet",
-        length: 2,
-        native: temporal::get,
-    },
-    Entry {
-        name: c"temporalCall",
-        length: 5,
-        native: temporal::call,
-    },
-    Entry {
-        name: c"temporalIso",
-        length: 1,
-        native: temporal::iso,
-    },
+    entry(c"canonical", 1, locale::canonical),
+    entry(c"available", 2, locale::available),
+    entry(c"valid", 3, locale::valid),
+    entry(c"number", 2, number::number),
+    entry(c"format", 2, number::format),
+    entry(c"range", 3, number::range),
+    entry(c"currencyDigits", 1, number::currency_digits),
+    entry(c"plurals", 3, number::plurals),
+    entry(c"select", 2, number::select),
+    entry(c"selectRange", 3, number::select_range),
+    entry(c"maximize", 1, locale::maximize),
+    entry(c"minimize", 1, locale::minimize),
+    entry(c"values", 1, locale::values),
+    entry(c"calendars", 1, locale::calendars),
+    entry(c"collations", 1, locale::collations),
+    entry(c"numbering", 1, locale::numbering),
+    entry(c"direction", 1, locale::direction),
+    entry(c"week", 1, locale::week),
+    entry(c"zones", 1, locale::zones),
+    entry(c"cycle", 1, date::cycle),
+    entry(c"timeZone", 1, date::zone),
+    entry(c"collator", 3, collator::collator),
+    entry(c"compare", 3, collator::compare),
+    entry(c"dateFormat", 2, date::date_format),
+    entry(c"formatDate", 2, date::format),
+    entry(c"formatDateRange", 3, date::range),
+    entry(c"list", 3, list::list),
+    entry(c"formatList", 2, list::format),
+    entry(c"relative", 2, relative::relative),
+    entry(c"formatRelative", 4, relative::format),
+    entry(c"names", 4, names::names),
+    entry(c"nameOf", 5, names::of),
+    entry(c"segmenter", 2, segment::segmenter),
+    entry(c"segments", 2, segment::segments),
+    entry(c"timeSeparator", 1, date::time_separator),
+    entry(c"temporalMake", 2, temporal::make),
+    entry(c"temporalParse", 3, temporal::parse),
+    entry(c"temporalGet", 2, temporal::get),
+    entry(c"temporalCall", 5, temporal::call),
+    entry(c"temporalIso", 1, temporal::iso),
 ];
 
 /// The string argument at `at`, owned.

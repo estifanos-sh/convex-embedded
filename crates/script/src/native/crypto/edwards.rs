@@ -5,7 +5,7 @@ use der::asn1::OctetStringRef;
 use der::Decode;
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
 
-use super::der::{bits, octets, oid, sequence, VERSION};
+use super::document::{self, Parameters};
 use super::{failed, Entropy};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
@@ -128,11 +128,10 @@ pub(super) fn export(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let curve = Curve::decode(call, 0)?;
     let format = call.text(1)?;
     let bytes = call.bytes(2)?;
-    let algorithm = sequence(&[&oid(curve.arcs())]);
     let document = if format.str() == "pkcs8" {
-        sequence(&[VERSION, &algorithm, &octets(&octets(bytes))])
+        document::private(curve.arcs(), &Parameters::None, &document::octets(bytes)?)?
     } else {
-        sequence(&[&algorithm, &bits(bytes)])
+        document::public(curve.arcs(), &Parameters::None, bytes)?
     };
     Ok(call.buffer(&document))
 }

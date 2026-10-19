@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
@@ -11,9 +12,10 @@ use crate::ScriptError;
 /// source, as V8 answers it.
 pub struct Compiler;
 
-struct Sources<'a> {
+struct Graph<'a> {
     sources: &'a [(String, String)],
-    compiled: Vec<(String, *mut JSModuleDef)>,
+    at: HashMap<&'a str, usize>,
+    compiled: Vec<Option<*mut JSModuleDef>>,
 }
 
 impl Compiler {
@@ -28,9 +30,14 @@ impl Compiler {
 
     /// Each of `sources` compiled: its name and its bytecode, in the order they were given.
     pub fn compile(sources: &[(String, String)]) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
-        let mut held = Sources {
+        let mut at = HashMap::with_capacity(sources.len());
+        for (index, (name, _)) in sources.iter().enumerate() {
+            at.entry(name.as_str()).or_insert(index);
+        }
+        let mut held = Graph {
             sources,
-            compiled: Vec::with_capacity(sources.len()),
+            at,
+            compiled: vec![None; sources.len()],
         };
         // SAFETY: the runtime and context are made, used and freed here; the loader's opaque is
         // `held`, which outlives the runtime; every module value is released once its definition,
@@ -45,18 +52,16 @@ impl Compiler {
             let written = Self::write(ctx, &mut held);
             sys::JS_FreeContext(ctx);
             sys::JS_FreeRuntime(rt);
-            let mut modules = written?;
-            modules.sort_by_key(|(name, _)| sources.iter().position(|(held, _)| held == name));
-            Ok(modules)
+            written
         }
     }
 
     unsafe fn write(
         ctx: *mut JSContext,
-        held: &mut Sources<'_>,
+        held: &mut Graph<'_>,
     ) -> Result<Vec<(String, Vec<u8>)>, ScriptError> {
-        for (name, _) in held.sources {
-            if held.compiled.iter().any(|(done, _)| done == name) {
+        for (index, (name, _)) in held.sources.iter().enumerate() {
+            if held.compiled[index].is_some() || held.at[name.as_str()] != index {
                 continue;
             }
             // SAFETY: as in `pack`.
@@ -67,7 +72,10 @@ impl Compiler {
         }
         let flags = sys::JS_WRITE_OBJ_BYTECODE;
         let mut modules = Vec::with_capacity(held.compiled.len());
-        for (name, definition) in &held.compiled {
+        for ((name, _), definition) in held.sources.iter().zip(&held.compiled) {
+            let Some(definition) = definition else {
+                continue;
+            };
             let value = JSValue::module(*definition);
             let mut size = 0;
             // SAFETY: `definition` is a module the context holds; the written buffer is copied and
@@ -97,11 +105,8 @@ impl Compiler {
 }
 
 /// Compiles the module `name` from the sources, once.
-unsafe fn module(ctx: *mut JSContext, held: &mut Sources<'_>, name: &str) -> *mut JSModuleDef {
-    if let Some((_, definition)) = held.compiled.iter().find(|(done, _)| done == name) {
-        return *definition;
-    }
-    let Some((_, source)) = held.sources.iter().find(|(held, _)| held == name) else {
+unsafe fn module(ctx: *mut JSContext, held: &mut Graph<'_>, name: &str) -> *mut JSModuleDef {
+    let Some(&index) = held.at.get(name) else {
         let message = format!("an import names {name}, which is no module of the pack");
         if let Ok(message) = CString::new(message) {
             // SAFETY: the context is live; the format names the one NUL-terminated argument.
@@ -109,6 +114,10 @@ unsafe fn module(ctx: *mut JSContext, held: &mut Sources<'_>, name: &str) -> *mu
         }
         return ptr::null_mut();
     };
+    if let Some(definition) = held.compiled[index] {
+        return definition;
+    }
+    let source = &held.sources[index].1;
     let (Ok(file), Ok(text)) = (CString::new(name), CString::new(source.as_str())) else {
         return ptr::null_mut();
     };
@@ -122,7 +131,7 @@ unsafe fn module(ctx: *mut JSContext, held: &mut Sources<'_>, name: &str) -> *mu
         }
         let definition = value.ptr().cast::<JSModuleDef>();
         sys::JS_FreeValue(ctx, value);
-        held.compiled.push((name.to_owned(), definition));
+        held.compiled[index] = Some(definition);
         definition
     }
 }
@@ -133,9 +142,9 @@ unsafe extern "C" fn compile(
     name: *const c_char,
     opaque: *mut c_void,
 ) -> *mut JSModuleDef {
-    // SAFETY: the opaque is the compiler's `Sources`, live while it compiles; QuickJS passes a
+    // SAFETY: the opaque is the compiler's `Graph`, live while it compiles; QuickJS passes a
     // NUL-terminated name.
-    let (held, name) = unsafe { (&mut *opaque.cast::<Sources<'_>>(), CStr::from_ptr(name)) };
+    let (held, name) = unsafe { (&mut *opaque.cast::<Graph<'_>>(), CStr::from_ptr(name)) };
     let Ok(name) = name.to_str() else {
         return ptr::null_mut();
     };

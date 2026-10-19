@@ -10,12 +10,12 @@
 
 use std::ffi::CStr;
 
-use crate::native::{Call, Entry, Fault, Native};
+use crate::native::{entry, Call, Entry, Fault};
 use crate::port::Kind;
 use crate::sys::{self, JSValue};
 
 mod curve;
-mod der;
+mod document;
 mod edwards;
 mod rsa;
 mod secret;
@@ -63,14 +63,6 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry(c"edVerify", 3, edwards::verify),
     entry(c"xDerive", 2, edwards::derive),
 ];
-
-const fn entry(name: &'static CStr, length: i32, native: Native) -> Entry {
-    Entry {
-        name,
-        length,
-        native,
-    }
-}
 
 /// A hash Web Crypto names.
 #[derive(Clone, Copy)]

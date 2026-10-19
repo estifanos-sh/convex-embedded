@@ -6,8 +6,6 @@ use std::cmp::Ordering;
 
 use storage::ColValue;
 
-use super::order;
-
 /// One end of a range: a key prefix and the side of every key extending it that the end stands
 /// on. A lower end that includes its prefix stands before every key extending it, one that
 /// excludes it after them all; an upper end the other way round. An end never equals a key, so a
@@ -38,7 +36,7 @@ impl End {
     pub(crate) fn follows(&self, key: &[ColValue]) -> bool {
         for (at, part) in self.key.iter().enumerate() {
             let held = key.get(at).unwrap_or(&ColValue::Undefined);
-            match order::compare(part, held) {
+            match part.compare(held) {
                 Ordering::Equal => {}
                 compared => return compared == Ordering::Greater,
             }
@@ -49,7 +47,7 @@ impl End {
     /// Where this end stands against `other`: ends with equal keys and sides compare equal.
     fn compare(&self, other: &Self) -> Ordering {
         for (left, right) in self.key.iter().zip(&other.key) {
-            match order::compare(left, right) {
+            match left.compare(right) {
                 Ordering::Equal => {}
                 compared => return compared,
             }

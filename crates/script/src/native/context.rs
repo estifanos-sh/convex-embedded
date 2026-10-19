@@ -2,21 +2,10 @@
 //! job captures when it is made and runs under, as V8's continuation-preserved embedder data,
 //! which Convex's runtime builds `AsyncLocalStorage` on (`udf-runtime/src/04_async_hooks.ts`).
 
-use crate::native::{Call, Entry, Fault};
+use crate::native::{entry, Call, Entry, Fault};
 use crate::sys::{self, JSValue};
 
-pub(crate) const ENTRIES: &[Entry] = &[
-    Entry {
-        name: c"get",
-        length: 0,
-        native: get,
-    },
-    Entry {
-        name: c"set",
-        length: 1,
-        native: set,
-    },
-];
+pub(crate) const ENTRIES: &[Entry] = &[entry(c"get", 0, get), entry(c"set", 1, set)];
 
 #[expect(
     clippy::unnecessary_wraps,

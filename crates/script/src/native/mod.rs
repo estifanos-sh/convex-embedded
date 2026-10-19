@@ -95,6 +95,14 @@ pub(crate) struct Entry {
     pub(crate) native: Native,
 }
 
+pub(crate) const fn entry(name: &'static CStr, length: c_int, native: Native) -> Entry {
+    Entry {
+        name,
+        length,
+        native,
+    }
+}
+
 /// The natives of one module, `__native.<name>`.
 pub(crate) struct Module {
     pub(crate) name: &'static CStr,

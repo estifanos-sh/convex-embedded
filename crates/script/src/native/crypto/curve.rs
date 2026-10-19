@@ -2,7 +2,7 @@
 //! the curve's size and its uncompressed point, a public key as the point.
 
 use der::asn1::ObjectIdentifier;
-use der::Decode;
+use der::{Decode, Encode};
 use ecdsa::hazmat::{sign_prehashed, verify_prehashed};
 use ecdsa::{EcdsaCurve, Signature};
 use elliptic_curve::sec1::{FromSec1Point, ModulusSize, ToSec1Point};
@@ -13,8 +13,9 @@ use elliptic_curve::{
 use p256::NistP256;
 use p384::NistP384;
 use p521::NistP521;
+use sec1::EcPrivateKey;
 
-use super::der::{bits, octets, oid, sequence, tlv, VERSION};
+use super::document::{self, Parameters};
 use super::{base64url, failed, member, optional, record, texts, Entropy, Hash};
 use crate::native::{Call, Fault};
 use crate::sys::JSValue;
@@ -228,13 +229,19 @@ pub(super) fn export(call: &mut Call<'_>) -> Result<JSValue, Fault> {
     let format = call.text(1)?;
     let d = optional(call, 2)?;
     let point = call.bytes(3)?;
-    let algorithm = sequence(&[&oid(EC_PUBLIC_KEY), &oid(named.arcs())]);
+    let parameters = Parameters::Curve(named.arcs());
     let document = match d {
         Some(d) if format.str() == "pkcs8" => {
-            let key = sequence(&[&[0x02, 0x01, 0x01], &octets(d), &tlv(0xa1, &bits(point))]);
-            sequence(&[VERSION, &algorithm, &octets(&key)])
+            let key = EcPrivateKey {
+                private_key: d,
+                parameters: None,
+                public_key: Some(point),
+            }
+            .to_der()
+            .map_err(document::refused)?;
+            document::private(EC_PUBLIC_KEY, &parameters, &key)?
         }
-        _ => sequence(&[&algorithm, &bits(point)]),
+        _ => document::public(EC_PUBLIC_KEY, &parameters, point)?,
     };
     Ok(call.buffer(&document))
 }

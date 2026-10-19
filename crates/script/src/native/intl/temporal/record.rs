@@ -2,6 +2,8 @@
 //! property bags' fields, already converted (`PrepareCalendarFields` in V8), regulated here as
 //! V8's `DateRecord::Regulate` and `TimeRecord::Regulate` do.
 
+use std::str::FromStr;
+
 use temporal_rs::fields::CalendarFields;
 use temporal_rs::options::{
     DifferenceSettings, Disambiguation, DisplayCalendar, DisplayOffset, DisplayTimeZone,
@@ -66,59 +68,27 @@ impl<'a> Record<'a> {
     }
 
     pub(crate) fn overflow(&self) -> Overflow {
-        match self.text("overflow") {
-            Some("reject") => Overflow::Reject,
-            _ => Overflow::Constrain,
-        }
+        self.parsed("overflow").unwrap_or_default()
     }
 
     pub(crate) fn disambiguation(&self) -> Disambiguation {
-        match self.text("disambiguation") {
-            Some("earlier") => Disambiguation::Earlier,
-            Some("later") => Disambiguation::Later,
-            Some("reject") => Disambiguation::Reject,
-            _ => Disambiguation::Compatible,
-        }
+        self.parsed("disambiguation").unwrap_or_default()
     }
 
     pub(crate) fn offset_option(&self, fallback: OffsetDisambiguation) -> OffsetDisambiguation {
-        match self.text("offsetOption") {
-            Some("prefer") => OffsetDisambiguation::Prefer,
-            Some("use") => OffsetDisambiguation::Use,
-            Some("ignore") => OffsetDisambiguation::Ignore,
-            Some("reject") => OffsetDisambiguation::Reject,
-            _ => fallback,
-        }
+        self.parsed("offsetOption").unwrap_or(fallback)
+    }
+
+    fn parsed<T: FromStr>(&self, name: &str) -> Option<T> {
+        self.text(name)?.parse().ok()
     }
 
     pub(crate) fn unit(&self, name: &str) -> Option<Unit> {
-        Some(match self.text(name)? {
-            "auto" => Unit::Auto,
-            "year" => Unit::Year,
-            "month" => Unit::Month,
-            "week" => Unit::Week,
-            "day" => Unit::Day,
-            "hour" => Unit::Hour,
-            "minute" => Unit::Minute,
-            "second" => Unit::Second,
-            "millisecond" => Unit::Millisecond,
-            "microsecond" => Unit::Microsecond,
-            _ => Unit::Nanosecond,
-        })
+        self.parsed(name)
     }
 
     pub(crate) fn rounding_mode(&self) -> Option<RoundingMode> {
-        Some(match self.text("roundingMode")? {
-            "ceil" => RoundingMode::Ceil,
-            "floor" => RoundingMode::Floor,
-            "expand" => RoundingMode::Expand,
-            "trunc" => RoundingMode::Trunc,
-            "halfCeil" => RoundingMode::HalfCeil,
-            "halfFloor" => RoundingMode::HalfFloor,
-            "halfTrunc" => RoundingMode::HalfTrunc,
-            "halfEven" => RoundingMode::HalfEven,
-            _ => RoundingMode::HalfExpand,
-        })
+        self.parsed("roundingMode")
     }
 
     fn increment(&self) -> Result<Option<RoundingIncrement>, Fault> {
@@ -173,27 +143,15 @@ impl<'a> Record<'a> {
     }
 
     pub(crate) fn display_calendar(&self) -> DisplayCalendar {
-        match self.text("calendarName") {
-            Some("always") => DisplayCalendar::Always,
-            Some("never") => DisplayCalendar::Never,
-            Some("critical") => DisplayCalendar::Critical,
-            _ => DisplayCalendar::Auto,
-        }
+        self.parsed("calendarName").unwrap_or_default()
     }
 
     pub(crate) fn display_offset(&self) -> DisplayOffset {
-        match self.text("offset") {
-            Some("never") => DisplayOffset::Never,
-            _ => DisplayOffset::Auto,
-        }
+        self.parsed("offset").unwrap_or_default()
     }
 
     pub(crate) fn display_time_zone(&self) -> DisplayTimeZone {
-        match self.text("timeZoneName") {
-            Some("never") => DisplayTimeZone::Never,
-            Some("critical") => DisplayTimeZone::Critical,
-            _ => DisplayTimeZone::Auto,
-        }
+        self.parsed("timeZoneName").unwrap_or_default()
     }
 
     /// The date fields, regulated by `overflow` as V8's `DateRecord::Regulate` does: clamped

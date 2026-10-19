@@ -9,7 +9,7 @@ use std::sync::Arc;
 use storage::{Bound, Budget, ColValue, Order, PageLimits, Plan, SearchSpec, StagedRow, TableDef};
 use value::{Limits, Object, Value};
 
-use super::convert::{self, at, col, expression};
+use super::convert::{at, col, expression};
 use super::cursor::{self, Answer, Cursor, Journal, Options, Position};
 use super::meter::{End, Interval};
 use super::session::{count, fault, given, invalid, system, text, typed, Session};
@@ -60,7 +60,7 @@ fn staged_document(row: StagedRow) -> Object {
 
 fn compare_keys(a: &[ColValue], b: &[ColValue], order: Order) -> Ordering {
     for (left, right) in a.iter().zip(b) {
-        let ordered = left.encode_key().cmp(&right.encode_key());
+        let ordered = left.compare(right);
         if ordered != Ordering::Equal {
             return if order == Order::Desc {
                 ordered.reverse()
@@ -78,31 +78,7 @@ fn matches_bounds(document: &Object, fields: &[String], bounds: &[Bound]) -> boo
         let Some(field) = fields.get(index) else {
             return false;
         };
-        let Ok(held) = col(at(document, field)) else {
-            return false;
-        };
-        let compare = |bound: &ColValue| held.encode_key().cmp(&bound.encode_key());
-        match bound {
-            Bound::Eq { value } => compare(value) == Ordering::Equal,
-            Bound::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => {
-                let low = lower.as_ref().is_none_or(|lower| match compare(lower) {
-                    Ordering::Less => false,
-                    Ordering::Equal => *lower_inclusive,
-                    Ordering::Greater => true,
-                });
-                let high = upper.as_ref().is_none_or(|upper| match compare(upper) {
-                    Ordering::Greater => false,
-                    Ordering::Equal => *upper_inclusive,
-                    Ordering::Less => true,
-                });
-                low && high
-            }
-        }
+        col(at(document, field)).is_ok_and(|held| bound.holds(&held))
     })
 }
 
@@ -172,27 +148,23 @@ fn bounds_of(fields: &[String], range: &[Value]) -> Result<Vec<Bound>, String> {
 
 fn signature(stream: &Stream) -> String {
     let mut out = String::from("{\"table\":");
-    convert::text_json(&stream.def.name, &mut out);
+    storage::json::write_text(&stream.def.name, &mut out);
     if let Some(search) = &stream.search {
         out.push_str(",\"search\":");
-        convert::text_json(&search.index, &mut out);
+        storage::json::write_text(&search.index, &mut out);
         out.push_str(",\"query\":");
-        convert::text_json(&search.query, &mut out);
+        storage::json::write_text(&search.query, &mut out);
         out.push_str(",\"filters\":[");
         for (at, (field, held)) in search.filters.iter().enumerate() {
             if at > 0 {
                 out.push(',');
             }
             out.push('[');
-            convert::text_json(field, &mut out);
+            storage::json::write_text(field, &mut out);
             out.push(',');
-            if matches!(held, Value::CommitTs) {
-                out.push_str("[\"commitTs\"]");
-            } else {
-                out.push('[');
-                convert::json(held, &mut out);
-                out.push(']');
-            }
+            out.push('[');
+            storage::json::write(held, &mut out);
+            out.push(']');
             out.push(']');
         }
         out.push_str("]}");
@@ -201,7 +173,7 @@ fn signature(stream: &Stream) -> String {
     out.push_str(",\"index\":");
     match &stream.index {
         None => out.push_str("null"),
-        Some(index) => convert::text_json(index, &mut out),
+        Some(index) => storage::json::write_text(index, &mut out),
     }
     out.push_str(",\"order\":");
     out.push_str(if stream.order == Order::Desc {
@@ -214,17 +186,12 @@ fn signature(stream: &Stream) -> String {
         if at > 0 {
             out.push(',');
         }
-        let column = |held: &ColValue, out: &mut String| match held {
-            ColValue::Undefined => out.push_str("[]"),
-            ColValue::PendingCommitTs => out.push_str("[\"commitTs\"]"),
-            held => {
-                out.push('[');
-                match cursor_value(held) {
-                    Some(value) => convert::json(&value, out),
-                    None => out.push_str("null"),
-                }
-                out.push(']');
+        let column = |held: &ColValue, out: &mut String| {
+            out.push('[');
+            if let Some(value) = held.value() {
+                storage::json::write(&value, out);
             }
+            out.push(']');
         };
         match bound {
             Bound::Eq { value } => {
@@ -261,17 +228,6 @@ fn signature(stream: &Stream) -> String {
     }
     out.push_str("]}");
     out
-}
-
-fn cursor_value(held: &ColValue) -> Option<Value> {
-    Some(match held {
-        ColValue::Undefined | ColValue::PendingCommitTs => return None,
-        ColValue::Null => Value::Null,
-        ColValue::Text(text) => Value::String(text.clone()),
-        ColValue::Real(number) => Value::Float64(*number),
-        ColValue::Integer(number) => Value::Int64(*number),
-        ColValue::Bool(flag) => Value::Boolean(*flag),
-    })
 }
 
 /// A watch's journal over the pins a run was handed.

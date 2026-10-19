@@ -11,7 +11,7 @@ use std::ptr;
 
 use encoding_rs::{CoderResult, Decoder, DecoderResult, Encoding};
 
-use crate::native::{Call, Entry, Fault};
+use crate::native::{entry, Call, Entry, Fault};
 use crate::sys::{self, JSClassDef, JSClassID, JSRuntime, JSValue};
 
 /// What a decode answers for input it cannot decode, Convex's `TypeError` texts.
@@ -19,46 +19,14 @@ const MALFORMED: &str = "The encoded data is not valid";
 const TOO_LARGE: &str = "Value too large to decode";
 
 pub(crate) const ENTRIES: &[Entry] = &[
-    Entry {
-        name: c"encode",
-        length: 1,
-        native: encode,
-    },
-    Entry {
-        name: c"into",
-        length: 2,
-        native: into,
-    },
-    Entry {
-        name: c"label",
-        length: 1,
-        native: label,
-    },
-    Entry {
-        name: c"decode",
-        length: 4,
-        native: decode,
-    },
-    Entry {
-        name: c"decoder",
-        length: 3,
-        native: decoder,
-    },
-    Entry {
-        name: c"stream",
-        length: 3,
-        native: stream,
-    },
-    Entry {
-        name: c"atob",
-        length: 1,
-        native: atob,
-    },
-    Entry {
-        name: c"btoa",
-        length: 1,
-        native: btoa,
-    },
+    entry(c"encode", 1, encode),
+    entry(c"into", 2, into),
+    entry(c"label", 1, label),
+    entry(c"decode", 4, decode),
+    entry(c"decoder", 3, decoder),
+    entry(c"stream", 3, stream),
+    entry(c"atob", 1, atob),
+    entry(c"btoa", 1, btoa),
 ];
 
 /// The class of the objects that hold a streaming decoder, registered with the engine's runtime

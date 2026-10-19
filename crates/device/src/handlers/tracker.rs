@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use binding::Scalar;
 use storage::{Bound, ColValue};
 
-use super::convert::scalar;
 use super::meter::{End, Interval};
 
 /// What a watched query's run read, in the terms a commit's rows are matched against: a table read
@@ -184,7 +183,7 @@ impl Tracker {
                 points.push(ReadPoint {
                     table: table.clone(),
                     field: field.clone(),
-                    value: scalar(value),
+                    value: Scalar::from(value.clone()),
                     r#match: wire_match(matching),
                 });
             }
@@ -225,7 +224,7 @@ impl Tracker {
 
 fn wire_end(end: &End) -> ReadEnd {
     ReadEnd {
-        key: end.key.iter().map(scalar).collect(),
+        key: end.key.iter().cloned().map(Scalar::from).collect(),
         after: end.side == 1,
     }
 }
@@ -238,7 +237,7 @@ fn wire_match(matching: &Match) -> ReadMatch {
             .iter()
             .map(|bound| match bound {
                 Bound::Eq { value } => binding::Bound::Eq {
-                    value: scalar(value),
+                    value: Scalar::from(value.clone()),
                 },
                 Bound::Range {
                     lower,
@@ -246,9 +245,9 @@ fn wire_match(matching: &Match) -> ReadMatch {
                     upper,
                     upper_inclusive,
                 } => binding::Bound::Range {
-                    lower: lower.as_ref().map(scalar),
+                    lower: lower.clone().map(Scalar::from),
                     lower_inclusive: *lower_inclusive,
-                    upper: upper.as_ref().map(scalar),
+                    upper: upper.clone().map(Scalar::from),
                     upper_inclusive: *upper_inclusive,
                 },
             })

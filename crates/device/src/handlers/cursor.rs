@@ -7,8 +7,6 @@ use base64::Engine as _;
 use storage::ColValue;
 use value::{Domain, Hasher, Hex, Limits, Value};
 
-use super::convert;
-
 /// One value of a cursor's position: a field of the order its read walks and the column it holds,
 /// `Undefined` when the row lacks the field.
 pub(crate) type Position = Vec<(String, ColValue)>;
@@ -36,40 +34,6 @@ pub(crate) fn pin(key: &str) -> String {
     let mut hash = Hasher::new(Domain::QUERY_KEY);
     hash.bytes(key.as_bytes());
     Hex::encode(&hash.finish())
-}
-
-fn column(json: &serde_json::Value) -> Option<ColValue> {
-    Some(match json {
-        serde_json::Value::Null => ColValue::Null,
-        serde_json::Value::Bool(flag) => ColValue::Bool(*flag),
-        serde_json::Value::Number(number) => ColValue::Real(number.as_f64()?),
-        serde_json::Value::String(text) => ColValue::Text(text.clone()),
-        serde_json::Value::Object(fields) if fields.len() == 1 => {
-            let (key, held) = fields.iter().next()?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(held.as_str()?)
-                .ok()?;
-            let bytes: [u8; 8] = bytes.try_into().ok()?;
-            match key.as_str() {
-                "$integer" => ColValue::Integer(i64::from_le_bytes(bytes)),
-                "$float" => ColValue::Real(f64::from_le_bytes(bytes)),
-                _ => return None,
-            }
-        }
-        _ => return None,
-    })
-}
-
-pub(crate) fn value(col: &ColValue) -> Option<Value> {
-    Some(match col {
-        ColValue::Undefined => return None,
-        ColValue::Null => Value::Null,
-        ColValue::Text(text) => Value::String(text.clone()),
-        ColValue::Real(number) => Value::Float64(*number),
-        ColValue::Integer(number) => Value::Int64(*number),
-        ColValue::Bool(flag) => Value::Boolean(*flag),
-        ColValue::PendingCommitTs => Value::CommitTs,
-    })
 }
 
 impl Cursor {
@@ -103,7 +67,7 @@ impl Cursor {
 
     pub(crate) fn encode(&self) -> String {
         let mut body = String::from("{\"s\":");
-        convert::text_json(&self.scope, &mut body);
+        storage::json::write_text(&self.scope, &mut body);
         if let Some(position) = &self.position {
             body.push_str(",\"k\":[");
             for (at, (field, col)) in position.iter().enumerate() {
@@ -111,10 +75,10 @@ impl Cursor {
                     body.push(',');
                 }
                 body.push('[');
-                convert::text_json(field, &mut body);
-                if let Some(held) = value(col) {
+                storage::json::write_text(field, &mut body);
+                if let Some(held) = col.value() {
                     body.push(',');
-                    convert::json(&held, &mut body);
+                    storage::json::write(&held, &mut body);
                 }
                 body.push(']');
             }
@@ -122,7 +86,7 @@ impl Cursor {
         }
         if let Some(pin) = &self.pin {
             body.push_str(",\"p\":");
-            convert::text_json(pin, &mut body);
+            storage::json::write_text(pin, &mut body);
         }
         body.push('}');
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body)
@@ -133,12 +97,16 @@ impl Cursor {
         let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
             .decode(text)
             .ok()?;
-        let body: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
-        let body = body.as_object()?;
-        let scope = body.get("s")?.as_str()?.to_owned();
+        let text = std::str::from_utf8(&bytes).ok()?;
+        let body = storage::json::object(text).ok()?;
+        let string = |raw: &storage::json::Raw| match storage::json::value(raw.get()).ok()? {
+            Value::String(text) => Some(text),
+            _ => None,
+        };
+        let scope = string(body.get("s")?)?;
         let pin = match body.get("p") {
             None => None,
-            Some(held) => Some(held.as_str()?.to_owned()),
+            Some(held) => Some(string(held)?),
         };
         let Some(entries) = body.get("k") else {
             return Some(Self {
@@ -151,15 +119,15 @@ impl Cursor {
             return None;
         }
         let mut position = Vec::new();
-        for entry in entries.as_array()? {
-            let entry = entry.as_array()?;
-            let field = entry.first()?.as_str()?.to_owned();
+        for entry in storage::json::array(entries.get()).ok()? {
+            let entry = storage::json::array(entry.get()).ok()?;
+            let field = string(entry.first()?)?;
             if entry.len() > 2 {
                 return None;
             }
             let col = match entry.get(1) {
                 None => ColValue::Undefined,
-                Some(json) => column(json)?,
+                Some(raw) => ColValue::of(Some(&storage::json::value(raw.get()).ok()?))?,
             };
             position.push((field, col));
         }

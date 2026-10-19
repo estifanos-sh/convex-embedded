@@ -21,7 +21,6 @@ compile = []
 heap = []
 
 [dependencies]
-futures-executor = { workspace = true }
 futures-util = { workspace = true }
 mime = { workspace = true }
 multer = { workspace = true }

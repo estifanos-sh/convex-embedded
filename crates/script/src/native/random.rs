@@ -2,21 +2,10 @@
 //! `Math.random` is: Convex draws them from its per-run seeded generator, so a query's answer
 //! stays a function of its inputs.
 
-use crate::native::{Call, Entry, Fault};
+use crate::native::{entry, Call, Entry, Fault};
 use crate::sys::JSValue;
 
-pub(crate) const ENTRIES: &[Entry] = &[
-    Entry {
-        name: c"bytes",
-        length: 1,
-        native: bytes,
-    },
-    Entry {
-        name: c"uuid",
-        length: 0,
-        native: uuid,
-    },
-];
+pub(crate) const ENTRIES: &[Entry] = &[entry(c"bytes", 1, bytes), entry(c"uuid", 0, uuid)];
 
 /// The most bytes one call may draw, Convex's (`op_crypto_get_random_values`).
 const MOST: usize = 65_536;

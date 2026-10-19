@@ -31,7 +31,6 @@ deny = [
   ], reason = "the core holds no future (sans-IO §2.7)" },
   { crate = "futures-executor", wrappers = [
     "futures",
-    "script",
   ], reason = "the core runs no executor (sans-IO §2.7)" },
   { crate = "futures-util", wrappers = [
     "futures",

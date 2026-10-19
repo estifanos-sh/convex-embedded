@@ -4,44 +4,23 @@
 //! a URL's parts are the URL Standard's getters and setters, `url::quirks`.
 
 use std::ffi::CStr;
+use std::future::Future;
+use std::pin::pin;
 use std::str::FromStr as _;
+use std::task::{Context, Poll, Waker};
 
 use url::{form_urlencoded, quirks, Url};
 
-use crate::native::{Call, Entry, Fault, Text};
+use crate::native::{entry, Call, Entry, Fault, Text};
 use crate::sys::{self, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[
-    Entry {
-        name: c"parse",
-        length: 2,
-        native: parse,
-    },
-    Entry {
-        name: c"update",
-        length: 3,
-        native: update,
-    },
-    Entry {
-        name: c"pairs",
-        length: 1,
-        native: pairs,
-    },
-    Entry {
-        name: c"serialize",
-        length: 1,
-        native: serialize,
-    },
-    Entry {
-        name: c"mime",
-        length: 1,
-        native: mime,
-    },
-    Entry {
-        name: c"multipart",
-        length: 2,
-        native: multipart,
-    },
+    entry(c"parse", 2, parse),
+    entry(c"update", 3, update),
+    entry(c"pairs", 1, pairs),
+    entry(c"serialize", 1, serialize),
+    entry(c"mime", 1, mime),
+    entry(c"multipart", 2, multipart),
 ];
 
 /// The most bytes a multipart body may hold, Convex's `MULTIPART_BODY_LIMIT`.
@@ -164,7 +143,7 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
         .size_limit(multer::SizeLimit::new().whole_stream(MULTIPART_LIMIT));
     let mut form = multer::Multipart::with_constraints(stream, boundary, constraints);
     // The body is all in memory, so every future here is ready when polled: no runtime is needed.
-    let parts = futures_executor::block_on(async {
+    let mut parts = pin!(async {
         let mut parts = Vec::new();
         while let Some(field) = form
             .next_field()
@@ -207,7 +186,13 @@ fn multipart(call: &mut Call<'_>) -> Result<JSValue, Fault> {
             parts.push(part);
         }
         Ok(parts)
-    })?;
+    });
+    let Poll::Ready(parts) = parts.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+        return Err(Fault::Error(
+            "a multi-part body was not all in memory".to_owned(),
+        ));
+    };
+    let parts = parts?;
     let mut items = Vec::with_capacity(parts.len());
     for part in parts {
         let item = call.object();

@@ -114,7 +114,6 @@ diamond-types = "1"
 encoding_rs = "0.8.35"
 value = { path = "crates/value" }
 sequence = { path = "crates/sequence" }
-futures-executor = "0.3"
 futures-util = "0.3"
 getrandom02 = { version = "0.2", package = "getrandom" }
 getrandom04 = { version = "0.4", package = "getrandom" }

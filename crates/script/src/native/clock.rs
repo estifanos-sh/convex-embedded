@@ -1,21 +1,10 @@
 //! `performance`'s clock for the shim's `Performance`: `now()` and `timeOrigin`, the run's as
 //! [`crate::Now`] gives them.
 
-use crate::native::{Call, Entry, Fault};
+use crate::native::{entry, Call, Entry, Fault};
 use crate::sys::JSValue;
 
-pub(crate) const ENTRIES: &[Entry] = &[
-    Entry {
-        name: c"now",
-        length: 0,
-        native: now,
-    },
-    Entry {
-        name: c"origin",
-        length: 0,
-        native: origin,
-    },
-];
+pub(crate) const ENTRIES: &[Entry] = &[entry(c"now", 0, now), entry(c"origin", 0, origin)];
 
 #[expect(
     clippy::unnecessary_wraps,

@@ -3,26 +3,14 @@
 //! catch, as Convex's `throwUncatchableDeveloperError` ends a function.
 
 use crate::engine::state;
-use crate::native::{Call, Entry, Fault};
+use crate::native::{entry, Call, Entry, Fault};
 use crate::port::Kind;
 use crate::sys::{self, JSContext, JSValue};
 
 pub(crate) const ENTRIES: &[Entry] = &[
-    Entry {
-        name: c"kind",
-        length: 0,
-        native: kind,
-    },
-    Entry {
-        name: c"fail",
-        length: 1,
-        native: end,
-    },
-    Entry {
-        name: c"proxy",
-        length: 1,
-        native: proxy,
-    },
+    entry(c"kind", 0, kind),
+    entry(c"fail", 1, end),
+    entry(c"proxy", 1, proxy),
 ];
 
 #[expect(

@@ -716,7 +716,7 @@ impl Watches {
             if field == "_id" {
                 entry.insert("value", Value::String(convex_id.clone()));
             } else {
-                match cursor::value(col) {
+                match col.value() {
                     None => {
                         entry.insert("missing", Value::Boolean(true));
                     }
@@ -1001,7 +1001,7 @@ impl Watches {
         let document = Value::Object(document);
         let mut position = Vec::with_capacity(read.fields.len());
         for field in &read.fields {
-            let Some(col) = order::column(&document, field) else {
+            let Some(col) = ColValue::of(order::field(&document, field)) else {
                 return Ok(None);
             };
             position.push((field.clone(), col));
@@ -1228,7 +1228,7 @@ fn same(left: &Cursor, right: &Cursor, ignored: &str) -> bool {
         (Some(a), Some(b)) => {
             a.len() == b.len()
                 && a.iter().zip(b).all(|((field, value), (other, held))| {
-                    field == other && (field == ignored || order::compare(value, held).is_eq())
+                    field == other && (field == ignored || value.compare(held).is_eq())
                 })
         }
         (None, None) => left.pin == right.pin,
@@ -1336,20 +1336,20 @@ fn failed(error: StorageError) -> binding::CoreAnswer {
 #[inline(never)]
 fn refused(path: &str, refusal: &QueryRefusal) -> binding::CoreAnswer {
     let mut out = String::from("{\"kind\":\"refused\",\"path\":");
-    crate::handlers::convert::text_json(path, &mut out);
+    storage::json::write_text(path, &mut out);
     out.push_str(",\"message\":");
-    crate::handlers::convert::text_json(refusal.message.as_deref().unwrap_or(""), &mut out);
+    storage::json::write_text(refusal.message.as_deref().unwrap_or(""), &mut out);
     for (name, text) in [("code", &refusal.code), ("refusal", &refusal.refusal)] {
         if let Some(text) = text {
             out.push_str(",\"");
             out.push_str(name);
             out.push_str("\":");
-            crate::handlers::convert::text_json(text, &mut out);
+            storage::json::write_text(text, &mut out);
         }
     }
     if let Some(data) = &refusal.data {
         out.push_str(",\"data\":");
-        crate::handlers::convert::json(data, &mut out);
+        storage::json::write(data, &mut out);
     }
     out.push('}');
     binding::CoreAnswer::Threw { failure: out }

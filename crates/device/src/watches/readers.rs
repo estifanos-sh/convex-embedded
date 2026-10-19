@@ -3,10 +3,9 @@
 //! decides a hit on it, the reader's disclosed fields for a row and the scan's predicate for an
 //! equality or a window.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::{Bound, WatchChange};
+use binding::WatchChange;
 use storage::ColValue;
 use value::Value;
 
@@ -250,7 +249,7 @@ impl Readers {
             let Some(keys) = index
                 .fields
                 .iter()
-                .map(|field| order::column(document, field))
+                .map(|field| ColValue::of(order::field(document, field)))
                 .collect::<Option<Vec<_>>>()
             else {
                 continue;
@@ -260,7 +259,7 @@ impl Readers {
             });
         }
         for (field, values) in self.points.get(table).into_iter().flatten() {
-            let Some(value) = order::column(document, field) else {
+            let Some(value) = ColValue::of(order::field(document, field)) else {
                 continue;
             };
             for ((reader, _), matcher) in values.get(&key(&value)).into_iter().flatten() {
@@ -280,36 +279,10 @@ impl Readers {
 fn matches(matcher: &ReadMatch, document: &Value) -> bool {
     matcher.bounds.iter().enumerate().all(|(at, bound)| {
         let path = matcher.fields.get(at).map_or("", String::as_str);
-        let Some(held) = order::column(document, path) else {
+        let Some(held) = ColValue::of(order::field(document, path)) else {
             return true;
         };
-        match bound {
-            Bound::Eq { value } => {
-                order::compare(&held, &ColValue::from(value.clone())) == Ordering::Equal
-            }
-            Bound::Range {
-                lower,
-                lower_inclusive,
-                upper,
-                upper_inclusive,
-            } => {
-                let low = lower.as_ref().map_or(Ordering::Greater, |lower| {
-                    order::compare(&held, &ColValue::from(lower.clone()))
-                });
-                let high = upper.as_ref().map_or(Ordering::Less, |upper| {
-                    order::compare(&held, &ColValue::from(upper.clone()))
-                });
-                (if *lower_inclusive {
-                    low != Ordering::Less
-                } else {
-                    low == Ordering::Greater
-                }) && (if *upper_inclusive {
-                    high != Ordering::Greater
-                } else {
-                    high == Ordering::Less
-                })
-            }
-        }
+        storage::Bound::from(bound.clone()).holds(&held)
     })
 }
 
@@ -320,7 +293,7 @@ fn end(end: &ReadEnd) -> End {
     }
 }
 
-/// A column's identity: equal keys exactly when [`order::compare`] finds the values equal.
+/// A column's identity: equal keys exactly when [`ColValue::compare`] finds the values equal.
 fn key(value: &ColValue) -> Vec<u8> {
     match value {
         ColValue::Undefined => vec![0],

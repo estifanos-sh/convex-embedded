@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use rustc_hash::FxHashSet;
+use value::Value;
 
 use super::CommitOptions;
 use crate::StorageError;
@@ -23,6 +24,62 @@ pub enum ColValue {
 }
 
 impl ColValue {
+    /// The column a value is: `None` for a value no column holds (bytes, an array, an object). An
+    /// absent field is [`ColValue::Undefined`].
+    #[must_use]
+    pub fn of(value: Option<&Value>) -> Option<Self> {
+        Some(match value {
+            None => Self::Undefined,
+            Some(Value::Null) => Self::Null,
+            Some(Value::String(text)) => Self::Text(text.clone()),
+            Some(Value::Float64(number)) => Self::Real(*number),
+            Some(Value::Int64(number)) => Self::Integer(*number),
+            Some(Value::Boolean(flag)) => Self::Bool(*flag),
+            Some(Value::CommitTs) => Self::PendingCommitTs,
+            Some(Value::Bytes(_) | Value::Array(_) | Value::Object(_)) => return None,
+        })
+    }
+
+    /// The value a column holds; `None` for [`ColValue::Undefined`].
+    #[must_use]
+    pub fn value(&self) -> Option<Value> {
+        Some(match self {
+            Self::Undefined => return None,
+            Self::Null => Value::Null,
+            Self::Text(text) => Value::String(text.clone()),
+            Self::Real(number) => Value::Float64(*number),
+            Self::Integer(number) => Value::Int64(*number),
+            Self::Bool(flag) => Value::Boolean(*flag),
+            Self::PendingCommitTs => Value::CommitTs,
+        })
+    }
+
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Undefined => 0,
+            Self::Null => 1,
+            Self::Integer(_) | Self::PendingCommitTs => 2,
+            Self::Real(_) => 3,
+            Self::Bool(_) => 4,
+            Self::Text(_) => 5,
+        }
+    }
+
+    /// `memcmp` over the two columns' [`Self::encode_key`] keys, without building them.
+    #[must_use]
+    pub fn compare(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Integer(left), Self::Integer(right)) => left.cmp(right),
+            (Self::PendingCommitTs, Self::PendingCommitTs) => std::cmp::Ordering::Equal,
+            (Self::PendingCommitTs, Self::Integer(right)) => i64::MAX.cmp(right),
+            (Self::Integer(left), Self::PendingCommitTs) => left.cmp(&i64::MAX),
+            (Self::Real(left), Self::Real(right)) => left.total_cmp(right),
+            (Self::Bool(left), Self::Bool(right)) => left.cmp(right),
+            (Self::Text(left), Self::Text(right)) => left.cmp(right),
+            (left, right) => left.rank().cmp(&right.rank()),
+        }
+    }
+
     /// Encode this value into an order-preserving byte key: `memcmp` over two keys equals Convex
     /// `compareValues` over the two values. A leading tag byte = the Convex type ordinal
     /// (undefined < null < int64 < float64 < boolean < string), then an order-preserving payload.
@@ -624,6 +681,38 @@ pub enum Bound {
         upper: Option<ColValue>,
         upper_inclusive: bool,
     },
+}
+
+impl Bound {
+    /// Whether the column `held` falls within this bound.
+    #[must_use]
+    pub fn holds(&self, held: &ColValue) -> bool {
+        use std::cmp::Ordering;
+        match self {
+            Self::Eq { value } => held.compare(value) == Ordering::Equal,
+            Self::Range {
+                lower,
+                lower_inclusive,
+                upper,
+                upper_inclusive,
+            } => {
+                lower
+                    .as_ref()
+                    .is_none_or(|lower| match held.compare(lower) {
+                        Ordering::Less => false,
+                        Ordering::Equal => *lower_inclusive,
+                        Ordering::Greater => true,
+                    })
+                    && upper
+                        .as_ref()
+                        .is_none_or(|upper| match held.compare(upper) {
+                            Ordering::Greater => false,
+                            Ordering::Equal => *upper_inclusive,
+                            Ordering::Less => true,
+                        })
+            }
+        }
+    }
 }
 
 /// Scan ordering. Mirrors the TS `"asc" | "desc"`.
