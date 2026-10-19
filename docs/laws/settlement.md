@@ -108,7 +108,9 @@ answers it as it leaves it, so the record compiles and settles its writes as the
 rows are among those the settlement answers. A nested call that throws rolls back what it wrote on
 both: the device rewinds its run to the call's mark (its staged rows, edits, effects and
 checkpoints) and Convex rolls the subtransaction back while the caller's ledger stays as it was, so
-a caller that catches it goes on as if it never wrote. A join is held by a row of the component's
+a caller that catches it goes on as if it never wrote. A nested call whose return value its validator
+refuses has returned: its writes stay, as Convex checks the value after the subtransaction commits,
+and the replay's caller takes up its ledger before the refusal reaches it. A join is held by a row of the component's
 `joins` only the caller's transaction holds, made at its first nested call and deleted before it
 commits, so no call from outside a run joins it. A nested call of an application function runs on
 a generator its caller's next draw seeds, as Convex seeds a nested function's
