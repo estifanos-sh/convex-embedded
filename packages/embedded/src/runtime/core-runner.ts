@@ -4,7 +4,7 @@ import type { RemoteIdentity, RemoteQueryRefusal, StoreSchema } from "../storage
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
-import { LOCAL_FUNCTION_PREFIX } from "../local/internal";
+import { LOCAL_FUNCTION_PREFIX } from "../local/registration";
 import { Answers } from "./answers";
 import { Change, type Commit } from "./change";
 import { Core, type CoreOptions } from "./core";

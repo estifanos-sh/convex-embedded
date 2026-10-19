@@ -1,10 +1,10 @@
 import { Reference } from "../lib/reference";
-import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
+import { EMBEDDED_LOCAL_REFERENCE, Registration } from "../local/registration";
 import type { FunctionReference } from "./functions";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 
 export function functionName(ref: FunctionReference): string {
-  const local = Local.decode(ref)?.[EMBEDDED_LOCAL_REFERENCE];
+  const local = Registration.decode(ref)?.[EMBEDDED_LOCAL_REFERENCE];
   if (local !== undefined) return local;
   if (typeof ref === "string") return ref;
   if ("kind" in ref)

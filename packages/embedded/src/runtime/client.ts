@@ -25,8 +25,8 @@ import {
   EMBEDDED_LOCAL_REFERENCE,
   LOCAL_FUNCTION_PREFIX,
   LOCAL_UNCONFIGURED_ERROR,
-  Local,
-} from "../local/internal";
+  Registration,
+} from "../local/registration";
 import { fieldPending, storeReopen } from "../lib/error";
 import {
   EmbeddedClosedError,
@@ -1160,7 +1160,7 @@ function reference(
   ref: Ref<FunctionKind> | LocalFunction,
   localConfigured: boolean,
 ): RuntimeReference {
-  const local = Local.decode(ref);
+  const local = Registration.decode(ref);
   if (local === undefined) return ref;
   const name = local[EMBEDDED_LOCAL_REFERENCE];
   if (name === undefined) {

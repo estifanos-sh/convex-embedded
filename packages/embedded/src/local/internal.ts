@@ -2,37 +2,16 @@ import { EmbeddedDefinitionError } from "../lib/error";
 import type { GenericDataModel } from "convex/server";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
-import { record } from "../lib/record";
-import type { FunctionVisibility } from "../runtime/functions";
+import {
+  EMBEDDED_LOCAL_GRAPH_HASH,
+  EMBEDDED_LOCAL_REFERENCE,
+  Registration,
+  type LocalRegistration,
+} from "./registration";
+
 import { EmbeddedSchema, type DeviceDataModel } from "../schema/define";
+import type { FunctionVisibility } from "../runtime/functions";
 import type { LocalBuilder } from "./types";
-
-export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";
-export const LOCAL_FUNCTION_PREFIX = "local/";
-export const LOCAL_UNCONFIGURED_ERROR =
-  "No local directory is configured; pass the local option to the bundler adapter.";
-export const EMBEDDED_LOCAL_GRAPH_HASH = "__embeddedLocalGraphHash";
-
-/**
- * A device-local registration as a module exports it and the runtime reads it back: the
- * definition's validators and handler, and once stamped, the `moduleId:name` it is addressed by
- * and the application artifact it belongs to.
- */
-export interface LocalRegistration<
-  Kind extends "query" | "mutation" | "action" = "query" | "mutation" | "action",
-  Visibility extends FunctionVisibility = FunctionVisibility,
-> extends Record<string, unknown> {
-  readonly kind: Kind;
-  readonly placement: "local";
-  readonly visibility: Visibility;
-  readonly args: PropertyValidators | GenericValidator | undefined;
-  readonly returns: PropertyValidators | GenericValidator | undefined;
-  readonly handler: (ctx: never, ...args: never) => unknown;
-  readonly __embeddedHandler: (ctx: never, ...args: never) => unknown;
-  readonly __embeddedPlacement: "local";
-  [EMBEDDED_LOCAL_REFERENCE]?: string;
-  [EMBEDDED_LOCAL_GRAPH_HASH]?: string;
-}
 
 /**
  * The builders for functions that execute only in the device runtime. Each takes a Convex-style
@@ -58,16 +37,6 @@ export class Local<DataModel extends GenericDataModel = GenericDataModel> {
         "defineLocal requires the schema exported by defineEmbeddedSchema.",
       );
     }
-  }
-
-  /** The registration a module export is, or `undefined` for any other value. */
-  static decode(value: unknown): LocalRegistration | undefined {
-    const candidate = record(value);
-    // The two placement fields are the only ones checked: a registration is authored by the
-    // builders above, and the runtime reads the rest as the module wrote them.
-    return candidate?.__embeddedPlacement === "local" && candidate.placement === "local"
-      ? (candidate as LocalRegistration)
-      : undefined;
   }
 }
 
@@ -109,7 +78,7 @@ export function stampLocal(
   graphHash?: string,
 ): void {
   for (const [name, value] of Object.entries(exports)) {
-    const local = Local.decode(value);
+    const local = Registration.decode(value);
     if (local === undefined) continue;
     const reference = `${moduleId}:${name}`;
     const existing = local[EMBEDDED_LOCAL_REFERENCE];
@@ -144,7 +113,7 @@ export function localFacade<T extends Record<string, unknown>>(
 ): T {
   const facade: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(exports)) {
-    const local = Local.decode(value);
+    const local = Registration.decode(value);
     facade[name] = local === undefined ? value : bound(local, `${moduleId}:${name}`, graphHash);
   }
   return Object.freeze(facade) as T;
