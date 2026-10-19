@@ -6,9 +6,11 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::{Bound, ReadEnd, ReadMatch, ReadSet, WatchChange};
+use binding::{Bound, WatchChange};
 use storage::ColValue;
 use value::Value;
+
+use crate::handlers::tracker::{ReadEnd, ReadMatch, ReadSet};
 
 use super::intervals::{End, Intervals};
 use super::order;

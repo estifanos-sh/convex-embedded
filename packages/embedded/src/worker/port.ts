@@ -164,7 +164,6 @@ export abstract class PortRunner<L extends Link = Link> implements EmbeddedRunne
         this.invoke("remote.identity.claim", [standing, provider]),
     },
     handoff: new Signal<Handoff | undefined>(undefined),
-    scope: { write: () => this.invoke("remote.scope.write", []) },
   };
 
   flush(): Promise<void> {

@@ -10,22 +10,22 @@
     reason = "a Convex number is an f64: counts, sizes and times cross to it and back at the port"
 )]
 
-mod convert;
-mod cursor;
-mod ids;
+pub(crate) mod convert;
+pub(crate) mod cursor;
+pub(crate) mod ids;
 mod meter;
 mod nest;
 mod query;
-mod registry;
+pub(crate) mod registry;
 mod revision;
-mod rows;
+pub(crate) mod rows;
 mod session;
 mod state;
-mod tracker;
+pub(crate) mod tracker;
 
 use std::collections::VecDeque;
 
-use binding::{DataFile, Failure, ReadSet, WatchChange, WatchedDoc};
+use binding::{DataFile, Failure, WatchChange, WatchedDoc};
 use rustc_hash::FxHashMap;
 use script::{Kind, Now, Pack, Run, RunId};
 use storage::{
@@ -40,7 +40,7 @@ use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
 use self::session::{fault, typed, unsupported, Env, Requested, Session};
 use self::state::{Finished, Grant, Replay, State};
-use self::tracker::Paged;
+pub(crate) use self::tracker::{Paged, ReadSet};
 
 pub(crate) use self::state::Pins;
 
@@ -95,6 +95,19 @@ pub(crate) struct Reads {
     pub(crate) waiting: bool,
     pub(crate) foreign: bool,
     pub(crate) misses: Vec<String>,
+}
+
+impl Reads {
+    pub(crate) fn empty() -> Self {
+        Self {
+            set: ReadSet::empty(),
+            pages: Vec::new(),
+            anchors: Vec::new(),
+            waiting: false,
+            foreign: false,
+            misses: Vec::new(),
+        }
+    }
 }
 
 /// How a call ended.
@@ -357,6 +370,10 @@ impl Handlers {
     /// The hashes of the schema and the module graph a replicated mutation's push names.
     pub(crate) fn hashes(&self) -> (&str, &str) {
         (&self.schema_hash, &self.module_graph_hash)
+    }
+
+    pub(crate) const fn registry(&self) -> &Registry {
+        &self.registry
     }
 
     /// The pack's functions as it described them: each one's path, kind, visibility, placement

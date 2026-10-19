@@ -1,6 +1,6 @@
 import type { StoreBinding } from "../storage/binding";
 import type { CallRequest, DataFile } from "../storage/call";
-import type { RemoteIdentity, RemoteQueryRefusal, StoreSchema } from "../storage/types";
+import type { RemoteIdentity, StoreSchema } from "../storage/types";
 import { Writer } from "../lib/writer";
 import { Signal, type Source } from "../lib/signal";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
@@ -28,8 +28,8 @@ interface RunnerOptions extends Omit<CoreOptions, "functions"> {
 /**
  * The runner over a store whose core runs the application's functions (`crates/device`): each
  * call is one input the core answers once its handler ended, and each watch is a query the core
- * runs and answers; what stays here is routing a call to the device or the deployment, the hosted
- * copies a watch may answer from, and the devtools' window into the store.
+ * runs and answers, online from the deployment's copy of what it reads; what stays here is routing
+ * a call to the device or the deployment, and the devtools' window into the store.
  */
 export class CoreRunner implements Runner {
   readonly local: Runner["local"];
@@ -104,7 +104,6 @@ export class CoreRunner implements Runner {
   private enter(key: string): void {
     const { core } = this;
     core.objects.clear();
-    this.watches.entered();
     core.trace.change("local", [...core.tables]);
     void key;
   }
@@ -120,10 +119,8 @@ export class CoreRunner implements Runner {
       read: () => this.negotiate(),
       claim: async () => this.negotiate(),
     },
-    scope: { write: () => this.watches.publish(true) },
     wake: this.wakes as Source<void>,
     partition: this.partitions,
-    connected: (replication) => this.watches.connect(replication),
   };
 
   flush(): Promise<void> {
@@ -132,7 +129,6 @@ export class CoreRunner implements Runner {
 
   close(): void {
     this.entered();
-    this.watches.close();
   }
 
   private negotiate(): Promise<RemoteIdentity> {
@@ -257,8 +253,8 @@ export class CoreRunner implements Runner {
     return stored;
   }
 
-  rerun(keys: string[], refusals: readonly RemoteQueryRefusal[] = []): void {
-    void this.watches.rerunResults(keys, refusals);
+  rescope(): void {
+    this.watches.rescope();
   }
 
   watch(

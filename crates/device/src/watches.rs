@@ -1,39 +1,40 @@
-//! The watched queries: which commit reaches which watch, which watch owes a run, and the order
-//! the answers to a commit leave in (sans-IO §2.4). The core runs a watch's query itself and
-//! hands each run's answer to the host (`Evaluated`), which ends the run (`Ran`) once it knows
-//! whether the run holds an answer for the watch's subscribers; the core then releases the
-//! publication, behind which the commit's own `Settle` waits.
+//! The watched queries: which commit reaches which watch, which watch owes a run, what each run
+//! answers, and the order the answers to a commit leave in (sans-IO §2.4). The core runs a watch's
+//! query itself, decides its answer from the run and, while the store replicates, the
+//! deployment's copy of what it read (`hosted`), and publishes it through the outbox, behind
+//! which the commit's own `Settle` waits.
 
+mod hosted;
 mod intervals;
 mod order;
 mod readers;
+mod retained;
+mod scope;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CallRequest, CoreInput, Pins, ReadSet, WatchChange, WatchedDoc};
-use remote::{ChangedRow, TickEvent};
+use binding::{CallRequest, CoreInput, WatchChange, WatchedDoc};
+use remote::{ChangedRow, RemoteTick, TickEvent};
 use storage::EmbeddedStore;
+use value::Value;
 
+use crate::handlers::{Done, Pins, ReadSet, Reads};
 use crate::outbox::Outbox;
 
+use self::hosted::{Hosts, View};
 use self::readers::{Reader, Readers};
+use self::scope::Watch;
 
-type Watch = u32;
+pub(crate) use self::hosted::Lens;
 
 struct Watched {
     /// The token provider whose identity the watch reads as; zero for the store's own.
     provider: u32,
     request: CallRequest,
     run: u32,
-    /// The run the host has not ended.
-    flight: Option<u32>,
-    /// The run owes its query's execution in the core.
-    queued: bool,
-    /// A commit reached what the run read, or the host asked for another run, while this one was
-    /// out.
-    dirty: bool,
     reads: ReadSet,
+    view: View,
 }
 
 pub(crate) struct Watches {
@@ -42,6 +43,9 @@ pub(crate) struct Watches {
     version: u64,
     watched: BTreeMap<Watch, Watched>,
     readers: Readers,
+    /// The watches that owe a run.
+    queued: BTreeSet<Watch>,
+    hosts: Hosts,
 }
 
 /// A run the core executes now.
@@ -49,6 +53,7 @@ pub(crate) struct Due {
     pub(crate) watch: Watch,
     pub(crate) run: u32,
     pub(crate) request: CallRequest,
+    pub(crate) pins: Pins,
 }
 
 impl Watches {
@@ -58,6 +63,8 @@ impl Watches {
             version: 0,
             watched: BTreeMap::new(),
             readers: Readers::default(),
+            queued: BTreeSet::new(),
+            hosts: Hosts::default(),
         }
     }
 
@@ -68,67 +75,41 @@ impl Watches {
                 watch,
                 provider,
                 request,
-            } => self.watch(watch, provider, request),
+                hosted,
+            } => self.watch(watch, provider, request, hosted),
             CoreInput::Unwatch { watch } => self.unwatch(watch, outbox),
-            CoreInput::Rerun { watches } => self.rerun(&watches),
-            CoreInput::Ran {
-                watch,
-                run,
-                answered,
-            } => self.ran(watch, run, answered, outbox),
+            CoreInput::Scoped { watch, hosted } => self.scoped(watch, hosted),
             _ => {}
         }
     }
 
-    fn watch(&mut self, watch: Watch, provider: u32, request: CallRequest) {
+    fn watch(&mut self, watch: Watch, provider: u32, request: CallRequest, hosted: bool) {
         if self.watched.contains_key(&watch) {
             return;
         }
+        let args = Value::decode(&request.args).unwrap_or(Value::Null);
         self.watched.insert(
             watch,
             Watched {
                 provider,
                 request,
                 run: 0,
-                flight: None,
-                queued: false,
-                dirty: false,
-                reads: empty(),
+                reads: ReadSet::empty(),
+                view: View::new(args, hosted),
             },
         );
-        self.dispatch(watch);
+        self.rescope(watch);
+        self.again(watch);
     }
 
     fn unwatch(&mut self, watch: Watch, outbox: &mut Outbox) {
+        self.retire(watch);
         let Some(gone) = self.watched.remove(&watch) else {
             return;
         };
+        self.queued.remove(&watch);
         self.readers.delete(watch, &gone.reads);
         outbox.pay(watch);
-    }
-
-    /// Moves where `watch` pinned its paginated reads.
-    pub(crate) fn pins(&mut self, watch: Watch, pins: Pins) {
-        if let Some(entry) = self.watched.get_mut(&watch) {
-            entry.request.pins = Some(pins);
-        }
-    }
-
-    /// The host asks these watches to run again.
-    fn rerun(&mut self, watches: &[Watch]) {
-        for watch in watches {
-            let Some(entry) = self.watched.get_mut(watch) else {
-                continue;
-            };
-            if entry.queued {
-                continue;
-            }
-            if entry.flight.is_some() {
-                entry.dirty = true;
-            } else {
-                self.dispatch(*watch);
-            }
-        }
     }
 
     /// Runs the watches of `provider`, or every watch, again: the identity they read as was
@@ -140,38 +121,82 @@ impl Watches {
             .filter(|(_, entry)| provider.is_none_or(|provider| entry.provider == provider))
             .map(|(watch, _)| *watch)
             .collect();
-        self.rerun(&rereads);
+        for watch in &rereads {
+            self.again(*watch);
+        }
         rereads.len() as u64
     }
 
-    /// The runs the core executes now: each leaves the queue.
-    pub(crate) fn due(&mut self) -> Vec<Due> {
-        let mut due = Vec::new();
-        for (watch, entry) in &mut self.watched {
-            if std::mem::take(&mut entry.queued) {
-                due.push(Due {
-                    watch: *watch,
-                    run: entry.run,
-                    request: entry.request.clone(),
-                });
-            }
+    fn again(&mut self, watch: Watch) {
+        if self.watched.contains_key(&watch) {
+            self.queued.insert(watch);
         }
-        due
     }
 
-    /// The run `run` of `watch` read `reads`.
-    pub(crate) fn read(&mut self, watch: Watch, run: u32, reads: ReadSet) {
+    fn again_all(&mut self) {
+        self.queued.extend(self.watched.keys().copied());
+    }
+
+    /// Whether some watch owes a run.
+    pub(crate) fn owing(&self) -> bool {
+        !self.queued.is_empty()
+    }
+
+    /// The next run the core executes: it leaves the queue. Its journal is the ends it pinned and
+    /// the start of the page its cursor chains from.
+    pub(crate) fn next(&mut self) -> Option<Due> {
+        let watch = self.queued.pop_first()?;
+        let entry = self.watched.get_mut(&watch)?;
+        entry.run = entry.run.wrapping_add(1);
+        let mut pins = Pins {
+            ends: entry.view.ends.clone(),
+            starts: BTreeMap::new(),
+        };
+        if let Some(pin) = entry.view.chained() {
+            if let Some(start) = self.hosts.starts.get(pin) {
+                pins.starts.insert(pin.to_owned(), start.clone());
+            }
+        }
+        Some(Due {
+            watch,
+            run: entry.run,
+            request: entry.request.clone(),
+            pins,
+        })
+    }
+
+    /// The run `run` of `watch` ended with `outcome`, `None` when the identity it reads as is not
+    /// admitted: what it read reaches it from now on, and what it answers is published unless it
+    /// is what the watch last published.
+    pub(crate) fn ran(
+        &mut self,
+        watch: Watch,
+        run: u32,
+        outcome: Option<(Done, Reads)>,
+        lens: &Lens<'_>,
+        outbox: &mut Outbox,
+    ) {
+        if self
+            .watched
+            .get(&watch)
+            .is_none_or(|entry| entry.run != run)
+        {
+            return;
+        }
+        let reads = outcome
+            .as_ref()
+            .map_or_else(ReadSet::empty, |(_, reads)| reads.set.clone());
+        let shown = self.evaluated(watch, outcome, lens);
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
-        if entry.run != run {
-            return;
-        }
         if entry.reads != reads {
             self.readers.delete(watch, &entry.reads);
             self.readers.add(watch, &reads);
             entry.reads = reads;
         }
+        let publication = self.publication(watch, signed(self.version), shown);
+        outbox.answer(watch, publication);
     }
 
     /// A commit: the watches it reaches run again. Answers the sequence it took, which the
@@ -183,11 +208,11 @@ impl Watches {
         self.reach(change, outbox)
     }
 
-    /// The rows and revisions a remote turn changed. A row of a table some watch scanned or paged
-    /// is read back whole, so a write that moves it into a window a watch read reaches that watch;
-    /// a change to some collaborative fields travels without one, since it moves none of the
-    /// row's keys.
-    pub(crate) fn remote(&mut self, events: &[TickEvent], outbox: &mut Outbox) {
+    /// What a remote turn reported. A row of a table some watch scanned or paged is read back
+    /// whole, so a write that moves it into a window a watch read reaches that watch; a change to
+    /// some collaborative fields travels without one, since it moves none of the row's keys.
+    pub(crate) fn remote(&mut self, tick: &RemoteTick, outbox: &mut Outbox) {
+        self.turned(tick);
         if self.watched.is_empty() {
             return;
         }
@@ -195,7 +220,7 @@ impl Watches {
             tables: Vec::new(),
             rows: Vec::new(),
         };
-        for event in events {
+        for event in &tick.events {
             match event {
                 TickEvent::Row(ChangedRow { table, id, fields }) => {
                     if table == "_storage" {
@@ -234,34 +259,6 @@ impl Watches {
         }
     }
 
-    /// The host ends a run: it answers unless something reached what it had read while it was
-    /// out; else it is dropped and runs again.
-    fn ran(&mut self, watch: Watch, run: u32, answered: bool, outbox: &mut Outbox) {
-        let Some(entry) = self.watched.get_mut(&watch) else {
-            return;
-        };
-        if entry.flight.take_if(|flight| *flight == run).is_none() {
-            return;
-        }
-        let stale = std::mem::take(&mut entry.dirty);
-        if stale {
-            self.dispatch(watch);
-        } else {
-            outbox.answer(watch, answered.then_some((run, signed(self.version))));
-        }
-    }
-
-    /// Queues the watch's query as a new run.
-    fn dispatch(&mut self, watch: Watch) {
-        let Some(entry) = self.watched.get_mut(&watch) else {
-            return;
-        };
-        entry.run = entry.run.wrapping_add(1);
-        entry.dirty = false;
-        entry.flight = Some(entry.run);
-        entry.queued = true;
-    }
-
     /// Takes a change: every watch it reaches owes an answer for it and runs again. Answers the
     /// sequence it took.
     fn reach(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
@@ -271,23 +268,13 @@ impl Watches {
         self.readers.reach(change, &mut hit);
         for watch in hit {
             outbox.owe(watch, at);
-            let Some(entry) = self.watched.get_mut(&watch) else {
-                continue;
-            };
-            if entry.queued {
-                continue;
-            }
-            if entry.flight.is_some() {
-                entry.dirty = true;
-            } else {
-                self.dispatch(watch);
-            }
+            self.again(watch);
         }
         at
     }
 
     /// The row as the store holds it, or `Err` when it cannot be read.
-    fn image(&self, table: &str, id: &str) -> Result<Option<value::Value>, ()> {
+    fn image(&self, table: &str, id: &str) -> Result<Option<Value>, ()> {
         let mut image = Err(());
         let ran = self.store.job(&mut |store| {
             image = store.doc().image(table, id).map_err(drop);
@@ -304,14 +291,4 @@ fn wholesale(change: &mut WatchChange, table: &str) {
 
 fn signed(version: u64) -> i64 {
     i64::try_from(version).unwrap_or(i64::MAX)
-}
-
-fn empty() -> ReadSet {
-    ReadSet {
-        whole: Vec::new(),
-        docs: Vec::new(),
-        disclosed: Vec::new(),
-        points: Vec::new(),
-        windows: Vec::new(),
-    }
 }

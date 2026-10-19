@@ -1,5 +1,5 @@
 import { EmbeddedInvariantError } from "../lib/error";
-import type { RemoteIdentity, RemoteOptions, Scope, Tick } from "./call";
+import type { RemoteIdentity, RemoteOptions, Tick } from "./call";
 import type { Performer } from "./performer";
 
 /** The replication client's receiver over a host's loop: each call one input, answered by the core. */
@@ -25,10 +25,6 @@ export class CoreRemote {
     const answer = await this.loop.ask({ kind: "identity" });
     if (answer.kind !== "identity") throw unexpected();
     return answer.identity;
-  }
-
-  async scopeWrite(scope: Scope): Promise<void> {
-    await this.loop.ask({ kind: "scope", scope });
   }
 
   /** Answers once the client took the frame; `false` once no client reads them. */

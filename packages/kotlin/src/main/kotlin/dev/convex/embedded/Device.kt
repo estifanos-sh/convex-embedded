@@ -16,7 +16,6 @@ import dev.convex.embedded.wire.Read
 import dev.convex.embedded.wire.Reply
 import dev.convex.embedded.wire.ReadAnswer
 import dev.convex.embedded.wire.RemoteOptions
-import dev.convex.embedded.wire.Scope
 import dev.convex.embedded.wire.Stand
 import dev.convex.embedded.wire.Tick
 import dev.convex.embedded.wire.Transport
@@ -48,11 +47,9 @@ internal class Deployment(val url: String, val clientId: String)
 /** One function of the application's pack, as the core describes it. */
 internal class Described(val name: String, val kind: String, val internal: Boolean, val local: Boolean)
 
-/** The handler of one watch: what its runs answered and the subscriber they reach. */
+/** The handler of one watch: the answers the core releases to its subscriber, `null` while it loads. */
 internal interface Watching {
-  fun evaluated(run: Long, answer: CoreAnswer)
-
-  fun publish(run: Long)
+  fun publish(answer: CoreAnswer?)
 }
 
 /**
@@ -249,8 +246,7 @@ internal class Device private constructor(
         replication?.tick(effect.tick)
         give(CoreInput.Notified(effect.op))
       }
-      is CoreEffect.Evaluated -> watches[effect.watch]?.evaluated(effect.run, effect.answer)
-      is CoreEffect.Publish -> watches[effect.watch]?.publish(effect.run)
+      is CoreEffect.Publish -> watches[effect.watch]?.publish(effect.answer)
       is CoreEffect.Fetch -> transfers.fetch(effect.op, effect.request)
       is CoreEffect.Ended -> replication?.ended(effect.failure)
     }

@@ -58,15 +58,15 @@ Rules:
 
 ### Device runtime: `packages/embedded/src/runtime/`, `schema/`, `lib/`
 
-- `reads.ts`, `scan.ts`, `schema/disclosure.ts`: `disclosure.md`, `read-cost.md`, `search.md` (a
-  search's chunks).
+- `scan.ts`, `schema/disclosure.ts`: `disclosure.md`, `read-cost.md`, `search.md` (a search's
+  chunks).
 - `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `identity.md` (Bounds).
 - `core-runner.ts`, `described.ts`, `answers.ts`: `engine.md` ("Handlers"), the host's shell over the
   core's runs.
 - `client.ts`, `connection.ts`, `token.ts`, `runner.ts`: `identity.md` (Identity partition,
   Partition switch, claims), `settlement.md` (`flush`, `close`, connection status).
-- `watch.ts`, `subscription.ts`, `scope.ts`, `journal.ts`, `cache.ts`, `readers.ts`,
-  `lib/answer.ts`, `lib/cursor.ts`: `pages.md`.
+- `watch.ts` (the host's delivery of the core's answers), `lib/answer.ts`, `lib/cursor.ts`:
+  `pages.md`.
 - `mutation.ts`, `replicate.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
 - `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `crates/device/src/schedule.rs`:
   `identity.md` (fenced jobs).
@@ -121,7 +121,9 @@ Rules:
   `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
   `pages.md`, `disclosure.md`, `search.md`, `read-cost.md`; `meter.rs`, `nest.rs`: `identity.md`
   (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `calls.rs`, `schedule.rs`,
-  `watches.rs`: `identity.md` (the partition fence), `settlement.md`.
+  `watches.rs`: `identity.md` (the partition fence), `settlement.md`. `watches/` (`hosted.rs`,
+  `scope.rs`, `retained.rs`: a watch's hosted subscription, the scope, the retained result read
+  back): `pages.md`.
 
 ### Shared foundations and builds
 

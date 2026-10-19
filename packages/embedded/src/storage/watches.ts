@@ -1,4 +1,4 @@
-import type { CallRequest, Pins, WatchChange } from "./call";
+import type { CallRequest, WatchChange } from "./call";
 import type { Host } from "./host";
 import type { Performer } from "./performer";
 import { EmbeddedInvariantError } from "../lib/error";
@@ -11,9 +11,9 @@ export class CoreWatches implements WatchSurface {
     private readonly host: Host,
   ) {}
 
-  open(handler: WatchHandler, provider: number, request: CallRequest): number {
+  open(handler: WatchHandler, provider: number, request: CallRequest, hosted: boolean): number {
     const watch = this.host.watching(handler);
-    this.loop.give({ kind: "watch", watch, provider, request });
+    this.loop.give({ kind: "watch", watch, provider, request, hosted });
     return watch;
   }
 
@@ -22,16 +22,8 @@ export class CoreWatches implements WatchSurface {
     this.loop.give({ kind: "unwatch", watch });
   }
 
-  rerun(watches: readonly number[]): void {
-    if (watches.length > 0) this.loop.give({ kind: "rerun", watches: [...watches] });
-  }
-
-  ran(watch: number, run: number, answered: boolean): void {
-    this.loop.give({ kind: "ran", watch, run, answered });
-  }
-
-  pins(watch: number, pins: Pins): void {
-    this.loop.give({ kind: "pins", watch, pins });
+  scoped(watch: number, hosted: boolean): void {
+    this.loop.give({ kind: "scoped", watch, hosted });
   }
 
   async commit(change: WatchChange): Promise<number> {
@@ -39,9 +31,5 @@ export class CoreWatches implements WatchSurface {
     if (answer.kind !== "committed")
       throw new EmbeddedInvariantError("the core answered another call");
     return answer.at;
-  }
-
-  moved(listener: (tables: ReadonlySet<string>) => void): () => void {
-    return this.host.moved(listener);
   }
 }

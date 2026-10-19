@@ -4,11 +4,79 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use binding::{ReadDocs, ReadEnd, ReadFields, ReadMatch, ReadPoint, ReadSet, ReadWindow};
+use binding::Scalar;
 use storage::{Bound, ColValue};
 
 use super::convert::scalar;
 use super::meter::{End, Interval};
+
+/// What a watched query's run read, in the terms a commit's rows are matched against: a table read
+/// whole, the rows read by id, the collaborative fields disclosed, the scans with a leading
+/// equality and the windows of index keys a page or range read covered.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadSet {
+    pub(crate) whole: Vec<String>,
+    pub(crate) docs: Vec<ReadDocs>,
+    pub(crate) disclosed: Vec<ReadFields>,
+    pub(crate) points: Vec<ReadPoint>,
+    pub(crate) windows: Vec<ReadWindow>,
+}
+
+impl ReadSet {
+    pub(crate) const fn empty() -> Self {
+        Self {
+            whole: Vec::new(),
+            docs: Vec::new(),
+            disclosed: Vec::new(),
+            points: Vec::new(),
+            windows: Vec::new(),
+        }
+    }
+}
+
+/// An end of a window: it stands `after` every key extending its prefix, or before them all.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadEnd {
+    pub(crate) key: Vec<Scalar>,
+    pub(crate) after: bool,
+}
+
+/// The bounds a row must meet on the index fields to hit a read.
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadMatch {
+    pub(crate) fields: Vec<String>,
+    pub(crate) bounds: Vec<binding::Bound>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadDocs {
+    pub(crate) table: String,
+    pub(crate) ids: Vec<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadFields {
+    pub(crate) table: String,
+    pub(crate) fields: Vec<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadPoint {
+    pub(crate) table: String,
+    pub(crate) field: String,
+    pub(crate) value: Scalar,
+    pub(crate) r#match: ReadMatch,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct ReadWindow {
+    pub(crate) table: String,
+    pub(crate) index: String,
+    pub(crate) fields: Vec<String>,
+    pub(crate) lower: Option<ReadEnd>,
+    pub(crate) upper: Option<ReadEnd>,
+    pub(crate) r#match: ReadMatch,
+}
 
 /// A paginated read of an evaluation: the read it is, how it answered, and the order it walks.
 #[derive(Clone)]

@@ -1,5 +1,12 @@
 import { ConvexError, type JSONValue } from "convex/values";
-import { EMBEDDED_ERROR_CODES, EmbeddedError, type EmbeddedErrorCode } from "../lib/error";
+import {
+  decodeRefusal,
+  EMBEDDED_ERROR_CODES,
+  EmbeddedError,
+  hostedQueryError,
+  type EmbeddedErrorCode,
+} from "../lib/error";
+import { connectionError } from "./connection";
 import { ADMISSION_CODES, CAPABILITY_CODES } from "../lib/refusal";
 import { Value } from "./value";
 
@@ -38,6 +45,7 @@ export class Failure {
       typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
     if (parsed.kind === "convex") return new ConvexError(Value.convex(parsed.data ?? null));
     const message = typeof parsed.message === "string" ? parsed.message : encoded;
+    if (parsed.kind === "refused") return Failure.refused(parsed, message);
     const code = Object.keys(EMBEDDED_ERROR_CODES).find(
       (known): known is EmbeddedErrorCode => known === parsed.code,
     );
@@ -56,5 +64,22 @@ export class Failure {
     const error = typed ?? new Error(message);
     if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
     return error;
+  }
+
+  /**
+   * The error a query the deployment refused throws: as the deployment typed it, an
+   * application's `ConvexError` as Convex's client throws it, else a replication failure.
+   */
+  private static refused(parsed: { [key: string]: JSONValue }, message: string): Error {
+    const text = (name: string) => {
+      const held = parsed[name];
+      return typeof held === "string" ? held : undefined;
+    };
+    const typed = decodeRefusal(text("code"), message, text("refusal"));
+    if (typed !== undefined) return typed;
+    if ("data" in parsed)
+      return hostedQueryError(text("path") ?? "", message, Value.convex(parsed.data ?? null));
+    const connection = connectionError(message, "EMBEDDED_REPLICATION");
+    return new EmbeddedError(connection.code, connection.message);
   }
 }

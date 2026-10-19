@@ -23,7 +23,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
       close: () => binding.remote.close(),
       pull: async (localProgress) => this.observe(await binding.remote.pull(localProgress)),
       identity: () => binding.remote.identity(),
-      scope: binding.remote.scope,
       network: (online) => binding.remote.network(online),
       token: binding.remote.token,
     };
@@ -32,7 +31,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.origin = binding.origin;
     this.mutation = binding.mutation;
     this.blob = binding.blob;
-    this.result = binding.result;
     this.field = binding.field;
     this.id = binding.id;
     this.file = binding.file;
@@ -50,7 +48,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly blob: StoreBinding["blob"];
-  readonly result: StoreBinding["result"];
   readonly field: StoreBinding["field"];
   readonly id: StoreBinding["id"];
   readonly file: StoreBinding["file"];

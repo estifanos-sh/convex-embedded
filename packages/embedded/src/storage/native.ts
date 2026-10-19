@@ -32,7 +32,6 @@ import {
   encodeDocRead,
   encodeMapping,
   encodeSchema,
-  encodeScope,
   encodeSearchSpec,
   encodePlanSpec,
   encodeSpec,
@@ -66,7 +65,6 @@ export class NativeStore implements StoreBinding {
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
   readonly blob: StoreBinding["blob"];
-  readonly result: StoreBinding["result"];
   readonly field: StoreBinding["field"];
   readonly id: StoreBinding["id"];
   readonly file: StoreBinding["file"];
@@ -124,7 +122,6 @@ export class NativeStore implements StoreBinding {
     const mutation = native.mutation();
     const reads = new StoreReads(native);
     const shapes = new Shapes(decoder, reads);
-    const result = native.result();
     const id = native.id();
     const transfer = native.transfer();
     const remote = client;
@@ -276,11 +273,6 @@ export class NativeStore implements StoreBinding {
         (await reads.one({ kind: "ahead", places: places.map((place) => ({ ...place })) }, "flag"))
           .flag,
     };
-    this.result = {
-      read: async (key) => maybe(await result.read(key)),
-      since: async (key, known) => maybe(await result.since(key, known)),
-      delete: async (key) => result.delete(key),
-    };
     this.id = {
       write: async (mapping) => id.write(encodeMapping(mapping)),
       read: async (table, localId) => {
@@ -288,12 +280,6 @@ export class NativeStore implements StoreBinding {
         return mapping === null ? undefined : decodeMapping(mapping);
       },
       pending: async (table, localId) => id.pending(table, localId),
-      hosted: {
-        read: async (table, convexId) => {
-          const mapping = await id.hostedRead(table, convexId);
-          return mapping === null ? undefined : decodeMapping(mapping);
-        },
-      },
       page: {
         read: async (table, after, limit) =>
           (await id.list(table, after ?? undefined, limit)).map((entry) => decodeMapping(entry)),
@@ -369,7 +355,6 @@ export class NativeStore implements StoreBinding {
         const accepted = await remote.identity();
         return { ...accepted, identity: decodeIdentity(accepted.identity) };
       },
-      scope: { write: async (scope) => remote.scopeWrite(encodeScope(scope)) },
       network: async (online) => remote.network(online),
       token: { read: () => this.host.token },
     };

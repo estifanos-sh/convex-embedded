@@ -8,8 +8,7 @@ use crate::{
     Bound, CountSpec, DispositionWrite, Failure, FieldPlace, FileMetadata, FileStoreInput,
     FilterExpr, Handler, IdMapping, IdentityState, MigrationCandidate, MigrationStep, OriginCursor,
     OriginPage, Page, PendingUpload, PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec,
-    ResultEntry, ResultField, ResultMember, ResultRow, ResultSince, Scalar, ScheduledJob, Schema,
-    SearchRanked, SearchSpec, Walk,
+    Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
 };
 
 impl From<StorageError> for Failure {
@@ -480,45 +479,6 @@ impl From<FileStoreInput> for storage::FileStoreInput {
     }
 }
 
-impl From<storage::ResultEntry> for ResultEntry {
-    fn from(entry: storage::ResultEntry) -> Self {
-        Self {
-            key: entry.key,
-            skeleton: entry.skeleton,
-            rows: entry
-                .rows
-                .into_iter()
-                .map(|row| ResultRow {
-                    path: row.path,
-                    table: row.table,
-                    row_id: row.row_id,
-                })
-                .collect(),
-            fields: entry
-                .fields
-                .into_iter()
-                .map(|field| ResultField {
-                    path: field.path,
-                    table: field.table,
-                    row_id: field.row_id,
-                    field: field.field,
-                    seq: i64::try_from(field.seq).unwrap_or(i64::MAX),
-                    at: field.at,
-                })
-                .collect(),
-            members: entry
-                .members
-                .into_iter()
-                .map(|member| ResultMember {
-                    table: member.table,
-                    row_id: member.server_document_id,
-                })
-                .collect(),
-            skeleton_hash: value::Hex::encode(&entry.skeleton_hash),
-        }
-    }
-}
-
 impl From<OriginCursor> for storage::OriginCursor {
     fn from(cursor: OriginCursor) -> Self {
         Self {
@@ -679,28 +639,6 @@ impl Handler for EmbeddedStore {
         Ok(self.mutation().receipt().owners()?)
     }
 
-    fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure> {
-        Ok(self.result().read(&key)?.map(Into::into))
-    }
-
-    fn result_since(
-        &self,
-        key: String,
-        known: Option<Vec<u8>>,
-    ) -> Result<Option<ResultSince>, Failure> {
-        Ok(self
-            .result()
-            .since(&key, known.as_deref())?
-            .map(|since| ResultSince {
-                digest: since.digest.to_vec(),
-                entry: since.entry.map(Into::into),
-            }))
-    }
-
-    fn result_delete(&self, key: String) -> Result<(), Failure> {
-        Ok(self.result().delete(&key)?)
-    }
-
     fn id_write(&self, mapping: IdMapping) -> Result<(), Failure> {
         Ok(self.id().write(&mapping.try_into()?)?)
     }
@@ -711,14 +649,6 @@ impl Handler for EmbeddedStore {
 
     fn id_pending(&self, table: String, local_id: String) -> Result<bool, Failure> {
         Ok(self.id().pending(&table, &local_id)?)
-    }
-
-    fn id_hosted_read(
-        &self,
-        table: String,
-        convex_id: String,
-    ) -> Result<Option<IdMapping>, Failure> {
-        Ok(self.id().hosted().read(&table, &convex_id)?.map(Into::into))
     }
 
     fn id_list(

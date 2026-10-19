@@ -1,10 +1,8 @@
-import { Paths } from "./paths";
 import type { Stand } from "../storage/call";
 import { Objects } from "./objects";
 import type { StoreBinding } from "../storage/binding";
 import type { StoreSchema } from "../storage/types";
 import { getWallTime } from "../lib/time";
-import type { MergeFieldsByTable } from "./cache";
 import type { Functions } from "./described";
 import { tables, type Schema } from "./tables";
 import { Trace } from "./trace";
@@ -30,7 +28,6 @@ export class Core {
   readonly moduleGraphHash: string;
   readonly tables: ReadonlySet<InvalidationKey>;
   readonly replicated: readonly string[];
-  readonly mergeFields: MergeFieldsByTable;
   readonly objects: Objects;
   readonly trace: Trace;
 
@@ -50,9 +47,6 @@ export class Core {
     this.replicated = schema.tables
       .filter((table) => table.placement === "replicated")
       .map((table) => table.name);
-    this.mergeFields = new Map(
-      schema.tables.map((table) => [table.name, Paths.compile(table.mergeFields)]),
-    );
     this.trace = options.trace ?? new Trace("runner");
     this.objects = new Objects(store.blob.url);
   }

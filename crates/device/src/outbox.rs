@@ -51,12 +51,12 @@ impl Outbox {
         self.count(at, true);
     }
 
-    /// The watch answered at or after every change it owed: its publication, if it holds one
-    /// (the run and the sequence it stands at), leaves first, then every settlement no watch
-    /// still precedes.
-    pub(crate) fn answer(&mut self, watch: u32, publication: Option<(u32, i64)>) {
-        if let Some((run, at)) = publication {
-            CoreEffect::Publish { watch, run, at }.encode(&mut self.released);
+    /// The watch answered at or after every change it owed: its publication, if it moved (the
+    /// sequence it stands at and its answer, `None` while it loads), leaves first, then every
+    /// settlement no watch still precedes.
+    pub(crate) fn answer(&mut self, watch: u32, publication: Option<(i64, Option<CoreAnswer>)>) {
+        if let Some((at, answer)) = publication {
+            CoreEffect::Publish { watch, at, answer }.encode(&mut self.released);
         }
         self.pay(watch);
     }

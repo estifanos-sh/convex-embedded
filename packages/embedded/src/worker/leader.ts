@@ -61,7 +61,6 @@ interface SharedWatch {
   name: string;
   /** The core's number for the token provider the watch reads as. */
   provider: number | undefined;
-  retiring?: boolean;
   /** The commit `value` was read at. */
   at?: Committed;
   stop: StopOnUpdate;
@@ -377,7 +376,7 @@ export class Leader {
       subscriber.remoteConfigured = remoteConfigured;
       changed = true;
     }
-    if (changed) this.writeRemoteScope();
+    if (changed) this.rescope();
     if (!remoteConfigured) this.succeed(runner);
     this.stopRemoteIfIdle();
   }
@@ -617,7 +616,7 @@ export class Leader {
     } else {
       const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
       watch.subscribers.set(`${runner.id}:${request.watchId}`, subscriber);
-      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
+      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.rescope();
     }
     runner.post({ id: request.id, op: "result" });
     if (watch.hasValue) {
@@ -643,11 +642,10 @@ export class Leader {
     clearPendingWatchUpdate(watch.subscribers.get(subscriberKey));
     watch.subscribers.delete(subscriberKey);
     if (watch.subscribers.size) {
-      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
+      if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.rescope();
       return;
     }
-    // Its stop takes it out of the scope and publishes what moved.
-    watch.retiring = hadRemoteSubscriber;
+    // Its stop takes it out of the scope.
     watch.stop();
     this.watches.delete(key);
   }
@@ -678,7 +676,7 @@ export class Leader {
       },
       {
         ...(watch.provider === undefined ? {} : { provider: watch.provider }),
-        remoteScope: () => hasRemoteSubscriber(watch.subscribers) || watch.retiring === true,
+        remoteScope: () => hasRemoteSubscriber(watch.subscribers),
       },
     );
   }
@@ -706,8 +704,8 @@ export class Leader {
     }
   }
 
-  private writeRemoteScope(): void {
-    void this.runtime.runner.remote?.scope.write();
+  private rescope(): void {
+    this.runtime.runner.rescope?.();
   }
 
   private stopRemoteIfIdle(): void {

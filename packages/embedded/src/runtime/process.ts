@@ -137,7 +137,6 @@ export class ProcessClient extends EmbeddedClient {
                   url: hosted.url,
                 });
                 await runner.remote?.identity.read();
-                await runner.remote?.scope.write();
               } catch (error) {
                 await remote.close().catch(() => undefined);
                 throw error;
@@ -145,10 +144,7 @@ export class ProcessClient extends EmbeddedClient {
               attached = { provider };
             }
           },
-          (frame) => {
-            if (frame.replication !== undefined) runner.remote?.connected?.(frame.replication);
-            this.apply(frame);
-          },
+          (frame) => this.apply(frame),
           {
             paused: () => this.provider === 0 && held,
             admit: async () => {

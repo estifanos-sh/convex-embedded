@@ -1,13 +1,5 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type {
-  CoreAnswer,
-  FetchReply,
-  FetchRequest,
-  ReadReport,
-  Tick,
-  Upload,
-  UploadReply,
-} from "./call";
+import type { CoreAnswer, FetchReply, FetchRequest, Tick, Upload, UploadReply } from "./call";
 import { decodeTick } from "./shape";
 import type { AuthSource, RemoteStartOptions, RemoteTransportHost, WatchHandler } from "./types";
 
@@ -20,7 +12,6 @@ export class Host {
   private options: RemoteStartOptions | undefined;
   #token: string | null = null;
   private readonly watched = new Map<number, WatchHandler>();
-  private readonly moves = new Set<(tables: ReadonlySet<string>) => void>();
   private readonly enters = new Set<(key: string) => void>();
   /** The providers not replaced: a cleared one has no source, and its token is none. */
   private readonly sources = new Map<number, AuthSource | undefined>();
@@ -49,17 +40,8 @@ export class Host {
     this.watched.delete(watch);
   }
 
-  evaluated(watch: number, run: number, answer: CoreAnswer, reads: ReadReport): void {
-    this.watched.get(watch)?.evaluated(run, answer, reads);
-  }
-
-  publish(watch: number, run: number, at: number): void {
-    this.watched.get(watch)?.publish(run, at);
-  }
-
-  moved(listener: (tables: ReadonlySet<string>) => void): () => void {
-    this.moves.add(listener);
-    return () => this.moves.delete(listener);
+  publish(watch: number, at: number, answer: CoreAnswer | undefined): void {
+    this.watched.get(watch)?.publish(at, answer);
   }
 
   entered(listener: (key: string) => void): () => void {
@@ -92,18 +74,6 @@ export class Host {
   /** The provider's `onChange`. */
   change(provider: number, authenticated: boolean): void {
     (this.sources.get(provider) ?? this.retired.get(provider))?.change(authenticated);
-  }
-
-  /** A tick's changed tables reach the listeners before the runs the tick owes begin. */
-  tap(tick: Tick): void {
-    if (this.moves.size === 0) return;
-    const tables = new Set<string>();
-    for (const event of tick.events) {
-      if (event.kind === "row") tables.add(event.row.table);
-      else if (event.kind === "revision") tables.add(event.reroot.table);
-    }
-    if (tables.size === 0) return;
-    for (const move of this.moves) move(tables);
   }
 
   /** The token the provider last handed the running client, `null` before one or after it stops. */

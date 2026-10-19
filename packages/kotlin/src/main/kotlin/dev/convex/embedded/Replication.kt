@@ -4,7 +4,6 @@ import dev.convex.embedded.wire.Contract
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
 import dev.convex.embedded.wire.RemoteOptions
-import dev.convex.embedded.wire.Scope
 import dev.convex.embedded.wire.Tick
 import android.util.Log
 import kotlinx.coroutines.launch
@@ -128,7 +127,6 @@ internal class Replication(private val device: Device, private val deployment: D
       started = true
     }
     device.ask { CoreInput.Identity(it) }
-    device.ask { CoreInput.Scope(it, Scope(emptyList(), emptyList())) }
     attached = provider
   }
 

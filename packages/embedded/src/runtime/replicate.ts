@@ -6,45 +6,23 @@ import {
 } from "./connection";
 import type { Runner } from "./runner";
 import type { Attributes, Live, Trace } from "./trace";
-import type {
-  RemoteQueryRefusal,
-  RemoteSurface,
-  RemotePending,
-  RemoteTick,
-} from "../storage/types";
+import type { RemoteSurface, RemotePending, RemoteTick } from "../storage/types";
 
 export const REMOTE_PULL_DIAGNOSTIC_ERROR =
   "Remote pull result could not be applied. Replication is blocked until the authoritative result changes.";
 
 /**
- * Applies a tick's events: the core has already run the watches its rows and revisions reached,
- * so what remains is the results and refusals the host's hosted subscriptions rerun by key.
+ * Applies a tick's events: the core has already run the watches its rows, revisions, results and
+ * refusals reached, so what remains is the turn's count and its trace.
  */
 export function consumeRemoteTick(tick: RemoteTick, runner: Runner): void {
   runner.turns.write(runner.turns.get() + 1);
   const tables = new Set<string>();
-  const keys: string[] = [];
-  const refusals: RemoteQueryRefusal[] = [];
   for (const event of tick.events) {
-    switch (event.kind) {
-      case "row":
-        tables.add(event.row.table);
-        break;
-      case "revision":
-        tables.add(event.reroot.table);
-        break;
-      case "result":
-        keys.push(event.key);
-        break;
-      case "refusal":
-        refusals.push(event.refusal);
-        break;
-      default:
-        break;
-    }
+    if (event.kind === "row") tables.add(event.row.table);
+    else if (event.kind === "revision") tables.add(event.reroot.table);
   }
   if (tables.size) runner.trace.change("remote", [...tables]);
-  if (keys.length || refusals.length) runner.rerun(keys, refusals);
 }
 
 /** The diagnostics `tick` reports, in order, those a later turn already cleared included. */
@@ -83,8 +61,7 @@ interface ReplicationOptions {
 }
 
 /**
- * The pull loop against one remote surface. A local commit, a remote wake, a scope write or a
- * tick the session delivered schedules a pull. A pull that fails, or reports a diagnostic, waits
+ * The pull loop against one remote surface. A local commit, a remote wake or a tick the session delivered schedules a pull. A pull that fails, or reports a diagnostic, waits
  * for the next of those: the session it runs on reconnects and says so, as Convex's client
  * resends once its socket opens. An attach that failed, which leaves no session to say anything,
  * is asked again at once: the core holds its start while the network is down and until its
@@ -103,8 +80,6 @@ export class Replication {
   private attempt = 0;
   private diagnostic: EmbeddedReplicationConnectionState | undefined;
   private reported: EmbeddedReplicationConnectionState = { status: "starting" };
-  private readonly scopeWrite: RemoteSurface["scope"]["write"];
-  private readonly hookedWrite: RemoteSurface["scope"]["write"];
   private readonly stops: Array<(() => void) | undefined>;
 
   constructor(
@@ -114,13 +89,6 @@ export class Replication {
     private readonly connection: (frame: ConnectionFrame, tick?: RemoteTick) => void,
     private readonly options: ReplicationOptions = {},
   ) {
-    const scope = remote.scope;
-    this.scopeWrite = scope.write.bind(scope);
-    this.hookedWrite = async (next) => {
-      await this.scopeWrite(next);
-      this.wake();
-    };
-    scope.write = this.hookedWrite;
     this.stops = [
       runner.changes.subscribe((commit) => {
         if (commit.source === "local") this.wake(true);
@@ -152,7 +120,6 @@ export class Replication {
   /** Stops the loop; resolves once the turn in flight, if any, has settled. */
   stop(): Promise<void> {
     this.state = "stopped";
-    if (this.remote.scope.write === this.hookedWrite) this.remote.scope.write = this.scopeWrite;
     for (const stop of this.stops) stop?.();
     this.frame({ status: "closed" });
     return this.turn ?? Promise.resolve();

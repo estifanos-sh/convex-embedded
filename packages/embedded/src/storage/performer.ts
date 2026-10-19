@@ -156,10 +156,7 @@ export class Performer {
         this.answers.delete(effect.call);
         if (effect.answer.kind === "failed") answer?.reject(storageError(effect.answer.message));
         else if (effect.answer.kind === "left") answer?.resolve(effect.answer);
-        else {
-          if (effect.answer.kind === "tick") this.host.tap(effect.answer.tick);
-          answer?.resolve(effect.answer);
-        }
+        else answer?.resolve(effect.answer);
         return;
       }
       case "connect":
@@ -195,17 +192,13 @@ export class Performer {
         this.host.enter(effect.key);
         return;
       case "notify":
-        this.host.tap(effect.tick);
         void this.notify(effect.op, effect.tick);
-        return;
-      case "evaluated":
-        this.host.evaluated(effect.watch, effect.run, effect.answer, effect.reads);
         return;
       case "fetch":
         void this.fetch(effect.op, effect.request);
         return;
       case "publish":
-        this.host.publish(effect.watch, effect.run, effect.at);
+        this.host.publish(effect.watch, effect.at, effect.answer);
         return;
       case "ended": {
         const ending = this.ending;

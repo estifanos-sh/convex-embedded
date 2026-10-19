@@ -39,6 +39,8 @@ pub(crate) struct Function {
     pub(crate) returns: Option<(Validator, Value)>,
     /// Where the declared arguments carry ids.
     pub(crate) walk: Option<storage::walk::Walk>,
+    /// Where the declared return value carries ids.
+    pub(crate) returns_walk: Option<storage::walk::Walk>,
 }
 
 pub(crate) struct Registry {
@@ -92,6 +94,7 @@ impl Registry {
                     internal: item.get("internal").and_then(Value::as_bool) == Some(true),
                     placement,
                     walk: item.get("args").and_then(storage::walk::Walk::compile),
+                    returns_walk: item.get("returns").and_then(storage::walk::Walk::compile),
                     args: validator(item.get("args")),
                     returns: validator(item.get("returns")),
                 },

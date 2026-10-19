@@ -3,15 +3,17 @@
 //! runs here and its answer goes to the host for its subscribers; a scheduled job runs here too.
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, Header, Pin,
-    Pins as WirePins, ReadReport, ReadSet, Stand,
+    CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, Header, Stand,
 };
 use script::Kind;
 use value::{Time, Value};
 
-use crate::calls::Ready;
-use crate::handlers::{Advanced, Call, Context, Done, Options, Pins, Push, Ran, Reads, Wait};
+use crate::calls::{Calls, Ready};
+use crate::handlers::{
+    Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
+};
 use crate::schedule::Outcome;
+use crate::watches::Lens;
 use crate::Core;
 
 /// The id a scheduled job's run answers under: only one job runs at a time.
@@ -27,25 +29,13 @@ fn kind_of(kind: CallKind) -> Kind {
     }
 }
 
-fn pins_of(pins: Option<&WirePins>) -> Pins {
-    let mut out = Pins::default();
-    if let Some(pins) = pins {
-        for Pin { key, end } in &pins.ends {
-            out.ends.insert(key.clone(), end.clone());
-        }
-        for Pin { key, end } in &pins.starts {
-            out.starts.insert(key.clone(), end.clone());
-        }
-    }
-    out
-}
-
 fn options_of(
     request: &CallRequest,
     identity: Option<Value>,
     partition: String,
     token: Option<String>,
     hashes: (&str, &str),
+    pins: Pins,
 ) -> Options {
     Options {
         internal: request.internal,
@@ -65,7 +55,7 @@ fn options_of(
             )
         }),
         job: request.job.clone(),
-        pins: pins_of(request.pins.as_ref()),
+        pins,
         token,
         partition,
         identity,
@@ -86,45 +76,6 @@ fn answer_of(done: Done) -> CoreAnswer {
             data,
         },
         Done::Failed(message) => CoreAnswer::Failed { message },
-    }
-}
-
-fn report_of(reads: Reads) -> ReadReport {
-    ReadReport {
-        set: reads.set,
-        pages: reads
-            .pages
-            .into_iter()
-            .map(|page| binding::PagedRead {
-                key: page.key,
-                continue_cursor: page.continue_cursor,
-                is_done: page.is_done,
-                pinned: page.pinned,
-                fields: page.fields,
-                scope: page.scope,
-            })
-            .collect(),
-        anchors: reads.anchors,
-        waiting: reads.waiting,
-        foreign: reads.foreign,
-        misses: reads.misses,
-    }
-}
-
-fn empty_report() -> ReadReport {
-    ReadReport {
-        set: ReadSet {
-            whole: Vec::new(),
-            docs: Vec::new(),
-            disclosed: Vec::new(),
-            points: Vec::new(),
-            windows: Vec::new(),
-        },
-        pages: Vec::new(),
-        anchors: Vec::new(),
-        waiting: false,
-        foreign: false,
-        misses: Vec::new(),
     }
 }
 
@@ -164,7 +115,7 @@ impl Core {
             identity,
             partition,
         } = ready;
-        let advanced = self.start_call(now, call, &request, identity, partition);
+        let advanced = self.start_call(now, call, &request, identity, partition, Pins::default());
         self.absorb(now, advanced);
     }
 
@@ -176,12 +127,13 @@ impl Core {
         request: &CallRequest,
         identity: Option<Value>,
         partition: String,
+        pins: Pins,
     ) -> Advanced {
         let Some(handlers) = self.handlers.as_mut() else {
             return unready(call);
         };
         let token = self.session_token.clone().filter(|_| identity.is_some());
-        let options = options_of(request, identity, partition, token, handlers.hashes());
+        let options = options_of(request, identity, partition, token, handlers.hashes(), pins);
         let mut cx = Context {
             store: &self.store,
             urls: &mut self.urls,
@@ -294,36 +246,24 @@ impl Core {
         self.absorb(now, advanced);
     }
 
-    /// Runs the watches' queries that owe a run, and hands each answer to the host.
+    /// Runs the watches' queries that owe a run, and publishes what each answers.
     pub(crate) fn run_watches(&mut self, now: Time) {
-        for due in self.watches.due() {
-            let (answer, reads) = if self.calls.serves(&due.request.stand) {
+        while let Some(due) = self.watches.next() {
+            let outcome = if self.calls.serves(&due.request.stand) {
                 let identity = self.calls.identity();
                 let partition = self.calls.partition().to_owned();
-                let mut advanced = self.start_call(now, WATCH, &due.request, identity, partition);
-                match advanced.settled.pop() {
-                    Some(settled) => {
-                        let Ran {
-                            done,
-                            reads,
-                            commit,
-                        } = settled.ran;
-                        debug_assert!(commit.is_none());
-                        let reads = reads.map_or_else(empty_report, report_of);
-                        (answer_of(done), reads)
-                    }
-                    None => (CoreAnswer::Left, empty_report()),
-                }
+                let mut advanced =
+                    self.start_call(now, WATCH, &due.request, identity, partition, due.pins);
+                advanced.settled.pop().map(|settled| {
+                    let Ran { done, reads, .. } = settled.ran;
+                    (done, reads.unwrap_or_else(Reads::empty))
+                })
             } else {
-                (CoreAnswer::Left, empty_report())
+                None
             };
-            self.watches.read(due.watch, due.run, reads.set.clone());
-            self.outbox.effect(&CoreEffect::Evaluated {
-                watch: due.watch,
-                run: due.run,
-                answer,
-                reads,
-            });
+            let lens = lens(self.handlers.as_ref(), &self.calls);
+            self.watches
+                .ran(due.watch, due.run, outcome, &lens, &mut self.outbox);
         }
     }
 
@@ -356,11 +296,10 @@ impl Core {
             replay: None,
             push: None,
             job: Some(job_id.clone()),
-            pins: None,
         };
         let identity = self.calls.identity();
         self.running_job = Some((job_id, kind));
-        let advanced = self.start_call(now, JOB, &request, identity, partition);
+        let advanced = self.start_call(now, JOB, &request, identity, partition, Pins::default());
         self.absorb(now, advanced);
     }
 
@@ -379,6 +318,15 @@ impl Core {
         {
             self.failure.get_or_insert_with(|| error.into());
         }
+    }
+}
+
+/// What the watches read an answer with.
+pub(crate) fn lens<'a>(handlers: Option<&'a Handlers>, calls: &'a Calls) -> Lens<'a> {
+    Lens {
+        registry: handlers.map(Handlers::registry),
+        partition: calls.partition(),
+        hashes: handlers.map_or(("", ""), Handlers::hashes),
     }
 }
 

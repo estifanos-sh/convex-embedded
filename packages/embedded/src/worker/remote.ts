@@ -289,8 +289,6 @@ export class WorkerRemote {
     // every watch there.
     await (host.runner.remote?.identity.read() ?? remote.identity());
     if (this.stale(eventGeneration)) return;
-    await host.runner.remote?.scope.write();
-    if (this.stale(eventGeneration)) return;
     this.loop(eventGeneration);
   }
 
@@ -511,7 +509,6 @@ export class WorkerRemote {
     const sequence = ++this.eventSequence;
     const { host } = this;
     this.replication = this.replicationState(reported, detail.error, detail.tick);
-    host.runner.remote?.connected?.(this.replication);
     const frame: WorkerFrame = {
       replication: this.replication,
       ...(detail.tick === undefined ? {} : { turned: true }),

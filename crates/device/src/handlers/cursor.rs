@@ -60,7 +60,7 @@ fn column(json: &serde_json::Value) -> Option<ColValue> {
     })
 }
 
-fn value(col: &ColValue) -> Option<Value> {
+pub(crate) fn value(col: &ColValue) -> Option<Value> {
     Some(match col {
         ColValue::Undefined => return None,
         ColValue::Null => Value::Null,

@@ -87,13 +87,14 @@ class MobileConvexClient(
         }
         return withContext(device.host) {
             requireCallable(device, name, CallKind.Query)
-            val watcher = Watcher(device, subscriber)
+            val watcher = Watcher(subscriber)
             watcher.id = device.watching(watcher)
             device.give(
                 CoreInput.Watch(
                     watch = watcher.id,
                     provider = device.identity.current,
                     request = device.request(CallKind.Query, name, request),
+                    hosted = device.deployment != null,
                 ),
             )
             object : SubscriptionHandle(NoPointer) {
@@ -184,29 +185,22 @@ class MobileConvexClient(
         }
     }
 
-    private class Watcher(private val device: Device, private val subscriber: QuerySubscriber) : Watching {
+    private class Watcher(private val subscriber: QuerySubscriber) : Watching {
         var id = 0L
-        private var held: Pair<Long, Held>? = null
-        private var last: Held? = null
 
-        override fun evaluated(run: Long, answer: CoreAnswer) {
-            val answered = when (answer) {
-                is CoreAnswer.Returned -> Held.Data(json(answer.value))
-                is CoreAnswer.Threw -> failed(answer.failure)
-                is CoreAnswer.Failed -> Held.Error(answer.message, null)
-                else -> null
+        override fun publish(answer: CoreAnswer?) {
+            when (answer) {
+                is CoreAnswer.Returned -> subscriber.onUpdate(json(answer.value))
+                is CoreAnswer.Threw -> deliver(failed(answer.failure))
+                is CoreAnswer.Failed -> subscriber.onError(answer.message, null)
+                else -> {}
             }
-            held = answered?.let { run to it }
-            device.give(CoreInput.Ran(id, run, answered != null))
         }
 
-        override fun publish(run: Long) {
-            val (held, answer) = held ?: return
-            if (held != run || answer == last) return
-            last = answer
-            when (answer) {
-                is Held.Data -> subscriber.onUpdate(answer.json)
-                is Held.Error -> subscriber.onError(answer.message, answer.data)
+        private fun deliver(held: Held) {
+            when (held) {
+                is Held.Data -> subscriber.onUpdate(held.json)
+                is Held.Error -> subscriber.onError(held.message, held.data)
             }
         }
     }

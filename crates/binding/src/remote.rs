@@ -1,12 +1,10 @@
 //! The replication client's values across the call table: its options in, its ticks out.
 
-use remote::{
-    RemoteConfig, RemoteCursor, RemoteError, RemoteScope, RemoteSubscription, RemoteTick,
-};
+use remote::{RemoteConfig, RemoteError, RemoteTick};
 
 use crate::{
-    ChangedRow, Failure, Pending, QueryRefusal, RemoteIdentity, RemoteOptions, Reroot, Scope,
-    Settlement, Subscription, Tick, TickEvent,
+    ChangedRow, Failure, Pending, QueryRefusal, RemoteIdentity, RemoteOptions, Reroot, Settlement,
+    Tick, TickEvent,
 };
 
 impl From<RemoteError> for Failure {
@@ -42,31 +40,6 @@ impl From<remote::AcceptedIdentity> for RemoteIdentity {
             identity: accepted.identity,
             identity_key: accepted.identity_key,
             contract_id: accepted.contract_id,
-        }
-    }
-}
-
-impl From<Scope> for RemoteScope {
-    /// The subscriptions a host took on and let go.
-    fn from(scope: Scope) -> Self {
-        let subscriptions = |subscriptions: Vec<Subscription>| {
-            subscriptions
-                .into_iter()
-                .map(|subscription| RemoteSubscription {
-                    pull_fn: subscription.r#fn,
-                    pull_args: subscription.args,
-                    result_cache_key: subscription.result_cache_key,
-                    cursor: subscription.cursor.map(|cursor| RemoteCursor {
-                        path: cursor.path,
-                        boundary: cursor.boundary,
-                    }),
-                    end: subscription.end,
-                })
-                .collect()
-        };
-        Self {
-            hold: subscriptions(scope.hold),
-            release: subscriptions(scope.release),
         }
     }
 }

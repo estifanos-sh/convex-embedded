@@ -1,8 +1,8 @@
 import type { UserIdentity } from "convex/server";
-import type { AuthSource, RemoteIdentity, TableDef, RemoteQueryRefusal } from "../storage/types";
+import type { AuthSource, RemoteIdentity, TableDef } from "../storage/types";
 import type { Signal, Source } from "../lib/signal";
 import type { Commit } from "./change";
-import type { ConnectionFrame, EmbeddedReplicationConnectionState } from "./connection";
+import type { ConnectionFrame } from "./connection";
 import type { FunctionReference } from "./functions";
 import type { RowPage } from "./rows";
 import type { Trace } from "./trace";
@@ -13,6 +13,7 @@ export interface RunOptions {
   allowInternal?: boolean;
   /** The token provider the work was made as, whose identity the core must admit first. */
   provider?: number;
+  /** Whether the watch reads the deployment's copy while the store replicates; `rescope` asks again. */
   remoteScope?: () => boolean;
   /** Ends the call before it begins: its caller is gone. */
   signal?: AbortSignal;
@@ -112,7 +113,11 @@ export interface Runner {
   close?(): void;
   /** Syncs the store's log: every write committed before it is durable once it resolves. */
   flush(): Promise<void>;
-  rerun(keys: string[], refusals?: readonly RemoteQueryRefusal[]): void;
+  /**
+   * Asks every watch whether it reads the deployment's copy again (`RunOptions.remoteScope`), and
+   * tells the core each one that moved.
+   */
+  rescope?(): void;
   readonly trace: Trace;
   /** Every change that reached the store, with its source; local mechanics, never public. */
   readonly changes: Source<Commit>;
@@ -133,9 +138,6 @@ export interface Runner {
        */
       claim(standing: Standing, provider: number): Promise<RemoteIdentity | undefined>;
     };
-    readonly scope: {
-      write(): Promise<void>;
-    };
     readonly wake?: Source<void>;
     /**
      * The identity partition the store moved to. Replication restarts there as it would on open:
@@ -148,11 +150,6 @@ export interface Runner {
      * page that held it went with the old leader.
      */
     readonly handoff?: Source<Handoff | undefined>;
-    /**
-     * The replication state the host reports, every one it derives: while the device is starting
-     * to replicate or online, a watch answers only from the deployment's copy of its page.
-     */
-    connected?(replication: EmbeddedReplicationConnectionState): void;
   };
   watch(
     ref: FunctionReference,
@@ -194,7 +191,7 @@ export type RunnerPath = Paths<
       | "turns"
       | "connection"
       | "close"
-      | "rerun"
+      | "rescope"
       | "watch"
     > & { identity: Pick<Runner["identity"], "read"> }
   >

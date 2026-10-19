@@ -16,9 +16,14 @@ export class Answers {
 
   /** The value a call returned, or the error it ended with. */
   async value(answer: CoreAnswer, lease?: Lease): Promise<unknown> {
+    return await this.files(Answers.plain(answer), lease);
+  }
+
+  /** The value a call returned before its file URLs are swapped, or the error it ended with. */
+  static plain(answer: CoreAnswer): unknown {
     switch (answer.kind) {
       case "returned":
-        return await this.files(Answers.decode(answer.value), lease);
+        return Answers.decode(answer.value);
       case "threw":
         throw Failure.decode(answer.failure);
       case "rejected":
@@ -41,9 +46,9 @@ export class Answers {
 
   /**
    * Every file URL the handler was handed is a local URL the host mints from the file's bytes,
-   * held by `lease` when an evaluation reads it.
+   * held by `lease` when an evaluation reads it; a value that names none is answered as it is.
    */
-  private async files(value: unknown, lease: Lease | undefined): Promise<unknown> {
+  files(value: unknown, lease: Lease | undefined): unknown {
     const found = new Set<string>();
     const walk = (held: unknown): void => {
       if (typeof held === "string") {
@@ -55,6 +60,14 @@ export class Answers {
     };
     walk(value);
     if (found.size === 0) return value;
+    return this.swapped(value, found, lease);
+  }
+
+  private async swapped(
+    value: unknown,
+    found: ReadonlySet<string>,
+    lease: Lease | undefined,
+  ): Promise<unknown> {
     const { store } = this.core;
     const urls = new Map<string, string | null>();
     for (const id of found) urls.set(id, await this.url(store, id, lease));

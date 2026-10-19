@@ -134,10 +134,6 @@ impl Client {
                 call: u64::from(call),
                 command: Command::Identity,
             },
-            CoreInput::Scope { call, scope } => Input::Call {
-                call: u64::from(call),
-                command: Command::Scope(RemoteScope::from(scope)),
-            },
             CoreInput::Connected { socket, failure } => Input::Connected {
                 socket,
                 result: failure.map_or(Ok(()), Err),
@@ -173,9 +169,7 @@ impl Client {
             | CoreInput::Auth { .. }
             | CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
-            | CoreInput::Rerun { .. }
-            | CoreInput::Ran { .. }
-            | CoreInput::Pins { .. }
+            | CoreInput::Scoped { .. }
             | CoreInput::Commit { .. }
             | CoreInput::Call { .. }
             | CoreInput::Install { .. }
@@ -191,6 +185,21 @@ impl Client {
             | CoreInput::Retire { .. } => return,
         };
         self.wait(input);
+    }
+
+    /// Hands the driver what moved in the watches' hosted scope, and the pull that lines its pages
+    /// up with it.
+    pub(crate) fn scope(&mut self, scope: RemoteScope) {
+        self.wait(Input::Call {
+            call: NOBODY,
+            command: Command::Scope(scope),
+        });
+        self.wait(Input::Call {
+            call: NOBODY,
+            command: Command::Pull {
+                local_progress: false,
+            },
+        });
     }
 
     fn wait(&mut self, input: Input) {
@@ -303,21 +312,27 @@ impl Client {
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
             Effect::Notify { op, tick } => {
-                watches.remote(&tick.events, outbox);
+                watches.remote(&tick, outbox);
                 CoreEffect::Notify {
                     op,
                     tick: tick.into(),
                 }
             }
-            Effect::Answer { call, .. } if call == NOBODY => return,
+            Effect::Answer { call, answer } if call == NOBODY => {
+                if let Ok(Answered::Tick(tick)) = &answer {
+                    watches.remote(tick, outbox);
+                }
+                return;
+            }
             Effect::Answer { call, answer } => {
                 let Ok(call) = u32::try_from(call) else {
                     return self.unaddressable(outbox, watches);
                 };
                 match &answer {
-                    Ok(Answered::Tick(tick)) => watches.remote(&tick.events, outbox),
+                    Ok(Answered::Tick(tick)) => watches.remote(tick, outbox),
                     Ok(Answered::Identity(accepted)) => self.accepted.push(accepted.clone()),
-                    _ => {}
+                    Ok(Answered::Done) => {}
+                    Err(_) => watches.unreachable(),
                 }
                 outbox.settle(call, answered(answer));
                 return;
@@ -329,6 +344,7 @@ impl Client {
                     State::Ended
                 };
                 self.frames.clear();
+                watches.unreachable();
                 CoreEffect::Ended {
                     failure: ended.err().map(|exit| exited(&exit)),
                 }

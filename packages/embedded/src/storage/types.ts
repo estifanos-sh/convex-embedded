@@ -4,20 +4,7 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 import type { DataFile } from "./call";
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
-import type {
-  CallRequest,
-  CoreAnswer,
-  Pins,
-  ReadCounts,
-  ReadReport,
-  ResultEntry,
-  ResultSince,
-  Stand,
-  Transfer,
-  WatchChange,
-} from "./call";
-
-export type { ResultEntry, ResultRow } from "./call";
+import type { CallRequest, CoreAnswer, ReadCounts, Stand, Transfer, WatchChange } from "./call";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -349,17 +336,6 @@ export interface FieldSurface {
   ahead(places: readonly { table: string; id: string; field: string }[]): Promise<boolean>;
 }
 
-export interface ResultSurface {
-  read(key: string): Promise<ResultEntry | undefined>;
-  /**
-   * The result at `key` as its digest (the SHA-256 of what the store holds), and its entry unless
-   * that digest is `known`, in one read: a holder of the entry under `known` decodes nothing while
-   * the result is unchanged. `undefined` when the store holds none.
-   */
-  since(key: string, known?: Uint8Array): Promise<ResultSince | undefined>;
-  delete(key: string): Promise<void>;
-}
-
 /**
  * The device's mutation ledger. A call accepted for a worker that may replay it (`owner`) keeps
  * the answer it commits or fails with as a receipt, which a replay of its id reads, until that
@@ -405,10 +381,6 @@ export interface IdSurface {
   read(table: string, localId: string): Promise<IdMapping | undefined>;
   /** Whether a held upload or an unsettled local write may still map `localId`. */
   pending(table: string, localId: string): Promise<boolean>;
-  /** The mapping hosted id `convexId` names: its live mapping, else the deleted one created last. */
-  hosted: {
-    read(table: string, convexId: string): Promise<IdMapping | undefined>;
-  };
   /** Up to `limit` of `table`'s mappings past the local id `after`, by local id. */
   page: { read(table: string, after: string | null, limit: number): Promise<IdMapping[]> };
 }
@@ -467,44 +439,11 @@ export interface ScheduleSurface {
   read(walk: Walk): Promise<ScheduledJob[]>;
 }
 
-export interface RemoteSubscription {
-  fn: string;
-  args: JSONValue;
-  resultCacheKey: string;
-  cursor?: {
-    path: string;
-    boundary: {
-      rowId: string;
-      values: Array<{ field: string; value?: JSONValue; missing?: true }>;
-    };
-  };
-  /**
-   * Where the device pinned the page's end: past the boundary row, or at the end of the range
-   * (`null`). The deployment's page ends there too.
-   */
-  end?: {
-    boundary: {
-      rowId: string;
-      values: Array<{ field: string; value?: JSONValue; missing?: true }>;
-    } | null;
-  };
-}
-
-/**
- * What moved in the hosted subscriptions a device holds since its remote actor last heard: those
- * it took on and those it let go. A new actor holds none, so it first hears every one held.
- */
-export interface RemoteScope {
-  hold: RemoteSubscription[];
-  release: RemoteSubscription[];
-}
-
 export interface RemoteSurface {
   start(options: RemoteStartOptions): Promise<void>;
   close(): Promise<void>;
   pull(localProgress: boolean): Promise<RemoteTick>;
   identity(): Promise<RemoteIdentity>;
-  scope: { write(scope: RemoteScope): Promise<void> };
   /**
    * The host's network went up or down. Up ends every wait on the reconnect clock at once, as
    * Convex's client reconnects on the browser's `online` event; down lets go of the socket and
@@ -520,36 +459,33 @@ export interface RemoteSurface {
 
 /** What a watch asks of its host when the core ran its query or has released its answer. */
 export interface WatchHandler {
-  /** The core ran the watch's query as run `run`: its answer and what it read. The host ends the run with `ran`. */
-  evaluated(run: number, answer: CoreAnswer, reads: ReadReport): void;
-  /** Releases the answer run `run` held, standing at the commit sequence `at`. */
-  publish(run: number, at: number): void;
+  /**
+   * Releases the watch's answer, standing at the commit sequence `at`: `undefined` while it
+   * loads.
+   */
+  publish(at: number, answer: CoreAnswer | undefined): void;
 }
 
 /**
  * The watched queries the core keeps: which commit reaches which watch, which watch owes a run,
- * and the order the answers to a commit leave in (`settlement.md`).
+ * what each answers, and the order the answers to a commit leave in (`settlement.md`,
+ * `pages.md`).
  */
 export interface WatchSurface {
   /**
    * Opens a watch of the query `request`, which reads as the identity token provider `provider`
-   * names (none for the store's own); the core runs it at once.
+   * names (none for the store's own); the core runs it at once. While the store replicates, a
+   * `hosted` watch answers online from the deployment's copy of what it reads.
    */
-  open(handler: WatchHandler, provider: number, request: CallRequest): number;
+  open(handler: WatchHandler, provider: number, request: CallRequest, hosted: boolean): number;
   close(watch: number): void;
-  /** The watches run again. */
-  rerun(watches: readonly number[]): void;
-  /** Run `run` of `watch` ended; `answered` when it holds an answer to release. */
-  ran(watch: number, run: number, answered: boolean): void;
-  /** Where the watch pinned its paginated reads. */
-  pins(watch: number, pins: Pins): void;
+  /** Whether the watch reads the deployment's copy moved. */
+  scoped(watch: number, hosted: boolean): void;
   /**
    * Reports what a change the host made to the store reached. Resolves with the commit sequence
    * once every watch it reached has published its answer, never before.
    */
   commit(change: WatchChange): Promise<number>;
-  /** Told the tables a remote turn changed, ahead of the runs it owes. */
-  moved(listener: (tables: ReadonlySet<string>) => void): () => void;
 }
 
 /**

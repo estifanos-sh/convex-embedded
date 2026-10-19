@@ -333,25 +333,7 @@ export const BINDING_DECLARATION = {
       },
     },
     QueuePolicyState: { fields: { done: "bool", state: "str", cursor: "OriginCursor?" } },
-    ResultRow: { fields: { path: "str", table: "str", rowId: "str" } },
     FieldPlace: { fields: { table: "str", id: "str", field: "str" } },
-    /** A collaborative value a retained result names: the field's value at `at`, rendered at `seq`. */
-    ResultField: {
-      fields: { path: "str", table: "str", rowId: "str", field: "str", seq: "i64", at: "str" },
-    },
-    ResultMember: { fields: { table: "str", rowId: "str" } },
-    ResultEntry: {
-      fields: {
-        key: "str",
-        skeleton: "value",
-        rows: "ResultRow[]",
-        fields: "ResultField[]",
-        members: "ResultMember[]",
-        skeletonHash: "str",
-      },
-    },
-    /** A retained result's digest, and its entry unless that digest was the one known. */
-    ResultSince: { fields: { digest: "bytes", entry: "ResultEntry?" } },
     FileMetadata: {
       fields: {
         storageId: "str",
@@ -402,48 +384,6 @@ export const BINDING_DECLARATION = {
     },
     Reroot: { fields: { table: "str", id: "str", revId: "str" } },
     ChangedRow: { fields: { table: "str", id: "str", fields: "str[]" } },
-    Cursor: { fields: { path: "str", boundary: "value" } },
-    Subscription: {
-      fields: {
-        fn: "str",
-        args: "value",
-        resultCacheKey: "str",
-        cursor: "Cursor?",
-        end: "value?",
-      },
-    },
-    Scope: { fields: { hold: "Subscription[]", release: "Subscription[]" } },
-    // What a watched query's run read, in the terms a commit's rows are matched against: a table
-    // read whole, the rows read by id, the collaborative fields disclosed, the scans with a
-    // leading equality and the windows of index keys a page or range read covered. An end stands
-    // `after` every key extending its prefix, or before them all. A match holds the bounds a row
-    // must meet on the index fields to hit the read.
-    ReadEnd: { fields: { key: "Scalar[]", after: "bool" } },
-    ReadMatch: { fields: { fields: "str[]", bounds: "Bound[]" } },
-    ReadDocs: { fields: { table: "str", ids: "str[]" } },
-    ReadFields: { fields: { table: "str", fields: "str[]" } },
-    ReadPoint: {
-      fields: { table: "str", field: "str", value: "Scalar", match: "ReadMatch" },
-    },
-    ReadWindow: {
-      fields: {
-        table: "str",
-        index: "str",
-        fields: "str[]",
-        lower: "ReadEnd?",
-        upper: "ReadEnd?",
-        match: "ReadMatch",
-      },
-    },
-    ReadSet: {
-      fields: {
-        whole: "str[]",
-        docs: "ReadDocs[]",
-        disclosed: "ReadFields[]",
-        points: "ReadPoint[]",
-        windows: "ReadWindow[]",
-      },
-    },
     // A row a commit changed: its after image when one is known, and the collaborative fields
     // that alone changed when it moved none of its index keys.
     WatchedDoc: {
@@ -551,13 +491,9 @@ export const BINDING_DECLARATION = {
     // A replicated mutation's push: its id, the function it names, and the seed the deployment's
     // replay draws from.
     PushCall: { fields: { mutationId: "str", function: "str", seed: "str" } },
-    // Where a watch pinned a paginated read's end (\`ends\`, by read) or a page's chained start
-    // (\`starts\`, by page): Convex's query journal.
-    Pin: { fields: { key: "str", end: "str" } },
-    Pins: { fields: { ends: "Pin[]", starts: "Pin[]" } },
     // A call of a function of the application's pack: the arguments' value encoding, what the
-    // store must stand as, and what the call is beside that (a replay, a push, a job, a watch's
-    // pins). \`internal\` names the runtime's own calls, which may name an internal function.
+    // store must stand as, and what the call is beside that (a replay, a push, a job).
+    // \`internal\` names the runtime's own calls, which may name an internal function.
     CallRequest: {
       fields: {
         kind: "CallKind",
@@ -568,31 +504,6 @@ export const BINDING_DECLARATION = {
         replay: "Replay?",
         push: "PushCall?",
         job: "str?",
-        pins: "Pins?",
-      },
-    },
-    // A paginated read a run made, in the order it made them.
-    PagedRead: {
-      fields: {
-        key: "str",
-        continueCursor: "str",
-        isDone: "bool",
-        pinned: "bool",
-        fields: "str[]",
-        scope: "str",
-      },
-    },
-    // What a query run read, beyond what a commit is matched against: its paginated reads, the
-    // pages whose pinned end it started at, whether it waits for a hosted file's bytes, and what
-    // it read that only the deployment's copy could answer.
-    ReadReport: {
-      fields: {
-        set: "ReadSet",
-        pages: "PagedRead[]",
-        anchors: "str[]",
-        waiting: "bool",
-        foreign: "bool",
-        misses: "str[]",
       },
     },
     Header: { fields: { name: "str", value: "str" } },
@@ -618,18 +529,17 @@ export const BINDING_DECLARATION = {
         close: { call: "u32" },
         pull: { call: "u32", localProgress: "bool" },
         identity: { call: "u32" },
-        scope: { call: "u32", scope: "Scope" },
-        // A watched query opens and closes. The core runs it, again when a commit reaches what it
-        // read or the host asks with \`rerun\`, and hands each run's answer to the host as an
-        // \`evaluated\` effect, by \`run\`; the host ends the run with \`ran\`, saying whether it
-        // holds an answer for the watch's subscribers (\`answered\`), and \`pins\` moves where the
-        // watch pinned its paginated reads. The call of a commit is answered once every watch it
-        // changed has published, never before.
-        watch: { watch: "u32", provider: "u32", request: "CallRequest" },
+        // A watched query opens and closes. The core runs it, again when a commit or a remote
+        // turn reaches what it read, and answers it with \`publish\`: while the store replicates
+        // and its deployment is reachable, a watch that reads the deployment's copy (\`hosted\`)
+        // answers once that copy has landed and loads until then; offline it answers from the
+        // store (docs/laws/pages.md). The core keeps the hosted subscriptions the watches form,
+        // where each pinned its paginated reads, and the retained results it answers from.
+        // \`scoped\` moves whether a watch reads the deployment's copy. The call of a commit is
+        // answered once every watch it changed has published, never before.
+        watch: { watch: "u32", provider: "u32", request: "CallRequest", hosted: "bool" },
         unwatch: { watch: "u32" },
-        rerun: { watches: "u32[]" },
-        ran: { watch: "u32", run: "u32", answered: "bool" },
-        pins: { watch: "u32", pins: "Pins" },
+        scoped: { watch: "u32", hosted: "bool" },
         // A change the host made to the store itself (the devtools' rows, a file an upload
         // stored, a remote turn's rows): the watches it reaches run again, and its call is
         // answered once every one of them has published.
@@ -662,7 +572,8 @@ export const BINDING_DECLARATION = {
         // The host dropped \`provider\`: its page is gone. What waited on it is left.
         retire: { provider: "u32" },
         // The scheduler. \`jobs\`: the host runs scheduled jobs, of the device's own functions
-        // alone with \`local\`; the core leases the next due job in the partition it stands in and
+        // alone with \`local\`, which a store that replicates sets (its watches then read the
+        // deployment's copy); the core leases the next due job in the partition it stands in and
         // hands it out as a \`job\` effect, one at a time. \`scheduled\`: a commit the host made
         // wrote or canceled jobs. \`schedule\`: a job written or canceled under the exclusive call
         // that held the partition, answered \`done\` or \`canceled\`. \`finished\`: the job handed
@@ -736,10 +647,9 @@ export const BINDING_DECLARATION = {
         // The store moved to the identity partition \`key\`: what the runtime scopes to it is read
         // again.
         moved: { key: "str" },
-        // The watch is to run its query again as run \`run\`; its answer, if it holds one, is
-        // released by \`publish\` of that run, at the commit sequence \`at\`.
-        evaluated: { watch: "u32", run: "u32", answer: "CoreAnswer", reads: "ReadReport" },
-        publish: { watch: "u32", run: "u32", at: "i64" },
+        // The watch's answer at the commit sequence \`at\`: what its query returned or threw, or
+        // none while it loads.
+        publish: { watch: "u32", at: "i64", answer: "CoreAnswer?" },
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },
         // What the replication client's turns did since the host's last \`notified\`.
@@ -776,13 +686,9 @@ export const BINDING_DECLARATION = {
     "mutation.receiptClear": { args: { owner: "str" } },
     "mutation.ownersRead": { returns: "str[]" },
     read: { mode: "read", args: { reads: "Read[]" }, returns: "ReadAnswer[]" },
-    "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
-    "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
-    "result.delete": { args: { key: "str" } },
     "id.write": { args: { mapping: "IdMapping" } },
     "id.read": { args: { table: "str", localId: "str" }, returns: "IdMapping?" },
     "id.pending": { args: { table: "str", localId: "str" }, returns: "bool" },
-    "id.hostedRead": { args: { table: "str", convexId: "str" }, returns: "IdMapping?" },
     "id.list": { args: { table: "str", after: "str?", limit: "u32" }, returns: "IdMapping[]" },
     // A transfer reads and writes by its operation, which names the content a POST sends or a host
     // reads and the stage a download or a host's write appends to while the operation is

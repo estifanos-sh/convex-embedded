@@ -359,7 +359,10 @@ impl Core {
                     false
                 }
                 ClientState::Active(client) => {
+                    let lens = dispatch::lens(self.handlers.as_ref(), &self.calls);
+                    self.watches.write(&lens, client);
                     client.run(now, &mut self.outbox, &mut self.watches);
+                    self.watches.took(&lens);
                     accepted = client.accepted();
                     session = client.provider();
                     client.closed()
@@ -388,20 +391,7 @@ impl Core {
             {
                 self.phase = Phase::Closing;
             }
-            match self.advance() {
-                Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
-                    Ok(wake) => Step::Idle { wake },
-                    Err(error) => {
-                        self.failure.get_or_insert_with(|| error.into());
-                        IDLE
-                    }
-                },
-                Ok(step) => step,
-                Err(error) => {
-                    self.failure.get_or_insert_with(|| error.into());
-                    Step::Busy
-                }
-            }
+            self.step(now)
         };
         let effects = self.outbox.release();
         if effects.is_empty() {
@@ -425,6 +415,29 @@ impl Core {
         }
         out.raw(&effects);
         out.finish()
+    }
+
+    /// What the core owes after its turn: the watches' runs and scope writes, a unit of the
+    /// store's maintenance or close, or the wake of its earliest scheduled job.
+    fn step(&mut self, now: Time) -> Step {
+        let unwritten = self.watches.owing()
+            || matches!(&self.client, ClientState::Active(client) if !client.ended())
+                && self.watches.unwritten();
+        match self.advance() {
+            Ok(Step::Idle { .. }) if unwritten => Step::Busy,
+            Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
+                Ok(wake) => Step::Idle { wake },
+                Err(error) => {
+                    self.failure.get_or_insert_with(|| error.into());
+                    IDLE
+                }
+            },
+            Ok(step) => step,
+            Err(error) => {
+                self.failure.get_or_insert_with(|| error.into());
+                Step::Busy
+            }
+        }
     }
 
     #[must_use]
@@ -508,6 +521,11 @@ impl Core {
                 Err(failure)
             }
         };
+        if answer.is_ok() {
+            self.watches.started();
+        } else {
+            self.watches.unreachable();
+        }
         self.outbox.settle(call, done(answer));
     }
 
@@ -601,7 +619,10 @@ impl Core {
                 .map(|handlers| self.handlers = Some(handlers));
                 self.outbox.settle(call, done(answer));
             }
-            input @ CoreInput::Jobs { .. } => self.schedule.take(&input),
+            input @ CoreInput::Jobs { local } => {
+                self.watches.replicates(local);
+                self.schedule.take(&input);
+            }
             CoreInput::Fetched { op, reply, failure } => self.fetched(now, op, reply, failure),
             input @ (CoreInput::Url { .. }
             | CoreInput::Stage { .. }
@@ -611,9 +632,7 @@ impl Core {
             | CoreInput::Release { .. }) => self.files(now, input),
             input @ (CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
-            | CoreInput::Rerun { .. }
-            | CoreInput::Ran { .. }) => self.watches.take(input, &mut self.outbox),
-            CoreInput::Pins { watch, pins } => self.watches.pins(watch, pins),
+            | CoreInput::Scoped { .. }) => self.watches.take(input, &mut self.outbox),
             CoreInput::Commit { call, change } => {
                 let at = self.watches.commit(&change, &mut self.outbox);
                 self.outbox
@@ -634,9 +653,7 @@ impl Core {
                     }
                 }
             }
-            CoreInput::Pull { call, .. }
-            | CoreInput::Identity { call }
-            | CoreInput::Scope { call, .. }
+            CoreInput::Pull { call, .. } | CoreInput::Identity { call }
                 if matches!(self.client, ClientState::Idle(_)) =>
             {
                 self.outbox.settle(call, absent());
@@ -671,6 +688,9 @@ impl Core {
     /// Hands the client an input that answers one of its own effects, or keeps what a client that
     /// ended left behind: a POST's answer is kept for its receipt, the rest is stale.
     fn give(&mut self, input: CoreInput) {
+        if let CoreInput::Network { online } = input {
+            self.watches.network(online);
+        }
         match input {
             input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {
                 self.posted.push_back(input);

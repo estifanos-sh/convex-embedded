@@ -29,11 +29,13 @@ answer one effect. Nothing about a run crosses to the host between them.
 - A run is held to Convex's execution limit by the engine's interrupt budget (`budget.rs`) and to
   its transaction limits by the core's meter (`handlers/meter.rs`); a run past either answers
   `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing.
-- A watch's query runs here too, and answers the host an `Evaluated` effect: the run's answer and
-  what it read (`ReadSet`: whole tables, rows, index points and windows, disclosed fields), which
-  the core matches against each commit to rerun only the watches it reaches. What the host does
-  with the answer (the scope, its pins, serving a hosted page) stays in the runtime
-  (`runtime/watch.ts`).
+- A watch's query runs here too. What it read (whole tables, rows, index points and windows,
+  disclosed fields) the core matches against each commit to rerun only the watches it reaches,
+  and what it answers the core decides (`crates/device/src/watches/hosted.rs`): while the store
+  replicates, online from the deployment's copy of what it read, loading until that copy lands,
+  and offline from the store (`pages.md`). The core forms each watch's hosted subscription and
+  its pins, holds the scope they make with the replication client, and publishes an answer only
+  when it moved; every host hands what it publishes to the watch's subscribers.
 - The embedded component's `rev` functions run here as the pack's module `_component/embedded/rev`
   (`src/component/local.ts`): a nested call by a component reference runs one in the component's
   scope, where its table names address the store's own, held under the `__e_` prefix.
