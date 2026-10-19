@@ -9,8 +9,10 @@
 //! frame. A panic ends the pass it happened in, and the store answers `EMBEDDED_INVARIANT` from
 //! then on.
 //!
-//! A platform reaches its store by the `&'static Host` its open answered, as a handle the C ABI
-//! and JNI carry: no table is searched and no lock is taken on any call.
+//! A platform names its store by the number its open answered. The number is never reused, and
+//! the store's inbox is let go of once its thread has closed the store, so a completion that
+//! outlives its store (a socket's reader, a transfer finishing late) is refused as closed rather
+//! than reaching freed memory or another store.
 
 mod answer;
 mod clock;
@@ -18,7 +20,10 @@ mod once;
 mod performer;
 mod runner;
 
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
+use std::sync::{PoisonError, RwLock};
 
 use binding::{CoreInput, Failure, Mode, Reply};
 use device::Core;
@@ -33,24 +38,38 @@ use crate::runner::{closed, Event, Runner};
 /// What settles once, from whichever thread answers: dropped unsent, it settles closed.
 pub type Settled<T> = Once<Result<T, Failure>>;
 
-/// One open store: the inbox of the thread its core runs on.
-pub struct Host {
-    inbox: Sender<Event>,
+/// The inbox of each open store's thread, by the number its host is named by. A platform's
+/// callback may name a store after it closed, so a name must be checkable after its store is gone:
+/// the lookup is the price of freeing a closed store. Only an open and a close write it.
+static INBOXES: RwLock<BTreeMap<u64, Sender<Event>>> = RwLock::new(BTreeMap::new());
+
+static NAMED: AtomicU64 = AtomicU64::new(1);
+
+/// One store, as a platform names it: the inbox of the thread its core runs on.
+#[derive(Clone, Copy)]
+pub struct Host(u64);
+
+/// A store's name, let go of when its thread ends, however it ends.
+struct Named(u64);
+
+impl Drop for Named {
+    fn drop(&mut self) {
+        INBOXES
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.0);
+    }
 }
 
 impl Host {
     /// Starts the core's thread, which opens the store at `path` and answers `opened` with its
     /// host before it serves; no caller waits on it.
-    ///
-    /// The host is never freed: a platform callback in flight as its store closes (a socket's
-    /// reader, a transfer's completion) may still name it, and finds its inbox closed rather than
-    /// freed memory. It holds one sender.
     pub fn open(
         path: String,
         selector_key: String,
         identity_key: String,
         performer: Box<dyn Performer>,
-        opened: Settled<&'static Self>,
+        opened: Settled<Self>,
     ) {
         std::thread::Builder::new()
             .name("convex-embedded-host".to_owned())
@@ -63,9 +82,15 @@ impl Host {
                 match core {
                     Ok((core, clock)) => {
                         let (inbox, events) = mpsc::channel();
-                        let host: &'static Self = Box::leak(Box::new(Self { inbox }));
-                        opened.send(Ok(host));
-                        Runner::new(core, events, clock, performer).serve();
+                        let named = Named(NAMED.fetch_add(1, Ordering::Relaxed));
+                        INBOXES
+                            .write()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(named.0, inbox);
+                        opened.send(Ok(Self(named.0)));
+                        let (stopped, result) = Runner::new(core, events, clock, performer).serve();
+                        drop(named);
+                        stopped.send(result);
                     }
                     Err(failure) => opened.send(Err(failure)),
                 }
@@ -73,30 +98,39 @@ impl Host {
             .ok();
     }
 
-    /// The handle a platform names this host by.
+    /// The number a platform names this host by; never zero.
     #[must_use]
-    pub fn handle(&'static self) -> u64 {
-        std::ptr::from_ref(self) as usize as u64
+    pub const fn handle(self) -> u64 {
+        self.0
     }
 
-    /// The host `handle` names.
-    ///
-    /// # Safety
-    ///
-    /// `handle` is zero or a value [`Host::handle`] answered.
+    /// The host `handle` names, which answers closed once its store has.
     #[must_use]
-    pub unsafe fn find(handle: u64) -> Option<&'static Self> {
-        let pointer = usize::try_from(handle).ok()? as *const Self;
-        // SAFETY: the caller's contract: a non-zero handle is a leaked `Host`, never freed.
-        unsafe { pointer.as_ref() }
+    pub const fn find(handle: u64) -> Self {
+        Self(handle)
     }
 
-    fn send(&self, event: Event) -> Result<(), Failure> {
-        self.inbox.send(event).map_err(|_| closed())
+    /// Queues `event` for the store's thread. An event refused settles closed once the lock is
+    /// let go of, since settling calls the platform, which may open or close a store.
+    fn send(self, event: Event) -> Result<(), Failure> {
+        let refused = {
+            let inboxes = INBOXES.read().unwrap_or_else(PoisonError::into_inner);
+            match inboxes.get(&self.0) {
+                Some(inbox) => inbox.send(event).err().map(|refused| refused.0),
+                None => Some(event),
+            }
+        };
+        match refused {
+            Some(event) => {
+                drop(event);
+                Err(closed())
+            }
+            None => Ok(()),
+        }
     }
 
     /// Answers the call `request` encodes through `answer` on the core's thread.
-    pub fn call(&self, request: &[u8], answer: Answer) {
+    pub fn call(self, request: &[u8], answer: Answer) {
         match binding::route(request) {
             Some(Mode::Store | Mode::Read | Mode::Core) => {
                 self.send(Event::Call {
@@ -111,13 +145,13 @@ impl Host {
 
     /// Queues `inputs` for the core's next turn: the completions of the effects the platform
     /// performed, the events it observed and its application's calls.
-    pub fn give(&self, inputs: Vec<CoreInput>) -> Result<(), Failure> {
+    pub fn give(self, inputs: Vec<CoreInput>) -> Result<(), Failure> {
         self.send(Event::Inputs(inputs))
     }
 
     /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn; inputs that refuse to decode
     /// queue none of them.
-    pub fn give_encoded(&self, bytes: &[u8]) -> Result<(), Failure> {
+    pub fn give_encoded(self, bytes: &[u8]) -> Result<(), Failure> {
         let mut reader = binding::Reader::new(bytes);
         let mut inputs = Vec::new();
         while !reader.rest().is_empty() {
@@ -128,7 +162,7 @@ impl Host {
 
     /// Hands the replication client one frame of `socket` and waits until it took it on its
     /// credit: whether it still reads. Only the socket's reader calls it, never the core's thread.
-    pub fn frame(&self, socket: u32, text: String) -> Result<bool, Failure> {
+    pub fn frame(self, socket: u32, text: String) -> Result<bool, Failure> {
         let (sent, taken) = mpsc::sync_channel(1);
         self.send(Event::Frame {
             socket,
@@ -145,7 +179,7 @@ impl Host {
 
     /// Reads chunk `index` of what the POST `op` sends into `out`, after `storage::CHUNK_ROOM`
     /// bytes of checksum space: whether there was one.
-    pub fn chunk(&self, op: u32, index: u32, out: &mut Vec<u8>) -> Result<bool, Failure> {
+    pub fn chunk(self, op: u32, index: u32, out: &mut Vec<u8>) -> Result<bool, Failure> {
         let (sent, answered) = mpsc::sync_channel(1);
         self.send(Event::Chunk {
             op,
@@ -165,12 +199,7 @@ impl Host {
 
     /// Reads the `size` bytes the transfer `op` reads, a chunk at a time: whether they were all
     /// there.
-    pub fn chunks(
-        &self,
-        op: u32,
-        size: u64,
-        visit: &mut dyn FnMut(&[u8]),
-    ) -> Result<bool, Failure> {
+    pub fn chunks(self, op: u32, size: u64, visit: &mut dyn FnMut(&[u8])) -> Result<bool, Failure> {
         let mut out = Vec::new();
         let mut read = 0;
         let mut index = 0;
@@ -184,7 +213,7 @@ impl Host {
     }
 
     /// Appends `piece` to the stage the transfer `op` fills.
-    pub fn append(&self, op: u32, piece: &[u8]) -> Result<(), Failure> {
+    pub fn append(self, op: u32, piece: &[u8]) -> Result<(), Failure> {
         let (sent, answer) = mpsc::sync_channel(1);
         self.send(Event::Call {
             request: binding::store_transfer_append(op, piece),
@@ -197,7 +226,7 @@ impl Host {
 
     /// Writes the `size` bytes the transfer `op` reads to `path`, through a sibling renamed over it
     /// once whole: whether the store held them all.
-    pub fn export(&self, op: u32, size: u64, path: &str) -> Result<bool, Failure> {
+    pub fn export(self, op: u32, size: u64, path: &str) -> Result<bool, Failure> {
         let partial = format!("{path}.partial");
         let mut file = std::fs::File::create(&partial).map_err(|error| exported(&error))?;
         let mut written = Ok(());
@@ -221,7 +250,7 @@ impl Host {
 
     /// Asks the core's thread to close the store: its last act answers `stopped`, after the store
     /// has released its files and the performer has been dropped.
-    pub fn close(&self, stopped: Settled<()>) {
+    pub fn close(self, stopped: Settled<()>) {
         self.send(Event::Close(stopped)).ok();
     }
 }

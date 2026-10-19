@@ -18,7 +18,7 @@ pub use ffi::{
 };
 pub use performer::*;
 
-use binding::{CoreInput, Failure, Reply};
+use binding::{CoreInput, Failure};
 use host::{Answer, Host, Performer, Settled};
 use thiserror::Error;
 
@@ -27,26 +27,18 @@ type BridgeResult<T> = Result<T, BridgeError>;
 #[derive(Debug, Error)]
 enum BridgeError {
     #[error("{0}")]
-    Closed(String),
-    #[error("{0}")]
     Protocol(String),
     #[error("{}", .0.message)]
     Encoded(binding::Failure),
 }
 
 impl BridgeError {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Closed(_) => "EMBEDDED_STORE_ENDED",
-            Self::Encoded(_) => "EMBEDDED_STORAGE",
-            Self::Protocol(_) => "EMBEDDED_INVARIANT",
-        }
-    }
-
     fn failure(&self) -> binding::Failure {
         match self {
             Self::Encoded(failure) => failure.clone(),
-            other => binding::Failure::coded(other.code(), other.to_string()),
+            Self::Protocol(message) => {
+                binding::Failure::coded("EMBEDDED_INVARIANT", message.clone())
+            }
         }
     }
 
@@ -63,23 +55,9 @@ impl From<Failure> for BridgeError {
     }
 }
 
-/// One open store as the platform names it. Leaked as its host is, for the same reason.
-struct Store {
-    host: &'static Host,
-}
-
-impl Store {
-    fn handle(&'static self) -> u64 {
-        std::ptr::from_ref(self) as usize as u64
-    }
-}
-
-/// The store `handle` names.
-fn store(handle: u64) -> BridgeResult<&'static Store> {
-    let pointer = usize::try_from(handle).unwrap_or(0) as *const Store;
-    // SAFETY: every handle the library hands out is a leaked `Store`, never freed; zero names none.
-    unsafe { pointer.as_ref() }
-        .ok_or_else(|| BridgeError::Closed(format!("unknown store handle {handle}")))
+/// The store `handle` names, which answers closed once its store has.
+const fn store(handle: u64) -> Host {
+    Host::find(handle)
 }
 
 pub(crate) fn open_path_with(
@@ -97,11 +75,8 @@ pub(crate) fn open_path_with(
         identity_key,
         performer,
         Settled::new(
-            Box::new(move |result: Result<&'static Host, Failure>| {
-                opened.send(result.map(|host| {
-                    let store: &'static Store = Box::leak(Box::new(Store { host }));
-                    store.handle()
-                }));
+            Box::new(move |result: Result<Host, Failure>| {
+                opened.send(result.map(Host::handle));
             }),
             || {
                 Err(Failure::coded(
@@ -118,7 +93,7 @@ pub(crate) fn delete_path_with(path: String, deleted: Settled<()>) {
 }
 
 pub(crate) fn export_file(handle: u64, op: u32, size: u64, path: &str) -> BridgeResult<bool> {
-    Ok(store(handle)?.host.export(op, size, path)?)
+    Ok(store(handle).export(op, size, path)?)
 }
 
 pub(crate) fn transfer_chunk(
@@ -127,39 +102,33 @@ pub(crate) fn transfer_chunk(
     index: u32,
     out: &mut Vec<u8>,
 ) -> BridgeResult<bool> {
-    Ok(store(handle)?.host.chunk(op, index, out)?)
+    Ok(store(handle).chunk(op, index, out)?)
 }
 
 pub(crate) fn frame(handle: u64, socket: u32, message: String) -> BridgeResult<bool> {
-    Ok(store(handle)?.host.frame(socket, message)?)
+    Ok(store(handle).frame(socket, message)?)
 }
 
 /// Queues `input` for the core of the store `handle` names.
 fn give(handle: u64, input: CoreInput) -> BridgeResult<()> {
-    Ok(store(handle)?.host.give(vec![input])?)
+    Ok(store(handle).give(vec![input])?)
 }
 
 /// Queues the inputs `bytes` encodes, each a `CoreInput` in turn, for the core of the store
 /// `handle` names.
 pub(crate) fn give_encoded(handle: u64, bytes: &[u8]) -> BridgeResult<()> {
-    Ok(store(handle)?.host.give_encoded(bytes)?)
+    Ok(store(handle).give_encoded(bytes)?)
 }
 
 pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResult<()> {
-    Ok(store(handle)?.host.append(op, piece)?)
+    Ok(store(handle).append(op, piece)?)
 }
 
 pub(crate) fn close_handle_with(handle: u64, stopped: Settled<()>) {
-    match store(handle) {
-        Ok(store) => store.host.close(stopped),
-        Err(error) => stopped.send(Err(error.failure())),
-    }
+    store(handle).close(stopped);
 }
 
 /// Answers the call `bytes` encodes through `answer`.
 pub(crate) fn post_bytes(handle: u64, bytes: &[u8], answer: Answer) {
-    match store(handle) {
-        Ok(store) => store.host.call(bytes, answer),
-        Err(error) => answer.send(Reply::failed(&error.failure())),
-    }
+    store(handle).call(bytes, answer);
 }

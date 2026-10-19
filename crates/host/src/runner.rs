@@ -42,8 +42,11 @@ struct Wake {
 
 enum Flow {
     Continue(Wake),
-    Closed,
+    Closed(Stopped),
 }
+
+/// A close's answer, and what it answers once the thread let go of the store.
+pub(crate) type Stopped = (Settled<()>, Result<(), Failure>);
 
 enum State {
     Open,
@@ -84,19 +87,20 @@ impl Runner {
         }
     }
 
-    /// Serves until the store has closed. A pass that panics fails the store and the next pass
+    /// Serves until the store has closed, answering the close it owes once the core, the
+    /// performer and the inbox are dropped. A pass that panics fails the store and the next pass
     /// serves on, answering every call with the failure (`docs/laws/settlement.md`).
-    pub(crate) fn serve(mut self) {
+    pub(crate) fn serve(mut self) -> Stopped {
         let mut wake = Wake::default();
         loop {
             match catch_unwind(AssertUnwindSafe(|| self.iterate(wake))) {
                 Ok(Flow::Continue(next)) => wake = next,
-                Ok(Flow::Closed) => return,
+                Ok(Flow::Closed(stopped)) => return stopped,
                 Err(_) => {
                     self.fail(panicked());
                     wake = Wake::default();
-                    if self.finish() {
-                        return;
+                    if let Some(stopped) = self.finish() {
+                        return stopped;
                     }
                 }
             }
@@ -119,18 +123,16 @@ impl Runner {
             self.receive(event);
         }
         let wake = self.turn();
-        if self.finish() {
-            Flow::Closed
-        } else {
-            Flow::Continue(wake)
-        }
+        self.finish().map_or(Flow::Continue(wake), Flow::Closed)
     }
 
     /// Waits for the next event, or until the instant the core named, the one timer this thread
     /// keeps for every clock of the core (sans-IO §2.6): `None` means the time came.
     fn wait(&mut self, at: Option<f64>) -> Option<Event> {
         let delay = match (at, self.clock.read()) {
-            (Some(at), Ok(now)) => Some((at - now.mono_ms()).max(0.0)),
+            (Some(at), Ok(now)) => {
+                Duration::try_from_secs_f64((at - now.mono_ms()).max(0.0) / 1_000.0).ok()
+            }
             (_, Err(failure)) => {
                 self.fail(failure);
                 None
@@ -140,9 +142,7 @@ impl Runner {
         let Some(delay) = delay else {
             return self.events.recv().ok();
         };
-        self.events
-            .recv_timeout(Duration::from_secs_f64(delay / 1_000.0))
-            .ok()
+        self.events.recv_timeout(delay).ok()
     }
 
     fn receive(&mut self, event: Event) {
@@ -280,22 +280,21 @@ impl Runner {
         };
     }
 
-    /// Once the store stopped: closes the core, drops the performer and answers the close.
-    fn finish(&mut self) -> bool {
-        if !matches!(self.state, State::Stopped { .. }) {
-            return false;
-        }
-        let state = std::mem::replace(&mut self.state, State::Open);
-        if let State::Stopped { answer, result } = state {
-            self.frames.clear();
-            let closed = match catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last))) {
-                Ok(closed) => closed.map_err(Failure::from),
-                Err(_) => Err(panicked()),
-            };
-            self.performer = Box::new(Gone);
-            answer.send(closed.and(result));
-        }
-        true
+    /// Once the store stopped: closes the core, and answers what the close owes.
+    fn finish(&mut self) -> Option<Stopped> {
+        let (answer, result) = match std::mem::replace(&mut self.state, State::Open) {
+            State::Stopped { answer, result } => (answer, result),
+            state => {
+                self.state = state;
+                return None;
+            }
+        };
+        self.frames.clear();
+        let closed = match catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last))) {
+            Ok(closed) => closed.map_err(Failure::from),
+            Err(_) => Err(panicked()),
+        };
+        Some((answer, closed.and(result)))
     }
 
     fn fail(&mut self, failure: Failure) {
@@ -315,15 +314,6 @@ impl Runner {
             State::Open | State::Failed(_) => {}
         }
     }
-}
-
-/// The performer of a store that closed: nothing reaches it.
-struct Gone;
-
-impl Performer for Gone {
-    fn perform(&mut self, _turn: Turn) {}
-
-    fn failed(&mut self, _failure: &Failure) {}
 }
 
 #[cold]
