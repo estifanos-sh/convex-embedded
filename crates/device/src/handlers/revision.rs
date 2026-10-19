@@ -9,7 +9,7 @@ use storage::{IdMappingContent, StorageError};
 use value::{Domain, Hasher, Hex, Object, Value};
 
 use super::ids;
-use super::session::{fault, invalid, text, typed, Session};
+use super::session::{fault, invalid, system, text, typed, unsupported, Session};
 
 pub(super) const CREATE: &str = "_component/embedded/rev:create";
 pub(super) const RETAIN: &str = "_component/embedded/rev:retain";
@@ -74,6 +74,12 @@ impl Session<'_, '_> {
             _ => return Ok(()),
         };
         let expected = Row::of(args);
+        if self.env.store.table(&expected.table).is_err() || system(&expected.table) {
+            return Err(unsupported(&format!(
+                "Replicated functions cannot access revisions for non-replicated table {}.",
+                expected.table
+            )));
+        }
         if operation == "create" {
             let current = self.revision_current(&expected.table, &expected.id)?;
             if current.deleted != expected.deleted

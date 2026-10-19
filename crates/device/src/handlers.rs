@@ -38,7 +38,7 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
-use self::session::{fault, typed, Env, Requested, Session};
+use self::session::{fault, typed, unsupported, Env, Requested, Session};
 use self::state::{Finished, Grant, Replay, State};
 use self::tracker::Paged;
 
@@ -406,6 +406,7 @@ impl Handlers {
         }
         if let Some(walk) = &function.walk {
             let query = call.kind == Kind::Query;
+            let mut unmapped = None;
             let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
                 if ids::owner(id).is_some() || ids::hosted(id).is_none() {
                     return Ok(None);
@@ -418,12 +419,15 @@ impl Handlers {
                 if query {
                     return Ok(None);
                 }
-                Err(StorageError::Convex(format!(
-                    "mutation argument references a hosted {} id that is not disclosed locally",
-                    tables.join(" or ")
-                )))
+                unmapped.get_or_insert_with(|| tables.join(" or "));
+                Ok(None)
             };
             walk.rewrite(&mut args, &mut bind).map_err(typed)?;
+            if let Some(tables) = unmapped {
+                return Err(unsupported(&format!(
+                    "mutation argument references a hosted {tables} id that is not disclosed locally"
+                )));
+            }
         }
         if let Some((validator, _)) = &function.args {
             // A query admits an id the store does not map yet by validating a placeholder in its
@@ -713,10 +717,6 @@ impl Handlers {
     }
 
     /// Commits a mutation's run, or ends it: its rows, its schedules, and the push it queued.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one commit: each of its writes in the order the store takes them"
-    )]
     fn finish_mutation(
         &mut self,
         cx: &mut Context<'_>,
@@ -804,33 +804,39 @@ impl Handlers {
                 )),
                 _ => bytes,
             };
-        let mut change = WatchChange {
-            tables: Vec::new(),
-            rows: Vec::new(),
-        };
-        for row in finished.changes {
-            change.rows.push(WatchedDoc {
-                table: row.table,
-                id: row.id,
-                doc: if row.op == RowChangeOp::Write {
-                    row.row
-                } else {
-                    None
-                },
-                fields: row.fields,
-            });
-        }
-        for table in finished.changed_tables {
-            if table.starts_with('_') && !change.tables.contains(&table) {
-                change.tables.push(table);
-            }
-        }
+        let change = watch_change(finished.changes, finished.changed_tables);
         Ran {
             done: Done::Returned(bytes),
             reads: None,
             commit: Some(Commit { change, scheduled }),
         }
     }
+}
+
+/// What a commit changed, as the watches hear it: each row, and the system tables it touched.
+fn watch_change(rows: Vec<storage::RunChange>, tables: Vec<String>) -> WatchChange {
+    let mut change = WatchChange {
+        tables: Vec::new(),
+        rows: Vec::new(),
+    };
+    for row in rows {
+        change.rows.push(WatchedDoc {
+            table: row.table,
+            id: row.id,
+            doc: if row.op == RowChangeOp::Write {
+                row.row
+            } else {
+                None
+            },
+            fields: row.fields,
+        });
+    }
+    for table in tables {
+        if table.starts_with('_') && !change.tables.contains(&table) {
+            change.tables.push(table);
+        }
+    }
+    change
 }
 
 /// How a mutation's start answered.
@@ -849,11 +855,22 @@ fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
 
 /// The message of a recorded failure (`runtime/failure.ts`), which an action's handler is thrown.
 fn message_of(failure: &str) -> String {
-    serde_json::from_str::<serde_json::Value>(failure)
-        .ok()
+    let parsed = serde_json::from_str::<serde_json::Value>(failure).ok();
+    if let Some(data) = parsed
+        .as_ref()
+        .filter(|parsed| parsed.get("kind").and_then(serde_json::Value::as_str) == Some("convex"))
+        .and_then(|parsed| parsed.get("data"))
+    {
+        return format!("{CONVEX_ERROR}{data}");
+    }
+    parsed
         .and_then(|parsed| parsed.get("message")?.as_str().map(str::to_owned))
         .unwrap_or_else(|| failure.to_owned())
 }
+
+/// The prefix of a nested call's rejection that carries a `ConvexError`'s data as Convex JSON,
+/// which the shim throws as a `ConvexError` again.
+const CONVEX_ERROR: &str = "[convex-error] ";
 
 /// How an effect performed in the core answers: its value now, or a wait for the host.
 enum Performed {

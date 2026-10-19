@@ -1,3 +1,4 @@
+import { ConvexError, jsonToConvex } from "convex/values";
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
 import { Disclosing } from "./disclosing";
@@ -14,6 +15,19 @@ interface NestedOptions {
 }
 
 type Call = (reference: unknown, args?: unknown, options?: NestedOptions) => Promise<unknown>;
+
+const CONVEX_ERROR = "[convex-error] ";
+
+/** An action's call of another function: a `ConvexError` it threw is thrown here with its data. */
+async function nestedCall(port: Port, argument: unknown): Promise<unknown> {
+  try {
+    return await port.effect(Effect.call, argument);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith(CONVEX_ERROR))
+      throw new ConvexError(jsonToConvex(JSON.parse(error.message.slice(CONVEX_ERROR.length))));
+    throw error;
+  }
+}
 
 /** A `ctx`'s parts, made once: each run's `ctx` is new objects holding their functions. */
 interface Parts {
@@ -60,7 +74,7 @@ export class Context {
     const effect =
       (kind: Kind): Call =>
       async (reference, args) =>
-        await port.effect(Effect.call, { kind, ...address(reference), args: argsOf(args) });
+        await nestedCall(port, { kind, ...address(reference), args: argsOf(args) });
     this.parts = {
       reader: new Database(port),
       writer: new Writer(port, commitTs),
