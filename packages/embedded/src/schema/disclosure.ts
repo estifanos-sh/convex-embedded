@@ -24,6 +24,8 @@ export interface Rows {
   ): readonly Record<string, unknown>[];
   /** Whether each row `ids` names holds each of `fields`, row by row in their order. */
   held(table: string, ids: readonly string[], fields: readonly string[]): readonly boolean[];
+  /** Told each collaborative field the handler first reads, as the run's reads. */
+  disclose?(table: string, field: string): void;
 }
 
 /** Rows handed to the handler together, from one read: a first read of a field builds it in all. */
@@ -326,8 +328,14 @@ export class Disclosure {
 
   #mark(table: string, field: string): void {
     const read = this.#read.get(table) ?? new Set<string>();
+    if (!read.has(field)) this.#rows?.disclose?.(table, field);
     read.add(field);
     this.#read.set(table, read);
+  }
+
+  /** The result as the handler's caller receives it: every row it carries read its fields. */
+  settled(value: unknown): unknown {
+    return this.#wrapped ? this.#settle(value) : value;
   }
 
   /**

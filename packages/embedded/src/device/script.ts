@@ -4,6 +4,7 @@ import { refusal } from "./context/values";
 import { Port } from "./context/port";
 import { Engine } from "./engine";
 import { Globals } from "./globals/globals";
+import { devtools, DEVTOOLS } from "./devtools";
 import { Registry } from "./registry";
 
 /**
@@ -22,14 +23,19 @@ export class Script {
 
   /** Registers `modules`, each a Convex module id's exports, and enters the engine through them. */
   start(modules: Record<string, Record<string, unknown>>): void {
-    const registry = new Registry(modules);
+    const registry = new Registry({ ...modules, [DEVTOOLS]: devtools });
     const commitTs = commitTsPlaceholder;
     const context = new Context(this.port, registry, commitTs);
     globalThis.__script = {
       run: (name, args) => {
         const registered = registry.resolve(name);
-        return registered.handler(context.for(registered), args);
+        const disclosing = context.begin(registered);
+        const result = registered.handler(context.for(registered), args);
+        return disclosing === undefined
+          ? result
+          : Promise.resolve(result).then((value) => disclosing.settled(value));
       },
+      describe: () => registry.describe(),
       invalid: (value) => refusal(value)?.message ?? "",
       commitTs,
     };

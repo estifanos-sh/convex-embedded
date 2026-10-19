@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { makeFunctionReference } from "convex/server";
 import { embeddedSchema } from "virtual:convex-embedded";
 
-import { tables } from "../../src/runtime/database";
+import { tables } from "../../src/runtime/tables";
 import { Value } from "../../src/runtime/value";
 import { Allocations } from "../linear/allocations";
 import { HeapCounter } from "../linear/counter";

@@ -41,6 +41,11 @@ impl Run<'_> {
         self.store.read(|txn| txn.run_alias(table, id, convex_id))
     }
 
+    /// The rows the run staged of `table`, and the ids it deleted.
+    pub fn overlay(&self, table: &str) -> Result<crate::types::Overlay, StorageError> {
+        self.store.read(|txn| txn.run_overlay(table))
+    }
+
     /// A point the run can roll back to, as a nested mutation's failure rolls back its writes.
     #[expect(
         clippy::redundant_closure_for_method_calls,

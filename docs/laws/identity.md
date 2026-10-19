@@ -105,8 +105,8 @@ unplace's target), and applies only where they hold, so no op lands by position 
   while its store stands in the partition of the identity it was made as: a call waits, and a
   watch neither runs nor answers, until it does. The core orders the calls (`crates/device/src/calls.rs`):
   a write, and anything that moves the store, is an exclusive call, which runs alone in the order it
-  arrived, the grant checking the partition again; a query is a shared call, which runs beside every
-  other and runs again if the store moved while it ran. The core itself notices where the store
+  arrived, the grant checking the partition again; a query is a shared call, which the core runs to
+  its end in the exchange that serves it, so no move lands under it. The core itself notices where the store
   stands, comparing the partition it holds with the one it last judged at every exchange, so a call
   is never granted against a partition the core has not judged: a move, whoever made it (a
   negotiation, a provider that names no one), judges every installed provider again (admitted when
@@ -122,8 +122,8 @@ unplace's target), and applies only where they hold, so no op lands by position 
   leases while no exclusive call runs, in the partition the store stands in (`crates/device/src/schedule.rs`),
   and whose run, completion and failure are fenced to the partition it was leased in (a completion
   or failure the store has left is dropped, the job left to that partition's next lease), a fenced call whose
-  store has left that partition refused before it begins; a query or watch run that spans a move is
-  read again. The tabs of one origin share one store and so
+  store has left that partition refused before it begins; an action that spans a move is refused at
+  its next effect. The tabs of one origin share one store and so
   one partition: the session takes its tokens from the page that last installed or cleared a
   provider (its `claim`), or, once that page is gone, another replicating page; a session no page
   has claimed starts only while the store stands signed out, so a leader never authenticates the
@@ -209,7 +209,7 @@ unplace's target), and applies only where they hold, so no op lands by position 
   at a record boundary ("Settlement and durability"). A device's own run of any query
   or mutation, its nested `runQuery` and `runMutation` included, is held to the same limits and
   to the scheduling ones (functions scheduled, their arguments' total bytes), counted as Convex
-  counts them (`runtime/meter.ts`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
+  counts them (`crates/device/src/handlers/meter.rs`), and refused `EMBEDDED_INADMISSIBLE` `limitExceeded` with
   Convex's own text as its message. Both meters read the generated `LIMITS` and one table of
   Convex's refusal text (`lib/limit.ts`). A run in the engine (`crates/script`) is held to
   Convex's execution limit too (1 s a query or mutation, 1800 s an action), counted, never

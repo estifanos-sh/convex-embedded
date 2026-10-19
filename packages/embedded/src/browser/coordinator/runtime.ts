@@ -832,7 +832,9 @@ async function openBundledRuntime(
   const program =
     request.compiling === true
       ? handed.then((image) =>
-          image === undefined ? Program.open() : new Program(image.module, image.metadata),
+          image === undefined
+            ? Program.open()
+            : new Program(image.module, image.metadata, image.icu),
         )
       : Program.open();
   program.catch(() => undefined);

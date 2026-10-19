@@ -32,7 +32,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.migration = binding.migration;
     this.origin = binding.origin;
     this.mutation = binding.mutation;
-    this.run = binding.run;
     this.blob = binding.blob;
     this.result = binding.result;
     this.field = binding.field;
@@ -43,6 +42,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
     this.schedule = binding.schedule;
     this.watch = binding.watch;
     this.calls = binding.calls;
+    this.functions = binding.functions;
     this.leader = binding.leader;
   }
 
@@ -51,7 +51,6 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly migration: StoreBinding["migration"];
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
-  readonly run: StoreBinding["run"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
   readonly field: StoreBinding["field"];
@@ -62,6 +61,7 @@ export class Store<B extends StoreBinding = StoreBinding> implements StoreBindin
   readonly schedule: StoreBinding["schedule"];
   readonly watch: StoreBinding["watch"];
   readonly calls: StoreBinding["calls"];
+  readonly functions: StoreBinding["functions"];
   readonly leader: StoreBinding["leader"];
 
   setup(schema: StoreSchema): Promise<void> {

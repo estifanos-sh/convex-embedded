@@ -146,100 +146,11 @@ export interface Walk {
   id?: string;
   limit: number;
 }
-export interface JobCompletion {
-  jobId: string;
-  nowMs: number;
-}
-export type ChangeOp = "write" | "delete";
-export interface RunStart {
-  device?: boolean;
-  args?: ConvexValue;
-  call?: RunCall;
-  push?: RunPush;
-}
-export interface RunCall {
-  mutationId: string;
-  name: string;
-  owner: string;
-}
-export interface RunPush {
-  mutationId: string;
-  function: string;
-  seed: string;
-  idPaths: string[];
-  schemaHash: string;
-  moduleGraphHash: string;
-}
-export interface RunStarted {
-  time: number;
-  receipt?: MutationRecord;
-}
-export interface RunRow {
-  row: Row;
-  size: number;
-}
-export type RunWrite =
-  | { kind: "insert"; table: string; id: string; root?: boolean }
-  | { kind: "patch"; table: string; id: string; unset: string[]; time?: number; root?: boolean }
-  | { kind: "replace"; table: string; id: string; time?: number; root?: boolean }
-  | { kind: "delete"; table: string; id: string; root?: boolean }
-  | { kind: "alias"; table: string; id: string; convexId: string };
-export interface RunRoom {
-  read: number;
-  written: number;
-}
-export interface RunWritten {
-  read: number;
-  written: number;
-}
-export interface RunCheckpoint {
-  operation: string;
-  table: string;
-  rowId: string;
-  revId?: string;
-  revision?: ConvexValue;
-  idPaths: string[];
-}
-export interface RunEffects {
-  schedules: ScheduledJob[];
-  cancels: JobCompletion[];
-  fileDeletes: string[];
-  completes?: JobCompletion;
-  uploads: number;
-  checkpoints: RunCheckpoint[];
-}
-export type RunFinish =
-  | {
-      kind: "returned";
-      result?: ConvexValue;
-      commitTs?: boolean;
-      effects: RunEffects;
-      changes?: boolean;
-    }
-  | { kind: "threw"; error?: string };
-export interface RunChange {
-  op: ChangeOp;
-  table: string;
-  id: string;
-  row?: ConvexValue;
-  fields?: string[];
-}
-export interface RunFinished {
-  commitSeq: number;
-  commitTs?: bigint;
-  changes: RunChange[];
-  changedTables: string[];
-  maintenance: number;
-}
 export interface Page {
   shape: number;
   records: Uint8Array;
   next?: Scalar[];
   versions: Record<string, number>;
-}
-export interface Row {
-  shape: number;
-  records: Uint8Array;
 }
 export interface SearchRanked {
   ids: string[];
@@ -279,7 +190,8 @@ export type Read =
   | { kind: "counts" }
   | { kind: "stand"; stand: Stand }
   | { kind: "job"; jobId: string }
-  | { kind: "jobs"; walk: Walk };
+  | { kind: "jobs"; walk: Walk }
+  | { kind: "functions" };
 export interface ReadCounts {
   reads: number;
   pages: number;
@@ -396,14 +308,6 @@ export interface QueuePolicyState {
   done: boolean;
   state: string;
   cursor?: OriginCursor;
-}
-export type MutationStatus = "accepted" | "committed" | "failed" | "rejected";
-export interface MutationRecord {
-  data?: ConvexValue;
-  error?: string;
-  mutationId: string;
-  result?: ConvexValue;
-  status: MutationStatus;
 }
 export interface ResultRow {
   path: string;
@@ -551,10 +455,6 @@ export interface WatchChange {
   tables: string[];
   rows: WatchedDoc[];
 }
-export interface Running {
-  watch: number;
-  reads: ReadSet;
-}
 export interface QueryRefusal {
   resultCacheKey: string;
   message?: string;
@@ -629,13 +529,68 @@ export interface UploadReply {
   status: number;
   body: string;
 }
-export type ScheduleEdit =
-  | { kind: "write"; job: ScheduledJob }
-  | { kind: "cancel"; jobId: string; local: boolean };
-export type JobOutcome =
-  | { kind: "committed" }
-  | { kind: "completed" }
-  | { kind: "failed"; error: string };
+export type CallKind = "query" | "mutation" | "action";
+export interface Replay {
+  mutationId: string;
+  owner: string;
+}
+export interface PushCall {
+  mutationId: string;
+  function: string;
+  seed: string;
+}
+export interface Pin {
+  key: string;
+  end: string;
+}
+export interface Pins {
+  ends: Pin[];
+  starts: Pin[];
+}
+export interface CallRequest {
+  kind: CallKind;
+  name: string;
+  args: Uint8Array;
+  stand: Stand;
+  internal?: boolean;
+  replay?: Replay;
+  push?: PushCall;
+  job?: string;
+  pins?: Pins;
+}
+export interface PagedRead {
+  key: string;
+  continueCursor: string;
+  isDone: boolean;
+  pinned: boolean;
+  fields: string[];
+  scope: string;
+}
+export interface ReadReport {
+  set: ReadSet;
+  pages: PagedRead[];
+  anchors: string[];
+  waiting: boolean;
+  foreign: boolean;
+  misses: string[];
+}
+export interface Header {
+  name: string;
+  value: string;
+}
+export interface FetchRequest {
+  url: string;
+  method: string;
+  headers: Header[];
+  body?: Uint8Array;
+}
+export interface FetchReply {
+  status: number;
+  statusText: string;
+  headers: Header[];
+  body: Uint8Array;
+  url: string;
+}
 export type CoreInput =
   | { kind: "start"; call: number; options: RemoteOptions }
   | { kind: "stop"; call: number }
@@ -646,20 +601,19 @@ export type CoreInput =
   | { kind: "pull"; call: number; localProgress: boolean }
   | { kind: "identity"; call: number }
   | { kind: "scope"; call: number; scope: Scope }
-  | { kind: "watch"; watch: number; provider: number }
+  | { kind: "watch"; watch: number; provider: number; request: CallRequest }
   | { kind: "unwatch"; watch: number }
   | { kind: "rerun"; watches: number[] }
-  | { kind: "ran"; watch: number; run: number; reads: ReadSet; answered: boolean }
-  | { kind: "commit"; call: number; change: WatchChange; running: Running[] }
-  | { kind: "call"; call: number; exclusive: boolean; stand: Stand }
-  | { kind: "done"; call: number }
+  | { kind: "ran"; watch: number; run: number; answered: boolean }
+  | { kind: "pins"; watch: number; pins: Pins }
+  | { kind: "commit"; call: number; change: WatchChange }
+  | { kind: "call"; call: number; request: CallRequest }
   | { kind: "abandon"; call: number }
+  | { kind: "install"; call: number; pack: Uint8Array; schemaHash: string; moduleGraphHash: string }
+  | { kind: "fetched"; op: number; reply?: FetchReply; failure?: string }
   | { kind: "auth"; provider: number; source: boolean; replaces?: number; hosted: boolean }
   | { kind: "retire"; provider: number }
   | { kind: "jobs"; local: boolean }
-  | { kind: "scheduled" }
-  | { kind: "schedule"; call: number; edit: ScheduleEdit }
-  | { kind: "finished"; job: string; outcome: JobOutcome }
   | { kind: "url"; call: number }
   | { kind: "stage"; call: number; url?: string }
   | { kind: "write"; call: number; op: number; input: FileStoreInput }
@@ -681,7 +635,9 @@ export type CoreAnswer =
   | { kind: "fenced"; fence: string }
   | { kind: "canceled"; canceled: boolean }
   | { kind: "committed"; at: number }
-  | { kind: "granted"; moves: number; identity?: ConvexValue }
+  | { kind: "returned"; value: Uint8Array }
+  | { kind: "threw"; failure: string }
+  | { kind: "rejected"; mutationId: string; error?: string; data?: ConvexValue }
   | { kind: "left" }
   | { kind: "url"; url: string }
   | { kind: "transfer"; transfer?: Transfer }
@@ -699,9 +655,9 @@ export type CoreEffect =
   | { kind: "download"; op: number; url: string; chunk: number }
   | { kind: "identity"; provider: number; authenticated: boolean }
   | { kind: "moved"; key: string }
-  | { kind: "rerun"; watch: number; run: number }
+  | { kind: "evaluated"; watch: number; run: number; answer: CoreAnswer; reads: ReadReport }
   | { kind: "publish"; watch: number; run: number; at: number }
-  | { kind: "job"; job: ScheduledJob; partition: string }
+  | { kind: "fetch"; op: number; request: FetchRequest }
   | { kind: "backoff" }
   | { kind: "synced" }
   | { kind: "notify"; op: number; tick: Tick }
@@ -796,6 +752,27 @@ function writeBound(out: Writer, value: Bound): void {
       }
       out.bool(value.upperInclusive === true);
       return;
+  }
+}
+function readBound(input: Reader): Bound {
+  switch (input.tag(2)) {
+    case 0: {
+      const $value = readScalar(input);
+      const result: Extract<Bound, { kind: "eq" }> = { kind: "eq", value: $value };
+      return result;
+    }
+    default: {
+      const $lower = input.bool() ? readScalar(input) : undefined;
+      const $lowerInclusive = input.bool();
+      const $upper = input.bool() ? readScalar(input) : undefined;
+      const $upperInclusive = input.bool();
+      const result: Extract<Bound, { kind: "range" }> = { kind: "range" };
+      if ($lower !== undefined) result.lower = $lower;
+      if ($upper !== undefined) result.upper = $upper;
+      if ($lowerInclusive) result.lowerInclusive = true;
+      if ($upperInclusive) result.upperInclusive = true;
+      return result;
+    }
   }
 }
 function writeOrder(out: Writer, value: Order): void {
@@ -1110,41 +1087,12 @@ function readIdMapping(input: Reader): IdMapping {
   if ($convexId !== undefined) result.convexId = $convexId;
   return result;
 }
-function writeFunctionKind(out: Writer, value: FunctionKind): void {
-  switch (value) {
-    case "mutation":
-      out.u32(0);
-      return;
-    case "action":
-      out.u32(1);
-      return;
-  }
-}
 function readFunctionKind(input: Reader): FunctionKind {
   switch (input.tag(2)) {
     case 0:
       return "mutation";
     default:
       return "action";
-  }
-}
-function writeScheduledState(out: Writer, value: ScheduledState): void {
-  switch (value) {
-    case "pending":
-      out.u32(0);
-      return;
-    case "running":
-      out.u32(1);
-      return;
-    case "complete":
-      out.u32(2);
-      return;
-    case "canceled":
-      out.u32(3);
-      return;
-    case "failed":
-      out.u32(4);
-      return;
   }
 }
 function readScheduledState(input: Reader): ScheduledState {
@@ -1159,21 +1107,6 @@ function readScheduledState(input: Reader): ScheduledState {
       return "canceled";
     default:
       return "failed";
-  }
-}
-function writeScheduledJob(out: Writer, value: ScheduledJob): void {
-  out.str(value.jobId);
-  writeFunctionKind(out, value.kind);
-  out.str(value.name);
-  out.value(value.args);
-  out.i64(value.dueTime);
-  writeScheduledState(out, value.state);
-  out.i64(value.createdTime);
-  out.i64(value.updatedTime);
-  if (value.error === undefined || value.error === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.error);
   }
 }
 function readScheduledJob(input: Reader): ScheduledJob {
@@ -1214,215 +1147,6 @@ function writeWalk(out: Writer, value: Walk): void {
   }
   out.u32(value.limit);
 }
-function writeJobCompletion(out: Writer, value: JobCompletion): void {
-  out.str(value.jobId);
-  out.i64(value.nowMs);
-}
-function readChangeOp(input: Reader): ChangeOp {
-  switch (input.tag(2)) {
-    case 0:
-      return "write";
-    default:
-      return "delete";
-  }
-}
-function writeRunStart(out: Writer, value: RunStart): void {
-  out.bool(value.device === true);
-  if (value.args === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.args);
-  }
-  if (value.call === undefined || value.call === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeRunCall(out, value.call);
-  }
-  if (value.push === undefined || value.push === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeRunPush(out, value.push);
-  }
-}
-function writeRunCall(out: Writer, value: RunCall): void {
-  out.str(value.mutationId);
-  out.str(value.name);
-  out.str(value.owner);
-}
-function writeRunPush(out: Writer, value: RunPush): void {
-  out.str(value.mutationId);
-  out.str(value.function);
-  out.str(value.seed);
-  out.count(value.idPaths.length);
-  for (const v0 of value.idPaths) {
-    out.str(v0);
-  }
-  out.str(value.schemaHash);
-  out.str(value.moduleGraphHash);
-}
-function readRunStarted(input: Reader): RunStarted {
-  const $time = input.f64();
-  const $receipt = input.bool() ? readMutationRecord(input) : undefined;
-  const result: RunStarted = { time: $time };
-  if ($receipt !== undefined) result.receipt = $receipt;
-  return result;
-}
-function readRunRow(input: Reader): RunRow {
-  const $row = readRow(input);
-  const $size = input.u32();
-  const result: RunRow = { row: $row, size: $size };
-  return result;
-}
-function writeRunWrite(out: Writer, value: RunWrite): void {
-  switch (value.kind) {
-    case "insert":
-      out.u32(0);
-      out.str(value.table);
-      out.str(value.id);
-      out.bool(value.root === true);
-      return;
-    case "patch":
-      out.u32(1);
-      out.str(value.table);
-      out.str(value.id);
-      out.count(value.unset.length);
-      for (const v0 of value.unset) {
-        out.str(v0);
-      }
-      if (value.time === undefined || value.time === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.f64(value.time);
-      }
-      out.bool(value.root === true);
-      return;
-    case "replace":
-      out.u32(2);
-      out.str(value.table);
-      out.str(value.id);
-      if (value.time === undefined || value.time === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.f64(value.time);
-      }
-      out.bool(value.root === true);
-      return;
-    case "delete":
-      out.u32(3);
-      out.str(value.table);
-      out.str(value.id);
-      out.bool(value.root === true);
-      return;
-    case "alias":
-      out.u32(4);
-      out.str(value.table);
-      out.str(value.id);
-      out.str(value.convexId);
-      return;
-  }
-}
-function writeRunRoom(out: Writer, value: RunRoom): void {
-  out.u32(value.read);
-  out.u32(value.written);
-}
-function readRunWritten(input: Reader): RunWritten {
-  const $read = input.u32();
-  const $written = input.u32();
-  const result: RunWritten = { read: $read, written: $written };
-  return result;
-}
-function writeRunCheckpoint(out: Writer, value: RunCheckpoint): void {
-  out.str(value.operation);
-  out.str(value.table);
-  out.str(value.rowId);
-  if (value.revId === undefined || value.revId === null) out.byte(0);
-  else {
-    out.byte(1);
-    out.str(value.revId);
-  }
-  if (value.revision === undefined) out.byte(0);
-  else {
-    out.byte(1);
-    out.value(value.revision);
-  }
-  out.count(value.idPaths.length);
-  for (const v0 of value.idPaths) {
-    out.str(v0);
-  }
-}
-function writeRunEffects(out: Writer, value: RunEffects): void {
-  out.count(value.schedules.length);
-  for (const v0 of value.schedules) {
-    writeScheduledJob(out, v0);
-  }
-  out.count(value.cancels.length);
-  for (const v0 of value.cancels) {
-    writeJobCompletion(out, v0);
-  }
-  out.count(value.fileDeletes.length);
-  for (const v0 of value.fileDeletes) {
-    out.str(v0);
-  }
-  if (value.completes === undefined || value.completes === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeJobCompletion(out, value.completes);
-  }
-  out.u32(value.uploads);
-  out.count(value.checkpoints.length);
-  for (const v0 of value.checkpoints) {
-    writeRunCheckpoint(out, v0);
-  }
-}
-function writeRunFinish(out: Writer, value: RunFinish): void {
-  switch (value.kind) {
-    case "returned":
-      out.u32(0);
-      if (value.result === undefined) out.byte(0);
-      else {
-        out.byte(1);
-        out.value(value.result);
-      }
-      out.bool(value.commitTs === true);
-      writeRunEffects(out, value.effects);
-      out.bool(value.changes === true);
-      return;
-    case "threw":
-      out.u32(1);
-      if (value.error === undefined || value.error === null) out.byte(0);
-      else {
-        out.byte(1);
-        out.str(value.error);
-      }
-      return;
-  }
-}
-function readRunChange(input: Reader): RunChange {
-  const $op = readChangeOp(input);
-  const $table = input.str();
-  const $id = input.str();
-  const $row = input.bool() ? input.value() : undefined;
-  const $fields = input.bool() ? input.list(() => input.str()) : undefined;
-  const result: RunChange = { op: $op, table: $table, id: $id };
-  if ($row !== undefined) result.row = $row;
-  if ($fields !== undefined) result.fields = $fields;
-  return result;
-}
-function readRunFinished(input: Reader): RunFinished {
-  const $commitSeq = input.i64();
-  const $commitTs = input.bool() ? input.bigint() : undefined;
-  const $changes = input.list(() => readRunChange(input));
-  const $changedTables = input.list(() => input.str());
-  const $maintenance = input.u32();
-  const result: RunFinished = {
-    commitSeq: $commitSeq,
-    changes: $changes,
-    changedTables: $changedTables,
-    maintenance: $maintenance,
-  };
-  if ($commitTs !== undefined) result.commitTs = $commitTs;
-  return result;
-}
 function readPage(input: Reader): Page {
   const $shape = input.u32();
   const $records = input.bytes();
@@ -1430,12 +1154,6 @@ function readPage(input: Reader): Page {
   const $versions = input.map(() => input.i64());
   const result: Page = { shape: $shape, records: $records, versions: $versions };
   if ($next !== undefined) result.next = $next;
-  return result;
-}
-function readRow(input: Reader): Row {
-  const $shape = input.u32();
-  const $records = input.bytes();
-  const result: Row = { shape: $shape, records: $records };
   return result;
 }
 function readSearchRanked(input: Reader): SearchRanked {
@@ -1631,6 +1349,10 @@ function writeRead(out: Writer, value: Read): void {
     case "jobs":
       out.u32(22);
       writeWalk(out, value.walk);
+      return;
+    case "functions":
+      out.u32(23);
+
       return;
   }
 }
@@ -1975,30 +1697,6 @@ function readQueuePolicyState(input: Reader): QueuePolicyState {
   if ($cursor !== undefined) result.cursor = $cursor;
   return result;
 }
-function readMutationStatus(input: Reader): MutationStatus {
-  switch (input.tag(4)) {
-    case 0:
-      return "accepted";
-    case 1:
-      return "committed";
-    case 2:
-      return "failed";
-    default:
-      return "rejected";
-  }
-}
-function readMutationRecord(input: Reader): MutationRecord {
-  const $data = input.bool() ? input.value() : undefined;
-  const $error = input.bool() ? input.str() : undefined;
-  const $mutationId = input.str();
-  const $result = input.bool() ? input.value() : undefined;
-  const $status = readMutationStatus(input);
-  const result: MutationRecord = { mutationId: $mutationId, status: $status };
-  if ($data !== undefined) result.data = $data;
-  if ($error !== undefined) result.error = $error;
-  if ($result !== undefined) result.result = $result;
-  return result;
-}
 function readResultRow(input: Reader): ResultRow {
   const $path = input.str();
   const $table = input.str();
@@ -2190,83 +1888,64 @@ function writeScope(out: Writer, value: Scope): void {
     writeSubscription(out, v0);
   }
 }
-function writeReadEnd(out: Writer, value: ReadEnd): void {
-  out.count(value.key.length);
-  for (const v0 of value.key) {
-    writeScalar(out, v0);
-  }
-  out.bool(value.after);
+function readReadEnd(input: Reader): ReadEnd {
+  const $key = input.list(() => readScalar(input));
+  const $after = input.bool();
+  const result: ReadEnd = { key: $key, after: $after };
+  return result;
 }
-function writeReadMatch(out: Writer, value: ReadMatch): void {
-  out.count(value.fields.length);
-  for (const v0 of value.fields) {
-    out.str(v0);
-  }
-  out.count(value.bounds.length);
-  for (const v0 of value.bounds) {
-    writeBound(out, v0);
-  }
+function readReadMatch(input: Reader): ReadMatch {
+  const $fields = input.list(() => input.str());
+  const $bounds = input.list(() => readBound(input));
+  const result: ReadMatch = { fields: $fields, bounds: $bounds };
+  return result;
 }
-function writeReadDocs(out: Writer, value: ReadDocs): void {
-  out.str(value.table);
-  out.count(value.ids.length);
-  for (const v0 of value.ids) {
-    out.str(v0);
-  }
+function readReadDocs(input: Reader): ReadDocs {
+  const $table = input.str();
+  const $ids = input.list(() => input.str());
+  const result: ReadDocs = { table: $table, ids: $ids };
+  return result;
 }
-function writeReadFields(out: Writer, value: ReadFields): void {
-  out.str(value.table);
-  out.count(value.fields.length);
-  for (const v0 of value.fields) {
-    out.str(v0);
-  }
+function readReadFields(input: Reader): ReadFields {
+  const $table = input.str();
+  const $fields = input.list(() => input.str());
+  const result: ReadFields = { table: $table, fields: $fields };
+  return result;
 }
-function writeReadPoint(out: Writer, value: ReadPoint): void {
-  out.str(value.table);
-  out.str(value.field);
-  writeScalar(out, value.value);
-  writeReadMatch(out, value.match);
+function readReadPoint(input: Reader): ReadPoint {
+  const $table = input.str();
+  const $field = input.str();
+  const $value = readScalar(input);
+  const $match = readReadMatch(input);
+  const result: ReadPoint = { table: $table, field: $field, value: $value, match: $match };
+  return result;
 }
-function writeReadWindow(out: Writer, value: ReadWindow): void {
-  out.str(value.table);
-  out.str(value.index);
-  out.count(value.fields.length);
-  for (const v0 of value.fields) {
-    out.str(v0);
-  }
-  if (value.lower === undefined || value.lower === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeReadEnd(out, value.lower);
-  }
-  if (value.upper === undefined || value.upper === null) out.byte(0);
-  else {
-    out.byte(1);
-    writeReadEnd(out, value.upper);
-  }
-  writeReadMatch(out, value.match);
+function readReadWindow(input: Reader): ReadWindow {
+  const $table = input.str();
+  const $index = input.str();
+  const $fields = input.list(() => input.str());
+  const $lower = input.bool() ? readReadEnd(input) : undefined;
+  const $upper = input.bool() ? readReadEnd(input) : undefined;
+  const $match = readReadMatch(input);
+  const result: ReadWindow = { table: $table, index: $index, fields: $fields, match: $match };
+  if ($lower !== undefined) result.lower = $lower;
+  if ($upper !== undefined) result.upper = $upper;
+  return result;
 }
-function writeReadSet(out: Writer, value: ReadSet): void {
-  out.count(value.whole.length);
-  for (const v0 of value.whole) {
-    out.str(v0);
-  }
-  out.count(value.docs.length);
-  for (const v0 of value.docs) {
-    writeReadDocs(out, v0);
-  }
-  out.count(value.disclosed.length);
-  for (const v0 of value.disclosed) {
-    writeReadFields(out, v0);
-  }
-  out.count(value.points.length);
-  for (const v0 of value.points) {
-    writeReadPoint(out, v0);
-  }
-  out.count(value.windows.length);
-  for (const v0 of value.windows) {
-    writeReadWindow(out, v0);
-  }
+function readReadSet(input: Reader): ReadSet {
+  const $whole = input.list(() => input.str());
+  const $docs = input.list(() => readReadDocs(input));
+  const $disclosed = input.list(() => readReadFields(input));
+  const $points = input.list(() => readReadPoint(input));
+  const $windows = input.list(() => readReadWindow(input));
+  const result: ReadSet = {
+    whole: $whole,
+    docs: $docs,
+    disclosed: $disclosed,
+    points: $points,
+    windows: $windows,
+  };
+  return result;
 }
 function writeWatchedDoc(out: Writer, value: WatchedDoc): void {
   out.str(value.table);
@@ -2294,10 +1973,6 @@ function writeWatchChange(out: Writer, value: WatchChange): void {
   for (const v0 of value.rows) {
     writeWatchedDoc(out, v0);
   }
-}
-function writeRunning(out: Writer, value: Running): void {
-  out.u32(value.watch);
-  writeReadSet(out, value.reads);
 }
 function readQueryRefusal(input: Reader): QueryRefusal {
   const $resultCacheKey = input.str();
@@ -2494,34 +2169,131 @@ function writeUploadReply(out: Writer, value: UploadReply): void {
   out.u32(value.status);
   out.str(value.body);
 }
-function writeScheduleEdit(out: Writer, value: ScheduleEdit): void {
-  switch (value.kind) {
-    case "write":
+function writeCallKind(out: Writer, value: CallKind): void {
+  switch (value) {
+    case "query":
       out.u32(0);
-      writeScheduledJob(out, value.job);
       return;
-    case "cancel":
+    case "mutation":
       out.u32(1);
-      out.str(value.jobId);
-      out.bool(value.local);
+      return;
+    case "action":
+      out.u32(2);
       return;
   }
 }
-function writeJobOutcome(out: Writer, value: JobOutcome): void {
-  switch (value.kind) {
-    case "committed":
-      out.u32(0);
-
-      return;
-    case "completed":
-      out.u32(1);
-
-      return;
-    case "failed":
-      out.u32(2);
-      out.str(value.error);
-      return;
+function writeReplay(out: Writer, value: Replay): void {
+  out.str(value.mutationId);
+  out.str(value.owner);
+}
+function writePushCall(out: Writer, value: PushCall): void {
+  out.str(value.mutationId);
+  out.str(value.function);
+  out.str(value.seed);
+}
+function writePin(out: Writer, value: Pin): void {
+  out.str(value.key);
+  out.str(value.end);
+}
+function writePins(out: Writer, value: Pins): void {
+  out.count(value.ends.length);
+  for (const v0 of value.ends) {
+    writePin(out, v0);
   }
+  out.count(value.starts.length);
+  for (const v0 of value.starts) {
+    writePin(out, v0);
+  }
+}
+function writeCallRequest(out: Writer, value: CallRequest): void {
+  writeCallKind(out, value.kind);
+  out.str(value.name);
+  out.bytes(value.args);
+  writeStand(out, value.stand);
+  out.bool(value.internal === true);
+  if (value.replay === undefined || value.replay === null) out.byte(0);
+  else {
+    out.byte(1);
+    writeReplay(out, value.replay);
+  }
+  if (value.push === undefined || value.push === null) out.byte(0);
+  else {
+    out.byte(1);
+    writePushCall(out, value.push);
+  }
+  if (value.job === undefined || value.job === null) out.byte(0);
+  else {
+    out.byte(1);
+    out.str(value.job);
+  }
+  if (value.pins === undefined || value.pins === null) out.byte(0);
+  else {
+    out.byte(1);
+    writePins(out, value.pins);
+  }
+}
+function readPagedRead(input: Reader): PagedRead {
+  const $key = input.str();
+  const $continueCursor = input.str();
+  const $isDone = input.bool();
+  const $pinned = input.bool();
+  const $fields = input.list(() => input.str());
+  const $scope = input.str();
+  const result: PagedRead = {
+    key: $key,
+    continueCursor: $continueCursor,
+    isDone: $isDone,
+    pinned: $pinned,
+    fields: $fields,
+    scope: $scope,
+  };
+  return result;
+}
+function readReadReport(input: Reader): ReadReport {
+  const $set = readReadSet(input);
+  const $pages = input.list(() => readPagedRead(input));
+  const $anchors = input.list(() => input.str());
+  const $waiting = input.bool();
+  const $foreign = input.bool();
+  const $misses = input.list(() => input.str());
+  const result: ReadReport = {
+    set: $set,
+    pages: $pages,
+    anchors: $anchors,
+    waiting: $waiting,
+    foreign: $foreign,
+    misses: $misses,
+  };
+  return result;
+}
+function writeHeader(out: Writer, value: Header): void {
+  out.str(value.name);
+  out.str(value.value);
+}
+function readHeader(input: Reader): Header {
+  const $name = input.str();
+  const $value = input.str();
+  const result: Header = { name: $name, value: $value };
+  return result;
+}
+function readFetchRequest(input: Reader): FetchRequest {
+  const $url = input.str();
+  const $method = input.str();
+  const $headers = input.list(() => readHeader(input));
+  const $body = input.bool() ? input.bytes() : undefined;
+  const result: FetchRequest = { url: $url, method: $method, headers: $headers };
+  if ($body !== undefined) result.body = $body;
+  return result;
+}
+function writeFetchReply(out: Writer, value: FetchReply): void {
+  out.u32(value.status);
+  out.str(value.statusText);
+  out.count(value.headers.length);
+  for (const v0 of value.headers) {
+    writeHeader(out, v0);
+  }
+  out.bytes(value.body);
+  out.str(value.url);
 }
 function writeCoreInput(out: Writer, value: CoreInput): void {
   switch (value.kind) {
@@ -2573,6 +2345,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(9);
       out.u32(value.watch);
       out.u32(value.provider);
+      writeCallRequest(out, value.request);
       return;
     case "unwatch":
       out.u32(10);
@@ -2589,34 +2362,50 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(12);
       out.u32(value.watch);
       out.u32(value.run);
-      writeReadSet(out, value.reads);
       out.bool(value.answered);
       return;
-    case "commit":
+    case "pins":
       out.u32(13);
-      out.u32(value.call);
-      writeWatchChange(out, value.change);
-      out.count(value.running.length);
-      for (const v0 of value.running) {
-        writeRunning(out, v0);
-      }
+      out.u32(value.watch);
+      writePins(out, value.pins);
       return;
-    case "call":
+    case "commit":
       out.u32(14);
       out.u32(value.call);
-      out.bool(value.exclusive);
-      writeStand(out, value.stand);
+      writeWatchChange(out, value.change);
       return;
-    case "done":
+    case "call":
       out.u32(15);
       out.u32(value.call);
+      writeCallRequest(out, value.request);
       return;
     case "abandon":
       out.u32(16);
       out.u32(value.call);
       return;
-    case "auth":
+    case "install":
       out.u32(17);
+      out.u32(value.call);
+      out.bytes(value.pack);
+      out.str(value.schemaHash);
+      out.str(value.moduleGraphHash);
+      return;
+    case "fetched":
+      out.u32(18);
+      out.u32(value.op);
+      if (value.reply === undefined || value.reply === null) out.byte(0);
+      else {
+        out.byte(1);
+        writeFetchReply(out, value.reply);
+      }
+      if (value.failure === undefined || value.failure === null) out.byte(0);
+      else {
+        out.byte(1);
+        out.str(value.failure);
+      }
+      return;
+    case "auth":
+      out.u32(19);
       out.u32(value.provider);
       out.bool(value.source);
       if (value.replaces === undefined || value.replaces === null) out.byte(0);
@@ -2627,33 +2416,19 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.bool(value.hosted);
       return;
     case "retire":
-      out.u32(18);
+      out.u32(20);
       out.u32(value.provider);
       return;
     case "jobs":
-      out.u32(19);
+      out.u32(21);
       out.bool(value.local);
       return;
-    case "scheduled":
-      out.u32(20);
-
-      return;
-    case "schedule":
-      out.u32(21);
-      out.u32(value.call);
-      writeScheduleEdit(out, value.edit);
-      return;
-    case "finished":
-      out.u32(22);
-      out.str(value.job);
-      writeJobOutcome(out, value.outcome);
-      return;
     case "url":
-      out.u32(23);
+      out.u32(22);
       out.u32(value.call);
       return;
     case "stage":
-      out.u32(24);
+      out.u32(23);
       out.u32(value.call);
       if (value.url === undefined || value.url === null) out.byte(0);
       else {
@@ -2662,27 +2437,27 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "write":
-      out.u32(25);
+      out.u32(24);
       out.u32(value.call);
       out.u32(value.op);
       writeFileStoreInput(out, value.input);
       return;
     case "open":
-      out.u32(26);
+      out.u32(25);
       out.u32(value.call);
       out.str(value.sha256);
       return;
     case "delete":
-      out.u32(27);
+      out.u32(26);
       out.u32(value.call);
       out.str(value.storageId);
       return;
     case "release":
-      out.u32(28);
+      out.u32(27);
       out.u32(value.op);
       return;
     case "connected":
-      out.u32(29);
+      out.u32(28);
       out.u32(value.socket);
       if (value.failure === undefined || value.failure === null) out.byte(0);
       else {
@@ -2691,17 +2466,17 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "frame":
-      out.u32(30);
+      out.u32(29);
       out.u32(value.socket);
       out.str(value.text);
       return;
     case "closed":
-      out.u32(31);
+      out.u32(30);
       out.u32(value.socket);
       out.str(value.reason);
       return;
     case "token":
-      out.u32(32);
+      out.u32(31);
       out.u32(value.op);
       if (value.token === undefined || value.token === null) out.byte(0);
       else {
@@ -2715,7 +2490,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "uploaded":
-      out.u32(33);
+      out.u32(32);
       out.u32(value.op);
       if (value.reply === undefined || value.reply === null) out.byte(0);
       else {
@@ -2729,7 +2504,7 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "downloaded":
-      out.u32(34);
+      out.u32(33);
       out.u32(value.op);
       if (value.status === undefined || value.status === null) out.byte(0);
       else {
@@ -2743,21 +2518,21 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       }
       return;
     case "notified":
-      out.u32(35);
+      out.u32(34);
       out.u32(value.op);
       return;
     case "network":
-      out.u32(36);
+      out.u32(35);
       out.bool(value.online);
       return;
     case "retry":
-      out.u32(37);
+      out.u32(36);
 
       return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
-  switch (input.tag(12)) {
+  switch (input.tag(14)) {
     case 0: {
       const result: Extract<CoreAnswer, { kind: "done" }> = { kind: "done" };
       return result;
@@ -2786,33 +2561,48 @@ function readCoreAnswer(input: Reader): CoreAnswer {
       return result;
     }
     case 5: {
-      const $moves = input.u32();
-      const $identity = input.bool() ? input.value() : undefined;
-      const result: Extract<CoreAnswer, { kind: "granted" }> = { kind: "granted", moves: $moves };
-      if ($identity !== undefined) result.identity = $identity;
+      const $value = input.bytes();
+      const result: Extract<CoreAnswer, { kind: "returned" }> = { kind: "returned", value: $value };
       return result;
     }
     case 6: {
-      const result: Extract<CoreAnswer, { kind: "left" }> = { kind: "left" };
+      const $failure = input.str();
+      const result: Extract<CoreAnswer, { kind: "threw" }> = { kind: "threw", failure: $failure };
       return result;
     }
     case 7: {
+      const $mutationId = input.str();
+      const $error = input.bool() ? input.str() : undefined;
+      const $data = input.bool() ? input.value() : undefined;
+      const result: Extract<CoreAnswer, { kind: "rejected" }> = {
+        kind: "rejected",
+        mutationId: $mutationId,
+      };
+      if ($error !== undefined) result.error = $error;
+      if ($data !== undefined) result.data = $data;
+      return result;
+    }
+    case 8: {
+      const result: Extract<CoreAnswer, { kind: "left" }> = { kind: "left" };
+      return result;
+    }
+    case 9: {
       const $url = input.str();
       const result: Extract<CoreAnswer, { kind: "url" }> = { kind: "url", url: $url };
       return result;
     }
-    case 8: {
+    case 10: {
       const $transfer = input.bool() ? readTransfer(input) : undefined;
       const result: Extract<CoreAnswer, { kind: "transfer" }> = { kind: "transfer" };
       if ($transfer !== undefined) result.transfer = $transfer;
       return result;
     }
-    case 9: {
+    case 11: {
       const $file = readFileMetadata(input);
       const result: Extract<CoreAnswer, { kind: "written" }> = { kind: "written", file: $file };
       return result;
     }
-    case 10: {
+    case 12: {
       const $identity = readRemoteIdentity(input);
       const result: Extract<CoreAnswer, { kind: "identity" }> = {
         kind: "identity",
@@ -2922,10 +2712,14 @@ function readCoreEffect(input: Reader): CoreEffect {
     case 10: {
       const $watch = input.u32();
       const $run = input.u32();
-      const result: Extract<CoreEffect, { kind: "rerun" }> = {
-        kind: "rerun",
+      const $answer = readCoreAnswer(input);
+      const $reads = readReadReport(input);
+      const result: Extract<CoreEffect, { kind: "evaluated" }> = {
+        kind: "evaluated",
         watch: $watch,
         run: $run,
+        answer: $answer,
+        reads: $reads,
       };
       return result;
     }
@@ -2942,12 +2736,12 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 12: {
-      const $job = readScheduledJob(input);
-      const $partition = input.str();
-      const result: Extract<CoreEffect, { kind: "job" }> = {
-        kind: "job",
-        job: $job,
-        partition: $partition,
+      const $op = input.u32();
+      const $request = readFetchRequest(input);
+      const result: Extract<CoreEffect, { kind: "fetch" }> = {
+        kind: "fetch",
+        op: $op,
+        request: $request,
       };
       return result;
     }
@@ -3092,39 +2886,12 @@ function requestRead(out: Writer, reads: readonly Read[]): void {
     writeRead(out, v0);
   }
 }
-function requestRunStart(out: Writer, start: RunStart): void {
-  out.u32(21);
-  writeRunStart(out, start);
-}
-function requestRunRead(out: Writer, table: string, id: string, tracked?: boolean): void {
-  out.u32(22);
-  out.str(table);
-  out.str(id);
-  out.bool(tracked === true);
-}
-function requestRunWrite(out: Writer, write: RunWrite, room: RunRoom, value: Uint8Array): void {
-  out.u32(23);
-  writeRunWrite(out, write);
-  writeRunRoom(out, room);
-  out.count(value.length);
-}
-function requestRunMark(out: Writer): void {
-  out.u32(24);
-}
-function requestRunRewind(out: Writer, mark: number): void {
-  out.u32(25);
-  out.u32(mark);
-}
-function requestRunFinish(out: Writer, finish: RunFinish): void {
-  out.u32(26);
-  writeRunFinish(out, finish);
-}
 function requestResultRead(out: Writer, key: string): void {
-  out.u32(27);
+  out.u32(21);
   out.str(key);
 }
 function requestResultSince(out: Writer, key: string, known?: Uint8Array): void {
-  out.u32(28);
+  out.u32(22);
   out.str(key);
   if (known === undefined || known === null) out.byte(0);
   else {
@@ -3133,43 +2900,43 @@ function requestResultSince(out: Writer, key: string, known?: Uint8Array): void 
   }
 }
 function requestResultDelete(out: Writer, key: string): void {
-  out.u32(29);
+  out.u32(23);
   out.str(key);
 }
 function requestIdWrite(out: Writer, mapping: IdMapping): void {
-  out.u32(30);
+  out.u32(24);
   writeIdMapping(out, mapping);
 }
 function requestIdRead(out: Writer, table: string, localId: string): void {
-  out.u32(31);
+  out.u32(25);
   out.str(table);
   out.str(localId);
 }
 function requestIdPending(out: Writer, table: string, localId: string): void {
-  out.u32(32);
+  out.u32(26);
   out.str(table);
   out.str(localId);
 }
 function requestIdHostedRead(out: Writer, table: string, convexId: string): void {
-  out.u32(33);
+  out.u32(27);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedPeek(out: Writer, table: string, convexId: string): void {
-  out.u32(34);
+  out.u32(28);
   out.str(table);
   out.str(convexId);
 }
 function requestIdHostedAny(out: Writer, table: string): void {
-  out.u32(35);
+  out.u32(29);
   out.str(table);
 }
 function requestIdHostedLength(out: Writer, table: string): void {
-  out.u32(36);
+  out.u32(30);
   out.str(table);
 }
 function requestIdList(out: Writer, table: string, after: string | undefined, limit: number): void {
-  out.u32(37);
+  out.u32(31);
   out.str(table);
   if (after === undefined || after === null) out.byte(0);
   else {
@@ -3179,21 +2946,21 @@ function requestIdList(out: Writer, table: string, after: string | undefined, li
   out.u32(limit);
 }
 function requestTransferChunk(out: Writer, op: number, index: number): void {
-  out.u32(38);
+  out.u32(32);
   out.u32(op);
   out.u32(index);
 }
 function requestTransferAppend(out: Writer, op: number, piece: Uint8Array): void {
-  out.u32(39);
+  out.u32(33);
   out.u32(op);
   out.count(piece.length);
 }
 function requestCoreGive(out: Writer, inputs: Uint8Array): void {
-  out.u32(40);
+  out.u32(34);
   out.count(inputs.length);
 }
 function requestCoreNext(out: Writer): void {
-  out.u32(41);
+  out.u32(35);
 }
 
 export interface NativeClock {
@@ -3376,53 +3143,6 @@ class MutationCalls implements NativeMutation {
   }
 }
 
-export interface NativeRun {
-  start(start: RunStart): Promise<RunStarted>;
-  read(table: string, id: string, tracked?: boolean): RunRow | null;
-  write(write: RunWrite, room: RunRoom, value: Uint8Array): RunWritten;
-  mark(): number;
-  rewind(mark: number): void;
-  finish(finish: RunFinish): RunFinished;
-}
-
-class RunCalls implements NativeRun {
-  constructor(private readonly transport: Transport) {}
-  async start(start: RunStart): Promise<RunStarted> {
-    const out = new Writer();
-    requestRunStart(out, start);
-    return Reader.reply(await this.transport.call(out.finish()), (input) => readRunStarted(input));
-  }
-  read(table: string, id: string, tracked?: boolean): RunRow | null {
-    const out = new Writer();
-    requestRunRead(out, table, id, tracked);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) =>
-      input.bool() ? readRunRow(input) : null,
-    );
-  }
-  write(write: RunWrite, room: RunRoom, value: Uint8Array): RunWritten {
-    const out = new Writer();
-    requestRunWrite(out, write, room, value);
-    return Reader.reply(this.transport.callSync(out.finish(), value), (input) =>
-      readRunWritten(input),
-    );
-  }
-  mark(): number {
-    const out = new Writer();
-    requestRunMark(out);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) => input.u32());
-  }
-  rewind(mark: number): void {
-    const out = new Writer();
-    requestRunRewind(out, mark);
-    return Reader.reply(this.transport.callSync(out.finish()), () => undefined);
-  }
-  finish(finish: RunFinish): RunFinished {
-    const out = new Writer();
-    requestRunFinish(out, finish);
-    return Reader.reply(this.transport.callSync(out.finish()), (input) => readRunFinished(input));
-  }
-}
-
 export interface NativeResult {
   read(key: string): Promise<ResultEntry | null>;
   since(key: string, known?: Uint8Array): Promise<ResultSince | null>;
@@ -3570,7 +3290,6 @@ export interface NativeBinding {
   migration(): NativeMigration;
   origin(): NativeOrigin;
   mutation(): NativeMutation;
-  run(): NativeRun;
   result(): NativeResult;
   id(): NativeId;
   transfer(): NativeTransfer;
@@ -3612,9 +3331,6 @@ export class CallBinding implements NativeBinding {
   }
   mutation(): NativeMutation {
     return new MutationCalls(this.transport);
-  }
-  run(): NativeRun {
-    return new RunCalls(this.transport);
   }
   result(): NativeResult {
     return new ResultCalls(this.transport);

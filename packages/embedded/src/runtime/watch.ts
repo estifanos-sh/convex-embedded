@@ -1,4 +1,3 @@
-import type { UserIdentity } from "convex/server";
 import { Value } from "./value";
 import { randomId } from "../lib/random";
 import { record } from "../lib/record";
@@ -21,7 +20,10 @@ import { fieldValue } from "../schema/field";
 import { connectionError, type EmbeddedReplicationConnectionState } from "./connection";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, Stop } from "./core";
-import type { Queries, RunOptions } from "./execute";
+import { Functions } from "./described";
+import type { RunOptions } from "./runner";
+import type { Answers } from "./answers";
+import type { CallRequest, CoreAnswer, ReadReport } from "../storage/call";
 import type { FunctionReference } from "./functions";
 import { Reads } from "./reads";
 import { Scope } from "./scope";
@@ -161,8 +163,6 @@ export class Watch {
   readonly changes = new Signal<Commit>({ change: new Change(), source: "local" });
   private readonly watchers = new Map<string, Watcher>();
   private readonly byId = new Map<number, Watcher>();
-  /** The watchers with a run out, by what it has read so far. */
-  private readonly running = new Map<Watcher, Reads>();
   /** Watchers whose `remoteScope` held when last asked; a forced refresh asks every watcher again. */
   private readonly scoped = new Set<Watcher>();
   /** Scoped watchers with no subscription kept, formed again on every publish. */
@@ -193,8 +193,6 @@ export class Watch {
   private readonly run = randomId("watch");
   /** The commit sequence the core last answered at. */
   private at = 0;
-  /** The last commit reported, answered once every watch it changed has published. */
-  private committing: Promise<number> | undefined;
   private readonly unmoved: () => void;
   /**
    * Whether the device is connected to its deployment, or still starting to be; see `shown`. A
@@ -210,7 +208,12 @@ export class Watch {
 
   constructor(
     private readonly core: Core,
-    private readonly query: Queries,
+    private readonly answers: Answers,
+    private readonly request: (
+      ref: FunctionReference,
+      args: Record<string, unknown>,
+      options: RunOptions,
+    ) => CallRequest,
   ) {
     this.connected = core.remoteEnabled;
     this.unmoved = core.store.watch.moved((tables) => this.moved(tables));
@@ -219,11 +222,6 @@ export class Watch {
   /** Stops hearing of the tables a remote turn changed. */
   close(): void {
     this.unmoved();
-  }
-
-  /** Whether any watcher or change listener would see a commit's rows. */
-  get observed(): boolean {
-    return this.watchers.size > 0 || this.changes.observed;
   }
 
   open(
@@ -254,10 +252,11 @@ export class Watch {
       const opened = watcher;
       watcher.id = this.core.store.watch.open(
         {
-          rerun: (run) => void this.execute(opened, run),
+          evaluated: (run, answer, reads) => void this.evaluated(opened, run, answer, reads),
           publish: (run, at) => this.release(opened, run, at),
         },
-        options.provider,
+        options.provider ?? 0,
+        this.request(ref, detached, options),
       );
       watchers.set(key, watcher);
       this.byId.set(watcher.id, watcher);
@@ -267,7 +266,6 @@ export class Watch {
       if (!watcher.subscribers.size) {
         watchers.delete(key);
         this.byId.delete(watcher.id);
-        this.running.delete(watcher);
         this.core.store.watch.close(watcher.id);
         watcher.reads.lease?.release();
         this.anchor(watcher, watcher.reads, undefined);
@@ -284,33 +282,25 @@ export class Watch {
     };
   }
 
+  /** Reports a change the host made to the store to the core, which runs the watches it reaches. */
   invalidate(change: Change, source: CommitSource = "local"): void {
     if (change.empty) return;
     this.changes.write({ change, source });
     if (this.watchers.size === 0) return;
-    const committing = this.core.store.watch.commit(
-      change.wire(),
-      [...this.running].map(([watcher, reads]) => ({ watch: watcher.id, reads: reads.wire() })),
-    );
-    this.committing = committing;
-    committing.then(
+    void this.core.store.watch.commit(change.wire()).then(
       (at) => {
         this.at = Math.max(this.at, at);
-        if (this.committing === committing) this.committing = undefined;
       },
       () => undefined,
     );
   }
 
   /**
-   * Resolves with the commit sequence as it stands now, once every watch the commits reported so
-   * far reached has published at or after it: a write that resolves after this has already been
-   * answered by every watch it changed, and no answer read before it follows.
+   * The commit sequence now: a write that resolves after this has already been answered by every
+   * watch it changed, and no answer read before it follows.
    */
-  async fresh(): Promise<Committed> {
-    const committing = this.committing;
-    const at = committing === undefined ? this.at : await committing;
-    return { run: this.run, seq: Math.max(this.at, at) };
+  fresh(): Promise<Committed> {
+    return Promise.resolve({ run: this.run, seq: this.at });
   }
 
   /** A remote turn changed rows of these tables: the hosted subscriptions filed under them move. */
@@ -348,9 +338,12 @@ export class Watch {
     this.admissions += 1;
   }
 
-  /** Publishes a change to the listeners of `changes`, without running any watcher for it. */
-  announce(change: Change, source: CommitSource): void {
-    if (!change.empty) this.changes.write({ change, source });
+  /** Tells the core where the watcher pinned its paginated reads: Convex's query journal. */
+  private pins(watcher: Watcher): void {
+    this.core.store.watch.pins(watcher.id, {
+      ends: [...watcher.ends].map(([key, end]) => ({ key, end })),
+      starts: [...this.starts].map(([key, end]) => ({ key, end })),
+    });
   }
 
   /** Asks the core to run these watchers' queries again. */
@@ -363,28 +356,32 @@ export class Watch {
   }
 
   /**
-   * Runs the watcher's query as run `run` of the core's asking, and reports what it read and
-   * whether it holds an answer. The answer is released by the core's `publish` of the run, after
-   * the commits it must not overtake; a run a commit made stale is dropped by the core and runs
-   * again.
+   * The core ran the watcher's query as run `run`: this decides what the run answers, from the
+   * value it returned and the deployment's copy of its page, and ends the run with the core. The
+   * answer is released by the core's `publish` of the run, after the commits it must not overtake;
+   * a run a commit made stale is dropped by the core and runs again.
    */
-  private async execute(watcher: Watcher, run: number): Promise<void> {
+  private async evaluated(
+    watcher: Watcher,
+    run: number,
+    outcome: CoreAnswer,
+    report: ReadReport,
+  ): Promise<void> {
     const { core } = this;
     if (!this.live(watcher)) return;
     watcher.held = undefined;
     await core.trace.span("watch.rerun", { watch: watcher.key }, async () => {
-      const stood = core.store.calls.stood(core.stand(watcher.options.provider));
-      if (!stood.serves) {
+      if (outcome.kind === "left") {
         const loading = watcher.last?.kind !== "value" || watcher.last.value !== undefined;
-        this.ran(watcher, run, new Reads(), loading ? { kind: "loading" } : undefined);
+        this.ran(watcher, run, loading ? { kind: "loading" } : undefined);
         return;
       }
       let reported = false;
       try {
-        reported = await this.evaluate(watcher, run, stood.identity);
+        reported = await this.evaluate(watcher, run, outcome, report);
       } finally {
         // The core settles no commit that reached the watch until its run ends.
-        if (!reported) this.ran(watcher, run, new Reads(), undefined);
+        if (!reported) this.ran(watcher, run, undefined);
       }
     });
   }
@@ -393,25 +390,20 @@ export class Watch {
   private async evaluate(
     watcher: Watcher,
     run: number,
-    identity: UserIdentity | null,
+    outcome: CoreAnswer,
+    report: ReadReport,
   ): Promise<boolean> {
-    const { core, query } = this;
-    const reads = new Reads(core.objects.lease());
-    reads.ends = watcher.ends;
-    reads.starts = this.starts;
-    this.running.set(watcher, reads);
-    if (core.store.remote !== undefined && this.rescope(watcher)) {
-      reads.authority = new ReadAuthority();
-    }
+    const { core } = this;
+    const scoped = core.store.remote !== undefined && this.rescope(watcher);
+    const reads = Reads.from(
+      report,
+      core.objects.lease(),
+      scoped ? new ReadAuthority() : undefined,
+    );
     const admissions = this.admissions;
     let answer: Held | undefined;
     try {
-      const value = await query.run(watcher.ref, watcher.args, {
-        ...watcher.options,
-        auth: identity,
-        tracker: reads,
-        built: watcher.reads.disclosed,
-      });
+      const value = await this.answers.value(outcome, reads.lease);
       if (!this.live(watcher)) return false;
       if (admissions !== this.admissions) this.again([watcher]);
       else {
@@ -454,15 +446,14 @@ export class Watch {
     } finally {
       if (watcher.reads !== reads) reads.lease?.release();
     }
-    this.ran(watcher, run, reads, answer);
+    this.ran(watcher, run, answer);
     return true;
   }
 
-  private ran(watcher: Watcher, run: number, reads: Reads, answer: Held | undefined): void {
-    this.running.delete(watcher);
+  private ran(watcher: Watcher, run: number, answer: Held | undefined): void {
     if (!this.live(watcher)) return;
     if (answer !== undefined) watcher.held = { run, answer };
-    this.core.store.watch.ran(watcher.id, run, reads.wire(), answer !== undefined);
+    this.core.store.watch.ran(watcher.id, run, answer !== undefined);
   }
 
   /** The core released run `run`'s answer, standing at the commit sequence `at`: subscribers see it. */
@@ -539,6 +530,7 @@ export class Watch {
       for (const chained of this.anchored.get(page) ?? []) {
         if (this.watchers.get(chained.key) !== chained) continue;
         this.keep(chained, undefined);
+        this.pins(chained);
         this.again([chained]);
       }
     }
@@ -563,6 +555,7 @@ export class Watch {
       }
       if (watcher.ends.size !== before.size) {
         this.keep(watcher, undefined);
+        this.pins(watcher);
         this.ended(watcher, before);
       }
     }
@@ -654,8 +647,7 @@ export class Watch {
       return watcher.described.descriptor;
     const { core } = this;
     try {
-      const resolved = core.registry.address(watcher.ref, core.scope);
-      const watched = await core.registry.resolve(resolved.scope, resolved.name);
+      const watched = core.functions.require(Functions.address(watcher.ref));
       const idPaths = watched.idPaths(watcher.args);
       const formed =
         watched.placement === "local"
@@ -789,8 +781,7 @@ export class Watch {
     watcher.coveredMemo = standing.covered ? entry.skeletonHash : undefined;
     if (!standing.retained) return { value, cache: false, complete: true };
     try {
-      const resolved = core.registry.address(watcher.ref, core.scope);
-      const watched = await core.registry.resolve(resolved.scope, resolved.name);
+      const watched = core.functions.require(Functions.address(watcher.ref));
       const reconstructed = await retained.reconstruct({
         tables: core.replicated,
         returns: watched.walks.returns,
@@ -908,7 +899,10 @@ export class Watch {
     const before = watcher.ends;
     watcher.ends = ends;
     if (moved && watcher.described !== undefined) this.keep(watcher, undefined);
-    if (moved) this.ended(watcher, before);
+    if (moved) {
+      this.pins(watcher);
+      this.ended(watcher, before);
+    }
   }
 
   /**

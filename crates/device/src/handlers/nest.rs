@@ -1,0 +1,264 @@
+//! A function called from another inside one run: a query or mutation a handler runs through
+//! `ctx.runQuery` and `ctx.runMutation` runs here, in the caller's transaction, between the
+//! port's `nest` and `unnest`, which check its arguments and its result as the core checks a
+//! run's; a mutation that throws rolls back what it wrote.
+
+use script::Kind;
+use value::{Object, Value};
+
+use super::meter::{Meter, METRICS};
+use super::registry::{canonical, component, scope_of, Placement, Scope};
+use super::revision::RESTORE;
+use super::session::{fault, text, typed, unsupported, Session};
+use super::state::Frame;
+
+/// The component function that pages a row's revisions.
+const LIST: &str = "_component/embedded/rev:list";
+
+fn describe(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Query => "query",
+        Kind::Mutation => "mutation",
+        Kind::Action => "action",
+    }
+}
+
+impl Session<'_, '_> {
+    /// Whether the running function may call `name`, a function of `kind` and `placement`, as
+    /// `wanted`.
+    fn admit(
+        &self,
+        name: &str,
+        kind: Kind,
+        placement: Placement,
+        wanted: Kind,
+    ) -> Result<(), String> {
+        if kind != wanted {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &if placement == Placement::Local {
+                    format!(
+                        "{name} is a local {} and cannot be wanted as a {}.",
+                        describe(kind),
+                        describe(wanted)
+                    )
+                } else {
+                    format!("{name} is not a {}", describe(wanted))
+                },
+            ));
+        }
+        let Some(caller) = self.state.top().map(|frame| frame.placement) else {
+            return Ok(());
+        };
+        if caller != placement {
+            let word = |placement| {
+                if placement == Placement::Local {
+                    "local"
+                } else {
+                    "replicated"
+                }
+            };
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!(
+                    "Embedded {} functions cannot call {} function {name}.",
+                    word(caller),
+                    word(placement),
+                ),
+            ));
+        }
+        if wanted == Kind::Mutation
+            && caller == Placement::Replicated
+            && scope_of(name) != Scope::Embedded
+        {
+            return Err(unsupported(
+                "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn nest(&mut self, argument: &Value) -> Result<Value, String> {
+        let name = if let Some(named) = text(argument, "name") {
+            canonical(named).to_owned()
+        } else if let Some(name) = text(argument, "reference").and_then(component) {
+            name
+        } else {
+            return Err(unsupported(
+                "Unsupported component function reference: a nested call names a function by its path or the embedded component's.",
+            ));
+        };
+        let kind = match text(argument, "kind") {
+            Some("mutation") => Kind::Mutation,
+            _ => Kind::Query,
+        };
+        let Some(function) = self.env.registry.get(&name) else {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("not a registered function: {name}"),
+            ));
+        };
+        self.admit(&name, function.kind, function.placement, kind)?;
+        let stale = argument.get("useStaleSnapshot").and_then(Value::as_bool) == Some(true);
+        if stale && !self.state.mutation {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "`useStaleSnapshot` is only supported in mutations, not queries.",
+            ));
+        }
+        let mut args = argument
+            .get("args")
+            .filter(|args| matches!(args, Value::Object(_)))
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Object::new()));
+        if name == LIST {
+            self.lineage(&mut args)?;
+        }
+        if let Some((validator, _)) = &function.args {
+            if let Some(refusal) = validator.refusal(&args, "args") {
+                return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+            }
+        }
+        self.revision_args(&name, &mut args)?;
+        let limits = self.budget(argument)?;
+        let mark = if kind == Kind::Mutation {
+            let mark = self.env.store.run().mark().map_err(typed)?;
+            Some((
+                mark,
+                self.state.meter.mark(),
+                self.state.effects.mark(),
+                self.state
+                    .replay
+                    .as_ref()
+                    .map_or(0, |replay| replay.checkpoints.len()),
+            ))
+        } else {
+            None
+        };
+        let placement = function.placement;
+        let stale = if stale {
+            let narrowed = self.state.meter.stale();
+            let meter = std::mem::replace(&mut self.state.meter, narrowed);
+            let mutation = std::mem::replace(&mut self.state.mutation, false);
+            Some((mutation, meter))
+        } else {
+            None
+        };
+        self.state.frames.push(Frame {
+            scope: scope_of(&name),
+            name: name.clone(),
+            placement,
+            mark,
+            limits,
+            stale,
+        });
+        let mut out = Object::new();
+        if name == RESTORE {
+            out.insert("restore", Value::Boolean(true));
+        }
+        out.insert("name", Value::String(name));
+        out.insert("args", args);
+        Ok(Value::Object(out))
+    }
+
+    /// A page of a row's revisions binds its cursors to the row as every replica names it, since a
+    /// device's cursor is carried to the deployment's run of the same page: the call carries the
+    /// row's lineage id.
+    fn lineage(&self, args: &mut Value) -> Result<(), String> {
+        let Value::Object(fields) = args else {
+            return Ok(());
+        };
+        let Some(Value::Object(place)) = fields.get("where") else {
+            return Ok(());
+        };
+        let (Some(table), Some(row)) = (
+            place.get("table").and_then(Value::as_str),
+            place.get("rowId").and_then(Value::as_str),
+        ) else {
+            return Ok(());
+        };
+        let lineage = self.lineage_of(table, row).map_err(typed)?;
+        let mut place = place.clone();
+        place.insert("lineage", Value::String(lineage));
+        fields.insert("where", Value::Object(place));
+        Ok(())
+    }
+
+    /// The limits in force before the call's `transactionLimits` narrowed them, when it names any.
+    fn budget(&mut self, argument: &Value) -> Result<Option<[u64; 7]>, String> {
+        let Some(budget) = argument.get("transactionLimits") else {
+            return Ok(None);
+        };
+        if !matches!(budget, Value::Object(_)) {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "transactionLimits must be an object",
+            ));
+        }
+        let mut named = Vec::new();
+        for metric in METRICS {
+            match budget.get(metric.name()) {
+                None => {}
+                Some(Value::Float64(amount)) if amount.fract() == 0.0 && *amount >= 0.0 => {
+                    named.push((metric, *amount as u64));
+                }
+                Some(_) => {
+                    return Err(fault(
+                        "EMBEDDED_INVALID_ARGUMENT",
+                        &format!(
+                            "transactionLimits.{} must be a non-negative integer",
+                            metric.name()
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(Some(self.state.meter.within(&named)))
+    }
+
+    /// Hands back what a call on a stale snapshot set aside.
+    fn leave(&mut self, stale: Option<(bool, Meter)>) {
+        if let Some((mutation, meter)) = stale {
+            self.state.mutation = mutation;
+            self.state.meter = meter;
+        }
+    }
+
+    pub(super) fn unnest(&mut self, argument: &Value) -> Result<Value, String> {
+        let result = argument.get("result").cloned().unwrap_or(Value::Null);
+        let Some(frame) = self.state.frames.pop() else {
+            return Ok(result);
+        };
+        if let Some(limits) = frame.limits {
+            self.state.meter.restore(limits);
+        }
+        self.leave(frame.stale);
+        if let Some(function) = self.env.registry.get(&frame.name) {
+            if let Some((validator, _)) = &function.returns {
+                if let Some(refusal) = validator.refusal(&result, "return value") {
+                    return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    pub(super) fn rewind(&mut self) -> Result<Value, String> {
+        let Some(frame) = self.state.frames.pop() else {
+            return Ok(Value::Null);
+        };
+        if let Some(limits) = frame.limits {
+            self.state.meter.restore(limits);
+        }
+        self.leave(frame.stale);
+        if let Some((store, meter, effects, checkpoints)) = frame.mark {
+            self.env.store.run().rewind(store).map_err(typed)?;
+            self.state.meter.rewind(meter);
+            self.state.effects.rewind(effects);
+            if let Some(replay) = &mut self.state.replay {
+                replay.checkpoints.truncate(checkpoints);
+            }
+        }
+        Ok(Value::Null)
+    }
+}

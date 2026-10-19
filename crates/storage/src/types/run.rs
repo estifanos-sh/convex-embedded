@@ -138,3 +138,24 @@ pub struct RunFinished {
     pub changed_tables: Vec<String>,
     pub maintenance: u64,
 }
+
+/// A row a run staged: its plain fields and each collaborative field it wrote, as its handler's
+/// reads see them.
+#[derive(Debug, Clone)]
+pub struct OverlayRow {
+    pub id: String,
+    pub creation_time: f64,
+    pub fields: value::Object,
+    /// Whether the run inserted it: the store holds no row of its id.
+    pub fresh: bool,
+}
+
+/// What a run staged of one table: the rows it wrote, and the ids it deleted. A row of either
+/// stands in for the stored row of its id.
+#[derive(Debug, Clone, Default)]
+pub struct Overlay {
+    pub rows: Vec<OverlayRow>,
+    pub deleted: Vec<String>,
+    /// The ids of the stored rows the staged rows and deletes stand in for.
+    pub shadowed: Vec<String>,
+}

@@ -1,0 +1,1411 @@
+//! The application's functions, run in the core: QuickJS-ng holds the pack's modules warm, and
+//! every handler's reads and writes are answered here, in process, from the store
+//! (`docs/laws/engine.md`). A call is one input and its answer one effect: a query or a mutation
+//! runs to its end inside the call, an action runs until it awaits an effect the host performs.
+
+#![expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "a Convex number is an f64: counts, sizes and times cross to it and back at the port"
+)]
+
+mod convert;
+mod cursor;
+mod ids;
+mod meter;
+mod nest;
+mod query;
+mod registry;
+mod revision;
+mod rows;
+mod session;
+mod state;
+mod tracker;
+
+use std::collections::VecDeque;
+
+use binding::{Failure, ReadSet, WatchChange, WatchedDoc};
+use rustc_hash::FxHashMap;
+use script::{Kind, Now, Pack, Run, RunId};
+use storage::{
+    EmbeddedStore, JobCompletion, MutationStatus, Refusal, RowChangeOp, RunEffects, RunFinish,
+    RunPush, RunStart, ScheduledFunctionKind, StorageError,
+};
+use value::{Entropy, Hex, Limits, Object, Time, Value};
+
+use crate::files::Urls;
+
+use self::ids::Ids;
+use self::registry::{canonical, Function, Placement, Registry};
+use self::session::{fault, typed, Env, Requested, Session};
+use self::state::{Finished, Grant, Replay, State};
+use self::tracker::Paged;
+
+pub(crate) use self::state::Pins;
+
+/// A replicated mutation's push: the function it names and what its replay draws from.
+pub(crate) struct Push {
+    pub(crate) function: String,
+    pub(crate) seed: String,
+    pub(crate) schema_hash: String,
+    pub(crate) module_graph_hash: String,
+}
+
+/// What a call asks of the function it names, beside its arguments.
+#[derive(Default)]
+pub(crate) struct Options {
+    /// The call may name an internal function: it is the runtime's own.
+    pub(crate) internal: bool,
+    /// A mutation the application may replay under this id, and the worker whose receipt answers it.
+    pub(crate) replay: Option<(String, String)>,
+    /// The id a replicated mutation's push carries, and what it names.
+    pub(crate) push: Option<(String, Push)>,
+    /// The scheduled job the call is: its commit completes the job.
+    pub(crate) job: Option<String>,
+    pub(crate) pins: Pins,
+    /// The token the run's identity was admitted with.
+    pub(crate) token: Option<String>,
+    /// The partition and identity the call was granted in.
+    pub(crate) partition: String,
+    pub(crate) identity: Option<Value>,
+}
+
+pub(crate) struct Call<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) kind: Kind,
+    pub(crate) args: &'a [u8],
+    pub(crate) options: Options,
+}
+
+/// What the core hands a run: the store, the upload URLs it mints, and the host's time.
+pub(crate) struct Context<'a> {
+    pub(crate) store: &'a EmbeddedStore,
+    pub(crate) urls: &'a mut Urls,
+    pub(crate) now: Time,
+    /// The partition the store stands in now.
+    pub(crate) standing: &'a str,
+}
+
+/// What a run read, which a watch matches commits against.
+pub(crate) struct Reads {
+    pub(crate) set: ReadSet,
+    pub(crate) pages: Vec<Paged>,
+    pub(crate) anchors: Vec<String>,
+    pub(crate) waiting: bool,
+    pub(crate) foreign: bool,
+    pub(crate) misses: Vec<String>,
+}
+
+/// How a call ended.
+pub(crate) enum Done {
+    Returned(Vec<u8>),
+    /// What the handler threw, as the failure the store records and the host decodes.
+    Threw(String),
+    /// The call was a replay the store settled without applying it.
+    Rejected {
+        mutation_id: String,
+        error: Option<String>,
+        data: Option<Value>,
+    },
+    /// A refusal in the lexicon's words (`[convex-embedded:CODE] message`).
+    Failed(String),
+}
+
+pub(crate) struct Ran {
+    pub(crate) done: Done,
+    pub(crate) reads: Option<Reads>,
+    pub(crate) commit: Option<Commit>,
+}
+
+/// What a mutation's commit changed.
+pub(crate) struct Commit {
+    pub(crate) change: WatchChange,
+    pub(crate) scheduled: bool,
+}
+
+impl Ran {
+    const fn done(done: Done) -> Self {
+        Self {
+            done,
+            reads: None,
+            commit: None,
+        }
+    }
+
+    fn failed(message: String) -> Self {
+        Self::done(Done::Failed(message))
+    }
+
+    /// A call made before the application's pack was installed.
+    pub(crate) fn unready() -> Self {
+        Self::failed(fault(
+            "EMBEDDED_INVARIANT",
+            "the application's pack is not installed",
+        ))
+    }
+}
+
+/// A `fetch` an action awaits, which the host performs.
+pub(crate) struct Wait {
+    pub(crate) run: u64,
+    pub(crate) effect: u64,
+    pub(crate) request: Value,
+}
+
+pub(crate) struct Settled {
+    pub(crate) call: u32,
+    pub(crate) ran: Ran,
+}
+
+#[derive(Default)]
+pub(crate) struct Advanced {
+    pub(crate) settled: Vec<Settled>,
+    pub(crate) waits: Vec<Wait>,
+    /// What the mutations an action ran changed, which no call's answer waits for.
+    pub(crate) commits: Vec<Commit>,
+}
+
+/// An action awaiting effects.
+struct Active {
+    call: u32,
+    state: State,
+}
+
+struct NoEntries;
+
+impl pack::Pack for NoEntries {
+    fn read(&mut self, name: &pack::Name) -> Result<pack::Lease, pack::Error> {
+        Err(pack::Error::Missing(name.clone()))
+    }
+}
+
+pub(crate) struct Handlers {
+    engine: script::Engine,
+    registry: Registry,
+    ids: Ids,
+    entropy: Entropy,
+    next: u64,
+    runs: FxHashMap<u64, Active>,
+    schema_hash: String,
+    module_graph_hash: String,
+    /// The actions asleep, by effect, and the wall-clock time each wakes at.
+    sleeping: Vec<(u64, u64, f64)>,
+}
+
+#[cold]
+#[inline(never)]
+fn definition(message: &str) -> Failure {
+    Failure(fault("EMBEDDED_DEFINITION", message))
+}
+
+/// The state a seeded `Math.random` starts from, as the deployment's `seedEntropy` derives it
+/// from a replicated mutation's seed.
+fn seed_of(seed: &str) -> [u8; 16] {
+    let mut state: u32 = 2_166_136_261;
+    for unit in seed.encode_utf16() {
+        state = (state ^ u32::from(unit)).wrapping_mul(16_777_619);
+    }
+    let mut out = [0u8; 16];
+    out[..4].copy_from_slice(&state.to_le_bytes());
+    out
+}
+
+fn prefix(entropy: &mut Entropy) -> u64 {
+    let draw = entropy.read();
+    u64::from_le_bytes([
+        draw[0], draw[1], draw[2], draw[3], draw[4], draw[5], draw[6], draw[7],
+    ])
+}
+
+/// The failure a handler's throw is, in the shape the store records and the host decodes
+/// (`runtime/failure.ts`).
+fn failure_of(name: &str, message: &str, data: Option<&[u8]>) -> String {
+    let mut out = String::new();
+    if let Some(data) = data.and_then(|data| Value::decode(data).ok()) {
+        out.push_str("{\"data\":");
+        convert::json(&data, &mut out);
+        out.push_str(",\"kind\":\"convex\"}");
+        return out;
+    }
+    if let Some(rest) = message.strip_prefix("[convex-embedded:") {
+        if let Some((marked, words)) = rest.split_once("] ") {
+            let code = marked.split(':').next().unwrap_or(marked);
+            out.push_str("{\"code\":");
+            convert::text_json(code, &mut out);
+            out.push_str(",\"kind\":\"error\",\"message\":");
+            convert::text_json(if marked.contains(':') { words } else { message }, &mut out);
+            out.push_str(",\"name\":\"ConvexEmbeddedError\"}");
+            return out;
+        }
+    }
+    out.push_str("{\"kind\":\"error\",\"message\":");
+    convert::text_json(message, &mut out);
+    out.push_str(",\"name\":");
+    convert::text_json(if name.is_empty() { "Error" } else { name }, &mut out);
+    out.push('}');
+    out
+}
+
+fn exceeded(message: &str) -> String {
+    Failure::from(StorageError::Inadmissible(
+        Refusal::LimitExceeded,
+        message.to_owned(),
+    ))
+    .0
+}
+
+fn reads_of(state: &State) -> Reads {
+    Reads {
+        set: state.tracker.wire(),
+        pages: state.tracker.pages.clone(),
+        anchors: state.anchored.clone(),
+        waiting: state.tracker.waiting,
+        foreign: state.tracker.foreign,
+        misses: state.tracker.misses.iter().cloned().collect(),
+    }
+}
+
+fn pending(value: &Value) -> bool {
+    let mut stack = vec![value];
+    while let Some(next) = stack.pop() {
+        match next {
+            Value::CommitTs => return true,
+            Value::Array(items) => stack.extend(items),
+            Value::Object(fields) => stack.extend(fields.values()),
+            _ => {}
+        }
+    }
+    false
+}
+
+impl Handlers {
+    /// Loads the application's pack into a warm engine.
+    pub(crate) fn open(
+        app: Vec<u8>,
+        hashes: (String, String),
+        entropy: &mut Entropy,
+        now: Time,
+    ) -> Result<Self, Failure> {
+        let pack = Pack::decode(app).map_err(|error| definition(&error.to_string()))?;
+        let draw = entropy.read();
+        let mut seed = [0u8; 16];
+        seed.copy_from_slice(&draw[..16]);
+        let mut engine = script::Engine::open(
+            pack,
+            Box::new(NoEntries),
+            Now {
+                wall_ms: now.wall_ms(),
+                mono_ms: now.mono_ms(),
+            },
+            seed,
+        )
+        .map_err(|error| definition(&error.to_string()))?;
+        let described = engine
+            .functions()
+            .map_err(|error| definition(&error.to_string()))?;
+        let registry = Registry::decode(&described).map_err(Failure::from)?;
+        let ids = Ids::new(prefix(entropy));
+        let own = Entropy::new(entropy.read());
+        Ok(Self {
+            engine,
+            registry,
+            ids,
+            entropy: own,
+            next: 0,
+            runs: FxHashMap::default(),
+            schema_hash: hashes.0,
+            module_graph_hash: hashes.1,
+            sleeping: Vec::new(),
+        })
+    }
+
+    /// The hashes of the schema and the module graph a replicated mutation's push names.
+    pub(crate) fn hashes(&self) -> (&str, &str) {
+        (&self.schema_hash, &self.module_graph_hash)
+    }
+
+    /// The pack's functions as it described them: each one's path, kind, visibility, placement
+    /// and validators.
+    pub(crate) const fn functions(&self) -> &Value {
+        self.registry.described()
+    }
+
+    /// The store moved to another identity partition: the ids it mints are minted afresh.
+    pub(crate) fn moved(&mut self) {
+        let prefix = prefix(&mut self.entropy);
+        self.ids.renew(prefix);
+    }
+
+    /// The earliest wall-clock time an action asleep wakes at.
+    pub(crate) fn wake(&self) -> Option<f64> {
+        self.sleeping
+            .iter()
+            .map(|(_, _, until)| *until)
+            .min_by(f64::total_cmp)
+    }
+
+    fn request_id(&mut self) -> String {
+        Hex::encode(&self.entropy.read()[..8])
+    }
+
+    /// Refuses a call of the wrong kind, or of an internal function from outside.
+    fn callable(name: &str, function: &Function, call: &Call<'_>) -> Result<(), String> {
+        let local = function.placement == Placement::Local;
+        let kind = |kind: Kind| match kind {
+            Kind::Query => "query",
+            Kind::Mutation => "mutation",
+            Kind::Action => "action",
+        };
+        if function.kind != call.kind {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &if local {
+                    format!(
+                        "{name} is a local {} and cannot be called as a {}.",
+                        kind(function.kind),
+                        kind(call.kind)
+                    )
+                } else {
+                    format!("{name} is not a {}", kind(call.kind))
+                },
+            ));
+        }
+        if function.internal && !call.options.internal {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &if local {
+                    "Internal local functions are only callable from other local functions."
+                        .to_owned()
+                } else {
+                    format!("{name} is internal and cannot be called from the public client.")
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    /// The arguments as the handler receives them: a Convex object whose hosted ids the store
+    /// maps are swapped for their local ids, held to the declared validator.
+    fn arguments(
+        store: &EmbeddedStore,
+        function: &Function,
+        call: &Call<'_>,
+    ) -> Result<(Value, Vec<u8>), String> {
+        let mut args = Value::decode(call.args).map_err(|_| {
+            fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "The arguments to a Convex function must be an object.",
+            )
+        })?;
+        if !matches!(args, Value::Object(_)) {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "The arguments to a Convex function must be an object.",
+            ));
+        }
+        if let Some(walk) = &function.walk {
+            let query = call.kind == Kind::Query;
+            let mut bind = |tables: &[String], id: &str| -> Result<Option<String>, StorageError> {
+                if ids::owner(id).is_some() || ids::hosted(id).is_none() {
+                    return Ok(None);
+                }
+                for table in tables {
+                    if let Some(mapping) = store.id().hosted().read(table, id)? {
+                        return Ok(Some(mapping.local_id));
+                    }
+                }
+                if query {
+                    return Ok(None);
+                }
+                Err(StorageError::Convex(format!(
+                    "mutation argument references a hosted {} id that is not disclosed locally",
+                    tables.join(" or ")
+                )))
+            };
+            walk.rewrite(&mut args, &mut bind).map_err(typed)?;
+        }
+        if let Some((validator, _)) = &function.args {
+            // A query admits an id the store does not map yet by validating a placeholder in its
+            // place, and hands the handler the id as it came.
+            let mut placeholders = None;
+            if let Some(walk) = function.walk.as_ref().filter(|_| call.kind == Kind::Query) {
+                let mut checked = args.clone();
+                walk.rewrite(&mut checked, &mut |tables, id| {
+                    Ok(
+                        (ids::owner(id).is_none() && ids::hosted(id).is_some()).then(|| {
+                            format!(
+                                "{}|{}",
+                                tables.first().map_or("", String::as_str),
+                                "0".repeat(32)
+                            )
+                        }),
+                    )
+                })
+                .map_err(typed)?;
+                placeholders = Some(checked);
+            }
+            let checked = placeholders.as_ref().unwrap_or(&args);
+            if let Some(refusal) = validator.refusal(checked, "args") {
+                return Err(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+            }
+        }
+        let bytes = args.encode();
+        Ok((args, bytes))
+    }
+
+    /// Starts a call. A query or a mutation answers at once; an action answers once it ends,
+    /// and until then names what it awaits.
+    pub(crate) fn call(&mut self, cx: &mut Context<'_>, id: u32, call: &Call<'_>) -> Advanced {
+        let mut out = Advanced::default();
+        if call.kind == Kind::Action {
+            self.start_action(cx, id, call, &mut out);
+        } else {
+            let ran = self.sync(cx, call);
+            out.settled.push(Settled { call: id, ran });
+        }
+        out
+    }
+
+    /// Runs a query or a mutation to its end.
+    fn sync(&mut self, cx: &mut Context<'_>, call: &Call<'_>) -> Ran {
+        let name = canonical(call.name).to_owned();
+        let Some(function) = self.registry.get(&name) else {
+            return Ran::failed(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("not a registered function: {name}"),
+            ));
+        };
+        if let Err(message) = Self::callable(&name, function, call) {
+            return Ran::failed(message);
+        }
+        let placement = function.placement;
+        let id_paths = function.walk.as_ref();
+        let (args, bytes) = match Self::arguments(cx.store, function, call) {
+            Ok(args) => args,
+            Err(message) => return Ran::failed(message),
+        };
+        let mut paths = Vec::new();
+        if let Some(walk) = id_paths {
+            walk.references(&args, "", &mut paths);
+        }
+        paths.sort();
+        paths.dedup();
+        self.next += 1;
+        let request = self.request_id();
+        let mut state = State::new(
+            RunId(self.next),
+            &name,
+            placement,
+            Grant {
+                identity: call.options.identity.clone(),
+                partition: call.options.partition.clone(),
+                pins: call.options.pins.clone(),
+                job: call.options.job.clone(),
+                token: call.options.token.clone(),
+            },
+            request,
+        );
+        let mut time = cx.now.wall_ms();
+        if call.kind == Kind::Mutation {
+            match Self::start(cx.store, &mut state, call, &name, &args, &paths, placement) {
+                Ok(Started::Run(started)) => {
+                    time = started;
+                    if placement != Placement::Local {
+                        state.replay = call.options.push.as_ref().map(|(mutation_id, _)| Replay {
+                            created_at: started,
+                            mutation_id: mutation_id.clone(),
+                            checkpoints: Vec::new(),
+                        });
+                    }
+                }
+                Ok(Started::Answered(done)) => return Ran::done(done),
+                Err(message) => return Ran::failed(message),
+            }
+        }
+        let seed = match (&call.options.push, call.kind) {
+            (Some((_, push)), Kind::Mutation) if placement != Placement::Local => {
+                time = time.trunc();
+                seed_of(&push.seed)
+            }
+            _ => {
+                let mut seed = [0u8; 16];
+                seed.copy_from_slice(&self.entropy.read()[..16]);
+                seed
+            }
+        };
+        let executed = self.execute(cx, &mut state, &name, call.kind, &bytes, (seed, time));
+        match executed {
+            Ok(_) => {}
+            Err(message) => {
+                if call.kind == Kind::Mutation {
+                    cx.store.run().finish(RunFinish::Threw { error: None }).ok();
+                }
+                return Ran::failed(message);
+            }
+        }
+        if call.kind == Kind::Mutation {
+            self.finish_mutation(cx, state, &name, call)
+        } else {
+            self.finish_query(state, &name)
+        }
+    }
+
+    /// Opens a mutation's run in the store, answering a replay it already settled.
+    fn start(
+        store: &EmbeddedStore,
+        state: &mut State,
+        call: &Call<'_>,
+        name: &str,
+        args: &Value,
+        paths: &[String],
+        placement: Placement,
+    ) -> Result<Started, String> {
+        let device = placement == Placement::Local;
+        let recorded = call.options.replay.is_some();
+        let push = if device {
+            None
+        } else {
+            call.options.push.as_ref()
+        };
+        let started =
+            store
+                .run()
+                .start(RunStart {
+                    device,
+                    args: (recorded || push.is_some()).then(|| args.clone()),
+                    call: call.options.replay.as_ref().map(|(mutation_id, owner)| {
+                        storage::RunCall {
+                            mutation_id: mutation_id.clone(),
+                            name: name.to_owned(),
+                            owner: owner.clone(),
+                        }
+                    }),
+                    push: push.map(|(mutation_id, push)| RunPush {
+                        mutation_id: mutation_id.clone(),
+                        function: push.function.clone(),
+                        seed: push.seed.clone(),
+                        id_paths: paths.to_vec(),
+                        schema_hash: push.schema_hash.clone(),
+                        module_graph_hash: push.module_graph_hash.clone(),
+                    }),
+                })
+                .map_err(typed)?;
+        if let Some(receipt) = started.receipt {
+            if receipt.status != MutationStatus::Accepted {
+                return Ok(Started::Answered(match receipt.status {
+                    MutationStatus::Committed => {
+                        Done::Returned(receipt.result.unwrap_or(Value::Null).encode())
+                    }
+                    MutationStatus::Failed => Done::Threw(
+                        receipt
+                            .error
+                            .unwrap_or_else(|| format!("mutation failed: {}", receipt.mutation_id)),
+                    ),
+                    _ => Done::Rejected {
+                        mutation_id: receipt.mutation_id,
+                        error: receipt.error,
+                        data: receipt.data,
+                    },
+                }));
+            }
+        }
+        state.mutation = true;
+        Ok(Started::Run(started.time))
+    }
+
+    /// Runs `name`'s handler in the engine until it settles or awaits an effect: what it awaits
+    /// is answered.
+    fn execute(
+        &mut self,
+        cx: &mut Context<'_>,
+        state: &mut State,
+        name: &str,
+        kind: Kind,
+        args: &[u8],
+        (seed, time): ([u8; 16], f64),
+    ) -> Result<Vec<Requested>, String> {
+        let Self {
+            engine,
+            registry,
+            ids,
+            entropy,
+            ..
+        } = self;
+        let mut env = Env {
+            store: cx.store,
+            registry,
+            ids,
+            urls: cx.urls,
+            entropy,
+            now: cx.now,
+        };
+        let mut session = Session::new(&mut env, state);
+        let run = Run {
+            id: session_run(&session),
+            function: name,
+            kind,
+            args,
+            seed,
+            now: Now {
+                wall_ms: time,
+                mono_ms: cx.now.mono_ms(),
+            },
+        };
+        engine
+            .run(&mut session, run)
+            .map_err(|error| fault("EMBEDDED_INVARIANT", &error.to_string()))?;
+        session.close_streams()?;
+        Ok(std::mem::take(&mut session.requests))
+    }
+
+    fn finish_query(&mut self, mut state: State, name: &str) -> Ran {
+        let reads = reads_of(&state);
+        let done = match state.finished.take() {
+            Some(Finished::Returned(bytes)) => self.returned(name, bytes, false),
+            Some(Finished::Threw {
+                name,
+                message,
+                data,
+                ..
+            }) => Done::Threw(failure_of(&name, &message, data.as_deref())),
+            Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
+            None => Done::Failed(fault(
+                "EMBEDDED_INVARIANT",
+                "the handler ended without an outcome",
+            )),
+        };
+        Ran {
+            done,
+            reads: Some(reads),
+            commit: None,
+        }
+    }
+
+    /// What a function returned, held to its declared validator and Convex's size bound.
+    fn returned(&self, name: &str, bytes: Vec<u8>, allow_pending: bool) -> Done {
+        let Ok(value) = Value::decode(&bytes) else {
+            return Done::Failed(fault(
+                "EMBEDDED_INVARIANT",
+                "the handler returned bytes that are not a value",
+            ));
+        };
+        if !allow_pending && pending(&value) {
+            return Done::Failed(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "function return value contains a pending commit timestamp",
+            ));
+        }
+        if let Some(function) = self.registry.get(name) {
+            if let Some((validator, _)) = &function.returns {
+                if let Some(refusal) = validator.refusal(&value, "return value") {
+                    return Done::Failed(fault("EMBEDDED_INVALID_ARGUMENT", &refusal));
+                }
+            }
+        }
+        if bytes.len() > Limits::FUNCTION_RESULT_BYTES {
+            return Done::Failed(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("Function {name} return value is too large"),
+            ));
+        }
+        Done::Returned(bytes)
+    }
+
+    /// Commits a mutation's run, or ends it: its rows, its schedules, and the push it queued.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one commit: each of its writes in the order the store takes them"
+    )]
+    fn finish_mutation(
+        &mut self,
+        cx: &mut Context<'_>,
+        mut state: State,
+        name: &str,
+        call: &Call<'_>,
+    ) -> Ran {
+        let recorded = call.options.replay.is_some();
+        let finished = state.finished.take();
+        let failure = |cx: &Context<'_>, error: Option<String>| {
+            cx.store
+                .run()
+                .finish(RunFinish::Threw {
+                    error: error.filter(|_| recorded),
+                })
+                .ok();
+        };
+        let bytes = match finished {
+            Some(Finished::Returned(bytes)) => bytes,
+            Some(Finished::Threw {
+                name: thrown,
+                message,
+                data,
+                ..
+            }) => {
+                let failed = failure_of(&thrown, &message, data.as_deref());
+                failure(cx, Some(failed.clone()));
+                return Ran::done(Done::Threw(failed));
+            }
+            Some(Finished::Exceeded(message)) => {
+                failure(cx, None);
+                return Ran::failed(exceeded(&message));
+            }
+            None => {
+                failure(cx, None);
+                return Ran::failed(fault(
+                    "EMBEDDED_INVARIANT",
+                    "the handler ended without an outcome",
+                ));
+            }
+        };
+        let value = match self.returned(name, bytes.clone(), true) {
+            Done::Returned(_) => Value::decode(&bytes).unwrap_or(Value::Null),
+            other => {
+                failure(cx, None);
+                return Ran::done(other);
+            }
+        };
+        let now_ms = cx.now.now_ms();
+        let effects = RunEffects {
+            schedules: std::mem::take(&mut state.effects.schedules),
+            cancels: std::mem::take(&mut state.effects.cancels),
+            file_deletes: std::mem::take(&mut state.effects.deletes),
+            completes: call.options.job.as_ref().map(|job| JobCompletion {
+                job_id: job.clone(),
+                now_ms,
+            }),
+            uploads: state.effects.uploads,
+            checkpoints: state
+                .replay
+                .take()
+                .map_or_else(Vec::new, |replay| replay.checkpoints),
+        };
+        let scheduled = !effects.schedules.is_empty() || !effects.cancels.is_empty();
+        let commit_ts = pending(&value);
+        let finished = cx.store.run().finish(RunFinish::Returned {
+            result: recorded.then(|| value.clone()),
+            commit_ts,
+            effects,
+            changes: true,
+        });
+        let finished = match finished {
+            Ok(finished) => finished,
+            Err(error) => return Ran::failed(typed(error)),
+        };
+        let bytes =
+            match (commit_ts, finished.commit_ts) {
+                (true, Some(at)) => match Value::resolve(&bytes, at) {
+                    Ok(resolved) => resolved,
+                    Err(_) => bytes,
+                },
+                (true, None) => return Ran::failed(fault(
+                    "EMBEDDED_INVARIANT",
+                    "storage committed db.vars.commitTs without returning its allocated timestamp",
+                )),
+                _ => bytes,
+            };
+        let mut change = WatchChange {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        };
+        for row in finished.changes {
+            change.rows.push(WatchedDoc {
+                table: row.table,
+                id: row.id,
+                doc: if row.op == RowChangeOp::Write {
+                    row.row
+                } else {
+                    None
+                },
+                fields: row.fields,
+            });
+        }
+        for table in finished.changed_tables {
+            if table.starts_with('_') && !change.tables.contains(&table) {
+                change.tables.push(table);
+            }
+        }
+        Ran {
+            done: Done::Returned(bytes),
+            reads: None,
+            commit: Some(Commit { change, scheduled }),
+        }
+    }
+}
+
+/// How a mutation's start answered.
+enum Started {
+    Run(f64),
+    Answered(Done),
+}
+
+fn session_run(session: &Session<'_, '_>) -> RunId {
+    session.state.run
+}
+
+fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
+    value.get(name).and_then(Value::as_str)
+}
+
+/// The message of a recorded failure (`runtime/failure.ts`), which an action's handler is thrown.
+fn message_of(failure: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(failure)
+        .ok()
+        .and_then(|parsed| parsed.get("message")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| failure.to_owned())
+}
+
+/// How an effect performed in the core answers: its value now, or a wait for the host.
+enum Performed {
+    Now(Result<Value, String>),
+    Wait(Wait),
+    /// The action's `setTimeout`, which `wake_due` resumes at its time.
+    Sleeping,
+}
+
+impl Handlers {
+    /// Starts an action: its handler runs until it settles or awaits an effect.
+    fn start_action(&mut self, cx: &mut Context<'_>, id: u32, call: &Call<'_>, out: &mut Advanced) {
+        let name = canonical(call.name).to_owned();
+        let prepared = match self.registry.get(&name) {
+            None => Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("not a registered function: {name}"),
+            )),
+            Some(function) => Self::callable(&name, function, call)
+                .and_then(|()| {
+                    if function.placement == Placement::Local {
+                        Ok(())
+                    } else {
+                        Err(fault(
+                            "EMBEDDED_INVALID_ARGUMENT",
+                            &format!(
+                                "{name} runs on the deployment; the device runs local actions."
+                            ),
+                        ))
+                    }
+                })
+                .and_then(|()| Self::arguments(cx.store, function, call))
+                .map(|args| (args, function.placement)),
+        };
+        let ((_, bytes), placement) = match prepared {
+            Ok(prepared) => prepared,
+            Err(message) => {
+                out.settled.push(Settled {
+                    call: id,
+                    ran: Ran::failed(message),
+                });
+                return;
+            }
+        };
+        self.next += 1;
+        let run = self.next;
+        let request = self.request_id();
+        let mut state = State::new(
+            RunId(run),
+            &name,
+            placement,
+            Grant {
+                identity: call.options.identity.clone(),
+                partition: call.options.partition.clone(),
+                pins: Pins::default(),
+                job: call.options.job.clone(),
+                token: call.options.token.clone(),
+            },
+            request,
+        );
+        let mut seed = [0u8; 16];
+        seed.copy_from_slice(&self.entropy.read()[..16]);
+        let time = cx.now.wall_ms();
+        match self.execute(cx, &mut state, &name, Kind::Action, &bytes, (seed, time)) {
+            Err(message) => out.settled.push(Settled {
+                call: id,
+                ran: Ran::failed(message),
+            }),
+            Ok(requests) => {
+                self.runs.insert(run, Active { call: id, state });
+                self.drive(cx, run, requests, out);
+            }
+        }
+    }
+
+    /// Performs what an action awaits as far as the core can, and settles the action once it ends.
+    fn drive(
+        &mut self,
+        cx: &mut Context<'_>,
+        run: u64,
+        requests: Vec<Requested>,
+        out: &mut Advanced,
+    ) {
+        let mut queue: VecDeque<Requested> = requests.into();
+        loop {
+            if self
+                .runs
+                .get(&run)
+                .is_some_and(|active| active.state.finished.is_some())
+            {
+                self.settle(run, out);
+                return;
+            }
+            let Some(request) = queue.pop_front() else {
+                return;
+            };
+            match self.perform(cx, run, &request, out) {
+                Performed::Wait(wait) => out.waits.push(wait),
+                Performed::Sleeping => {}
+                Performed::Now(answer) => match self.resume(cx, run, request.effect, &answer) {
+                    Ok(more) => queue.extend(more),
+                    Err(message) => {
+                        self.fail(run, message, out);
+                        return;
+                    }
+                },
+            }
+        }
+    }
+
+    /// Ends an action the engine could not carry on.
+    fn fail(&mut self, run: u64, message: String, out: &mut Advanced) {
+        if let Some(active) = self.runs.remove(&run) {
+            out.settled.push(Settled {
+                call: active.call,
+                ran: Ran::failed(message),
+            });
+        }
+    }
+
+    /// An action that ended: its answer.
+    fn settle(&mut self, run: u64, out: &mut Advanced) {
+        let Some(mut active) = self.runs.remove(&run) else {
+            return;
+        };
+        let name = active
+            .state
+            .frames
+            .first()
+            .map_or_else(String::new, |frame| frame.name.clone());
+        let done = match active.state.finished.take() {
+            Some(Finished::Returned(bytes)) => self.returned(&name, bytes, false),
+            Some(Finished::Threw {
+                name,
+                message,
+                data,
+                ..
+            }) => Done::Threw(failure_of(&name, &message, data.as_deref())),
+            Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
+            None => Done::Failed(fault(
+                "EMBEDDED_INVARIANT",
+                "the action ended without an outcome",
+            )),
+        };
+        out.settled.push(Settled {
+            call: active.call,
+            ran: Ran::done(done),
+        });
+    }
+
+    /// Completes the effect `effect` of action `run` with `answer`, and runs the action on.
+    fn resume(
+        &mut self,
+        cx: &mut Context<'_>,
+        run: u64,
+        effect: script::Effect,
+        answer: &Result<Value, String>,
+    ) -> Result<Vec<Requested>, String> {
+        let Some(mut active) = self.runs.remove(&run) else {
+            return Ok(Vec::new());
+        };
+        let Self {
+            engine,
+            registry,
+            ids,
+            entropy,
+            ..
+        } = self;
+        let mut env = Env {
+            store: cx.store,
+            registry,
+            ids,
+            urls: cx.urls,
+            entropy,
+            now: cx.now,
+        };
+        let mut session = Session::new(&mut env, &mut active.state);
+        let now = Now {
+            wall_ms: cx.now.wall_ms(),
+            mono_ms: cx.now.mono_ms(),
+        };
+        let completed = match answer {
+            Ok(value) => {
+                let bytes = value.encode();
+                engine.complete(&mut session, now, effect, Ok(&bytes))
+            }
+            Err(message) => engine.complete(&mut session, now, effect, Err(message)),
+        };
+        completed.map_err(|error| fault("EMBEDDED_INVARIANT", &error.to_string()))?;
+        session.close_streams()?;
+        let requests = std::mem::take(&mut session.requests);
+        self.runs.insert(run, active);
+        Ok(requests)
+    }
+
+    /// An effect the host performed for an action: its answer.
+    pub(crate) fn complete(
+        &mut self,
+        cx: &mut Context<'_>,
+        run: u64,
+        effect: u64,
+        answer: &Result<Value, String>,
+    ) -> Advanced {
+        let mut out = Advanced::default();
+        self.sleeping
+            .retain(|(held, awaited, _)| !(*held == run && *awaited == effect));
+        match self.resume(cx, run, script::Effect(effect), answer) {
+            Ok(requests) => self.drive(cx, run, requests, &mut out),
+            Err(message) => self.fail(run, message, &mut out),
+        }
+        out
+    }
+
+    /// The actions asleep whose time has passed wake.
+    pub(crate) fn wake_due(&mut self, cx: &mut Context<'_>) -> Advanced {
+        let mut out = Advanced::default();
+        let now = cx.now.wall_ms();
+        let due: Vec<(u64, u64)> = self
+            .sleeping
+            .iter()
+            .filter(|(_, _, until)| *until <= now)
+            .map(|(run, effect, _)| (*run, *effect))
+            .collect();
+        self.sleeping.retain(|(_, _, until)| *until > now);
+        for (run, effect) in due {
+            match self.resume(cx, run, script::Effect(effect), &Ok(Value::Null)) {
+                Ok(requests) => self.drive(cx, run, requests, &mut out),
+                Err(message) => self.fail(run, message, &mut out),
+            }
+        }
+        out
+    }
+
+    /// Whether an action is suspended.
+    pub(crate) fn running(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
+    fn perform(
+        &mut self,
+        cx: &mut Context<'_>,
+        run: u64,
+        request: &Requested,
+        out: &mut Advanced,
+    ) -> Performed {
+        let argument = &request.argument;
+        let effect = request.effect.0;
+        match request.op {
+            0 => Performed::Wait(Wait {
+                run,
+                effect,
+                request: argument.clone(),
+            }),
+            1 => {
+                let until = match argument.get("until") {
+                    Some(Value::Float64(until)) => *until,
+                    _ => 0.0,
+                };
+                if until <= cx.now.wall_ms() {
+                    return Performed::Now(Ok(Value::Null));
+                }
+                self.sleeping.push((run, effect, until));
+                Performed::Sleeping
+            }
+            2 => Performed::Now(self.call_effect(cx, run, argument, out)),
+            3 => Performed::Now(self.schedule_effect(cx, run, argument, out)),
+            4 => Performed::Now(Self::cancel_effect(cx, argument, out)),
+            5 => Performed::Now(self.store_effect(cx, argument, out)),
+            6 => Performed::Now(Self::get_effect(cx, argument)),
+            op => Performed::Now(Err(fault("EMBEDDED_INVARIANT", &format!("no effect {op}")))),
+        }
+    }
+
+    /// An action's `runQuery`, `runMutation` or `runAction`: a call of its own, as the identity
+    /// and in the partition the action began in.
+    fn call_effect(
+        &mut self,
+        cx: &mut Context<'_>,
+        run: u64,
+        argument: &Value,
+        out: &mut Advanced,
+    ) -> Result<Value, String> {
+        let Some(active) = self.runs.get(&run) else {
+            return Ok(Value::Null);
+        };
+        if cx.standing != active.state.partition {
+            return Err(fault(
+                "EMBEDDED_RUNTIME",
+                "The store moved to another identity partition while this work ran; it was not applied.",
+            ));
+        }
+        let kind = match text(argument, "kind") {
+            Some("mutation") => Kind::Mutation,
+            Some("action") => Kind::Action,
+            _ => Kind::Query,
+        };
+        let Some(named) = text(argument, "name") else {
+            return Err(fault(
+                "EMBEDDED_UNSUPPORTED",
+                "Unsupported component function reference: a call names a function by its path.",
+            ));
+        };
+        let name = canonical(named).to_owned();
+        let args = argument
+            .get("args")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Object::new()))
+            .encode();
+        let (identity, partition, token) = (
+            active.state.identity.clone(),
+            active.state.partition.clone(),
+            active.state.token.clone(),
+        );
+        let placement = self.registry.get(&name).map(|function| function.placement);
+        let mut options = Options {
+            internal: true,
+            partition,
+            identity,
+            token,
+            ..Options::default()
+        };
+        if kind == Kind::Mutation && placement == Some(Placement::Replicated) {
+            let id = format!("action_{}", Hex::encode(&self.entropy.read()[..12]));
+            let seed = format!("rng_{}", Hex::encode(&self.entropy.read()[..12]));
+            options.push = Some((
+                id,
+                Push {
+                    function: name.clone(),
+                    seed,
+                    schema_hash: self.schema_hash.clone(),
+                    module_graph_hash: self.module_graph_hash.clone(),
+                },
+            ));
+        }
+        let call = Call {
+            name: &name,
+            kind,
+            args: &args,
+            options,
+        };
+        if kind == Kind::Action {
+            return Err(fault(
+                "EMBEDDED_UNSUPPORTED",
+                "A device action does not run another action yet.",
+            ));
+        }
+        let mut ran = self.sync(cx, &call);
+        if let Some(commit) = ran.commit.take() {
+            out.commits.push(commit);
+        }
+        match ran.done {
+            Done::Returned(bytes) => Value::decode(&bytes)
+                .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value")),
+            Done::Threw(failure) => Err(message_of(&failure)),
+            Done::Failed(message) => Err(message),
+            Done::Rejected { mutation_id, .. } => Err(fault(
+                "EMBEDDED_REJECTED",
+                &format!("mutation {mutation_id} was settled without being applied"),
+            )),
+        }
+    }
+
+    fn schedule_effect(
+        &mut self,
+        cx: &mut Context<'_>,
+        run: u64,
+        argument: &Value,
+        out: &mut Advanced,
+    ) -> Result<Value, String> {
+        let name = text(argument, "name").ok_or_else(|| {
+            fault(
+                "EMBEDDED_UNSUPPORTED",
+                "A scheduled function is named by its path.",
+            )
+        })?;
+        let function = self.registry.get(canonical(name)).ok_or_else(|| {
+            fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!("not a registered function: {name}"),
+            )
+        })?;
+        if function.placement != Placement::Local {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                &format!(
+                    "{name} is not a local function: a local function schedules local functions."
+                ),
+            ));
+        }
+        let kind = match function.kind {
+            Kind::Mutation => ScheduledFunctionKind::Mutation,
+            Kind::Action => ScheduledFunctionKind::Action,
+            Kind::Query => {
+                return Err(fault(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    &format!("{name} cannot be scheduled locally."),
+                ))
+            }
+        };
+        let ts = match argument.get("ts") {
+            Some(Value::Float64(ts)) => *ts,
+            _ => {
+                return Err(fault(
+                    "EMBEDDED_INVALID_ARGUMENT",
+                    "The invoke time must be a Date or a finite timestamp",
+                ))
+            }
+        };
+        let _ = run;
+        let now = cx.now.now_ms();
+        let job = storage::ScheduledJob {
+            job_id: self.ids.fresh("_scheduled_functions"),
+            kind,
+            name: name.to_owned(),
+            args: argument
+                .get("args")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Object::new())),
+            #[expect(clippy::cast_possible_truncation, reason = "a time in milliseconds")]
+            due_time: (ts * 1000.0).trunc() as i64,
+            state: storage::ScheduledState::Pending,
+            created_time: now,
+            updated_time: now,
+            error: None,
+        };
+        cx.store.schedule().write(&job).map_err(typed)?;
+        out.commits.push(Commit {
+            change: WatchChange {
+                tables: vec!["_scheduled_jobs".to_owned()],
+                rows: Vec::new(),
+            },
+            scheduled: true,
+        });
+        Ok(Value::String(job.job_id))
+    }
+
+    fn cancel_effect(
+        cx: &mut Context<'_>,
+        argument: &Value,
+        out: &mut Advanced,
+    ) -> Result<Value, String> {
+        let id = text(argument, "id").unwrap_or("");
+        cx.store
+            .schedule()
+            .cancel(id, cx.now.now_ms(), true)
+            .map_err(typed)?;
+        out.commits.push(Commit {
+            change: WatchChange {
+                tables: vec!["_scheduled_jobs".to_owned()],
+                rows: Vec::new(),
+            },
+            scheduled: true,
+        });
+        Ok(Value::Null)
+    }
+
+    /// An action's `ctx.storage.store`: the bytes staged and published as one file.
+    fn store_effect(
+        &mut self,
+        cx: &mut Context<'_>,
+        argument: &Value,
+        out: &mut Advanced,
+    ) -> Result<Value, String> {
+        let Some(Value::Bytes(bytes)) = argument.get("bytes") else {
+            return Err(fault(
+                "EMBEDDED_INVALID_ARGUMENT",
+                "store() expects a Blob.",
+            ));
+        };
+        let storage_id = format!("_storage|{}", Hex::encode(&self.entropy.read()[..16]));
+        let stage = cx.store.stage().open().map_err(typed)?;
+        for piece in bytes.chunks(stage.chunk.max(1)) {
+            if let Err(error) = cx.store.stage().append(stage.stage, piece) {
+                cx.store.stage().discard(stage.stage);
+                return Err(typed(error));
+            }
+        }
+        let now = cx.now.now_ms();
+        let content_type = text(argument, "contentType")
+            .filter(|held| !held.is_empty())
+            .map(str::to_owned);
+        let written = cx.store.file().write(
+            stage.stage,
+            storage::FileStoreInput {
+                storage_id,
+                content_type,
+                source: None,
+                sha256: text(argument, "sha256").map(str::to_owned),
+                created_time: now,
+                updated_time: now,
+            },
+        );
+        let written = match written {
+            Ok(written) => written,
+            Err(error) => {
+                cx.store.stage().discard(stage.stage);
+                return Err(typed(error));
+            }
+        };
+        out.commits.push(Commit {
+            change: WatchChange {
+                tables: ["_storage", "_pending_uploads", "_id_mappings"]
+                    .map(str::to_owned)
+                    .to_vec(),
+                rows: Vec::new(),
+            },
+            scheduled: false,
+        });
+        Ok(Value::String(written.storage_id))
+    }
+
+    /// An action's `ctx.storage.get`: the file's bytes and type, or `null`.
+    fn get_effect(cx: &mut Context<'_>, argument: &Value) -> Result<Value, String> {
+        let named = text(argument, "storageId").unwrap_or("");
+        let local = if ids::owner(named).is_some() {
+            named.to_owned()
+        } else {
+            cx.store
+                .id()
+                .hosted()
+                .read("_storage", named)
+                .map_err(typed)?
+                .map_or_else(|| named.to_owned(), |mapping| mapping.local_id)
+        };
+        let Some(metadata) = cx.store.file().read(&local).map_err(typed)? else {
+            return Ok(Value::Null);
+        };
+        let Some(body) = cx.store.file().body(&metadata.sha256).map_err(typed)? else {
+            return Ok(Value::Null);
+        };
+        let mut bytes = Vec::with_capacity(usize::try_from(body.size).unwrap_or(0));
+        let chunks = body
+            .size
+            .div_ceil(u64::try_from(body.chunk.max(1)).unwrap_or(1));
+        for index in 0..chunks {
+            let index = u32::try_from(index)
+                .map_err(|_| fault("EMBEDDED_INVARIANT", "a file of too many chunks"))?;
+            if !cx
+                .store
+                .file()
+                .read_chunk(body.content, index, &mut bytes, &mut |_, _| {})
+                .map_err(typed)?
+            {
+                return Ok(Value::Null);
+            }
+        }
+        let mut out = Object::new();
+        out.insert("bytes", Value::Bytes(bytes));
+        out.insert(
+            "contentType",
+            metadata.content_type.map_or(Value::Null, Value::String),
+        );
+        Ok(Value::Object(out))
+    }
+}

@@ -288,7 +288,7 @@ impl Identity {
     /// Runs the providers whose identity is the signed-out one: the store moves to that partition
     /// once nothing exclusive holds it, and they are admitted there.
     pub(crate) fn progress(&mut self, stage: &mut Stage<'_>) -> Result<(), StorageError> {
-        if stage.calls.exclusive_busy() || stage.store.gate().held() {
+        if stage.store.gate().held() {
             return Ok(());
         }
         let signing: Vec<u32> = self

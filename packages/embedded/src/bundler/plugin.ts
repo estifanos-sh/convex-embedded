@@ -65,6 +65,7 @@ export class Plugin implements Bundler {
     if (this.state.kind === "ready") return Promise.resolve(this.state.bundle);
     if (this.state.kind === "pending") return this.state.bundle;
     const bundle = Bundle.open(this.project).then(async (opened) => {
+      await opened.compile();
       await opened.generated.write();
       this.state = { bundle: opened, kind: "ready" };
       return opened;

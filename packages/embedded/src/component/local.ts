@@ -1,47 +1,45 @@
-import type { ModuleMap } from "../runtime/registry";
+import { revisionFunctions as functions } from "./definitions";
 import type { MutationCtx } from "./server";
 
-/**
- * The component modules a replica runs in-process; the protocol stays on the deployment. They
- * register as the runtime's own plain definitions, so the browser never loads `convex/server`.
- */
-export const embeddedComponentModules: ModuleMap = {
-  rev: async () => {
-    const { at, revisionFunctions: functions } = await import("./definitions");
-    const placement = "replicated";
-    const { create, retain, restore, remove } = functions;
-    return {
-      at,
-      create: {
-        kind: "mutation",
-        placement,
-        ...create,
-        handler: (ctx: MutationCtx, args: Parameters<typeof create.handler>[1]) =>
-          create.handler(ctx, args, "replica"),
-      },
-      retain: {
-        kind: "mutation",
-        placement,
-        ...retain,
-        handler: (ctx: MutationCtx, args: Parameters<typeof retain.handler>[1]) =>
-          retain.handler(ctx, args, "replica"),
-      },
-      get: { kind: "query", placement, ...functions.get },
-      list: { kind: "query", placement, ...functions.list },
-      restore: {
-        kind: "mutation",
-        placement,
-        ...restore,
-        handler: (ctx: MutationCtx, args: Parameters<typeof restore.handler>[1]) =>
-          restore.handler(ctx, args, "replica"),
-      },
-      remove: {
-        kind: "mutation",
-        placement,
-        ...remove,
-        handler: (ctx: MutationCtx, args: Parameters<typeof remove.handler>[1]) =>
-          remove.handler(ctx, args, "replica"),
-      },
-    };
-  },
+// The embedded component's `rev` module as plain definitions: a device runs it in its own engine
+// without `convex/server`, as the pack's module `_component/embedded/rev`, and the store holds
+// its tables under their prefix. The deployment registers the same functions with Convex's
+// builders (`rev.ts`).
+
+const base = { placement: "replicated", visibility: "internal" } as const;
+
+export const create = {
+  kind: "mutation",
+  ...base,
+  ...functions.create,
+  handler: (ctx: MutationCtx, args: Parameters<typeof functions.create.handler>[1]) =>
+    functions.create.handler(ctx, args, "replica"),
 };
+
+export const retain = {
+  kind: "mutation",
+  ...base,
+  ...functions.retain,
+  handler: (ctx: MutationCtx, args: Parameters<typeof functions.retain.handler>[1]) =>
+    functions.retain.handler(ctx, args, "replica"),
+};
+
+export const restore = {
+  kind: "mutation",
+  ...base,
+  ...functions.restore,
+  handler: (ctx: MutationCtx, args: Parameters<typeof functions.restore.handler>[1]) =>
+    functions.restore.handler(ctx, args, "replica"),
+};
+
+export const remove = {
+  kind: "mutation",
+  ...base,
+  ...functions.remove,
+  handler: (ctx: MutationCtx, args: Parameters<typeof functions.remove.handler>[1]) =>
+    functions.remove.handler(ctx, args, "replica"),
+};
+
+export const get = { kind: "query", ...base, ...functions.get };
+
+export const list = { kind: "query", ...base, ...functions.list };

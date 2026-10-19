@@ -1,7 +1,6 @@
-import type { ConvexModules } from "../runtime/client";
 import type { ConnectionFrame } from "../runtime/connection";
-import type { LocalModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
-import { Handlers } from "../runtime/handlers";
+import { CoreRunner } from "../runtime/core-runner";
+import type { RuntimeFunctionManifest } from "../runtime/described";
 import type { Runner } from "../runtime/runner";
 import type { Span, Trace } from "../runtime/trace";
 import { Setup } from "../storage/setup";
@@ -15,8 +14,8 @@ import { WorkerRemote } from "./remote";
 
 /** What the application's bundle gives the runtime: its functions and its schema. */
 export interface WorkerBundle {
-  localModules?: LocalModuleMap;
-  modules: ConvexModules;
+  /** The application's functions as the QuickJS bytecode the core runs. */
+  pack: Uint8Array;
   manifest?: RuntimeFunctionManifest;
   moduleGraphHash?: string;
   storeSchema: StoreSchema;
@@ -88,11 +87,11 @@ export class Worker {
     trace: Trace,
     remote: boolean,
     progress: () => void,
-  ): Promise<Handlers> {
-    return await new Setup<Handlers>(store, {
+  ): Promise<CoreRunner> {
+    return await new Setup<CoreRunner>(store, {
       runner: async ({ schema, remote: attached }) =>
-        new Handlers(bundle.modules, store, schema, {
-          localModules: bundle.localModules,
+        await CoreRunner.open(store, schema, {
+          pack: bundle.pack,
           moduleGraphHash: bundle.moduleGraphHash,
           manifest: bundle.manifest,
           remote: attached,

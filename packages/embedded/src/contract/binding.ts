@@ -164,77 +164,6 @@ export const BINDING_DECLARATION = {
     Walk: {
       fields: { created: "bool", order: "Order", time: "i64?", id: "str?", limit: "u32" },
     },
-    JobCompletion: { fields: { jobId: "str", nowMs: "i64" } },
-    ChangeOp: { values: ["write", "delete"] },
-    // A mutation's run, the handler port (\`crates/storage/src/store/run.rs\`).
-    RunStart: {
-      fields: { device: "flag", args: "value?", call: "RunCall?", push: "RunPush?" },
-    },
-    RunCall: { fields: { mutationId: "str", name: "str", owner: "str" } },
-    RunPush: {
-      fields: {
-        mutationId: "str",
-        function: "str",
-        seed: "str",
-        idPaths: "str[]",
-        schemaHash: "str",
-        moduleGraphHash: "str",
-      },
-    },
-    RunStarted: { fields: { time: "f64", receipt: "MutationRecord?" } },
-    RunRow: { fields: { row: "Row", size: "u32" } },
-    RunWrite: {
-      tag: "kind",
-      variants: {
-        insert: { table: "str", id: "str", root: "flag" },
-        patch: { table: "str", id: "str", unset: "str[]", time: "f64?", root: "flag" },
-        replace: { table: "str", id: "str", time: "f64?", root: "flag" },
-        delete: { table: "str", id: "str", root: "flag" },
-        alias: { table: "str", id: "str", convexId: "str" },
-      },
-    },
-    // What the transaction may still read and write, in bytes: a write past either stages nothing.
-    RunRoom: { fields: { read: "u32", written: "u32" } },
-    RunWritten: { fields: { read: "u32", written: "u32" } },
-    RunCheckpoint: {
-      fields: {
-        operation: "str",
-        table: "str",
-        rowId: "str",
-        revId: "str?",
-        revision: "value?",
-        idPaths: "str[]",
-      },
-    },
-    RunEffects: {
-      fields: {
-        schedules: "ScheduledJob[]",
-        cancels: "JobCompletion[]",
-        fileDeletes: "str[]",
-        completes: "JobCompletion?",
-        uploads: "u32",
-        checkpoints: "RunCheckpoint[]",
-      },
-    },
-    RunFinish: {
-      tag: "kind",
-      variants: {
-        returned: { result: "value?", commitTs: "flag", effects: "RunEffects", changes: "flag" },
-        threw: { error: "str?" },
-      },
-    },
-    RunChange: {
-      fields: { op: "ChangeOp", table: "str", id: "str", row: "value?", fields: "str[]?" },
-    },
-    RunFinished: {
-      fields: {
-        commitSeq: "i64",
-        commitTs: "bigint?",
-        changes: "RunChange[]",
-        changedTables: "str[]",
-        maintenance: "u32",
-      },
-    },
     Page: {
       fields: {
         shape: "u32",
@@ -243,7 +172,6 @@ export const BINDING_DECLARATION = {
         versions: "i64{}",
       },
     },
-    Row: { fields: { shape: "u32", records: "records" } },
     SearchRanked: {
       fields: {
         ids: "str[]",
@@ -299,6 +227,9 @@ export const BINDING_DECLARATION = {
         // A scheduled job, and a page of them (\`ctx.db.system\`'s \`_scheduled_functions\`).
         job: { jobId: "str" },
         jobs: { walk: "Walk" },
+        // The application's functions as its pack describes them: each one's path, kind,
+        // visibility, placement and validators.
+        functions: {},
       },
     },
     ReadCounts: {
@@ -404,16 +335,6 @@ export const BINDING_DECLARATION = {
       },
     },
     QueuePolicyState: { fields: { done: "bool", state: "str", cursor: "OriginCursor?" } },
-    MutationStatus: { values: ["accepted", "committed", "failed", "rejected"] },
-    MutationRecord: {
-      fields: {
-        data: "value?",
-        error: "str?",
-        mutationId: "str",
-        result: "value?",
-        status: "MutationStatus",
-      },
-    },
     ResultRow: { fields: { path: "str", table: "str", rowId: "str" } },
     FieldPlace: { fields: { table: "str", id: "str", field: "str" } },
     /** A collaborative value a retained result names: the field's value at `at`, rendered at `seq`. */
@@ -532,9 +453,6 @@ export const BINDING_DECLARATION = {
     },
     // What one commit changed: the tables it changed wholesale, and the rows it changed.
     WatchChange: { fields: { tables: "str[]", rows: "WatchedDoc[]" } },
-    // A watch whose run is out, with what that run has read so far: a commit hits the run only
-    // through these, since a read the run makes after the commit sees it.
-    Running: { fields: { watch: "u32", reads: "ReadSet" } },
     QueryRefusal: {
       fields: {
         resultCacheKey: "str",
@@ -629,18 +547,62 @@ export const BINDING_DECLARATION = {
     // calls, each answered by a \`settle\` effect under its \`call\`; the completions of the effects
     // it performed, each by the id the effect named, a failure as its message; and the events it
     // observes.
-    ScheduleEdit: {
-      tag: "kind",
-      variants: {
-        write: { job: "ScheduledJob" },
-        cancel: { jobId: "str", local: "bool" },
+    CallKind: { values: ["query", "mutation", "action"] },
+    // A mutation the application may replay under its id, and the worker whose receipt answers it.
+    Replay: { fields: { mutationId: "str", owner: "str" } },
+    // A replicated mutation's push: its id, the function it names, and the seed the deployment's
+    // replay draws from.
+    PushCall: { fields: { mutationId: "str", function: "str", seed: "str" } },
+    // Where a watch pinned a paginated read's end (\`ends\`, by read) or a page's chained start
+    // (\`starts\`, by page): Convex's query journal.
+    Pin: { fields: { key: "str", end: "str" } },
+    Pins: { fields: { ends: "Pin[]", starts: "Pin[]" } },
+    // A call of a function of the application's pack: the arguments' value encoding, what the
+    // store must stand as, and what the call is beside that (a replay, a push, a job, a watch's
+    // pins). \`internal\` names the runtime's own calls, which may name an internal function.
+    CallRequest: {
+      fields: {
+        kind: "CallKind",
+        name: "str",
+        args: "bytes",
+        stand: "Stand",
+        internal: "flag",
+        replay: "Replay?",
+        push: "PushCall?",
+        job: "str?",
+        pins: "Pins?",
       },
     },
-    // How a job handed out ended: a mutation's commit completed it, an action returned, or it
-    // threw.
-    JobOutcome: {
-      tag: "kind",
-      variants: { committed: {}, completed: {}, failed: { error: "str" } },
+    // A paginated read a run made, in the order it made them.
+    PagedRead: {
+      fields: {
+        key: "str",
+        continueCursor: "str",
+        isDone: "bool",
+        pinned: "bool",
+        fields: "str[]",
+        scope: "str",
+      },
+    },
+    // What a query run read, beyond what a commit is matched against: its paginated reads, the
+    // pages whose pinned end it started at, whether it waits for a hosted file's bytes, and what
+    // it read that only the deployment's copy could answer.
+    ReadReport: {
+      fields: {
+        set: "ReadSet",
+        pages: "PagedRead[]",
+        anchors: "str[]",
+        waiting: "bool",
+        foreign: "bool",
+        misses: "str[]",
+      },
+    },
+    Header: { fields: { name: "str", value: "str" } },
+    FetchRequest: {
+      fields: { url: "str", method: "str", headers: "Header[]", body: "bytes?" },
+    },
+    FetchReply: {
+      fields: { status: "u32", statusText: "str", headers: "Header[]", body: "bytes", url: "str" },
     },
     CoreInput: {
       tag: "kind",
@@ -659,25 +621,34 @@ export const BINDING_DECLARATION = {
         pull: { call: "u32", localProgress: "bool" },
         identity: { call: "u32" },
         scope: { call: "u32", scope: "Scope" },
-        // A watched query opens and closes. A host asks watches to run again with \`rerun\`; a
-        // run it was handed (\`rerun\` effect, by \`run\`) ends with \`ran\`, its reads and whether
-        // it holds an answer for the watch's subscribers (\`answered\`). A \`commit\` reports what
-        // a write changed and what each run out has read so far; its call is answered once every
-        // watch it changed has published, never before.
-        watch: { watch: "u32", provider: "u32" },
+        // A watched query opens and closes. The core runs it, again when a commit reaches what it
+        // read or the host asks with \`rerun\`, and hands each run's answer to the host as an
+        // \`evaluated\` effect, by \`run\`; the host ends the run with \`ran\`, saying whether it
+        // holds an answer for the watch's subscribers (\`answered\`), and \`pins\` moves where the
+        // watch pinned its paginated reads. The call of a commit is answered once every watch it
+        // changed has published, never before.
+        watch: { watch: "u32", provider: "u32", request: "CallRequest" },
         unwatch: { watch: "u32" },
         rerun: { watches: "u32[]" },
-        ran: { watch: "u32", run: "u32", reads: "ReadSet", answered: "bool" },
-        commit: { call: "u32", change: "WatchChange", running: "Running[]" },
+        ran: { watch: "u32", run: "u32", answered: "bool" },
+        pins: { watch: "u32", pins: "Pins" },
+        // A change the host made to the store itself (the devtools' rows, a file an upload
+        // stored, a remote turn's rows): the watches it reaches run again, and its call is
+        // answered once every one of them has published.
+        commit: { call: "u32", change: "WatchChange" },
         // The application's calls. A \`call\` waits for the store to stand where its \`stand\` says
         // and, if \`exclusive\`, for the one exclusive call before it; it is answered \`granted\`
         // with the store's moves so far and the identity it stands in, and the host runs it and
         // ends it with \`done\`. A \`call\` after a \`close\` is refused. \`abandon\`: its caller is
         // gone, so a shared call not yet granted never runs; an exclusive one runs, for a write is
         // never lost.
-        call: { call: "u32", exclusive: "bool", stand: "Stand" },
-        done: { call: "u32" },
+        call: { call: "u32", request: "CallRequest" },
         abandon: { call: "u32" },
+        // The application's pack (its functions as QuickJS bytecode), which the core runs every
+        // handler from, and the hashes its calls' pushes name.
+        install: { call: "u32", pack: "bytes", schemaHash: "str", moduleGraphHash: "str" },
+        // What the host's fetch answered for the action effect \`op\`.
+        fetched: { op: "u32", reply: "FetchReply?", failure: "str?" },
         // A token provider the application installs (Convex's \`setAuth\`, or \`clearAuth\` when it
         // has no \`source\`), numbered by the host and replacing \`replaces\`. The core reads its
         // token, admits the identity it names, and reports \`identity\` once. \`hosted\`: a
@@ -692,9 +663,6 @@ export const BINDING_DECLARATION = {
         // that held the partition, answered \`done\` or \`canceled\`. \`finished\`: the job handed
         // out ran to its end.
         jobs: { local: "bool" },
-        scheduled: {},
-        schedule: { call: "u32", edit: "ScheduleEdit" },
-        finished: { job: "str", outcome: "JobOutcome" },
         // The application's files. \`url\` mints an upload URL's token in the partition the store
         // stands in; \`stage\` opens a stage the host appends to by the transfer it answers,
         // first spending the token \`url\` it names, which must have been minted in the partition
@@ -726,8 +694,12 @@ export const BINDING_DECLARATION = {
         tick: { tick: "Tick" },
         fenced: { fence: "str" },
         canceled: { canceled: "bool" },
+        // A call's answer: the value's encoding it returned, what its handler threw as the
+        // failure the store records, or the settlement of a replay that was never applied.
         committed: { at: "i64" },
-        granted: { moves: "u32", identity: "value?" },
+        returned: { value: "bytes" },
+        threw: { failure: "str" },
+        rejected: { mutationId: "str", error: "str?", data: "value?" },
         // A call that needs one partition found the store in another.
         left: {},
         url: { url: "str" },
@@ -762,12 +734,10 @@ export const BINDING_DECLARATION = {
         moved: { key: "str" },
         // The watch is to run its query again as run \`run\`; its answer, if it holds one, is
         // released by \`publish\` of that run, at the commit sequence \`at\`.
-        rerun: { watch: "u32", run: "u32" },
+        evaluated: { watch: "u32", run: "u32", answer: "CoreAnswer", reads: "ReadReport" },
         publish: { watch: "u32", run: "u32", at: "i64" },
-        // The host runs this leased job, which the core leased in \`partition\`: a mutation's own
-        // commit completes it, an action is completed by \`finished\`. Its calls are fenced to
-        // \`partition\`.
-        job: { job: "ScheduledJob", partition: "str" },
+        // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
+        fetch: { op: "u32", request: "FetchRequest" },
         // A wait on the reconnect clock began: arm it, unless it is armed; it fires as \`retry\`.
         backoff: {},
         // Everything that failed has succeeded since the clock last fired: its failures start over.
@@ -808,21 +778,6 @@ export const BINDING_DECLARATION = {
     "mutation.receiptClear": { args: { owner: "str" } },
     "mutation.ownersRead": { returns: "str[]" },
     read: { mode: "read", args: { reads: "Read[]" }, returns: "ReadAnswer[]" },
-    "run.start": { args: { start: "RunStart" }, returns: "RunStarted" },
-    "run.read": {
-      mode: "sync",
-      args: { table: "str", id: "str", tracked: "flag" },
-      returns: "RunRow?",
-    },
-    // The written value's encoding (\`Writer.document\`), checked, staged and measured by the store.
-    "run.write": {
-      mode: "sync",
-      args: { write: "RunWrite", room: "RunRoom", value: "bytes" },
-      returns: "RunWritten",
-    },
-    "run.mark": { mode: "sync", returns: "u32" },
-    "run.rewind": { mode: "sync", args: { mark: "u32" } },
-    "run.finish": { mode: "sync", args: { finish: "RunFinish" }, returns: "RunFinished" },
     "result.read": { args: { key: "str" }, returns: "ResultEntry?" },
     "result.since": { args: { key: "str", known: "bytes?" }, returns: "ResultSince?" },
     "result.delete": { args: { key: "str" } },

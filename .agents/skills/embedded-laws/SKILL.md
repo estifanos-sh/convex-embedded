@@ -58,18 +58,18 @@ Rules:
 
 ### Device runtime: `packages/embedded/src/runtime/`, `schema/`, `lib/`
 
-- `database.ts`, `reads.ts`, `points.ts`, `scan.ts`, `schema/disclosure.ts`: `disclosure.md`,
-  `read-cost.md`, `search.md` (a search's chunks).
-- `meter.ts`, `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `identity.md` (Bounds),
-  `function-metadata.md` (`transactionLimits`, stale snapshots).
-- `metadata.ts`, `request.ts`: `function-metadata.md`. `snapshot.ts`: `commit-timestamps.md`.
+- `reads.ts`, `scan.ts`, `schema/disclosure.ts`: `disclosure.md`, `read-cost.md`, `search.md` (a
+  search's chunks).
+- `lib/limit.ts`, `lib/size.ts`, `lib/limits.ts`: `identity.md` (Bounds).
+- `core-runner.ts`, `described.ts`, `answers.ts`: `engine.md` ("Handlers"), the host's shell over the
+  core's runs.
 - `client.ts`, `connection.ts`, `token.ts`, `runner.ts`: `identity.md` (Identity partition,
   Partition switch, claims), `settlement.md` (`flush`, `close`, connection status).
 - `watch.ts`, `subscription.ts`, `scope.ts`, `journal.ts`, `cache.ts`, `readers.ts`,
   `lib/answer.ts`, `lib/cursor.ts`: `pages.md`.
 - `mutation.ts`, `replicate.ts`, `push-envelope.ts`, `change.ts`: `settlement.md`, `fields.md`.
-- `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `scheduler.ts`: `identity.md` (fenced
-  jobs).
+- `file.ts`, `upload.ts`, `upload-token.ts`: `files.md`. `crates/device/src/schedule.rs`:
+  `identity.md` (fenced jobs).
 - `lib/error.ts`, `lib/refusal.ts`: `errors.md`. `lib/digest.ts`, `lib/domain.ts`: `contracts.md`.
 - `schema/define.ts`, `schema/field.ts`: `fields.md` (kinds), `lexicon.md`.
 
@@ -117,6 +117,11 @@ Rules:
   `files.md`. `session.rs`, `store.rs`, `transport.rs`: `identity.md` (sessions, the partition fence in `device/src/direct.rs`),
   `settlement.md` (inbound frames).
 - `crates/lsm/`: `settlement.md` (maintenance, Fence, Atomicity, Order, the file pool).
+- `crates/device/src/handlers.rs`, `dispatch.rs` and `handlers/`: `engine.md` ("Handlers"). In
+  `handlers/`: `session.rs` (the port's operations), `query.rs`, `cursor.rs` and `tracker.rs`:
+  `pages.md`, `disclosure.md`, `search.md`, `read-cost.md`; `meter.rs`, `nest.rs`: `identity.md`
+  (Bounds), `function-metadata.md`; `ids.rs`: `identity.md`. `calls.rs`, `schedule.rs`,
+  `watches.rs`: `identity.md` (the partition fence), `settlement.md`.
 
 ### Shared foundations and builds
 
@@ -127,7 +132,7 @@ Rules:
   heap), `contracts.md` (`mobile`).
 - `Cargo.toml` profiles, `scripts/build.ts`: `size.md`.
 - `crates/script/`, `crates/icu/`, `crates/pack/`, `packages/embedded/src/device/`,
-  `src/bundler/device.ts`, `scripts/compat/`, `scripts/icu.ts`: `engine.md`.
+  `src/bundler/device.ts`, `src/bundler/packer.ts`, `scripts/compat/`, `scripts/icu.ts`: `engine.md`.
 - `packages/embedded/bench/`: `bench/SPEC.md` names the law each product check holds; the
   checks' doc comments cite it.
 

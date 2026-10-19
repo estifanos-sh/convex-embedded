@@ -1,13 +1,11 @@
-//! The application's calls: which may run now, in what order, and where the store stands while
-//! they do (sans-IO §2.2, lane P4a). Their handlers run on the host until lane Q moves them into
-//! the core; the core decides when a call may begin and the host ends it. An exclusive call (a
-//! write, or anything that moves the store) runs alone, in the order it arrived; a shared one (a
-//! query) runs beside every other. A call made as a token provider waits until the core admits
-//! the identity that provider names, so a call never runs against an identity it was not made as.
+//! The application's calls: which may run now and where the store stands while they do (sans-IO
+//! §2.2). The core runs every call's handler itself, in the order the calls arrived, to its end
+//! or until it awaits the host; a call made as a token provider waits until the core admits the
+//! identity that provider names, so a call never runs against an identity it was not made as.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeMap;
 
-use binding::{CoreAnswer, CoreInput, Stand};
+use binding::{CallRequest, CoreAnswer, CoreInput, Stand};
 use value::Value;
 
 use crate::outbox::Outbox;
@@ -36,22 +34,25 @@ enum Verdict {
 
 struct Waiting {
     call: u32,
-    exclusive: bool,
-    stand: Stand,
+    request: CallRequest,
+}
+
+/// A call the store stands where it needs: the core runs it now.
+pub(crate) struct Ready {
+    pub(crate) call: u32,
+    pub(crate) request: CallRequest,
+    pub(crate) identity: Option<Value>,
+    pub(crate) partition: String,
 }
 
 pub(crate) struct Calls {
     stands: Standing,
-    /// How many times the store has moved to another partition: a shared call that spans a move
-    /// read two partitions and runs again.
+    /// How many times the store has moved to another partition.
     moves: u32,
     gates: BTreeMap<u32, Gate>,
     /// Calls whose provider's identity is not admitted yet.
     blocked: Vec<Waiting>,
-    /// Exclusive calls whose partition holds, in arrival order, for the one running.
-    queued: VecDeque<Waiting>,
-    exclusive: Option<u32>,
-    shared: BTreeSet<u32>,
+    ready: Vec<Ready>,
 }
 
 impl Calls {
@@ -61,9 +62,7 @@ impl Calls {
             moves: 0,
             gates: BTreeMap::new(),
             blocked: Vec::new(),
-            queued: VecDeque::new(),
-            exclusive: None,
-            shared: BTreeSet::new(),
+            ready: Vec::new(),
         }
     }
 
@@ -71,77 +70,37 @@ impl Calls {
     /// after the store began to close is refused: what the application asked before it still runs.
     pub(crate) fn take(&mut self, input: CoreInput, open: bool, outbox: &mut Outbox) {
         match input {
-            CoreInput::Call {
-                call,
-                exclusive,
-                stand,
-            } => {
+            CoreInput::Call { call, request } => {
                 if open {
-                    self.arrive(
-                        Waiting {
-                            call,
-                            exclusive,
-                            stand,
-                        },
-                        outbox,
-                    );
+                    self.arrive(Waiting { call, request }, outbox);
                 } else {
                     outbox.settle(call, ended());
                 }
             }
-            CoreInput::Done { call } => {
-                if self.exclusive == Some(call) {
-                    self.exclusive = None;
-                } else {
-                    self.shared.remove(&call);
-                }
-            }
             CoreInput::Abandon { call } => {
-                self.shared.remove(&call);
-                if let Some(at) = self
-                    .blocked
-                    .iter()
-                    .position(|waiting| waiting.call == call && !waiting.exclusive)
-                {
+                if let Some(at) = self.blocked.iter().position(|waiting| waiting.call == call) {
                     self.blocked.remove(at);
                 }
+                self.ready.retain(|ready| ready.call != call);
             }
             _ => {}
         }
     }
 
-    /// Grants the exclusive call whose turn it is, and, once the store is closing and nothing
-    /// holds it, refuses the calls still waiting for a partition that nothing can now enter.
-    pub(crate) fn serve(&mut self, open: bool, outbox: &mut Outbox) {
-        while self.exclusive.is_none() {
-            let Some(waiting) = self.queued.pop_front() else {
-                break;
-            };
-            match self.verdict(&waiting.stand) {
-                Verdict::Serve => {
-                    self.exclusive = Some(waiting.call);
-                    outbox.settle(waiting.call, self.granted());
-                }
-                Verdict::Wait => self.blocked.push(waiting),
-                Verdict::Left => outbox.settle(waiting.call, CoreAnswer::Left),
-                Verdict::Offline => outbox.settle(waiting.call, offline()),
-            }
-        }
-        if !open && self.exclusive.is_none() && self.queued.is_empty() {
+    /// The calls to run now. Once the store is closing, the calls still waiting for a partition
+    /// that nothing can now enter are refused.
+    pub(crate) fn serve(&mut self, open: bool, outbox: &mut Outbox) -> Vec<Ready> {
+        if !open {
             for waiting in self.blocked.drain(..) {
                 outbox.settle(waiting.call, ended());
             }
         }
+        std::mem::take(&mut self.ready)
     }
 
-    /// Whether no exclusive call runs or waits its turn: the store may close.
+    /// Whether no call waits to run: the store may close.
     pub(crate) fn quiet(&self) -> bool {
-        self.exclusive.is_none() && self.queued.is_empty() && self.blocked.is_empty()
-    }
-
-    /// Whether no exclusive call runs: work of the core's own may take the store alone.
-    pub(crate) const fn alone(&self) -> bool {
-        self.exclusive.is_none()
+        self.blocked.is_empty() && self.ready.is_empty()
     }
 
     /// The partition the store stands in.
@@ -152,14 +111,7 @@ impl Calls {
     /// Lets go of every call: the core is freed without them.
     pub(crate) fn clear(&mut self) {
         self.blocked.clear();
-        self.queued.clear();
-        self.exclusive = None;
-        self.shared.clear();
-    }
-
-    /// Whether an exclusive call is granted and not yet done: nothing may move the store under it.
-    pub(crate) const fn exclusive_busy(&self) -> bool {
-        self.exclusive.is_some()
+        self.ready.clear();
     }
 
     pub(crate) fn serves(&self, stand: &Stand) -> bool {
@@ -212,8 +164,8 @@ impl Calls {
     /// `old` is replaced by `new`: what waited on one waits on the other.
     pub(crate) fn replace(&mut self, old: u32, new: u32) {
         self.gates.remove(&old);
-        for waiting in self.blocked.iter_mut().chain(self.queued.iter_mut()) {
-            if let Stand::Provider { provider } = &mut waiting.stand {
+        for waiting in &mut self.blocked {
+            if let Stand::Provider { provider } = &mut waiting.request.stand {
                 if *provider == old {
                     *provider = new;
                 }
@@ -240,20 +192,14 @@ impl Calls {
         }
     }
 
-    fn granted(&self) -> CoreAnswer {
-        CoreAnswer::Granted {
-            moves: self.moves,
-            identity: self.identity(),
-        }
-    }
-
     fn arrive(&mut self, waiting: Waiting, outbox: &mut Outbox) {
-        match self.verdict(&waiting.stand) {
-            Verdict::Serve if waiting.exclusive => self.queued.push_back(waiting),
-            Verdict::Serve => {
-                self.shared.insert(waiting.call);
-                outbox.settle(waiting.call, self.granted());
-            }
+        match self.verdict(&waiting.request.stand) {
+            Verdict::Serve => self.ready.push(Ready {
+                call: waiting.call,
+                request: waiting.request,
+                identity: self.identity(),
+                partition: self.stands.key.clone(),
+            }),
             Verdict::Wait => self.blocked.push(waiting),
             Verdict::Left => outbox.settle(waiting.call, CoreAnswer::Left),
             Verdict::Offline => outbox.settle(waiting.call, offline()),
@@ -263,7 +209,7 @@ impl Calls {
 
 #[cold]
 #[inline(never)]
-fn ended() -> CoreAnswer {
+pub(crate) fn ended() -> CoreAnswer {
     crate::failed(&binding::Failure::from(storage::StorageError::Ended))
 }
 

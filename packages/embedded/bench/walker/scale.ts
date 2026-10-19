@@ -7,7 +7,6 @@
 import { Simulation } from "./component";
 import { FanCost } from "./fan";
 import { SlotsCost } from "./slots";
-import { StagedCost } from "./staged";
 import { Race } from "./v2";
 
 interface Gate {
@@ -67,15 +66,6 @@ export class Scale {
         n: 100,
         small: await FanCost.run(shape, 100),
         large: await FanCost.run(shape, 1_000),
-      });
-    for (const shape of ["inserts", "patches"] as const)
-      gates.push({
-        item: shape === "inserts" ? "9" : "8",
-        name: `staged ${shape}`,
-        unit: "rows handed a plan call",
-        n: 1_000,
-        small: await StagedCost.run(shape, 1_000),
-        large: await StagedCost.run(shape, 10_000),
       });
     gates.push({
       item: "20",

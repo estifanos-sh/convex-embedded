@@ -1,12 +1,13 @@
 import { makeFunctionReference } from "convex/server";
 import { requireOptionalNativeModule } from "expo";
 import * as Crypto from "expo-crypto";
-import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
+import { embeddedManifest, embeddedSchema, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { ExpoCrypto } from "../../src/expo/crypto";
 import { ExpoRuntime, type NativeModule } from "../../src/expo/runtime";
-import { tables } from "../../src/runtime/database";
+import { unbase64 } from "../../src/lib/base64";
+import { tables } from "../../src/runtime/tables";
 import { ProcessClient } from "../../src/runtime/process";
 import type { StoreBinding } from "../../src/storage/binding";
 import { CASES } from "../ab/cases";
@@ -45,11 +46,10 @@ export class DeviceAb {
     const native = () =>
       ExpoRuntime.open(requireOptionalNativeModule<NativeModule>("ConvexEmbeddedNative"));
     const client = new ProcessClient({
-      localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,
-        modules,
+        pack: unbase64(pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () => native().delete(path),
         open: async () => (store = await native().store(path)),

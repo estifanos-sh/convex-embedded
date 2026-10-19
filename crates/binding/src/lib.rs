@@ -11,7 +11,8 @@
 
 #[expect(
     clippy::too_many_lines,
-    reason = "the generated codec has one arm per declared variant"
+    clippy::large_enum_variant,
+    reason = "the generated codec has one arm per declared variant, each holding its message inline"
 )]
 mod call;
 mod remote;

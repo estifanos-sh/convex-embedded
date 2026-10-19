@@ -4,6 +4,12 @@
 //! (`Ran`), and releases the answer through the outbox, behind which the commit's own `Settle`
 //! waits.
 
+//! The watched queries: which commit reaches which watch, which watch owes a run, and the order
+//! the answers to a commit leave in (sans-IO §2.4). The core runs a watch's query itself and
+//! hands each run's answer to the host (`Evaluated`), which ends the run (`Ran`) once it knows
+//! whether the run holds an answer for the watch's subscribers; the core then releases the
+//! publication, behind which the commit's own `Settle` waits.
+
 mod intervals;
 mod order;
 mod readers;
@@ -11,7 +17,7 @@ mod readers;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use binding::{CoreEffect, CoreInput, ReadSet, Running, WatchChange, WatchedDoc};
+use binding::{CallRequest, CoreInput, Pins, ReadSet, WatchChange, WatchedDoc};
 use remote::{ChangedRow, TickEvent};
 use storage::EmbeddedStore;
 
@@ -24,11 +30,14 @@ type Watch = u32;
 struct Watched {
     /// The token provider whose identity the watch reads as; zero for the store's own.
     provider: u32,
+    request: CallRequest,
     run: u32,
-    /// The run out with the host.
+    /// The run the host has not ended.
     flight: Option<u32>,
-    /// The host asked for another run while this one was out, or a commit reached what it has
-    /// read so far.
+    /// The run owes its query's execution in the core.
+    queued: bool,
+    /// A commit reached what the run read, or the host asked for another run, while this one was
+    /// out.
     dirty: bool,
     reads: ReadSet,
 }
@@ -39,8 +48,13 @@ pub(crate) struct Watches {
     version: u64,
     watched: BTreeMap<Watch, Watched>,
     readers: Readers,
-    /// The watches with a run in flight.
-    out: BTreeSet<Watch>,
+}
+
+/// A run the core executes now.
+pub(crate) struct Due {
+    pub(crate) watch: Watch,
+    pub(crate) run: u32,
+    pub(crate) request: CallRequest,
 }
 
 impl Watches {
@@ -50,32 +64,29 @@ impl Watches {
             version: 0,
             watched: BTreeMap::new(),
             readers: Readers::default(),
-            out: BTreeSet::new(),
         }
     }
 
     /// Takes one of the host's inputs that concerns the watches; any other is not theirs.
     pub(crate) fn take(&mut self, input: CoreInput, outbox: &mut Outbox) {
         match input {
-            CoreInput::Watch { watch, provider } => self.watch(watch, provider, outbox),
+            CoreInput::Watch {
+                watch,
+                provider,
+                request,
+            } => self.watch(watch, provider, request),
             CoreInput::Unwatch { watch } => self.unwatch(watch, outbox),
-            CoreInput::Rerun { watches } => self.rerun(&watches, outbox),
+            CoreInput::Rerun { watches } => self.rerun(&watches),
             CoreInput::Ran {
                 watch,
                 run,
-                reads,
                 answered,
-            } => self.ran(watch, run, reads, answered, outbox),
-            CoreInput::Commit {
-                call,
-                change,
-                running,
-            } => self.commit(call, &change, &running, outbox),
+            } => self.ran(watch, run, answered, outbox),
             _ => {}
         }
     }
 
-    fn watch(&mut self, watch: Watch, provider: u32, outbox: &mut Outbox) {
+    fn watch(&mut self, watch: Watch, provider: u32, request: CallRequest) {
         if self.watched.contains_key(&watch) {
             return;
         }
@@ -83,13 +94,15 @@ impl Watches {
             watch,
             Watched {
                 provider,
+                request,
                 run: 0,
                 flight: None,
+                queued: false,
                 dirty: false,
                 reads: empty(),
             },
         );
-        self.dispatch(watch, outbox);
+        self.dispatch(watch);
     }
 
     fn unwatch(&mut self, watch: Watch, outbox: &mut Outbox) {
@@ -97,53 +110,83 @@ impl Watches {
             return;
         };
         self.readers.delete(watch, &gone.reads);
-        self.out.remove(&watch);
         outbox.pay(watch);
     }
 
+    /// Moves where `watch` pinned its paginated reads.
+    pub(crate) fn pins(&mut self, watch: Watch, pins: Pins) {
+        if let Some(entry) = self.watched.get_mut(&watch) {
+            entry.request.pins = Some(pins);
+        }
+    }
+
     /// The host asks these watches to run again.
-    fn rerun(&mut self, watches: &[Watch], outbox: &mut Outbox) {
+    fn rerun(&mut self, watches: &[Watch]) {
         for watch in watches {
             let Some(entry) = self.watched.get_mut(watch) else {
                 continue;
             };
+            if entry.queued {
+                continue;
+            }
             if entry.flight.is_some() {
                 entry.dirty = true;
             } else {
-                self.dispatch(*watch, outbox);
+                self.dispatch(*watch);
             }
         }
     }
 
     /// Runs the watches of `provider`, or every watch, again: the identity they read as was
     /// admitted or withdrawn, or the store moved to another partition. Answers how many.
-    pub(crate) fn reread(&mut self, provider: Option<u32>, outbox: &mut Outbox) -> u64 {
+    pub(crate) fn reread(&mut self, provider: Option<u32>, _outbox: &mut Outbox) -> u64 {
         let rereads: Vec<Watch> = self
             .watched
             .iter()
             .filter(|(_, entry)| provider.is_none_or(|provider| entry.provider == provider))
             .map(|(watch, _)| *watch)
             .collect();
-        self.rerun(&rereads, outbox);
+        self.rerun(&rereads);
         rereads.len() as u64
     }
 
-    /// A commit of the host's: the watches it reaches run again, and its call is answered once
-    /// every one of them has answered. A run out is reached by what it has read so far, which the
-    /// host reports: a read it makes after the commit sees it.
-    fn commit(
-        &mut self,
-        call: u32,
-        change: &WatchChange,
-        running: &[Running],
-        outbox: &mut Outbox,
-    ) {
-        let at = if change.tables.is_empty() && change.rows.is_empty() {
-            self.version
-        } else {
-            self.reach(change, Some(running), outbox)
+    /// The runs the core executes now: each leaves the queue.
+    pub(crate) fn due(&mut self) -> Vec<Due> {
+        let mut due = Vec::new();
+        for (watch, entry) in &mut self.watched {
+            if std::mem::take(&mut entry.queued) {
+                due.push(Due {
+                    watch: *watch,
+                    run: entry.run,
+                    request: entry.request.clone(),
+                });
+            }
+        }
+        due
+    }
+
+    /// The run `run` of `watch` read `reads`.
+    pub(crate) fn read(&mut self, watch: Watch, run: u32, reads: ReadSet) {
+        let Some(entry) = self.watched.get_mut(&watch) else {
+            return;
         };
-        outbox.settle_at(call, binding::CoreAnswer::Committed { at: signed(at) }, at);
+        if entry.run != run {
+            return;
+        }
+        if entry.reads != reads {
+            self.readers.delete(watch, &entry.reads);
+            self.readers.add(watch, &reads);
+            entry.reads = reads;
+        }
+    }
+
+    /// A commit: the watches it reaches run again. Answers the sequence it took, which the
+    /// commit's own answer waits behind.
+    pub(crate) fn commit(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
+        if change.tables.is_empty() && change.rows.is_empty() {
+            return self.version;
+        }
+        self.reach(change, outbox)
     }
 
     /// The rows and revisions a remote turn changed. A row of a table some watch scanned or paged
@@ -193,88 +236,58 @@ impl Watches {
             }
         }
         if !change.tables.is_empty() || !change.rows.is_empty() {
-            self.reach(&change, None, outbox);
+            self.reach(&change, outbox);
         }
     }
 
-    /// A run ends: its reads replace the watch's, and it answers unless something reached what
-    /// it had read while it ran; else it is dropped and runs again.
-    fn ran(&mut self, watch: Watch, run: u32, reads: ReadSet, answered: bool, outbox: &mut Outbox) {
+    /// The host ends a run: it answers unless something reached what it had read while it was
+    /// out; else it is dropped and runs again.
+    fn ran(&mut self, watch: Watch, run: u32, answered: bool, outbox: &mut Outbox) {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
         if entry.flight.take_if(|flight| *flight == run).is_none() {
             return;
         }
-        self.out.remove(&watch);
         let stale = std::mem::take(&mut entry.dirty);
-        if entry.reads != reads {
-            self.readers.delete(watch, &entry.reads);
-            self.readers.add(watch, &reads);
-            entry.reads = reads;
-        }
         if stale {
-            self.dispatch(watch, outbox);
+            self.dispatch(watch);
         } else {
             outbox.answer(watch, answered.then_some((run, signed(self.version))));
         }
     }
 
-    /// Runs the watch's query as a new run.
-    fn dispatch(&mut self, watch: Watch, outbox: &mut Outbox) {
+    /// Queues the watch's query as a new run.
+    fn dispatch(&mut self, watch: Watch) {
         let Some(entry) = self.watched.get_mut(&watch) else {
             return;
         };
         entry.run = entry.run.wrapping_add(1);
         entry.dirty = false;
         entry.flight = Some(entry.run);
-        self.out.insert(watch);
-        outbox.effect(&CoreEffect::Rerun {
-            watch,
-            run: entry.run,
-        });
+        entry.queued = true;
     }
 
-    /// Takes a change: every watch it reaches owes an answer for it and runs again. A watch with
-    /// a run out is reached by what that run has read so far, as the host reported it with a
-    /// commit (`running`); a change with no report, a remote turn's, reaches every run out, whose
-    /// reads are not known. Answers the sequence it took.
-    fn reach(
-        &mut self,
-        change: &WatchChange,
-        running: Option<&[Running]>,
-        outbox: &mut Outbox,
-    ) -> u64 {
+    /// Takes a change: every watch it reaches owes an answer for it and runs again. Answers the
+    /// sequence it took.
+    fn reach(&mut self, change: &WatchChange, outbox: &mut Outbox) -> u64 {
         self.version += 1;
         let at = self.version;
         let mut hit: BTreeSet<Reader> = BTreeSet::new();
         self.readers.reach(change, &mut hit);
-        let mut met: BTreeSet<Reader> = BTreeSet::new();
-        match running {
-            None => met.clone_from(&self.out),
-            Some(running) if !self.out.is_empty() => {
-                let mut read = Readers::default();
-                for run in running {
-                    if self.out.contains(&run.watch) {
-                        read.add(run.watch, &run.reads);
-                    }
-                }
-                read.reach(change, &mut met);
-            }
-            Some(_) => {}
-        }
-        for watch in met {
-            outbox.owe(watch, at);
-            if let Some(entry) = self.watched.get_mut(&watch) {
-                entry.dirty = true;
-            }
-        }
         for watch in hit {
-            if self.out.contains(&watch) {
+            outbox.owe(watch, at);
+            let Some(entry) = self.watched.get_mut(&watch) else {
+                continue;
+            };
+            if entry.queued {
                 continue;
             }
-            outbox.owe(watch, at);
-            self.dispatch(watch, outbox);
+            if entry.flight.is_some() {
+                entry.dirty = true;
+            } else {
+                self.dispatch(watch);
+            }
         }
         at
     }

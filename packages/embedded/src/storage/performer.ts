@@ -5,13 +5,11 @@ import {
   type CoreAnswer,
   type CoreEffect,
   type CoreInput,
-  type Stand,
+  type FetchRequest,
   type Tick,
   type Upload,
 } from "./call";
 import type { Host } from "./host";
-import { decodeIdentity } from "./shape";
-import type { Grant } from "./types";
 
 type State = { kind: "open" } | { kind: "closed"; error: Error };
 
@@ -24,16 +22,10 @@ interface Answer {
   reject(error: unknown): void;
 }
 
-type Asked = Exclude<Extract<CoreInput, { call: number }>, { kind: "done" | "abandon" }>;
+type Asked = Exclude<Extract<CoreInput, { call: number }>, { kind: "abandon" }>;
 type Request = {
   [Kind in Asked["kind"]]: Omit<Extract<Asked, { kind: Kind }>, "call">;
 }[Asked["kind"]];
-
-/** A call the core was asked to let run: its id, and what it is granted once it may. */
-export interface Hold {
-  readonly call: number;
-  readonly granted: Promise<Grant | undefined>;
-}
 
 export interface Step {
   readonly busy: boolean;
@@ -66,25 +58,7 @@ export class Performer {
     return this.open(request).answered;
   }
 
-  /**
-   * A call of the application: `granted` is the store's moves and the identity the call runs as
-   * once the core lets it run, or `undefined` when the call needs a partition the store is not
-   * in. The host ends it with `done`.
-   */
-  hold(exclusive: boolean, stand: Stand): Hold {
-    const { call, answered } = this.open({ kind: "call", exclusive, stand });
-    return {
-      call,
-      granted: answered.then((answer) => {
-        if (answer.kind === "left") return undefined;
-        if (answer.kind !== "granted")
-          throw new EmbeddedInvariantError("the core answered another call");
-        return { moves: answer.moves, identity: decodeIdentity(answer.identity) };
-      }),
-    };
-  }
-
-  private open(request: Request): { call: number; answered: Promise<CoreAnswer> } {
+  open(request: Request): { call: number; answered: Promise<CoreAnswer> } {
     if (this.state.kind === "closed")
       return { call: 0, answered: Promise.reject(this.state.error) };
     if (this.calls === 0xffff_ffff)
@@ -180,6 +154,7 @@ export class Performer {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);
         if (effect.answer.kind === "failed") answer?.reject(storageError(effect.answer.message));
+        else if (effect.answer.kind === "left") answer?.resolve(effect.answer);
         else {
           if (effect.answer.kind === "tick") this.host.tap(effect.answer.tick);
           answer?.resolve(effect.answer);
@@ -228,11 +203,11 @@ export class Performer {
         this.host.tap(effect.tick);
         void this.notify(effect.op, effect.tick);
         return;
-      case "job":
-        this.host.job(effect.job, effect.partition);
+      case "evaluated":
+        this.host.evaluated(effect.watch, effect.run, effect.answer, effect.reads);
         return;
-      case "rerun":
-        this.host.rerun(effect.watch, effect.run);
+      case "fetch":
+        void this.fetch(effect.op, effect.request);
         return;
       case "publish":
         this.host.publish(effect.watch, effect.run, effect.at);
@@ -270,6 +245,14 @@ export class Performer {
       this.give({ kind: "token", op, ...(token === null ? {} : { token }) });
     } catch (error) {
       this.give({ kind: "token", op, failure: errorMessage(error) });
+    }
+  }
+
+  private async fetch(op: number, request: FetchRequest): Promise<void> {
+    try {
+      this.give({ kind: "fetched", op, reply: await this.host.fetch(request) });
+    } catch (error) {
+      this.give({ kind: "fetched", op, failure: errorMessage(error) });
     }
   }
 

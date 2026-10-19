@@ -1,12 +1,22 @@
+import type { ValidatorJSON } from "convex/values";
+
+import { fieldsJson, validatorJson } from "../schema/meta";
+
 /** What kind of function a registration is, as Convex names it. */
 export type Kind = "query" | "mutation" | "action";
 
-/** One function the pack registers: its kind, whether it is internal, and its handler. */
+/** Where a function runs: on the device and the deployment, or on the device alone. */
+export type Placement = "replicated" | "local";
+
+/** One function the pack registers: its kind, where it runs, its validators, and its handler. */
 export class Registered {
   constructor(
     readonly kind: Kind,
     readonly internal: boolean,
     readonly handler: (ctx: unknown, args: unknown) => unknown,
+    readonly placement: Placement = "replicated",
+    readonly args: ValidatorJSON | null = null,
+    readonly returns: ValidatorJSON | null = null,
   ) {}
 
   /**
@@ -20,8 +30,15 @@ export class Registered {
       const handler: unknown = Reflect.get(value, "handler");
       if (kind === undefined || typeof handler !== "function") return undefined;
       const visibility: unknown = Reflect.get(value, "visibility");
-      return new Registered(kind, visibility === "internal", (ctx, args) =>
-        Reflect.apply(handler, undefined, [ctx, args]),
+      const args: unknown = Reflect.get(value, "args");
+      const returns: unknown = Reflect.get(value, "returns");
+      return new Registered(
+        kind,
+        visibility === "internal",
+        (ctx, given) => Reflect.apply(handler, undefined, [ctx, given]),
+        Reflect.get(value, "placement") === "local" ? "local" : "replicated",
+        Registered.validators(args, true),
+        Registered.validators(returns, false),
       );
     }
     if (typeof value !== "function") return undefined;
@@ -37,13 +54,34 @@ export class Registered {
             ? "action"
             : undefined;
     if (kind === undefined) return undefined;
-    return new Registered(kind, Reflect.get(value, "isInternal") === true, (ctx, args) =>
-      Reflect.apply(handler, undefined, [ctx, args]),
+    return new Registered(
+      kind,
+      Reflect.get(value, "isInternal") === true,
+      (ctx, args) => Reflect.apply(handler, undefined, [ctx, args]),
+      Reflect.get(value, "__embeddedPlacement") === "local" ? "local" : "replicated",
+      Registered.exported(Reflect.get(value, "exportArgs")),
+      Registered.exported(Reflect.get(value, "exportReturns")),
     );
   }
 
   private static kind(value: unknown): Kind | undefined {
     return value === "query" || value === "mutation" || value === "action" ? value : undefined;
+  }
+
+  /** A device-only function's declared validators as the JSON Convex's own `exportArgs` prints. */
+  private static validators(declared: unknown, args: boolean): ValidatorJSON | null {
+    if (typeof declared !== "object" || declared === null) return null;
+    const isValidator = typeof Reflect.get(declared, "kind") === "string";
+    if (isValidator) return validatorJson(declared as Parameters<typeof validatorJson>[0]);
+    if (!args) return null;
+    return { type: "object", value: fieldsJson(declared as Parameters<typeof fieldsJson>[0]) };
+  }
+
+  /** The JSON text of a registration's `exportArgs()` or `exportReturns()`, parsed. */
+  private static exported(read: unknown): ValidatorJSON | null {
+    if (typeof read !== "function") return null;
+    const text: unknown = Reflect.apply(read, undefined, []);
+    return typeof text === "string" ? (JSON.parse(text) as ValidatorJSON | null) : null;
   }
 }
 
@@ -59,6 +97,18 @@ export class Registry {
         this.functions.set(name === "default" ? module : `${module}:${name}`, registered);
       }
     }
+  }
+
+  /** Every function of the pack as the core reads it: its path, kind, visibility, placement, validators. */
+  describe(): Array<Record<string, unknown>> {
+    return [...this.functions].map(([name, registered]) => ({
+      name,
+      kind: registered.kind,
+      internal: registered.internal,
+      placement: registered.placement,
+      args: registered.args,
+      returns: registered.returns,
+    }));
   }
 
   /** The function at `path`; `module:default` names a default export as `module` does. */

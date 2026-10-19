@@ -1,6 +1,5 @@
-import type { RunFinished } from "../storage/call";
 import type { WatchChange, WatchedDoc } from "../storage/call";
-import { decodeDoc, encodeDocData } from "../storage/shape";
+import { encodeDocData } from "../storage/shape";
 import type { InvalidationKey } from "./core";
 import type { StoredDoc } from "../storage/types";
 
@@ -30,26 +29,6 @@ export class Change {
   static wholesale(keys: Iterable<InvalidationKey>): Change {
     const change = new Change();
     for (const key of keys) change.tables.add(key);
-    return change;
-  }
-
-  /**
-   * What a run's commit changed: each row it wrote, with its plain fields, or deleted, and each
-   * system table its effects wrote (its jobs, id mappings and files), wholesale.
-   */
-  static run(finished: Pick<RunFinished, "changes" | "changedTables">): Change {
-    const change = new Change();
-    for (const row of finished.changes) {
-      const doc = row.op === "write" ? decodeDoc(row.row) : undefined;
-      change.row(
-        row.table,
-        row.id,
-        doc,
-        row.fields === undefined ? undefined : new Set(row.fields),
-      );
-    }
-    for (const table of finished.changedTables)
-      if (table.startsWith("_")) change.add(Change.wholesale([table]));
     return change;
   }
 

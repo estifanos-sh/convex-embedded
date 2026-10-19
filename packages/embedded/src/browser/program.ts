@@ -1,6 +1,7 @@
 import { EmbeddedError } from "../lib/error";
 import { number, record } from "../lib/record";
 import type { WasmSource } from "./artifact";
+import { Icu } from "./icu";
 import type { OpfsDebug } from "./opfs";
 
 /**
@@ -10,6 +11,12 @@ import type { OpfsDebug } from "./opfs";
 export interface WasmMetadata {
   readonly initialPages: number;
   readonly files: readonly string[];
+}
+
+/** The ICU module, compiled, with the pages of the engine's memory it needs beneath it. */
+export interface IcuImage {
+  readonly module: WebAssembly.Module;
+  readonly pages: number;
 }
 
 /**
@@ -23,6 +30,7 @@ export class Program {
   constructor(
     readonly module: WebAssembly.Module,
     readonly metadata: WasmMetadata,
+    readonly icu: IcuImage,
   ) {}
 
   /**
@@ -33,12 +41,27 @@ export class Program {
   static async open(source: WasmSource = {}, debug?: OpfsDebug): Promise<Program> {
     const metadata = Program.metadata(source.memory);
     metadata.catch(() => undefined);
+    const icu = Program.icu(source.icu);
+    icu.catch(() => undefined);
     debug?.("worker:wasm:fetch:stream:start");
     const module = await WebAssembly.compileStreaming(
       fetch(source.wasm ?? new URL("./wasm/index.wasm", import.meta.url)),
     );
     debug?.("worker:wasm:fetch:stream:done");
-    return new Program(module, await metadata);
+    return new Program(module, await metadata, await icu);
+  }
+
+  /** The ICU module, compiled from its bytes, which name the memory it needs. */
+  static async icu(url?: URL): Promise<IcuImage> {
+    const response = await fetch(url ?? new URL("./wasm/icu.wasm", import.meta.url));
+    if (!response.ok) {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        `failed to load browser WASM ICU module: ${response.status}`,
+      );
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return { module: await WebAssembly.compile(bytes), pages: Icu.minimum(bytes) };
   }
 
   /** The artifact's metadata sidecar. */

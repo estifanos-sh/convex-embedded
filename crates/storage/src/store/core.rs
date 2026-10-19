@@ -328,6 +328,24 @@ impl EmbeddedStore {
             .ok_or_else(|| StorageError::Invariant(format!("no page named the shape {id}")))
     }
 
+    /// The definition of `table`, as the active schema declares it.
+    pub fn table(&self, table: &str) -> Result<Arc<crate::types::TableDef>, StorageError> {
+        self.runtime(table).map(|runtime| Arc::clone(&runtime.def))
+    }
+
+    /// Every table's definition, in ascending order of name.
+    #[must_use]
+    pub fn tables(&self) -> Vec<Arc<crate::types::TableDef>> {
+        let mut defs: Vec<Arc<crate::types::TableDef>> = self
+            .tables
+            .lock()
+            .values()
+            .map(|runtime| Arc::clone(&runtime.def))
+            .collect();
+        defs.sort_by(|a, b| a.name.cmp(&b.name));
+        defs
+    }
+
     pub(super) fn runtime(&self, table: &str) -> Result<Arc<TableRuntime>, StorageError> {
         self.tables
             .lock()

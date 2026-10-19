@@ -1,7 +1,13 @@
 import { EmbeddedDefinitionError } from "../lib/error";
 import { record, text } from "../lib/record";
 import { stampLocal } from "../local/internal";
-import type { LocalModuleMap, ModuleMap, RuntimeFunctionManifest } from "../runtime/registry";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+
+import type { RuntimeFunctionManifest } from "../runtime/described";
+
+type ModuleMap = Record<string, () => Promise<Record<string, unknown>>>;
+type LocalModuleMap = Record<string, () => Promise<unknown>>;
 import { EmbeddedSchema } from "../schema/define";
 import { BundleIdentity } from "../worker/identity";
 import type { WorkerBundle } from "../worker/runtime";
@@ -23,7 +29,12 @@ const VISIBILITIES: readonly Visibility[] = ["public", "internal"];
  */
 export class Application {
   constructor(
-    readonly bundle: WorkerBundle & { readonly moduleGraphHash: string },
+    readonly bundle: WorkerBundle & {
+      readonly moduleGraphHash: string;
+      /** The application's device-only modules, which the main thread names its functions by. */
+      readonly localModules?: LocalModuleMap;
+      readonly modules?: ModuleMap;
+    },
     readonly schemaHash: string,
   ) {}
 
@@ -36,6 +47,17 @@ export class Application {
       throw new EmbeddedDefinitionError(`ConvexEmbeddedClient could not load ${url}.`, { cause });
     }
     const application = Application.decode(exports, url);
+    if (application !== undefined) {
+      const pack = new URL(url.replace(/\.[^./]+$/, ".pack"));
+      try {
+        application.bundle.pack = new Uint8Array(await readFile(fileURLToPath(pack)));
+      } catch (cause) {
+        throw new EmbeddedDefinitionError(
+          `ConvexEmbeddedClient could not read the device pack ${pack.href}; build the application with the bundler adapter.`,
+          { cause },
+        );
+      }
+    }
     if (application === undefined) {
       throw new EmbeddedDefinitionError(
         `ConvexEmbeddedClient's application ${url} is not the bundler's embedded.generated module; regenerate it.`,
@@ -64,7 +86,7 @@ export class Application {
     const schemaHash = storeSchema.hash;
     if (schemaHash === undefined) return undefined;
     return new Application(
-      { localModules, manifest, moduleGraphHash, modules, storeSchema },
+      { localModules, manifest, moduleGraphHash, modules, pack: new Uint8Array(0), storeSchema },
       schemaHash,
     );
   }

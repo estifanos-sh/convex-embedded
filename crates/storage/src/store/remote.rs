@@ -1694,7 +1694,8 @@ impl Txn<'_> {
     }
 }
 
-pub(super) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
+#[must_use]
+pub fn remote_doc_id_encode(table: &str, server_document_id: &str) -> String {
     let mut hash = value::Hasher::new(value::Domain::PROJECTION_LOCAL_ID);
     hash.bytes(table.as_bytes())
         .bytes(server_document_id.as_bytes());

@@ -10,7 +10,9 @@
 mod calls;
 mod client;
 mod direct;
+mod dispatch;
 mod files;
+mod handlers;
 mod identity;
 mod outbox;
 mod reads;
@@ -23,6 +25,7 @@ use std::{cell::Cell, marker::PhantomData};
 
 use binding::{CoreAnswer, CoreCall, CoreInput, Failure, Message, Mode, Reader, Refusal, Reply};
 use remote::Operations;
+use std::collections::BTreeMap;
 use storage::{EmbeddedStore, StorageError};
 use value::Entropy;
 
@@ -31,6 +34,7 @@ pub use value::Time;
 use crate::calls::{Calls, Standing};
 use crate::client::{Client, NOBODY};
 use crate::files::Urls;
+use crate::handlers::Handlers;
 use crate::identity::{Identity, Stage};
 use crate::outbox::Outbox;
 use crate::reads::{Reads, Tally};
@@ -61,7 +65,16 @@ pub struct Core {
     urls: Urls,
     identity: Identity,
     watches: Watches,
+    /// The application's functions, once the host installed its pack.
+    handlers: Option<Handlers>,
+    /// The effects the host performs for an action, by the id its answer names.
+    awaiting: BTreeMap<u32, (u64, u64)>,
+    /// The scheduled job the core runs, and its kind.
+    running_job: Option<(String, storage::ScheduledFunctionKind)>,
+    next_wait: u32,
     tally: Tally,
+    /// The token the session's provider last handed it, which a run's request metadata names.
+    session_token: Option<String>,
     /// The answers of the read call in hand, kept empty between calls so each call reuses their room.
     answers: Vec<binding::ReadAnswer>,
     /// A maintenance failure that came beside effects the turn owed, reported by the first turn
@@ -161,6 +174,10 @@ impl Core {
         Ok(Self {
             owner: PhantomData,
             watches: Watches::new(Arc::clone(&store)),
+            handlers: None,
+            awaiting: BTreeMap::new(),
+            running_job: None,
+            next_wait: 0,
             store,
             entropy,
             client: ClientState::default(),
@@ -171,11 +188,16 @@ impl Core {
             schedule: Schedule::default(),
             urls: Urls::default(),
             tally: Tally::default(),
+            session_token: None,
             answers: Vec::new(),
             failure: None,
             asked: Asked::default(),
             phase: Phase::Open,
         })
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.phase == Phase::Open
     }
 
     /// The reply the store gives one call of the table, answered now. A transfer's call is the
@@ -214,6 +236,7 @@ impl Core {
     /// The reads a call encodes, answered in order as one store job.
     fn read(&mut self, request: &[u8]) -> Message {
         let reads = Reads {
+            functions: self.handlers.as_ref().map(Handlers::functions),
             store: &self.store,
             tally: &self.tally,
             calls: &self.calls,
@@ -311,10 +334,9 @@ impl Core {
         if let Err(error) = self.admit() {
             self.failure.get_or_insert_with(|| error.into());
         }
-        self.calls
-            .serve(self.phase == Phase::Open, &mut self.outbox);
-        // A run holds the gate from its start to its finish: nothing the client does lands
-        // between its reads, and the call that finishes it is the host's cue to exchange again.
+        self.serve_calls(now);
+        self.run_watches(now);
+        self.wake_actions(now);
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
             Step::Idle { schedule: None }
         } else {
@@ -329,10 +351,7 @@ impl Core {
                     false
                 }
                 ClientState::Active(client) => {
-                    // Nothing the deployment says moves the store under a call that holds it.
-                    if !self.calls.exclusive_busy() {
-                        client.run(now, &mut self.outbox, &mut self.watches);
-                    }
+                    client.run(now, &mut self.outbox, &mut self.watches);
                     accepted = client.accepted();
                     session = client.provider();
                     client.closed()
@@ -349,17 +368,14 @@ impl Core {
             }
             self.serve();
             if self.phase == Phase::Open {
-                if let Err(error) =
-                    self.schedule
-                        .serve(now, &self.store, &self.calls, &mut self.outbox)
-                {
-                    self.failure.get_or_insert_with(|| error.into());
-                }
+                self.run_job(now);
+                self.run_watches(now);
             }
             // The store closes only once every POST the client left has kept its receipt: the
             // answer is the event that ends the wait (docs/laws/files.md, Durable).
             if self.phase == Phase::Stopping
                 && self.calls.quiet()
+                && !self.handlers.as_ref().is_some_and(Handlers::running)
                 && matches!(&self.client, ClientState::Idle(operations) if !operations.posting())
             {
                 self.phase = Phase::Closing;
@@ -367,7 +383,12 @@ impl Core {
             match self.advance() {
                 Ok(Step::Idle { .. }) if self.phase == Phase::Open => {
                     match self.schedule.wake(now, &self.store) {
-                        Ok(schedule) => Step::Idle { schedule },
+                        Ok(schedule) => Step::Idle {
+                            schedule: [schedule, self.handlers.as_ref().and_then(Handlers::wake)]
+                                .into_iter()
+                                .flatten()
+                                .min_by(f64::total_cmp),
+                        },
                         Err(error) => {
                             self.failure.get_or_insert_with(|| error.into());
                             Step::Idle { schedule: None }
@@ -445,6 +466,10 @@ impl Core {
         self.outbox.settle(call, done(answer));
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm for each input the host sends"
+    )]
     fn take(&mut self, now: Time, input: CoreInput) {
         match input {
             CoreInput::Start { call, .. } if self.phase != Phase::Open => {
@@ -492,18 +517,26 @@ impl Core {
                     .retire(provider, &mut self.calls, &mut self.outbox);
             }
             input @ CoreInput::Token { .. } => self.token(input),
-            input @ (CoreInput::Call { .. }
-            | CoreInput::Done { .. }
-            | CoreInput::Abandon { .. }) => {
+            input @ (CoreInput::Call { .. } | CoreInput::Abandon { .. }) => {
                 self.order(input);
             }
-            input @ (CoreInput::Jobs { .. }
-            | CoreInput::Scheduled
-            | CoreInput::Schedule { .. }
-            | CoreInput::Finished { .. }) => {
-                self.schedule
-                    .take(input, now, &self.store, &mut self.outbox);
+            CoreInput::Install {
+                call,
+                pack,
+                schema_hash,
+                module_graph_hash,
+            } => {
+                let answer = Handlers::open(
+                    pack,
+                    (schema_hash, module_graph_hash),
+                    &mut self.entropy,
+                    now,
+                )
+                .map(|handlers| self.handlers = Some(handlers));
+                self.outbox.settle(call, done(answer));
             }
+            input @ CoreInput::Jobs { .. } => self.schedule.take(&input),
+            CoreInput::Fetched { op, reply, failure } => self.fetched(now, op, reply, failure),
             input @ (CoreInput::Url { .. }
             | CoreInput::Stage { .. }
             | CoreInput::Write { .. }
@@ -513,8 +546,13 @@ impl Core {
             input @ (CoreInput::Watch { .. }
             | CoreInput::Unwatch { .. }
             | CoreInput::Rerun { .. }
-            | CoreInput::Ran { .. }
-            | CoreInput::Commit { .. }) => self.watches.take(input, &mut self.outbox),
+            | CoreInput::Ran { .. }) => self.watches.take(input, &mut self.outbox),
+            CoreInput::Pins { watch, pins } => self.watches.pins(watch, pins),
+            CoreInput::Commit { call, change } => {
+                let at = self.watches.commit(&change, &mut self.outbox);
+                self.outbox
+                    .settle_at(call, CoreAnswer::Committed { at: signed(at) }, at);
+            }
             CoreInput::Flush { call } => self.asked.flushes.push(call),
             CoreInput::Fence { call, floor } => {
                 self.asked.stored.push_back(Stored::Fence { call, floor });
@@ -545,6 +583,9 @@ impl Core {
         let CoreInput::Token { op, token, failure } = input else {
             return;
         };
+        if failure.is_none() {
+            self.session_token = token.clone().filter(|token| !token.is_empty());
+        }
         let Some(provider) = operations(&mut self.client).admitted(op) else {
             return self.give(CoreInput::Token { op, token, failure });
         };
@@ -607,21 +648,23 @@ impl Core {
     /// Takes one of the application's calls.
     fn order(&mut self, input: CoreInput) {
         let before = self.calls.moves();
-        let running = !self.calls.alone();
         self.calls
             .take(input, self.phase == Phase::Open, &mut self.outbox);
-        self.entered(before, running);
+        self.entered(before);
     }
 
     /// A move to another partition spends the upload URLs minted in the one left, and the stages
     /// lent are dropped when a call ends or the store moves.
-    fn entered(&mut self, before: u32, running: bool) {
+    fn entered(&mut self, before: u32) {
         let entered = self.calls.moves() != before;
         if entered {
             self.urls.keep(Some(self.calls.partition()));
         }
-        if entered || (running && self.calls.alone()) {
+        if entered {
             self.drop_stages();
+            if let Some(handlers) = &mut self.handlers {
+                handlers.moved();
+            }
         }
     }
 
@@ -641,7 +684,7 @@ impl Core {
             .identity
             .sync(false, &mut stage)
             .and_then(|()| self.identity.progress(&mut stage));
-        self.entered(before, false);
+        self.entered(before);
         admitted
     }
 
@@ -760,6 +803,10 @@ impl Core {
             Step::Idle { schedule: None }
         })
     }
+}
+
+fn signed(version: u64) -> i64 {
+    i64::try_from(version).unwrap_or(i64::MAX)
 }
 
 fn done(answer: Result<(), Failure>) -> CoreAnswer {

@@ -1,3 +1,4 @@
+import { unbase64 } from "../lib/base64";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes } from "../runtime/trace";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
@@ -103,12 +104,8 @@ export class BrowserWorker {
         { cause },
       );
     }
-    // The local modules load while the store opens; the runner ingests them once it exists.
-    for (const load of Object.values(embedded.localModules ?? {}))
-      void load().catch(() => undefined);
     return {
-      localModules: embedded.localModules,
-      modules: embedded.modules,
+      pack: unbase64(embedded.pack),
       manifest: embedded.embeddedManifest,
       moduleGraphHash: request.identity?.moduleGraphHash,
       storeSchema: embedded.embeddedSchema.runtimeStoreSchema,

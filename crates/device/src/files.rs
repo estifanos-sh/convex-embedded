@@ -4,7 +4,6 @@
 //! `transfer.append`), as it does for the POSTs and downloads the core issues itself.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Write;
 
 use binding::{CoreAnswer, CoreInput, Failure, Transfer};
 use remote::Lent;
@@ -32,6 +31,25 @@ pub(crate) struct Urls {
 }
 
 impl Urls {
+    /// Mints the token of an upload URL good in `partition` until it is spent or an hour passes.
+    pub(crate) fn token(
+        &mut self,
+        entropy: &mut value::Entropy,
+        partition: &str,
+        now: Time,
+    ) -> String {
+        let mut token = String::with_capacity(32);
+        for byte in entropy.uuid() {
+            token.extend(
+                [byte >> 4, byte & 15]
+                    .into_iter()
+                    .filter_map(|digit| char::from_digit(u32::from(digit), 16)),
+            );
+        }
+        self.mint(token.clone(), partition, now.monotonic_ms());
+        token
+    }
+
     fn mint(&mut self, token: String, partition: &str, now: u64) {
         while let Some(entry) = self.order.first_entry() {
             if self
@@ -80,8 +98,7 @@ impl Core {
         match input {
             CoreInput::Url { call } => {
                 let answer = self.mint(now);
-                self.outbox
-                    .settle(call, answer.unwrap_or_else(|f| failed(&f)));
+                self.outbox.settle(call, answer);
             }
             CoreInput::Stage { call, url } => {
                 let answer = self.lend_stage(now, url);
@@ -110,16 +127,10 @@ impl Core {
         }
     }
 
-    fn mint(&mut self, now: Time) -> Result<CoreAnswer, Failure> {
+    fn mint(&mut self, now: Time) -> CoreAnswer {
         let partition = self.calls.partition().to_owned();
-        let mut token = String::with_capacity(32);
-        for byte in self.entropy.uuid() {
-            write!(token, "{byte:02x}")
-                .map_err(|_| Failure("an upload token did not form".to_owned()))?;
-        }
-        self.urls
-            .mint(token.clone(), &partition, now.monotonic_ms());
-        Ok(CoreAnswer::Url { url: token })
+        let url = self.urls.token(&mut self.entropy, &partition, now);
+        CoreAnswer::Url { url }
     }
 
     fn lend_stage(&mut self, now: Time, url: Option<String>) -> Result<CoreAnswer, Failure> {

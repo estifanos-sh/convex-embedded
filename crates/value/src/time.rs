@@ -19,6 +19,12 @@ impl Time {
         .then_some(Self { mono_ms, wall_ms })
     }
 
+    /// The monotonic reading as the clock gave it, milliseconds.
+    #[must_use]
+    pub const fn mono_ms(self) -> f64 {
+        self.mono_ms
+    }
+
     #[must_use]
     pub const fn wall_ms(self) -> f64 {
         self.wall_ms

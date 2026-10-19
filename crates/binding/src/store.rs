@@ -6,17 +6,11 @@ use storage::{EmbeddedStore, StorageError};
 use crate::Value;
 use crate::{
     Bound, CountSpec, DispositionWrite, Failure, FieldPlace, FileMetadata, FileStoreInput,
-    FilterExpr, Handler, IdMapping, IdentityState, JobCompletion, MigrationCandidate,
-    MigrationStep, MutationRecord, OriginCursor, OriginPage, Page, PendingUpload, PlanPage,
-    PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec, ResultEntry, ResultField, ResultMember,
-    ResultRow, ResultSince, Row, RunChange, RunFinish, RunFinished, RunRoom, RunRow, RunStart,
-    RunStarted, RunWrite, RunWritten, Scalar, ScheduledJob, Schema, SearchRanked, SearchSpec, Walk,
+    FilterExpr, Handler, IdMapping, IdentityState, MigrationCandidate, MigrationStep, OriginCursor,
+    OriginPage, Page, PendingUpload, PlanPage, PlanSpec, QueuePolicy, QueuePolicyState, ReadSpec,
+    ResultEntry, ResultField, ResultMember, ResultRow, ResultSince, Scalar, ScheduledJob, Schema,
+    SearchRanked, SearchSpec, Walk,
 };
-
-/// A count of frames as the call table carries it, saturating past what it holds.
-fn frames(count: u64) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
 
 impl From<StorageError> for Failure {
     #[cold]
@@ -495,11 +489,6 @@ impl From<FileStoreInput> for storage::FileStoreInput {
     }
 }
 
-/// A chunk's or file's byte count as the call table carries it, saturating past what it holds.
-fn bytes(count: usize) -> u32 {
-    u32::try_from(count).unwrap_or(u32::MAX)
-}
-
 impl From<storage::ResultEntry> for ResultEntry {
     fn from(entry: storage::ResultEntry) -> Self {
         Self {
@@ -539,25 +528,6 @@ impl From<storage::ResultEntry> for ResultEntry {
     }
 }
 
-impl TryFrom<storage::MutationRecord> for MutationRecord {
-    type Error = Failure;
-
-    fn try_from(record: storage::MutationRecord) -> Result<Self, Failure> {
-        Ok(Self {
-            data: record.data,
-            error: record.error,
-            mutation_id: record.mutation_id,
-            result: record.result,
-            status: match record.status {
-                storage::MutationStatus::Accepted => crate::MutationStatus::Accepted,
-                storage::MutationStatus::Committed => crate::MutationStatus::Committed,
-                storage::MutationStatus::Failed => crate::MutationStatus::Failed,
-                storage::MutationStatus::Rejected => crate::MutationStatus::Rejected,
-            },
-        })
-    }
-}
-
 impl From<OriginCursor> for storage::OriginCursor {
     fn from(cursor: OriginCursor) -> Self {
         Self {
@@ -575,13 +545,6 @@ impl From<storage::OriginCursor> for OriginCursor {
             kind: cursor.kind,
             record_key: cursor.record_key,
         }
-    }
-}
-
-fn completion(completion: JobCompletion) -> storage::JobCompletion {
-    storage::JobCompletion {
-        job_id: completion.job_id,
-        now_ms: completion.now_ms,
     }
 }
 
@@ -731,166 +694,6 @@ impl Handler for EmbeddedStore {
 
     fn mutation_owners_read(&self) -> Result<Vec<String>, Failure> {
         Ok(self.mutation().receipt().owners()?)
-    }
-
-    fn run_start(&self, start: RunStart) -> Result<RunStarted, Failure> {
-        let started = self.run().start(storage::RunStart {
-            device: start.device,
-            args: start.args,
-            call: start.call.map(|call| storage::RunCall {
-                mutation_id: call.mutation_id,
-                name: call.name,
-                owner: call.owner,
-            }),
-            push: start.push.map(|push| storage::RunPush {
-                mutation_id: push.mutation_id,
-                function: push.function,
-                seed: push.seed,
-                id_paths: push.id_paths,
-                schema_hash: push.schema_hash,
-                module_graph_hash: push.module_graph_hash,
-            }),
-        })?;
-        Ok(RunStarted {
-            time: started.time,
-            receipt: started.receipt.map(TryInto::try_into).transpose()?,
-        })
-    }
-
-    fn run_read(
-        &self,
-        table: String,
-        id: String,
-        tracked: bool,
-    ) -> Result<Option<RunRow>, Failure> {
-        Ok(self.run().read(&table, &id, tracked)?.map(|row| RunRow {
-            row: row.row.into(),
-            size: bytes(row.size),
-        }))
-    }
-
-    fn run_write(
-        &self,
-        write: RunWrite,
-        room: RunRoom,
-        value: &[u8],
-    ) -> Result<RunWritten, Failure> {
-        let write = match write {
-            RunWrite::Insert { table, id, root } => storage::RunWrite::Insert { table, id, root },
-            RunWrite::Patch {
-                table,
-                id,
-                unset,
-                time,
-                root,
-            } => storage::RunWrite::Patch {
-                table,
-                id,
-                unset,
-                time,
-                root,
-            },
-            RunWrite::Replace {
-                table,
-                id,
-                time,
-                root,
-            } => storage::RunWrite::Replace {
-                table,
-                id,
-                time,
-                root,
-            },
-            RunWrite::Delete { table, id, root } => storage::RunWrite::Delete { table, id, root },
-            RunWrite::Alias {
-                table,
-                id,
-                convex_id,
-            } => {
-                self.run().alias(&table, &id, &convex_id)?;
-                return Ok(RunWritten {
-                    read: 0,
-                    written: 0,
-                });
-            }
-        };
-        let room = storage::RunRoom {
-            read: usize::try_from(room.read).unwrap_or(usize::MAX),
-            written: usize::try_from(room.written).unwrap_or(usize::MAX),
-        };
-        let written = self.run().write(&write, room, value)?;
-        Ok(RunWritten {
-            read: bytes(written.read),
-            written: bytes(written.written),
-        })
-    }
-
-    fn run_mark(&self) -> Result<u32, Failure> {
-        Ok(self.run().mark()?)
-    }
-
-    fn run_rewind(&self, mark: u32) -> Result<(), Failure> {
-        Ok(self.run().rewind(mark)?)
-    }
-
-    fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, Failure> {
-        let finish = match finish {
-            RunFinish::Threw { error } => storage::RunFinish::Threw { error },
-            RunFinish::Returned {
-                result,
-                commit_ts,
-                effects,
-                changes,
-            } => storage::RunFinish::Returned {
-                result,
-                commit_ts,
-                changes,
-                effects: storage::RunEffects {
-                    schedules: effects
-                        .schedules
-                        .into_iter()
-                        .map(TryInto::try_into)
-                        .collect::<Result<_, Failure>>()?,
-                    cancels: effects.cancels.into_iter().map(completion).collect(),
-                    file_deletes: effects.file_deletes,
-                    completes: effects.completes.map(completion),
-                    uploads: effects.uploads,
-                    checkpoints: effects
-                        .checkpoints
-                        .into_iter()
-                        .map(|checkpoint| storage::push::Checkpoint {
-                            operation: checkpoint.operation,
-                            table: checkpoint.table,
-                            row_id: checkpoint.row_id,
-                            rev_id: checkpoint.rev_id,
-                            revision: checkpoint.revision,
-                            id_paths: checkpoint.id_paths,
-                        })
-                        .collect(),
-                },
-            },
-        };
-        let finished = self.run().finish(finish)?;
-        Ok(RunFinished {
-            commit_seq: finished.commit_seq,
-            commit_ts: finished.commit_ts,
-            changes: finished
-                .changes
-                .into_iter()
-                .map(|change| RunChange {
-                    op: match change.op {
-                        storage::RowChangeOp::Write => crate::ChangeOp::Write,
-                        storage::RowChangeOp::Delete => crate::ChangeOp::Delete,
-                    },
-                    table: change.table,
-                    id: change.id,
-                    row: change.row,
-                    fields: change.fields,
-                })
-                .collect(),
-            changed_tables: finished.changed_tables,
-            maintenance: frames(finished.maintenance),
-        })
     }
 
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure> {
@@ -1051,15 +854,6 @@ pub fn places(places: Vec<FieldPlace>) -> Vec<(String, String, String)> {
 #[must_use]
 pub fn store_step() -> i64 {
     i64::try_from(storage::STEP).unwrap_or(i64::MAX)
-}
-
-impl From<storage::Row> for Row {
-    fn from(row: storage::Row) -> Self {
-        Self {
-            shape: row.shape,
-            records: row.row,
-        }
-    }
 }
 
 impl TryFrom<storage::Page> for Page {

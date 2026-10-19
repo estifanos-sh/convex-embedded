@@ -121,6 +121,7 @@ getrandom04 = { version = "0.4", package = "getrandom" }
 heap = { path = "crates/heap" }
 icu = { path = "crates/icu" }
 pack = { path = "crates/pack" }
+script = { path = "crates/script" }
 libc = "0.2"
 # The device engine's `URL` and content types, the crates Convex's runtime parses them with.
 mime = "0.3.17"

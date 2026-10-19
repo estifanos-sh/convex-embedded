@@ -1,5 +1,7 @@
 import { makeFunctionReference } from "convex/server";
-import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
+import { embeddedManifest, embeddedSchema, localModules, pack } from "virtual:convex-embedded";
+
+import { unbase64 } from "../../src/lib/base64";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
@@ -7,7 +9,7 @@ import { Opfs } from "../../src/browser/opfs";
 import { Program } from "../../src/browser/program";
 import { BrowserTransfer } from "../../src/browser/transfer";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { tables } from "../../src/runtime/database";
+import { tables } from "../../src/runtime/tables";
 import { ProcessClient } from "../../src/runtime/process";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
@@ -36,6 +38,7 @@ class AbWorker {
     const source: WasmSource = {
       wasm: new URL("../../dist/wasm/index.wasm", import.meta.url),
       memory: new URL("../../dist/wasm/memory.json", import.meta.url),
+      icu: new URL("../../dist/wasm/icu.wasm", import.meta.url),
     };
     const path = `ab-${crypto.randomUUID().slice(0, 8)}`;
     const opfs = new Opfs();
@@ -56,7 +59,7 @@ class AbWorker {
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       store: {
         manifest: embeddedManifest,
-        modules,
+        pack: unbase64(pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: async () => undefined,
         open: async () => store,

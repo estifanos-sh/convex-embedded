@@ -47,10 +47,10 @@ lower_caser}.rs`, `query/bm25.rs`, `fieldnorm/code.rs`):
   nothing. A mutation cannot run twice, so it holds the store's gate from its run's start to its finish
   (`store.run`, `crates/storage/src/store/run.rs`; the gate is
   `crates/storage/src/store/views/gate.rs`). Its start, every read and write, and its finish run
-  on the core's one owning thread, behind the calls that reached that thread before them. While
-  the gate is held, replication inputs wait in the core's queue, in order, and maintenance
-  waits for the run's finish. A finish that committed or failed releases the gate and asks the
-  host for another exchange, which then takes those inputs: no replication work runs between
+  inside one exchange on the core's owning thread, in the engine the core holds
+  (`engine.md`, "Handlers"). While the gate is held, replication inputs wait in the core's queue,
+  in order, and maintenance waits for the run's finish. A finish that committed or failed releases
+  the gate, and the inputs that waited run in the same exchange: no replication work runs between
   a mutation's start and finish. Every
   other write to a table runs in the runner's queue behind the mutation. Nothing but the mutation's own staged writes, which its search reads from
   the start, changes a table under it; a commit that writes no table (a receipt, a cached result,

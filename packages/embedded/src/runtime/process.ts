@@ -4,22 +4,18 @@ import { Setup } from "../storage/setup";
 import type { StoreSchema } from "../storage/types";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { remoteDeploymentMismatch, storeReopen } from "../lib/error";
-import {
-  EmbeddedClient,
-  type ClientState,
-  type ConvexModules,
-  type EmbeddedClientOptions,
-} from "./client";
-import type { RuntimeFunctionManifest } from "./registry";
+import { EmbeddedClient, type ClientState, type EmbeddedClientOptions } from "./client";
+import type { RuntimeFunctionManifest } from "./described";
 import { Replication } from "./replicate";
-import { Handlers } from "./handlers";
+import { CoreRunner } from "./core-runner";
 import type { Runner } from "./runner";
 import { Value as RuntimeValue } from "./value";
 
 /** A store the client builds its local runtime over; `open` is the platform's one act of I/O. @internal */
 export interface EmbeddedStore {
   manifest?: RuntimeFunctionManifest;
-  modules: ConvexModules;
+  /** The application's functions as the QuickJS bytecode the core runs. */
+  pack: Uint8Array;
   schema: StoreSchema;
   open(): Promise<StoreBinding>;
   /** Deletes the store `open` opens; called only while no store of it is open. */
@@ -67,18 +63,15 @@ export class ProcessClient extends EmbeddedClient {
     let runner: Runner;
     try {
       opening.event("store-open");
-      runner = await new Setup<Handlers>(store, {
-        runner: async ({ schema: runnerSchema, remote }) => {
-          const candidateRunner = new Handlers(source.modules, store, runnerSchema, {
+      runner = await new Setup<CoreRunner>(store, {
+        runner: async ({ schema: runnerSchema, remote }) =>
+          await CoreRunner.open(store, runnerSchema, {
+            pack: source.pack,
             trace: this.tracer,
-            localModules: this.options.localModules,
             manifest: source.manifest,
             moduleGraphHash,
             remote,
-          });
-          await candidateRunner.local.ready;
-          return candidateRunner;
-        },
+          }),
         progress: () => opening.event("store-setup"),
         remote: hosted !== undefined,
         schema,

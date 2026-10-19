@@ -3,6 +3,7 @@ import { Artifact, type ArtifactModule } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
 import { WasmAddon } from "./addon";
 import { WasmInstance } from "./instance";
+import { Icu } from "./icu";
 import { Program } from "./program";
 import { Wasi } from "./wasi";
 
@@ -10,6 +11,7 @@ import { Wasi } from "./wasi";
 export interface WasmSource {
   wasm?: URL;
   memory?: URL;
+  icu?: URL;
 }
 
 export interface WasmOpenOptions {
@@ -50,6 +52,7 @@ export class WasmArtifact {
     const {
       module: compiled,
       metadata: { initialPages },
+      icu: icuImage,
     } = await (options.program ?? Program.open(source, debug));
     const initial = Math.min(initialPages, MAX_MEMORY_PAGES);
     debug?.("worker:wasm:memory", {
@@ -57,13 +60,17 @@ export class WasmArtifact {
       maximum: MAX_MEMORY_PAGES,
     });
     const memory = linearMemory(initial);
+    const wasi = new Wasi(memory, (_fd, line) => stderr(line));
+    const icu = new Icu(icuImage.module, icuImage.pages, memory, wasi);
     const raw = await WebAssembly.instantiate(compiled, {
       env: {
         ...(opfs ? opfs.imports(memory) : Opfs.stub()),
         memory,
       },
-      wasi_snapshot_preview1: new Wasi(memory, (_fd, line) => stderr(line)).imports(),
+      icu: icu.imports(compiled),
+      wasi_snapshot_preview1: wasi.imports(),
     });
+    icu.attach(raw.exports);
     const initialize = raw.exports._initialize;
     if (typeof initialize === "function") Reflect.apply(initialize, undefined, []);
     const loaded = WasmInstance.decode(raw, memory, () => lines.join("\n"));

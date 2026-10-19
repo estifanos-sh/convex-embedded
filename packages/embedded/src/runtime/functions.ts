@@ -1,5 +1,7 @@
 import type {
   ActionMeta,
+  GenericDatabaseReader,
+  GenericDatabaseWriter,
   AdvancedRunQueryOptions,
   GenericDataModel,
   MutationMeta,
@@ -8,14 +10,13 @@ import type {
   TransactionLimits,
   UserIdentity,
 } from "convex/server";
-import type { GenericId, GenericValidator, PropertyValidators } from "convex/values";
-import type { Reader, Writer } from "./database";
+import type { GenericId } from "convex/values";
 
 export type FunctionPlacement = "replicated" | "remote" | "local";
 
 export interface QueryCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
-  db: Reader<DM>;
+  db: GenericDatabaseReader<DM>;
   meta: QueryMeta;
   runQuery: (
     ref: FunctionReference,
@@ -27,7 +28,7 @@ export interface QueryCtx<DM extends GenericDataModel> {
 
 export interface MutationCtx<DM extends GenericDataModel> {
   auth: { getUserIdentity(): Promise<UserIdentity | null> };
-  db: Writer<DM>;
+  db: GenericDatabaseWriter<DM>;
   meta: MutationMeta;
   runQuery: (
     ref: FunctionReference,
@@ -81,28 +82,3 @@ export type FunctionReference =
     >;
 
 export type FunctionVisibility = "public" | "internal";
-
-interface RegisteredBase {
-  placement: FunctionPlacement;
-  args?: PropertyValidators;
-  returns?: GenericValidator;
-  visibility?: FunctionVisibility;
-}
-
-export interface RegisteredQuery extends RegisteredBase {
-  kind: "query";
-  handler: (ctx: QueryCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
-}
-
-export interface RegisteredMutation extends RegisteredBase {
-  kind: "mutation";
-  handler: (ctx: MutationCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
-}
-
-export interface RegisteredAction extends RegisteredBase {
-  kind: "action";
-  placement: "remote" | "local";
-  handler: (ctx: ActionCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
-}
-
-export type RegisteredFunction = RegisteredQuery | RegisteredMutation | RegisteredAction;

@@ -438,6 +438,31 @@ impl Txn<'_> {
         work(run.as_mut().ok_or_else(no_run)?)
     }
 
+    /// What the run staged of `table`.
+    pub(super) fn run_overlay(&self, table: &str) -> Result<crate::types::Overlay, StorageError> {
+        self.with_run(&mut |run| {
+            let mut overlay = crate::types::Overlay::default();
+            for touched in &run.rows {
+                if touched.table != table {
+                    continue;
+                }
+                if !touched.fresh {
+                    overlay.shadowed.push(touched.id.clone());
+                }
+                match (&touched.write, touched.deleted) {
+                    (Some(write), false) => overlay.rows.push(crate::types::OverlayRow {
+                        id: touched.id.clone(),
+                        creation_time: write.creation_time,
+                        fields: write.data.clone(),
+                        fresh: touched.fresh,
+                    }),
+                    _ => overlay.deleted.push(touched.id.clone()),
+                }
+            }
+            Ok(overlay)
+        })
+    }
+
     pub(super) fn run_mark(&self) -> Result<u32, StorageError> {
         self.with_run(&mut |run| Ok(run.mark()))
     }

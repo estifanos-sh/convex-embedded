@@ -13,6 +13,10 @@ doctest = false
 [dependencies]
 base64 = { workspace = true }
 binding = { workspace = true }
+pack = { workspace = true }
 remote = { workspace = true }
+rustc-hash = { workspace = true }
+script = { workspace = true }
 storage = { workspace = true }
 value = { workspace = true }
+serde_json = { workspace = true }

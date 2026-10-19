@@ -286,6 +286,8 @@ export interface Natives {
 /** `__script`: how the engine enters the pack. */
 export interface ScriptEntry {
   run(name: string, args: unknown): unknown;
+  /** Every registered function: its path, kind, visibility, placement and validators' JSON. */
+  describe(): Array<Record<string, unknown>>;
   /** Convex's text for a returned value the engine could not encode as a Convex value. */
   invalid(value: unknown): string;
   /** The object the engine builds a pending commit timestamp as. */

@@ -37,6 +37,16 @@ impl Parts {
         self.pieces.borrow().len()
     }
 
+    /// The bytes the pieces hold together, in one buffer.
+    #[must_use]
+    pub fn concat(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.len);
+        for piece in self.pieces.borrow().iter() {
+            out.extend_from_slice(piece);
+        }
+        out
+    }
+
     /// The pieces, moved out.
     pub(crate) fn take(&self) -> Vec<Vec<u8>> {
         self.pieces.take()

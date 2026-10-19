@@ -1,4 +1,12 @@
-import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
+import {
+  embeddedManifest,
+  embeddedSchema,
+  localModules,
+  modules,
+  pack,
+} from "virtual:convex-embedded";
+
+import { unbase64 } from "../../src/lib/base64";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { Application } from "../../src/node/application";
@@ -14,6 +22,7 @@ export function benchApplication(): Application {
       manifest: embeddedManifest,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
       modules,
+      pack: unbase64(pack),
       storeSchema: runtimeStoreSchema,
     },
     schemaHash,

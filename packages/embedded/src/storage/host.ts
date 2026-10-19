@@ -1,13 +1,15 @@
 import { EmbeddedOfflineError } from "../lib/error";
-import type { ScheduledJob, Tick, Upload, UploadReply } from "./call";
-import { decodeTick } from "./shape";
 import type {
-  AuthSource,
-  JobHandler,
-  RemoteStartOptions,
-  RemoteTransportHost,
-  WatchHandler,
-} from "./types";
+  CoreAnswer,
+  FetchReply,
+  FetchRequest,
+  ReadReport,
+  Tick,
+  Upload,
+  UploadReply,
+} from "./call";
+import { decodeTick } from "./shape";
+import type { AuthSource, RemoteStartOptions, RemoteTransportHost, WatchHandler } from "./types";
 
 /**
  * What a store calls back on its host: the token providers the application installed, and the
@@ -25,7 +27,6 @@ export class Host {
   /** The providers just replaced, which the core may still report signed out. */
   private readonly retired = new Map<number, AuthSource>();
   private watches = 0;
-  private jobs: JobHandler | undefined;
 
   start(options: RemoteStartOptions): void {
     this.options = options;
@@ -48,21 +49,12 @@ export class Host {
     this.watched.delete(watch);
   }
 
-  rerun(watch: number, run: number): void {
-    this.watched.get(watch)?.rerun(run);
+  evaluated(watch: number, run: number, answer: CoreAnswer, reads: ReadReport): void {
+    this.watched.get(watch)?.evaluated(run, answer, reads);
   }
 
   publish(watch: number, run: number, at: number): void {
     this.watched.get(watch)?.publish(run, at);
-  }
-
-  /** The handler the core's leased jobs go to. */
-  running(handler: JobHandler): void {
-    this.jobs = handler;
-  }
-
-  job(job: ScheduledJob, partition: string): void {
-    this.jobs?.run(job, partition);
   }
 
   moved(listener: (tables: ReadonlySet<string>) => void): () => void {
@@ -155,6 +147,29 @@ export class Host {
 
   async synced(): Promise<void> {
     this.transport().synced();
+  }
+
+  /**
+   * An action's `fetch`, performed by the host's own: redirects are not followed, since the
+   * action's `fetch` follows them itself, as Convex's runtime does.
+   */
+  async fetch(request: FetchRequest): Promise<FetchReply> {
+    const response = await globalThis.fetch(request.url, {
+      method: request.method,
+      headers: request.headers.map(({ name, value }) => [name, value]),
+      ...(request.body === undefined ? {} : { body: request.body.slice() }),
+      redirect: "manual",
+    });
+    const headers: Array<{ name: string; value: string }> = [];
+    response.headers.forEach((value, name) => headers.push({ name, value }));
+    return {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+      // oxlint-disable-next-line eslint/no-restricted-properties -- a Response, unlike React Native's Blob, answers `arrayBuffer`; an Expo action's fetch is not measured on a device.
+      body: new Uint8Array(await response.arrayBuffer()),
+      url: response.url,
+    };
   }
 
   upload(op: number, upload: Upload): Promise<UploadReply> {

@@ -81,6 +81,7 @@
     "dist/values.mjs",
     "dist/vite.d.mts",
     "dist/vite.mjs",
+    "dist/wasm/icu.wasm",
     "dist/wasm/index.wasm",
     "native/android/arm64-v8a/libconvex_embedded_mobile.so",
     "native/android/armeabi-v7a/libconvex_embedded_mobile.so",

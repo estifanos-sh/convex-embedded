@@ -134,6 +134,7 @@ export default defineConfig({
           "packages/embedded/src/device/context/**",
           "packages/embedded/src/device/engine.ts",
           "packages/embedded/src/device/registry.ts",
+          "packages/embedded/src/device/devtools.ts",
         ],
         rules: {
           "no-restricted-properties": "off",

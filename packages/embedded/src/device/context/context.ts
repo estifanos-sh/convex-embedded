@@ -1,5 +1,6 @@
 import type { Kind, Registered, Registry } from "../registry";
 import { Database, Writer } from "./database";
+import { Disclosing } from "./disclosing";
 import { Effect, Op, type Port } from "./port";
 import { address, argsOf, Scheduler } from "./scheduler";
 import { Storage, StorageWriter } from "./storage";
@@ -45,6 +46,10 @@ interface Parts {
  */
 export class Context {
   private readonly parts: Parts;
+  /** What the collaborative fields each table declares, which the core answers once. */
+  private declared: ReturnType<typeof Disclosing.declared> | undefined;
+  /** The disclosure of the query run now: its rows build their collaborative fields on read. */
+  disclosing: Disclosing | undefined;
   private readonly metas = new Map<string, () => Record<string, unknown>>();
 
   constructor(
@@ -81,6 +86,16 @@ export class Context {
     };
   }
 
+  /** Begins a run of `registered`: a query's rows disclose the fields its handler reads. */
+  begin(registered: Registered): Disclosing | undefined {
+    this.disclosing = undefined;
+    if (registered.kind !== "query") return undefined;
+    this.declared ??= Disclosing.declared(this.port);
+    if (this.declared.size === 0) return undefined;
+    this.disclosing = new Disclosing(this.port, this.declared);
+    return this.disclosing;
+  }
+
   for(registered: Registered): object {
     const { kind, internal } = registered;
     const parts = this.parts;
@@ -88,7 +103,10 @@ export class Context {
     const auth = { getUserIdentity: parts.getUserIdentity };
     if (kind === "query") {
       return {
-        db: parts.reader.surface(),
+        db:
+          this.disclosing === undefined
+            ? parts.reader.surface()
+            : new Database(this.port, false, this.disclosing).surface(),
         auth,
         storage: parts.storage.surface(),
         meta,
@@ -168,11 +186,23 @@ export class Context {
     args: unknown,
     options: NestedOptions | undefined,
   ): Promise<unknown> {
+    return await this.call(kind, address(reference), argsOf(args), options);
+  }
+
+  private async call(
+    kind: Kind,
+    where: Record<string, unknown>,
+    args: unknown,
+    options: NestedOptions | undefined,
+  ): Promise<unknown> {
     const started = this.port.sync(Op.nest, {
       kind,
-      ...address(reference),
-      args: argsOf(args),
+      ...where,
+      args,
       useStaleSnapshot: options?.useStaleSnapshot === true,
+      ...(options?.transactionLimits === undefined
+        ? {}
+        : { transactionLimits: options.transactionLimits }),
     });
     const fields = typeof started === "object" && started !== null ? started : {};
     const name: unknown = Reflect.get(fields, "name");
@@ -181,11 +211,31 @@ export class Context {
     let result: unknown;
     try {
       const registered = this.registry.resolve(name);
+      const restoring = Reflect.get(fields, "restore") === true;
+      if (restoring) await this.displace(checked);
       result = await registered.handler(this.for(registered), checked);
+      if (restoring && Reflect.get(Object(result), "origin") === "rejected")
+        result = this.port.sync(Op.revision, { step: "refused", revision: result });
     } catch (error) {
       this.port.sync(Op.rewind, {});
       throw error;
     }
     return this.port.sync(Op.unnest, { result: result === undefined ? null : result });
   }
+
+  /**
+   * Every restore keeps the row it overwrites when the two differ, a refused write's included, so
+   * a restore is undone by restoring that copy.
+   */
+  private async displace(restore: unknown): Promise<void> {
+    const held = await this.call("query", { reference: `${EMBEDDED}/get` }, restore, undefined);
+    const table: unknown = Reflect.get(Object(restore), "table");
+    const rowId: unknown = Reflect.get(Object(restore), "rowId");
+    const retain = this.port.sync(Op.revision, { step: "held", table, rowId, held });
+    if (retain !== null)
+      await this.call("mutation", { reference: `${EMBEDDED}/retain` }, retain, undefined);
+  }
 }
+
+/** The path Convex's component reference proxy gives the embedded component's `rev` module. */
+const EMBEDDED = "_reference/childComponent/embedded/rev";

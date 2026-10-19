@@ -62,6 +62,20 @@ export const Op = {
   rewind: 26,
   /** A line the run logged, synchronous: `{ level, text }`. */
   log: 27,
+  /** The collaborative fields each table declares, synchronous: `{ table: [{ field, optional }] }`. */
+  tables: 28,
+  /** Whether each row holds each field, synchronous: `{ table, ids, fields }` to row-major flags. */
+  held: 29,
+  /** The rows `at` names with `fields` built, synchronous: `{ table, at: [{ id, time }], fields }`. */
+  built: 30,
+  /** Records a collaborative field the handler read, synchronous: `{ table, field }`. */
+  disclose: 31,
+  /**
+   * The steps of a restore between its calls, synchronous: `{ step: "held", table, rowId, held }`
+   * to the retain call the row it overwrites needs, or `null`; `{ step: "refused", revision }` to
+   * the revision with its ids as this replica holds them.
+   */
+  revision: 32,
 } as const;
 
 /** The effects an action awaits, each answered by the core with [`Engine::complete`]. */
@@ -87,23 +101,47 @@ export const Effect = {
   fileGet: 6,
 } as const;
 
+/** The code a core refusal carries in its message, as the error a handler catches exposes it. */
+function typed(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  const marked = /^\[convex-embedded:([A-Z_]+)(?::convex)?\]/.exec(error.message);
+  if (marked?.[1] !== undefined) Reflect.set(error, "code", marked[1]);
+  return error;
+}
+
 /** The port as the shim's receivers call it. */
 export class Port {
   constructor(private readonly engine: EnginePort) {}
 
-  read(op: number, argument: unknown): Promise<unknown> {
-    return this.engine.read(op, argument);
+  async read(op: number, argument: unknown): Promise<unknown> {
+    try {
+      return await this.engine.read(op, argument);
+    } catch (error) {
+      throw typed(error);
+    }
   }
 
-  write(op: number, argument: unknown): Promise<unknown> {
-    return this.engine.write(op, argument);
+  async write(op: number, argument: unknown): Promise<unknown> {
+    try {
+      return await this.engine.write(op, argument);
+    } catch (error) {
+      throw typed(error);
+    }
   }
 
   sync(op: number, argument: unknown): unknown {
-    return this.engine.sync(op, argument);
+    try {
+      return this.engine.sync(op, argument);
+    } catch (error) {
+      throw typed(error);
+    }
   }
 
-  effect(op: number, argument: unknown): Promise<unknown> {
-    return this.engine.effect(op, argument);
+  async effect(op: number, argument: unknown): Promise<unknown> {
+    try {
+      return await this.engine.effect(op, argument);
+    } catch (error) {
+      throw typed(error);
+    }
   }
 }

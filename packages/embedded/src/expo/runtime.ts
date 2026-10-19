@@ -166,6 +166,7 @@ export class ExpoRuntime {
           binding.watches,
           binding.calls,
           binding.schedule,
+          binding.functions,
           binding.files,
           binding.installs,
           new ExpoBlobs(native, binding.files),

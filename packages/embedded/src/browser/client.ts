@@ -1,6 +1,6 @@
 import { EmbeddedClient } from "../runtime/client";
 import type { BundleIdentity } from "../worker/identity";
-import type { LocalModuleMap } from "../runtime/registry";
+import type { ConvexLocalModules as LocalModuleMap } from "../runtime/client";
 import { WorkerRunner } from "./proxy";
 
 /**

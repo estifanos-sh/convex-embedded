@@ -2,7 +2,6 @@ import { errorMessage } from "../lib/error";
 import { getWallTime } from "../lib/time";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
-import type { RunFinished } from "../storage/call";
 
 /** OpenTelemetry's attribute value set: primitives and homogeneous primitive arrays. */
 export type AttributeValue =
@@ -167,16 +166,7 @@ export class Trace {
     }
   }
 
-  /** Traces one store commit; the span names the tables it changed once the commit returns. */
-  commit<T extends Pick<RunFinished, "changedTables" | "commitSeq">>(run: () => T): Promise<T> {
-    return this.span("store.commit", { source: "local" }, async (live) => {
-      const commit = run();
-      live.set({ commit_seq: commit.commitSeq, tables: commit.changedTables });
-      return commit;
-    });
-  }
-
-  /** Records a change that reached the store outside `commit`: a remote apply, a cache serve. */
+  /** Records a change that reached the store outside a call: a remote apply, a cache serve. */
   change(
     source: CommitSource,
     tables: readonly string[],

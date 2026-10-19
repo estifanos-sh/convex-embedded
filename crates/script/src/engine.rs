@@ -58,6 +58,8 @@ pub(crate) struct State {
     entry: JSValue,
     /// `__script.invalid`: Convex's text for a returned value that is no Convex value.
     invalid: JSValue,
+    /// `__script.describe`: the registered functions' metadata.
+    describe: JSValue,
     names: FxHashMap<Box<str>, JSValue>,
     effects: Vec<Waiting>,
     next_effect: u64,
@@ -119,45 +121,37 @@ impl Segment {
     }
 }
 
-/// `Math.random`'s and `crypto.getRandomValues`' generator: xorshift128+ over the run's seed.
+/// `Math.random`'s and `crypto.getRandomValues`' generator: the deployment's `seedEntropy`
+/// (`packages/embedded/src/lib/entropy.ts`), a 32-bit counter hashed to a word a draw, so the
+/// deployment's replay of a replicated mutation draws what the device drew. A run's seed is that
+/// generator's state, in its first four bytes.
 pub(crate) struct Random {
-    state: [u64; 2],
+    state: u32,
 }
 
 impl Random {
     fn seeded(bytes: [u8; 16]) -> Self {
-        let mut halves = [0u8; 8];
-        halves.copy_from_slice(&bytes[..8]);
-        let low = u64::from_le_bytes(halves);
-        halves.copy_from_slice(&bytes[8..]);
-        let high = u64::from_le_bytes(halves);
         Self {
-            state: if low | high == 0 { [1, 0] } else { [low, high] },
+            state: u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
         }
     }
 
-    pub(crate) fn next(&mut self) -> u64 {
-        let [mut s1, s0] = self.state;
-        self.state[0] = s0;
-        s1 ^= s1 << 23;
-        s1 ^= s1 >> 17;
-        s1 ^= s0 ^ (s0 >> 26);
-        self.state[1] = s1;
-        s1.wrapping_add(s0)
+    pub(crate) fn word(&mut self) -> u32 {
+        self.state = self.state.wrapping_add(0x6d2b_79f5);
+        let mut value = self.state;
+        value = (value ^ (value >> 15)).wrapping_mul(value | 1);
+        value ^= value.wrapping_add((value ^ (value >> 7)).wrapping_mul(value | 0x3d));
+        value ^ (value >> 14)
     }
 
-    /// 53 bits of the next draw, as a float in [0, 1).
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "a 53-bit integer converts to f64 exactly"
-    )]
+    /// The next draw, a float in [0, 1).
     pub(crate) fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        f64::from(self.word()) / 4_294_967_296.0
     }
 
     pub(crate) fn fill(&mut self, out: &mut [u8]) {
-        for chunk in out.chunks_mut(8) {
-            let draw = self.next().to_le_bytes();
+        for chunk in out.chunks_mut(4) {
+            let draw = self.word().to_le_bytes();
             chunk.copy_from_slice(&draw[..chunk.len()]);
         }
     }
@@ -243,6 +237,7 @@ impl Engine {
             date: JSValue::UNDEFINED,
             entry: JSValue::UNDEFINED,
             invalid: JSValue::UNDEFINED,
+            describe: JSValue::UNDEFINED,
             names: FxHashMap::default(),
             effects: Vec::new(),
             next_effect: 0,
@@ -393,12 +388,14 @@ impl Engine {
             sys::JS_FreeValue(ctx, global);
             let run = sys::JS_GetPropertyStr(ctx, entry, c"run".as_ptr());
             let invalid = sys::JS_GetPropertyStr(ctx, entry, c"invalid".as_ptr());
+            let describe = sys::JS_GetPropertyStr(ctx, entry, c"describe".as_ptr());
             let placeholder = sys::JS_GetPropertyStr(ctx, entry, c"commitTs".as_ptr());
             sys::JS_FreeValue(ctx, entry);
             let state = state(ctx);
             state.placeholder = placeholder;
             state.entry = run;
             state.invalid = invalid;
+            state.describe = describe;
             if !sys::JS_IsFunction(ctx, run) {
                 return Err(ScriptError::load(
                     "the pack defines no __script.run".to_owned(),
@@ -545,6 +542,27 @@ impl Engine {
             bytes: u64::try_from(usage.malloc_size).unwrap_or(0),
             blocks: u64::try_from(usage.malloc_count).unwrap_or(0),
         }
+    }
+
+    /// What the pack's `__script.describe` answers: every registered function's metadata, as the
+    /// value encoding of the array it returns.
+    pub fn functions(&mut self) -> Result<Vec<u8>, ScriptError> {
+        let ctx = self.ctx();
+        self.begin(RunId(0), Kind::Query, 0);
+        let describe = state(ctx).describe;
+        // SAFETY: `describe` is the pack's live `__script.describe`, which takes no argument.
+        let answer = unsafe { sys::JS_Call(ctx, describe, JSValue::UNDEFINED, 0, ptr::null()) };
+        if answer.is_exception() {
+            return Err(ScriptError::engine(&self.exception()));
+        }
+        let (encoder, written) = encode(ctx, answer);
+        // SAFETY: `answer` is owned here.
+        unsafe { sys::JS_FreeValue(ctx, answer) };
+        let bytes = written
+            .map(|()| encoder.out.clone())
+            .map_err(|unencodable| ScriptError::engine(unencodable.message()));
+        state(ctx).encoder = encoder;
+        bytes
     }
 
     /// Frees every cycle no run reaches.
@@ -975,6 +993,7 @@ impl Drop for Engine {
                 state.date,
                 state.entry,
                 state.invalid,
+                state.describe,
             ] {
                 sys::JS_FreeValue(ctx, value);
             }

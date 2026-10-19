@@ -16,6 +16,9 @@ impl Identity<'_> {
     pub fn read(&self) -> Result<(String, Option<value::Value>), StorageError> {
         self.store.read(|txn| {
             let identity_key = txn.identity_key.read();
+            if txn.store().layout()? != Layout::Bootstrapped {
+                return Ok((identity_key.as_ref().to_owned(), None));
+            }
             let state = txn
                 .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
                 .map(|state| {

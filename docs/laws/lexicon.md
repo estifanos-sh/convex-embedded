@@ -12,8 +12,9 @@ protocols, and tool configuration keep their native spelling.
   `pull`, `setup`, `commit`, `close`, `wake`, `step`; a migration's `prepare`, `copy`, `bind`,
   `materialize`, `unbind`, `finalize`, `cutover`; and the reads named by the subset they answer,
   `ahead`, `held`, `pending`, `since` (`Read::Ahead`, `Read::Held`, `id.pending`, `result.since`);
-  the handler port's `start`, `read`, `write`, `finish`, and a nested call's `mark` and `rewind`
-  (`run.start`, `run.rewind`); and the core's `read`, which answers many `Read`s to a call, in order,
+  the handler port's `read`, `write`, `sync` and `effect` (`src/device/context/port.ts`), and the
+  store run's `start`, `finish`, and a nested call's `mark` and `rewind` (`run.start`,
+  `run.rewind`), which the core calls itself; and the core's `read`, which answers many `Read`s to a call, in order,
   at one state, a failing read answering `failed` alone (`crates/device/src/reads.rs`); and the application's file calls (`crates/device/src/files.rs`): `url` mints an upload URL's
   token, `stage` opens a transfer to write a file's bytes, `open` one to read them, `write` publishes
   a stage, `release` lets a transfer go.

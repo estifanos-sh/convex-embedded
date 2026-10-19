@@ -825,352 +825,6 @@ impl Walk {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct JobCompletion {
-    pub job_id: String,
-    pub now_ms: i64,
-}
-
-impl JobCompletion {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            job_id: input.str()?,
-            now_ms: input.i64()?,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChangeOp {
-    Write,
-    Delete,
-}
-
-impl ChangeOp {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Write => 0,
-            Self::Delete => 1,
-        });
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Write => "write",
-            Self::Delete => "delete",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunStart {
-    pub device: bool,
-    pub args: Option<Value>,
-    pub call: Option<RunCall>,
-    pub push: Option<RunPush>,
-}
-
-impl RunStart {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            device: input.bool()?,
-            args: input.option(&mut |input| Value::read(input))?,
-            call: input.option(&mut |input| RunCall::decode(input))?,
-            push: input.option(&mut |input| RunPush::decode(input))?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunCall {
-    pub mutation_id: String,
-    pub name: String,
-    pub owner: String,
-}
-
-impl RunCall {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            mutation_id: input.str()?,
-            name: input.str()?,
-            owner: input.str()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunPush {
-    pub mutation_id: String,
-    pub function: String,
-    pub seed: String,
-    pub id_paths: Vec<String>,
-    pub schema_hash: String,
-    pub module_graph_hash: String,
-}
-
-impl RunPush {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            mutation_id: input.str()?,
-            function: input.str()?,
-            seed: input.str()?,
-            id_paths: input.list(&mut |input| input.str())?,
-            schema_hash: input.str()?,
-            module_graph_hash: input.str()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunStarted {
-    pub time: f64,
-    pub receipt: Option<MutationRecord>,
-}
-
-impl RunStarted {
-    pub fn encode(&self, out: &mut Writer) {
-        out.f64(self.time);
-        out.option(self.receipt.as_ref(), &mut |out, v0| {
-            v0.encode(out);
-        });
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunRow {
-    pub row: Row,
-    pub size: u32,
-}
-
-impl RunRow {
-    pub fn encode(&self, out: &mut Writer) {
-        self.row.encode(out);
-        out.u32(self.size);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum RunWrite {
-    Insert {
-        table: String,
-        id: String,
-        root: bool,
-    },
-    Patch {
-        table: String,
-        id: String,
-        unset: Vec<String>,
-        time: Option<f64>,
-        root: bool,
-    },
-    Replace {
-        table: String,
-        id: String,
-        time: Option<f64>,
-        root: bool,
-    },
-    Delete {
-        table: String,
-        id: String,
-        root: bool,
-    },
-    Alias {
-        table: String,
-        id: String,
-        convex_id: String,
-    },
-}
-
-impl RunWrite {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(5)? {
-            0 => Self::Insert {
-                table: input.str()?,
-                id: input.str()?,
-                root: input.bool()?,
-            },
-            1 => Self::Patch {
-                table: input.str()?,
-                id: input.str()?,
-                unset: input.list(&mut |input| input.str())?,
-                time: input.option(&mut |input| input.f64())?,
-                root: input.bool()?,
-            },
-            2 => Self::Replace {
-                table: input.str()?,
-                id: input.str()?,
-                time: input.option(&mut |input| input.f64())?,
-                root: input.bool()?,
-            },
-            3 => Self::Delete {
-                table: input.str()?,
-                id: input.str()?,
-                root: input.bool()?,
-            },
-            _ => Self::Alias {
-                table: input.str()?,
-                id: input.str()?,
-                convex_id: input.str()?,
-            },
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunRoom {
-    pub read: u32,
-    pub written: u32,
-}
-
-impl RunRoom {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            read: input.u32()?,
-            written: input.u32()?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunWritten {
-    pub read: u32,
-    pub written: u32,
-}
-
-impl RunWritten {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.read);
-        out.u32(self.written);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunCheckpoint {
-    pub operation: String,
-    pub table: String,
-    pub row_id: String,
-    pub rev_id: Option<String>,
-    pub revision: Option<Value>,
-    pub id_paths: Vec<String>,
-}
-
-impl RunCheckpoint {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            operation: input.str()?,
-            table: input.str()?,
-            row_id: input.str()?,
-            rev_id: input.option(&mut |input| input.str())?,
-            revision: input.option(&mut |input| Value::read(input))?,
-            id_paths: input.list(&mut |input| input.str())?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunEffects {
-    pub schedules: Vec<ScheduledJob>,
-    pub cancels: Vec<JobCompletion>,
-    pub file_deletes: Vec<String>,
-    pub completes: Option<JobCompletion>,
-    pub uploads: u32,
-    pub checkpoints: Vec<RunCheckpoint>,
-}
-
-impl RunEffects {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            schedules: input.list(&mut |input| ScheduledJob::decode(input))?,
-            cancels: input.list(&mut |input| JobCompletion::decode(input))?,
-            file_deletes: input.list(&mut |input| input.str())?,
-            completes: input.option(&mut |input| JobCompletion::decode(input))?,
-            uploads: input.u32()?,
-            checkpoints: input.list(&mut |input| RunCheckpoint::decode(input))?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum RunFinish {
-    Returned {
-        result: Option<Value>,
-        commit_ts: bool,
-        effects: RunEffects,
-        changes: bool,
-    },
-    Threw {
-        error: Option<String>,
-    },
-}
-
-impl RunFinish {
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Returned {
-                result: input.option(&mut |input| Value::read(input))?,
-                commit_ts: input.bool()?,
-                effects: RunEffects::decode(input)?,
-                changes: input.bool()?,
-            },
-            _ => Self::Threw {
-                error: input.option(&mut |input| input.str())?,
-            },
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunChange {
-    pub op: ChangeOp,
-    pub table: String,
-    pub id: String,
-    pub row: Option<Value>,
-    pub fields: Option<Vec<String>>,
-}
-
-impl RunChange {
-    pub fn encode(&self, out: &mut Writer) {
-        self.op.encode(out);
-        out.str(&self.table);
-        out.str(&self.id);
-        out.option(self.row.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
-        });
-        out.option(self.fields.as_ref(), &mut |out, v0| {
-            out.list(v0, &mut |out, v1| {
-                out.str(v1);
-            });
-        });
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RunFinished {
-    pub commit_seq: i64,
-    pub commit_ts: Option<i64>,
-    pub changes: Vec<RunChange>,
-    pub changed_tables: Vec<String>,
-    pub maintenance: u32,
-}
-
-impl RunFinished {
-    pub fn encode(&self, out: &mut Writer) {
-        out.i64(self.commit_seq);
-        out.option(self.commit_ts.as_ref(), &mut |out, v0| {
-            out.i64(*v0);
-        });
-        out.list(&self.changes, &mut |out, v0| {
-            v0.encode(out);
-        });
-        out.list(&self.changed_tables, &mut |out, v0| {
-            out.str(v0);
-        });
-        out.u32(self.maintenance);
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub shape: u32,
     pub records: Parts,
@@ -1199,19 +853,6 @@ impl Page {
             next: input.option(&mut |input| input.list(&mut |input| Scalar::decode(input)))?,
             versions: input.map(&mut |input| input.i64())?,
         })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Row {
-    pub shape: u32,
-    pub records: Parts,
-}
-
-impl Row {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.shape);
-        Parts::encode(&self.records, out);
     }
 }
 
@@ -1339,6 +980,7 @@ pub enum Read<'a> {
     Jobs {
         walk: Walk,
     },
+    Functions,
 }
 
 impl<'a> Read<'a> {
@@ -1513,11 +1155,14 @@ impl<'a> Read<'a> {
                 out.u64(22);
                 walk.encode(out);
             }
+            Self::Functions => {
+                out.u64(23);
+            }
         }
     }
 
     pub fn decode(input: &mut Reader<'a>) -> Result<Self, Refusal> {
-        Ok(match input.tag(23)? {
+        Ok(match input.tag(24)? {
             0 => Self::Doc {
                 table: input.str()?,
                 ids: input.list(&mut |input| input.str())?,
@@ -1599,9 +1244,10 @@ impl<'a> Read<'a> {
             21 => Self::Job {
                 job_id: input.str()?,
             },
-            _ => Self::Jobs {
+            22 => Self::Jobs {
                 walk: Walk::decode(input)?,
             },
+            _ => Self::Functions,
         })
     }
 }
@@ -2220,61 +1866,6 @@ impl QueuePolicyState {
         out.option(self.cursor.as_ref(), &mut |out, v0| {
             v0.encode(out);
         });
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MutationStatus {
-    Accepted,
-    Committed,
-    Failed,
-    Rejected,
-}
-
-impl MutationStatus {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u64(match self {
-            Self::Accepted => 0,
-            Self::Committed => 1,
-            Self::Failed => 2,
-            Self::Rejected => 3,
-        });
-    }
-
-    /// The value's declared spelling.
-    #[must_use]
-    pub fn text(self) -> &'static str {
-        match self {
-            Self::Accepted => "accepted",
-            Self::Committed => "committed",
-            Self::Failed => "failed",
-            Self::Rejected => "rejected",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct MutationRecord {
-    pub data: Option<Value>,
-    pub error: Option<String>,
-    pub mutation_id: String,
-    pub result: Option<Value>,
-    pub status: MutationStatus,
-}
-
-impl MutationRecord {
-    pub fn encode(&self, out: &mut Writer) {
-        out.option(self.data.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
-        });
-        out.option(self.error.as_ref(), &mut |out, v0| {
-            out.str(v0);
-        });
-        out.str(&self.mutation_id);
-        out.option(self.result.as_ref(), &mut |out, v0| {
-            Value::write(v0, out);
-        });
-        self.status.encode(out);
     }
 }
 
@@ -2971,26 +2562,6 @@ impl WatchChange {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Running {
-    pub watch: u32,
-    pub reads: ReadSet,
-}
-
-impl Running {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.watch);
-        self.reads.encode(out);
-    }
-
-    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(Self {
-            watch: input.u32()?,
-            reads: ReadSet::decode(input)?,
-        })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct QueryRefusal {
     pub result_cache_key: String,
     pub message: Option<String>,
@@ -3391,70 +2962,326 @@ impl UploadReply {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum ScheduleEdit {
-    Write { job: ScheduledJob },
-    Cancel { job_id: String, local: bool },
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallKind {
+    Query,
+    Mutation,
+    Action,
 }
 
-impl ScheduleEdit {
+impl CallKind {
     pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Write { job } => {
-                out.u64(0);
-                job.encode(out);
-            }
-            Self::Cancel { job_id, local } => {
-                out.u64(1);
-                out.str(job_id);
-                out.bool(*local);
-            }
-        }
+        out.u64(match self {
+            Self::Query => 0,
+            Self::Mutation => 1,
+            Self::Action => 2,
+        });
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(2)? {
-            0 => Self::Write {
-                job: ScheduledJob::decode(input)?,
-            },
-            _ => Self::Cancel {
-                job_id: input.str()?,
-                local: input.bool()?,
-            },
+        Ok(match input.tag(3)? {
+            0 => Self::Query,
+            1 => Self::Mutation,
+            _ => Self::Action,
+        })
+    }
+
+    /// The value's declared spelling.
+    #[must_use]
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Mutation => "mutation",
+            Self::Action => "action",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replay {
+    pub mutation_id: String,
+    pub owner: String,
+}
+
+impl Replay {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.mutation_id);
+        out.str(&self.owner);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            mutation_id: input.str()?,
+            owner: input.str()?,
         })
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum JobOutcome {
-    Committed,
-    Completed,
-    Failed { error: String },
+pub struct PushCall {
+    pub mutation_id: String,
+    pub function: String,
+    pub seed: String,
 }
 
-impl JobOutcome {
+impl PushCall {
     pub fn encode(&self, out: &mut Writer) {
-        match self {
-            Self::Committed => {
-                out.u64(0);
-            }
-            Self::Completed => {
-                out.u64(1);
-            }
-            Self::Failed { error } => {
-                out.u64(2);
-                out.str(error);
-            }
-        }
+        out.str(&self.mutation_id);
+        out.str(&self.function);
+        out.str(&self.seed);
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(3)? {
-            0 => Self::Committed,
-            1 => Self::Completed,
-            _ => Self::Failed {
-                error: input.str()?,
-            },
+        Ok(Self {
+            mutation_id: input.str()?,
+            function: input.str()?,
+            seed: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pin {
+    pub key: String,
+    pub end: String,
+}
+
+impl Pin {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.key);
+        out.str(&self.end);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            key: input.str()?,
+            end: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pins {
+    pub ends: Vec<Pin>,
+    pub starts: Vec<Pin>,
+}
+
+impl Pins {
+    pub fn encode(&self, out: &mut Writer) {
+        out.list(&self.ends, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.starts, &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            ends: input.list(&mut |input| Pin::decode(input))?,
+            starts: input.list(&mut |input| Pin::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallRequest {
+    pub kind: CallKind,
+    pub name: String,
+    pub args: Vec<u8>,
+    pub stand: Stand,
+    pub internal: bool,
+    pub replay: Option<Replay>,
+    pub push: Option<PushCall>,
+    pub job: Option<String>,
+    pub pins: Option<Pins>,
+}
+
+impl CallRequest {
+    pub fn encode(&self, out: &mut Writer) {
+        self.kind.encode(out);
+        out.str(&self.name);
+        out.bytes(&self.args);
+        self.stand.encode(out);
+        out.bool(self.internal);
+        out.option(self.replay.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.push.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.job.as_ref(), &mut |out, v0| {
+            out.str(v0);
+        });
+        out.option(self.pins.as_ref(), &mut |out, v0| {
+            v0.encode(out);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            kind: CallKind::decode(input)?,
+            name: input.str()?,
+            args: input.bytes()?,
+            stand: Stand::decode(input)?,
+            internal: input.bool()?,
+            replay: input.option(&mut |input| Replay::decode(input))?,
+            push: input.option(&mut |input| PushCall::decode(input))?,
+            job: input.option(&mut |input| input.str())?,
+            pins: input.option(&mut |input| Pins::decode(input))?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PagedRead {
+    pub key: String,
+    pub continue_cursor: String,
+    pub is_done: bool,
+    pub pinned: bool,
+    pub fields: Vec<String>,
+    pub scope: String,
+}
+
+impl PagedRead {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.key);
+        out.str(&self.continue_cursor);
+        out.bool(self.is_done);
+        out.bool(self.pinned);
+        out.list(&self.fields, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.str(&self.scope);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            key: input.str()?,
+            continue_cursor: input.str()?,
+            is_done: input.bool()?,
+            pinned: input.bool()?,
+            fields: input.list(&mut |input| input.str())?,
+            scope: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadReport {
+    pub set: ReadSet,
+    pub pages: Vec<PagedRead>,
+    pub anchors: Vec<String>,
+    pub waiting: bool,
+    pub foreign: bool,
+    pub misses: Vec<String>,
+}
+
+impl ReadReport {
+    pub fn encode(&self, out: &mut Writer) {
+        self.set.encode(out);
+        out.list(&self.pages, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.list(&self.anchors, &mut |out, v0| {
+            out.str(v0);
+        });
+        out.bool(self.waiting);
+        out.bool(self.foreign);
+        out.list(&self.misses, &mut |out, v0| {
+            out.str(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            set: ReadSet::decode(input)?,
+            pages: input.list(&mut |input| PagedRead::decode(input))?,
+            anchors: input.list(&mut |input| input.str())?,
+            waiting: input.bool()?,
+            foreign: input.bool()?,
+            misses: input.list(&mut |input| input.str())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    pub name: String,
+    pub value: String,
+}
+
+impl Header {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.name);
+        out.str(&self.value);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            name: input.str()?,
+            value: input.str()?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FetchRequest {
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<Header>,
+    pub body: Option<Vec<u8>>,
+}
+
+impl FetchRequest {
+    pub fn encode(&self, out: &mut Writer) {
+        out.str(&self.url);
+        out.str(&self.method);
+        out.list(&self.headers, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.option(self.body.as_ref(), &mut |out, v0| {
+            out.bytes(v0);
+        });
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            url: input.str()?,
+            method: input.str()?,
+            headers: input.list(&mut |input| Header::decode(input))?,
+            body: input.option(&mut |input| input.bytes())?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FetchReply {
+    pub status: u32,
+    pub status_text: String,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+    pub url: String,
+}
+
+impl FetchReply {
+    pub fn encode(&self, out: &mut Writer) {
+        out.u32(self.status);
+        out.str(&self.status_text);
+        out.list(&self.headers, &mut |out, v0| {
+            v0.encode(out);
+        });
+        out.bytes(&self.body);
+        out.str(&self.url);
+    }
+
+    pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
+        Ok(Self {
+            status: input.u32()?,
+            status_text: input.str()?,
+            headers: input.list(&mut |input| Header::decode(input))?,
+            body: input.bytes()?,
+            url: input.str()?,
         })
     }
 }
@@ -3495,6 +3322,7 @@ pub enum CoreInput {
     Watch {
         watch: u32,
         provider: u32,
+        request: CallRequest,
     },
     Unwatch {
         watch: u32,
@@ -3505,24 +3333,33 @@ pub enum CoreInput {
     Ran {
         watch: u32,
         run: u32,
-        reads: ReadSet,
         answered: bool,
+    },
+    Pins {
+        watch: u32,
+        pins: Pins,
     },
     Commit {
         call: u32,
         change: WatchChange,
-        running: Vec<Running>,
     },
     Call {
         call: u32,
-        exclusive: bool,
-        stand: Stand,
-    },
-    Done {
-        call: u32,
+        request: CallRequest,
     },
     Abandon {
         call: u32,
+    },
+    Install {
+        call: u32,
+        pack: Vec<u8>,
+        schema_hash: String,
+        module_graph_hash: String,
+    },
+    Fetched {
+        op: u32,
+        reply: Option<FetchReply>,
+        failure: Option<String>,
     },
     Auth {
         provider: u32,
@@ -3535,15 +3372,6 @@ pub enum CoreInput {
     },
     Jobs {
         local: bool,
-    },
-    Scheduled,
-    Schedule {
-        call: u32,
-        edit: ScheduleEdit,
-    },
-    Finished {
-        job: String,
-        outcome: JobOutcome,
     },
     Url {
         call: u32,
@@ -3652,10 +3480,15 @@ impl CoreInput {
                 out.u32(*call);
                 scope.encode(out);
             }
-            Self::Watch { watch, provider } => {
+            Self::Watch {
+                watch,
+                provider,
+                request,
+            } => {
                 out.u64(9);
                 out.u32(*watch);
                 out.u32(*provider);
+                request.encode(out);
             }
             Self::Unwatch { watch } => {
                 out.u64(10);
@@ -3670,44 +3503,53 @@ impl CoreInput {
             Self::Ran {
                 watch,
                 run,
-                reads,
                 answered,
             } => {
                 out.u64(12);
                 out.u32(*watch);
                 out.u32(*run);
-                reads.encode(out);
                 out.bool(*answered);
             }
-            Self::Commit {
-                call,
-                change,
-                running,
-            } => {
+            Self::Pins { watch, pins } => {
                 out.u64(13);
-                out.u32(*call);
-                change.encode(out);
-                out.list(running, &mut |out, v0| {
-                    v0.encode(out);
-                });
+                out.u32(*watch);
+                pins.encode(out);
             }
-            Self::Call {
-                call,
-                exclusive,
-                stand,
-            } => {
+            Self::Commit { call, change } => {
                 out.u64(14);
                 out.u32(*call);
-                out.bool(*exclusive);
-                stand.encode(out);
+                change.encode(out);
             }
-            Self::Done { call } => {
+            Self::Call { call, request } => {
                 out.u64(15);
                 out.u32(*call);
+                request.encode(out);
             }
             Self::Abandon { call } => {
                 out.u64(16);
                 out.u32(*call);
+            }
+            Self::Install {
+                call,
+                pack,
+                schema_hash,
+                module_graph_hash,
+            } => {
+                out.u64(17);
+                out.u32(*call);
+                out.bytes(pack);
+                out.str(schema_hash);
+                out.str(module_graph_hash);
+            }
+            Self::Fetched { op, reply, failure } => {
+                out.u64(18);
+                out.u32(*op);
+                out.option(reply.as_ref(), &mut |out, v0| {
+                    v0.encode(out);
+                });
+                out.option(failure.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
             }
             Self::Auth {
                 provider,
@@ -3715,7 +3557,7 @@ impl CoreInput {
                 replaces,
                 hosted,
             } => {
-                out.u64(17);
+                out.u64(19);
                 out.u32(*provider);
                 out.bool(*source);
                 out.option(replaces.as_ref(), &mut |out, v0| {
@@ -3724,76 +3566,63 @@ impl CoreInput {
                 out.bool(*hosted);
             }
             Self::Retire { provider } => {
-                out.u64(18);
+                out.u64(20);
                 out.u32(*provider);
             }
             Self::Jobs { local } => {
-                out.u64(19);
+                out.u64(21);
                 out.bool(*local);
             }
-            Self::Scheduled => {
-                out.u64(20);
-            }
-            Self::Schedule { call, edit } => {
-                out.u64(21);
-                out.u32(*call);
-                edit.encode(out);
-            }
-            Self::Finished { job, outcome } => {
-                out.u64(22);
-                out.str(job);
-                outcome.encode(out);
-            }
             Self::Url { call } => {
-                out.u64(23);
+                out.u64(22);
                 out.u32(*call);
             }
             Self::Stage { call, url } => {
-                out.u64(24);
+                out.u64(23);
                 out.u32(*call);
                 out.option(url.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Write { call, op, input } => {
-                out.u64(25);
+                out.u64(24);
                 out.u32(*call);
                 out.u32(*op);
                 input.encode(out);
             }
             Self::Open { call, sha256 } => {
-                out.u64(26);
+                out.u64(25);
                 out.u32(*call);
                 out.str(sha256);
             }
             Self::Delete { call, storage_id } => {
-                out.u64(27);
+                out.u64(26);
                 out.u32(*call);
                 out.str(storage_id);
             }
             Self::Release { op } => {
-                out.u64(28);
+                out.u64(27);
                 out.u32(*op);
             }
             Self::Connected { socket, failure } => {
-                out.u64(29);
+                out.u64(28);
                 out.u32(*socket);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
             }
             Self::Frame { socket, text } => {
-                out.u64(30);
+                out.u64(29);
                 out.u32(*socket);
                 out.str(text);
             }
             Self::Closed { socket, reason } => {
-                out.u64(31);
+                out.u64(30);
                 out.u32(*socket);
                 out.str(reason);
             }
             Self::Token { op, token, failure } => {
-                out.u64(32);
+                out.u64(31);
                 out.u32(*op);
                 out.option(token.as_ref(), &mut |out, v0| {
                     out.str(v0);
@@ -3803,7 +3632,7 @@ impl CoreInput {
                 });
             }
             Self::Uploaded { op, reply, failure } => {
-                out.u64(33);
+                out.u64(32);
                 out.u32(*op);
                 out.option(reply.as_ref(), &mut |out, v0| {
                     v0.encode(out);
@@ -3817,7 +3646,7 @@ impl CoreInput {
                 status,
                 failure,
             } => {
-                out.u64(34);
+                out.u64(33);
                 out.u32(*op);
                 out.option(status.as_ref(), &mut |out, v0| {
                     out.u32(*v0);
@@ -3827,21 +3656,21 @@ impl CoreInput {
                 });
             }
             Self::Notified { op } => {
-                out.u64(35);
+                out.u64(34);
                 out.u32(*op);
             }
             Self::Network { online } => {
-                out.u64(36);
+                out.u64(35);
                 out.bool(*online);
             }
             Self::Retry => {
-                out.u64(37);
+                out.u64(36);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(38)? {
+        Ok(match input.tag(37)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -3866,6 +3695,7 @@ impl CoreInput {
             9 => Self::Watch {
                 watch: input.u32()?,
                 provider: input.u32()?,
+                request: CallRequest::decode(input)?,
             },
             10 => Self::Unwatch {
                 watch: input.u32()?,
@@ -3876,90 +3706,92 @@ impl CoreInput {
             12 => Self::Ran {
                 watch: input.u32()?,
                 run: input.u32()?,
-                reads: ReadSet::decode(input)?,
                 answered: input.bool()?,
             },
-            13 => Self::Commit {
+            13 => Self::Pins {
+                watch: input.u32()?,
+                pins: Pins::decode(input)?,
+            },
+            14 => Self::Commit {
                 call: input.u32()?,
                 change: WatchChange::decode(input)?,
-                running: input.list(&mut |input| Running::decode(input))?,
             },
-            14 => Self::Call {
+            15 => Self::Call {
                 call: input.u32()?,
-                exclusive: input.bool()?,
-                stand: Stand::decode(input)?,
+                request: CallRequest::decode(input)?,
             },
-            15 => Self::Done { call: input.u32()? },
             16 => Self::Abandon { call: input.u32()? },
-            17 => Self::Auth {
+            17 => Self::Install {
+                call: input.u32()?,
+                pack: input.bytes()?,
+                schema_hash: input.str()?,
+                module_graph_hash: input.str()?,
+            },
+            18 => Self::Fetched {
+                op: input.u32()?,
+                reply: input.option(&mut |input| FetchReply::decode(input))?,
+                failure: input.option(&mut |input| input.str())?,
+            },
+            19 => Self::Auth {
                 provider: input.u32()?,
                 source: input.bool()?,
                 replaces: input.option(&mut |input| input.u32())?,
                 hosted: input.bool()?,
             },
-            18 => Self::Retire {
+            20 => Self::Retire {
                 provider: input.u32()?,
             },
-            19 => Self::Jobs {
+            21 => Self::Jobs {
                 local: input.bool()?,
             },
-            20 => Self::Scheduled,
-            21 => Self::Schedule {
-                call: input.u32()?,
-                edit: ScheduleEdit::decode(input)?,
-            },
-            22 => Self::Finished {
-                job: input.str()?,
-                outcome: JobOutcome::decode(input)?,
-            },
-            23 => Self::Url { call: input.u32()? },
-            24 => Self::Stage {
+            22 => Self::Url { call: input.u32()? },
+            23 => Self::Stage {
                 call: input.u32()?,
                 url: input.option(&mut |input| input.str())?,
             },
-            25 => Self::Write {
+            24 => Self::Write {
                 call: input.u32()?,
                 op: input.u32()?,
                 input: FileStoreInput::decode(input)?,
             },
-            26 => Self::Open {
+            25 => Self::Open {
                 call: input.u32()?,
                 sha256: input.str()?,
             },
-            27 => Self::Delete {
+            26 => Self::Delete {
                 call: input.u32()?,
                 storage_id: input.str()?,
             },
-            28 => Self::Release { op: input.u32()? },
-            29 => Self::Connected {
+            27 => Self::Release { op: input.u32()? },
+            28 => Self::Connected {
                 socket: input.u32()?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            30 => Self::Frame {
+            29 => Self::Frame {
                 socket: input.u32()?,
                 text: input.str()?,
             },
-            31 => Self::Closed {
+            30 => Self::Closed {
                 socket: input.u32()?,
                 reason: input.str()?,
             },
-            32 => Self::Token {
+            31 => Self::Token {
                 op: input.u32()?,
                 token: input.option(&mut |input| input.str())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            33 => Self::Uploaded {
+            32 => Self::Uploaded {
                 op: input.u32()?,
                 reply: input.option(&mut |input| UploadReply::decode(input))?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            34 => Self::Downloaded {
+            33 => Self::Downloaded {
                 op: input.u32()?,
                 status: input.option(&mut |input| input.u32())?,
                 failure: input.option(&mut |input| input.str())?,
             },
-            35 => Self::Notified { op: input.u32()? },
-            36 => Self::Network {
+            34 => Self::Notified { op: input.u32()? },
+            35 => Self::Network {
                 online: input.bool()?,
             },
             _ => Self::Retry,
@@ -3970,17 +3802,45 @@ impl CoreInput {
 #[derive(Clone, Debug, PartialEq)]
 pub enum CoreAnswer {
     Done,
-    Tick { tick: Tick },
-    Fenced { fence: String },
-    Canceled { canceled: bool },
-    Committed { at: i64 },
-    Granted { moves: u32, identity: Option<Value> },
+    Tick {
+        tick: Tick,
+    },
+    Fenced {
+        fence: String,
+    },
+    Canceled {
+        canceled: bool,
+    },
+    Committed {
+        at: i64,
+    },
+    Returned {
+        value: Vec<u8>,
+    },
+    Threw {
+        failure: String,
+    },
+    Rejected {
+        mutation_id: String,
+        error: Option<String>,
+        data: Option<Value>,
+    },
     Left,
-    Url { url: String },
-    Transfer { transfer: Option<Transfer> },
-    Written { file: FileMetadata },
-    Identity { identity: RemoteIdentity },
-    Failed { message: String },
+    Url {
+        url: String,
+    },
+    Transfer {
+        transfer: Option<Transfer>,
+    },
+    Written {
+        file: FileMetadata,
+    },
+    Identity {
+        identity: RemoteIdentity,
+    },
+    Failed {
+        message: String,
+    },
 }
 
 impl CoreAnswer {
@@ -4005,43 +3865,58 @@ impl CoreAnswer {
                 out.u64(4);
                 out.i64(*at);
             }
-            Self::Granted { moves, identity } => {
+            Self::Returned { value } => {
                 out.u64(5);
-                out.u32(*moves);
-                out.option(identity.as_ref(), &mut |out, v0| {
+                out.bytes(value);
+            }
+            Self::Threw { failure } => {
+                out.u64(6);
+                out.str(failure);
+            }
+            Self::Rejected {
+                mutation_id,
+                error,
+                data,
+            } => {
+                out.u64(7);
+                out.str(mutation_id);
+                out.option(error.as_ref(), &mut |out, v0| {
+                    out.str(v0);
+                });
+                out.option(data.as_ref(), &mut |out, v0| {
                     Value::write(v0, out);
                 });
             }
             Self::Left => {
-                out.u64(6);
+                out.u64(8);
             }
             Self::Url { url } => {
-                out.u64(7);
+                out.u64(9);
                 out.str(url);
             }
             Self::Transfer { transfer } => {
-                out.u64(8);
+                out.u64(10);
                 out.option(transfer.as_ref(), &mut |out, v0| {
                     v0.encode(out);
                 });
             }
             Self::Written { file } => {
-                out.u64(9);
+                out.u64(11);
                 file.encode(out);
             }
             Self::Identity { identity } => {
-                out.u64(10);
+                out.u64(12);
                 identity.encode(out);
             }
             Self::Failed { message } => {
-                out.u64(11);
+                out.u64(13);
                 out.str(message);
             }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(12)? {
+        Ok(match input.tag(14)? {
             0 => Self::Done,
             1 => Self::Tick {
                 tick: Tick::decode(input)?,
@@ -4053,19 +3928,26 @@ impl CoreAnswer {
                 canceled: input.bool()?,
             },
             4 => Self::Committed { at: input.i64()? },
-            5 => Self::Granted {
-                moves: input.u32()?,
-                identity: input.option(&mut |input| Value::read(input))?,
+            5 => Self::Returned {
+                value: input.bytes()?,
             },
-            6 => Self::Left,
-            7 => Self::Url { url: input.str()? },
-            8 => Self::Transfer {
+            6 => Self::Threw {
+                failure: input.str()?,
+            },
+            7 => Self::Rejected {
+                mutation_id: input.str()?,
+                error: input.option(&mut |input| input.str())?,
+                data: input.option(&mut |input| Value::read(input))?,
+            },
+            8 => Self::Left,
+            9 => Self::Url { url: input.str()? },
+            10 => Self::Transfer {
                 transfer: input.option(&mut |input| Transfer::decode(input))?,
             },
-            9 => Self::Written {
+            11 => Self::Written {
                 file: FileMetadata::decode(input)?,
             },
-            10 => Self::Identity {
+            12 => Self::Identity {
                 identity: RemoteIdentity::decode(input)?,
             },
             _ => Self::Failed {
@@ -4115,18 +3997,20 @@ pub enum CoreEffect {
     Moved {
         key: String,
     },
-    Rerun {
+    Evaluated {
         watch: u32,
         run: u32,
+        answer: CoreAnswer,
+        reads: ReadReport,
     },
     Publish {
         watch: u32,
         run: u32,
         at: i64,
     },
-    Job {
-        job: ScheduledJob,
-        partition: String,
+    Fetch {
+        op: u32,
+        request: FetchRequest,
     },
     Backoff,
     Synced,
@@ -4202,10 +4086,17 @@ impl CoreEffect {
                 out.u64(9);
                 out.str(key);
             }
-            Self::Rerun { watch, run } => {
+            Self::Evaluated {
+                watch,
+                run,
+                answer,
+                reads,
+            } => {
                 out.u64(10);
                 out.u32(*watch);
                 out.u32(*run);
+                answer.encode(out);
+                reads.encode(out);
             }
             Self::Publish { watch, run, at } => {
                 out.u64(11);
@@ -4213,10 +4104,10 @@ impl CoreEffect {
                 out.u32(*run);
                 out.i64(*at);
             }
-            Self::Job { job, partition } => {
+            Self::Fetch { op, request } => {
                 out.u64(12);
-                job.encode(out);
-                out.str(partition);
+                out.u32(*op);
+                request.encode(out);
             }
             Self::Backoff => {
                 out.u64(13);
@@ -4276,18 +4167,20 @@ impl CoreEffect {
                 authenticated: input.bool()?,
             },
             9 => Self::Moved { key: input.str()? },
-            10 => Self::Rerun {
+            10 => Self::Evaluated {
                 watch: input.u32()?,
                 run: input.u32()?,
+                answer: CoreAnswer::decode(input)?,
+                reads: ReadReport::decode(input)?,
             },
             11 => Self::Publish {
                 watch: input.u32()?,
                 run: input.u32()?,
                 at: input.i64()?,
             },
-            12 => Self::Job {
-                job: ScheduledJob::decode(input)?,
-                partition: input.str()?,
+            12 => Self::Fetch {
+                op: input.u32()?,
+                request: FetchRequest::decode(input)?,
             },
             13 => Self::Backoff,
             14 => Self::Synced,
@@ -4306,9 +4199,9 @@ impl CoreEffect {
 #[must_use]
 pub fn mode(op: u64) -> Option<Mode> {
     Some(match op {
-        0..=19 | 21..=37 => Mode::Store,
+        0..=19 | 21..=31 => Mode::Store,
         20 => Mode::Read,
-        38..=41 => Mode::Core,
+        32..=35 => Mode::Core,
         _ => return None,
     })
 }
@@ -4345,18 +4238,6 @@ pub trait Handler {
     ) -> Result<(), Failure>;
     fn mutation_receipt_clear(&self, owner: String) -> Result<(), Failure>;
     fn mutation_owners_read(&self) -> Result<Vec<String>, Failure>;
-    fn run_start(&self, start: RunStart) -> Result<RunStarted, Failure>;
-    fn run_read(&self, table: String, id: String, tracked: bool)
-        -> Result<Option<RunRow>, Failure>;
-    fn run_write(
-        &self,
-        write: RunWrite,
-        room: RunRoom,
-        value: &[u8],
-    ) -> Result<RunWritten, Failure>;
-    fn run_mark(&self) -> Result<u32, Failure>;
-    fn run_rewind(&self, mark: u32) -> Result<(), Failure>;
-    fn run_finish(&self, finish: RunFinish) -> Result<RunFinished, Failure>;
     fn result_read(&self, key: String) -> Result<Option<ResultEntry>, Failure>;
     fn result_since(
         &self,
@@ -4413,23 +4294,17 @@ pub fn answer<H: Handler>(handler: &H, request: &[u8]) -> Message {
             17 => answer_mutation_receipt_delete(handler, &mut input),
             18 => answer_mutation_receipt_clear(handler, &mut input),
             19 => answer_mutation_owners_read(handler, &mut input),
-            21 => answer_run_start(handler, &mut input),
-            22 => answer_run_read(handler, &mut input),
-            23 => answer_run_write(handler, &mut input),
-            24 => answer_run_mark(handler, &mut input),
-            25 => answer_run_rewind(handler, &mut input),
-            26 => answer_run_finish(handler, &mut input),
-            27 => answer_result_read(handler, &mut input),
-            28 => answer_result_since(handler, &mut input),
-            29 => answer_result_delete(handler, &mut input),
-            30 => answer_id_write(handler, &mut input),
-            31 => answer_id_read(handler, &mut input),
-            32 => answer_id_pending(handler, &mut input),
-            33 => answer_id_hosted_read(handler, &mut input),
-            34 => answer_id_hosted_peek(handler, &mut input),
-            35 => answer_id_hosted_any(handler, &mut input),
-            36 => answer_id_hosted_length(handler, &mut input),
-            37 => answer_id_list(handler, &mut input),
+            21 => answer_result_read(handler, &mut input),
+            22 => answer_result_since(handler, &mut input),
+            23 => answer_result_delete(handler, &mut input),
+            24 => answer_id_write(handler, &mut input),
+            25 => answer_id_read(handler, &mut input),
+            26 => answer_id_pending(handler, &mut input),
+            27 => answer_id_hosted_read(handler, &mut input),
+            28 => answer_id_hosted_peek(handler, &mut input),
+            29 => answer_id_hosted_any(handler, &mut input),
+            30 => answer_id_hosted_length(handler, &mut input),
+            31 => answer_id_list(handler, &mut input),
             _ => Err(Refusal::operation()),
         },
     };
@@ -4782,113 +4657,6 @@ fn answer_mutation_owners_read<H: Handler>(
 }
 
 #[inline(never)]
-fn answer_run_start<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let start = RunStart::decode(input)?;
-    input.finish()?;
-    Ok(match handler.run_start(start) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_run_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let table = input.str()?;
-    let id = input.str()?;
-    let tracked = input.bool()?;
-    input.finish()?;
-    Ok(match handler.run_read(table, id, tracked) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.option(value.as_ref(), &mut |out, v1| {
-                    v1.encode(out);
-                });
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_run_write<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let write = RunWrite::decode(input)?;
-    let room = RunRoom::decode(input)?;
-    let value = input.slice()?;
-    input.finish()?;
-    Ok(match handler.run_write(write, room, value) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_run_mark<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    input.finish()?;
-    Ok(match handler.run_mark() {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                out.u32(value);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
-fn answer_run_rewind<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let mark = input.u32()?;
-    input.finish()?;
-    Ok(Reply::done(handler.run_rewind(mark)).into())
-}
-
-#[inline(never)]
-fn answer_run_finish<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
-    let finish = RunFinish::decode(input)?;
-    input.finish()?;
-    Ok(match handler.run_finish(finish) {
-        Ok(value) => {
-            let encode = |out: &mut Writer| {
-                value.encode(out);
-            };
-            let mut size = Writer::measure();
-            encode(&mut size);
-            let mut reply = Reply::sized(&size);
-            encode(&mut reply);
-            reply.message()
-        }
-        Err(failure) => Reply::failed(failure).into(),
-    })
-}
-
-#[inline(never)]
 fn answer_result_read<H: Handler>(handler: &H, input: &mut Reader<'_>) -> Result<Message, Refusal> {
     let key = input.str()?;
     input.finish()?;
@@ -5185,18 +4953,18 @@ impl CoreCall {
         let mut reader = Reader::new(request);
         let input = &mut reader;
         let call = match input.u64()? {
-            38 => Self::TransferChunk {
+            32 => Self::TransferChunk {
                 op: input.u32()?,
                 index: input.u32()?,
             },
-            39 => Self::TransferAppend {
+            33 => Self::TransferAppend {
                 op: input.u32()?,
                 piece: input.bytes()?,
             },
-            40 => Self::CoreGive {
+            34 => Self::CoreGive {
                 inputs: input.bytes()?,
             },
-            41 => Self::CoreNext,
+            35 => Self::CoreNext,
             _ => return Err(Refusal::operation()),
         };
         input.finish()?;
@@ -5329,7 +5097,7 @@ pub fn read_store_read(reply: &[u8]) -> Result<Vec<ReadAnswer>, Failure> {
 #[must_use]
 pub fn store_transfer_chunk(op: u32, index: u32) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(38);
+        out.u64(32);
         out.u32(op);
         out.u32(index);
     };
@@ -5349,7 +5117,7 @@ pub fn read_store_transfer_chunk(reply: &[u8]) -> Result<Option<Vec<u8>>, Failur
 #[must_use]
 pub fn store_transfer_append(op: u32, piece: &[u8]) -> Vec<u8> {
     let encode = |out: &mut Writer| {
-        out.u64(39);
+        out.u64(33);
         out.u32(op);
         out.bytes(piece);
     };

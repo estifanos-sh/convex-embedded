@@ -2,65 +2,51 @@ import { Paths } from "./paths";
 import type { Stand } from "../storage/call";
 import { Objects } from "./objects";
 import type { StoreBinding } from "../storage/binding";
-import type { Ids } from "./doc";
 import type { StoreSchema } from "../storage/types";
-import { Entropy } from "../lib/entropy";
 import { getWallTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
-import {
-  Registry,
-  type LocalModuleMap,
-  type ModuleMap,
-  type RuntimeFunctionManifest,
-  type RuntimeScope,
-} from "./registry";
+import type { Functions } from "./described";
+import { tables, type Schema } from "./tables";
 import { Trace } from "./trace";
 
 export type InvalidationKey = string;
 export type Stop = () => void;
 
 export interface CoreOptions {
-  localModules?: LocalModuleMap;
+  functions: Functions;
   moduleGraphHash?: string;
-  manifest?: RuntimeFunctionManifest;
   remote?: boolean;
   trace?: Trace;
 }
 
 /**
- * Everything the executors share: the store, the schema, the function registry, diagnostics, and
- * the runner-wide entropy span. Built once
- * by the runner and handed to each executor whole.
+ * What the host's runner shares: the store, the schema, the application's functions as the
+ * core's engine holds them, and diagnostics. Built once by the runner and handed to each part.
  */
 export class Core {
-  readonly scope: RuntimeScope;
-  readonly registry: Registry;
-  readonly ids: Ids;
+  readonly functions: Functions;
+  readonly schemas: Schema;
   readonly remoteEnabled: boolean;
   readonly moduleGraphHash: string;
   readonly tables: ReadonlySet<InvalidationKey>;
   readonly replicated: readonly string[];
   readonly mergeFields: MergeFieldsByTable;
-  /**
-   * The identity partition the store stands in, read in the store queue whenever it moves. Work
-   * that began in one partition commits only while the store still stands in it.
-   */
-  partition: string | undefined;
   readonly objects: Objects;
   readonly trace: Trace;
 
   constructor(
-    modules: ModuleMap,
     readonly store: StoreBinding,
     readonly schema: StoreSchema,
     options: CoreOptions,
   ) {
-    this.registry = new Registry(modules, schema, options.localModules, options.manifest);
-    this.ids = this.registry.ids;
-    this.scope = this.registry.root;
+    this.functions = options.functions;
+    this.schemas = tables({
+      ...schema,
+      tables: schema.tables.filter((table) => !table.name.startsWith("__e_")),
+    });
     this.remoteEnabled = options.remote === true;
     this.moduleGraphHash = options.moduleGraphHash ?? schema.hash ?? "local";
-    this.tables = new Set(this.scope.schema.keys());
+    this.tables = new Set(this.schemas.keys());
     this.replicated = schema.tables
       .filter((table) => table.placement === "replicated")
       .map((table) => table.name);
@@ -71,10 +57,7 @@ export class Core {
     this.objects = new Objects(store.blob.url);
   }
 
-  /**
-   * The wall clock the core is handed with every exchange, which it compares a job's due time
-   * with: an anchor advanced by the monotonic timer would drift from it across a sleep.
-   */
+  /** The wall clock the core is handed with every exchange. */
   now(): number {
     return Math.trunc(getWallTime());
   }
@@ -82,13 +65,5 @@ export class Core {
   /** What a call made as the token provider `provider` needs of the store: its identity admitted. */
   stand(provider: number | undefined): Stand {
     return provider === undefined ? { kind: "any" } : { kind: "provider", provider };
-  }
-
-  entropy<T>(time: number, seed: string, run: () => T | Promise<T>): Promise<T> {
-    return Entropy.process.run(time, seed, run);
-  }
-
-  settle(): Promise<void> {
-    return Entropy.process.settle();
   }
 }

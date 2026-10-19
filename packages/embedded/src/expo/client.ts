@@ -1,9 +1,10 @@
 import type { OpenTelemetry } from "../runtime/otel";
 import { requireOptionalNativeModule } from "expo";
 import * as Crypto from "expo-crypto";
-import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
+import { embeddedManifest, embeddedSchema, localModules, pack } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
+import { unbase64 } from "../lib/base64";
 import { ProcessClient } from "../runtime/process";
 import { ExpoCrypto } from "./crypto";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
@@ -58,7 +59,7 @@ export class ConvexEmbeddedClient extends ProcessClient {
       otel: options.otel,
       store: {
         manifest: embeddedManifest,
-        modules,
+        pack: unbase64(pack),
         schema: embeddedSchema.runtimeStoreSchema,
         delete: () =>
           ExpoRuntime.open(

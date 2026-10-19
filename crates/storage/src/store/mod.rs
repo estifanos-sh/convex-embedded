@@ -56,6 +56,7 @@ pub(crate) mod views;
 pub mod walk;
 
 pub use records::Samples;
+pub use remote::remote_doc_id_encode;
 pub(crate) use txn::Txn;
 pub use views::{
     maintenance::{MaintenanceStep, MaintenanceWake},

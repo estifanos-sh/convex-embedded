@@ -12,8 +12,7 @@ import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
 import type { Runner, RunnerRoute, Standing } from "./runner";
 import type { AuthSource } from "../storage/types";
-import type { LocalModuleMap, ModuleMap } from "./registry";
-import type { RunMutationOptions } from "./mutation";
+import type { RunMutationOptions } from "./runner";
 import type { StopOnUpdate } from "./watch";
 import type {
   LocalFunctionArgs,
@@ -84,20 +83,12 @@ export interface Watch<T> {
 }
 
 /**
- * Application function modules available to the embedded runtime.
- *
- * @remarks Node and Bun clients receive this map from their platform adapter. Browser and Expo
- * applications normally receive an equivalent generated graph from their bundler integration.
- */
-export type ConvexModules = ModuleMap;
-
-/**
  * Lazily loaded local function modules available to the embedded runtime.
  *
  * @remarks Each loader resolves a device-only module on demand. The map must match the graph hash
  * recorded by the generated embedded artifact.
  */
-export type ConvexLocalModules = LocalModuleMap;
+export type ConvexLocalModules = Record<string, () => Promise<unknown>>;
 
 /** @internal */
 export type LocalArgs<Fn> =

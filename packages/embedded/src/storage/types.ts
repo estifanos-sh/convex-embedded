@@ -4,19 +4,13 @@ import type { JSONValue, ValidatorJSON, Value as ConvexValue } from "convex/valu
 import type { AdmissionCode } from "../lib/refusal";
 import type { EmbeddedMergeMeta } from "../schema/meta";
 import type {
-  JobOutcome,
+  CallRequest,
+  CoreAnswer,
+  Pins,
   ReadCounts,
-  ReadSet,
+  ReadReport,
   ResultEntry,
   ResultSince,
-  RunFinish,
-  RunFinished,
-  RunRoom,
-  RunStart,
-  RunStarted,
-  RunWrite,
-  RunWritten,
-  Running,
   Stand,
   Transfer,
   WatchChange,
@@ -74,11 +68,6 @@ export type StoredDoc = Record<string, unknown> & {
   _creationTime: number;
 };
 
-export interface JobCompletion {
-  jobId: string;
-  nowMs: number;
-}
-
 export type Bound =
   | { kind: "eq"; value: ColValue }
   | {
@@ -88,8 +77,6 @@ export type Bound =
       upper?: ColValue;
       upperInclusive?: boolean;
     };
-
-export const DEFAULT_READ_PAGE = 1_024;
 
 export interface ReadSpec {
   table: string;
@@ -411,34 +398,6 @@ export interface MutationSurface {
 }
 
 /**
- * The store's write path held for device mutations' runs: each run adds a holder and deletes it
- * once done, and while any holder stands the replication client's store jobs wait, in order,
- * running once the last leaves, so nothing but a mutation's own commits moves the store under
- * its reads.
- */
-/** A row a mutation's run reads, as its handler sees it, and its size as Convex counts it. */
-export interface RunRow {
-  row: StoredDoc;
-  size: number;
-}
-
-/**
- * A mutation's run, the handler port (\`crates/storage/src/store/run.rs\`): \`start\` opens it behind
- * every store job already posted and holds the store's gate, so no replication job lands between
- * its reads and its commit; the rest answer on the calling thread.
- */
-export interface RunSurface {
-  start(start: RunStart): Promise<RunStarted>;
-  /** The row as the run's handler sees it; \`tracked\` names a read its push carries. */
-  read(table: string, id: string, tracked: boolean): RunRow | undefined;
-  /** Stages \`write\`, its value encoded as \`value\`, unless it costs more than \`room\` leaves. */
-  write(write: RunWrite, room: RunRoom, value: Uint8Array): RunWritten;
-  mark(): number;
-  rewind(mark: number): void;
-  finish(finish: RunFinish): RunFinished;
-}
-
-/**
  * The host's `Blob` as the store reads and writes it. Each host gives its own, so the store reaches
  * only what its platform's `Blob` has: React Native's has no `arrayBuffer` and is built from no
  * bytes, so the Expo module moves its bytes natively.
@@ -526,33 +485,19 @@ export interface UploadSurface {
   };
 }
 
-/** What the core hands its host to run: a job it leased in `partition`. */
-export interface JobHandler {
-  /** Runs `job`, fenced to `partition`, and ends it with `finish`. */
-  run(job: ScheduledJob, partition: string): void;
-}
-
 /**
  * The scheduler (`crates/device/src/schedule.rs`): the core leases the next due job in the
- * partition the store stands in and hands it to the host's `JobHandler`, one at a time; the host
- * arms the wake of the next job's time from the core's `Idle` step.
+ * partition the store stands in and runs it in its own engine, one at a time; the host arms the
+ * wake of the next job's time from the core's `Idle` step.
  */
 export interface ScheduleSurface {
-  /** Writes `job` into the partition the store stands in, under an exclusive call that holds it. */
-  write(job: ScheduledJob): Promise<void>;
-  read(walk: Walk): Promise<ScheduledJob[]>;
-  job: { read(jobId: string): Promise<ScheduledJob | undefined> };
-  /** Whether a job was canceled; with `local`, only a job of a device-only function is. */
-  cancel(jobId: string, local: boolean): Promise<boolean>;
-  /** A commit wrote or canceled jobs. */
-  changed(): void;
   /**
-   * The host runs jobs through `handler`; with `local`, of device-only functions alone, for a
-   * replicating device runs no other.
+   * The core runs scheduled jobs; with `local`, of device-only functions alone, for a replicating
+   * device runs no other.
    */
-  run(handler: JobHandler, local: boolean): void;
-  /** The job the core handed out ended. */
-  finish(job: string, outcome: JobOutcome): void;
+  run(local: boolean): void;
+  /** The jobs `walk` reads. */
+  read(walk: Walk): Promise<ScheduledJob[]>;
 }
 
 export interface RemoteSubscription {
@@ -605,10 +550,10 @@ export interface RemoteSurface {
   token: { read(): string | null };
 }
 
-/** What a watch asks of its host when the core wants its query run or has released its answer. */
+/** What a watch asks of its host when the core ran its query or has released its answer. */
 export interface WatchHandler {
-  /** Runs the watch's query as run `run`, and ends it with `ran`. */
-  rerun(run: number): void;
+  /** The core ran the watch's query as run `run`: its answer and what it read. The host ends the run with `ran`. */
+  evaluated(run: number, answer: CoreAnswer, reads: ReadReport): void;
   /** Releases the answer run `run` held, standing at the commit sequence `at`. */
   publish(run: number, at: number): void;
 }
@@ -619,49 +564,46 @@ export interface WatchHandler {
  */
 export interface WatchSurface {
   /**
-   * Opens a watch that reads as the identity token provider `provider` names (none for the
-   * store's own); the core hands `handler` its first run at once.
+   * Opens a watch of the query `request`, which reads as the identity token provider `provider`
+   * names (none for the store's own); the core runs it at once.
    */
-  open(handler: WatchHandler, provider?: number): number;
+  open(handler: WatchHandler, provider: number, request: CallRequest): number;
   close(watch: number): void;
   /** The watches run again. */
   rerun(watches: readonly number[]): void;
-  /** Run `run` of `watch` ended with these reads; `answered` when it holds an answer to release. */
-  ran(watch: number, run: number, reads: ReadSet, answered: boolean): void;
+  /** Run `run` of `watch` ended; `answered` when it holds an answer to release. */
+  ran(watch: number, run: number, answered: boolean): void;
+  /** Where the watch pinned its paginated reads. */
+  pins(watch: number, pins: Pins): void;
   /**
-   * Reports what a commit changed. Resolves with the commit sequence once every watch it reached
-   * has published its answer, never before. `running` is what each run out has read so far.
+   * Reports what a change the host made to the store reached. Resolves with the commit sequence
+   * once every watch it reached has published its answer, never before.
    */
-  commit(change: WatchChange, running: readonly Running[]): Promise<number>;
+  commit(change: WatchChange): Promise<number>;
   /** Told the tables a remote turn changed, ahead of the runs it owes. */
   moved(listener: (tables: ReadonlySet<string>) => void): () => void;
 }
 
 /**
- * The application's calls the core orders (`settlement.md`, `identity.md`): an exclusive call runs
- * alone, in the order it arrived, once the store stands where its `stand` says; a shared one runs
- * beside every other, and runs again if the store moved partitions while it ran. A call after the
- * store began to close rejects `EMBEDDED_STORE_ENDED`; one that needs a partition the store is not
- * in rejects `EMBEDDED_RUNTIME`. `signal` ends a shared call that has not begun.
+ * The application's calls the core runs (`settlement.md`, `identity.md`): each waits until the
+ * store stands where its `stand` says, and is answered once its handler ended. A call after the
+ * store began to close rejects `EMBEDDED_STORE_ENDED`; one that needs a partition the store is
+ * not in answers `left`. `signal` ends a call that has not begun.
  */
 export interface CallSurface {
-  /** Runs `work` alone, once the store stands where `stand` says; it runs as the `grant`'s identity. */
-  exclusive<T>(stand: Stand, work: (grant: Grant) => Promise<T>): Promise<T>;
-  /** Runs `work` alone in `partition`; `undefined`, and `work` never begun, once the store left it. */
-  fenced<T>(
-    partition: string | undefined,
-    work: () => Promise<T>,
-  ): Promise<{ value: T } | undefined>;
-  /** Runs `work` beside every other call, again if the store moved partitions while it ran. */
-  shared<T>(stand: Stand, work: (grant: Grant) => Promise<T>, signal?: AbortSignal): Promise<T>;
-  /** Runs `work` beside every other call in `partition`, rejecting if the store left it. */
-  held<T>(partition: string | undefined, work: () => Promise<T>): Promise<T>;
-  /** Resolves once the store stands where `stand` says. */
-  wait(stand: Stand, signal?: AbortSignal): Promise<void>;
+  call(request: CallRequest, signal?: AbortSignal): Promise<CoreAnswer>;
   /** Where the store stands now, as `stand` needs it. */
   stood(stand: Stand): Grant & { serves: boolean };
   /** Told the partition the store moved to, ahead of the work that waits behind the move. */
   entered(listener: (key: string) => void): () => void;
+}
+
+/** The application's functions in the core. */
+export interface FunctionsSurface {
+  /** Installs the application's pack, the QuickJS bytecode the core runs every handler from. */
+  install(pack: Uint8Array, schemaHash: string, moduleGraphHash: string): Promise<void>;
+  /** Every function of the pack: its path, kind, visibility, placement and validators. */
+  read(): unknown[];
 }
 
 /** What a call that began was granted: the store's moves so far, and the identity it runs as. */

@@ -35,7 +35,7 @@ impl ColValue {
     /// The only divergence is the relative order of *distinct* same-sign NaN payloads, which
     /// Convex tie-breaks by little-endian bits — unreachable without hand-built typed arrays.
     #[must_use]
-    pub(crate) fn encode_key(&self) -> Vec<u8> {
+    pub fn encode_key(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(9);
         self.write_key(&mut out);
         out

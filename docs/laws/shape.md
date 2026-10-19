@@ -24,8 +24,8 @@ request)`, `ExpoLoop`), never as a hand-maintained command table per transport. 
 answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 A mutation's writes cross one port, the store's run (`store.run`: `start`, `read`, `write`,
 `finish`, and `mark` and `rewind` for a nested call; `crates/storage/src/store/run.rs`): the
-handler's side (`src/device/shim.ts`) encodes each written value once (`Value.write`), and the run
-reads the row it stands on, checks the row it leaves against the table's validator and Convex's
+handler's side (`src/device/context`) hands each written value to the port once, and the run,
+which the core holds in process (`crates/device/src/handlers/session.rs`), reads the row it stands on, checks the row it leaves against the table's validator and Convex's
 document bounds, measures and stages it, and authors the commit, its push and its receipt. Nothing
 on the handler's side copies, validates or encodes a written row again. The replication client
 crosses it too: its calls (`remote.pull`, `remote.identity`, `remote.scopeWrite`, `remote.close`)

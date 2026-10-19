@@ -59,25 +59,6 @@ function scalar(value: ColValue, allowPending = false): Call.Scalar {
   throw new EmbeddedInvalidArgumentError(`unsupported index value: ${typeof value}`);
 }
 
-/** A value as a scalar of an index key; `undefined` for one no column holds. */
-export function encodeScalar(value: unknown): Call.Scalar | undefined {
-  if (value === undefined) return { kind: "undefined" };
-  if (value === null) return { kind: "null" };
-  if (pendingColumn(value)) return { kind: "commitTs" };
-  switch (typeof value) {
-    case "string":
-      return { kind: "text", value };
-    case "boolean":
-      return { kind: "bool", value };
-    case "bigint":
-      return value < I64_MIN || value > I64_MAX ? undefined : { kind: "int", value };
-    case "number":
-      return { kind: "real", value };
-    default:
-      return undefined;
-  }
-}
-
 function bounds(
   tableName: string,
   indexName: string | undefined,
@@ -157,13 +138,6 @@ export function decodeDeployment(value: ConvexValue | undefined): DeploymentMeta
 /** A stored document, or `undefined` for none: a document is never `null`, so `null` is none. */
 export function decodeDoc(value: ConvexValue | undefined): StoredDoc | undefined {
   return value === undefined || value === null ? undefined : storedDoc(value);
-}
-
-/** A point read's document, decoded from the row its table stores; `undefined` for none. */
-export function decodeRow(rows: Shapes, row: Call.Row | null | undefined): StoredDoc | undefined {
-  return row === undefined || row === null
-    ? undefined
-    : rows.decode(row.shape, row.records).docs[0];
 }
 
 /**

@@ -171,14 +171,13 @@ impl Client {
             | CoreInput::Unwatch { .. }
             | CoreInput::Rerun { .. }
             | CoreInput::Ran { .. }
+            | CoreInput::Pins { .. }
             | CoreInput::Commit { .. }
             | CoreInput::Call { .. }
-            | CoreInput::Done { .. }
+            | CoreInput::Install { .. }
+            | CoreInput::Fetched { .. }
             | CoreInput::Abandon { .. }
             | CoreInput::Jobs { .. }
-            | CoreInput::Scheduled
-            | CoreInput::Schedule { .. }
-            | CoreInput::Finished { .. }
             | CoreInput::Url { .. }
             | CoreInput::Stage { .. }
             | CoreInput::Write { .. }

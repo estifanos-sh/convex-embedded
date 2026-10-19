@@ -48,6 +48,7 @@ export class Virtual {
 
     return `${this.header()}export const embeddedSchema = ${JSON.stringify(bundle.project.analysis)};
 export const embeddedManifest = ${JSON.stringify(bundle.manifest)};
+export const pack = ${JSON.stringify(Buffer.from(bundle.pack ?? new Uint8Array(0)).toString("base64"))};
 export const modules = {
 ${moduleEntries}
 };

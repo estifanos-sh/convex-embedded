@@ -29,8 +29,9 @@ it; never work around the check.
 
 ## Layout
 
-- `packages/embedded`: the one npm package, `@estifanos-sh/convex-embedded`. `src/runtime` runs
-  Convex functions on the device (client, executors, meter, watches); `src/storage` is the binding
+- `packages/embedded`: the one npm package, `@estifanos-sh/convex-embedded`. `src/runtime` is the
+  client, the shell over the core's runs (`core-runner.ts`) and the watches; the functions
+  themselves run in `crates/device/src/handlers`; `src/storage` is the binding
   to the Rust store; `src/worker` the worker runtime the browser, Node and Bun share (its leader,
   remote, protocol, and the page's port); `src/browser` the page's runner, OPFS, the WASM boot and
   the tabs coordinator (`coordinator/`); `src/node` and `src/bun` the worker thread's host and its

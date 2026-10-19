@@ -61,7 +61,7 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
   /**
    * Retain a revision of the row's value under `revId`, the content address its caller derived
    * from the row and value as every replica names them (`server/revision.ts`,
-   * `runtime/mutation.ts`). A revision already held under it is that revision: one state is held
+   * `crates/device/src/handlers/revision.rs`). A revision already held under it is that revision: one state is held
    * once.
    */
   async create(

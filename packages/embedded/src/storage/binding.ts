@@ -16,6 +16,7 @@ import type {
   DeploymentSurface,
   DocSurface,
   FileSurface,
+  FunctionsSurface,
   IdSurface,
   MutationSurface,
   RemoteSurface,
@@ -25,7 +26,6 @@ import type {
   StoreSchema,
   TransferSurface,
   UploadSurface,
-  RunSurface,
   WatchSurface,
 } from "./types";
 
@@ -47,7 +47,6 @@ export interface StoreBinding {
   readonly origin: OriginSurface;
   readonly mutation: MutationSurface;
   readonly doc: DocSurface;
-  readonly run: RunSurface;
   readonly blob: BlobSurface;
   readonly result: ResultSurface;
   readonly field: FieldSurface;
@@ -59,6 +58,7 @@ export interface StoreBinding {
   readonly remote: RemoteSurface;
   readonly watch: WatchSurface;
   readonly calls: CallSurface;
+  readonly functions: FunctionsSurface;
   readonly leader: LeaderSurface;
 }
 

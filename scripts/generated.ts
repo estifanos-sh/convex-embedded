@@ -19,5 +19,7 @@ for (const { root, convexDir, local, schema } of applications) {
     root,
   });
   const project = new Project({ analysis: module.default.analysis, convexDir, local, root });
-  await (await Bundle.open(project)).generated.write();
+  const bundle = await Bundle.open(project);
+  if (process.env.CONVEX_EMBEDDED_PACKER) await bundle.compile();
+  await bundle.generated.write();
 }

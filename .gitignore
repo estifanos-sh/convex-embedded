@@ -67,3 +67,4 @@ crates/storage/tests/fixtures/**/store.sqlite3.owner
 
 .fallow/
 packages/embedded/.hegel/
+*.pack

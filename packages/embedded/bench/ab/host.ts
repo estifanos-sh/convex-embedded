@@ -1,4 +1,4 @@
-import type { Schema } from "../../src/runtime/database";
+import type { Schema } from "../../src/runtime/tables";
 import type { Meter } from "./pairs";
 
 /** The bench application's functions a case drives, through the host's own client. */

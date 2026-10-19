@@ -9,6 +9,7 @@ import {
   type SearchFilter,
 } from "./expression";
 import { record } from "../../lib/record";
+import type { Disclosing } from "./disclosing";
 import { Op, type Port } from "./port";
 
 /**
@@ -49,13 +50,14 @@ export class QueryInitializer {
   constructor(
     private readonly port: Port,
     private readonly table: string,
+    private readonly disclosing?: Disclosing,
   ) {}
 
   withIndex(indexName: string, range?: (q: RangeBuilder) => RangeBuilder): Query {
     required(indexName, 1, "withIndex", "indexName");
     let builder = new RangeBuilder();
     if (range !== undefined) builder = range(builder);
-    return new Query(this.port, {
+    return new Query(this.port, this.disclosing, {
       source: {
         type: "IndexRange",
         indexName: `${this.table}.${indexName}`,
@@ -69,7 +71,7 @@ export class QueryInitializer {
   withSearchIndex(indexName: string, filter: (q: SearchBuilder) => SearchBuilder): Query {
     required(indexName, 1, "withSearchIndex", "indexName");
     required(filter, 2, "withSearchIndex", "searchFilter");
-    return new Query(this.port, {
+    return new Query(this.port, this.disclosing, {
       source: {
         type: "Search",
         indexName: `${this.table}.${indexName}`,
@@ -80,7 +82,7 @@ export class QueryInitializer {
   }
 
   fullTableScan(): Query {
-    return new Query(this.port, {
+    return new Query(this.port, this.disclosing, {
       source: { type: "FullTableScan", tableName: this.table, order: null },
       operators: [],
     });
@@ -134,6 +136,7 @@ export class Query implements AsyncIterableIterator<unknown> {
 
   constructor(
     private readonly port: Port,
+    private readonly disclosing: Disclosing | undefined,
     query: Serialized,
   ) {
     this.state = { kind: "preparing", query };
@@ -155,7 +158,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       throw new Error("Queries may only specify order at most once");
     }
     query.source.order = order;
-    return new Query(this.port, query);
+    return new Query(this.port, this.disclosing, query);
   }
 
   filter(predicate: (q: FilterBuilder) => unknown): Query {
@@ -165,14 +168,14 @@ export class Query implements AsyncIterableIterator<unknown> {
       throw new Error(`Can't construct query with more than ${MAX_QUERY_OPERATORS} operators`);
     }
     query.operators.push({ filter: Expression.serialize(predicate(FILTERS)) });
-    return new Query(this.port, query);
+    return new Query(this.port, this.disclosing, query);
   }
 
   limit(n: unknown): Query {
     required(n, 1, "limit", "n");
     const query = this.take_();
     query.operators.push({ limit: n });
-    return new Query(this.port, query);
+    return new Query(this.port, this.disclosing, query);
   }
 
   [Symbol.asyncIterator](): AsyncIterableIterator<unknown> {
@@ -187,9 +190,10 @@ export class Query implements AsyncIterableIterator<unknown> {
     const stream = this.state.kind === "preparing" ? this.start() : this.state.stream;
     const answer = record(await this.port.read(Op.next, { stream }));
     const done = answer?.done === true;
-    const value = answer?.value;
     if (done) this.close();
-    return done ? { done: true, value: undefined } : { done: false, value };
+    if (done) return { done: true, value: undefined };
+    const value = answer?.value;
+    return { done: false, value: this.hand(value) };
   }
 
   return(): Promise<IteratorResult<unknown>> {
@@ -212,7 +216,7 @@ export class Query implements AsyncIterableIterator<unknown> {
       );
     }
     const query = this.take_();
-    return await this.port.read(Op.page, {
+    const page = await this.port.read(Op.page, {
       query,
       cursor: fields.cursor,
       endCursor: fields.endCursor ?? null,
@@ -220,6 +224,10 @@ export class Query implements AsyncIterableIterator<unknown> {
       maximumRowsRead: fields.maximumRowsRead ?? null,
       maximumBytesRead: fields.maximumBytesRead,
     });
+    const held = record(page);
+    if (this.disclosing === undefined || held === undefined || !Array.isArray(held.page))
+      return page;
+    return { ...held, page: this.disclosing.rows(this.table, held.page) };
   }
 
   async collect(): Promise<unknown[]> {
@@ -248,6 +256,12 @@ export class Query implements AsyncIterableIterator<unknown> {
  [${String(record(first)?._id)}, ${String(record(second)?._id)}, ...]`);
     }
     return first;
+  }
+
+  /** A row as the handler receives it: its collaborative fields built on first read. */
+  private hand(row: unknown): unknown {
+    if (this.disclosing === undefined) return row;
+    return this.disclosing.rows(this.table, [row])[0];
   }
 
   private take_(): Serialized {

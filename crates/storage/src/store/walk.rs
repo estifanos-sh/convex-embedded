@@ -103,6 +103,43 @@ impl Walk {
         }
     }
 
+    /// The JSON pointer of every id `value` carries where this shape types one.
+    pub fn references(&self, value: &value::Value, at: &str, out: &mut Vec<String>) {
+        match value {
+            value::Value::String(_) if !self.tables.is_empty() => out.push(at.to_owned()),
+            value::Value::Object(object) => {
+                let pointer =
+                    |name: &str| format!("{at}/{}", name.replace('~', "~0").replace('/', "~1"));
+                for (name, child) in &self.fields {
+                    if let Some(field) = object.get(name) {
+                        child.references(field, &pointer(name), out);
+                    }
+                }
+                if let Some(values) = &self.values {
+                    for (name, field) in object.iter() {
+                        values.references(field, &pointer(name), out);
+                    }
+                }
+                let declared = self.fields.iter().any(|(name, _)| name == "children");
+                if let (true, false, Some(value::Value::Array(nodes))) =
+                    (self.children, declared, object.get("children"))
+                {
+                    for (index, node) in nodes.iter().enumerate() {
+                        self.references(node, &format!("{}/{index}", pointer("children")), out);
+                    }
+                }
+            }
+            value::Value::Array(items) => {
+                if let Some(item) = &self.items {
+                    for (index, value) in items.iter().enumerate() {
+                        item.references(value, &format!("{at}/{index}"), out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Rewrites every id in `value` that `bind` answers, given the tables its position may name;
     /// whether any changed.
     pub fn rewrite(

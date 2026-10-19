@@ -39,7 +39,8 @@
     "packages/embedded/bench/linear/worker/*.ts",
     "packages/embedded/bench/linear/convex/*.ts",
     "crates/script/gate/convex/*.ts",
-    "packages/embedded/src/device/root.ts"
+    "packages/embedded/src/device/root.ts",
+    "packages/embedded/src/component/local.ts"
   ],
   "dynamicallyLoaded": [
     "packages/embedded/src/browser/worker.ts",

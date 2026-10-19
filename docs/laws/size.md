@@ -61,8 +61,8 @@ never the deployment's run of a record or a page, nor its `pull`, `push` and `pa
 which no device calls (`Registrar`, `src/server/replicated.ts`). The device pack
 (`src/bundler/device.ts`) bundles an application exactly as Convex's CLI bundles it for its
 runtime, beside the shim, and keeps every function's source text, which `Function.prototype.toString`
-answers as V8 does; its bytes and the engine's (ICU4C, the Web Crypto crates) are reported,
-never gated. ICU's data is not in the engine: it is the device's installed entries, each read at
+answers as V8 does; its bytes and the engine's (QuickJS-ng, which every artifact of the core now
+carries, ICU4C, the Web Crypto crates) are reported, never gated. ICU's data is not in the engine: it is the device's installed entries, each read at
 its first use (`engine.md`, "Intl").
 
 Size is not gated: no gate or landing fails on bytes, and no lane is sent back to shrink.

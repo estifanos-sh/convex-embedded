@@ -14,6 +14,8 @@ export interface GeneratedGraph {
   /** Namespaced device-only module IDs mapped to their source files. */
   readonly localModules: Record<string, { file: string }>;
   readonly moduleGraphHash: string;
+  /** The device pack, which the generated contract's worker reads beside it. */
+  readonly pack: Uint8Array | undefined;
 }
 
 /**
@@ -31,6 +33,11 @@ export class Generated {
 
   get path(): string {
     return this.project.generatedPath;
+  }
+
+  /** The device pack's file: the generated contract's path with its own extension. */
+  get pack(): string {
+    return this.path.replace(/\.[^./\\]+$/, ".pack");
   }
 
   /** TypeScript source for the generated contract module. */
@@ -114,6 +121,7 @@ export const experimental_reuseContext = true;
    * @throws If a generated file cannot be replaced.
    */
   async write(): Promise<void> {
+    if (this.graph.pack !== undefined) await writeFile(this.pack, this.graph.pack);
     await Generated.#replace(this.path, this.render());
     await Generated.#replace(this.project.searchPath, this.search());
   }

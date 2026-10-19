@@ -24,7 +24,7 @@ impl Tally {
         self.rereads.set(self.rereads.get() + count);
     }
 
-    fn page(&self, page: &binding::Page) {
+    pub(crate) fn page(&self, page: &binding::Page) {
         self.pages.set(self.pages.get() + 1);
         self.decoded
             .set(self.decoded.get() + page.records.len() as u64);
@@ -32,6 +32,7 @@ impl Tally {
 }
 
 pub(crate) struct Reads<'a> {
+    pub(crate) functions: Option<&'a value::Value>,
     pub(crate) store: &'a EmbeddedStore,
     pub(crate) tally: &'a Tally,
     pub(crate) calls: &'a Calls,
@@ -194,6 +195,9 @@ impl Reads<'_> {
                 serves: self.calls.serves(&stand),
                 moves: self.calls.moves(),
                 identity: self.calls.identity(),
+            },
+            Read::Functions => ReadAnswer::Value {
+                value: self.functions.cloned(),
             },
             Read::Counts => {
                 let engine = store.maintenance().counters();

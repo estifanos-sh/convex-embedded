@@ -10,6 +10,7 @@ import { CoreFiles } from "./files";
 import { CoreIdentity } from "./identity";
 import { CoreWatches } from "./watches";
 import { CoreSchedule } from "./schedule";
+import { CoreFunctions } from "./functions";
 import { type RowDecoder, ScriptDecoder } from "./decoder";
 import { Shapes } from "./shapes";
 import { StoreReads } from "./reads";
@@ -19,7 +20,6 @@ import type { Transfer } from "./transfer";
 import {
   decodeCandidate,
   decodeDoc,
-  decodeRow,
   decodeDocAnswers,
   decodeRows,
   decodeDeployment,
@@ -68,7 +68,6 @@ export class NativeStore implements StoreBinding {
   readonly origin: StoreBinding["origin"];
   readonly mutation: StoreBinding["mutation"];
   readonly doc: StoreBinding["doc"];
-  readonly run: StoreBinding["run"];
   readonly blob: StoreBinding["blob"];
   readonly result: StoreBinding["result"];
   readonly field: StoreBinding["field"];
@@ -80,6 +79,7 @@ export class NativeStore implements StoreBinding {
   readonly remote: StoreBinding["remote"];
   readonly watch: StoreBinding["watch"];
   readonly calls: StoreBinding["calls"];
+  readonly functions: StoreBinding["functions"];
   readonly leader: StoreBinding["leader"];
   /**
    * Where a host that drives the replication client's socket itself (a worker host's remote)
@@ -115,6 +115,7 @@ export class NativeStore implements StoreBinding {
     watches: CoreWatches,
     calls: CoreCalls,
     schedule: CoreSchedule,
+    functions: CoreFunctions,
     files: CoreFiles,
     installs: CoreIdentity,
     blob?: BlobSurface,
@@ -280,20 +281,6 @@ export class NativeStore implements StoreBinding {
         read: async (table, id) => decodeDoc(reads.one({ kind: "base", table, id }, "value").value),
       },
     };
-    const run = native.run();
-    this.run = {
-      start: (start) => run.start(start),
-      read: (table, id, tracked) => {
-        const read = run.read(table, id, tracked);
-        if (read === null) return undefined;
-        const row = decodeRow(shapes, read.row);
-        return row === undefined ? undefined : { row, size: read.size };
-      },
-      write: (write, room, value) => run.write(write, room, value),
-      mark: () => run.mark(),
-      rewind: (mark) => run.rewind(mark),
-      finish: (finish) => run.finish(finish),
-    };
     this.field = {
       read: async (table, id, name, seq) =>
         reads.one({ kind: "field", table, id, field: name, seq }, "value").value,
@@ -406,6 +393,7 @@ export class NativeStore implements StoreBinding {
     };
     this.watch = watches;
     this.calls = calls;
+    this.functions = functions;
     this.leader = { fence: { write: (floor) => lifecycle.fence(floor) } };
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
@@ -447,7 +435,8 @@ export class NativeStore implements StoreBinding {
         new Lifecycle(loop.client),
         new CoreWatches(loop.client, host),
         new CoreCalls(loop.client, new StoreReads(binding), host),
-        new CoreSchedule(loop.client, host, new StoreReads(binding)),
+        new CoreSchedule(loop.client, new StoreReads(binding)),
+        new CoreFunctions(loop.client, new StoreReads(binding)),
         new CoreFiles(loop.client),
         new CoreIdentity(loop.client, host),
       );

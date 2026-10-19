@@ -7,6 +7,40 @@ answers as Convex's V8 answers it, and the compatibility gate (`node scripts/bui
 --gate`, `scripts/compat/gate.ts`) runs every function of the gate application in both and
 compares their answers row by row.
 
+## Handlers
+
+The core owns the engine. `crates/device` opens one warm `script::Engine` from the application's
+device pack when the host installs it (`CoreInput::Install`: the pack's bytes beside the schema and
+module graph hashes, which the host reads from the build), and every function an application
+registers runs there (`crates/device/src/handlers.rs`, `dispatch.rs`): a call is one input, its
+answer one effect. Nothing about a run crosses to the host between them.
+
+- A query or mutation runs to its end inside the exchange that serves it. Its reads, writes,
+  nested calls and `ctx.meta` are the handler port's operations (`src/device/context/port.ts`),
+  answered in process by `handlers/session.rs` from the store: a query reads the version it pinned
+  at its start, a mutation holds the store's gate from its start to its finish and stages its
+  writes in the store's run, which commits them with its receipt, its schedules and its push in
+  one transaction. An `await` is a QuickJS job the engine drains before the run answers.
+- An action runs until it awaits an effect, which the core answers itself where the store can
+  (`runQuery`, `runMutation`, `runAction` as calls of the core's own, `ctx.scheduler`,
+  `ctx.storage`) and otherwise hands to the host: `fetch` is the `Fetch` effect, its reply the
+  `Fetched` input, and `setTimeout` is the core's schedule wake (`Step::Idle`), never a host timer.
+  An action holds no gate between effects.
+- A run is held to Convex's execution limit by the engine's interrupt budget (`budget.rs`) and to
+  its transaction limits by the core's meter (`handlers/meter.rs`); a run past either answers
+  `EMBEDDED_INADMISSIBLE` `limitExceeded` and writes nothing.
+- A watch's query runs here too, and answers the host an `Evaluated` effect: the run's answer and
+  what it read (`ReadSet`: whole tables, rows, index points and windows, disclosed fields), which
+  the core matches against each commit to rerun only the watches it reaches. What the host does
+  with the answer (the scope, its pins, serving a hosted page) stays in the runtime
+  (`runtime/watch.ts`).
+- The embedded component's `rev` functions run here as the pack's module `_component/embedded/rev`
+  (`src/component/local.ts`): a nested call by a component reference runs one in the component's
+  scope, where its table names address the store's own, held under the `__e_` prefix.
+- The hosts hold no handler: no realm of the application's, no `ctx`, no entropy or clock swap,
+  and no row walker on a run's path. A host that cannot supply a pack (a build that did not run
+  the bundler) opens no runner.
+
 ## No WebAssembly
 
 A device runs no WebAssembly. This is the one deliberate divergence from Convex's runtime, by

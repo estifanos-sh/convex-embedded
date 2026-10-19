@@ -3,12 +3,34 @@ import type { AuthSource, RemoteIdentity, TableDef, RemoteQueryRefusal } from ".
 import type { Signal, Source } from "../lib/signal";
 import type { Commit, CommitSource } from "./change";
 import type { ConnectionFrame, EmbeddedReplicationConnectionState } from "./connection";
-import type { RunOptions } from "./execute";
 import type { FunctionReference } from "./functions";
-import type { RunMutationOptions } from "./mutation";
 import type { RowPage } from "./rows";
 import type { Trace } from "./trace";
 import type { Committed, OnUpdateCallback, OnUpdateErrorCallback, StopOnUpdate } from "./watch";
+
+export interface RunOptions {
+  /** The call may name an internal function: it is the runtime's own. */
+  allowInternal?: boolean;
+  /** The token provider the work was made as, whose identity the core must admit first. */
+  provider?: number;
+  remoteScope?: () => boolean;
+  /** Ends the call before it begins: its caller is gone. */
+  signal?: AbortSignal;
+}
+
+export interface RunMutationOptions extends RunOptions {
+  mutationId?: string;
+  /**
+   * The worker that may replay this call under its id. Its answer is kept as that worker's
+   * receipt, which a replay answers with instead of running the handler again.
+   */
+  receipt?: string;
+  /** The client span this mutation runs under, when one is open. */
+  parent?: string;
+  pushCall?: { fn: string; rngSeed: string };
+  /** The scheduled job this run is: its commit completes the job, so it runs at most once. */
+  job?: string;
+}
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }

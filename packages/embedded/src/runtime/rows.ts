@@ -1,15 +1,13 @@
 import { Cursor } from "../lib/cursor";
 import { EmbeddedInvalidArgumentError } from "../lib/error";
 import { Value } from "./value";
-import type { GenericDataModel } from "convex/server";
-import type { Value as ConvexValue } from "convex/values";
+import { Writer } from "../lib/writer";
 import type { Stand } from "../storage/call";
 import type { IdMapping } from "../storage/types";
+import type { Answers } from "./answers";
 import { Change } from "./change";
 import { column } from "./doc";
 import type { Core } from "./core";
-import { Writer } from "./database";
-import { Transaction } from "./transaction";
 import { STORAGE_TABLES } from "./file";
 import type { Watch } from "./watch";
 
@@ -32,13 +30,14 @@ export class Rows {
   constructor(
     private readonly core: Core,
     private readonly watch: Pick<Watch, "invalidate">,
+    private readonly answers: Answers,
   ) {}
 
   read(table: string, cursor: string | null): Promise<RowPage> {
     return this.core.trace.span("runtime.rows", { table }, async () => {
       const scope = Cursor.scope("devtools", table);
       const after = Cursor.read(cursor, scope)?.key;
-      const page: Listed<Record<string, unknown>> = this.core.scope.schema.has(table)
+      const page: Listed<Record<string, unknown>> = this.core.schemas.has(table)
         ? await this.table(table, after)
         : await this.system(table, after).then(({ next, rows }) => ({
             next,
@@ -72,69 +71,51 @@ export class Rows {
   }
 
   /** Replaces the document's fields; a field the editor dropped is gone, not kept by a merge. */
-  write(table: string, id: string, fields: Record<string, unknown>, stand: Stand): Promise<void> {
-    return this.commit(table, stand, async (writer) => {
-      const typed = writer.normalizeId(table, id);
-      if (typed === null)
-        throw new EmbeddedInvalidArgumentError(`replace: id does not belong to table ${table}`);
-      const doc: Record<string, ConvexValue> = {};
-      for (const [key, value] of Object.entries(Value.object(fields))) {
-        if (value !== undefined) Value.put(doc, key, value);
-      }
-      await writer.replace(table, typed, doc);
-    });
-  }
-
-  delete(table: string, id: string, stand: Stand): Promise<void> {
-    return this.commit(table, stand, async (writer) => {
-      const typed = writer.normalizeId(table, id);
-      if (typed !== null && (await writer.get(table, typed)) !== null) {
-        await writer.delete(table, typed);
-      }
-    });
-  }
-
-  clear(stand: Stand): Promise<void> {
-    const { core, watch } = this;
-    return core.store.calls.exclusive(stand, async () => {
-      const clear = core.store.clear.bind(core.store);
-      const tables = [...core.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];
-      await core.trace.span("store.commit", { source: "local", tables }, clear);
-      watch.invalidate(Change.wholesale(core.tables));
-    });
-  }
-
-  private commit(
+  async write(
     table: string,
+    id: string,
+    fields: Record<string, unknown>,
     stand: Stand,
-    stage: (writer: Writer<GenericDataModel>) => Promise<void>,
   ): Promise<void> {
-    const { core } = this;
-    const { schema } = core.scope;
-    const device = schema.get(table)?.placement === "device";
-    return core.store.calls.exclusive(stand, async () => {
-      if (!schema.has(table))
-        throw new EmbeddedInvalidArgumentError(`devtools may only write app table rows: ${table}`);
-      const tx = new Transaction(core, { placement: device ? "local" : "replicated" });
-      const { run } = core.store;
-      await run.start(device ? { device: true } : {});
-      try {
-        await stage(tx.writer(core.scope));
-      } catch (error) {
-        // A store that cannot end the run has ended; the edit's own error is the one owed.
-        try {
-          run.finish({ kind: "threw" });
-        } catch {}
-        throw error;
-      }
-      const commit = await core.trace.commit(() =>
-        run.finish({
-          kind: "returned",
-          effects: { schedules: [], cancels: [], fileDeletes: [], uploads: 0, checkpoints: [] },
-        }),
-      );
-      this.watch.invalidate(Change.wholesale(commit.changedTables));
+    const device = this.device(table);
+    await this.edit(device ? "$devtools:replaceDevice" : "$devtools:replace", stand, {
+      table,
+      id,
+      fields: Value.object(fields),
     });
+  }
+
+  async delete(table: string, id: string, stand: Stand): Promise<void> {
+    const device = this.device(table);
+    await this.edit(device ? "$devtools:removeDevice" : "$devtools:remove", stand, { table, id });
+  }
+
+  async clear(): Promise<void> {
+    const { core, watch } = this;
+    const clear = core.store.clear.bind(core.store);
+    const tables = [...core.schema.tables.map((table) => table.name), ...SYSTEM_TABLES];
+    await core.trace.span("store.commit", { source: "local", tables }, clear);
+    watch.invalidate(Change.wholesale(core.tables));
+  }
+
+  /** Whether `table` is an application table only the device holds; any other may not be written. */
+  private device(table: string): boolean {
+    const def = this.core.schemas.get(table);
+    if (def === undefined)
+      throw new EmbeddedInvalidArgumentError(`devtools may only write app table rows: ${table}`);
+    return def.placement === "device";
+  }
+
+  /** One of the runtime's own mutations, which the core runs as it runs the application's. */
+  private async edit(name: string, stand: Stand, args: Record<string, unknown>): Promise<void> {
+    const answer = await this.core.store.calls.call({
+      kind: "mutation",
+      name,
+      args: Writer.encode((out) => out.value(args)),
+      stand,
+      internal: true,
+    });
+    await this.answers.value(answer);
   }
 
   /**
