@@ -28,6 +28,7 @@ import { Seek, type RangeCallback } from "./seek";
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
+const FUNCTION_NAME: unique symbol = Symbol.for("functionName");
 const COMPONENT_PREFIX = "_reference/childComponent/embedded/";
 
 /**
@@ -38,6 +39,20 @@ export function referencePath(reference: unknown): string | undefined {
   if (typeof reference !== "object" || reference === null) return undefined;
   const path: unknown = Reflect.get(reference, TO_REFERENCE_PATH);
   return typeof path === "string" ? path : undefined;
+}
+
+/**
+ * The application function a reference names, as the device's `address` reads it
+ * (`device/context/scheduler.ts`): a name or a reference carrying one, never a function handle
+ * or a component's reference.
+ */
+export function applicationName(reference: unknown): string | undefined {
+  if (typeof reference === "string")
+    return reference.startsWith("function://") ? undefined : reference;
+  if ((typeof reference !== "object" && typeof reference !== "function") || reference === null)
+    return undefined;
+  const name: unknown = Reflect.get(reference, FUNCTION_NAME);
+  return typeof name === "string" ? name : undefined;
 }
 
 /** The path of a reference into the embedded component, or `undefined` for any other target. */

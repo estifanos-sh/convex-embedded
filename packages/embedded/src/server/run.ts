@@ -10,7 +10,7 @@ import { Allocations } from "./allocation";
 import { Bases } from "./bases";
 import type { Join, Ledger, Replay } from "./batch";
 import { Capture } from "./capture";
-import { componentPath } from "./hosted";
+import { applicationName, componentPath } from "./hosted";
 import type { Installation } from "./installation";
 import { assertReplicated, mutationCall, queryCall, replicatedRunQuery } from "./query";
 import type { MutationCtx } from "./replicated";
@@ -164,7 +164,7 @@ export class Run {
       ...ctx,
       db: this.capture,
       runQuery: queryCall(async (reference, args, options) => {
-        if (componentPath(reference) === undefined) this.#stream?.word();
+        if (applicationName(reference) !== undefined) this.#stream?.word();
         return await queries(reference, args, options);
       }),
       runMutation: mutationCall(async (reference, args) => {
@@ -201,7 +201,7 @@ export class Run {
    * device runs it.
    */
   async #nested(reference: MutationRef, args: Record<string, unknown>): Promise<unknown> {
-    const entropy = this.#stream?.word();
+    const entropy = applicationName(reference) === undefined ? undefined : this.#stream?.word();
     assertReplicated(this.installation.manifest, reference, "mutation");
     this.#join ??= await this.ctx.runMutation(this.installation.component.protocol.join, {});
     const joined = makeFunctionReference<"mutation", Record<string, unknown>, Joined>(
