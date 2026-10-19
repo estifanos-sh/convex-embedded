@@ -31,8 +31,9 @@ pub(crate) type Resident = (Arc<str>, String, String, String);
 /// The fields resident in one store instance: a cache over the fields its pages hold, each
 /// charged to the block cache's budget (`Driver::charge`) under a key of its own, never reused, so
 /// a field that left and is read again is a new charge. A field the budget evicts leaves at the
-/// end of the operation that pushed it out, unless an operation holds it; one with a record
-/// pending or a snapshot installing is pinned, and never leaves.
+/// end of the operation that pushed it out, unless an operation holds it; one with a snapshot
+/// installing is pinned, and never leaves. A field with records pending leaves like any other and
+/// folds them again when it is read.
 #[derive(Default)]
 pub(crate) struct Residents {
     held: FxHashMap<Resident, (usize, Held)>,
@@ -56,7 +57,7 @@ impl Residents {
             self.next += 1;
             self.next
         });
-        driver.charge(charge, field.weight(), !field.idle());
+        driver.charge(charge, field.weight(), field.installing());
         self.keys.insert(charge, key.clone());
         self.held.insert(key, (charge, field));
     }

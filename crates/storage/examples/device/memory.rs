@@ -287,6 +287,39 @@ fn many(dir: &Path, count: usize, chars: usize) -> Result<(Device, Vec<Deploymen
     Ok((device, deployments))
 }
 
+/// `count` rows each holding one text with one record pending, none pushed: what the store holds
+/// resident and its peak while they are written, how many fields are still resident, and what
+/// reading a field the budget let go costs.
+pub(crate) fn unsynced(dir: &Path, count: usize) -> Result<(), StorageError> {
+    let path = fresh(dir, &format!("memory-unsynced-{count}"));
+    let mut device = Device::open(&path)?;
+    let before = live();
+    HEAP.peak_reset();
+    for row in 0..count {
+        device.add(row)?;
+        device.write(intent([0; 4], 0, "hello world".to_owned()))?;
+    }
+    let peak = i64::try_from(HEAP.process().peak).unwrap_or(i64::MAX) - before;
+    let resident = (0..count)
+        .filter(|row| device.store.fields().resident(&field_at(*row)))
+        .count();
+    device.field = field_at(0);
+    let left = !device.store.fields().resident(&device.field);
+    let (usage, read) = HEAP.measure(|| device.value());
+    read?;
+    let held = held(device.store);
+    println!(
+        "unsynced fields={count}: resident {:.2} MiB, peak {:.2} MiB, {resident} fields resident; \
+         the first field {} the budget: its read {} blocks, {} bytes allocated",
+        mib(held),
+        mib(peak),
+        if left { "left" } else { "stayed in" },
+        usage.blocks,
+        usage.allocated,
+    );
+    Ok(())
+}
+
 /// The one budget over resident fields: `count` texts read in turn stay within it; a read-heavy
 /// mix's reopens (reads of a field the budget let go); and a field typed into while other fields
 /// are read, which never leaves while it is typed in.
@@ -342,6 +375,9 @@ fn budget(dir: &Path, count: usize, chars: usize) -> Result<(), StorageError> {
 }
 
 pub(crate) fn run(dir: &Path) -> Result<(), StorageError> {
+    if let Ok(count) = std::env::var("UNSYNCED") {
+        return unsynced(dir, count.parse().unwrap_or(5_000));
+    }
     let (_, _, device) = seeded(dir, "memory-empty", (0, 0))?;
     let device = reopened(device)?;
     device.value()?;

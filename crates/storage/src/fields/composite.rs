@@ -371,17 +371,18 @@ impl Composite {
     }
 
     /// What the field holds resident: the canonical version's weight, the containers it gained
-    /// or lost since it was weighed at `Field::NODE` each; the overlay shares its nodes.
+    /// or lost since it was weighed at `Field::NODE` each, and its records' bytes; the overlay shares its
+    /// nodes.
     pub(crate) fn weight(&mut self) -> usize {
         let containers = self.canonical.containers();
         let (weight, counted) = &mut self.weighed;
         *weight = (*weight + containers * Field::NODE).saturating_sub(*counted * Field::NODE);
         *counted = containers;
-        *weight
+        *weight + self.records.weight()
     }
 
-    pub(crate) fn idle(&self) -> bool {
-        self.records.count() == 0 && self.stage.is_none()
+    pub(crate) const fn installing(&self) -> bool {
+        self.stage.is_some()
     }
 
     /// The placements and scalars the canonical version holds that no longer render.

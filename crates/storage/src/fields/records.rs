@@ -31,6 +31,8 @@ pub(crate) struct Records {
     pins: BTreeMap<u64, u32>,
     /// The pending records without a kept after-image, which a replay renders.
     unimaged: BTreeSet<u64>,
+    /// The bytes the records encode to: what holding them costs.
+    bytes: usize,
 }
 
 impl Records {
@@ -50,6 +52,7 @@ impl Records {
                 match (counter, Pending::decode(bytes)) {
                     (Some(counter), Ok(record)) => {
                         records.hold(counter, &record, true);
+                        records.bytes += record.encode().len();
                         records.held.insert(counter, record);
                     }
                     (None, _) => failed = Some(corrupt("a record's key".to_owned())),
@@ -63,6 +66,11 @@ impl Records {
     /// Record `counter`, when it is pending.
     pub(crate) fn pending(&self, counter: u64) -> Option<&Pending> {
         self.held.get(&counter).filter(|record| record.pending())
+    }
+
+    /// What the records hold, in the bytes they encode to.
+    pub(crate) const fn weight(&self) -> usize {
+        self.bytes
     }
 
     /// How many records are pending.
@@ -184,8 +192,10 @@ impl Records {
         staged.put(Prefix::at(&prefix.pending, counter), record.encode());
         if let Some(old) = self.held.remove(&counter) {
             self.hold(counter, &old, false);
+            self.bytes -= old.encode().len();
         }
         self.hold(counter, &record, true);
+        self.bytes += record.encode().len();
         self.held.insert(counter, record);
     }
 
@@ -201,8 +211,10 @@ impl Records {
             return false;
         };
         self.hold(counter, &record, false);
+        self.bytes -= record.encode().len();
         change(&mut record);
         self.hold(counter, &record, true);
+        self.bytes += record.encode().len();
         staged.put(Prefix::at(&prefix.pending, counter), record.encode());
         self.held.insert(counter, record);
         true
@@ -216,6 +228,7 @@ impl Records {
     ) -> Option<Pending> {
         let record = self.held.remove(&counter)?;
         self.hold(counter, &record, false);
+        self.bytes -= record.encode().len();
         staged.delete(Prefix::at(&prefix.pending, counter));
         Some(record)
     }

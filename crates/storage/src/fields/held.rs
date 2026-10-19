@@ -68,12 +68,12 @@ impl Held {
         }
     }
 
-    /// Whether the field can leave memory and be read again from its pages: no record of it is
-    /// pending and no snapshot of it is being installed.
-    pub(crate) fn idle(&self) -> bool {
+    /// Whether a snapshot of the field is being installed, which only the field resident holds;
+    /// every other field, its pending records included, is read again from the store.
+    pub(crate) const fn installing(&self) -> bool {
         match self {
-            Self::Text(text) => text.idle(),
-            Self::Composite(field) => field.idle(),
+            Self::Text(text) => text.installing(),
+            Self::Composite(field) => field.installing(),
         }
     }
 
