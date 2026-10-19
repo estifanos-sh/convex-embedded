@@ -88,8 +88,10 @@ unplace's target), and applies only where they hold, so no op lands by position 
   `Effect::Identity`. `onChange` reports as Convex's `setAuth` does, once per provider:
   `true` when an identity is admitted, `false` when the provider names no one (a null token,
   then a null forced refresh, which signs the device out) or the deployment refuses its token
-  (after Convex's two fresh-token confirmation attempts the session runs unauthenticated, and the
-  identity it negotiates is signed out); a provider waiting for the deployment reports nothing.
+  (a forced refresh after the deployment's `AuthError` returns the token it just refused, or the
+  deployment refuses fresh tokens past Convex's two confirmation attempts: the session runs
+  unauthenticated, and the identity it negotiates is signed out); a plain reconnect resends the
+  last token and asks the provider for no refresh, as Convex's client does; a provider waiting for the deployment reports nothing.
   A replication session is bound to the partition it found on its first store job, or the one its
   own identity negotiation moved the store to, and none of its store jobs runs once anything else
   moved the store (the core's store port, `crates/device/src/direct.rs`), so it never pushes,

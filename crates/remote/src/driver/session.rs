@@ -156,6 +156,9 @@ pub(crate) struct Session {
     /// `AuthenticationManager` does, so its identity reads as signed out instead of retrying a
     /// token the deployment refuses for as long as the session lives.
     auth_rejections: u32,
+    /// An `AuthError` arrived since the provider last answered: the next token is forced, and one
+    /// identical to the token just refused ends the provider as Convex's `isNewAuth` does.
+    auth_stale: bool,
     auth_refused: bool,
     /// Whether the host last reported its network up.
     network: bool,
@@ -188,6 +191,7 @@ impl Session {
             decoder: TransitionChunkDecoder::new(),
             token: None,
             auth_rejections: 0,
+            auth_stale: false,
             auth_refused: false,
             network: true,
             connection_count: 0,
@@ -247,15 +251,16 @@ impl Session {
         }
     }
 
-    /// Starts a connection: the provider's token first, when the session authenticates, fresh
-    /// from the second connection on, as Convex's client refetches one for each reconnect.
+    /// Starts a connection: the provider's token first, when the session authenticates, forced
+    /// fresh only after the deployment refused one; a plain reconnect resends the last, as
+    /// Convex's client does.
     fn begin(&mut self) -> RemoteResult<()> {
         if let Some(provider) = self.provider() {
             let op = self.ops.issue(Host::Link)?;
             self.effects.push(Effect::Auth {
                 op,
                 provider,
-                force_refresh: self.connection_count > 0,
+                force_refresh: self.auth_stale,
             });
             self.link = Link::Token { op };
         } else {
@@ -289,8 +294,15 @@ impl Session {
         }
         match token {
             Ok(token) => {
-                self.token =
-                    Some(token.map_or(AuthenticationToken::None, AuthenticationToken::User));
+                let token = token.map_or(AuthenticationToken::None, AuthenticationToken::User);
+                if self.auth_stale
+                    && matches!(token, AuthenticationToken::User(_))
+                    && self.token.as_ref() == Some(&token)
+                {
+                    self.auth_refused = true;
+                }
+                self.auth_stale = false;
+                self.token = Some(token);
                 self.connect()?;
             }
             Err(error) => self.down(format!("no token to resume the session: {error}")),
@@ -452,6 +464,7 @@ impl Session {
             }
             ServerMessage::AuthError { .. } => {
                 self.auth_rejections += 1;
+                self.auth_stale = true;
                 if self.auth_rejections > AUTH_CONFIRMATION_ATTEMPTS {
                     self.auth_refused = true;
                 }
