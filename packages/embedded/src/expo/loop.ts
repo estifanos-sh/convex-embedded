@@ -42,12 +42,12 @@ export class ExpoLoop implements Transport {
   }
 
   async call(request: Uint8Array, tail?: Uint8Array): Promise<Uint8Array> {
-    this.open();
+    this.ensure();
     return new Uint8Array(await this.calls.call(this.handle, Writer.join(request, tail)));
   }
 
   callSync(request: Uint8Array, tail?: Uint8Array): Uint8Array {
-    this.open();
+    this.ensure();
     return new Uint8Array(this.calls.callSync(this.handle, Writer.join(request, tail)));
   }
 
@@ -61,7 +61,7 @@ export class ExpoLoop implements Transport {
     await done;
   }
 
-  open(): void {
+  ensure(): void {
     if (this.client.state.kind === "closed") throw this.client.state.error;
   }
 

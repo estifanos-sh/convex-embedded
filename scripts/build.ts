@@ -529,7 +529,6 @@ const MOBILE_CRATE = [
   "--package",
   "mobile",
   "--lib",
-  "--no-default-features",
   "--profile",
   MOBILE_PROFILE,
   "--locked",

@@ -1,4 +1,6 @@
-use binding::{Failure, Reply};
+use binding::Reply;
+
+use crate::runner::closed;
 
 pub(crate) struct Answer(Option<Box<dyn FnOnce(Vec<u8>) + Send>>);
 
@@ -14,9 +16,7 @@ impl Answer {
     }
 
     pub(crate) fn closed() -> Vec<u8> {
-        Reply::failed(Failure(
-            "[convex-embedded:closed] the mobile core thread terminated".to_owned(),
-        ))
+        Reply::failed(closed())
     }
 }
 

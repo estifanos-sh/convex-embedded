@@ -106,7 +106,10 @@ public final class ConvexEmbeddedNativeModule: Module {
           #if CONVEX_EMBEDDED_DIAGNOSTICS
           Self.hold.pass()
           #endif
-          return try store.frame(UInt32(truncatingIfNeeded: id), text)
+          guard let socket = UInt32(exactly: id) else {
+            throw NativeStoreException("The websocket id \(id) is outside u32.")
+          }
+          return try store.frame(socket, text)
         }, promise: promise)
       }
       AsyncFunction("socketGone") { (store: ConvexEmbeddedNativeStore, id: Int, promise: Promise) in
@@ -844,6 +847,10 @@ final class Sockets {
     var request = URLRequest(url: target)
     for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
     let socket = Socket(request: request, frame: frame)
+    socket.ended = { [weak self, weak socket] in
+      guard let self, let socket else { return }
+      self.forget(id, socket)
+    }
     lock.lock()
     sockets[id] = socket
     lock.unlock()
@@ -875,6 +882,12 @@ final class Sockets {
     for socket in open { socket.close(code: 1001, reason: "the store closed") }
   }
 
+  private func forget(_ id: Int, _ socket: Socket) {
+    lock.lock()
+    if sockets[id] === socket { sockets[id] = nil }
+    lock.unlock()
+  }
+
   private func find(_ id: Int) -> Socket? {
     lock.lock()
     defer { lock.unlock() }
@@ -896,6 +909,7 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
   private var opened: Promise?
   private var reason: String?
   private var waiting: Promise?
+  var ended: (() -> Void)?
 
   init(request: URLRequest, frame: @escaping (String) throws -> Bool) {
     self.frame = frame
@@ -949,11 +963,16 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
       guard let self else { return }
       switch result {
       case .success(.string(let text)):
-        let taken = (try? self.frame(text)) ?? false
-        if taken {
-          self.receive()
-        } else {
-          self.close(code: 1000, reason: Socket.actorEnded)
+        do {
+          if try self.frame(text) {
+            self.receive()
+          } else {
+            self.close(code: 1000, reason: Socket.actorEnded)
+          }
+        } catch {
+          let detail = (error as? NativeStoreException)?.reason ?? error.localizedDescription
+          self.task.cancel(with: .internalServerError, reason: nil)
+          self.finish("websocket error: \(detail)")
         }
       case .success:
         self.receive()
@@ -998,6 +1017,8 @@ private final class Socket: NSObject, URLSessionWebSocketDelegate {
     lock.unlock()
     pending?.reject(NativeStoreException(text))
     gone?.resolve(text)
+    ended?()
+    ended = nil
     session.finishTasksAndInvalidate()
   }
 }

@@ -171,7 +171,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_clockRead<'local>(
 ) -> jdouble {
     let mut value = f64::NAN;
     bridge(&mut env, "clock read", &mut |_| {
-        value = clock_read(store(handle)).map_err(|error| error.to_string())?;
+        value = clock_read(store(handle)).map_err(|error| error.marker())?;
         Ok(())
     });
     value
@@ -215,7 +215,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_exportFile<'local>
 
 /// The `index`th chunk of the file content `content` names, in a direct buffer the JVM owns
 /// ready to read (position 0, limit its length), or null past the last. The chunk is read on this
-/// thread under the store's lock and copied into `reuse` when it holds that many bytes, so a
+/// thread and copied into `reuse` when it holds that many bytes, so a
 /// transfer allocates one buffer for its chunks of one size, else into a new buffer.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileChunk<'local>(
@@ -234,7 +234,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileChunk<'local>(
             return Ok(std::ptr::null_mut());
         }
         refill(env, &reuse, &out[storage::CHUNK_ROOM..]).map_err(|error| {
-            BridgeError::Host(format!("chunk allocation failed: {error}")).to_string()
+            BridgeError::Host(format!("chunk allocation failed: {error}")).marker()
         })
     })
 }
@@ -297,13 +297,13 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileBody<'local>(
             pair.set_region(env, 0, &[content, size])?;
             Ok::<_, jni::errors::Error>(pair)
         })()
-        .map_err(|error| BridgeError::Host(format!("file body failed: {error}")).to_string())?;
+        .map_err(|error| BridgeError::Host(format!("file body failed: {error}")).marker())?;
         Ok(pair.into_raw())
     })
 }
 
 /// Reads the `size` bytes of the content `content` names into `target`, which holds exactly
-/// that many, a chunk under the store's lock at a time with no copy between: whether they were
+/// that many, a chunk at a time with no copy between: whether they were
 /// all there, a file deleted between two chunks reading as absent.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
@@ -344,7 +344,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_fileFill<'local>(
         })
         .map_err(|error| error.marker())?;
         written
-            .map_err(|error| BridgeError::Host(format!("file fill failed: {error}")).to_string())?;
+            .map_err(|error| BridgeError::Host(format!("file fill failed: {error}")).marker())?;
         Ok(whole)
     })
 }
@@ -417,7 +417,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_close<'local>(
     handle: jlong,
 ) {
     bridge(&mut env, "close", &mut |_| {
-        close_handle(store(handle)).map_err(|error| error.to_string())
+        close_handle(store(handle)).map_err(|error| error.marker())
     });
 }
 
@@ -432,7 +432,7 @@ fn bridge<'local, T: Default>(
         let message = match catch_unwind(AssertUnwindSafe(|| body(env))) {
             Ok(Ok(value)) => return Ok(value),
             Ok(Err(message)) => message,
-            Err(_) => format!("mobile {what} panicked"),
+            Err(_) => format!("[convex-embedded:EMBEDDED_INVARIANT] mobile {what} panicked"),
         };
         throw(env, &message);
         Ok(T::default())

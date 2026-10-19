@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, Reply, Writer};
+use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, Reply};
 use device::Core;
 
 use crate::answer::Answer;
@@ -34,6 +35,12 @@ pub(crate) enum Event {
     Close(Settled<()>),
 }
 
+enum Flow {
+    Continue(bool),
+    Closed,
+    Ended,
+}
+
 enum State {
     Open,
     Failed(Failure),
@@ -50,6 +57,7 @@ pub(crate) struct Runner {
     events: Receiver<Event>,
     state: State,
     inputs: Vec<u8>,
+    native: Option<CoreInput>,
     giving: Option<Settled<()>>,
     queued: VecDeque<Vec<u8>>,
     asking: Option<Settled<Option<Vec<u8>>>>,
@@ -64,6 +72,7 @@ impl Runner {
             events,
             state: State::Open,
             inputs: Vec::new(),
+            native: None,
             giving: None,
             queued: VecDeque::new(),
             asking: None,
@@ -74,27 +83,65 @@ impl Runner {
     pub(crate) fn serve(mut self) {
         let mut busy = false;
         loop {
-            let event = match self.events.try_recv() {
-                Ok(event) => Some(event),
-                Err(TryRecvError::Disconnected) => break,
-                Err(TryRecvError::Empty) if busy => None,
-                Err(TryRecvError::Empty) => match self.events.recv() {
-                    Ok(event) => Some(event),
-                    Err(_) => break,
-                },
-            };
-            if let Err(failure) = self.clock.read() {
-                self.fail(failure);
-            }
-            if let Some(event) = event {
-                self.event(event);
-            }
-            busy = self.turn();
-            if self.finish() {
-                return;
+            match catch_unwind(AssertUnwindSafe(|| self.iterate(busy))) {
+                Ok(Flow::Continue(next)) => busy = next,
+                Ok(Flow::Closed) => return,
+                Ok(Flow::Ended) => break,
+                Err(_) => {
+                    self.fail(panicked());
+                    busy = false;
+                    let state = std::mem::replace(&mut self.state, State::Open);
+                    match state {
+                        State::Stopped { answer, result } => {
+                            answer.send(result);
+                            return;
+                        }
+                        state => self.state = state,
+                    }
+                }
             }
         }
-        self.core.close(self.clock.last).ok();
+        catch_unwind(AssertUnwindSafe(|| self.core.close(self.clock.last).ok())).ok();
+    }
+
+    fn iterate(&mut self, busy: bool) -> Flow {
+        let event = match self.events.try_recv() {
+            Ok(event) => Some(event),
+            Err(TryRecvError::Disconnected) => return Flow::Ended,
+            Err(TryRecvError::Empty) if busy => None,
+            Err(TryRecvError::Empty) => match self.events.recv() {
+                Ok(event) => Some(event),
+                Err(_) => return Flow::Ended,
+            },
+        };
+        if let Some(event) = event {
+            self.receive(event);
+        }
+        // Only an input needs a turn; every call, chunk and reader queued ahead of it is answered
+        // first, so a read never waits behind a unit of maintenance it did not cause.
+        while !self.ready() {
+            match self.events.try_recv() {
+                Ok(event) => self.receive(event),
+                Err(_) => break,
+            }
+        }
+        let busy = self.turn();
+        if self.finish() {
+            Flow::Closed
+        } else {
+            Flow::Continue(busy)
+        }
+    }
+
+    fn receive(&mut self, event: Event) {
+        if let Err(failure) = self.clock.read() {
+            self.fail(failure);
+        }
+        self.event(event);
+    }
+
+    fn ready(&self) -> bool {
+        self.giving.is_some() || !self.inputs.is_empty() || self.native.is_some()
     }
 
     fn event(&mut self, event: Event) {
@@ -125,9 +172,7 @@ impl Runner {
                     } else {
                         taken.send(false);
                     }
-                    let mut input = Writer::default();
-                    CoreInput::Frame { socket, text }.encode(&mut input);
-                    self.inputs = input.finish();
+                    self.native = Some(CoreInput::Frame { socket, text });
                 }
             }
             Event::Next(next) => match &self.state {
@@ -157,9 +202,7 @@ impl Runner {
             Event::Close(answer) => match &self.state {
                 State::Open => {
                     self.state = State::Stopping(answer);
-                    let mut input = Writer::default();
-                    CoreInput::Stop { call: 0 }.encode(&mut input);
-                    self.inputs = input.finish();
+                    self.native = Some(CoreInput::Stop { call: 0 });
                 }
                 State::Failed(failure) => {
                     self.state = State::Stopped {
@@ -176,8 +219,12 @@ impl Runner {
         if matches!(self.state, State::Failed(_) | State::Stopped { .. }) {
             return false;
         }
-        let inputs = std::mem::take(&mut self.inputs);
-        let mut reply = self.core.exchange(self.clock.last, &inputs);
+        let mut reply = if let Some(input) = self.native.take() {
+            self.core.run(self.clock.last, vec![input])
+        } else {
+            let inputs = std::mem::take(&mut self.inputs);
+            self.core.exchange(self.clock.last, &inputs)
+        };
         let mut effects = Vec::new();
         let mut omitted = Vec::new();
         let answered = Reply::decode(&reply, &mut |input| {
@@ -304,7 +351,13 @@ impl Runner {
 #[cold]
 #[inline(never)]
 pub(crate) fn closed() -> Failure {
-    Failure("[convex-embedded:closed] the mobile core thread terminated".to_owned())
+    Failure("[convex-embedded:EMBEDDED_STORE_ENDED] the mobile core thread terminated".to_owned())
+}
+
+#[cold]
+#[inline(never)]
+fn panicked() -> Failure {
+    Failure("[convex-embedded:EMBEDDED_INVARIANT] the mobile core thread panicked".to_owned())
 }
 
 #[cold]

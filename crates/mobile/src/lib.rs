@@ -44,9 +44,9 @@ enum BridgeError {
 impl BridgeError {
     fn code(&self) -> &'static str {
         match self {
-            Self::Closed(_) => "closed",
-            Self::Host(_) | Self::Encoded(_) => "host",
-            Self::Protocol(_) => "protocol",
+            Self::Closed(_) => "EMBEDDED_STORE_ENDED",
+            Self::Host(_) | Self::Encoded(_) => "EMBEDDED_STORAGE",
+            Self::Protocol(_) => "EMBEDDED_INVARIANT",
             Self::Storage(error) => error.code(),
         }
     }

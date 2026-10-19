@@ -31,7 +31,7 @@ export class ExpoBinding extends CallBinding {
     const calls = super.clock();
     return {
       read: () => {
-        this.loop.open();
+        this.loop.ensure();
         return this.native.clockRead();
       },
       commitRead: () => calls.commitRead(),

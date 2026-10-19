@@ -119,8 +119,12 @@ pub unsafe extern "C" fn cem_request(handle: u64, bytes: *const u8, len: usize) 
     }));
     match result {
         Ok(Ok(bytes)) => CemBuffer::from_vec(bytes),
-        Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(b"mobile request panicked".to_vec()),
+        Ok(Err(error)) => {
+            CemBuffer::from_vec(binding::Reply::failed(binding::Failure(error.marker())))
+        }
+        Err(_) => CemBuffer::from_vec(binding::Reply::failed(binding::Failure(
+            "[convex-embedded:EMBEDDED_INVARIANT] mobile request panicked".to_owned(),
+        ))),
     }
 }
 
@@ -234,7 +238,9 @@ pub unsafe extern "C" fn cem_delete_path(path: *const c_char) -> CemBuffer {
     match result {
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(b"mobile delete panicked".to_vec()),
+        Err(_) => CemBuffer::from_vec(
+            b"[convex-embedded:EMBEDDED_INVARIANT] mobile delete panicked".to_vec(),
+        ),
     }
 }
 
@@ -319,7 +325,9 @@ pub unsafe extern "C" fn cem_file_append(
     match result {
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(b"mobile append panicked".to_vec()),
+        Err(_) => CemBuffer::from_vec(
+            b"[convex-embedded:EMBEDDED_INVARIANT] mobile append panicked".to_vec(),
+        ),
     }
 }
 
@@ -329,7 +337,9 @@ pub extern "C" fn cem_close(handle: u64) -> CemBuffer {
     match catch_unwind(AssertUnwindSafe(|| close_handle(handle))) {
         Ok(Ok(())) => CemBuffer::empty(),
         Ok(Err(error)) => CemBuffer::from_vec(error.marker().into_bytes()),
-        Err(_) => CemBuffer::from_vec(b"mobile close panicked".to_vec()),
+        Err(_) => CemBuffer::from_vec(
+            b"[convex-embedded:EMBEDDED_INVARIANT] mobile close panicked".to_vec(),
+        ),
     }
 }
 
@@ -367,7 +377,9 @@ fn ffi_result<T>(
         Err(_) => {
             write_error(
                 error,
-                CemBuffer::from_vec(b"mobile FFI call panicked".to_vec()),
+                CemBuffer::from_vec(
+                    b"[convex-embedded:EMBEDDED_INVARIANT] mobile FFI call panicked".to_vec(),
+                ),
             );
             None
         }

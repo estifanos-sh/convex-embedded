@@ -98,6 +98,9 @@ export class SocketTransport implements RemoteTransportHost {
           gone: (reason) => {
             if (!live()) return;
             this.socket = undefined;
+            try {
+              line?.close();
+            } catch {}
             this.abort(new EmbeddedError("EMBEDDED_REPLICATION", reason));
             if (this.pending !== undefined)
               this.pending(new EmbeddedError("EMBEDDED_REPLICATION", reason));

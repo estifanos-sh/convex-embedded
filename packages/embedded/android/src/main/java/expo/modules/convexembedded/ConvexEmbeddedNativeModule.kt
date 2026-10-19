@@ -427,6 +427,7 @@ class Sockets {
     val request = Request.Builder().url(url)
     for ((name, value) in headers) request.header(name, value)
     val socket = Socket(frame, promise)
+    socket.ended = { open.remove(id, socket) }
     open[id] = socket
     socket.start(request.build())
   }
@@ -463,6 +464,7 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
   private var socket: WebSocket? = null
   private var reason: String? = null
   private var waiting: Promise? = null
+  var ended: (() -> Unit)? = null
 
   fun start(request: Request) {
     socket = OkHttpClientProvider.getOkHttpClient().newWebSocket(request, this)
@@ -477,7 +479,9 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
     val taken = try {
       frame(text)
     } catch (error: Exception) {
-      false
+      socket?.close(1011, null)
+      finish("websocket error: ${error.message ?: error.javaClass.simpleName}")
+      return
     }
     if (!taken) close(1000, ACTOR_ENDED)
   }
@@ -521,6 +525,8 @@ private class Socket(private val frame: (String) -> Boolean, private var opened:
     }
     pending?.reject(NativeStoreException(text))
     gone?.resolve(text)
+    ended?.invoke()
+    ended = null
   }
 
   private companion object {

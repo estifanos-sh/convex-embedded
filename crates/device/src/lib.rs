@@ -121,6 +121,11 @@ impl Core {
                 Err(refusal) => return Reply::refused(refusal),
             }
         }
+        self.run(now, decoded)
+    }
+
+    /// `exchange` for inputs the host already holds decoded.
+    pub fn run(&mut self, now: Time, decoded: Vec<CoreInput>) -> Vec<u8> {
         self.store.clock().write(now);
         for input in decoded {
             self.take(now, input);
