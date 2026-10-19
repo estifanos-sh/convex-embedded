@@ -375,19 +375,13 @@ export class Kotlin {
   }
 
   /** The reserved declared constants as Kotlin objects. */
-  static limits(
-    header: string,
-    declared: Record<string, number>,
-    backoff: Record<string, number>,
-  ): string {
+  static limits(header: string, declared: Record<string, number>): string {
     const constants = (values: Record<string, number>): string =>
       Object.entries(values)
         .map(([name, value]) => `  const val ${name}: Long = ${value}L\n`)
         .join("");
     return (
-      `${header}package dev.convex.embedded.wire\n\n` +
-      `object Limits {\n${constants(declared)}}\n\n` +
-      `object Backoff {\n${constants(backoff)}}\n`
+      `${header}package dev.convex.embedded.wire\n\n` + `object Limits {\n${constants(declared)}}\n`
     );
   }
 

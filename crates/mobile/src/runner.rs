@@ -26,6 +26,10 @@ pub(crate) enum Event {
         text: String,
         taken: Once<bool>,
     },
+    /// The platform's network went up or down.
+    Network {
+        online: bool,
+    },
     Next(Settled<Option<Vec<u8>>>),
     Chunk {
         op: u32,
@@ -36,12 +40,12 @@ pub(crate) enum Event {
     Close(Settled<()>),
 }
 
-/// What the core's last turn left owed: more work now (`busy`), or, once idle, the wall-clock
-/// instant in milliseconds at which a scheduled job is due.
+/// What the core's last turn left owed: more work now (`busy`), or, once idle, the monotonic
+/// instant in milliseconds the core asks to be woken at.
 #[derive(Clone, Copy, Default)]
 struct Wake {
     busy: bool,
-    schedule: Option<f64>,
+    at: Option<f64>,
 }
 
 enum Flow {
@@ -121,7 +125,7 @@ impl Runner {
                 Ok(event) => self.backlog.push_back(event),
                 Err(TryRecvError::Disconnected) => return Flow::Ended,
                 Err(TryRecvError::Empty) if wake.busy => {}
-                Err(TryRecvError::Empty) => match self.wait(wake.schedule) {
+                Err(TryRecvError::Empty) => match self.wait(wake.at) {
                     Ok(Some(event)) => self.backlog.push_back(event),
                     Ok(None) => {}
                     Err(()) => return Flow::Ended,
@@ -148,11 +152,11 @@ impl Runner {
         }
     }
 
-    /// Waits for the next event, or, when a job is scheduled, until its time, which is the one
-    /// clock this thread keeps (sans-IO §2.6): `None` means the time came.
-    fn wait(&mut self, schedule: Option<f64>) -> Result<Option<Event>, ()> {
-        let delay = match (schedule, self.clock.read()) {
-            (Some(at), Ok(now)) => Some((at - now.wall_ms()).max(0.0)),
+    /// Waits for the next event, or until the instant the core named, the one timer this thread
+    /// keeps for every clock of the core (sans-IO §2.6): `None` means the time came.
+    fn wait(&mut self, at: Option<f64>) -> Result<Option<Event>, ()> {
+        let delay = match (at, self.clock.read()) {
+            (Some(at), Ok(now)) => Some((at - now.mono_ms()).max(0.0)),
             (_, Err(failure)) => {
                 self.fail(failure);
                 None
@@ -214,6 +218,11 @@ impl Runner {
                     self.native = Some(CoreInput::Frame { socket, text });
                 }
             }
+            Event::Network { online } => {
+                if matches!(self.state, State::Open | State::Stopping(_)) {
+                    self.native = Some(CoreInput::Network { online });
+                }
+            }
             Event::Next(next) => match &self.state {
                 State::Failed(failure) => next.send(Err(failure.clone())),
                 _ if self.asking.is_some() => next.send(Err(duplicate_reader())),
@@ -258,6 +267,10 @@ impl Runner {
         if matches!(self.state, State::Failed(_) | State::Stopped { .. }) {
             return Wake::default();
         }
+        if let Err(failure) = self.clock.read() {
+            self.fail(failure);
+            return Wake::default();
+        }
         let mut reply = if let Some(input) = self.native.take() {
             self.core.run(self.clock.last, vec![input])
         } else {
@@ -268,7 +281,7 @@ impl Runner {
         let mut omitted = Vec::new();
         let answered = Reply::decode(&reply, &mut |input| {
             let busy = input.bool()?;
-            let schedule = if input.bool()? {
+            let at = if input.bool()? {
                 Some(input.f64()?)
             } else {
                 None
@@ -284,7 +297,7 @@ impl Runner {
                 }
                 effects.push(effect);
             }
-            Ok(Wake { busy, schedule })
+            Ok(Wake { busy, at })
         });
         match answered {
             Ok(wake) => {

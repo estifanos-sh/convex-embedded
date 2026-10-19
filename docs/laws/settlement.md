@@ -150,8 +150,8 @@ waited for, and one that stops with no event hangs, as a page's own infinite loo
 silent for 60 s is closed and reconnected, as Convex's client does, a retry that changes no outcome.
 
 Replication is a state machine its host advances (`crates/remote/src/driver`): the host hands it
-inputs (its calls, its socket's frames and closes, the completions of what it asked, its clocks'
-events) and performs the effects it answers with, each completion naming the operation or socket
+inputs (its calls, its socket's frames and closes, the completions of what it asked, the network's
+changes, the instant it asked to be woken at) and performs the effects it answers with, each completion naming the operation or socket
 it answers, and one that answers nothing current is dropped and counted (`stale`). The driver
 keeps no timer and waits on nothing but the store; every wait in it ends on a named input. A round
 trip (a page request, a snapshot request, a push, an upload's reservation or binding, the identity
@@ -161,15 +161,24 @@ always names a live request and nothing holds on a request the deployment no lon
 driver's close settles once every POST it issued has answered. A connect
 ends on its completion or the socket's close, a token on the provider's answer, and a wait after a
 failure (a lost socket, a push the deployment failed untyped, a refused page or entry, a transfer
-walk that failed) on the host's reconnect clock or the network coming up; a wait for the network,
-on its coming up. The host keeps exactly three clocks, each Convex's own: the reconnect backoff (1 s
-doubled for each failure in a row, capped at 16 s, jittered by up to half either way, whose
-failures start over once the session has synced past its last reconnect, as Convex's client resets
-its backoff on `hasSyncedPastLastReconnect`, and everything that failed since has succeeded), a
-socket's 60 s silence, and a scheduled job's own time: the core's idle step names the wall-clock
-instant of the earliest job still to come (`Step::Idle { schedule }`), the host's loop wakes the core
-then, and the core leases and hands out one due job at a time, ending each on the host's
-`finished`.
+walk that failed) on the reconnect clock or the network coming up; a wait for the network, on its
+coming up. Exactly three clocks remain, each Convex's own, and the core keeps all three
+(`crates/remote/src/driver/clock.rs`, whose `Cause` names them and admits no fourth): the reconnect
+backoff, whose first wait follows how the last connection ended as `WebSocketManager.nextBackoff`
+classifies it (100 ms after a close the client made, the first wait of a `serverDisconnectErrors`
+prefix the deployment's close reason starts with, else 1 s), doubled for each failure in a row,
+capped at 16 s, jittered by up to half either way from the core's entropy, running only while the
+network is up, and whose failures start over once the session has synced past its last reconnect
+(`hasSyncedPastLastReconnect`) and everything that failed since has succeeded; a socket's 60 s
+silence, counted from its connect, its open and each frame the core takes, and only while the core
+waits on it for a frame, so a frame backpressure holds in the core's queue never counts as silence;
+and a scheduled job's own time, after which the core leases and hands out one due job at a time,
+ending each on the host's `finished`. The core does every clock's arithmetic and its idle step names
+the earliest monotonic instant it must be woken at and why (`Step::Idle { wake }`); a host keeps one
+timer, armed at that instant and replaced by each step, and hands the core the network's changes.
+The reconnect clock outlives the replication client that armed it, and the core holds a start while
+the network is down or that clock runs, so a host starts again at once after a failure and never
+paces a start itself.
 
 Inbound frames are bounded by the driver taking them. A host queues each frame its socket
 received under the driver's number for the socket, and the driver takes the next only on the

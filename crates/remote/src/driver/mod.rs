@@ -12,10 +12,13 @@
 //! - `Connecting` ([`session::Link::Connecting`]): `Connected` or `Closed`.
 //! - `Token` ([`session::Link::Token`], an identity call's token): `Token`.
 //! - `Retrying`: the link after a failure, a push the deployment failed untyped, a refused page or
-//!   failed entry, a transfer walk that failed: `Retry`, the host's reconnect clock, or
-//!   `Network(true)`. The driver asks for the clock with `Effect::Backoff` and lets its failures
-//!   start over with `Effect::Synced` once everything that failed has succeeded.
+//!   failed entry, a transfer walk that failed, an identity read that failed: the reconnect clock
+//!   ([`clock::Reconnect`]) or `Network(true)`. Its failures start over once everything that
+//!   failed has succeeded.
 //! - `Unreachable` ([`session::Down::Unreachable`]): `Network(true)`.
+//!
+//! The clocks are the driver's own arithmetic over the time each call hands it: the host wakes it
+//! at [`RemoteDriver::wake`] and it fires what came due ([`RemoteDriver::due`]).
 
 use std::collections::{BTreeSet, VecDeque};
 
@@ -28,6 +31,7 @@ use crate::{
 };
 
 mod backlog;
+pub mod clock;
 mod dispatch;
 mod downloads;
 mod feeds;
@@ -39,9 +43,10 @@ mod settle;
 mod subscription;
 pub(crate) mod uploads;
 
+use clock::{Cause, Close, Wake};
 use dispatch::PushLane;
 use downloads::Downloads;
-use ops::{Completion, Host, OpId, Waiter};
+use ops::{Completion, Host, OpId, Retry, Waiter};
 pub use ops::{Lent, Operations};
 use rows::RowsLane;
 pub use session::AcceptedIdentity;
@@ -162,7 +167,7 @@ pub enum Input {
         socket: OpId,
         text: String,
     },
-    /// `socket` closed: the driver asked, the peer closed, or the host's silence clock did.
+    /// `socket` closed: the driver asked, or the peer closed it.
     Closed {
         socket: OpId,
         reason: String,
@@ -186,8 +191,12 @@ pub enum Input {
     },
     /// The host's network went up or down.
     Network(bool),
-    /// The host's reconnect clock fired.
-    Retry,
+}
+
+/// What advances the driver: one of its host's inputs, or one of its clocks come due.
+enum Event {
+    Input(Input),
+    Due(Cause),
 }
 
 /// What the driver asks of its host, in order.
@@ -225,10 +234,6 @@ pub enum Effect {
         url: String,
         chunk: u32,
     },
-    /// A `Retrying` wait began: the host's reconnect clock, armed unless it is, answers `Retry`.
-    Backoff,
-    /// Everything that failed has succeeded since: the clock's failures start over.
-    Synced,
     /// What the driver's turns did since the last, as one tick; `Input::Notified` answers it.
     Notify {
         op: OpId,
@@ -241,16 +246,6 @@ pub enum Effect {
     /// The driver ended, closed (`Ok`) or by the error it ended with; every call after it answers
     /// so.
     Ended(Result<(), RemoteExit>),
-}
-
-/// Where the driver stands with the host's reconnect clock: clear, armed by `Effect::Backoff`
-/// until `Retry` fires it, or fired and not yet synced past what failed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Clock {
-    #[default]
-    Clear,
-    Armed,
-    Fired,
 }
 
 /// What the driver hands its host without waiting: what its turns did, one notify at a time, and
@@ -281,7 +276,8 @@ pub struct RemoteDriver {
     /// The pull calls this input answers once its turn is done.
     pulled: Vec<u64>,
     outbox: Outbox,
-    clock: Clock,
+    /// Where the identity reads stand with the reconnect clock.
+    attach: Retry,
     /// The `pending` the observer was last shown, so a turn that changes only it is still seen.
     last_observed_pending: Option<RemotePending>,
     store_writes_before: usize,
@@ -320,7 +316,7 @@ impl RemoteDriver {
             reconcile: false,
             pulled: Vec::new(),
             outbox: Outbox::default(),
-            clock: Clock::Clear,
+            attach: Retry::Clear,
             last_observed_pending: None,
             store_writes_before,
             attempts_checked: false,
@@ -390,11 +386,55 @@ impl RemoteDriver {
         self.ended.is_some()
     }
 
+    /// The earliest instant one of the driver's clocks comes due at: its reconnect backoff, or the
+    /// silence of the socket it waits on.
+    #[must_use]
+    pub fn wake(&self) -> Option<Wake> {
+        if self.ended.is_some() {
+            return None;
+        }
+        let reconnect = self.session.ops.reconnect.at().map(|at| Wake {
+            at,
+            cause: Cause::Reconnect,
+        });
+        let silence = self.session.silence.at().map(|at| Wake {
+            at,
+            cause: Cause::Silence,
+        });
+        Wake::min(reconnect, silence)
+    }
+
+    /// Fires the clocks come due by `now`, each a turn of its own.
+    pub fn due(&mut self, now: value::Time) {
+        if self.ended.is_some() {
+            return;
+        }
+        if self.session.silence.due(now).is_some() {
+            self.event(now, Event::Due(Cause::Silence));
+        }
+        if self.ended.is_none() && self.session.ops.reconnect.due(now) {
+            self.event(now, Event::Due(Cause::Reconnect));
+        }
+    }
+
+    /// Whether a frame of the socket the driver waits on waits in its host's queue, which holds the
+    /// silence clock: a frame kept back for credit is never silence.
+    pub fn queued(&mut self, now: value::Time, waiting: bool) {
+        self.session.silence.queued(waiting, now);
+    }
+
     /// Takes one input, does the turn it calls for, and appends the effects it asks for. A
     /// failure no turn outlives ends the driver.
     pub fn input(&mut self, now: value::Time, input: Input) {
+        self.event(now, Event::Input(input));
+    }
+
+    fn event(&mut self, now: value::Time, event: Event) {
         self.session.clock = now;
         if let Some(ended) = &self.ended {
+            let Event::Input(input) = event else {
+                return;
+            };
             match input {
                 Input::Call {
                     call,
@@ -423,12 +463,12 @@ impl RemoteDriver {
                         answer: Err(error),
                     });
                 }
-                Input::Network(_) | Input::Retry => {}
+                Input::Network(up) => self.session.ops.network(up),
                 _ => self.session.ops.stale = self.session.ops.stale.saturating_add(1),
             }
             return;
         }
-        if let Input::Notified { op } = input {
+        if let Event::Input(Input::Notified { op }) = event {
             // The host answered a notify: what accumulated meanwhile goes now, or the next frame's
             // credit. It moves nothing in the driver, so it takes no turn, which would report
             // itself and keep the outbox busy for good.
@@ -450,7 +490,7 @@ impl RemoteDriver {
         }
         let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
-        let turned = self.take(input, &mut tick).and_then(|()| {
+        let turned = self.take(event, &mut tick).and_then(|()| {
             if self.ended.is_some() {
                 Ok(())
             } else {
@@ -491,17 +531,43 @@ impl RemoteDriver {
         }
     }
 
-    fn take(&mut self, input: Input, tick: &mut RemoteTick) -> RemoteResult<()> {
+    /// A clock's instant came: the reconnect clock ends every wait on it, the silence clock closes
+    /// the socket the session waited on; a scheduled job is the core's to run.
+    fn fire(&mut self, cause: Cause, tick: &mut RemoteTick) -> RemoteResult<()> {
+        match cause {
+            Cause::Silence => {
+                if self.session.silent() {
+                    tick.connected = Some(false);
+                }
+            }
+            Cause::Reconnect => {
+                self.session.retry()?;
+                self.retry();
+            }
+            Cause::Scheduled => {}
+        }
+        Ok(())
+    }
+
+    fn take(&mut self, event: Event, tick: &mut RemoteTick) -> RemoteResult<()> {
+        let input = match event {
+            Event::Input(input) => input,
+            Event::Due(cause) => return self.fire(cause, tick),
+        };
         match input {
             Input::Call { call, command } => self.call(call, command, tick)?,
             Input::Connected { socket, result } => {
                 if !self.session.ops.socket(socket)? {
                     return Ok(());
                 }
+                let offline = !self.session.ops.reconnect.online();
                 match self.session.connected(socket, result) {
                     Some(true) => {
                         tick.connected = Some(true);
                         tick.reconnected = true;
+                        if offline {
+                            self.retry();
+                        }
                     }
                     Some(false) => tick.connected = Some(false),
                     None => {}
@@ -533,12 +599,15 @@ impl RemoteDriver {
                     Some(Host::Link) => self.session.token(op, result)?,
                     Some(Host::Identity { call }) => match result {
                         Ok(token) => self.session.identity_token(call, token)?,
-                        Err(error) => self.answer(
-                            call,
-                            Err(RemoteError::Auth(format!(
-                                "auth.fetchToken failed: {error}"
-                            ))),
-                        ),
+                        Err(error) => {
+                            self.attach = Retry::Waiting;
+                            self.answer(
+                                call,
+                                Err(RemoteError::Auth(format!(
+                                    "auth.fetchToken failed: {error}"
+                                ))),
+                            );
+                        }
                     },
                     Some(
                         Host::Socket
@@ -572,23 +641,26 @@ impl RemoteDriver {
                 }
             }
             Input::Notified { .. } => {}
-            Input::Network(up) => {
-                self.session.network(up)?;
-                if up {
-                    self.retry();
-                }
-            }
-            Input::Retry => {
-                self.session.retry()?;
-                self.retry();
-            }
+            Input::Network(up) => self.reach(up, tick)?,
+        }
+        Ok(())
+    }
+
+    /// The host's network went up, which ends every wait on the reconnect clock at once, or down.
+    fn reach(&mut self, up: bool, tick: &mut RemoteTick) -> RemoteResult<()> {
+        let open = self.session.open();
+        self.session.network(up)?;
+        if up {
+            self.retry();
+        } else if open {
+            tick.connected = Some(false);
         }
         Ok(())
     }
 
     /// The identity calls a session that is down cannot answer: each fails as the link did, as a
-    /// call that needs the deployment does while it is out of reach, and its host starts again on
-    /// its own backoff.
+    /// call that needs the deployment does while it is out of reach, and its host starts again,
+    /// the start waiting for the reconnect clock.
     fn unreachable(&mut self) {
         if !matches!(
             self.session.link,
@@ -610,9 +682,8 @@ impl RemoteDriver {
 
     /// The reconnect clock fired or the network came up: every `Retrying` wait ends.
     fn retry(&mut self) {
-        if self.clock == Clock::Armed {
-            self.clock = Clock::Fired;
-        }
+        self.session.ops.reconnect.fired();
+        self.attach.fired();
         self.pushes.retry();
         self.rows.retry_due();
         self.uploads.retry();
@@ -679,6 +750,14 @@ impl RemoteDriver {
             (Ok(()), Err(error)) => Err(RemoteExit::from(&error)),
             (ended, _) => ended,
         };
+        if ended.is_err() {
+            // The client started in this one's place waits for the backoff, as a reconnect does.
+            let session = &mut self.session;
+            session
+                .ops
+                .reconnect
+                .arm(session.clock, Close::Unknown, &mut session.entropy);
+        }
         let mut last = self.outbox.unsent.take();
         if let Err(exit) = &ended {
             // A driver that ends between calls has no call to report it on: its host learns it
@@ -779,6 +858,11 @@ impl RemoteDriver {
             }
             Waiter::Identity { call } => {
                 let answer = self.session.identity_answered(&result);
+                self.attach = if answer.is_ok() {
+                    Retry::Clear
+                } else {
+                    Retry::Waiting
+                };
                 if let Ok(accepted) = &answer {
                     self.pulls
                         .feeds
@@ -955,31 +1039,42 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// Asks for the reconnect clock when a `Retrying` wait began, and lets its failures start
-    /// over once everything that failed has succeeded and the session has synced past its last
+    /// Arms the reconnect clock when a `Retrying` wait began, its first wait following how the
+    /// session's last connection ended when the session waits, and lets its failures start over
+    /// once everything that failed has succeeded and the session has synced past its last
     /// reconnect (Convex's `hasSyncedPastLastReconnect`).
     fn waits(&mut self) {
-        let retrying = self.session.retrying()
+        let session = self.session.retrying();
+        let retrying = session
+            || self.attach.waiting()
             || self.pushes.retrying()
             || self.rows.retrying()
             || self.uploads.retrying()
             || self.downloads.retrying();
-        if retrying && self.clock != Clock::Armed {
-            self.clock = Clock::Armed;
-            self.session.effects.push(Effect::Backoff);
+        if retrying {
+            let close = if session {
+                self.session.close
+            } else {
+                Close::Unknown
+            };
+            let session = &mut self.session;
+            session
+                .ops
+                .reconnect
+                .arm(session.clock, close, &mut session.entropy);
         }
-        let failing = self.pushes.failing()
+        let failing = self.attach.failing()
+            || self.pushes.failing()
             || self.rows.failing()
             || self.uploads.failing()
             || self.downloads.failing();
-        if self.clock == Clock::Fired
+        if self.session.ops.reconnect.unsynced()
             && !retrying
             && !failing
             && self.session.open()
             && self.session.base.synced()
         {
-            self.clock = Clock::Clear;
-            self.session.effects.push(Effect::Synced);
+            self.session.ops.reconnect.synced();
         }
     }
 

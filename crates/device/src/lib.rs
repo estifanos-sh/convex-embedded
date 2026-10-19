@@ -2,7 +2,8 @@
 //! it and advanced only by that host's calls (sans-IO §2.1). A call of the table answers at once
 //! ([`Core::call`]); everything else crosses as one exchange a turn ([`Core::exchange`]): the
 //! host's queued inputs in, the effects the core released out, and whether more is owed, which the
-//! host continues on an event of its own, never a clock.
+//! host continues on an event of its own, or else the one instant its single timer wakes the core
+//! at: the earliest of Convex's three clocks, whose arithmetic is all the core's.
 
 // A failure crosses the binding as the crate's typed error; a panic crosses as nothing.
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -24,7 +25,7 @@ use std::sync::Arc;
 use std::{cell::Cell, marker::PhantomData};
 
 use binding::{CoreAnswer, CoreCall, CoreInput, Failure, Message, Mode, Reader, Refusal, Reply};
-use remote::Operations;
+use remote::{Cause, Operations, Wake};
 use std::collections::BTreeMap;
 use storage::{EmbeddedStore, StorageError};
 use value::Entropy;
@@ -42,14 +43,16 @@ use crate::schedule::Schedule;
 use crate::watches::Watches;
 
 /// Whether the core owes more work: the host continues a `Busy` core on an event it posts itself.
-/// `Idle` owes none until an input arrives, or until `schedule`, the wall-clock instant in
-/// milliseconds since the epoch of the earliest job the application scheduled, which the host
-/// wakes the core at (sans-IO §2.6).
+/// `Idle` owes none until an input arrives, or until `wake`, the monotonic instant of the earliest
+/// of the core's clocks (`remote::Cause`), which the host's one timer wakes it at, replacing any
+/// it armed before (sans-IO §2.6).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     Busy,
-    Idle { schedule: Option<f64> },
+    Idle { wake: Option<Wake> },
 }
+
+const IDLE: Step = Step::Idle { wake: None };
 
 pub struct Core {
     owner: PhantomData<Cell<()>>,
@@ -67,6 +70,9 @@ pub struct Core {
     watches: Watches,
     /// The application's functions, once the host installed its pack.
     handlers: Option<Handlers>,
+    /// A start the reconnect clock holds: the client starts once the network is up and no backoff a
+    /// failure armed still runs.
+    starting: Option<(u32, binding::RemoteOptions)>,
     /// The effects the host performs for an action, by the id its answer names.
     awaiting: BTreeMap<u32, (u64, u64)>,
     /// The scheduled job the core runs, and its kind.
@@ -181,6 +187,7 @@ impl Core {
             store,
             entropy,
             client: ClientState::default(),
+            starting: None,
             posted: VecDeque::new(),
             outbox: Outbox::default(),
             calls: Calls::new(Standing { key, identity }),
@@ -338,8 +345,9 @@ impl Core {
         self.run_watches(now);
         self.wake_actions(now);
         let step = if self.store.gate().held() || self.phase == Phase::Closed {
-            Step::Idle { schedule: None }
+            IDLE
         } else {
+            self.resume(now);
             let mut accepted = Vec::new();
             let mut session = None;
             let closed = match &mut self.client {
@@ -381,20 +389,13 @@ impl Core {
                 self.phase = Phase::Closing;
             }
             match self.advance() {
-                Ok(Step::Idle { .. }) if self.phase == Phase::Open => {
-                    match self.schedule.wake(now, &self.store) {
-                        Ok(schedule) => Step::Idle {
-                            schedule: [schedule, self.handlers.as_ref().and_then(Handlers::wake)]
-                                .into_iter()
-                                .flatten()
-                                .min_by(f64::total_cmp),
-                        },
-                        Err(error) => {
-                            self.failure.get_or_insert_with(|| error.into());
-                            Step::Idle { schedule: None }
-                        }
+                Ok(Step::Idle { .. }) if self.phase == Phase::Open => match self.wake(now) {
+                    Ok(wake) => Step::Idle { wake },
+                    Err(error) => {
+                        self.failure.get_or_insert_with(|| error.into());
+                        IDLE
                     }
-                }
+                },
                 Ok(step) => step,
                 Err(error) => {
                     self.failure.get_or_insert_with(|| error.into());
@@ -414,11 +415,11 @@ impl Core {
                 out.bool(true);
                 out.bool(false);
             }
-            Step::Idle { schedule } => {
+            Step::Idle { wake } => {
                 out.bool(false);
-                out.bool(schedule.is_some());
-                if let Some(at) = schedule {
-                    out.f64(at);
+                out.bool(wake.is_some());
+                if let Some(wake) = wake {
+                    out.f64(wake.at);
                 }
             }
         }
@@ -445,25 +446,87 @@ impl Core {
         self.store.close()
     }
 
-    /// Starts the replication client the host asked for, answering its call.
+    /// The earliest instant the core must be woken at: a scheduled job's or an action's own time,
+    /// the replication client's clocks, or the reconnect backoff a held start waits for. A wall
+    /// instant is read against `now`'s monotonic one, and the host re-arms at every idle turn, so
+    /// a wall-clock step is corrected at the next.
+    fn wake(&mut self, now: Time) -> Result<Option<Wake>, StorageError> {
+        let scheduled = [
+            self.schedule.wake(now, &self.store)?,
+            self.handlers.as_ref().and_then(Handlers::wake),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by(f64::total_cmp)
+        .map(|at| Wake {
+            at: now.mono_ms() + (at - now.wall_ms()).max(0.0),
+            cause: Cause::Scheduled,
+        });
+        let replication = match &self.client {
+            ClientState::Active(client) => client.wake(),
+            ClientState::Idle(operations) => self
+                .starting
+                .as_ref()
+                .and_then(|_| operations.resumes())
+                .map(|at| Wake {
+                    at,
+                    cause: Cause::Reconnect,
+                }),
+        };
+        Ok(Wake::min(scheduled, replication))
+    }
+
+    /// Starts the replication client the host asked for, answering its call; a start the
+    /// reconnect clock holds starts once it lets it (`Operations::startable`).
     fn start(&mut self, now: Time, call: u32, options: binding::RemoteOptions) {
-        let answer = match &mut self.client {
-            ClientState::Active(_) => Err(Failure("remote client is already started".to_owned())),
-            ClientState::Idle(operations) => Client::open(
-                options,
-                Arc::clone(&self.store),
-                Entropy::new(self.entropy.read()),
-                now,
-                operations,
-            )
-            .map(|mut client| {
+        let operations = match &mut self.client {
+            ClientState::Idle(operations) if self.starting.is_none() => operations,
+            ClientState::Idle(_) | ClientState::Active(_) => {
+                return self.outbox.settle(call, failed(&started()));
+            }
+        };
+        if !operations.startable(now) {
+            self.starting = Some((call, options));
+            return;
+        }
+        let answer = match Client::open(
+            options,
+            Arc::clone(&self.store),
+            Entropy::new(self.entropy.read()),
+            now,
+            operations,
+        ) {
+            Ok(mut client) => {
                 for input in self.posted.drain(..) {
                     client.give(input);
                 }
                 self.client = ClientState::Active(client);
-            }),
+                Ok(())
+            }
+            Err(failure) => {
+                operations.refused(now, &mut self.entropy);
+                Err(failure)
+            }
         };
         self.outbox.settle(call, done(answer));
+    }
+
+    /// Starts the client a start held for once the reconnect clock lets it.
+    fn resume(&mut self, now: Time) {
+        let startable = match &mut self.client {
+            ClientState::Idle(operations) => self.starting.is_some() && operations.startable(now),
+            ClientState::Active(_) => false,
+        };
+        if let Some((call, options)) = self.starting.take_if(|_| startable) {
+            self.start(now, call, options);
+        }
+    }
+
+    /// Answers a held start that will never run: the host stopped the client or closed the store.
+    fn unhold(&mut self, failure: &Failure) {
+        if let Some((call, _)) = self.starting.take() {
+            self.outbox.settle(call, failed(failure));
+        }
     }
 
     #[expect(
@@ -480,6 +543,7 @@ impl Core {
             CoreInput::Stop { call } => match &mut self.client {
                 ClientState::Active(client) => client.stop(u64::from(call)),
                 ClientState::Idle(_) => {
+                    self.unhold(&Failure::from(remote::RemoteError::Closed));
                     self.outbox.settle(call, CoreAnswer::Done);
                 }
             },
@@ -562,6 +626,7 @@ impl Core {
             CoreInput::Reset { call } => self.asked.stored.push_back(Stored::Reset { call }),
             CoreInput::Close { call } => {
                 self.asked.closes.push(call);
+                self.unhold(&Failure::from(StorageError::Ended));
                 if self.phase == Phase::Open {
                     self.phase = Phase::Stopping;
                     if let ClientState::Active(client) = &mut self.client {
@@ -609,6 +674,9 @@ impl Core {
         match input {
             input @ CoreInput::Uploaded { .. } if matches!(self.client, ClientState::Idle(_)) => {
                 self.posted.push_back(input);
+            }
+            CoreInput::Network { online } if matches!(self.client, ClientState::Idle(_)) => {
+                operations(&mut self.client).network(online);
             }
             CoreInput::Connected { .. }
             | CoreInput::Closed { .. }
@@ -762,9 +830,9 @@ impl Core {
                 for call in std::mem::take(&mut self.asked.closes) {
                     self.outbox.settle(call, done(answer.clone()));
                 }
-                Ok(Step::Idle { schedule: None })
+                Ok(IDLE)
             }
-            Phase::Closed => Ok(Step::Idle { schedule: None }),
+            Phase::Closed => Ok(IDLE),
         }
     }
 
@@ -801,11 +869,7 @@ impl Core {
                 maintenance.idle()
             };
         })?;
-        Ok(if stepped? {
-            Step::Busy
-        } else {
-            Step::Idle { schedule: None }
-        })
+        Ok(if stepped? { Step::Busy } else { IDLE })
     }
 }
 
@@ -832,6 +896,12 @@ fn failed(Failure(message): &Failure) -> CoreAnswer {
 #[inline(never)]
 fn unseeded() -> StorageError {
     StorageError::Invariant("the host's entropy seed is all zero".to_owned())
+}
+
+#[cold]
+#[inline(never)]
+fn started() -> Failure {
+    Failure("remote client is already started".to_owned())
 }
 
 #[cold]

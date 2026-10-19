@@ -27,6 +27,7 @@ pub mod upload;
 
 pub use codec::Number;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteConfig};
+pub use driver::clock::{Cause, Wake};
 pub use driver::{
     AcceptedIdentity, Answered, Command, Effect, Input, Lent, Operations, RemoteCursor,
     RemoteDriver, RemoteScope, RemoteSubscription,

@@ -3446,7 +3446,6 @@ pub enum CoreInput {
     Network {
         online: bool,
     },
-    Retry,
 }
 
 impl CoreInput {
@@ -3682,14 +3681,11 @@ impl CoreInput {
                 out.u64(35);
                 out.bool(*online);
             }
-            Self::Retry => {
-                out.u64(36);
-            }
         }
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(37)? {
+        Ok(match input.tag(36)? {
             0 => Self::Start {
                 call: input.u32()?,
                 options: RemoteOptions::decode(input)?,
@@ -3811,10 +3807,9 @@ impl CoreInput {
                 failure: input.option(&mut |input| input.str())?,
             },
             34 => Self::Notified { op: input.u32()? },
-            35 => Self::Network {
+            _ => Self::Network {
                 online: input.bool()?,
             },
-            _ => Self::Retry,
         })
     }
 }
@@ -4032,8 +4027,6 @@ pub enum CoreEffect {
         op: u32,
         request: FetchRequest,
     },
-    Backoff,
-    Synced,
     Notify {
         op: u32,
         tick: Tick,
@@ -4129,19 +4122,13 @@ impl CoreEffect {
                 out.u32(*op);
                 request.encode(out);
             }
-            Self::Backoff => {
-                out.u64(13);
-            }
-            Self::Synced => {
-                out.u64(14);
-            }
             Self::Notify { op, tick } => {
-                out.u64(15);
+                out.u64(13);
                 out.u32(*op);
                 tick.encode(out);
             }
             Self::Ended { failure } => {
-                out.u64(16);
+                out.u64(14);
                 out.option(failure.as_ref(), &mut |out, v0| {
                     out.str(v0);
                 });
@@ -4150,7 +4137,7 @@ impl CoreEffect {
     }
 
     pub fn decode(input: &mut Reader<'_>) -> Result<Self, Refusal> {
-        Ok(match input.tag(17)? {
+        Ok(match input.tag(15)? {
             0 => Self::Settle {
                 call: input.u32()?,
                 answer: CoreAnswer::decode(input)?,
@@ -4202,9 +4189,7 @@ impl CoreEffect {
                 op: input.u32()?,
                 request: FetchRequest::decode(input)?,
             },
-            13 => Self::Backoff,
-            14 => Self::Synced,
-            15 => Self::Notify {
+            13 => Self::Notify {
                 op: input.u32()?,
                 tick: Tick::decode(input)?,
             },

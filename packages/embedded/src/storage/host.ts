@@ -141,14 +141,6 @@ export class Host {
     return this.transport().close({ socket });
   }
 
-  async backoff(): Promise<void> {
-    this.transport().backoff();
-  }
-
-  async synced(): Promise<void> {
-    this.transport().synced();
-  }
-
   /**
    * An action's `fetch`, performed by the host's own: redirects are not followed, since the
    * action's `fetch` follows them itself, as Convex's runtime does.

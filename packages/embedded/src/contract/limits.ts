@@ -87,14 +87,34 @@ export const LIMITS_DECLARATION = {
 } as const;
 
 /**
- * Convex's reconnect backoff (convex-js `WebSocketManager`: `defaultInitialBackoff`, `maxBackoff`
- * and `nextBackoff` for a close it cannot classify): the first wait, doubled for each failure in a
- * row up to the longest, then jittered by up to half either way. `scripts/generate.ts` generates
- * `BACKOFF` (`src/lib/limits.ts`) and `value::Backoff` (`crates/value/src/limits.rs`) from it, which
- * each language's `Retry` waits by. It bounds nothing the deployment checks, so no contract digests
- * it.
+ * Convex's clocks, as convex-js `WebSocketManager` keeps them: the reconnect backoff's first wait
+ * after a close the client made (`clientMs`, `nextBackoff`'s reason `"client"`), after one whose
+ * reason starts with a `closes` key (`serverDisconnectErrors`), and after any other (`firstMs`,
+ * `defaultInitialBackoff`), doubled for each failure in a row up to `longestMs` (`maxBackoff`) and
+ * jittered by up to half either way; and `silenceMs`, how long an open socket may stay silent
+ * (`serverInactivityThreshold`). `scripts/generate.ts` generates `value::Clocks`
+ * (`crates/value/src/limits.rs`) from it, which the core's clocks wait by. It bounds nothing the
+ * deployment checks, so no contract digests it.
  */
-export const BACKOFF_DECLARATION = {
+export const CLOCKS_DECLARATION = {
+  clientMs: 100,
   firstMs: 1000,
   longestMs: 16_000,
+  silenceMs: 60_000,
+  closes: {
+    InternalServerError: 1000,
+    SubscriptionsWorkerFullError: 3000,
+    TooManyConcurrentRequests: 3000,
+    CommitterFullError: 3000,
+    AwsTooManyRequestsException: 3000,
+    ExecuteFullError: 3000,
+    SystemTimeoutError: 3000,
+    ExpiredInQueue: 3000,
+    VectorIndexesUnavailable: 1000,
+    SearchIndexesUnavailable: 1000,
+    TableSummariesUnavailable: 1000,
+    VectorIndexTooLarge: 3000,
+    SearchIndexTooLarge: 3000,
+    TooManyWritesInTimePeriod: 3000,
+  },
 } as const;

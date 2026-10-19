@@ -13,7 +13,8 @@ import kotlinx.coroutines.launch
  * The pull loop against the deployment. A local write, a tick the session delivered, a new
  * identity or a reconnect asks the core for one turn, which pushes what is queued and pulls what
  * the deployment holds. A turn that fails waits for the next of those: the session reconnects on
- * the core's one backoff (`Sockets.backoff`) and says so with a tick.
+ * the core's reconnect clock and says so with a tick. An attach that failed goes again at once: the
+ * core holds the start while the network is down and until that clock lets it.
  */
 internal class Replication(private val device: Device, private val deployment: Deployment) {
   private enum class Phase { Idle, Pull, Stopped }
@@ -67,11 +68,6 @@ internal class Replication(private val device: Device, private val deployment: D
     if (failure != null && phase != Phase.Stopped) wake()
   }
 
-  /** The network came back: an attach that waited on it goes again. */
-  fun online() {
-    if (attached == null) wake()
-  }
-
   private fun run() {
     phase = Phase.Pull
     woken = false
@@ -99,6 +95,7 @@ internal class Replication(private val device: Device, private val deployment: D
           phase = Phase.Stopped
           return@launch
         }
+        if (attached == null) woken = true
       }
       if (phase == Phase.Stopped) return@launch
       phase = Phase.Idle

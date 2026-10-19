@@ -375,6 +375,15 @@ JNIEXPORT jboolean JNICALL Java_dev_convex_embedded_rn_Native_frame(JNIEnv *env,
   return accepted ? JNI_TRUE : JNI_FALSE;
 }
 
+/// Hands the replication client the device's reachability; a store already closed ignores it, as
+/// the platform's network callback may outlive it by one call.
+JNIEXPORT void JNICALL Java_dev_convex_embedded_rn_Native_network(JNIEnv *, jclass, jlong handle,
+                                                                  jboolean online) {
+  CemBuffer error{nullptr, 0, 0};
+  cem_network(static_cast<uint64_t>(handle), online == JNI_TRUE, &error);
+  cem_buffer_free(error);
+}
+
 /// Writes the `size` bytes the transfer `op` reads to `path`; whether the store held them all.
 JNIEXPORT jboolean JNICALL Java_dev_convex_embedded_rn_Native_exportFile(
     JNIEnv *env, jclass, jlong handle, jint op, jlong size, jbyteArray path) {

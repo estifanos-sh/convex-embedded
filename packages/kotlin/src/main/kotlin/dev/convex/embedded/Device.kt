@@ -214,7 +214,7 @@ internal class Device private constructor(
     }
   }
 
-  /** The effects a turn released, behind the byte that says whether more is owed and the next scheduled wake. */
+  /** The effects a turn released, behind the byte that says whether more is owed and the instant the core next wakes at. */
   private fun effects(reply: ByteArray): List<CoreEffect> {
     return Reply.read(reply) { input ->
       input.bool()
@@ -245,8 +245,6 @@ internal class Device private constructor(
       is CoreEffect.Download -> transfers.download(effect.op, effect.url, effect.chunk)
       is CoreEffect.Identity -> Unit
       is CoreEffect.Moved -> Unit
-      is CoreEffect.Backoff -> sockets.backoff()
-      is CoreEffect.Synced -> sockets.synced()
       is CoreEffect.Notify -> {
         replication?.tick(effect.tick)
         give(CoreInput.Notified(effect.op))

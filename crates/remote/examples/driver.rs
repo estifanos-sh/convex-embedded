@@ -128,7 +128,12 @@ fn sessions(dir: &Path, n: usize) -> Result<(usize, i64, u64, usize), String> {
                     reason: "lost".to_owned(),
                 },
             );
-            driver.input(value::Time::ZERO, Input::Retry);
+            if let Some(now) = driver
+                .wake()
+                .and_then(|wake| value::Time::decode(wake.at, wake.at))
+            {
+                driver.due(now);
+            }
             connected(&driver.effects())
         });
         socket = next.ok_or("the driver did not connect again")?;

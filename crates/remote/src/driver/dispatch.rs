@@ -104,8 +104,8 @@ pub(crate) struct PushLane {
     /// answer refused or sequenced under the deployment's writer, or a snapshot installed, leaves
     /// the device's view behind what its next records would stand on until then.
     wait: Option<f64>,
-    /// The deployment failed the last call without a typed answer: the next waits for the host's
-    /// reconnect clock (`Input::Retry`).
+    /// The deployment failed the last call without a typed answer: the next waits for the
+    /// reconnect clock.
     retry: Retry,
     /// What a settle that failed had settled, durably, for the host to see before the driver
     /// ends.

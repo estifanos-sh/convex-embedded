@@ -1,6 +1,4 @@
 import { remoteClosed } from "../lib/error";
-import { Retry } from "../lib/retry";
-import { getTimerTime } from "../lib/time";
 import {
   connectionError,
   type ConnectionFrame,
@@ -88,26 +86,21 @@ interface ReplicationOptions {
  * The pull loop against one remote surface. A local commit, a remote wake, a scope write or a
  * tick the session delivered schedules a pull. A pull that fails, or reports a diagnostic, waits
  * for the next of those: the session it runs on reconnects and says so, as Convex's client
- * resends once its socket opens. Only an attach that failed, which leaves no session to say
- * anything, is asked again after Convex's reconnect backoff (`Retry`), and a wake that proved the
- * deployment reachable cuts it short. A refused query is reported on its own watch, never
- * here.
+ * resends once its socket opens. An attach that failed, which leaves no session to say anything,
+ * is asked again at once: the core holds its start while the network is down and until its
+ * reconnect clock lets it. A refused query is reported on its own watch, never here.
  */
 export class Replication {
-  /** `idle` waits for a wake or an attach's backoff; `pull` has one in flight; `stopped` is terminal. */
+  /** `idle` waits for a wake; `pull` has one in flight; `stopped` is terminal. */
   state: "idle" | "pull" | "stopped" = "idle";
   private woken = false;
   private wakes = 0;
   private progress = true;
   /** Uploads the last turn left queued; a turn that drained some runs again for the rest. */
   private uploads = Number.POSITIVE_INFINITY;
-  private notBefore = 0;
-  private immediate = false;
-  private timer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
   private queued = false;
   private turn: Promise<void> | undefined;
   private attempt = 0;
-  private readonly retry = new Retry();
   private diagnostic: EmbeddedReplicationConnectionState | undefined;
   private reported: EmbeddedReplicationConnectionState = { status: "starting" };
   private readonly scopeWrite: RemoteSurface["scope"]["write"];
@@ -130,7 +123,7 @@ export class Replication {
     scope.write = this.hookedWrite;
     this.stops = [
       runner.changes.subscribe((commit) => {
-        if (commit.source === "local") this.wake(false, true);
+        if (commit.source === "local") this.wake(true);
       }),
       runner.remote?.wake?.subscribe(() => this.wake()),
     ];
@@ -138,12 +131,7 @@ export class Replication {
     queueMicrotask(() => this.run());
   }
 
-  wake(immediate = false, progress = false): void {
-    if (immediate) {
-      this.notBefore = 0;
-      this.retry.reset();
-      this.immediate = true;
-    }
+  wake(progress = false): void {
     this.wakes++;
     if (progress) this.progress = true;
     if (this.state === "stopped" || this.paused()) return;
@@ -151,22 +139,19 @@ export class Replication {
       this.woken = true;
       return;
     }
-    this.schedule(Math.max(0, this.notBefore - getTimerTime()));
+    this.schedule();
   }
 
   /** Consumes a tick the remote surface delivered outside the pull loop. */
   tick(tick: RemoteTick): void {
     if (this.state === "stopped") return;
     describe(this.runner.trace, tick, () => this.settle(tick));
-    // A transport that just reconnected has proven the deployment reachable, so a backoff earned
-    // while it was unreachable no longer applies.
-    if (tick.reconnected) this.wake(true);
+    if (tick.reconnected) this.wake();
   }
 
   /** Stops the loop; resolves once the turn in flight, if any, has settled. */
   stop(): Promise<void> {
     this.state = "stopped";
-    if (this.timer !== undefined) clearTimeout(this.timer);
     if (this.remote.scope.write === this.hookedWrite) this.remote.scope.write = this.scopeWrite;
     for (const stop of this.stops) stop?.();
     this.frame({ status: "closed" });
@@ -223,37 +208,23 @@ export class Replication {
     }
   }
 
-  private schedule(delay: number): void {
-    if (this.state === "stopped" || this.paused()) return;
-    if (this.timer !== undefined) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
-    if (delay <= 0) {
-      if (this.queued) return;
-      this.queued = true;
-      queueMicrotask(() => {
-        this.queued = false;
-        this.run();
-      });
-      return;
-    }
-    this.timer = setTimeout(() => this.run(), delay);
-    this.timer.unref?.();
+  private schedule(): void {
+    if (this.state === "stopped" || this.paused() || this.queued) return;
+    this.queued = true;
+    queueMicrotask(() => {
+      this.queued = false;
+      this.run();
+    });
   }
 
   private run(): void {
     if (this.state !== "idle" || this.paused()) return;
-    if (this.timer !== undefined) {
-      clearTimeout(this.timer);
-      this.timer = undefined;
-    }
     this.state = "pull";
     this.woken = false;
     const progress = this.progress;
     this.progress = false;
     this.attempt += 1;
-    let nextDelay: number | undefined;
+    let again = false;
     const requestedWakes = this.wakes;
     this.wakes = 0;
     let attached = false;
@@ -269,15 +240,11 @@ export class Replication {
       })
       .then((tick) => {
         if (this.stale()) return;
-        this.immediate = false;
         if (this.runner.trace.observed) {
           live.set(tickAttributes(tick));
           tickEvents(tick, live);
         }
         if (this.state !== "stopped") this.settle(tick);
-        const delay = this.woken ? 0 : undefined;
-        this.notBefore = 0;
-        this.retry.reset();
         if (tick.connected === false && progress) this.progress = true;
         // A turn drains a bounded number of uploads, and a replay naming a file waits for its
         // upload: while a turn shrinks the queue, the next one takes up the rest.
@@ -285,11 +252,7 @@ export class Replication {
         const drained = uploads > 0 && uploads < this.uploads;
         this.uploads = uploads > 0 ? uploads : Number.POSITIVE_INFINITY;
         if (uploads > 0) this.progress = true;
-        const next = drained ? 0 : delay;
-        if (tick.connected === undefined && next !== undefined) {
-          live.set({ next_run_at: getTimerTime() + next });
-        }
-        nextDelay = next;
+        again = drained;
       })
       .catch((error: unknown) => {
         if (this.stale()) return;
@@ -302,37 +265,18 @@ export class Replication {
           return;
         }
         if (this.paused()) {
-          this.immediate = false;
-          this.notBefore = 0;
-          this.retry.reset();
           this.frame({ status: "offline" });
           this.runner.trace.close(live, error);
           return;
         }
-        const retryImmediately = this.immediate;
-        this.immediate = false;
-        if (attached) {
-          this.frame(this.failed(error));
-          this.runner.trace.close(live, error);
-          return;
-        }
-        const wait = this.retry.fail();
-        const delay = retryImmediately ? 0 : wait;
-        this.notBefore = getTimerTime() + delay;
-        live.set({ next_run_at: this.notBefore });
         this.frame(this.failed(error));
         this.runner.trace.close(live, error);
-        nextDelay = delay;
+        again = !attached;
       })
       .finally(() => {
         this.runner.trace.close(live);
         if (this.state === "pull") this.state = "idle";
-        if (this.paused()) return;
-        if (this.woken) {
-          this.schedule(Math.max(0, this.notBefore - getTimerTime()));
-        } else if (nextDelay !== undefined) {
-          this.schedule(nextDelay);
-        }
+        if (this.woken || again) this.schedule();
       });
   }
 }

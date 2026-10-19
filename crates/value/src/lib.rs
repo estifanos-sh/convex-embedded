@@ -29,7 +29,7 @@ pub use digest::{Digest, Domain, Hasher, Hex, Keyed};
 pub use entries::Entries;
 pub use entropy::Entropy;
 pub use lax::Lax;
-pub use limits::{Backoff, Limits};
+pub use limits::{Clocks, Limits};
 pub use message::Message;
 pub use minted::Minted;
 pub use object::Object;

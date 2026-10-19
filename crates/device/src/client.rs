@@ -9,7 +9,7 @@ use std::sync::Arc;
 use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload, UploadReply};
 use remote::{
     AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
-    RemoteExit, RemoteScope,
+    RemoteExit, RemoteScope, Wake,
 };
 use storage::EmbeddedStore;
 use value::{Entropy, Time};
@@ -95,6 +95,11 @@ impl Client {
         self.driver.retire()
     }
 
+    /// The earliest instant one of the driver's clocks comes due at.
+    pub(crate) fn wake(&self) -> Option<Wake> {
+        self.driver.wake()
+    }
+
     /// Whether the host's stop has ended the driver, so the core lets it go.
     pub(crate) fn closed(&self) -> bool {
         self.state == State::Stopped
@@ -159,7 +164,6 @@ impl Client {
             },
             CoreInput::Notified { op } => Input::Notified { op },
             CoreInput::Network { online } => Input::Network(online),
-            CoreInput::Retry => Input::Retry,
             CoreInput::Start { .. }
             | CoreInput::Stop { .. }
             | CoreInput::Flush { .. }
@@ -194,8 +198,8 @@ impl Client {
         self.waiting.push_back((self.arrived, input));
     }
 
-    /// Feeds the driver what is waiting in arrival order. A frame the driver has granted no credit
-    /// for waits, and what arrived after it goes first.
+    /// Feeds the driver what is waiting in arrival order, then fires its clocks come due. A frame
+    /// the driver has granted no credit for waits, and what arrived after it goes first.
     pub(crate) fn run(&mut self, now: Time, outbox: &mut Outbox, watches: &mut Watches) {
         loop {
             let frame_first = match (self.frames.front(), self.waiting.front()) {
@@ -216,6 +220,19 @@ impl Client {
             } else {
                 break;
             }
+        }
+        // What is left is a frame of the socket the driver holds, waiting for its credit.
+        let held = self
+            .frames
+            .front()
+            .is_some_and(|(_, socket, _)| self.driver.holds(*socket));
+        self.driver.queued(now, held);
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| self.driver.due(now))) {
+            self.driver
+                .panicked(RemoteExit::panic(payload.as_ref(), None));
+        }
+        for effect in self.driver.effects() {
+            self.release(effect, outbox, watches);
         }
     }
 
@@ -285,8 +302,6 @@ impl Client {
                 },
             },
             Effect::Download { op, url, chunk } => CoreEffect::Download { op, url, chunk },
-            Effect::Backoff => CoreEffect::Backoff,
-            Effect::Synced => CoreEffect::Synced,
             Effect::Notify { op, tick } => {
                 watches.remote(&tick.events, outbox);
                 CoreEffect::Notify {

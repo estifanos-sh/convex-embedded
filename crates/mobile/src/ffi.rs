@@ -7,7 +7,7 @@ use std::{
 use crate::{
     close_handle_with, delete_path_with, export_file, frame,
     host::Answer,
-    open_path_with, post_bytes,
+    network, open_path_with, post_bytes,
     rows::{Mark, Rows, Sink},
     runner::{closed, Settled as Settle},
     transfer_append, transfer_chunk, BridgeError,
@@ -282,6 +282,19 @@ pub unsafe extern "C" fn cem_frame(
         frame(handle, socket, message)
     })
     .unwrap_or(false)
+}
+
+/// Hand the replication client the platform's reachability: the network went up or down. The
+/// platform's network monitor calls it on each change, from any thread.
+///
+/// On failure this writes a UTF-8 error into `error` when it is non-null.
+///
+/// # Safety
+///
+/// A non-null `error` must point to writable `CemBuffer` storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cem_network(handle: u64, online: bool, error: *mut CemBuffer) {
+    ffi_result(error, || network(handle, online));
 }
 
 /// Write the `size` bytes the transfer `op` reads to `path`, answering whether the store held them

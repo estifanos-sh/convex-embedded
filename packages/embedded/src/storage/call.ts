@@ -637,8 +637,7 @@ export type CoreInput =
   | { kind: "uploaded"; op: number; reply?: UploadReply; failure?: string }
   | { kind: "downloaded"; op: number; status?: number; failure?: string }
   | { kind: "notified"; op: number }
-  | { kind: "network"; online: boolean }
-  | { kind: "retry" };
+  | { kind: "network"; online: boolean };
 export type CoreAnswer =
   | { kind: "done" }
   | { kind: "tick"; tick: Tick }
@@ -668,8 +667,6 @@ export type CoreEffect =
   | { kind: "evaluated"; watch: number; run: number; answer: CoreAnswer; reads: ReadReport }
   | { kind: "publish"; watch: number; run: number; at: number }
   | { kind: "fetch"; op: number; request: FetchRequest }
-  | { kind: "backoff" }
-  | { kind: "synced" }
   | { kind: "notify"; op: number; tick: Tick }
   | { kind: "ended"; failure?: string };
 
@@ -2540,10 +2537,6 @@ function writeCoreInput(out: Writer, value: CoreInput): void {
       out.u32(35);
       out.bool(value.online);
       return;
-    case "retry":
-      out.u32(36);
-
-      return;
   }
 }
 function readCoreAnswer(input: Reader): CoreAnswer {
@@ -2633,7 +2626,7 @@ function readCoreAnswer(input: Reader): CoreAnswer {
   }
 }
 function readCoreEffect(input: Reader): CoreEffect {
-  switch (input.tag(17)) {
+  switch (input.tag(15)) {
     case 0: {
       const $call = input.u32();
       const $answer = readCoreAnswer(input);
@@ -2761,14 +2754,6 @@ function readCoreEffect(input: Reader): CoreEffect {
       return result;
     }
     case 13: {
-      const result: Extract<CoreEffect, { kind: "backoff" }> = { kind: "backoff" };
-      return result;
-    }
-    case 14: {
-      const result: Extract<CoreEffect, { kind: "synced" }> = { kind: "synced" };
-      return result;
-    }
-    case 15: {
       const $op = input.u32();
       const $tick = readTick(input);
       const result: Extract<CoreEffect, { kind: "notify" }> = {

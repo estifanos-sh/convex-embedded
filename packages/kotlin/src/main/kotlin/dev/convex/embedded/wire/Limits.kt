@@ -37,8 +37,3 @@ object Limits {
   const val copyRebase: Long = 4096L
   const val copySpan: Long = 16L
 }
-
-object Backoff {
-  const val firstMs: Long = 1000L
-  const val longestMs: Long = 16000L
-}

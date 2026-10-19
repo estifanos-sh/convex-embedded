@@ -15,6 +15,9 @@ object Native {
 
   @JvmStatic external fun frame(handle: Long, socket: Int, message: ByteArray): Boolean
 
+  /** The device's network went up or down; a store already closed ignores it. */
+  @JvmStatic external fun network(handle: Long, online: Boolean)
+
   @JvmStatic external fun exportFile(handle: Long, op: Int, size: Long, path: ByteArray): Boolean
 
   @JvmStatic

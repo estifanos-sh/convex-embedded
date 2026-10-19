@@ -507,7 +507,8 @@ export interface RemoteSurface {
   scope: { write(scope: RemoteScope): Promise<void> };
   /**
    * The host's network went up or down. Up ends every wait on the reconnect clock at once, as
-   * Convex's client reconnects on the browser's `online` event.
+   * Convex's client reconnects on the browser's `online` event; down lets go of the socket and
+   * holds a start until it comes up.
    */
   network(online: boolean): Promise<void>;
   /**
@@ -605,8 +606,6 @@ export interface RemoteTransportIngress {
    * it has ended.
    */
   frame(socket: number, message: string): Promise<boolean>;
-  /** The reconnect clock fired. */
-  retry(): void;
 }
 
 export interface RemoteIdentity {
@@ -749,19 +748,12 @@ export interface RemoteStartOptions {
 
 /**
  * The driver's effects as a host performs them: its socket, numbered by the driver so an event of
- * one it let go is told from its successor's; its transfers; and the reconnect clock.
+ * one it let go is told from its successor's, and its transfers. Its clocks are the core's.
  */
 export interface RemoteTransportHost {
   close(args: { socket: number }): Promise<void>;
   connect(args: { socket: number; url: string; convexClientHeader: string }): Promise<void>;
   send(args: { socket: number; message: string }): Promise<void>;
-  /**
-   * A wait on the reconnect clock began: arm Convex's reconnect backoff, unless it is armed, and
-   * answer `retry` on the ingress when it fires.
-   */
-  backoff(): void;
-  /** Everything that failed has succeeded since the clock last fired: its failures start over. */
-  synced(): void;
   /**
    * POSTs the `size` bytes the POST `op` sends, read a chunk at a time, to `uploadUrl`, answering
    * the response's status and body. The socket's loss never ends it: only its answer does.

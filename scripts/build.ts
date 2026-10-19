@@ -744,6 +744,7 @@ const C_SYMBOLS = [
   "cem_delete_path",
   "cem_call",
   "cem_frame",
+  "cem_network",
   "cem_export_file",
   "cem_transfer_chunk",
   "cem_transfer_append",

@@ -40,10 +40,6 @@ export class CoreRemote {
     this.loop.give({ kind: "closed", socket, reason });
   }
 
-  retry(): void {
-    this.loop.give({ kind: "retry" });
-  }
-
   network(online: boolean): void {
     this.loop.give({ kind: "network", online });
   }

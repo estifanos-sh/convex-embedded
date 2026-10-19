@@ -106,11 +106,12 @@ export class ProcessClient extends EmbeddedClient {
         // an open on that partition would.
         stopPartition = runner.remote?.partition?.subscribe(() => {
           moved = true;
-          loop?.wake(true);
+          loop?.wake();
         });
-        restart = () => loop?.wake(true);
-        // The loop attaches the surface on its first turn: an attach that fails backs off and
-        // retries as a failed pull does, and a tick delivered while attaching is consumed.
+        restart = () => loop?.wake();
+        // The loop attaches the surface on its first turn: an attach that fails is asked again at
+        // once, its start held by the core's reconnect clock, and a tick delivered while
+        // attaching is consumed.
         loop = new Replication(
           remote,
           runner,

@@ -1,5 +1,4 @@
 import { EmbeddedError } from "../lib/error";
-import { Backoff } from "./backoff";
 import type { Incoming, Outgoing, Transfer } from "./transfer";
 import type { RemoteTransportHost, TransferSurface } from "./types";
 
@@ -11,8 +10,6 @@ export interface SocketIngress {
   /** Queues a frame as it is called; resolves once the driver took it, `false` once it ended. */
   frame(socket: number, message: string): Promise<boolean>;
   closed(socket: number, reason: string): void;
-  /** The reconnect clock fired. */
-  retry(): void;
 }
 
 /** One open socket a `Dialer` made. */
@@ -43,10 +40,10 @@ export interface Dialer {
 
 /**
  * The replication driver's transport over a host's sockets (its `Dialer`) and `fetch`, for every
- * host but a worker's (React Native, and a store opened outside one), and its reconnect clock. The
- * driver drives it through the store's host calls. A frame is queued as `frame` is called, so
- * frames, closes and retries reach the ingress in the order they happened. A connect ends when its
- * socket opens or goes, never by how long the handshake takes, as Convex's client waits on its `WebSocket`.
+ * host but a worker's (React Native, and a store opened outside one). The driver drives it through
+ * the store's host calls. A frame is queued as `frame` is called, so frames and closes reach the
+ * ingress in the order they happened. A connect ends when its socket opens or goes, or when the
+ * core's silence clock closes it.
  */
 export class SocketTransport implements RemoteTransportHost {
   private socket?: { id: number; line: Line };
@@ -57,16 +54,13 @@ export class SocketTransport implements RemoteTransportHost {
    * An upload is never aborted: its answer settles its upload whichever client is running then.
    */
   private downloads = new AbortController();
-  private readonly clock: Backoff;
 
   constructor(
     private readonly ingress: SocketIngress,
     private readonly store: TransferSurface,
     private readonly transfer: Transfer,
     private readonly dialer: Dialer,
-  ) {
-    this.clock = new Backoff(() => this.ingress.retry());
-  }
+  ) {}
 
   async connect({
     socket,
@@ -132,17 +126,8 @@ export class SocketTransport implements RemoteTransportHost {
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
   }
 
-  backoff(): void {
-    this.clock.arm();
-  }
-
-  synced(): void {
-    this.clock.synced();
-  }
-
-  /** The client stopped: its socket and its clock go with it. */
+  /** The client stopped: its socket goes with it. */
   stop(): void {
-    this.clock.stop();
     this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
   }
 

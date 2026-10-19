@@ -59,7 +59,7 @@ class MobileConvexClient(
         }
         if (deployment != null) {
             monitor = NetworkMonitor(EmbeddedContext.application) { online ->
-                opened.scope.launch { opened.sockets.network(online) }
+                opened.scope.launch { opened.give(CoreInput.Network(online)) }
             }.also { it.start() }
         }
         return opened

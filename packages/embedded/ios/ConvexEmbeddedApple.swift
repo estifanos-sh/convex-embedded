@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Network
 import UniformTypeIdentifiers
 import ConvexEmbeddedMobile
 
@@ -75,6 +76,7 @@ public final class ConvexEmbeddedApple: NSObject {
     lock.lock()
     stores[handle] = store
     lock.unlock()
+    store.watch()
   }
 
   @objc public func closing(_ handle: UInt64) {
@@ -258,10 +260,24 @@ final class Store {
   let files: Files
   let transfers = Transfers()
   let sockets = Sockets()
+  private let reachability = NWPathMonitor()
 
   init(handle: UInt64, files: Files) {
     self.handle = handle
     self.files = files
+  }
+
+  /// Hands the replication client the device's reachability until `release`: while the path is
+  /// down its core lets go of the socket and holds its reconnect clock. A store already closed
+  /// ignores a change.
+  func watch() {
+    reachability.pathUpdateHandler = { [weak self] path in
+      guard let self, let handle = try? self.openHandle() else { return }
+      var error = CemBuffer(ptr: nil, len: 0, capacity: 0)
+      cem_network(handle, path.status == .satisfied, &error)
+      cem_buffer_free(error)
+    }
+    reachability.start(queue: DispatchQueue(label: "dev.convex.embedded.reachability"))
   }
 
   /// POSTs the `size` bytes the POST `op` sends to `uploadUrl`, read a chunk at a time as
@@ -458,6 +474,7 @@ final class Store {
     handle = nil
     lock.unlock()
     guard current != nil else { return }
+    reachability.cancel()
     transfers.abortDownloads()
     sockets.closeAll()
     files.clear()

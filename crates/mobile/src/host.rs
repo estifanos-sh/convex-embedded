@@ -164,6 +164,10 @@ impl StoreHost {
         .map_err(host_error)?;
         Ok(answer.recv().unwrap_or(false))
     }
+
+    pub(crate) fn network(&self, online: bool) -> BridgeResult<()> {
+        self.send(Event::Network { online }).map_err(host_error)
+    }
 }
 
 impl binding::CorePort for StoreHost {

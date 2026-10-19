@@ -38,10 +38,29 @@ impl Limits {
     pub const COPY_SPAN: usize = 16;
 }
 
-/// Convex's reconnect backoff, declared once (`packages/embedded/src/contract/limits.ts`).
-pub struct Backoff;
+/// Convex's clocks, declared once (`packages/embedded/src/contract/limits.ts`).
+pub struct Clocks;
 
-impl Backoff {
+impl Clocks {
+    pub const CLIENT_MS: u64 = 100;
     pub const FIRST_MS: u64 = 1_000;
     pub const LONGEST_MS: u64 = 16_000;
+    pub const SILENCE_MS: u64 = 60_000;
+    /// The first reconnect wait after a close whose reason starts with the key.
+    pub const CLOSES: &[(&str, u64)] = &[
+        ("InternalServerError", 1_000),
+        ("SubscriptionsWorkerFullError", 3_000),
+        ("TooManyConcurrentRequests", 3_000),
+        ("CommitterFullError", 3_000),
+        ("AwsTooManyRequestsException", 3_000),
+        ("ExecuteFullError", 3_000),
+        ("SystemTimeoutError", 3_000),
+        ("ExpiredInQueue", 3_000),
+        ("VectorIndexesUnavailable", 1_000),
+        ("SearchIndexesUnavailable", 1_000),
+        ("TableSummariesUnavailable", 1_000),
+        ("VectorIndexTooLarge", 3_000),
+        ("SearchIndexTooLarge", 3_000),
+        ("TooManyWritesInTimePeriod", 3_000),
+    ];
 }

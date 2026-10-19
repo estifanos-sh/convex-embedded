@@ -68,6 +68,8 @@ bool cem_frame(uint64_t handle,
                uintptr_t len,
                struct CemBuffer *error);
 
+void cem_network(uint64_t handle, bool online, struct CemBuffer *error);
+
 bool cem_export_file(uint64_t handle,
                      uint32_t op,
                      uint64_t size,

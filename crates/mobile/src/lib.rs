@@ -18,8 +18,9 @@ mod runner;
 
 pub use ffi::{
     cem_bridge_contract_id, cem_buffer_free, cem_call, cem_close, cem_delete_path, cem_export_file,
-    cem_frame, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id, cem_transfer_append,
-    cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened, CemRowSink, CemSettle,
+    cem_frame, cem_network, cem_open_path, cem_rows_walk, cem_storage_binding_contract_id,
+    cem_transfer_append, cem_transfer_chunk, cem_wire_contract_id, CemBuffer, CemOpened,
+    CemRowSink, CemSettle,
 };
 
 use thiserror::Error;
@@ -101,6 +102,10 @@ pub(crate) fn transfer_chunk(
 
 pub(crate) fn frame(handle: u64, socket: u32, message: String) -> BridgeResult<bool> {
     host::read(handle)?.frame(socket, message)
+}
+
+pub(crate) fn network(handle: u64, online: bool) -> BridgeResult<()> {
+    host::read(handle)?.network(online)
 }
 
 pub(crate) fn transfer_append(handle: u64, op: u32, piece: &[u8]) -> BridgeResult<()> {

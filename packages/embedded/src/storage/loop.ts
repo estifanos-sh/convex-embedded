@@ -79,7 +79,7 @@ export class Loop implements Transport {
     try {
       const step = this.client.receive(this.addon.exchange(getTimerTime(), getWallTime(), inputs));
       if (step.busy) this.schedule();
-      else this.arm(step.schedule);
+      else this.arm(step.wake);
     } catch (error) {
       this.client.fail(error);
       this.release();
@@ -87,8 +87,8 @@ export class Loop implements Transport {
   }
 
   /**
-   * The wake at a scheduled job's own time, the host loop's clock (sans-IO §2.6): it posts the
-   * turn that runs the jobs due by then, and each turn answers the next time to wake at.
+   * The host's one timer (sans-IO §2.6), at the monotonic instant the core named, the earliest of
+   * its clocks: it posts the turn that fires what came due, and each idle turn names the next.
    */
   private arm(at: number | undefined): void {
     if (this.wake !== undefined) clearTimeout(this.wake);
@@ -102,7 +102,7 @@ export class Loop implements Transport {
         loop.wake = undefined;
         loop.schedule();
       },
-      Math.min(Math.max(0, Math.ceil(at - getWallTime())), MAX_WAKE_MS),
+      Math.min(Math.max(0, Math.ceil(at - getTimerTime())), MAX_WAKE_MS),
     );
     this.wake.unref?.();
   }

@@ -27,9 +27,13 @@ type Request = {
   [Kind in Asked["kind"]]: Omit<Extract<Asked, { kind: Kind }>, "call">;
 }[Asked["kind"]];
 
+/**
+ * What a turn left owed: more work now, or, once idle, the monotonic instant (`getTimerTime`) the
+ * core asks its host's one timer to wake it at, the earliest of its clocks.
+ */
 export interface Step {
   readonly busy: boolean;
-  readonly schedule?: number;
+  readonly wake?: number;
 }
 
 interface Ending {
@@ -112,10 +116,7 @@ export class Performer {
     if (this.state.kind === "open") this.inputs.give(input);
   }
 
-  /**
-   * Performs the effects a turn released and answers what it left owed: more work now, or, once
-   * idle, the wall-clock instant in milliseconds of the next scheduled job.
-   */
+  /** Performs the effects a turn released and answers what it left owed. */
   receive(reply: Uint8Array): Step {
     if (this.state.kind === "closed") return { busy: false };
     const effects: CoreEffect[] = [];
@@ -123,9 +124,9 @@ export class Performer {
     try {
       step = Reader.reply(reply, (input) => {
         const busy = input.bool();
-        const schedule = input.bool() ? input.f64() : undefined;
+        const wake = input.bool() ? input.f64() : undefined;
         while (!input.done) effects.push(readEffect(input));
-        return schedule === undefined ? { busy } : { busy, schedule };
+        return wake === undefined ? { busy } : { busy, wake };
       });
     } catch (error) {
       this.fail(error);
@@ -192,12 +193,6 @@ export class Performer {
         return;
       case "moved":
         this.host.enter(effect.key);
-        return;
-      case "backoff":
-        void this.host.backoff().catch(() => undefined);
-        return;
-      case "synced":
-        void this.host.synced().catch(() => undefined);
         return;
       case "notify":
         this.host.tap(effect.tick);

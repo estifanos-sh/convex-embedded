@@ -1,5 +1,7 @@
 package dev.convex.embedded.rn
 
+import android.net.ConnectivityManager
+import android.net.Network
 import android.webkit.MimeTypeMap
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.modules.blob.BlobModule
@@ -68,7 +70,8 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
   }
 
   fun opened(handle: Long) {
-    stores[handle] = Store(handle, Files.open(context.cacheDir))
+    val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    stores[handle] = Store(handle, Files.open(context.cacheDir), connectivity).also { it.watch() }
   }
 
   fun closing(handle: Long) {
@@ -231,9 +234,21 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     return blobs()
   }
 
-  private class Store(val handle: Long, val files: Files) {
+  private class Store(val handle: Long, val files: Files, private val connectivity: ConnectivityManager) {
     private val downloads: MutableSet<Call> = ConcurrentHashMap.newKeySet()
     val sockets = Sockets()
+
+    /**
+     * The device's reachability, which the replication client follows: while the network is down
+     * its core lets go of the socket and holds its reconnect clock.
+     */
+    private val reachability = object : ConnectivityManager.NetworkCallback() {
+      override fun onAvailable(network: Network) = Native.network(handle, true)
+
+      override fun onLost(network: Network) = Native.network(handle, false)
+    }
+
+    fun watch() = connectivity.registerDefaultNetworkCallback(reachability)
 
     /**
      * Hands the replication driver one frame of `socket`, waiting until it took it on its credit;
@@ -335,6 +350,7 @@ class ConvexEmbeddedPlatform(private val context: ReactContext) {
     }
 
     fun close() {
+      connectivity.unregisterNetworkCallback(reachability)
       abortDownloads()
       sockets.closeAll()
       files.clear()

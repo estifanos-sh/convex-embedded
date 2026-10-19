@@ -372,7 +372,6 @@ sealed interface CoreInput {
   data class Downloaded(val op: Long, val status: Long? = null, val failure: String? = null) : CoreInput
   data class Notified(val op: Long) : CoreInput
   data class Network(val online: Boolean) : CoreInput
-  data object Retry : CoreInput
 }
 
 sealed interface CoreAnswer {
@@ -406,8 +405,6 @@ sealed interface CoreEffect {
   data class Evaluated(val watch: Long, val run: Long, val answer: dev.convex.embedded.wire.CoreAnswer, val reads: dev.convex.embedded.wire.ReadReport) : CoreEffect
   data class Publish(val watch: Long, val run: Long, val at: Long) : CoreEffect
   data class Fetch(val op: Long, val request: dev.convex.embedded.wire.FetchRequest) : CoreEffect
-  data object Backoff : CoreEffect
-  data object Synced : CoreEffect
   data class Notify(val op: Long, val tick: dev.convex.embedded.wire.Tick) : CoreEffect
   data class Ended(val failure: String? = null) : CoreEffect
 }
@@ -2526,14 +2523,11 @@ internal fun writeCoreInput(out: Writer, value: CoreInput) {
       out.u32(35L)
       out.bool(value.online)
     }
-    is CoreInput.Retry -> {
-      out.u32(36L)
-    }
   }
 }
 
 internal fun readCoreInput(input: Reader): CoreInput {
-  return when (input.tag(37)) {
+  return when (input.tag(36)) {
     0 -> {
       val f_call = input.u32()
       val f_options = readRemoteOptions(input)
@@ -2708,12 +2702,9 @@ internal fun readCoreInput(input: Reader): CoreInput {
       val f_op = input.u32()
       CoreInput.Notified(op = f_op)
     }
-    35 -> {
+    else -> {
       val f_online = input.bool()
       CoreInput.Network(online = f_online)
-    }
-    else -> {
-      CoreInput.Retry
     }
   }
 }
@@ -2909,26 +2900,20 @@ internal fun writeCoreEffect(out: Writer, value: CoreEffect) {
       out.u32(value.op)
       writeFetchRequest(out, value.request)
     }
-    is CoreEffect.Backoff -> {
-      out.u32(13L)
-    }
-    is CoreEffect.Synced -> {
-      out.u32(14L)
-    }
     is CoreEffect.Notify -> {
-      out.u32(15L)
+      out.u32(13L)
       out.u32(value.op)
       writeTick(out, value.tick)
     }
     is CoreEffect.Ended -> {
-      out.u32(16L)
+      out.u32(14L)
       out.option(value.failure) { o0 -> out.str(o0) }
     }
   }
 }
 
 internal fun readCoreEffect(input: Reader): CoreEffect {
-  return when (input.tag(17)) {
+  return when (input.tag(15)) {
     0 -> {
       val f_call = input.u32()
       val f_answer = readCoreAnswer(input)
@@ -2997,12 +2982,6 @@ internal fun readCoreEffect(input: Reader): CoreEffect {
       CoreEffect.Fetch(op = f_op, request = f_request)
     }
     13 -> {
-      CoreEffect.Backoff
-    }
-    14 -> {
-      CoreEffect.Synced
-    }
-    15 -> {
       val f_op = input.u32()
       val f_tick = readTick(input)
       CoreEffect.Notify(op = f_op, tick = f_tick)

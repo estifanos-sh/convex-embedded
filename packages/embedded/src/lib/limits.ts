@@ -33,9 +33,3 @@ export const LIMITS = {
   copyRebase: 4096,
   copySpan: 16,
 } as const;
-
-/** Convex's reconnect backoff, declared once (`src/contract/limits.ts`). */
-export const BACKOFF = {
-  firstMs: 1000,
-  longestMs: 16000,
-} as const;

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use storage::{EmbeddedStore, UploadClaim};
 
+use super::clock::{Close, Reconnect};
 use super::uploads::Posted;
 use crate::sync::{QueryResults, SessionRequestSeqNumber, SubscriberId};
 use crate::upload::RemoteUploadReply;
@@ -116,9 +117,37 @@ pub struct Operations {
     posts: Arc<[UploadClaim]>,
     /// Completions dropped because their context was gone or they answered nothing issued.
     pub(crate) stale: usize,
+    /// The reconnect clock, which outlives the client that armed it.
+    pub(crate) reconnect: Reconnect,
 }
 
 impl Operations {
+    /// The host's network went up or down while no client runs; up ends a wait for it at once.
+    pub fn network(&mut self, online: bool) {
+        self.reconnect.network(online);
+        if online {
+            self.reconnect.fired();
+        }
+    }
+
+    /// Whether a client may start now: the network is up and no reconnect backoff a failure armed
+    /// is still running, so a client started again after a failure waits its turn as a reconnect
+    /// does. The backoff whose instant came fires.
+    pub fn startable(&mut self, now: value::Time) -> bool {
+        self.reconnect.online() && (!self.reconnect.armed() || self.reconnect.due(now))
+    }
+
+    /// A client's start failed: the next waits for the reconnect backoff.
+    pub fn refused(&mut self, now: value::Time, entropy: &mut value::Entropy) {
+        self.reconnect.arm(now, Close::Unknown, entropy);
+    }
+
+    /// The monotonic instant a start held for the reconnect backoff may go at.
+    #[must_use]
+    pub const fn resumes(&self) -> Option<f64> {
+        self.reconnect.at()
+    }
+
     pub fn discard(&mut self) {
         self.stale = self.stale.saturating_add(1);
     }

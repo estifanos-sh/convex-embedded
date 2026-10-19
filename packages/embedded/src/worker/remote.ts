@@ -3,8 +3,6 @@ import { gather, type Incoming, type Outgoing, type Transfer } from "../storage/
 import type { Dialer, Line } from "../storage/socket";
 import type { Standing } from "../runtime/runner";
 import type { EmbeddedReplicationConnectionState } from "../runtime/connection";
-import { Retry } from "../lib/retry";
-import { Backoff } from "../storage/backoff";
 import { connectionError } from "../runtime/connection";
 import {
   consumeRemoteTick,
@@ -22,7 +20,6 @@ import type {
   RemoteTransportHost,
   RemoteTransportIngress,
 } from "../storage/types";
-import { getWallTime } from "../lib/time";
 import { type RemoteInit, type WorkerFrame, type WorkerResponse } from "./protocol";
 import type { Performers, Worker } from "./runtime";
 
@@ -30,27 +27,18 @@ import type { Performers, Worker } from "./runtime";
 const ACTOR_ENDED = "the replication actor ended";
 
 /**
- * How long a socket may go without a frame before it is closed and the actor reconnects. A
- * half-open socket raises no event; the deployment pings an idle one every 15 s, and this is
- * Convex's client's own threshold (`WebSocketManager.serverInactivityThreshold`).
- */
-const SILENCE_MS = 60_000;
-
-/**
  * The one socket lifecycle. `idle` holds no socket; `connect` holds one that has not opened and
- * the rejection of the connect awaiting it; `open` holds a live one. `invalidated` is an offline
- * event no socket has answered yet, still holding the open socket it found. A socket that opens
- * proves the network, so it clears the offline event, as the `online` event does: browsers report
- * `offline` while a connection still works, and nothing but an event decides which was right.
- * Every socket event checks that its socket is still the one held, so a superseded or discarded
- * socket cannot speak for the remote. `networkOnline` stays outside because a device property
- * outlives any one connection.
+ * the rejection of the connect awaiting it; `open` holds a live one. Every socket event checks
+ * that its socket is still the one held, so a superseded or discarded socket cannot speak for the
+ * remote. The core decides when a socket goes: on the network going down, and when it has been
+ * silent too long. A socket that opens proves the network, as the `online` event does, since
+ * browsers report `offline` while a connection still works; `networkOnline` stays outside
+ * because a device property outlives any one connection.
  */
 export type RemoteSocketState =
   | { kind: "idle" }
   | { kind: "connect"; id: number; socket: Line; reject: (error: Error) => void }
-  | { kind: "open"; id: number; socket: Line }
-  | { kind: "invalidated"; id?: number; socket?: Line };
+  | { kind: "open"; id: number; socket: Line };
 
 const RANKS: Readonly<Record<Standing, number>> = { standby: 0, held: 1, fresh: 2 };
 
@@ -67,18 +55,18 @@ type RemoteStatus =
   | "closed";
 
 interface RemoteEventDetail {
-  attempt?: number;
   error?: unknown;
   generation?: number;
-  nextRunIn?: number;
   tick?: RemoteTick;
 }
 
 /**
- * The worker's side of hosted replication: one socket, one start/backoff schedule, one pull
- * loop, one event generation, and the one derivation of the replication status it reports. The
- * actor reaches the socket through `transport`; every tick, whether the actor observed it or the
- * loop pulled it, lands here first and is described from this state alone.
+ * The worker's side of hosted replication: one socket, one pull loop, one event generation, and
+ * the one derivation of the replication status it reports. A start that failed, or a client that
+ * ended, is started again at once: the core holds the start while the network is down and until
+ * its reconnect clock lets it. The actor reaches the socket through `transport`; every tick,
+ * whether the actor observed it or the loop pulled it, lands here first and is described from this
+ * state alone.
  */
 export class WorkerRemote {
   ready?: Promise<void>;
@@ -107,19 +95,14 @@ export class WorkerRemote {
   private key?: string;
   private localStop?: () => void;
   private partitionStop?: () => void;
-  /** The driver's reconnect clock, which a `retry` on its ingress answers. */
-  private readonly clock = new Backoff(() => this.ingress?.retry());
-  /** Closes the held socket once it has been silent for `SILENCE_MS`. */
-  private silence?: ReturnType<typeof setTimeout>;
   /**
    * Aborts the downloads in flight when the socket goes: a transfer ends by its answer or that
    * event, never by how long it takes, so a large file on a slow link still lands. An upload is
    * never aborted: its answer settles its upload whichever client is running then.
    */
   private downloads = new AbortController();
-  private startImmediate = false;
-  private starts = new Retry();
-  private startTimer?: ReturnType<typeof setTimeout>;
+  /** Starts that failed in a row, which the status reads. */
+  private failed = 0;
   /** The core's number for the token provider of the page the session takes its tokens from. */
   private provider = 0;
 
@@ -134,14 +117,9 @@ export class WorkerRemote {
     this.transfer = transfer;
   }
 
-  /** Whether a start is scheduled, running, or looping. */
+  /** Whether a start is running, or looping. */
   get active(): boolean {
-    return (
-      this.key !== undefined ||
-      this.ready !== undefined ||
-      this.startTimer !== undefined ||
-      this.control !== undefined
-    );
+    return this.key !== undefined || this.ready !== undefined || this.control !== undefined;
   }
 
   /** Adopts `init` as the configuration; `false` when a different one is already adopted. */
@@ -186,35 +164,29 @@ export class WorkerRemote {
       this.emit(this.networkOnline === false ? "offline" : "starting", {
         generation: eventGeneration,
       });
-      const span = host.trace.open("remote.attach", { attempt: this.starts.failures });
+      const span = host.trace.open("remote.attach", { attempt: this.failed });
       try {
         await this.start(attached.init, eventGeneration);
         host.trace.close(span);
         if (this.stale(eventGeneration)) return;
-        this.starts.reset();
+        this.failed = 0;
         this.emit("started", { generation: eventGeneration });
       } catch (error) {
         host.trace.close(span, error);
         if (this.stale(eventGeneration)) return;
-        this.clock.stop();
         await this.closeResident();
-        this.clock.stop();
         if (this.stale(eventGeneration)) return;
         if (ready !== undefined && this.ready === ready) this.ready = undefined;
+        this.failed += 1;
         const terminal = remoteDeploymentMismatch(error) || storeReopen(error);
-        const nextRunIn = terminal || this.networkOnline === false ? undefined : this.schedule();
         const status = terminal
           ? "error"
           : this.networkOnline === false
             ? "offline"
-            : this.retryStatus(nextRunIn);
-        this.emit(status, {
-          attempt: this.starts.failures,
-          error,
-          generation: eventGeneration,
-          nextRunIn,
-        });
+            : this.retryStatus();
+        this.emit(status, { error, generation: eventGeneration });
         if (storeReopen(error)) host.reopen?.(error);
+        if (!terminal && !host.closed) void this.ensure(attached.init, attached.post);
       }
     })();
     ready.catch(() => undefined);
@@ -300,7 +272,7 @@ export class WorkerRemote {
     if (this.stale(eventGeneration)) return;
     const { remoteEnded } = host.store.binding;
     // A client that ends on its own fails every call to it from here on: a fresh one is started
-    // in its place, backing off like a start that failed.
+    // in its place at once, which the core holds until its reconnect clock lets it.
     void remoteEnded.then(
       () => {
         if (this.stale(eventGeneration)) return;
@@ -324,7 +296,7 @@ export class WorkerRemote {
 
   private async restart(error: unknown): Promise<void> {
     this.error(error);
-    const starts = this.starts;
+    const failed = this.failed;
     const attached = this.attached;
     const closing = this.close();
     if (attached !== undefined) {
@@ -334,17 +306,14 @@ export class WorkerRemote {
     await closing;
     if (this.host.closed) return;
     if (this.ready) return;
-    this.starts = starts;
+    this.failed = failed + 1;
     if (remoteDeploymentMismatch(error) || storeReopen(error)) {
       this.emit("error", { error });
       if (storeReopen(error)) this.host.reopen?.(error);
       return;
     }
-    const nextRunIn = this.networkOnline === false ? undefined : this.schedule();
-    this.emit(this.networkOnline === false ? "offline" : this.retryStatus(nextRunIn), {
-      error,
-      nextRunIn,
-    });
+    this.emit(this.networkOnline === false ? "offline" : this.retryStatus(), { error });
+    if (attached !== undefined) void this.ensure(attached.init, attached.post);
   }
 
   private closeResident(): Promise<void> {
@@ -359,47 +328,18 @@ export class WorkerRemote {
 
   // A start that failed once and retries reads as a restart. One that keeps failing has failed
   // twice in a row; then the failure is the state, and its message is what a page shows.
-  private retryStatus(nextRunIn: number | undefined): RemoteStatus {
-    return nextRunIn !== undefined && nextRunIn > 0 && this.starts.failures > 1
-      ? "error"
-      : "starting";
-  }
-
-  /**
-   * Convex's reconnect backoff for a start that failed, kept while the network is up: the `online`
-   * event, or a socket that opens, cuts it short. A started session's waits run on the driver's
-   * reconnect clock (`clock`), and the `online` event ends them through `remote.network`.
-   */
-  private schedule(): number | undefined {
-    const attached = this.attached;
-    if (this.host.closed || this.startTimer !== undefined || attached === undefined) {
-      return undefined;
-    }
-    const wait = this.starts.fail();
-    const immediate = this.startImmediate;
-    this.startImmediate = false;
-    const delayMs = immediate ? 0 : wait;
-    this.startTimer = setTimeout(() => {
-      this.startTimer = undefined;
-      void this.ensure(attached.init, attached.post);
-    }, delayMs);
-    return delayMs;
+  private retryStatus(): RemoteStatus {
+    return this.failed > 1 ? "error" : "starting";
   }
 
   /** Tears the replication down; `closeRemote: false` leaves the store's remote for the caller. */
   async close(closeRemote = true): Promise<void> {
-    if (this.startTimer !== undefined) {
-      clearTimeout(this.startTimer);
-      this.startTimer = undefined;
-    }
     this.stop();
-    this.clock.stop();
     this.eventGeneration += 1;
     this.eventSequence = 0;
-    this.hush();
     const previous = this.socket;
     this.socket = { kind: "idle" };
-    if (previous.kind !== "idle" && previous.socket !== undefined) {
+    if (previous.kind !== "idle") {
       if (previous.kind === "connect")
         previous.reject(
           new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"),
@@ -409,53 +349,32 @@ export class WorkerRemote {
     this.pending = undefined;
     this.ready = undefined;
     this.attached = undefined;
-    this.starts = new Retry();
-    this.startImmediate = false;
+    this.failed = 0;
     this.key = undefined;
     this.pullDiagnostic = undefined;
     if (closeRemote) await this.closeResident();
-    this.clock.stop();
   }
 
+  /**
+   * The device's network hint, which the core follows: down lets go of the socket and holds a
+   * start until up, which ends every wait on the reconnect clock at once.
+   */
   readonly network = {
     write: (online: boolean): void => {
-      const wasOnline = this.networkOnline;
       this.networkOnline = online;
-      this.clock.network(online);
-      if (this.control !== undefined)
-        void this.host.store.remote.network(online).catch(() => undefined);
+      void this.host.store.remote.network(online).catch(() => undefined);
       if (!online) {
-        const previous = this.socket;
-        if (previous.kind === "idle") this.socket = { kind: "invalidated" };
-        else if (previous.kind === "open")
-          this.socket = { kind: "invalidated", id: previous.id, socket: previous.socket };
-        if (wasOnline !== false && this.control !== undefined) this.disconnect("offline");
-        if (this.startTimer !== undefined) {
-          clearTimeout(this.startTimer);
-          this.startTimer = undefined;
-        }
         this.emit("offline");
         return;
       }
       this.emit("starting");
-      // The loop waits for the session's reconnect, which wakes it: a pull before then finds no
-      // socket.
-      if (this.control === undefined) {
-        this.starts.reset();
-        if (this.startTimer !== undefined) {
-          clearTimeout(this.startTimer);
-          this.startTimer = undefined;
-        }
-        if (this.ready) this.startImmediate = true;
-        else if (this.attached) void this.ensure(this.attached.init, this.attached.post);
-      }
+      if (this.control === undefined && this.ready === undefined && this.attached)
+        void this.ensure(this.attached.init, this.attached.post);
     },
   };
 
   /** The socket as the driver drives it; every verb lands on the one socket state held here. */
   readonly transport: RemoteTransportHost = {
-    backoff: (): void => this.clock.arm(),
-    synced: (): void => this.clock.synced(),
     close: async ({ socket }): Promise<void> => {
       if (this.current !== socket) return;
       this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
@@ -474,13 +393,6 @@ export class WorkerRemote {
   /** The driver's number for the socket held, if one is. */
   private get current(): number | undefined {
     return this.socket.kind === "idle" ? undefined : this.socket.id;
-  }
-
-  /** Lets go of the held socket and tells the driver it closed, for `reason`. */
-  private disconnect(reason: string): void {
-    const id = this.current;
-    this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket closed during connect"));
-    if (id !== undefined) this.closed(id, reason);
   }
 
   /**
@@ -518,7 +430,6 @@ export class WorkerRemote {
             this.networkOnline = true;
             this.socket = { kind: "open", id, socket };
             this.emit("connected");
-            this.listen(socket);
             settle();
           },
           gone: (reason) => {
@@ -528,7 +439,6 @@ export class WorkerRemote {
           },
           message: async (text) => {
             if (socket === undefined || !live()) return;
-            this.listen(socket);
             const taken = this.ingress?.frame(id, text);
             if (taken === undefined) return ended();
             if (!(await taken) && live()) ended();
@@ -536,7 +446,6 @@ export class WorkerRemote {
         },
       );
       this.socket = { kind: "connect", id, socket, reject: settle };
-      this.listen(socket);
     });
   }
 
@@ -544,10 +453,9 @@ export class WorkerRemote {
   private gone(socket: Line, error: Error): void {
     const previous = this.socket;
     if (previous.kind === "idle" || previous.socket !== socket) return;
-    this.hush();
     this.downloads.abort(error);
     this.downloads = new AbortController();
-    this.socket = previous.kind === "invalidated" ? { kind: "invalidated" } : { kind: "idle" };
+    this.socket = { kind: "idle" };
     if (previous.kind === "connect") previous.reject(error);
     if (previous.kind === "open") this.emit("offline");
   }
@@ -555,33 +463,13 @@ export class WorkerRemote {
   // Lets go of the held socket, if any, settling a connect still awaiting it with `error`.
   private drop(error: Error, code?: number, reason?: string): void {
     const previous = this.socket;
-    if (previous.kind === "idle" || previous.socket === undefined) return;
+    if (previous.kind === "idle") return;
     this.gone(previous.socket, error);
     this.discard(previous.socket, code, reason);
   }
 
   private closed(id: number, reason: string): void {
     this.ingress?.closed(id, reason);
-  }
-
-  /**
-   * Arms the silence timer for `socket` again, as Convex's client does on a connect, an open and
-   * every frame.
-   */
-  private listen(socket: Line): void {
-    clearTimeout(this.silence);
-    this.silence = setTimeout(() => {
-      this.silence = undefined;
-      const held = this.socket;
-      if (held.kind === "idle" || held.socket !== socket || held.id === undefined) return;
-      this.drop(new EmbeddedError("EMBEDDED_REPLICATION", "websocket silent"));
-      this.closed(held.id, "InactiveServer");
-    }, SILENCE_MS);
-  }
-
-  private hush(): void {
-    clearTimeout(this.silence);
-    this.silence = undefined;
   }
 
   /** Lets go of `socket`: none of its events reaches this remote again. */
@@ -631,16 +519,6 @@ export class WorkerRemote {
     };
     this.frame = frame;
     host.page?.frame(frame);
-    const tick = detail.tick;
-    if (tick === undefined) {
-      if (detail.nextRunIn === undefined) return;
-      const retry = host.trace.open("remote.retry", {
-        attempt: detail.attempt ?? 0,
-        next_run_at: getWallTime() + detail.nextRunIn,
-      });
-      host.trace.close(retry, detail.error);
-      return;
-    }
   }
 
   // The one derivation of the replication state the page reports, from the loop's lifecycle facts
@@ -744,9 +622,9 @@ export class WorkerRemote {
   }
 
   /** Schedules a pull on the running loop; nothing while the loop is gone or the device offline. */
-  wake(immediate = false): void {
+  wake(): void {
     if (this.control === undefined || this.networkOnline === false) return;
-    this.control.wake(immediate);
+    this.control.wake();
   }
 
   loop(eventGeneration: number = this.eventGeneration): void {
@@ -790,11 +668,6 @@ export class WorkerRemote {
       this.pending = undefined;
       this.emit(this.status(), { generation: eventGeneration });
     });
-    if (this.socket.kind === "invalidated") {
-      this.disconnect("offline");
-      this.socket = { kind: "idle" };
-      this.wake(this.networkOnline !== false);
-    }
   }
 
   stop(): void {

@@ -689,7 +689,6 @@ export const BINDING_DECLARATION = {
         downloaded: { op: "u32", status: "u32?", failure: "str?" },
         notified: { op: "u32" },
         network: { online: "bool" },
-        retry: {},
       },
     },
     CoreAnswer: {
@@ -743,10 +742,6 @@ export const BINDING_DECLARATION = {
         publish: { watch: "u32", run: "u32", at: "i64" },
         // An action awaits the host's fetch; its answer is \`fetched\` of \`op\`.
         fetch: { op: "u32", request: "FetchRequest" },
-        // A wait on the reconnect clock began: arm it, unless it is armed; it fires as \`retry\`.
-        backoff: {},
-        // Everything that failed has succeeded since the clock last fired: its failures start over.
-        synced: {},
         // What the replication client's turns did since the host's last \`notified\`.
         notify: { op: "u32", tick: "Tick" },
         // The replication client ended: closed, or by the failure it names.

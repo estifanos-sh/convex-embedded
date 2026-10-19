@@ -1,4 +1,4 @@
-// The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `LIMITS_`, `BACKOFF_` and
+// The contract declarations (`WIRE_`, `BINDING_`, `PUSH_`, `LIMITS_`, `CLOCKS_` and
 // `DIGEST_DECLARATION`) as one JSON value. The surface's `validators` are not declared: each is the digest of what an
 // endpoint defined from the package's source exports as its argument or return validator.
 import { execFileSync } from "node:child_process";
@@ -70,7 +70,7 @@ export class Declaration {
         binding: await load("BINDING_DECLARATION", "./binding.ts"),
         push: await load("PUSH_DECLARATION", "./push.ts"),
         limits: await load("LIMITS_DECLARATION", "./limits.ts"),
-        backoff: await load("BACKOFF_DECLARATION", "./limits.ts"),
+        clocks: await load("CLOCKS_DECLARATION", "./limits.ts"),
         digest: await load("DIGEST_DECLARATION", "./digest.ts"),
       }),
     );
@@ -95,9 +95,12 @@ export class Declaration {
         Object.entries(data.limits).every(
           ([name, value]) => /^[a-z][A-Za-z]*$/.test(name) && bound(value),
         ) &&
-        bound(data.backoff.firstMs) &&
-        bound(data.backoff.longestMs) &&
-        data.backoff.firstMs <= data.backoff.longestMs &&
+        [data.clocks.clientMs, data.clocks.firstMs, data.clocks.longestMs, data.clocks.silenceMs]
+          .concat(Object.values(data.clocks.closes))
+          .every(bound) &&
+        Object.values(data.clocks.closes)
+          .concat([data.clocks.clientMs, data.clocks.firstMs])
+          .every((first) => Number(first) <= Number(data.clocks.longestMs)) &&
         Digests.decode(data.digest) !== undefined &&
         Binding.decode(data.binding) !== undefined &&
         Object.keys(RECORDS).every((name) => codec(data[name]) !== undefined);

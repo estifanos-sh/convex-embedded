@@ -5,6 +5,7 @@ use storage::{CURRENT_WIRE_CONTRACT_ID, WIRE_ENDPOINT_PULL};
 use uuid::Uuid;
 
 use super::{
+    clock::{Close, Silence},
     ops::{Host, OpId, Operations, Waiter},
     server_ts_ms, Effect,
 };
@@ -100,7 +101,7 @@ fn parse_deployment(answer: &Value) -> RemoteResult<Value> {
 pub(crate) enum Down {
     /// Nothing has asked for the deployment yet: the first need connects.
     Idle,
-    /// A connect, a socket or a token failed: the host's reconnect clock (`Input::Retry`) or the
+    /// A connect, a socket or a token failed: the reconnect clock (`clock::Reconnect`) or the
     /// network coming up ends it.
     Retrying,
     /// The host reports the network down: its coming up ends it.
@@ -160,9 +161,10 @@ pub(crate) struct Session {
     /// identical to the token just refused ends the provider as Convex's `isNewAuth` does.
     auth_stale: bool,
     auth_refused: bool,
-    /// Whether the host last reported its network up.
-    network: bool,
     connection_count: u32,
+    /// How the last connection ended, which the reconnect backoff's first wait follows.
+    pub close: Close,
+    pub silence: Silence,
     pub last_close_reason: String,
     /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
     /// from those results is authoritative as of this instant, which is what orders its rows
@@ -193,8 +195,9 @@ impl Session {
             auth_rejections: 0,
             auth_stale: false,
             auth_refused: false,
-            network: true,
             connection_count: 0,
+            close: Close::Unknown,
+            silence: Silence::Off,
             last_close_reason: "InitialConnect".to_owned(),
             results_ts: None,
         }
@@ -228,7 +231,7 @@ impl Session {
         matches!(self.link, Link::Open { .. })
     }
 
-    /// Whether the link waits on the host's reconnect clock.
+    /// Whether the link waits on the reconnect clock.
     pub(crate) const fn retrying(&self) -> bool {
         matches!(self.link, Link::Down(Down::Retrying))
     }
@@ -278,6 +281,7 @@ impl Session {
             header: self.config.convex_client_header.as_ref().to_owned(),
         });
         self.link = Link::Connecting { socket };
+        self.silence.heard(socket, self.clock);
         Ok(())
     }
 
@@ -305,24 +309,31 @@ impl Session {
                 self.token = Some(token);
                 self.connect()?;
             }
-            Err(error) => self.down(format!("no token to resume the session: {error}")),
+            Err(error) => self.down(
+                format!("no token to resume the session: {error}"),
+                Close::Unknown,
+            ),
         }
         Ok(())
     }
 
     /// The host answered the connect of `socket`: open, the session's identity, its query set and
     /// every unanswered mutation go first on the new socket, since the deployment holds none of it
-    /// there. Whether it opened, or nothing for a socket the session no longer holds.
+    /// there. Whether it opened, or nothing for a socket the session no longer holds. A socket that
+    /// opens proves the network up, whatever the host last reported.
     pub(crate) fn connected(&mut self, socket: OpId, result: Result<(), String>) -> Option<bool> {
         if self.link != (Link::Connecting { socket }) {
             self.ops.stale = self.ops.stale.saturating_add(1);
             return None;
         }
         if let Err(error) = result {
-            self.down(error);
+            let close = Close::reported(&error);
+            self.down(error, close);
             return Some(false);
         }
         self.link = Link::Open { socket };
+        self.silence.heard(socket, self.clock);
+        self.ops.reconnect.network(true);
         let connect = ClientMessage::Connect {
             session_id: SessionId::new(Uuid::from_bytes(self.entropy.uuid())),
             connection_count: self.connection_count,
@@ -348,7 +359,8 @@ impl Session {
     pub(crate) fn closed(&mut self, socket: OpId, reason: String) -> bool {
         match self.link {
             Link::Open { socket: held } | Link::Connecting { socket: held } if held == socket => {
-                self.down(reason);
+                let close = Close::reported(&reason);
+                self.down(reason, close);
                 true
             }
             _ => {
@@ -358,32 +370,42 @@ impl Session {
         }
     }
 
-    /// The session's socket is gone: it waits for the clock, or for the network.
-    fn down(&mut self, reason: String) {
+    /// The session's socket is gone, as `close` says: it waits for the clock, or for the network.
+    fn down(&mut self, reason: String, close: Close) {
         match self.link {
             Link::Open { socket } | Link::Connecting { socket } => self.ops.abandon(socket),
             Link::Token { op } => self.ops.abandon(op),
             Link::Down(_) | Link::Ended => {}
         }
         self.last_close_reason = reason;
+        self.close = close;
+        self.silence.off();
         self.decoder.reset();
-        self.link = Link::Down(if self.network {
+        self.link = Link::Down(if self.ops.reconnect.online() {
             Down::Retrying
         } else {
             Down::Unreachable
         });
     }
 
-    /// Ends the open socket for `reason` and waits to connect again, as Convex's client restarts
-    /// its socket on a protocol failure.
-    fn restart(&mut self, reason: String) {
+    /// Ends the socket for `reason` and waits to connect again, as Convex's client's
+    /// `closeAndReconnect` does on a protocol failure or a silent server.
+    fn restart(&mut self, reason: String, close: Close) {
         if let Link::Open { socket } | Link::Connecting { socket } = self.link {
             self.effects.push(Effect::Close { socket });
         }
-        self.down(reason);
+        self.down(reason, close);
     }
 
-    /// The host's reconnect clock fired: a session waiting for it connects again.
+    /// The socket has been silent for `Clocks::SILENCE_MS` while the session waited on it for a
+    /// frame: it is closed, as Convex's client closes it (`InactiveServer`). Whether it was open.
+    pub(crate) fn silent(&mut self) -> bool {
+        let open = self.open();
+        self.restart("InactiveServer".to_owned(), Close::Client);
+        open
+    }
+
+    /// The reconnect clock fired: a session waiting for it connects again.
     pub(crate) fn retry(&mut self) -> RemoteResult<()> {
         if self.link == Link::Down(Down::Retrying) {
             self.begin()?;
@@ -392,12 +414,16 @@ impl Session {
     }
 
     /// The host's network went up or down. Up ends a wait for it, or for the clock, at once, as
-    /// Convex's client's `tryReconnectImmediately` does on `online`.
+    /// Convex's client's `tryReconnectImmediately` does on `online`; down lets go of the socket,
+    /// and the session waits for the network to come up.
     pub(crate) fn network(&mut self, up: bool) -> RemoteResult<()> {
-        self.network = up;
+        self.ops.reconnect.network(up);
         match (up, self.link) {
             (true, Link::Down(Down::Retrying | Down::Unreachable)) => self.begin()?,
             (false, Link::Down(Down::Retrying)) => self.link = Link::Down(Down::Unreachable),
+            (false, Link::Open { .. } | Link::Connecting { .. }) => {
+                self.restart("offline".to_owned(), Close::Unknown);
+            }
             _ => {}
         }
         Ok(())
@@ -413,6 +439,7 @@ impl Session {
             Link::Token { op } => self.ops.abandon(op),
             Link::Down(_) | Link::Ended => {}
         }
+        self.silence.off();
         self.link = Link::Ended;
     }
 
@@ -440,11 +467,12 @@ impl Session {
             self.ops.stale = self.ops.stale.saturating_add(1);
             return Received::Nothing;
         }
+        self.silence.heard(socket, self.clock);
         let message = match self.decoder.accept(text) {
             Ok(Some(message)) => message,
             Ok(None) => return Received::Nothing,
             Err(error) => {
-                self.restart(format!("TransportReceiveError: {error}"));
+                self.restart(format!("TransportReceiveError: {error}"), Close::Client);
                 tick.connected = Some(false);
                 return Received::Nothing;
             }
@@ -476,7 +504,7 @@ impl Session {
             Ok(None) if transition => Received::Transition,
             Ok(None) => Received::Nothing,
             Err(reason) => {
-                self.restart(reason);
+                self.restart(reason, Close::Client);
                 tick.connected = Some(false);
                 Received::Nothing
             }

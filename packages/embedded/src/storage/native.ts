@@ -331,8 +331,8 @@ export class NativeStore implements StoreBinding {
           await remote.start(this.startOptions(options));
           return;
         }
-        // An open socket and its clock are held from outside the garbage collector, so its
-        // ingress reaches the client weakly.
+        // An open socket is held from outside the garbage collector, so its ingress reaches the
+        // client weakly.
         const held = new WeakRef(remote);
         const socket =
           options.transport === undefined
@@ -341,7 +341,6 @@ export class NativeStore implements StoreBinding {
                   frame: async (socket, message) =>
                     (await held.deref()?.frame(socket, message)) ?? false,
                   closed: (socket, reason) => held.deref()?.closed(socket, reason),
-                  retry: () => held.deref()?.retry(),
                 },
                 this.transfer,
                 this.mover,
@@ -381,7 +380,6 @@ export class NativeStore implements StoreBinding {
     this.remoteIngress = {
       frame: (socket, message) => remote.frame(socket, message),
       closed: (socket, reason) => remote.closed(socket, reason),
-      retry: () => remote.retry(),
     };
   }
 
