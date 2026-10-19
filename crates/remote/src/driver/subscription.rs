@@ -290,7 +290,7 @@ impl PullLane {
                     && !matches!(error, storage::StorageError::CommitIndeterminate(_)) =>
             {
                 let mut tick = RemoteTick::default();
-                tick.diagnostic(RemoteError::from(error).describe());
+                tick.diagnostic(RemoteError::from(error).cause());
                 return Ok((tick, None));
             }
             Err(error) => return Err(error.into()),

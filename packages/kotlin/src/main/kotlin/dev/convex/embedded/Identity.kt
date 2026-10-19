@@ -1,6 +1,8 @@
 package dev.convex.embedded
 
 import dev.convex.embedded.wire.CoreInput
+import dev.convex.embedded.wire.HostFailure
+import dev.convex.embedded.wire.HostFailureKind
 import dev.convex.embedded.wire.Stand
 import kotlinx.coroutines.launch
 
@@ -47,7 +49,7 @@ internal class Identity(private val device: Device) {
         if (!sources.containsKey(provider)) throw StoreFailure("the token provider was replaced")
         CoreInput.Token(op, token = sources[provider]?.token(refresh))
       } catch (error: Exception) {
-        CoreInput.Token(op, failure = error.message ?: error.javaClass.simpleName)
+        CoreInput.Token(op, failure = HostFailure(HostFailureKind.Provider, error.message ?: error.javaClass.simpleName))
       }
       device.give(input)
     }

@@ -384,7 +384,7 @@ export class Rust {
       "                encode(&mut size);\n" +
       "                let mut reply = Reply::sized(&size);\n" +
       "                encode(&mut reply);\n                reply.message()\n            }\n" +
-      "            Err(failure) => Reply::failed(failure).into(),\n        }"
+      "            Err(failure) => Reply::failed(&failure).into(),\n        }"
     );
   }
 
@@ -406,7 +406,7 @@ export class Rust {
         "    Ok(match answered {\n" +
         "        Ok(true) => reply.into(),\n" +
         "        Ok(false) => Reply::none().into(),\n" +
-        "        Err(failure) => Reply::failed(failure).into(),\n    })\n}\n\n"
+        "        Err(failure) => Reply::failed(&failure).into(),\n    })\n}\n\n"
       );
     }
     return `${head}    Ok(${this.reply(operation, `handler.${name}(${names})`)})\n}\n\n`;
@@ -633,7 +633,7 @@ export class Rust {
       this.header +
       (shapes.includes("BTreeMap<") ? "use std::collections::BTreeMap;\n\n" : "") +
       "use crate::FRAME;\n" +
-      "use crate::{Failure, Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
+      "use crate::{Message, Mode, Parts, Reader, Refusal, Reply, Value, Writer};\n\n" +
       `${shapes}\n` +
       `${this.modes()}${this.store(store)}` +
       `${this.readings(reading)}\n${this.corePort(core)}\n${this.helpers(native)}`

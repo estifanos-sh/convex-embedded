@@ -56,7 +56,17 @@ export interface Transport {
 }
 `;
 const IMPORTS =
-  'import { Reader } from "../lib/reader";\nimport { Writer } from "../lib/writer";\n';
+  'import { embeddedFailure } from "../lib/error";\nimport { Reader } from "../lib/reader";\nimport { Writer } from "../lib/writer";\n';
+const REPLY = `
+/** The answer a reply carries, read by \`read\`, or the failure it reports thrown. */
+export function reply<T>(bytes: Uint8Array, read: (input: Reader) => T): T {
+  const input = new Reader(bytes);
+  if (input.tag(2) === 1) throw embeddedFailure(readFailure(input));
+  const value = read(input);
+  input.finish();
+  return value;
+}
+`;
 const VALUES = 'import type { Value as ConvexValue } from "convex/values";\n\n';
 
 /** Whether an option holds a Convex value, whose `null` is present, not absent. */
@@ -328,7 +338,7 @@ export class TypeScript {
     return (
       `async ${this.signature(operation)}: ${this.returns(operation)} {\n` +
       `const out = new Writer();\nrequest${pascal(operation.path)}(${names});\n` +
-      `return Reader.reply(await this.transport.call(${request}), ${read});\n}\n`
+      `return reply(await this.transport.call(${request}), ${read});\n}\n`
     );
   }
 
@@ -394,6 +404,7 @@ export class TypeScript {
       "\n" +
       this.core() +
       this.requests() +
+      REPLY +
       "\n" +
       this.table()
     );

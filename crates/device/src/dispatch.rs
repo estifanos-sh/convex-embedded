@@ -3,14 +3,15 @@
 //! runs here and its answer goes to the host for its subscribers; a scheduled job runs here too.
 
 use binding::{
-    CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, Header, Stand,
+    CallKind, CallRequest, CoreAnswer, CoreEffect, FetchReply, FetchRequest, Header, HostFailure,
+    Stand,
 };
 use script::Kind;
 use value::{Time, Value};
 
 use crate::calls::{Calls, Ready};
 use crate::handlers::{
-    Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
+    marked, Advanced, Call, Context, Done, Handlers, Options, Pins, Push, Ran, Reads, Wait,
 };
 use crate::schedule::Outcome;
 use crate::watches::Lens;
@@ -75,22 +76,19 @@ fn answer_of(done: Done) -> CoreAnswer {
             error,
             data,
         },
-        Done::Failed(message) => CoreAnswer::Failed { message },
+        Done::Failed(message) => CoreAnswer::Failed {
+            failure: marked(&message),
+        },
     }
 }
 
 /// A job's failure as convex-backend's `JsError` spells an uncaught one.
 fn uncaught(done: &Done) -> String {
     match done {
-        Done::Threw(failure) => {
-            let parsed: serde_json::Value =
-                serde_json::from_str(failure).unwrap_or(serde_json::Value::Null);
-            let text = |name: &str| parsed.get(name).and_then(serde_json::Value::as_str);
-            match (text("name"), text("message")) {
-                (Some(name), Some(message)) => format!("Uncaught {name}: {message}"),
-                _ => format!("Uncaught {failure}"),
-            }
-        }
+        Done::Threw(failure) => match &failure.name {
+            Some(name) => format!("Uncaught {name}: {}", failure.message),
+            None => format!("Uncaught Error: {}", failure.message),
+        },
         Done::Failed(message) => format!("Uncaught Error: {message}"),
         Done::Rejected { mutation_id, .. } => {
             format!("Uncaught Error: mutation {mutation_id} was settled without being applied")
@@ -209,14 +207,16 @@ impl Core {
         now: Time,
         op: u32,
         reply: Option<FetchReply>,
-        failure: Option<String>,
+        failure: Option<HostFailure>,
     ) {
         let Some((run, effect)) = self.awaiting.remove(&op) else {
             return;
         };
         let answer = match (reply, failure) {
             (Some(reply), None) => Ok(fetch_reply(reply)),
-            (_, failure) => Err(failure.unwrap_or_else(|| "fetch failed".to_owned()).into()),
+            (_, failure) => Err(failure
+                .map_or_else(|| "fetch failed".to_owned(), |failure| failure.message)
+                .into()),
         };
         let Some(handlers) = self.handlers.as_mut() else {
             return;

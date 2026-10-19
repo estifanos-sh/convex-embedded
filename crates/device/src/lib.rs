@@ -212,7 +212,7 @@ impl Core {
     #[must_use]
     pub fn call(&mut self, now: Time, request: &[u8]) -> Message {
         if matches!(self.phase, Phase::Closing | Phase::Closed) {
-            return Reply::failed(Failure::from(StorageError::Ended)).into();
+            return Reply::failed(&Failure::from(StorageError::Ended)).into();
         }
         self.store.clock().write(now);
         match binding::route(request) {
@@ -226,7 +226,7 @@ impl Core {
                 match self.post(op, index, &mut reply, &mut Reply::head) {
                     Ok(true) => reply.into(),
                     Ok(false) => Reply::none().into(),
-                    Err(error) => Reply::failed(error.into()).into(),
+                    Err(error) => Reply::failed(&error.into()).into(),
                 }
             }
             Ok(CoreCall::TransferAppend { op, piece }) => {
@@ -254,7 +254,7 @@ impl Core {
             .job(&mut |_| reply = binding::answer_reads(&reads, answers, request))
         {
             Ok(()) => reply,
-            Err(error) => Reply::failed(error.into()).into(),
+            Err(error) => Reply::failed(&error.into()).into(),
         }
     }
 
@@ -396,7 +396,7 @@ impl Core {
         let effects = self.outbox.release();
         if effects.is_empty() {
             if let Some(error) = self.failure.take() {
-                return Reply::failed(error);
+                return Reply::failed(&error);
             }
         }
         let mut out = Reply::ok(10 + effects.len());
@@ -679,8 +679,12 @@ impl Core {
             &mut self.watches,
             &self.tally,
         );
-        self.identity
-            .token(provider, op, failure.map_or(Ok(token), Err), &mut stage);
+        self.identity.token(
+            provider,
+            op,
+            failure.map_or(Ok(token), |failure| Err(failure.message)),
+            &mut stage,
+        );
     }
 
     /// Hands the client an input that answers one of its own effects, or keeps what a client that
@@ -904,9 +908,9 @@ fn done(answer: Result<(), Failure>) -> CoreAnswer {
 
 #[cold]
 #[inline(never)]
-fn failed(Failure(message): &Failure) -> CoreAnswer {
+fn failed(failure: &Failure) -> CoreAnswer {
     CoreAnswer::Failed {
-        message: message.clone(),
+        failure: failure.clone(),
     }
 }
 
@@ -919,11 +923,14 @@ fn unseeded() -> StorageError {
 #[cold]
 #[inline(never)]
 fn started() -> Failure {
-    Failure("remote client is already started".to_owned())
+    Failure::coded("EMBEDDED_INVARIANT", "remote client is already started")
 }
 
 #[cold]
 #[inline(never)]
 fn absent() -> CoreAnswer {
-    failed(&Failure("remote client is not started".to_owned()))
+    failed(&Failure::coded(
+        "EMBEDDED_INVARIANT",
+        "remote client is not started",
+    ))
 }

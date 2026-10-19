@@ -16,7 +16,7 @@ impl Answer {
     }
 
     pub(crate) fn closed() -> Vec<u8> {
-        Reply::failed(closed())
+        Reply::failed(&closed())
     }
 }
 

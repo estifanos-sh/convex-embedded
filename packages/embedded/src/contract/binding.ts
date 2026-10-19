@@ -146,7 +146,7 @@ export const BINDING_DECLARATION = {
         counts: { counts: "ReadCounts" },
         standing: { serves: "bool", moves: "u32", identity: "value?" },
         jobs: { jobs: "ScheduledJob[]" },
-        failed: { error: "str" },
+        failed: { failure: "Failure" },
       },
     },
     ColumnDef: { fields: { name: "str", field: "str?" } },
@@ -276,6 +276,23 @@ export const BINDING_DECLARATION = {
     },
     // What one commit changed: the tables it changed wholesale, and the rows it changed.
     WatchChange: { fields: { tables: "str[]", rows: "WatchedDoc[]" } },
+    // A failure the core reports: the lexicon code it carries (an application's own error has
+    // none), the refusal it names, its words, an application error's \`name\`, the
+    // \`ConvexError\` data a handler threw or a rejected write kept (a \`ConvexError\` is data
+    // without a code), and the \`path\` of the deployment's query whose refusal it is.
+    Failure: {
+      fields: {
+        code: "str?",
+        refusal: "str?",
+        message: "str",
+        name: "str?",
+        data: "value?",
+        path: "str?",
+      },
+    },
+    // What a host's effect failed with: the kind of its failure and its words.
+    HostFailureKind: { values: ["network", "refused", "cancelled", "provider"] },
+    HostFailure: { fields: { kind: "HostFailureKind", message: "str" } },
     QueryRefusal: {
       fields: {
         resultCacheKey: "str",
@@ -330,7 +347,7 @@ export const BINDING_DECLARATION = {
         refusal: { refusal: "QueryRefusal" },
         revision: { reroot: "Reroot" },
         settlement: { settlement: "Settlement" },
-        diagnostic: { error: "str" },
+        diagnostic: { cause: "Cause" },
         pushError: { cause: "str" },
       },
     },
@@ -368,7 +385,7 @@ export const BINDING_DECLARATION = {
     UploadReply: { fields: { status: "u32", body: "str" } },
     // What the host hands the core on its thread (\`Core::exchange\`): the replication client's
     // calls, each answered by a \`settle\` effect under its \`call\`; the completions of the effects
-    // it performed, each by the id the effect named, a failure as its message; and the events it
+    // it performed, each by the id the effect named, a failure as its \`HostFailure\`; and the events it
     // observes.
     CallKind: { values: ["query", "mutation", "action"] },
     // A mutation the application may replay under its id, and the worker whose receipt answers it.
@@ -448,7 +465,7 @@ export const BINDING_DECLARATION = {
           data: "DataFile",
         },
         // What the host's fetch answered for the action effect \`op\`.
-        fetched: { op: "u32", reply: "FetchReply?", failure: "str?" },
+        fetched: { op: "u32", reply: "FetchReply?", failure: "HostFailure?" },
         // A token provider the application installs (Convex's \`setAuth\`, or \`clearAuth\` when it
         // has no \`source\`), numbered by the host and replacing \`replaces\`. The core reads its
         // token, admits the identity it names, and reports \`identity\` once. \`hosted\`: a
@@ -474,12 +491,12 @@ export const BINDING_DECLARATION = {
         write: { call: "u32", op: "u32", input: "FileStoreInput" },
         open: { call: "u32", sha256: "str" },
         release: { op: "u32" },
-        connected: { socket: "u32", failure: "str?" },
+        connected: { socket: "u32", failure: "HostFailure?" },
         frame: { socket: "u32", text: "str" },
         closed: { socket: "u32", reason: "str" },
-        token: { op: "u32", token: "str?", failure: "str?" },
-        uploaded: { op: "u32", reply: "UploadReply?", failure: "str?" },
-        downloaded: { op: "u32", status: "u32?", failure: "str?" },
+        token: { op: "u32", token: "str?", failure: "HostFailure?" },
+        uploaded: { op: "u32", reply: "UploadReply?", failure: "HostFailure?" },
+        downloaded: { op: "u32", status: "u32?", failure: "HostFailure?" },
         notified: { op: "u32" },
         network: { online: "bool" },
       },
@@ -495,14 +512,14 @@ export const BINDING_DECLARATION = {
         // failure the store records, or the settlement of a replay that was never applied.
         committed: { at: "i64" },
         returned: { value: "bytes" },
-        threw: { failure: "str" },
+        threw: { failure: "Failure" },
         rejected: { mutationId: "str", error: "str?", data: "value?" },
         // A call that needs one partition found the store in another.
         left: {},
         transfer: { transfer: "Transfer?" },
         written: { file: "FileMetadata" },
         identity: { identity: "RemoteIdentity" },
-        failed: { message: "str" },
+        failed: { failure: "Failure" },
       },
     },
     // What the core asks of its host, in order: an answer to one of its calls, or an effect for a
@@ -540,7 +557,7 @@ export const BINDING_DECLARATION = {
         // What the replication client's turns did since the host's last \`notified\`.
         notify: { op: "u32", tick: "Tick" },
         // The replication client ended: closed, or by the failure it names.
-        ended: { failure: "str?" },
+        ended: { failure: "Failure?" },
       },
     },
   },

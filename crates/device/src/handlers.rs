@@ -38,7 +38,8 @@ use crate::files::Urls;
 
 use self::ids::Ids;
 use self::registry::{canonical, Function, Placement, Registry};
-use self::session::{fault, typed, unsupported, Env, Requested, Session};
+pub(crate) use self::session::marked;
+use self::session::{fault, typed, unmark, unsupported, Env, Requested, Session};
 use self::state::{Finished, Grant, Replay, State};
 pub(crate) use self::tracker::{Paged, ReadSet};
 
@@ -113,15 +114,15 @@ impl Reads {
 /// How a call ended.
 pub(crate) enum Done {
     Returned(Vec<u8>),
-    /// What the handler threw, as the failure the store records and the host decodes.
-    Threw(String),
+    /// What the handler threw.
+    Threw(Failure),
     /// The call was a replay the store settled without applying it.
     Rejected {
         mutation_id: String,
         error: Option<String>,
         data: Option<Value>,
     },
-    /// A refusal in the lexicon's words (`[convex-embedded:CODE] message`).
+    /// A refusal in the lexicon's words, as [`fault`] marks it.
     Failed(String),
 }
 
@@ -223,7 +224,7 @@ fn entries(data: &DataFile) -> Result<Box<dyn pack::Pack>, pack::Error> {
 #[cold]
 #[inline(never)]
 fn definition(message: &str) -> Failure {
-    Failure(fault("EMBEDDED_DEFINITION", message))
+    Failure::coded("EMBEDDED_DEFINITION", message)
 }
 
 /// The state a seeded `Math.random` starts from, as the deployment's `seedEntropy` derives it
@@ -245,59 +246,58 @@ fn prefix(entropy: &mut Entropy) -> u64 {
     ])
 }
 
-/// The failure a handler's throw is, in the shape the store records and the host decodes
-/// (`runtime/failure.ts`).
-fn failure_of(name: &str, message: &str, data: Option<&[u8]>) -> String {
-    let mut out = String::new();
+/// The failure a handler's throw is: an application's `ConvexError` by its data, one of the
+/// device's own by the code its message marks, else the application's plain error by its name.
+fn thrown(name: &str, message: &str, data: Option<&[u8]>) -> Failure {
     if let Some(data) = data.and_then(|data| Value::decode(data).ok()) {
+        return Failure {
+            data: Some(data),
+            ..Failure::plain(message)
+        };
+    }
+    unmark(message).unwrap_or_else(|| Failure {
+        name: Some(if name.is_empty() { "Error" } else { name }.to_owned()),
+        ..Failure::plain(message)
+    })
+}
+
+/// A thrown failure in the shape the store records it, which the deployment's replay reads.
+fn record(failure: &Failure) -> String {
+    let mut out = String::new();
+    if let Some(data) = &failure.data {
         out.push_str("{\"data\":");
-        storage::json::write(&data, &mut out);
+        storage::json::write(data, &mut out);
         out.push_str(",\"kind\":\"convex\"}");
         return out;
     }
-    if let Some(rest) = message.strip_prefix("[convex-embedded:") {
-        if let Some((marked, words)) = rest.split_once("] ") {
-            let code = marked.split(':').next().unwrap_or(marked);
-            out.push_str("{\"code\":");
-            storage::json::write_text(code, &mut out);
-            out.push_str(",\"kind\":\"error\",\"message\":");
-            storage::json::write_text(if marked.contains(':') { words } else { message }, &mut out);
-            out.push_str(",\"name\":\"ConvexEmbeddedError\"");
-            if let Some(refusal) = refusal_of(code, words) {
-                out.push_str(",\"refusal\":");
-                storage::json::write_text(refusal, &mut out);
-            }
-            out.push('}');
-            return out;
-        }
+    out.push('{');
+    if let Some(code) = &failure.code {
+        out.push_str("\"code\":");
+        storage::json::write_text(code, &mut out);
+        out.push(',');
     }
-    out.push_str("{\"kind\":\"error\",\"message\":");
-    storage::json::write_text(message, &mut out);
+    out.push_str("\"kind\":\"error\",\"message\":");
+    storage::json::write_text(&failure.message, &mut out);
     out.push_str(",\"name\":");
-    storage::json::write_text(if name.is_empty() { "Error" } else { name }, &mut out);
+    let name = match (&failure.name, &failure.code) {
+        (Some(name), _) => name,
+        (None, Some(_)) => "ConvexEmbeddedError",
+        (None, None) => "Error",
+    };
+    storage::json::write_text(name, &mut out);
+    if let Some(refusal) = &failure.refusal {
+        out.push_str(",\"refusal\":");
+        storage::json::write_text(refusal, &mut out);
+    }
     out.push('}');
     out
 }
 
-/// The refusal an admission or capability refusal names after its code (`refused <name>: ...`),
-/// which `runtime/failure.ts` checks against the lexicon.
-fn refusal_of<'w>(code: &str, words: &'w str) -> Option<&'w str> {
-    if code != "EMBEDDED_INADMISSIBLE" && code != "EMBEDDED_INVALID_ARGUMENT" {
-        return None;
-    }
-    let named = words.split_once("refused ")?.1;
-    let end = named
-        .find(|c: char| !c.is_alphanumeric() && c != '_')
-        .unwrap_or(named.len());
-    (end > 0).then(|| &named[..end])
-}
-
 fn exceeded(message: &str) -> String {
-    Failure::from(StorageError::Inadmissible(
+    typed(StorageError::Inadmissible(
         Refusal::LimitExceeded,
         message.to_owned(),
     ))
-    .0
 }
 
 fn reads_of(state: &State) -> Reads {
@@ -652,11 +652,10 @@ impl Handlers {
                     MutationStatus::Committed => {
                         Done::Returned(receipt.result.unwrap_or(Value::Null).encode())
                     }
-                    MutationStatus::Failed => Done::Threw(
-                        receipt
-                            .error
-                            .unwrap_or_else(|| format!("mutation failed: {}", receipt.mutation_id)),
-                    ),
+                    MutationStatus::Failed => Done::Threw(receipt.error.map_or_else(
+                        || Failure::plain(format!("mutation failed: {}", receipt.mutation_id)),
+                        |recorded| unrecorded(&recorded),
+                    )),
                     _ => Done::Rejected {
                         mutation_id: receipt.mutation_id,
                         error: receipt.error,
@@ -723,7 +722,7 @@ impl Handlers {
                 message,
                 data,
                 ..
-            }) => Done::Threw(failure_of(&name, &message, data.as_deref())),
+            }) => Done::Threw(thrown(&name, &message, data.as_deref())),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
             None => Done::Failed(fault(
                 "EMBEDDED_INVARIANT",
@@ -799,13 +798,13 @@ impl Handlers {
         let bytes = match finished {
             Some(Finished::Returned(bytes)) => bytes,
             Some(Finished::Threw {
-                name: thrown,
+                name,
                 message,
                 data,
                 ..
             }) => {
-                let failed = failure_of(&thrown, &message, data.as_deref());
-                failure(cx, Some(failed.clone()));
+                let failed = thrown(&name, &message, data.as_deref());
+                failure(cx, Some(record(&failed)));
                 return Ran::done(Done::Threw(failed));
             }
             Some(Finished::Exceeded(message)) => {
@@ -917,23 +916,37 @@ fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {
 
 /// The rejection of a recorded failure (`runtime/failure.ts`), which an action's handler is thrown:
 /// a `ConvexError`'s data travels beside the message.
-fn rejection_of(failure: &str) -> Rejected {
-    let parsed = serde_json::from_str::<serde_json::Value>(failure).ok();
-    if let Some(data) = parsed
-        .as_ref()
-        .filter(|parsed| parsed.get("kind").and_then(serde_json::Value::as_str) == Some("convex"))
-        .and_then(|parsed| parsed.get("data"))
-        .and_then(|data| storage::json::value(&data.to_string()).ok())
-    {
-        return Rejected {
+fn rejection_of(failure: Failure) -> Rejected {
+    match failure.data {
+        Some(data) => Rejected {
             message: "ConvexError".to_owned(),
             data: Some(data.encode()),
+        },
+        None => failure.message.into(),
+    }
+}
+
+/// The failure a store's [`record`] text holds.
+fn unrecorded(recorded: &str) -> Failure {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(recorded) else {
+        return Failure::plain(recorded);
+    };
+    let text = |name: &str| parsed.get(name)?.as_str().map(str::to_owned);
+    if let Some(data) = parsed
+        .get("data")
+        .and_then(|data| storage::json::value(&data.to_string()).ok())
+    {
+        return Failure {
+            data: Some(data),
+            ..Failure::plain("")
         };
     }
-    parsed
-        .and_then(|parsed| parsed.get("message")?.as_str().map(str::to_owned))
-        .unwrap_or_else(|| failure.to_owned())
-        .into()
+    Failure {
+        code: text("code"),
+        refusal: text("refusal"),
+        name: text("name").filter(|_| parsed.get("code").is_none()),
+        ..Failure::plain(text("message").unwrap_or_else(|| recorded.to_owned()))
+    }
 }
 
 /// What an effect the core performed is rejected with, as the handler awaiting it receives it.
@@ -1087,7 +1100,7 @@ impl Handlers {
                 message,
                 data,
                 ..
-            }) => Done::Threw(failure_of(&name, &message, data.as_deref())),
+            }) => Done::Threw(thrown(&name, &message, data.as_deref())),
             Some(Finished::Exceeded(message)) => Done::Failed(exceeded(&message)),
             None => Done::Failed(fault(
                 "EMBEDDED_INVARIANT",
@@ -1318,7 +1331,7 @@ impl Handlers {
         match ran.done {
             Done::Returned(bytes) => Value::decode(&bytes)
                 .map_err(|_| fault("EMBEDDED_INVARIANT", "a call answered no value").into()),
-            Done::Threw(failure) => Err(rejection_of(&failure)),
+            Done::Threw(failure) => Err(rejection_of(failure)),
             Done::Failed(message) => Err(message.into()),
             Done::Rejected { mutation_id, .. } => Err(fault(
                 "EMBEDDED_REJECTED",

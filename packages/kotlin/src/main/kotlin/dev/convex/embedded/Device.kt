@@ -11,6 +11,7 @@ import dev.convex.embedded.wire.Contract
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreEffect
 import dev.convex.embedded.wire.CoreInput
+import dev.convex.embedded.wire.Failure
 import dev.convex.embedded.wire.PushCall
 import dev.convex.embedded.wire.Read
 import dev.convex.embedded.wire.Reply
@@ -33,13 +34,31 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** What the core, or the code around it, refused, as the typed message the core writes. */
-internal class StoreFailure(message: String) : Exception(message)
+/** What the core, or the code around it, refused, as the typed record the core reports. */
+internal class StoreFailure(val failure: Failure) : Exception(failure.message) {
+  constructor(message: String) : this(Failure(message = message))
+
+  companion object {
+    /** The failure of a native call that answered no record: the JSON text of its code, refusal and message. */
+    fun bridge(text: String): StoreFailure {
+      val parsed = try {
+        Json.parseToJsonElement(text) as? JsonObject
+      } catch (_: Exception) {
+        null
+      }
+      val field = { name: String -> (parsed?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content }
+      return StoreFailure(Failure(message = field("message") ?: text, code = field("code"), refusal = field("refusal")))
+    }
+  }
+}
 
 /** The deployment a device replicates with, when it has one. */
 internal class Deployment(val url: String, val clientId: String)
@@ -228,7 +247,7 @@ internal class Device private constructor(
         val answered = answers.remove(effect.call) ?: return
         val answer = effect.answer
         if (answer is CoreAnswer.Failed) {
-          answered.completeExceptionally(StoreFailure(answer.message))
+          answered.completeExceptionally(StoreFailure(answer.failure))
         } else {
           answered.complete(answer)
         }
@@ -323,7 +342,7 @@ internal class Device private constructor(
         Native.bridgeContractId() == Contract.BRIDGE &&
           Native.wireContractId() == Contract.WIRE &&
           Native.storageBindingContractId() == Contract.STORAGE,
-      ) { "[convex-embedded:EMBEDDED_RUNTIME] the native library was not built from this package" }
+      ) { "the native library was not built from this package" }
       val handle = Native.opened(path, path, UNAUTHENTICATED)
       val device = Device(handle, app, deployment)
       try {
@@ -336,6 +355,6 @@ internal class Device private constructor(
     }
 
     private const val UNAUTHENTICATED = "unauthenticated"
-    private const val ENDED = "[convex-embedded:EMBEDDED_STORE_ENDED] the store was closed"
+    private val ENDED = Failure(code = "EMBEDDED_STORE_ENDED", message = "the store was closed")
   }
 }

@@ -200,7 +200,7 @@ impl Uploads {
                 let reserved = match Self::classify(result) {
                     Ok(Answer::Value(reserved)) => Reservation::decode(reserved).map(Some),
                     Ok(Answer::Refused(error)) => {
-                        tick.diagnostic(error.describe());
+                        tick.diagnostic(error.cause());
                         Ok(None)
                     }
                     Err(error) => Err(error),
@@ -389,7 +389,7 @@ impl Uploads {
         if !matches!(error, RemoteError::Protocol(_)) {
             return Err(error);
         }
-        tick.diagnostic(error.describe());
+        tick.diagnostic(error.cause());
         Ok(())
     }
 
@@ -408,7 +408,7 @@ impl Uploads {
     /// transfer, which the next walk moves again.
     fn survive(tick: &mut RemoteTick, error: RemoteError) -> RemoteResult<()> {
         if matches!(error, RemoteError::Protocol(_)) || error.is_transient() {
-            tick.diagnostic(error.describe());
+            tick.diagnostic(error.cause());
             Ok(())
         } else {
             Err(error)

@@ -1,10 +1,9 @@
-import { EmbeddedInvariantError, MutationRejectedError, storageError } from "../lib/error";
+import { EmbeddedInvariantError, embeddedFailure, MutationRejectedError } from "../lib/error";
 import { Reader } from "../lib/reader";
 import type { CoreAnswer } from "../storage/call";
 import { CoreCalls } from "../storage/calls";
 import type { StoreBinding } from "../storage/binding";
 import type { Lease } from "./objects";
-import { Failure } from "./failure";
 import type { Core } from "./core";
 
 /** The path a file URL the core hands a handler names, which the host swaps for a local URL. */
@@ -25,13 +24,13 @@ export class Answers {
       case "returned":
         return Answers.decode(answer.value);
       case "threw":
-        throw Failure.decode(answer.failure);
+        throw embeddedFailure(answer.failure);
       case "rejected":
         throw new MutationRejectedError(answer.mutationId, answer.error, answer.data);
       case "left":
         throw CoreCalls.left();
       case "failed":
-        throw storageError(answer.message);
+        throw embeddedFailure(answer.failure);
       default:
         throw new EmbeddedInvariantError("the core answered another call");
     }

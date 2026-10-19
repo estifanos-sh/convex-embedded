@@ -58,24 +58,26 @@ impl RemoteError {
         }
     }
 
-    /// The single-line form carried on [`crate::TickEvent::Diagnostic`], the pull lane's
-    /// equivalent of [`crate::RemoteMutationCause::describe`].
-    ///
-    /// The `Storage` arm renders the inner [`storage::StorageError`] rather than `self`: this
-    /// type's own `Display` prefixes `storage error: `, which would sit between the registered
-    /// code and the text the device parses.
+    /// The failure as a bounded cause: its registered code, and the message of the inner
+    /// [`storage::StorageError`] for the `Storage` arm, whose own `Display` prefixes
+    /// `storage error: `.
     ///
     /// The message is bounded like a mutation cause. A pull failure is not always driver-authored:
     /// `function_result_error(WIRE_ENDPOINT_PULL, …)` interpolates a hosted `ConvexError`'s message
     /// and data into [`Self::Protocol`], so untrusted application text of any length can reach
     /// this lane exactly as it can reach [`crate::TickEvent::PushError`].
     #[must_use]
-    pub fn describe(&self) -> String {
-        let message = match self {
-            Self::Storage(error) => error.to_string(),
+    pub fn cause(&self) -> crate::RemoteMutationCause {
+        crate::RemoteMutationCause::new(Some(self.code()), &self.message())
+    }
+
+    /// The failure's words: the inner error's for the `Storage` arm.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::Storage(error) => error.message(),
             other => other.to_string(),
-        };
-        format!("{}: {}", self.code(), crate::tick::bounded_cause(&message))
+        }
     }
 }
 

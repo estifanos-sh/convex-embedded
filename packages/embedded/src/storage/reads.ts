@@ -1,4 +1,4 @@
-import { EmbeddedInvariantError, storageError } from "../lib/error";
+import { EmbeddedInvariantError, embeddedFailure } from "../lib/error";
 import type { NativeBinding, Read, ReadAnswer } from "./call";
 
 interface Queued {
@@ -65,7 +65,7 @@ export class StoreReads {
     answer: ReadAnswer | undefined,
     kind: K,
   ): Extract<ReadAnswer, { kind: K }> {
-    if (answer?.kind === "failed") throw storageError(answer.error);
+    if (answer?.kind === "failed") throw embeddedFailure(answer.failure);
     if (StoreReads.has(answer, kind)) return answer;
     throw new EmbeddedInvariantError(`the core answered a ${answer?.kind} for a ${kind} read`);
   }

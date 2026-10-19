@@ -2,6 +2,8 @@ package dev.convex.embedded
 
 import dev.convex.embedded.mobile.Native
 import dev.convex.embedded.wire.CoreInput
+import dev.convex.embedded.wire.HostFailure
+import dev.convex.embedded.wire.HostFailureKind
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -74,7 +76,7 @@ internal class Sockets(private val device: Device) {
         if (opened) {
           device.give(CoreInput.Closed(socket, reason))
         } else {
-          device.give(CoreInput.Connected(socket, failure = reason))
+          device.give(CoreInput.Connected(socket, failure = HostFailure(HostFailureKind.Network, reason)))
         }
       }
     }

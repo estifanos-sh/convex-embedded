@@ -82,6 +82,12 @@ impl RemoteMutationCause {
     }
 }
 
+impl From<String> for RemoteMutationCause {
+    fn from(message: String) -> Self {
+        Self::new(None, &message)
+    }
+}
+
 /// Bound one untrusted single-line failure message before it rides on a tick.
 pub(crate) fn bounded_cause(message: &str) -> String {
     if message.len() <= CAUSE_MESSAGE_MAX {
@@ -164,7 +170,7 @@ pub enum TickEvent {
     /// evicted. Each is reported once and then held without re-attempt until its input changes
     /// (the remote protocol "reports a diagnostic, and does not silently choose or delete
     /// either").
-    Diagnostic(String),
+    Diagnostic(RemoteMutationCause),
     /// A rejected replay's cause, as `code: message`.
     PushError(String),
 }
@@ -243,9 +249,9 @@ impl RemoteTick {
     }
 
     /// A permanent pull failure the turn reports.
-    pub fn diagnostic(&mut self, error: String) {
+    pub fn diagnostic(&mut self, cause: impl Into<RemoteMutationCause>) {
         self.pull_diagnostics += 1;
-        self.events.push(TickEvent::Diagnostic(error));
+        self.events.push(TickEvent::Diagnostic(cause.into()));
     }
 
     pub(crate) fn push_error(&mut self, cause: String) {

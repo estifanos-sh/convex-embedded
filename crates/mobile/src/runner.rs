@@ -191,8 +191,8 @@ impl Runner {
         match event {
             Event::Call { request, answer } => answer.send(match &self.state {
                 State::Open => self.core.call(self.clock.last, &request).join(),
-                State::Failed(failure) => Reply::failed(failure.clone()),
-                State::Stopping(_) | State::Stopped { .. } => Reply::failed(closed()),
+                State::Failed(failure) => Reply::failed(failure),
+                State::Stopping(_) | State::Stopped { .. } => Reply::failed(&closed()),
             }),
             Event::Give { inputs, answer } => match &self.state {
                 State::Failed(failure) => answer.send(Err(failure.clone())),
@@ -363,7 +363,7 @@ impl Runner {
                 answer: waiting,
                 result: match answer {
                     CoreAnswer::Done => Ok(()),
-                    CoreAnswer::Failed { message } => Err(Failure(message)),
+                    CoreAnswer::Failed { failure } => Err(failure),
                     _ => Err(unexpected()),
                 },
             },
@@ -415,26 +415,26 @@ impl Runner {
 #[cold]
 #[inline(never)]
 pub(crate) fn closed() -> Failure {
-    Failure("[convex-embedded:EMBEDDED_STORE_ENDED] the mobile core thread terminated".to_owned())
+    Failure::coded("EMBEDDED_STORE_ENDED", "the mobile core thread terminated")
 }
 
 #[cold]
 #[inline(never)]
 fn panicked() -> Failure {
-    Failure("[convex-embedded:EMBEDDED_INVARIANT] the mobile core thread panicked".to_owned())
+    Failure::coded("EMBEDDED_INVARIANT", "the mobile core thread panicked")
 }
 
 #[cold]
 #[inline(never)]
 fn unexpected() -> Failure {
-    Failure("[convex-embedded:EMBEDDED_INVARIANT] the core answered another call".to_owned())
+    Failure::coded("EMBEDDED_INVARIANT", "the core answered another call")
 }
 
 #[cold]
 #[inline(never)]
 fn duplicate_reader() -> Failure {
-    Failure(
-        "[convex-embedded:EMBEDDED_INVARIANT] a mobile core effect reader is already waiting"
-            .to_owned(),
+    Failure::coded(
+        "EMBEDDED_INVARIANT",
+        "a mobile core effect reader is already waiting",
     )
 }

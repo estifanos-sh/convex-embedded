@@ -6,8 +6,8 @@ import java.nio.ByteOrder
 /** A refusal of bytes that are not the canonical encoding of what they were read as, or of a value Convex refuses. */
 class WireException(message: String) : Exception(message)
 
-/** The failure a core reply reports, as its message. */
-class WireFailure(message: String) : Exception(message)
+/** The failure a core reply reports. */
+class WireFailure(val failure: Failure) : Exception(failure.message)
 
 /** How a call reaches the core: its encoded request, answered by its encoded reply. */
 interface Transport {
@@ -16,9 +16,9 @@ interface Transport {
 
 object Reply {
   /** The answer a reply carries, read by `read`, or the failure it reports thrown. */
-  inline fun <T> read(bytes: ByteArray, read: (Reader) -> T): T {
+  fun <T> read(bytes: ByteArray, read: (Reader) -> T): T {
     val input = Reader(bytes)
-    if (input.tag(2) == 1) throw WireFailure(input.str())
+    if (input.tag(2) == 1) throw WireFailure(readFailure(input))
     val value = read(input)
     input.finish()
     return value

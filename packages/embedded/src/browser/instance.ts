@@ -1,5 +1,5 @@
 import { EmbeddedError, EmbeddedInvariantError, StoreEndedError, errorMessage } from "../lib/error";
-import { Reader } from "../lib/reader";
+import { reply } from "../storage/call";
 import { Writer } from "../lib/writer";
 
 /** A function the module exports: every argument and result is an `i32`. */
@@ -106,9 +106,7 @@ export class WasmInstance {
   }
 
   private ended(): StoreEndedError {
-    return new StoreEndedError(
-      `[convex-embedded:EMBEDDED_STORE_ENDED] the browser store module trapped: ${this.fault}`,
-    );
+    return new StoreEndedError(`the browser store module trapped: ${this.fault}`);
   }
 
   /**
@@ -167,6 +165,6 @@ export class WasmInstance {
   }
 
   text(block: number): string {
-    return Reader.reply(this.take(block) ?? new Uint8Array(), (input) => input.str());
+    return reply(this.take(block) ?? new Uint8Array(), (input) => input.str());
   }
 }

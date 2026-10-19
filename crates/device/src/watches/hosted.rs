@@ -839,7 +839,7 @@ impl Watches {
                 key
             }
             Err(error) => {
-                let message = binding::Failure::from(error).0;
+                let message = binding::Failure::from(error).message;
                 if entry.view.faulted.as_ref() != Some(&message) {
                     self.hosts.faults.push(("remote.scope", message.clone()));
                     entry.view.faulted = Some(message);
@@ -1015,7 +1015,7 @@ impl Watches {
                     entry.view.cover = Cover::Uncovered;
                     self.hosts
                         .faults
-                        .push(("cache.serve", binding::Failure::from(error).0));
+                        .push(("cache.serve", binding::Failure::from(error).message));
                 }
                 Ok(Served::run(false))
             }
@@ -1380,14 +1380,9 @@ fn untouched(reads: &Reads) -> bool {
 fn pending(answer: &binding::CoreAnswer) -> bool {
     const CODE: &str = "EMBEDDED_FIELD_PENDING";
     match answer {
-        binding::CoreAnswer::Threw { failure } => {
-            serde_json::from_str::<serde_json::Value>(failure).is_ok_and(|parsed| {
-                parsed.get("code").and_then(serde_json::Value::as_str) == Some(CODE)
-            })
+        binding::CoreAnswer::Threw { failure } | binding::CoreAnswer::Failed { failure } => {
+            failure.code.as_deref() == Some(CODE)
         }
-        binding::CoreAnswer::Failed { message } => message
-            .strip_prefix("[convex-embedded:")
-            .is_some_and(|rest| rest.starts_with(CODE)),
         _ => false,
     }
 }
@@ -1396,7 +1391,9 @@ fn answer_of(done: Done) -> binding::CoreAnswer {
     match done {
         Done::Returned(value) => binding::CoreAnswer::Returned { value },
         Done::Threw(failure) => binding::CoreAnswer::Threw { failure },
-        Done::Failed(message) => binding::CoreAnswer::Failed { message },
+        Done::Failed(message) => binding::CoreAnswer::Failed {
+            failure: crate::handlers::marked(&message),
+        },
         Done::Rejected {
             mutation_id,
             error,
@@ -1413,34 +1410,31 @@ fn answer_of(done: Done) -> binding::CoreAnswer {
 #[inline(never)]
 fn failed(error: StorageError) -> binding::CoreAnswer {
     binding::CoreAnswer::Failed {
-        message: binding::Failure::from(error).0,
+        failure: binding::Failure::from(error),
     }
 }
 
-/// The failure a query `path` the deployment refused as `refusal` throws, which its host reads as
-/// the deployment typed it: an Embedded code, an application's `ConvexError`, or a replication
-/// failure (`kind: "refused"`).
+/// The failure a query the deployment refused as `refusal` throws, which its host reads as the
+/// deployment typed it: an Embedded code, an application's `ConvexError`, or a replication
+/// failure.
 #[cold]
 #[inline(never)]
 fn refused(path: &str, refusal: &QueryRefusal) -> binding::CoreAnswer {
-    let mut out = String::from("{\"kind\":\"refused\",\"path\":");
-    storage::json::write_text(path, &mut out);
-    out.push_str(",\"message\":");
-    storage::json::write_text(refusal.message.as_deref().unwrap_or(""), &mut out);
-    for (name, text) in [("code", &refusal.code), ("refusal", &refusal.refusal)] {
-        if let Some(text) = text {
-            out.push_str(",\"");
-            out.push_str(name);
-            out.push_str("\":");
-            storage::json::write_text(text, &mut out);
-        }
+    binding::CoreAnswer::Threw {
+        failure: binding::Failure {
+            code: refusal.code.clone().or_else(|| {
+                refusal
+                    .data
+                    .is_none()
+                    .then(|| "EMBEDDED_REPLICATION".to_owned())
+            }),
+            refusal: refusal.refusal.clone(),
+            message: refusal.message.clone().unwrap_or_default(),
+            name: None,
+            data: refusal.data.clone(),
+            path: Some(path.to_owned()),
+        },
     }
-    if let Some(data) = &refusal.data {
-        out.push_str(",\"data\":");
-        storage::json::write(data, &mut out);
-    }
-    out.push('}');
-    binding::CoreAnswer::Threw { failure: out }
 }
 
 /// Whether the store holds the retained result `key`, decoded into `view` only when the store

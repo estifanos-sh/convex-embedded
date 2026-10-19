@@ -1,5 +1,7 @@
 # Names doc comments spell as prose, beside clippy's own list.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
+# `binding::Failure` is the one error of the binding and holds a ConvexError's data inline.
+large-error-threshold = 160
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "only host adapters sample time; the core reads its supplied value::Time" },
 ]

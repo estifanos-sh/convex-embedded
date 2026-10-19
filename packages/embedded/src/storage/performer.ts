@@ -1,7 +1,7 @@
-import { EmbeddedInvariantError, errorMessage, storageError } from "../lib/error";
-import { Reader } from "../lib/reader";
+import { EmbeddedInvariantError, embeddedFailure, errorMessage, storageError } from "../lib/error";
 import {
   readEffect,
+  reply,
   type CoreAnswer,
   type CoreEffect,
   type CoreInput,
@@ -127,12 +127,12 @@ export class Performer {
   }
 
   /** Performs the effects a turn released and answers what it left owed. */
-  receive(reply: Uint8Array): Step {
+  receive(bytes: Uint8Array): Step {
     if (this.state.kind === "closed") return { busy: false };
     const effects: CoreEffect[] = [];
     let step: Step;
     try {
-      step = Reader.reply(reply, (input) => {
+      step = reply(bytes, (input) => {
         const busy = input.bool();
         const wake = input.bool() ? input.f64() : undefined;
         while (!input.done) effects.push(readEffect(input));
@@ -166,7 +166,8 @@ export class Performer {
         const answer = this.answers.get(effect.call);
         this.answers.delete(effect.call);
         const settle = () => {
-          if (effect.answer.kind === "failed") answer?.reject(storageError(effect.answer.message));
+          if (effect.answer.kind === "failed")
+            answer?.reject(embeddedFailure(effect.answer.failure));
           else answer?.resolve(effect.answer);
         };
         const ordered = this.ordered.delete(effect.call);
@@ -225,7 +226,7 @@ export class Performer {
         const ending = this.ending;
         this.release();
         if (effect.failure === undefined) ending?.resolve();
-        else ending?.reject(storageError(effect.failure));
+        else ending?.reject(embeddedFailure(effect.failure));
         return;
       }
     }
@@ -245,7 +246,11 @@ export class Performer {
       await this.host.connect(socket, url, header);
       this.give({ kind: "connected", socket });
     } catch (error) {
-      this.give({ kind: "connected", socket, failure: errorMessage(error) });
+      this.give({
+        kind: "connected",
+        socket,
+        failure: { kind: "network", message: errorMessage(error) },
+      });
     }
   }
 
@@ -262,7 +267,7 @@ export class Performer {
       const token = await this.host.auth(forceRefreshToken, provider);
       this.give({ kind: "token", op, ...(token === null ? {} : { token }) });
     } catch (error) {
-      this.give({ kind: "token", op, failure: errorMessage(error) });
+      this.give({ kind: "token", op, failure: { kind: "provider", message: errorMessage(error) } });
     }
   }
 
@@ -270,7 +275,11 @@ export class Performer {
     try {
       this.give({ kind: "fetched", op, reply: await this.host.fetch(request) });
     } catch (error) {
-      this.give({ kind: "fetched", op, failure: errorMessage(error) });
+      this.give({
+        kind: "fetched",
+        op,
+        failure: { kind: "network", message: errorMessage(error) },
+      });
     }
   }
 
@@ -278,7 +287,11 @@ export class Performer {
     try {
       this.give({ kind: "uploaded", op, reply: await this.host.upload(op, upload) });
     } catch (error) {
-      this.give({ kind: "uploaded", op, failure: errorMessage(error) });
+      this.give({
+        kind: "uploaded",
+        op,
+        failure: { kind: "network", message: errorMessage(error) },
+      });
     }
   }
 
@@ -286,7 +299,11 @@ export class Performer {
     try {
       this.give({ kind: "downloaded", op, status: await this.host.download(op, url, chunk) });
     } catch (error) {
-      this.give({ kind: "downloaded", op, failure: errorMessage(error) });
+      this.give({
+        kind: "downloaded",
+        op,
+        failure: { kind: "network", message: errorMessage(error) },
+      });
     }
   }
 

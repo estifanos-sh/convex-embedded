@@ -6,7 +6,9 @@ use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 
-use binding::{CoreAnswer, CoreEffect, CoreInput, Failure, RemoteOptions, Upload, UploadReply};
+use binding::{
+    CoreAnswer, CoreEffect, CoreInput, Failure, HostFailure, RemoteOptions, Upload, UploadReply,
+};
 use remote::{
     AcceptedIdentity, Answered, Command, Effect, Input, Operations, RemoteConfig, RemoteDriver,
     RemoteExit, RemoteScope, Wake,
@@ -129,12 +131,12 @@ impl Client {
             },
             CoreInput::Connected { socket, failure } => Input::Connected {
                 socket,
-                result: failure.map_or(Ok(()), Err),
+                result: failure.map_or(Ok(()), |failure| Err(failure.message)),
             },
             CoreInput::Closed { socket, reason } => Input::Closed { socket, reason },
             CoreInput::Token { op, token, failure } => Input::Token {
                 op,
-                result: failure.map_or(Ok(token), Err),
+                result: failure.map_or(Ok(token), |failure| Err(failure.message)),
             },
             CoreInput::Uploaded { op, reply, failure } => Input::Uploaded {
                 op,
@@ -148,7 +150,7 @@ impl Client {
                 op,
                 result: match (status, failure) {
                     (Some(status), None) => Ok(status),
-                    (_, failure) => Err(failure.unwrap_or_default()),
+                    (_, failure) => Err(failure.map_or_default(|failure| failure.message)),
                 },
             },
             CoreInput::Notified { op } => Input::Notified { op },
@@ -362,14 +364,14 @@ impl Client {
 /// A POST's completion as the driver takes it: the reply, or why the host has none.
 pub(crate) fn uploaded(
     reply: Option<UploadReply>,
-    failure: Option<String>,
+    failure: Option<HostFailure>,
 ) -> Result<remote::upload::RemoteUploadReply, String> {
     match (reply, failure) {
         (Some(reply), None) => Ok(remote::upload::RemoteUploadReply {
             status: reply.status,
             body: reply.body,
         }),
-        (_, failure) => Err(failure.unwrap_or_default()),
+        (_, failure) => Err(failure.map_or_default(|failure| failure.message)),
     }
 }
 
@@ -381,16 +383,13 @@ fn answered(answer: Result<Answered, remote::RemoteError>) -> CoreAnswer {
         },
         Ok(Answered::Done) => CoreAnswer::Done,
         Err(error) => CoreAnswer::Failed {
-            message: Failure::from(error).0,
+            failure: Failure::from(error),
         },
     }
 }
 
 #[cold]
 #[inline(never)]
-fn exited(exit: &RemoteExit) -> String {
-    format!(
-        "[convex-embedded:{}] remote actor exited: {}",
-        exit.code, exit.message
-    )
+fn exited(exit: &RemoteExit) -> Failure {
+    Failure::coded(exit.code, format!("remote actor exited: {}", exit.message))
 }

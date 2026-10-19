@@ -10,9 +10,11 @@ import dev.convex.embedded.wire.CallKind
 import dev.convex.embedded.wire.ConvexJson
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
+import dev.convex.embedded.wire.Failure
 import dev.convex.embedded.wire.Reader
 import dev.convex.embedded.wire.Value
 import dev.convex.embedded.wire.WireException
+import dev.convex.embedded.wire.WireFailure
 import dev.convex.embedded.wire.Writer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -20,7 +22,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -192,7 +193,7 @@ class MobileConvexClient(
             when (answer) {
                 is CoreAnswer.Returned -> subscriber.onUpdate(json(answer.value))
                 is CoreAnswer.Threw -> deliver(failed(answer.failure))
-                is CoreAnswer.Failed -> subscriber.onError(answer.message, null)
+                is CoreAnswer.Failed -> subscriber.onError(text(answer.failure), null)
                 else -> {}
             }
         }
@@ -229,28 +230,14 @@ class MobileConvexClient(
 
         fun typed(code: String, message: String): String = "[convex-embedded:$code] $message"
 
-        /** What a handler threw, as the store records it: a `ConvexError`'s data, or a typed error's message. */
-        fun failed(failure: String): Held {
-            val parsed = try {
-                parser.parseToJsonElement(failure) as? JsonObject
-            } catch (_: Exception) {
-                null
-            } ?: return Held.Error(failure, null)
-            if ((parsed["kind"] as? JsonPrimitive)?.content == "convex") {
-                val data = parsed["data"]?.toString() ?: "null"
-                return Held.Error((parsed["data"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: data, data)
-            }
-            val message = (parsed["message"] as? JsonPrimitive)?.content ?: failure
-            val code = (parsed["code"] as? JsonPrimitive)?.content
-            if ((parsed["kind"] as? JsonPrimitive)?.content == "refused" && code == null) {
-                val data = parsed["data"]
-                return if (data == null) {
-                    Held.Error(typed("EMBEDDED_REPLICATION", message), null)
-                } else {
-                    Held.Error((data as? JsonPrimitive)?.takeIf { it.isString }?.content ?: data.toString(), data.toString())
-                }
-            }
-            return Held.Error(if (code == null) message else typed(code, message), null)
+        /** A failure as the message an application reads: its code before its words. */
+        fun text(failure: Failure): String = failure.code?.let { typed(it, failure.message) } ?: failure.message
+
+        /** What a handler threw: a `ConvexError`'s data, or a typed error's message. */
+        fun failed(failure: Failure): Held {
+            val data = failure.data ?: return Held.Error(text(failure), null)
+            val json = ConvexJson.json(data)
+            return Held.Error((json as? JsonPrimitive)?.takeIf { it.isString }?.content ?: json.toString(), json.toString())
         }
 
         fun value(answer: CoreAnswer): String =
@@ -279,7 +266,8 @@ class MobileConvexClient(
         fun failure(error: Exception): ClientException =
             when (error) {
                 is ClientException -> error
-                is StoreFailure -> ClientException.InternalException(error.message ?: "the store failed")
+                is StoreFailure -> ClientException.InternalException(text(error.failure))
+                is WireFailure -> ClientException.InternalException(text(error.failure))
                 is WireException -> ClientException.ServerException(typed("EMBEDDED_INVALID_ARGUMENT", error.message ?: "invalid value"))
                 else -> ClientException.InternalException(error.message ?: error.javaClass.simpleName)
             }

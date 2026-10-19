@@ -1,4 +1,3 @@
-import { Failure } from "../runtime/failure";
 import { ConvexError, type Value as ConvexValue } from "convex/values";
 
 import {
@@ -158,12 +157,13 @@ export interface SerializedError {
   message: string;
   name?: string;
   stack?: string;
-  convex?: string;
+  /** An application's `ConvexError`, whose `data` crosses beside it. */
+  convex?: true;
 }
 
 export function deserializeError(error: SerializedError): Error {
   if (error.convex !== undefined) {
-    const out = Failure.decode(error.convex);
+    const out = new ConvexError(error.data ?? null);
     if (error.stack !== undefined) out.stack = error.stack;
     return out;
   }
@@ -192,7 +192,8 @@ export function deserializeError(error: SerializedError): Error {
 export function serializeError(error: unknown): SerializedError {
   if (error instanceof ConvexError) {
     return {
-      convex: Failure.encode(error),
+      convex: true,
+      data: error.data,
       message: error.message,
       name: error.name,
       stack: error.stack,

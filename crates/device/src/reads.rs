@@ -122,6 +122,6 @@ impl Readings for Reads<'_> {
         let tally = self.tally;
         tally.reads.set(tally.reads.get() + 1);
         self.one(read)
-            .unwrap_or_else(|Failure(error)| ReadAnswer::Failed { error })
+            .unwrap_or_else(|failure| ReadAnswer::Failed { failure })
     }
 }

@@ -27,7 +27,7 @@ fn with(
 ) -> *mut u8 {
     let now = match time(mono_ms, wall_ms) {
         Ok(now) => now,
-        Err(failure) => return memory::reply(Reply::failed(failure)),
+        Err(failure) => return memory::reply(Reply::failed(&failure)),
     };
     let mut cores = cores();
     let core = usize::try_from(handle)
@@ -37,7 +37,7 @@ fn with(
         .and_then(Option::as_mut);
     memory::reply(match core {
         Some(core) => work(core, now),
-        None => Reply::failed(storage(storage::StorageError::Ended)).into(),
+        None => Reply::failed(&storage(storage::StorageError::Ended)).into(),
     })
 }
 
@@ -89,7 +89,7 @@ pub unsafe extern "C" fn core_open(
                 out.u32(handle);
                 out.finish()
             }
-            Err(failure) => Reply::failed(failure),
+            Err(failure) => Reply::failed(&failure),
         },
     )
 }
@@ -118,7 +118,8 @@ fn open(request: &[u8], now: Time) -> Result<u32, Failure> {
         cores.push(Some(core));
         cores.len() - 1
     };
-    u32::try_from(index + 1).map_err(|_| Failure("too many open stores".to_owned()))
+    u32::try_from(index + 1)
+        .map_err(|_| Failure::coded("EMBEDDED_INVARIANT", "too many open stores"))
 }
 
 /// One call of the table on the core `handle` names, answered now.
@@ -166,7 +167,7 @@ pub unsafe extern "C" fn core_exchange(
 pub extern "C" fn core_close(handle: u32, mono_ms: f64, wall_ms: f64) -> *mut u8 {
     let now = match time(mono_ms, wall_ms) {
         Ok(now) => now,
-        Err(failure) => return memory::reply(Reply::failed(failure)),
+        Err(failure) => return memory::reply(Reply::failed(&failure)),
     };
     let core = usize::try_from(handle)
         .ok()

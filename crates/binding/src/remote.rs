@@ -3,15 +3,21 @@
 use remote::{RemoteConfig, RemoteError, RemoteTick};
 
 use crate::{
-    ChangedRow, Failure, Pending, QueryRefusal, RemoteIdentity, RemoteOptions, Reroot, Settlement,
-    Tick, TickEvent,
+    Cause, ChangedRow, Failure, Pending, QueryRefusal, RemoteIdentity, RemoteOptions, Reroot,
+    Settlement, Tick, TickEvent,
 };
 
 impl From<RemoteError> for Failure {
     #[cold]
     #[inline(never)]
     fn from(error: RemoteError) -> Self {
-        Self(format!("[convex-embedded:{}] {error}", error.code()))
+        Self {
+            refusal: match &error {
+                RemoteError::Storage(error) => error.refusal().map(str::to_owned),
+                _ => None,
+            },
+            ..Self::coded(error.code(), error.message())
+        }
     }
 }
 
@@ -118,7 +124,12 @@ impl From<remote::TickEvent> for TickEvent {
             remote::TickEvent::Settlement(settlement) => Self::Settlement {
                 settlement: settlement.into(),
             },
-            remote::TickEvent::Diagnostic(error) => Self::Diagnostic { error },
+            remote::TickEvent::Diagnostic(cause) => Self::Diagnostic {
+                cause: Cause {
+                    code: cause.code,
+                    message: cause.message,
+                },
+            },
             remote::TickEvent::PushError(cause) => Self::PushError { cause },
         }
     }

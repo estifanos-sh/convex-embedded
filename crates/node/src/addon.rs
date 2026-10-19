@@ -123,12 +123,8 @@ fn closed() -> napi::Error {
     failed(StorageError::Ended)
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "passed as a fn item to Result::map_err, which hands over the error by value"
-)]
 #[cold]
 #[inline(never)]
 fn failed(error: StorageError) -> napi::Error {
-    napi::Error::from_reason(format!("[convex-embedded:{}] {error}", error.code()))
+    napi::Error::from_reason(binding::Failure::from(error).bridge())
 }

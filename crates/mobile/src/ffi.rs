@@ -102,7 +102,7 @@ impl Settled {
     fn finish(self, result: Result<(), binding::Failure>) {
         let reply = match result {
             Ok(()) => CemBuffer::empty(),
-            Err(failure) => CemBuffer::from_vec(failure.0.into_bytes()),
+            Err(failure) => CemBuffer::from_vec(failure.bridge().into_bytes()),
         };
         (self.settle)(self.context, reply);
     }
@@ -134,7 +134,11 @@ impl Opened {
         match result {
             Ok(handle) => (self.settle)(self.context, handle, CemBuffer::empty()),
             Err(failure) => {
-                (self.settle)(self.context, 0, CemBuffer::from_vec(failure.0.into_bytes()));
+                (self.settle)(
+                    self.context,
+                    0,
+                    CemBuffer::from_vec(failure.bridge().into_bytes()),
+                );
             }
         }
     }
@@ -179,7 +183,7 @@ pub unsafe extern "C" fn cem_open_path(
             Ok((path, selector_key, default_identity_key)) => {
                 open_path_with(path, selector_key, default_identity_key, opened);
             }
-            Err(error) => opened.send(Err(binding::Failure(error.marker()))),
+            Err(error) => opened.send(Err(error.failure())),
         }
     }))
     .ok();
@@ -205,7 +209,7 @@ pub unsafe extern "C" fn cem_delete_path(
         // NUL-terminated C string for the duration of this call.
         match unsafe { required_string(path, "path") } {
             Ok(path) => delete_path_with(path, deleted),
-            Err(error) => deleted.send(Err(binding::Failure(error.marker()))),
+            Err(error) => deleted.send(Err(error.failure())),
         }
     }))
     .ok();
@@ -250,7 +254,7 @@ pub unsafe extern "C" fn cem_call(
     let answer = Answer::new(Box::new(move |reply| settled.send(reply)));
     catch_unwind(AssertUnwindSafe(move || match request {
         Ok(bytes) => post_bytes(handle, bytes, answer),
-        Err(error) => answer.send(binding::Reply::failed(binding::Failure(error.marker()))),
+        Err(error) => answer.send(binding::Reply::failed(&error.failure())),
     }))
     .ok();
 }

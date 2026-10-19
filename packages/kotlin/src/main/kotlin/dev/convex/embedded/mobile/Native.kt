@@ -59,7 +59,7 @@ private suspend fun settling(start: (Settled) -> Unit): Long =
     try {
       start(
         Settled { handle, error ->
-          if (error == null) continuation.resume(handle) else continuation.resumeWithException(StoreFailure(error))
+          if (error == null) continuation.resume(handle) else continuation.resumeWithException(StoreFailure.bridge(error))
         },
       )
     } catch (error: IllegalStateException) {

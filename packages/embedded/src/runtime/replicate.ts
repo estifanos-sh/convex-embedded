@@ -1,4 +1,4 @@
-import { remoteClosed } from "../lib/error";
+import { causeError, EmbeddedError, remoteClosed } from "../lib/error";
 import {
   connectionError,
   type ConnectionFrame,
@@ -26,14 +26,19 @@ export function consumeRemoteTick(tick: RemoteTick, runner: Runner): void {
 }
 
 /** The diagnostics `tick` reports, in order, those a later turn already cleared included. */
-export function remoteDiagnostics(tick: RemoteTick): string[] {
-  return tick.events.flatMap((event) => (event.kind === "diagnostic" ? [event.error] : []));
+export function remoteDiagnostics(tick: RemoteTick): EmbeddedError[] {
+  return tick.events.flatMap((event) =>
+    event.kind === "diagnostic" ? [causeError(event.cause)] : [],
+  );
 }
 
 /** The diagnostic the latest turn of `tick` holds the connection in, if any. */
-export function remotePullError(tick: RemoteTick): string | undefined {
+export function remotePullError(tick: RemoteTick): EmbeddedError | undefined {
   if (tick.pullDiagnostics === 0) return undefined;
-  return remoteDiagnostics(tick).at(-1) ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
+  return (
+    remoteDiagnostics(tick).at(-1) ??
+    new EmbeddedError("EMBEDDED_REPLICATION", REMOTE_PULL_DIAGNOSTIC_ERROR)
+  );
 }
 
 export function remotePendingIsEmpty(pending: RemotePending | undefined): boolean {
@@ -261,7 +266,7 @@ function tickAttributes(tick: RemoteTick): Attributes {
   const events = tick.events;
   return {
     // The pull outcome's own error, kept as an attribute: the span itself completed.
-    error: remotePullError(tick),
+    error: remotePullError(tick)?.message,
     "pull.attempted": tick.pullAttempted,
     "pull.changes": tick.pullChangesApplied,
     "pull.snapshots": tick.pullSnapshots,

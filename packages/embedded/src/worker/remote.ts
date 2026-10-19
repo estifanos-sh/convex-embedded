@@ -80,7 +80,7 @@ export class WorkerRemote {
   frame?: WorkerFrame;
   replication: EmbeddedReplicationConnectionState = { status: "starting" };
   networkOnline?: boolean;
-  pullDiagnostic?: string;
+  pullDiagnostic?: EmbeddedError;
   private attached?: { init: RemoteInit; post: Post };
   /**
    * The standing of the claim that made `attached.post` the session's page: none while it is
@@ -597,16 +597,14 @@ export class WorkerRemote {
       this.emit("error", {
         generation: eventGeneration,
         tick,
-        error: new EmbeddedError("EMBEDDED_REPLICATION", cleared),
+        error: cleared,
       });
     }
     this.apply(tick);
     this.emit(this.status(), {
       generation: eventGeneration,
       tick,
-      ...(this.pullDiagnostic === undefined
-        ? {}
-        : { error: new EmbeddedError("EMBEDDED_REPLICATION", this.pullDiagnostic) }),
+      ...(this.pullDiagnostic === undefined ? {} : { error: this.pullDiagnostic }),
     });
   }
 

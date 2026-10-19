@@ -79,18 +79,7 @@ export function connectionError(
   return Object.freeze({ code: connectionErrorCode(error) ?? fallback, message });
 }
 
-function narrowerCode(value: string | undefined): EmbeddedConnectionErrorCode | undefined {
-  return EMBEDDED_NARROWER_CONNECTION_ERROR_CODES.find((code) => code === value);
-}
-
 function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | undefined {
-  if (error instanceof EmbeddedError) {
-    const code = narrowerCode(error.code);
-    if (code !== undefined) return code;
-  }
-  const message = errorMessage(error);
-  return narrowerCode(
-    /^\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
-      /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1],
-  );
+  if (!(error instanceof EmbeddedError)) return undefined;
+  return EMBEDDED_NARROWER_CONNECTION_ERROR_CODES.find((code) => code === error.code);
 }

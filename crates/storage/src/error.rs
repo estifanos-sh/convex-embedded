@@ -104,6 +104,25 @@ impl StorageError {
         }
     }
 
+    /// The refusal this error names, in the vocabulary the device and the deployment share.
+    #[must_use]
+    pub const fn refusal(&self) -> Option<&'static str> {
+        match self {
+            Self::Inadmissible(refusal, _) => Some(refusal.code()),
+            _ => None,
+        }
+    }
+
+    /// The words a caller reads: a refusal's bound in the deployment's text, a Convex refusal in
+    /// Convex's, else the error's own.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::Inadmissible(_, words) | Self::Convex(words) => words.clone(),
+            other => other.to_string(),
+        }
+    }
+
     /// True when retrying the same storage operation may succeed without changing its input, so
     /// the failure must not permanently quarantine an otherwise valid authoritative result.
     #[must_use]

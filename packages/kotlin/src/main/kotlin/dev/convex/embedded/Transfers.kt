@@ -2,6 +2,8 @@ package dev.convex.embedded
 
 import dev.convex.embedded.mobile.Native
 import dev.convex.embedded.wire.CoreInput
+import dev.convex.embedded.wire.HostFailure
+import dev.convex.embedded.wire.HostFailureKind
 import dev.convex.embedded.wire.FetchReply
 import dev.convex.embedded.wire.FetchRequest
 import dev.convex.embedded.wire.Header
@@ -43,7 +45,7 @@ internal class Transfers(private val device: Device) {
         val reply = post(op, upload)
         CoreInput.Uploaded(op, reply = reply)
       } catch (error: Exception) {
-        CoreInput.Uploaded(op, failure = error.message ?: error.javaClass.simpleName)
+        CoreInput.Uploaded(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
       }
       withContext(device.host) { device.give(input) }
     }
@@ -79,7 +81,7 @@ internal class Transfers(private val device: Device) {
       val input = try {
         CoreInput.Downloaded(op, status = fetch(op, url, chunk.toInt()).toLong())
       } catch (error: Exception) {
-        CoreInput.Downloaded(op, failure = error.message ?: error.javaClass.simpleName)
+        CoreInput.Downloaded(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
       }
       withContext(device.host) { device.give(input) }
     }
@@ -122,7 +124,7 @@ internal class Transfers(private val device: Device) {
       val input = try {
         CoreInput.Fetched(op, reply = perform(request))
       } catch (error: Exception) {
-        CoreInput.Fetched(op, failure = error.message ?: error.javaClass.simpleName)
+        CoreInput.Fetched(op, failure = HostFailure(HostFailureKind.Network, error.message ?: error.javaClass.simpleName))
       }
       withContext(device.host) { device.give(input) }
     }

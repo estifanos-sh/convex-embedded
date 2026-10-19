@@ -21,15 +21,84 @@ pub use call::*;
 pub use store::places;
 pub use value::{Limits, Message, Parts, Reader, Refusal, Shape, Value, Writer};
 
-/// A call's failure, as the message the caller's error carries.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure(pub String);
+impl Failure {
+    /// A failure of the lexicon's `code`.
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn coded(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: Some(code.to_owned()),
+            refusal: None,
+            message: message.into(),
+            name: None,
+            data: None,
+            path: None,
+        }
+    }
+
+    /// A failure no code names: an application's own error, or a malformed message.
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn plain(message: impl Into<String>) -> Self {
+        Self {
+            code: None,
+            refusal: None,
+            message: message.into(),
+            name: None,
+            data: None,
+            path: None,
+        }
+    }
+
+    /// The failure as the text a bridge that carries no record hands its host, a JSON object of
+    /// its code, refusal and message.
+    #[cold]
+    #[inline(never)]
+    #[must_use]
+    pub fn bridge(&self) -> String {
+        let mut out = String::from("{");
+        for (name, text) in [
+            ("code", self.code.as_deref()),
+            ("refusal", self.refusal.as_deref()),
+        ] {
+            if let Some(text) = text {
+                text_json(name, &mut out);
+                out.push(':');
+                text_json(text, &mut out);
+                out.push(',');
+            }
+        }
+        text_json("message", &mut out);
+        out.push(':');
+        text_json(&self.message, &mut out);
+        out.push('}');
+        out
+    }
+}
+
+fn text_json(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c < ' ' => {
+                use std::fmt::Write;
+                write!(out, "\\u{:04x}", u32::from(c)).ok();
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
 
 impl From<Refusal> for Failure {
     #[cold]
     #[inline(never)]
     fn from(refusal: Refusal) -> Self {
-        Self(refusal.to_string())
+        Self::plain(refusal.to_string())
     }
 }
 
@@ -54,7 +123,7 @@ pub fn run(store: &storage::EmbeddedStore, request: &[u8]) -> Message {
     let mut reply = Message::default();
     match store.job(&mut |store| reply = answer(store, request)) {
         Ok(()) => reply,
-        Err(error) => Reply::failed(error.into()).into(),
+        Err(error) => Reply::failed(&error.into()).into(),
     }
 }
 
@@ -82,7 +151,7 @@ pub const fn room(_pieces: usize) -> usize {
 /// [`room`] for a message that wrote no parts.
 pub const FRAME: usize = room(0);
 
-/// The reply to one call: its status, then the answer or the failure's message.
+/// The reply to one call: its status, then the answer or the failure's record.
 pub struct Reply;
 
 impl Reply {
@@ -130,17 +199,17 @@ impl Reply {
     pub fn done(result: Result<(), Failure>) -> Vec<u8> {
         match result {
             Ok(()) => Self::ok(0).finish(),
-            Err(failure) => Self::failed(failure),
+            Err(failure) => Self::failed(&failure),
         }
     }
 
     #[cold]
     #[inline(never)]
     #[must_use]
-    pub fn failed(Failure(message): Failure) -> Vec<u8> {
-        let mut out = Writer::with_capacity(1 + 10 + message.len() + FRAME);
+    pub fn failed(failure: &Failure) -> Vec<u8> {
+        let mut out = Writer::with_capacity(1 + 16 + failure.message.len() + FRAME);
         out.byte(FAILED);
-        out.str(&message);
+        failure.encode(&mut out);
         out.finish()
     }
 
@@ -148,7 +217,7 @@ impl Reply {
     #[inline(never)]
     #[must_use]
     pub fn refused(refusal: Refusal) -> Vec<u8> {
-        Self::failed(refusal.into())
+        Self::failed(&refusal.into())
     }
 
     pub fn decode<T>(
@@ -158,7 +227,7 @@ impl Reply {
         let mut input = Reader::new(bytes);
         let value = match input.tag(2)? {
             0 => read(&mut input)?,
-            _ => return Err(Failure(input.str()?)),
+            _ => return Err(Failure::decode(&mut input)?),
         };
         input.finish()?;
         Ok(value)

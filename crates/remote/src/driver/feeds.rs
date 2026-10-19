@@ -680,7 +680,7 @@ impl Feeds {
                 }
                 refused => {
                     session.base.settle(subscriber);
-                    tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).describe());
+                    tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
                     self.unsubscribe(session, &reference);
                     self.stale.extend(
                         self.pages
@@ -924,7 +924,7 @@ impl Feeds {
             // The log moved past the capability the open showed before it landed: as a refused
             // feed read does, it waits for the page that discloses the field again.
             refused @ FunctionResult::ConvexError(_) => {
-                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).describe());
+                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
                 self.refuse(&install.reference, install.capability);
                 return Ok(tick);
             }
@@ -983,7 +983,7 @@ impl Feeds {
                 Some(staged)
             }
             refused @ FunctionResult::ConvexError(_) => {
-                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).describe());
+                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PULL, &refused).cause());
                 None
             }
             failed @ FunctionResult::ErrorMessage(_) => {
@@ -1025,7 +1025,7 @@ impl Feeds {
             FunctionResult::Value(_) => {}
             // A hold the deployment refuses to close is one its next open, or a reset, ends.
             refused @ FunctionResult::ConvexError(_) => {
-                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).describe());
+                tick.diagnostic(function_result_error(WIRE_ENDPOINT_PUSH, &refused).cause());
             }
             failed @ FunctionResult::ErrorMessage(_) => {
                 return Err(function_result_error(WIRE_ENDPOINT_PUSH, &failed));

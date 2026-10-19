@@ -218,8 +218,8 @@ pub(crate) fn ended() -> CoreAnswer {
 #[cold]
 #[inline(never)]
 pub(crate) fn offline() -> CoreAnswer {
-    crate::failed(&binding::Failure(
-        "[convex-embedded:EMBEDDED_OFFLINE] The token provider names an identity this device has not accepted, and no deployment is configured to accept it."
-            .to_owned(),
+    crate::failed(&binding::Failure::coded(
+        "EMBEDDED_OFFLINE",
+        "The token provider names an identity this device has not accepted, and no deployment is configured to accept it.",
     ))
 }

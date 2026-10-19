@@ -3,8 +3,10 @@ package dev.convex.embedded
 import dev.convex.embedded.wire.Contract
 import dev.convex.embedded.wire.CoreAnswer
 import dev.convex.embedded.wire.CoreInput
+import dev.convex.embedded.wire.Failure
 import dev.convex.embedded.wire.RemoteOptions
 import dev.convex.embedded.wire.Tick
+import dev.convex.embedded.wire.WireFailure
 import android.util.Log
 import kotlinx.coroutines.launch
 
@@ -57,7 +59,7 @@ internal class Replication(private val device: Device, private val deployment: D
     if (tick.reconnected) wake()
   }
 
-  fun ended(failure: String?) {
+  fun ended(failure: Failure?) {
     started = false
     attached = null
     if (terminal(failure)) {
@@ -86,8 +88,9 @@ internal class Replication(private val device: Device, private val deployment: D
         }
       } catch (error: Exception) {
         if (asked) progress = true
-        if (terminal(error.message)) {
-          stop(error.message)
+        val failure = (error as? StoreFailure)?.failure ?: (error as? WireFailure)?.failure
+        if (terminal(failure)) {
+          stop(failure)
           return@launch
         }
         if (device.state != Device.State.Open) {
@@ -137,23 +140,23 @@ internal class Replication(private val device: Device, private val deployment: D
     onConnection?.invoke(state)
   }
 
-  fun stop(failure: String? = null) {
+  fun stop(failure: Failure? = null) {
     phase = Phase.Stopped
     if (connected) {
       connected = false
       onConnection?.invoke(false)
     }
     if (failure == null) return
-    Log.e("ConvexEmbedded", failure)
-    if (REOPEN.any { failure.contains("[convex-embedded:$it]") }) device.fail(StoreFailure(failure))
+    Log.e("ConvexEmbedded", failure.message)
+    if (failure.code in REOPEN) device.fail(StoreFailure(failure))
   }
 
-  /** Whether `message` names a failure no retry ends: a deployment this build cannot speak to, or a store its owner must reopen. */
-  private fun terminal(message: String?): Boolean =
-    message != null && (MISMATCH in message || REOPEN.any { "[convex-embedded:$it]" in message })
+  /** Whether `failure` is one no retry ends: a deployment this build cannot speak to, or a store its owner must reopen. */
+  private fun terminal(failure: Failure?): Boolean =
+    failure != null && (failure.code == MISMATCH || failure.code in REOPEN)
 
   private companion object {
-    const val MISMATCH = "[convex-embedded:EMBEDDED_PROTOCOL_MISMATCH]"
+    const val MISMATCH = "EMBEDDED_PROTOCOL_MISMATCH"
     val REOPEN = listOf("EMBEDDED_COMMIT_INDETERMINATE", "EMBEDDED_STORE_ENDED")
   }
 }

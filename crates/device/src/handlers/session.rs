@@ -169,12 +169,34 @@ enum Located {
     Answered(Value),
 }
 
-/// A refusal in the lexicon's words: the code, then the message.
+/// A refusal in the lexicon's words: the code, then the message. The engine throws a failure as
+/// the text of an `Error`, so a handler's call carries it in this form and the run's end reads it
+/// back with [`unmark`].
 #[cold]
 #[inline(never)]
 pub(crate) fn fault(code: &str, message: &str) -> String {
     format!("[convex-embedded:{code}] {message}")
 }
+
+/// The failure a [`fault`] or [`typed`] message carries, or `None` for any other text.
+pub(crate) fn unmark(message: &str) -> Option<Failure> {
+    let (marked, words) = message
+        .strip_prefix("[convex-embedded:")?
+        .split_once("] ")?;
+    let (code, sub) = marked.split_once(':').unwrap_or((marked, ""));
+    Some(Failure {
+        refusal: (!sub.is_empty() && sub != CONVEX).then(|| sub.to_owned()),
+        ..Failure::coded(code, words)
+    })
+}
+
+/// The failure a [`Done::Failed`](super::Done::Failed) message carries.
+pub(crate) fn marked(message: &str) -> Failure {
+    unmark(message).unwrap_or_else(|| Failure::plain(message))
+}
+
+/// Marks a refusal in Convex's own words, which the host hands on alone.
+const CONVEX: &str = "convex";
 
 /// Whether `table` is one of Convex's system tables, which `db.system` reads alone: the embedded
 /// component's tables, prefixed with `_` as the store holds them, are not.
@@ -185,7 +207,7 @@ pub(crate) fn system(table: &str) -> bool {
 #[cold]
 #[inline(never)]
 pub(crate) fn invalid(message: &str) -> String {
-    Failure::from(StorageError::Convex(message.to_owned())).0
+    typed(StorageError::Convex(message.to_owned()))
 }
 
 #[cold]
@@ -194,10 +216,23 @@ pub(crate) fn unsupported(message: &str) -> String {
     fault("EMBEDDED_UNSUPPORTED", message)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "passed as a fn item to Result::map_err, which hands over the error by value"
+)]
 #[cold]
 #[inline(never)]
 pub(crate) fn typed(error: StorageError) -> String {
-    Failure::from(error).0
+    let sub = match (&error, error.refusal()) {
+        (StorageError::Convex(_), _) => format!(":{CONVEX}"),
+        (_, Some(refusal)) => format!(":{refusal}"),
+        _ => String::new(),
+    };
+    format!(
+        "[convex-embedded:{}{sub}] {}",
+        error.code(),
+        error.message()
+    )
 }
 
 pub(crate) fn text<'v>(value: &'v Value, name: &str) -> Option<&'v str> {

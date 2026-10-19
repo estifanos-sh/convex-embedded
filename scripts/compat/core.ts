@@ -79,7 +79,7 @@ export const core = async (
       const data =
         fields.data === undefined ? "" : ` ${canonical(convexToJson(fields.data as never))}`;
       answers.set(row.name, {
-        error: `${fields.name === undefined || fields.name === "" ? "" : `${fields.name}: `}${fields.message ?? String(error)}${data}`,
+        error: `${fields.name === undefined || fields.name === "" || fields.name === "Error" ? "" : `${fields.name}: `}${fields.message ?? String(error)}${data}`,
         logs: [],
       });
     }

@@ -36,7 +36,7 @@ impl StoreHost {
                             opened.send(Ok(handle));
                             Runner::new(core, events, clock).serve();
                         }
-                        Err(error) => opened.send(Err(Failure(error.marker()))),
+                        Err(error) => opened.send(Err(error.failure())),
                     },
                     Err(error) => opened.send(Err(error)),
                 }
@@ -205,8 +205,8 @@ impl binding::CorePort for StoreHost {
 
 #[cold]
 #[inline(never)]
-fn host_error(Failure(message): Failure) -> BridgeError {
-    BridgeError::Encoded(message)
+fn host_error(failure: Failure) -> BridgeError {
+    BridgeError::Encoded(failure)
 }
 
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
@@ -259,7 +259,7 @@ pub(crate) fn close_with(handle: u64, stopped: Settled<()>) {
             ));
             host.send(event).ok();
         }
-        Err(error) => stopped.send(Err(Failure(error.marker()))),
+        Err(error) => stopped.send(Err(error.failure())),
     }
 }
 

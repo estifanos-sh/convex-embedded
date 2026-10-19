@@ -1,6 +1,6 @@
 import type { Value as ConvexValue } from "convex/values";
 
-import { EmbeddedInvariantError, storageError } from "./error";
+import { EmbeddedInvariantError } from "./error";
 import { commitTsPlaceholder } from "./commit";
 import { Tag } from "./tag";
 import { LIMITS } from "./limits";
@@ -49,15 +49,6 @@ export class Reader {
   private get view(): DataView {
     const { message } = this;
     return (this.#view ??= new DataView(message.buffer, message.byteOffset, message.byteLength));
-  }
-
-  /** The answer a reply carries, read by `read`, or the failure it reports thrown. */
-  static reply<T>(bytes: Uint8Array, read: (input: Reader) => T): T {
-    const input = new Reader(bytes);
-    if (input.tag(2) === 1) throw storageError(input.str());
-    const value = read(input);
-    input.finish();
-    return value;
   }
 
   refuse(expected: string): never {

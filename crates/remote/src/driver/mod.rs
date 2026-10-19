@@ -1184,7 +1184,7 @@ impl RemoteDriver {
             self.rows
                 .refuse(&self.session, &mut self.pulls, page_id, &error);
             let mut tick = RemoteTick::default();
-            tick.diagnostic(error.describe());
+            tick.diagnostic(error.cause());
             return Ok(tick);
         }
         let (mut tick, disclosed) = PullLane::complete_write(applied)?;

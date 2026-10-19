@@ -20,7 +20,7 @@ use crate::{
     protocol, pull,
     push::ReplicaId,
     sync::{FunctionResult, QueryId, SubscriberId, Timestamp, Value},
-    QueryRefusal, RemoteError, RemoteResult, RemoteTick,
+    QueryRefusal, RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
 };
 
 const PAGE_ENDPOINT: &str = "embedded:page";
@@ -59,7 +59,7 @@ impl Refused {
     ) -> Self {
         if code.is_none() && data.is_none() {
             return RemoteError::Protocol(format!("{PAGE_ENDPOINT} refused: {refused}"))
-                .describe()
+                .cause()
                 .into();
         }
         Self {
@@ -71,11 +71,11 @@ impl Refused {
     }
 }
 
-impl From<String> for Refused {
-    fn from(message: String) -> Self {
+impl From<RemoteMutationCause> for Refused {
+    fn from(cause: RemoteMutationCause) -> Self {
         Self {
-            message,
-            code: None,
+            message: cause.message,
+            code: cause.code,
             refusal: None,
             data: None,
         }
@@ -717,7 +717,7 @@ impl RowsLane {
                             "a replicated query's page size is not a whole number of at least 1"
                                 .to_owned(),
                         )
-                        .describe()
+                        .cause()
                         .into(),
                     ),
                 );
@@ -966,7 +966,7 @@ impl RowsLane {
         }
         if self.mark(&scope, Mark::Failed, true) {
             self.refusals
-                .insert(scope.clone(), Some(error.describe().into()));
+                .insert(scope.clone(), Some(error.cause().into()));
         }
         self.retry(Due::Entry(scope));
     }
@@ -2277,7 +2277,7 @@ impl RowsLane {
                     RemoteError::Protocol(
                         "a later page's cursor names no row or page it continues".to_owned(),
                     )
-                    .describe()
+                    .cause()
                     .into(),
                 ),
             );

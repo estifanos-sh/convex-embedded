@@ -3,6 +3,7 @@
 # channel, and never parks, sleeps, spawns or joins a thread. It runs on the one thread its host
 # gives it, and answers the driver's store work there, inline.
 doc-valid-idents = ["QuickJS", "QuickJS-ng", ".."]
+large-error-threshold = 160
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "time is supplied by the host to every core call" },
   { path = "std::time::Instant::now", reason = "time is supplied by the host to every core call" },

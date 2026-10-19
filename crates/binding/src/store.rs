@@ -13,13 +13,10 @@ impl From<StorageError> for Failure {
     #[cold]
     #[inline(never)]
     fn from(error: StorageError) -> Self {
-        // A refusal in Convex's words is marked so the host hands on the words alone.
-        let words = if matches!(error, StorageError::Convex(_)) {
-            ":convex"
-        } else {
-            ""
-        };
-        Self(format!("[convex-embedded:{}{words}] {error}", error.code()))
+        Self {
+            refusal: error.refusal().map(str::to_owned),
+            ..Self::coded(error.code(), error.message())
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import {
   type AdmissionCode,
   type CapabilityCode,
 } from "./refusal";
+import type { Cause, Failure } from "../storage/call";
 
 /** @internal */
 export function errorMessage(error: unknown): string {
@@ -66,9 +67,9 @@ export const EMBEDDED_ERROR_CODES = {
  */
 export type EmbeddedErrorCode = keyof typeof EMBEDDED_ERROR_CODES;
 
-/** The error code a marker names, or `undefined`. */
-const embeddedErrorCode = (marker: unknown): EmbeddedErrorCode | undefined =>
-  Object.keys(EMBEDDED_ERROR_CODES).find((code): code is EmbeddedErrorCode => code === marker);
+/** The error code `name` is, or `undefined`. */
+const embeddedErrorCode = (name: unknown): EmbeddedErrorCode | undefined =>
+  Object.keys(EMBEDDED_ERROR_CODES).find((code): code is EmbeddedErrorCode => code === name);
 
 export const EMBEDDED_RESIDUAL_ERROR_CODES = [
   "EMBEDDED_RUNTIME",
@@ -132,56 +133,83 @@ export class EmbeddedError extends Error {
   }
 }
 
-/** @internal */
-export function storageError(error: unknown): Error {
-  const message = errorMessage(error);
-  const marked = /\[convex-embedded:([A-Z_]+)(:convex)?\] ?/.exec(message);
-  const marker = marked?.[1];
-  // A refusal in Convex's words reaches the caller as Convex words it.
-  if (marked?.[2] !== undefined && marker === "EMBEDDED_INVALID_ARGUMENT")
-    return new EmbeddedInvalidArgumentError(message.slice(marked.index + marked[0].length));
-  // The store refused a write by the one vocabulary both sides share: it surfaces with the refusal
-  // the deployment's `ConvexError` carries, so a caller branches on one code wherever it ran.
-  // An admission refusal names its bound after its code, in the words the deployment uses.
-  const refused = /refused (\w+)(?:: ([\s\S]+))?$/.exec(message);
-  const named = refused?.[1];
-  const refusal = ADMISSION_CODES.find((known) => known === named);
-  if (marker === "EMBEDDED_INADMISSIBLE" && refusal !== undefined)
-    return new EmbeddedInadmissibleError(refusal, {
-      cause: error,
-      ...(refused?.[2] === undefined ? {} : { message: refused[2] }),
-    });
-  const capability = CAPABILITY_CODES.find((known) => known === named);
-  if (marker === "EMBEDDED_INVALID_ARGUMENT" && capability !== undefined)
-    return new EmbeddedError("EMBEDDED_INVALID_ARGUMENT", message, {
-      cause: error,
-      refusal: capability,
-    });
-  const code = embeddedErrorCode(marker);
-  if (code === "EMBEDDED_COMMIT_INDETERMINATE") {
-    return new IndeterminateMutationError(message, { cause: error });
-  }
-  if (code === "EMBEDDED_STORE_ENDED") return new StoreEndedError(message, { cause: error });
-  if (code !== undefined) return new EmbeddedError(code, message, { cause: error });
-  return error instanceof Error ? error : new EmbeddedError("EMBEDDED_STORAGE", message);
-}
-
 /**
- * The error a query's page reads as on its watch when the deployment typed its refusal: its code,
- * the refusal it names and its text (a run past Convex's limits, `EMBEDDED_INADMISSIBLE`
- * `limitExceeded` in Convex's words); `undefined` for a code this package does not know.
+ * The error a failure the core reported is: its lexicon code's class, an application's
+ * `ConvexError` for data without a code (as the deployment's query refused it when it names that
+ * query's `path`), or the application's own error by its `name`.
  *
  * @internal
  */
-export function decodeRefusal(
-  code: string | undefined,
-  message: string,
-  refusal: string | undefined,
-): EmbeddedError | undefined {
-  const typed = embeddedErrorCode(code);
-  if (typed === undefined) return undefined;
-  const named = [...ADMISSION_CODES, ...CAPABILITY_CODES].find((known) => known === refusal);
-  return new EmbeddedError(typed, message, named === undefined ? undefined : { refusal: named });
+export function embeddedFailure(failure: Failure, cause?: unknown): Error {
+  const { message, name, data, path } = failure;
+  const code = embeddedErrorCode(failure.code);
+  if (code === undefined) {
+    if (data !== undefined)
+      return path === undefined ? new ConvexError(data) : hostedQueryError(path, message, data);
+    if (name === undefined) return new EmbeddedError("EMBEDDED_STORAGE", message, { cause });
+    // An application's own error is the application's to type; it answers a retry as it was thrown.
+    // oxlint-disable-next-line shape/no-untyped-error
+    const error = new Error(message);
+    error.name = name;
+    return error;
+  }
+  const refusal = [...ADMISSION_CODES, ...CAPABILITY_CODES].find(
+    (known) => known === failure.refusal,
+  );
+  const options = { cause, ...(data === undefined ? {} : { data }) };
+  if (code === "EMBEDDED_COMMIT_INDETERMINATE")
+    return new IndeterminateMutationError(message, options);
+  if (code === "EMBEDDED_STORE_ENDED") return new StoreEndedError(message, options);
+  if (code === "EMBEDDED_INVALID_ARGUMENT" && refusal === undefined)
+    return new EmbeddedInvalidArgumentError(message);
+  const admission = ADMISSION_CODES.find((known) => known === refusal);
+  if (code === "EMBEDDED_INADMISSIBLE" && admission !== undefined)
+    return new EmbeddedInadmissibleError(admission, { cause, message });
+  return new EmbeddedError(code, message, {
+    ...options,
+    ...(refusal === undefined ? {} : { refusal }),
+  });
+}
+
+/**
+ * The error a call that never reached the core's reply failed with: a native module's error, whose
+ * message is the failure's record as JSON, or any other error as it is.
+ *
+ * @internal
+ */
+export function storageError(error: unknown): Error {
+  if (error instanceof Error) {
+    const failure = bridgeFailure(error.message);
+    return failure === undefined ? error : embeddedFailure(failure, error);
+  }
+  return new EmbeddedError("EMBEDDED_STORAGE", String(error));
+}
+
+function bridgeFailure(text: string): Failure | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (typeof parsed !== "object" || parsed === null) return undefined;
+    const field = (name: string) => {
+      const held: unknown = Reflect.get(parsed, name);
+      return typeof held === "string" ? held : undefined;
+    };
+    const message = field("message");
+    if (message === undefined) return undefined;
+    const code = field("code");
+    const refusal = field("refusal");
+    return {
+      message,
+      ...(code === undefined ? {} : { code }),
+      ...(refusal === undefined ? {} : { refusal }),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** A cause the core reported on a tick as the error it names. @internal */
+export function causeError(cause: Cause): EmbeddedError {
+  return new EmbeddedError(embeddedErrorCode(cause.code) ?? "EMBEDDED_REPLICATION", cause.message);
 }
 
 /**

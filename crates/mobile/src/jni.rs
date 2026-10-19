@@ -80,7 +80,7 @@ fn settle_into<T: Send + 'static>(
         Box::new(move |result| {
             let (handle, error) = match result.and_then(into) {
                 Ok(handle) => (handle, None),
-                Err(Failure(message)) => (0, Some(message)),
+                Err(failure) => (0, Some(failure.bridge())),
             };
             vm.attach_current_thread(|env| -> jni::errors::Result<()> {
                 let error = error.map(|message| env.new_string(message)).transpose()?;
@@ -114,10 +114,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
     bridge(&mut env, "open", &mut |env| {
         let settle = settle_into(env, &settled, |handle: u64| {
             jlong::try_from(handle).map_err(|_| {
-                Failure(
-                    BridgeError::Protocol("mobile store handle space exhausted".to_owned())
-                        .marker(),
-                )
+                BridgeError::Protocol("mobile store handle space exhausted".to_owned()).failure()
             })
         })
         .map_err(|error| error.marker())?;
@@ -133,7 +130,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open<'local>(
             Ok((path, selector_key, default_identity_key)) => {
                 open_path_with(path, selector_key, default_identity_key, settle);
             }
-            Err(error) => settle.send(Err(Failure(error.marker()))),
+            Err(error) => settle.send(Err(error.failure())),
         }
         Ok(())
     });
@@ -266,7 +263,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_delete<'local>(
             path.ok_or_else(|| BridgeError::Protocol("path must not be null".to_owned()))
         }) {
             Ok(path) => delete_path_with(path, settle),
-            Err(error) => settle.send(Err(Failure(error.marker()))),
+            Err(error) => settle.send(Err(error.failure())),
         }
         Ok(())
     });

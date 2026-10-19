@@ -413,7 +413,7 @@ export type RemoteTickEvent =
   | { kind: "refusal"; refusal: RemoteQueryRefusal }
   | { kind: "revision"; reroot: RemoteReroot }
   | { kind: "settlement"; settlement: RemoteMutationSettlement }
-  | { kind: "diagnostic"; error: string }
+  | { kind: "diagnostic"; cause: RemoteMutationCause }
   | { kind: "pushError"; cause: string };
 
 /**

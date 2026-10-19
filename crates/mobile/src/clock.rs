@@ -47,8 +47,8 @@ fn invalid() -> Failure {
 #[cold]
 #[inline(never)]
 fn entropy() -> Failure {
-    Failure(
-        "[convex-embedded:EMBEDDED_STORAGE] the mobile host could not read system entropy"
-            .to_owned(),
+    Failure::coded(
+        "EMBEDDED_STORAGE",
+        "the mobile host could not read system entropy",
     )
 }

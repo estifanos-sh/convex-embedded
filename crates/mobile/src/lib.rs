@@ -35,8 +35,8 @@ enum BridgeError {
     Host(String),
     #[error("{0}")]
     Protocol(String),
-    #[error("{0}")]
-    Encoded(String),
+    #[error("{}", .0.message)]
+    Encoded(binding::Failure),
     #[error("{0}")]
     Storage(storage::StorageError),
 }
@@ -51,11 +51,19 @@ impl BridgeError {
         }
     }
 
-    fn marker(&self) -> String {
-        if let Self::Encoded(message) = self {
-            return message.clone();
+    fn failure(&self) -> binding::Failure {
+        match self {
+            Self::Encoded(failure) => failure.clone(),
+            Self::Storage(error) => binding::Failure {
+                refusal: error.refusal().map(str::to_owned),
+                ..binding::Failure::coded(error.code(), error.message())
+            },
+            other => binding::Failure::coded(other.code(), other.to_string()),
         }
-        format!("[convex-embedded:{}] {self}", self.code())
+    }
+
+    fn marker(&self) -> String {
+        self.failure().bridge()
     }
 }
 
@@ -81,7 +89,7 @@ pub(crate) fn delete_path_with(path: String, deleted: runner::Settled<()>) {
         .spawn(move || {
             deleted.send(
                 storage::EmbeddedStore::delete(&path)
-                    .map_err(|error| binding::Failure(BridgeError::from(error).marker())),
+                    .map_err(|error| BridgeError::from(error).failure()),
             );
         })
         .ok();
@@ -120,6 +128,6 @@ pub(crate) fn close_handle_with(handle: u64, stopped: runner::Settled<()>) {
 pub(crate) fn post_bytes(handle: u64, bytes: &[u8], answer: host::Answer) {
     match host::read(handle) {
         Ok(host) => host.post(bytes, answer),
-        Err(error) => answer.send(binding::Reply::failed(binding::Failure(error.marker()))),
+        Err(error) => answer.send(binding::Reply::failed(&error.failure())),
     }
 }

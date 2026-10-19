@@ -1,5 +1,5 @@
 import type { CoreAddon } from "../storage/loop";
-import { Reader } from "../lib/reader";
+import { reply } from "../storage/call";
 import { Writer } from "../lib/writer";
 import type { WasmInstance } from "./instance";
 
@@ -30,7 +30,7 @@ export class WasmAddon implements CoreAddon {
     }
     request.bytes(entropy);
     const bytes = request.finish();
-    const handle = Reader.reply(
+    const handle = reply(
       instance.reply(instance.exports.core_open(instance.put(bytes), bytes.length, monoMs, wallMs)),
       (input) => input.u32(),
     );
@@ -59,7 +59,7 @@ export class WasmAddon implements CoreAddon {
   }
 
   close(monoMs: number, wallMs: number): void {
-    Reader.reply(
+    reply(
       this.instance.reply(this.instance.exports.core_close(this.handle, monoMs, wallMs)),
       () => undefined,
     );
